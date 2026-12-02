@@ -615,6 +615,38 @@ pub fn encode(
         )?;
         n += 1;
     }
+    if class.enclosing.is_some() || !class.nested.is_empty() {
+        let mut entries = vec![];
+        let names = if let Some(host) = &class.enclosing {
+            let index = pool.class(host);
+            attribute(
+                &mut data,
+                pool.utf("NestHost"),
+                index.to_be_bytes().to_vec(),
+            )?;
+            let mut enclosing = index.to_be_bytes().to_vec();
+            u2(&mut enclosing, 0);
+            attribute(&mut data, pool.utf("EnclosingMethod"), enclosing)?;
+            n += 2;
+            std::slice::from_ref(&class.name)
+        } else {
+            let mut members = vec![];
+            count(&mut members, class.nested.len())?;
+            for name in &class.nested {
+                u2(&mut members, pool.class(name));
+            }
+            attribute(&mut data, pool.utf("NestMembers"), members)?;
+            n += 1;
+            class.nested.as_slice()
+        };
+        count(&mut entries, names.len())?;
+        for name in names {
+            u2(&mut entries, pool.class(name));
+            entries.extend([0; 6]);
+        }
+        attribute(&mut data, pool.utf("InnerClasses"), entries)?;
+        n += 1;
+    }
     if !pool.bootstraps.is_empty() {
         let mut table = vec![];
         count(&mut table, pool.bootstraps.len())?;

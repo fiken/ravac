@@ -1465,3 +1465,27 @@ fn self_bounded_class_keeps_generic_calls_and_inherited_bridges() {
         assert_eq!(execute(&out).stdout, b"4\n");
     }
 }
+
+#[test]
+fn anonymous_thread_locals_dispatch_and_report_enclosing_class() {
+    let source = r#"package demo;
+        class Main {
+            static ThreadLocal<String> first = new ThreadLocal<String>() {
+                protected String initialValue() { return "first"; }
+            };
+            static ThreadLocal<String> second = new ThreadLocal<String>() {
+                protected String initialValue() { return "second"; }
+            };
+            public static void main(String[] args) {
+                System.out.println(first.get());
+                System.out.println(second.get());
+                System.out.println(first.getClass().isAnonymousClass());
+                System.out.println(first.getClass().getEnclosingClass().getName());
+                System.out.println(second.getClass().getNestHost().getName());
+            }
+        }"#;
+    assert_eq!(
+        compare_program("anonymous-fields", source),
+        b"first\nsecond\ntrue\ndemo.Main\ndemo.Main\n"
+    );
+}

@@ -106,6 +106,8 @@ pub const VARARGS: u16 = 0x0080;
 pub const ENUM: u16 = 0x4000;
 
 pub struct Class {
+    pub enclosing: Option<String>,
+    pub nested: Vec<String>,
     pub signature: Option<String>,
     pub annotations: Vec<Annotation>,
     pub definition: Option<Definition>,
@@ -267,6 +269,7 @@ pub enum Expr {
     Char(u16),
     Lambda(Lambda),
     ArrayInit(Type, Vec<Expr>),
+    TypedNew(Type, Vec<Expr>),
     MethodReference(Box<Expr>, String),
     Conditional(Box<Expr>, Box<Expr>, Box<Expr>),
     InstanceOf(Box<Expr>, Type, Option<String>),
@@ -443,6 +446,8 @@ fn tokens(source: &str) -> Result<Vec<(usize, &str)>> {
 }
 
 struct Parser<'a> {
+    generated: Vec<Class>,
+    field_host: Option<String>,
     type_variables: HashMap<String, String>,
     lambda_names: Vec<HashSet<String>>,
     lookup: &'a Lookup<'a>,
@@ -489,12 +494,22 @@ impl<'a> Source<'a> {
         } else {
             0
         };
-        Some((name, flags))
+        Some((
+            name,
+            flags
+                | if words[declaration].1 == "interface" {
+                    INTERFACE
+                } else {
+                    0
+                },
+        ))
     }
 
-    pub fn parse(self, lookup: &Lookup<'_>) -> Result<Class> {
+    pub fn parse(self, lookup: &Lookup<'_>) -> Result<Vec<Class>> {
         let source = self.text;
         let mut parser = Parser {
+            generated: vec![],
+            field_host: None,
             type_variables: HashMap::new(),
             lambda_names: vec![],
             words: self.words,
@@ -503,11 +518,15 @@ impl<'a> Source<'a> {
             package: String::new(),
             imports: Imports::default(),
         };
-        parser.class().map_err(|msg| {
+        let mut class = parser.class().map_err(|msg| {
             let offset = parser.words[parser.pos].0;
             let line = source[..offset].bytes().filter(|&b| b == b'\n').count() + 1;
             format!("line {line}: {msg}")
-        })
+        })?;
+        class.nested = parser.generated.iter().map(|c| c.name.clone()).collect();
+        let mut result = vec![class];
+        result.extend(parser.generated);
+        Ok(result)
     }
 }
 
@@ -624,25 +643,31 @@ impl<'a> Parser<'a> {
             return Ok((format!("T{};", self.name()?), vec![]));
         }
         let descriptor = format!("L{};", self.type_name()?);
-        let mut args = vec![];
-        if self.take("<") {
-            loop {
-                let ty = if self.take("?") {
-                    Type::Wildcard
-                } else {
-                    self.ty()?
-                };
-                if !ty.reference() {
-                    return Err("generic arguments must be reference types".into());
-                }
-                args.push(ty);
-                if self.take(">") {
-                    break;
-                }
-                self.need(",")?;
-            }
-        }
+        let args = if self.take("<") {
+            self.type_arguments()?
+        } else {
+            vec![]
+        };
         Ok((descriptor, args))
+    }
+    fn type_arguments(&mut self) -> Result<Vec<Type>> {
+        let mut args = vec![];
+        loop {
+            let ty = if self.take("?") {
+                Type::Wildcard
+            } else {
+                self.ty()?
+            };
+            if !ty.reference() {
+                return Err("generic arguments must be reference types".into());
+            }
+            args.push(ty);
+            if self.take(">") {
+                break;
+            }
+            self.need(",")?;
+        }
+        Ok(args)
     }
     fn dimensions(&mut self) -> Result<usize> {
         let mut n = 0;
@@ -835,6 +860,8 @@ impl<'a> Parser<'a> {
                 return Err("invalid package declaration".into());
             }
             return Ok(Class {
+                enclosing: None,
+                nested: vec![],
                 name: format!("{}package-info", self.package),
                 parent: Some("java/lang/Object".into()),
                 flags: 0x1600,
@@ -882,7 +909,6 @@ impl<'a> Parser<'a> {
             return Err(format!("unsupported class name '{simple}'"));
         }
         let class_formals = self.type_parameters()?;
-        let class_variables = self.type_variables.clone();
         let parent_type = if is_enum {
             Type::Object("java/lang/Enum".into())
         } else if !is_interface && self.take("extends") {
@@ -917,7 +943,9 @@ impl<'a> Parser<'a> {
                 }
             }
         }
-        let mut class = Class {
+        let class = Class {
+            enclosing: None,
+            nested: vec![],
             annotations,
             signature: generic.then_some(signature),
             definition: None,
@@ -929,6 +957,17 @@ impl<'a> Parser<'a> {
             fields: vec![],
             methods: vec![],
         };
+        let class = self.members(class, &simple)?;
+        if !self.peek().is_empty() {
+            return Err("expected one class per source file".into());
+        }
+        Ok(class)
+    }
+
+    fn members(&mut self, mut class: Class, simple: &str) -> Result<Class> {
+        let is_interface = class.flags & INTERFACE != 0;
+        let is_enum = class.flags & ENUM != 0;
+        let class_variables = self.type_variables.clone();
         let mut methods = HashSet::new();
         let mut fields = HashSet::new();
         let mut static_init = vec![];
@@ -1018,7 +1057,12 @@ impl<'a> Parser<'a> {
                 }
                 let mut initializer = None;
                 if self.take("=") {
+                    let previous = self.field_host.take();
+                    if flags & STATIC != 0 && class.enclosing.is_none() {
+                        self.field_host = Some(class.name.clone());
+                    }
                     let expr = self.expr(0)?;
+                    self.field_host = previous;
                     if flags & STATIC == 0 {
                         initializer = Some(expr);
                     } else {
@@ -1133,9 +1177,6 @@ impl<'a> Parser<'a> {
                 body,
             });
         }
-        if !self.peek().is_empty() {
-            return Err("expected one class per source file".into());
-        }
         if !is_interface && !class.methods.iter().any(|m| m.name == "<init>") {
             class.methods.push(Method {
                 parameter_annotations: vec![],
@@ -1144,7 +1185,11 @@ impl<'a> Parser<'a> {
                 overrides: false,
                 exceptions: vec![],
                 name: "<init>".into(),
-                flags: if is_enum { PRIVATE } else { flags & PUBLIC },
+                flags: if is_enum {
+                    PRIVATE
+                } else {
+                    class.flags & PUBLIC
+                },
                 final_params: HashSet::new(),
                 params: vec![],
                 ret: Type::Void,
@@ -1542,11 +1587,57 @@ impl<'a> Parser<'a> {
                 self.array_initializer(ty)?
             } else {
                 let name = self.type_name()?;
-                let diamond = self.take("<");
-                if diamond {
-                    self.need(">")?;
+                let angle = self.take("<");
+                let diamond = angle && self.take(">");
+                let ty = if angle && !diamond {
+                    Type::Parameterized(name.clone(), self.type_arguments()?)
+                } else {
+                    Type::Object(name.clone())
+                };
+                let args = self.args()?;
+                if self.peek() == "{" {
+                    if !args.is_empty() || diamond {
+                        return Err("anonymous classes require a no-argument constructor and explicit type arguments".into());
+                    }
+                    let host = self.field_host.take().ok_or(
+                        "anonymous class outside a static field initializer is unsupported",
+                    )?;
+                    let nested = format!("{host}${}", self.generated.len() + 1);
+                    let interface = (self.lookup)(&name)?.is_some_and(|f| f & INTERFACE != 0);
+                    let signature = if interface {
+                        format!("Ljava/lang/Object;{}", ty.signature())
+                    } else {
+                        ty.signature()
+                    };
+                    let class = Class {
+                        enclosing: Some(host.clone()),
+                        nested: vec![],
+                        name: nested.clone(),
+                        parent: Some(if interface {
+                            "java/lang/Object".into()
+                        } else {
+                            name.clone()
+                        }),
+                        interfaces: if interface { vec![name] } else { vec![] },
+                        signature: matches!(ty, Type::Parameterized(..)).then_some(signature),
+                        flags: 0,
+                        imports: self.imports.clone(),
+                        annotations: vec![],
+                        definition: None,
+                        fields: vec![],
+                        methods: vec![],
+                    };
+                    let variables = self.type_variables.clone();
+                    let class = self.members(class, "<anonymous>")?;
+                    self.type_variables = variables;
+                    self.generated.push(class);
+                    self.field_host = Some(host);
+                    Expr::New(nested, args, false)
+                } else if angle && !diamond {
+                    Expr::TypedNew(ty, args)
+                } else {
+                    Expr::New(name, args, diamond)
                 }
-                Expr::New(name, self.args()?, diamond)
             }
         } else if self
             .words

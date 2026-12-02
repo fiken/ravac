@@ -83,17 +83,19 @@ fn run() -> Result<()> {
         }
     };
     let mut units = vec![];
+    let mut origins = vec![];
     for (source, path) in sources.into_iter().zip(&inputs) {
-        let class = source
+        let group = source
             .parse(&lookup)
             .map_err(|err| format!("{}: {err}", path.display()))?;
-        check_filename(path, &class)?;
-        units.push(class);
+        check_filename(path, &group[0])?;
+        origins.extend(std::iter::repeat_n(path, group.len()));
+        units.extend(group);
     }
     let classes = libraries.bind(&units)?;
     compile::resolve_constants(&units, &classes)?;
     let mut files = vec![];
-    for (class, path) in units.iter().zip(&inputs) {
+    for (class, path) in units.iter().zip(origins) {
         let bytes = compile::compile(class, &classes)
             .map_err(|err| format!("{}: {err}", path.display()))?;
         files.push((dest.join(format!("{}.class", class.name)), bytes));

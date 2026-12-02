@@ -818,6 +818,14 @@ impl<'a, 'p> Context<'a, 'p> {
     }
     fn expr(&mut self, expr: &Expr) -> Result<Type> {
         match expr {
+            Expr::TypedNew(ty, args) => {
+                check_type(ty, self.classes)?;
+                let Type::Parameterized(name, _) = ty else {
+                    return Err("expected parameterized constructor".into());
+                };
+                self.construct(name, args, false)?;
+                Ok(ty.clone())
+            }
             Expr::ArrayInit(ty, values) => {
                 let Type::Array(desc) = ty else {
                     return Err("expected an array".into());
