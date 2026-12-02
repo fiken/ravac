@@ -649,3 +649,29 @@ fn interface_calls_dispatch_to_overrides_and_super_calls_to_base() {
     assert!(!error.status.success());
     assert!(String::from_utf8_lossy(&error.stderr).contains("must implement"));
 }
+
+#[test]
+fn wildcard_imports_resolve_source_and_platform_types() {
+    let w = Workspace::new("wildcard");
+    let main = w.0.join("Main.java");
+    let dep = w.0.join("Value.java");
+    fs::write(
+        &dep,
+        "package lib; public class Value { public static int n() { return 7; } }",
+    )
+    .unwrap();
+    fs::write(&main, "package demo; import java.io.*; import lib.*; public class Main { File f; Value v; public static void main(String[] args) { System.out.println(Value.n()); } }").unwrap();
+    let out = w.0.join("classes");
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_ravac"));
+    cmd.arg("-d").arg(&out).arg(&main).arg(&dep);
+    success(&mut cmd);
+    assert_eq!(execute(&out).stdout, b"7\n");
+    fs::write(
+        &main,
+        "package demo; import java.util.*; import java.sql.*; public class Main { Date d; }",
+    )
+    .unwrap();
+    let error = cmd.output().unwrap();
+    assert!(!error.status.success());
+    assert!(String::from_utf8_lossy(&error.stderr).contains("ambiguous imported type Date"));
+}

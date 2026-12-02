@@ -308,7 +308,11 @@ impl<'a> Context<'a, '_> {
         Err(format!("expected object, found {}", ty.descriptor()))
     }
     fn named_class(&self, name: &str) -> Result<&'a Class> {
-        self.object(Type::Object(self.class.qualify(name)))
+        let package = self.class.name.rsplit_once('/').map_or("", |p| p.0);
+        let binary = self.class.imports.resolve(package, name, &|n| {
+            Ok(self.classes.find(n)?.map(|c| c.flags))
+        })?;
+        self.classes.get(&binary)
     }
     fn field_access(&mut self, receiver: Option<&Expr>, name: &str) -> Result<(u16, &'a Field)> {
         let (owner, qualified, loaded) = match receiver {

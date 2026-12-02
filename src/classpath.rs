@@ -50,18 +50,13 @@ impl Entry {
 
 pub struct Classes<'a> {
     source: HashMap<&'a str, &'a Class>,
+    missing: RefCell<HashSet<String>>,
     loaded: FrozenMap<String, Box<Class>>,
     entries: RefCell<Vec<Entry>>,
 }
 
 impl<'a> Classes<'a> {
-    pub fn new(units: &'a [Class], paths: Vec<PathBuf>) -> Result<Self> {
-        let mut source = HashMap::new();
-        for unit in units {
-            if source.insert(unit.name.as_str(), unit).is_some() {
-                return Err(format!("duplicate class {}", unit.name));
-            }
-        }
+    pub fn new(paths: Vec<PathBuf>) -> Self {
         let entries = paths
             .into_iter()
             .map(|path| Entry {
@@ -69,11 +64,23 @@ impl<'a> Classes<'a> {
                 archive: None,
             })
             .collect();
-        Ok(Self {
-            source,
+        Self {
+            source: HashMap::new(),
+            missing: RefCell::new(HashSet::new()),
             loaded: FrozenMap::new(),
             entries: RefCell::new(entries),
-        })
+        }
+    }
+
+    pub fn bind(mut self, units: &'a [Class]) -> Result<Self> {
+        let mut source = HashMap::new();
+        for unit in units {
+            if source.insert(unit.name.as_str(), unit).is_some() {
+                return Err(format!("duplicate class {}", unit.name));
+            }
+        }
+        self.source = source;
+        Ok(self)
     }
 
     pub fn is_subtype(&self, source: &str, target: &str) -> Result<bool> {
@@ -112,11 +119,18 @@ impl<'a> Classes<'a> {
     }
 
     pub fn get(&self, name: &str) -> Result<&Class> {
+        self.find(name)?
+            .ok_or_else(|| format!("unknown class '{name}'"))
+    }
+    pub fn find(&self, name: &str) -> Result<Option<&Class>> {
         if let Some(class) = self.source.get(name) {
-            return Ok(class);
+            return Ok(Some(class));
         }
         if let Some(class) = self.loaded.get(name) {
-            return Ok(class);
+            return Ok(Some(class));
+        }
+        if self.missing.borrow().contains(name) {
+            return Ok(None);
         }
         if name
             .split('/')
@@ -131,10 +145,11 @@ impl<'a> Classes<'a> {
             if let Some(data) = data {
                 let class = decode(&data, name)
                     .map_err(|err| format!("{} ({name}): {err}", entry.path.display()))?;
-                return Ok(self.loaded.insert(name.into(), Box::new(class)));
+                return Ok(Some(self.loaded.insert(name.into(), Box::new(class))));
             }
         }
-        Err(format!("unknown class '{name}'"))
+        self.missing.borrow_mut().insert(name.into());
+        Ok(None)
     }
 }
 
@@ -342,7 +357,7 @@ fn decode(bytes: &[u8], expected: &str) -> Result<Class> {
         parent,
         interfaces,
         flags,
-        imports: HashMap::new(),
+        imports: Default::default(),
         fields: vec![],
         methods: vec![],
     };

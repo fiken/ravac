@@ -60,23 +60,70 @@ pub struct Class {
     pub interfaces: Vec<String>,
     pub name: String,
     pub flags: u16,
-    pub imports: HashMap<String, String>,
+    pub imports: Imports,
     pub fields: Vec<Field>,
     pub methods: Vec<Method>,
 }
 
-impl Class {
-    pub fn qualify(&self, name: &str) -> String {
+pub type Lookup<'a> = dyn Fn(&str) -> Result<Option<u16>> + 'a;
+
+#[derive(Clone, Default)]
+pub struct Imports {
+    pub singles: HashMap<String, String>,
+    packages: Vec<String>,
+}
+
+impl Imports {
+    pub fn resolve(&self, package: &str, name: &str, lookup: &Lookup<'_>) -> Result<String> {
         if name.contains('/') {
-            return name.into();
+            return Ok(name.into());
         }
-        if let Some(binary) = self.imports.get(name) {
-            return binary.clone();
+        if let Some(binary) = self.singles.get(name) {
+            return Ok(binary.clone());
         }
-        match self.name.rsplit_once('/') {
-            Some((package, _)) => format!("{package}/{name}"),
-            None => name.into(),
+        let local = if package.is_empty() {
+            name.to_owned()
+        } else {
+            format!("{package}/{name}")
+        };
+        let builtin = matches!(
+            name,
+            "String"
+                | "Object"
+                | "Class"
+                | "Override"
+                | "Boolean"
+                | "Integer"
+                | "Long"
+                | "IllegalArgumentException"
+                | "Exception"
+                | "IllegalStateException"
+                | "RuntimeException"
+                | "Throwable"
+        );
+        if self.packages.is_empty() {
+            return Ok(if builtin {
+                format!("java/lang/{name}")
+            } else {
+                local
+            });
         }
+        if lookup(&local)?.is_some() {
+            return Ok(local);
+        }
+        let mut found = None;
+        for prefix in std::iter::once("java/lang").chain(self.packages.iter().map(String::as_str)) {
+            let binary = format!("{prefix}/{name}");
+            if (prefix == "java/lang" && builtin)
+                || lookup(&binary)?.is_some_and(|flags| flags & PUBLIC != 0)
+            {
+                if found.as_ref().is_some_and(|prev| prev != &binary) {
+                    return Err(format!("ambiguous imported type {name}"));
+                }
+                found = Some(binary);
+            }
+        }
+        Ok(found.unwrap_or(local))
     }
 }
 
@@ -289,24 +336,68 @@ fn tokens(source: &str) -> Result<Vec<(usize, &str)>> {
 }
 
 struct Parser<'a> {
+    lookup: &'a Lookup<'a>,
     words: Vec<(usize, &'a str)>,
     pos: usize,
     package: String,
-    imports: HashMap<String, String>,
+    imports: Imports,
 }
 
-pub fn parse(source: &str) -> Result<Class> {
-    let mut parser = Parser {
-        words: tokens(source)?,
-        pos: 0,
-        package: String::new(),
-        imports: HashMap::new(),
-    };
-    parser.class().map_err(|msg| {
-        let offset = parser.words[parser.pos].0;
-        let line = source[..offset].bytes().filter(|&b| b == b'\n').count() + 1;
-        format!("line {line}: {msg}")
-    })
+pub struct Source<'a> {
+    text: &'a str,
+    words: Vec<(usize, &'a str)>,
+}
+
+impl<'a> Source<'a> {
+    pub fn new(text: &'a str) -> Result<Self> {
+        Ok(Self {
+            text,
+            words: tokens(text)?,
+        })
+    }
+
+    pub fn declaration(&self) -> Option<(String, u16)> {
+        let words = &self.words;
+        let declaration = words.windows(2).position(|pair| {
+            matches!(pair[0].1, "class" | "interface" | "enum") && identifier(pair[1].1)
+        })?;
+        let mut name = String::new();
+        if let Some(start) = words[..declaration]
+            .iter()
+            .position(|(_, w)| *w == "package")
+        {
+            for (_, word) in words[start + 1..declaration]
+                .iter()
+                .take_while(|(_, w)| *w != ";")
+            {
+                name.push_str(if *word == "." { "/" } else { word });
+            }
+            name.push('/');
+        }
+        name.push_str(words[declaration + 1].1);
+        let flags = if words[..declaration].iter().any(|(_, w)| *w == "public") {
+            PUBLIC
+        } else {
+            0
+        };
+        Some((name, flags))
+    }
+
+    pub fn parse(self, lookup: &Lookup<'_>) -> Result<Class> {
+        let source = self.text;
+        let mut parser = Parser {
+            words: self.words,
+            lookup,
+            pos: 0,
+            package: String::new(),
+            imports: Imports::default(),
+        };
+        parser.class().map_err(|msg| {
+            let offset = parser.words[parser.pos].0;
+            let line = source[..offset].bytes().filter(|&b| b == b'\n').count() + 1;
+            format!("line {line}: {msg}")
+        })
+    }
 }
 
 impl<'a> Parser<'a> {
@@ -350,8 +441,6 @@ impl<'a> Parser<'a> {
         let descriptor = if primitive {
             self.pos += 1;
             base.into()
-        } else if self.take("String") {
-            "Ljava/lang/String;".into()
         } else {
             format!("L{};", self.type_name()?)
         };
@@ -400,30 +489,11 @@ impl<'a> Parser<'a> {
     }
     fn type_name(&mut self) -> Result<String> {
         let name = self.name()?;
-        Ok(self.qualified(&name))
+        self.qualified(&name)
     }
-    fn qualified(&self, name: &str) -> String {
-        if name.contains('/') {
-            return name.into();
-        }
-        if let Some(target) = self.imports.get(name) {
-            return target.clone();
-        }
-        match name {
-            "String"
-            | "Object"
-            | "Class"
-            | "Override"
-            | "Boolean"
-            | "Integer"
-            | "Long"
-            | "IllegalArgumentException"
-            | "Exception"
-            | "IllegalStateException"
-            | "RuntimeException"
-            | "Throwable" => format!("java/lang/{name}"),
-            _ => format!("{}{name}", self.package),
-        }
+    fn qualified(&self, name: &str) -> Result<String> {
+        self.imports
+            .resolve(self.package.trim_end_matches('/'), name, self.lookup)
     }
     fn annotation(&mut self) -> Result<Annotation> {
         let mut name = self.name()?;
@@ -452,7 +522,7 @@ impl<'a> Parser<'a> {
             }
         }
         Ok(Annotation {
-            name: self.qualified(&name),
+            name: self.qualified(&name)?,
             values,
         })
     }
@@ -493,11 +563,11 @@ impl<'a> Parser<'a> {
         let mut name = self.name()?;
         while self.take(".") {
             if self.take("class") {
-                return Ok(Value::Class(format!("L{};", self.qualified(&name))));
+                return Ok(Value::Class(format!("L{};", self.qualified(&name)?)));
             }
             let member = self.name()?;
             if self.peek() != "." {
-                return Ok(Value::Enum(self.qualified(&name), member));
+                return Ok(Value::Enum(self.qualified(&name)?, member));
             }
             name.push('/');
             name.push_str(&member);
@@ -533,13 +603,24 @@ impl<'a> Parser<'a> {
         }
         while self.take("import") {
             let mut name = self.name()?;
+            let mut wildcard = false;
             while self.take(".") {
+                if self.take("*") {
+                    wildcard = true;
+                    break;
+                }
                 name.push('/');
                 name.push_str(&self.name()?);
             }
             self.need(";")?;
+            if wildcard {
+                if !self.imports.packages.contains(&name) {
+                    self.imports.packages.push(name);
+                }
+                continue;
+            }
             let simple = name.rsplit('/').next().unwrap().to_owned();
-            if let Some(previous) = self.imports.insert(simple.clone(), name.clone())
+            if let Some(previous) = self.imports.singles.insert(simple.clone(), name.clone())
                 && previous != name
             {
                 return Err(format!("conflicting imports for {simple}"));
@@ -1039,7 +1120,7 @@ impl<'a> Parser<'a> {
                 let Expr::Name(name) = expr else {
                     return Err("expected type name before .class".into());
                 };
-                expr = Expr::ClassLiteral(Type::Object(self.qualified(&name)));
+                expr = Expr::ClassLiteral(Type::Object(self.qualified(&name)?));
                 continue;
             }
             let name = self.name()?;
