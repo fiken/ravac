@@ -142,11 +142,10 @@ impl Code {
         self.op(opcode, delta);
         u2(&mut self.bytes, index);
     }
-    pub fn empty_array(&mut self, descriptor: &str, pool: &mut Pool) -> Result<()> {
+    pub fn new_array(&mut self, descriptor: &str, pool: &mut Pool) -> Result<()> {
         let element = descriptor
             .strip_prefix('[')
             .ok_or("expected varargs array")?;
-        self.op(0x03, 1);
         if let Some(name) = element.strip_prefix('L').and_then(|s| s.strip_suffix(';')) {
             self.indexed(0xbd, pool.class(name), 0);
         } else if element.starts_with('[') {

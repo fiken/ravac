@@ -1,3 +1,4 @@
+mod calls;
 mod enums;
 mod hierarchy;
 use crate::classpath::Classes;
@@ -83,6 +84,15 @@ fn assignable(classes: &Classes<'_>, actual: &Type, wanted: &Type) -> Result<boo
         }
         (Type::Object(source) | Type::Parameterized(source, _), Type::Object(target)) => {
             classes.is_subtype(source, target)
+        }
+        (Type::Array(a), Type::Array(b)) => {
+            let elem = |d: &str| crate::classpath::value_type(&mut &d[1..]);
+            match (elem(a), elem(b)) {
+                (Some(left), Some(right)) if left.reference() && right.reference() => {
+                    assignable(classes, &left, &right)
+                }
+                _ => Ok(false),
+            }
         }
         (Type::Array(_), Type::Object(target)) => Ok(matches!(
             target.as_str(),
@@ -378,118 +388,6 @@ impl<'a> Context<'a, '_> {
             return Err(format!("'{}.{name}' is inaccessible", owner.name));
         }
         Ok(())
-    }
-    fn candidates(&self, owner: &'a Class, name: &str, arity: usize) -> Result<Vec<&'a Method>> {
-        let mut owners = vec![owner];
-        if name != "<init>" {
-            let supers = self.classes.superclasses(&owner.name)?;
-            let interfaces = hierarchy::interfaces(owner, &supers, self.classes)?;
-            owners.extend(supers);
-            owners.extend(interfaces);
-        }
-        let mut methods = vec![];
-        let mut seen = HashSet::new();
-        for declaring in owners {
-            for method in declaring.methods.iter().filter(|m| m.name == name) {
-                if method.flags & 0x0040 != 0
-                    || (method.params.len() != arity
-                        && !(method.flags & 0x0080 != 0 && method.params.len() == arity + 1))
-                {
-                    continue;
-                }
-                if declaring.name != owner.name
-                    && (method.flags & PRIVATE != 0
-                        || (declaring.flags & INTERFACE != 0 && method.flags & STATIC != 0)
-                        || (method.flags & (PUBLIC | PROTECTED) == 0
-                            && declaring.name.rsplit_once('/').map(|p| p.0)
-                                != owner.name.rsplit_once('/').map(|p| p.0)))
-                {
-                    continue;
-                }
-                let signature: Vec<_> = method.params.iter().map(|(_, t)| t.descriptor()).collect();
-                if seen.insert(signature) {
-                    methods.push(method);
-                }
-            }
-        }
-        if methods.is_empty() {
-            return Err(format!(
-                "no method '{}.{name}' with {arity} supported parameters",
-                owner.name
-            ));
-        }
-        Ok(methods)
-    }
-    fn select(
-        &mut self,
-        owner: &'a Class,
-        methods: &[&'a Method],
-        args: &[Expr],
-    ) -> Result<&'a Method> {
-        let actual: Vec<Type> = args
-            .iter()
-            .map(|arg| self.expr(arg))
-            .collect::<Result<_>>()?;
-        let mut applicable = vec![];
-        for method in methods {
-            let mut valid = true;
-            for ((_, expected), got) in method.params.iter().zip(&actual) {
-                if !assignable(self.classes, got, expected)? {
-                    valid = false;
-                    break;
-                }
-            }
-            if valid {
-                applicable.push(*method);
-            }
-        }
-        if applicable.iter().any(|m| m.params.len() == actual.len()) {
-            applicable.retain(|m| m.params.len() == actual.len());
-        }
-        let mut best = vec![];
-        for candidate in &applicable {
-            let mut specific = true;
-            for other in &applicable {
-                for ((_, a), (_, b)) in candidate.params.iter().zip(&other.params) {
-                    if !assignable(self.classes, a, b)? {
-                        specific = false;
-                        break;
-                    }
-                }
-                if !specific {
-                    break;
-                }
-            }
-            if specific {
-                best.push(*candidate);
-            }
-        }
-        let selected = match best.as_slice() {
-            [method] => *method,
-            [] if methods.len() == 1 => {
-                for ((_, expected), got) in methods[0].params.iter().zip(&actual) {
-                    expect(self.classes, got, expected)?;
-                }
-                return Err(format!("no applicable overload of {}", methods[0].name));
-            }
-            _ => {
-                return Err(format!(
-                    "no unique overload of '{}.{}' for {actual:?}",
-                    owner.name, methods[0].name
-                ));
-            }
-        };
-        for exception in &selected.exceptions {
-            self.check_exception(exception)?;
-        }
-        self.access(owner, selected.flags, &selected.name)?;
-        if selected.params.len() > args.len() {
-            let Some((_, Type::Array(descriptor))) = selected.params.last() else {
-                return Err("invalid varargs descriptor".into());
-            };
-            self.code.empty_array(descriptor, self.pool)?;
-        }
-        Ok(selected)
     }
     fn check_exception(&self, exception: &str) -> Result<()> {
         for allowed in self

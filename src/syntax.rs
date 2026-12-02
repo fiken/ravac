@@ -50,6 +50,7 @@ pub const STATIC: u16 = 8;
 pub const FINAL: u16 = 16;
 pub const INTERFACE: u16 = 0x0200;
 pub const ABSTRACT: u16 = 0x0400;
+pub const VARARGS: u16 = 0x0080;
 pub const ENUM: u16 = 0x4000;
 
 pub struct Class {
@@ -315,6 +316,8 @@ fn tokens(source: &str) -> Result<Vec<(usize, &str)>> {
             tail.bytes()
                 .take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'$'))
                 .count()
+        } else if tail.starts_with("...") {
+            3
         } else if ["==", "!=", "<=", ">=", "++", "--"]
             .iter()
             .any(|s| tail.starts_with(s))
@@ -822,6 +825,12 @@ impl<'a> Parser<'a> {
             if !self.take(")") {
                 loop {
                     let ty = self.ty()?;
+                    if self.take("...") {
+                        flags |= VARARGS;
+                        params.push((self.name()?, Type::Array(format!("[{}", ty.descriptor()))));
+                        self.need(")")?;
+                        break;
+                    }
                     params.push((self.name()?, ty));
                     if self.take(")") {
                         break;

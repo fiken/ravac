@@ -675,3 +675,33 @@ fn wildcard_imports_resolve_source_and_platform_types() {
     assert!(!error.status.success());
     assert!(String::from_utf8_lossy(&error.stderr).contains("ambiguous imported type Date"));
 }
+
+#[test]
+fn varargs_preserve_overload_order_and_array_arguments() {
+    let source = r#"package demo; public class Main {
+        static int counter;
+        static int next() { counter = counter + 1; return counter; }
+        static int sum(int... values) {
+            int total = 0;
+            for (int n : values) total = total * 10 + n;
+            return total;
+        }
+        static int choose(String one) { return 1; }
+        static int choose(String... strings) { return 2; }
+        static int choose(Object... objects) { return 3; }
+        static int count(Object... values) {
+            int n = 0;
+            for (Object value : values) n = n + 1;
+            return n;
+        }
+        public static void main(String[] args) {
+            System.out.println(sum(next(), next(), next()));
+            System.out.println(sum());
+            System.out.println(choose("one"));
+            System.out.println(choose("one", "two"));
+            System.out.println(choose());
+            System.out.println(count(args));
+        }
+    }"#;
+    assert_eq!(compare_program("varargs", source), b"123\n0\n1\n2\n2\n0\n");
+}
