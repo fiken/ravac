@@ -211,7 +211,8 @@ pub enum Stmt {
     EnumValueOf,
     ForEach(Type, String, Expr, Vec<Stmt>),
     Throw(Expr),
-    Local(Type, String, Expr),
+    Local(Type, String, Option<Expr>),
+    Continue,
     Assign(Expr, Expr),
     Eval(Expr),
     InitStatic(String, Expr),
@@ -224,6 +225,7 @@ pub enum Stmt {
 pub enum Expr {
     Conditional(Box<Expr>, Box<Expr>, Box<Expr>),
     InstanceOf(Box<Expr>, Type),
+    Increment(String, bool, bool),
     Assign(Box<Expr>, Box<Expr>),
     Not(Box<Expr>),
     And(Box<Expr>, Box<Expr>),
@@ -1151,6 +1153,10 @@ impl<'a> Parser<'a> {
             };
             return Ok(Stmt::If(condition, yes, no));
         }
+        if self.take("continue") {
+            self.need(";")?;
+            return Ok(Stmt::Continue);
+        }
         if self.take("return") {
             if self.take(";") {
                 return Ok(Stmt::Return(None));
@@ -1168,8 +1174,12 @@ impl<'a> Parser<'a> {
         {
             let ty = self.ty()?;
             let name = self.name()?;
-            self.need("=")?;
-            Stmt::Local(ty, name, self.expr(0)?)
+            let init = if self.take("=") {
+                Some(self.expr(0)?)
+            } else {
+                None
+            };
+            Stmt::Local(ty, name, init)
         } else {
             let expr = self.expr(0)?;
             if let Expr::Assign(lhs, rhs) = expr {
@@ -1196,7 +1206,13 @@ impl<'a> Parser<'a> {
         Ok(args)
     }
     fn expr(&mut self, min: u8) -> Result<Expr> {
-        let mut expr = if self.take("!") {
+        let mut expr = if matches!(self.peek(), "++" | "--") {
+            let up = self.take("++");
+            if !up {
+                self.need("--")?;
+            }
+            Expr::Increment(self.name()?, up, true)
+        } else if self.take("!") {
             Expr::Not(Box::new(self.expr(7)?))
         } else if self.take("-") {
             if self.take("9223372036854775808L") || self.take("9223372036854775808l") {
@@ -1314,6 +1330,16 @@ impl<'a> Parser<'a> {
             } else {
                 Expr::Field(Box::new(expr), name)
             };
+        }
+        if matches!(self.peek(), "++" | "--") {
+            let Expr::Name(name) = expr else {
+                return Err("increment requires a local variable".into());
+            };
+            let up = self.take("++");
+            if !up {
+                self.need("--")?;
+            }
+            expr = Expr::Increment(name, up, false);
         }
         loop {
             let op = self.peek();

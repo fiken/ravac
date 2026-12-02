@@ -176,6 +176,7 @@ pub fn compile(class: &Class, classes: &Classes<'_>) -> Result<Vec<u8>> {
 #[derive(Clone, Default)]
 struct FinalAssignments {
     definite: HashSet<String>,
+    unassigned: HashSet<String>,
     possible: HashSet<String>,
 }
 
@@ -187,6 +188,7 @@ impl FinalAssignments {
     fn merge(&mut self, other: Self) {
         self.definite.retain(|f| other.definite.contains(f));
         self.possible.extend(other.possible);
+        self.unassigned.extend(other.unassigned);
     }
 }
 
@@ -213,6 +215,7 @@ struct Context<'a, 'p> {
     initializing_field: Option<&'a Field>,
     before_super: bool,
     resources: Vec<resources::ActiveResource>,
+    loops: Vec<(usize, Vec<usize>)>,
     catches: Vec<String>,
     finals: FinalAssignments,
     conditional: bool,
@@ -236,6 +239,7 @@ impl<'a, 'p> Context<'a, 'p> {
             initializing_field: None,
             before_super: false,
             resources: vec![],
+            loops: vec![],
             catches: vec![],
             finals: FinalAssignments::default(),
             conditional: false,
@@ -412,11 +416,14 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         let otherwise = self.condition_jumps(condition, false)?;
         let slot = self.local_slots();
+        let before = self.finals.unassigned.clone();
         self.checked_expr(yes, ty)?;
+        let yes_state = std::mem::replace(&mut self.finals.unassigned, before);
         self.code.store(slot, ty)?;
         let end = self.code.jump(0xa7, 0);
         self.land_all(otherwise)?;
         self.checked_expr(no, ty)?;
+        self.finals.unassigned.extend(yes_state);
         self.code.store(slot, ty)?;
         self.declare(&format!("<conditional:{slot}>"), ty)?;
         self.land(end)?;
@@ -737,6 +744,9 @@ impl<'a, 'p> Context<'a, 'p> {
             Expr::Super => Err("super requires a method call".into()),
             Expr::This => self.load_this(),
             Expr::Name(name) => {
+                if self.finals.unassigned.contains(name) {
+                    return Err(format!("local {name} may be uninitialized"));
+                }
                 if self.initializing.as_ref() == Some(name) {
                     return Err(format!("local '{name}' used in its initializer"));
                 }
@@ -755,6 +765,33 @@ impl<'a, 'p> Context<'a, 'p> {
             Expr::New(_, _, true) => Err("diamond requires a target type".into()),
             Expr::Call(receiver, name, args) => self.call(receiver.as_deref(), name, args),
             Expr::Conditional(..) => Err("conditional expression requires a target type".into()),
+            Expr::Increment(name, up, prefix) => {
+                let (slot, ty) = self
+                    .slot(name)
+                    .ok_or("increment requires a local variable")?;
+                if !ty.numeric()
+                    || self.method.final_params.contains(name)
+                    || self.finals.unassigned.contains(name)
+                {
+                    return Err(format!("cannot increment {name}"));
+                }
+                self.code.load(slot, &ty)?;
+                let dup = if ty == Type::Long { 0x5c } else { 0x59 };
+                if !prefix {
+                    self.code.op(dup, ty.width());
+                }
+                if ty == Type::Long {
+                    self.code.long(1, self.pool);
+                } else {
+                    self.code.integer(1, self.pool);
+                }
+                self.arithmetic(&ty, &ty, if *up { 0x60 } else { 0x64 })?;
+                if *prefix {
+                    self.code.op(dup, ty.width());
+                }
+                self.code.store(slot, &ty)?;
+                Ok(ty)
+            }
             Expr::Assign(lhs, rhs) => self.assignment(lhs, rhs, true),
             Expr::InstanceOf(value, ty) => {
                 if !self.expr(value)?.reference() {
@@ -837,6 +874,7 @@ impl<'a, 'p> Context<'a, 'p> {
                         return Err(format!("cannot assign final parameter {name}"));
                     }
                     self.checked_expr(rhs, &ty)?;
+                    self.finals.unassigned.remove(name);
                     if keep {
                         self.code
                             .op(if ty.width() == 2 { 0x5c } else { 0x59 }, ty.width());
@@ -889,7 +927,9 @@ impl<'a, 'p> Context<'a, 'p> {
             }
             falls_through = self.statement(statement)?;
         }
-        self.locals.truncate(scope);
+        for (n, _) in self.locals.drain(scope..) {
+            self.finals.unassigned.remove(&n);
+        }
         Ok(falls_through)
     }
     fn land(&mut self, branch: usize) -> Result<()> {
@@ -897,6 +937,16 @@ impl<'a, 'p> Context<'a, 'p> {
             branch,
             self.locals.iter().map(|(_, ty)| ty.clone()).collect(),
         )
+    }
+    fn loop_body(&mut self, body: &[Stmt]) -> Result<bool> {
+        self.loops.push((self.resources.len(), vec![]));
+        let unassigned = self.finals.unassigned.clone();
+        let falls = self.block(body)?;
+        self.finals.unassigned = unassigned;
+        let (_, jumps) = self.loops.pop().unwrap();
+        let continues = falls || !jumps.is_empty();
+        self.land_all(jumps)?;
+        Ok(continues)
     }
     fn for_each(&mut self, ty: &Type, name: &str, iterable: &Expr, body: &[Stmt]) -> Result<()> {
         let scope = self.locals.len();
@@ -933,7 +983,7 @@ impl<'a, 'p> Context<'a, 'p> {
         self.widen(&element, ty);
         let item = self.declare(name, ty)?;
         self.code.store(item, ty)?;
-        if self.block(body)? {
+        if self.loop_body(body)? {
             self.code.local(0x15, index_slot, 1)?;
             self.code.integer(1, self.pool);
             self.code.op(0x60, -1);
@@ -986,7 +1036,7 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         let item = self.declare(name, ty)?;
         self.code.store(item, ty)?;
-        if self.block(body)? {
+        if self.loop_body(body)? {
             let back = self.code.jump(0xa7, 0);
             self.code.patch_jump(back, head)?;
         }
@@ -999,7 +1049,9 @@ impl<'a, 'p> Context<'a, 'p> {
             Expr::And(a, b) | Expr::Or(a, b) => {
                 let short_value = matches!(expr, Expr::Or(..));
                 let mut first = self.condition_jumps(a, short_value)?;
+                let unassigned = self.finals.unassigned.clone();
                 let second = self.condition_jumps(b, when_true)?;
+                self.finals.unassigned = unassigned;
                 if short_value == when_true {
                     first.extend(second);
                     Ok(first)
@@ -1100,6 +1152,7 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         let before = std::mem::replace(&mut self.conditional, true);
         let start = self.code.position();
+        let unassigned = self.finals.unassigned.clone();
         let normal = self.block(body)?;
         if self.code.position() == start {
             self.code.op(0x00, 0);
@@ -1112,6 +1165,7 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         let mut continues = normal;
         for (i, catch) in catches.iter().enumerate() {
+            self.finals.unassigned.clone_from(&unassigned);
             self.code.handler(
                 start,
                 end,
@@ -1129,6 +1183,7 @@ impl<'a, 'p> Context<'a, 'p> {
             self.locals.pop();
         }
         self.conditional = before;
+        self.finals.unassigned = unassigned;
         for exit in exits {
             self.land(exit)?;
         }
@@ -1172,9 +1227,18 @@ impl<'a, 'p> Context<'a, 'p> {
                 return Ok(false);
             }
             Stmt::Local(ty, name, init) => {
-                self.initializing = Some(name.clone());
-                self.checked_expr(init, ty)?;
-                self.initializing = None;
+                if let Some(init) = init {
+                    self.initializing = Some(name.clone());
+                    self.checked_expr(init, ty)?;
+                    self.initializing = None;
+                } else {
+                    self.finals.unassigned.insert(name.clone());
+                    match ty {
+                        Type::Long => self.code.long(0, self.pool),
+                        t if t.reference() => self.code.op(0x01, 1),
+                        _ => self.code.integer(0, self.pool),
+                    }
+                }
                 let slot = self.declare(name, ty)?;
                 self.code.store(slot, ty)?;
             }
@@ -1197,8 +1261,18 @@ impl<'a, 'p> Context<'a, 'p> {
             Stmt::Assign(lhs, rhs) => {
                 self.assignment(lhs, rhs, false)?;
             }
+            Stmt::Continue => {
+                let Some((depth, jumps)) = self.loops.last_mut() else {
+                    return Err("continue outside loop".into());
+                };
+                if *depth != self.resources.len() {
+                    return Err("continue across a resource scope is unsupported".into());
+                }
+                jumps.push(self.code.jump(0xa7, 0));
+                return Ok(false);
+            }
             Stmt::Eval(expr) => {
-                if !matches!(expr, Expr::Call(..) | Expr::New(..)) {
+                if !matches!(expr, Expr::Call(..) | Expr::New(..) | Expr::Increment(..)) {
                     return Err("expected method call, constructor call or assignment".into());
                 }
                 match self.expr(expr)?.width() {
@@ -1233,7 +1307,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     .mark(self.locals.iter().map(|(_, t)| t.clone()).collect());
                 let end = self.condition_jumps(condition, false)?;
                 let before = std::mem::replace(&mut self.conditional, true);
-                if self.block(body)? {
+                if self.loop_body(body)? {
                     let back = self.code.jump(0xa7, 0);
                     self.code.patch_jump(back, head)?;
                 }

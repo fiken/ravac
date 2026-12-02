@@ -1087,3 +1087,36 @@ fn assignments_and_conditional_values_preserve_branch_side_effects() {
         b"empty\nx1\n2\n"
     );
 }
+
+#[test]
+fn continue_advances_the_inner_loop_and_blank_locals_require_assignment() {
+    let src = r#"package demo; public class Main {
+        public static void main(String[] args) {
+            int i = 0; int total = 0; int x;
+            while ((x = i++) < 4) {
+                int j = 0;
+                while (++j < 4) {
+                    if (j == 2) continue;
+                    total = total + x + j;
+                }
+            }
+            System.out.println(total); System.out.println(x);
+        }
+    }"#;
+    assert_eq!(compare_program("continue", src), b"28\n4\n");
+    let w = Workspace::new("unassigned");
+    let path = w.0.join("A.java");
+    fs::write(
+        &path,
+        "class A { int f(boolean b) { int x; if (b) x=1; return x; } }",
+    )
+    .unwrap();
+    let r = Command::new(env!("CARGO_BIN_EXE_ravac"))
+        .arg("-d")
+        .arg(&w.0)
+        .arg(path)
+        .output()
+        .unwrap();
+    assert!(!r.status.success());
+    assert!(String::from_utf8_lossy(&r.stderr).contains("uninitialized"));
+}

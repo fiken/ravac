@@ -18,6 +18,7 @@ SOURCES = ["no/difi/asic/" + name for name in (
     "AsicReader",
     "AsicReaderFactory",
     "AsicReaderImpl",
+    "AsicUtils",
     "AsicVerifier",
     "AsicVerifierFactory",
     "AsicWriter",

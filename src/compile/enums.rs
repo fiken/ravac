@@ -92,8 +92,10 @@ impl Context<'_, '_> {
             exits.push(default);
         }
         let before = std::mem::replace(&mut self.conditional, true);
+        let unassigned = self.finals.unassigned.clone();
         let mut falls_through = false;
         for (group, target) in groups.iter().zip(targets) {
+            self.finals.unassigned.clone_from(&unassigned);
             self.land(target.unwrap_or(default))?;
             falls_through = self.block(&group.body)?;
             if group.breaks {
@@ -105,6 +107,7 @@ impl Context<'_, '_> {
             }
         }
         self.conditional = before;
+        self.finals.unassigned = unassigned;
         self.locals.truncate(scope);
         let continues = falls_through || !exits.is_empty();
         self.land_all(exits)?;
