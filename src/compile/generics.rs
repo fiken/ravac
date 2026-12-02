@@ -118,3 +118,77 @@ pub(super) fn method_types(
         .filter(|_| params.len() == method.params.len())
         .map(|r| (params, r)))
 }
+
+fn bind_result<'a>(sig: &mut &'a str, target: &Type, vars: &mut Bindings<'a>) -> Option<()> {
+    if let Some(rest) = sig.strip_prefix('T') {
+        let (name, tail) = rest.split_once(';')?;
+        if !target.reference() || *target == Type::Wildcard {
+            return None;
+        }
+        if let Some(old) = vars.insert(name, target.clone())
+            && old != *target
+        {
+            return None;
+        }
+        *sig = tail;
+    } else if let Type::Parameterized(name, args) = target {
+        *sig = sig
+            .strip_prefix('L')?
+            .strip_prefix(name)?
+            .strip_prefix('<')?;
+        for arg in args {
+            bind_result(sig, arg, vars)?;
+        }
+        *sig = sig.strip_prefix(">;")?;
+    } else {
+        *sig = sig.strip_prefix(&target.descriptor())?;
+    }
+    Some(())
+}
+
+pub(super) fn from_target(
+    method: &Method,
+    target: &Type,
+    args: &[Expr],
+) -> Option<(Vec<Type>, Type)> {
+    let (mut formals, signature) = method
+        .binary_signature
+        .as_deref()?
+        .strip_prefix('<')?
+        .split_once('>')?;
+    let (mut parameters, mut result) = signature.strip_prefix('(')?.split_once(')')?;
+    let mut vars = Bindings::new();
+    bind_result(&mut result, target, &mut vars)?;
+    let mut formals_count = 0;
+    while !formals.is_empty() {
+        let (name, rest) = formals.split_once(':')?;
+        vars.get(name)?;
+        formals_count += 1;
+        formals = rest.strip_prefix("Ljava/lang/Object;")?;
+    }
+    if formals_count != vars.len() {
+        return None;
+    }
+    let mut params = vec![];
+    for arg in args {
+        if matches!(arg, Expr::BoundReference(..))
+            && let Some(rest) = parameters.strip_prefix('L')
+        {
+            let (name, inner) = rest.split_once('<')?;
+            if name.contains(';') {
+                return None;
+            }
+            parameters = inner;
+            let mut arguments = vec![];
+            while !parameters.starts_with('>') {
+                parameters = parameters.strip_prefix(['+', '-']).unwrap_or(parameters);
+                arguments.push(ty(&mut parameters, &vars)?);
+            }
+            parameters = parameters.strip_prefix(">;")?;
+            params.push(Type::Parameterized(name.to_owned(), arguments));
+        } else {
+            params.push(ty(&mut parameters, &vars)?);
+        }
+    }
+    parameters.is_empty().then(|| (params, target.clone()))
+}

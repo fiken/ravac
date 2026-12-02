@@ -32,11 +32,15 @@ enum Constant {
     Field(u16, u16),
     Method(u16, u16),
     InterfaceMethod(u16, u16),
+    Handle(u8, u16),
+    MethodType(u16),
+    Dynamic(u16, u16),
 }
 
 #[derive(Default)]
 pub struct Pool {
     items: Vec<Constant>,
+    bootstraps: Vec<[u16; 4]>,
     indices: HashMap<Constant, u16>,
 }
 
@@ -86,6 +90,41 @@ impl Pool {
         let (class, ty) = self.member(owner, name, descriptor);
         self.add(Constant::InterfaceMethod(class, ty))
     }
+    fn method_type(&mut self, descriptor: &str) -> u16 {
+        let desc = self.utf(descriptor);
+        self.add(Constant::MethodType(desc))
+    }
+    pub fn lambda_factory(
+        &mut self,
+        name: &str,
+        factory: &str,
+        sam: &str,
+        implementation: (u8, u16),
+        instantiated: &str,
+    ) -> Result<u16> {
+        let meta = self.method("java/lang/invoke/LambdaMetafactory", "metafactory", "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodHandle;Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/CallSite;");
+        let bootstrap = [
+            self.add(Constant::Handle(6, meta)),
+            self.method_type(sam),
+            self.add(Constant::Handle(implementation.0, implementation.1)),
+            self.method_type(instantiated),
+        ];
+        let index = self
+            .bootstraps
+            .iter()
+            .position(|entry| *entry == bootstrap)
+            .unwrap_or_else(|| {
+                self.bootstraps.push(bootstrap);
+                self.bootstraps.len() - 1
+            });
+        let name = self.utf(name);
+        let desc = self.utf(factory);
+        let ty = self.add(Constant::NameType(name, desc));
+        Ok(self.add(Constant::Dynamic(
+            u16::try_from(index).map_err(|_| "too many bootstrap methods")?,
+            ty,
+        )))
+    }
     fn write(&self, out: &mut Vec<u8>) -> Result<()> {
         count(out, self.items.len() + 1)?;
         for item in &self.items {
@@ -95,6 +134,14 @@ impl Pool {
                     let encoded = cesu8::to_java_cesu8(s);
                     count(out, encoded.len())?;
                     out.extend_from_slice(&encoded);
+                }
+                Constant::Handle(kind, index) => {
+                    out.extend([15, *kind]);
+                    u2(out, *index);
+                }
+                Constant::MethodType(index) => {
+                    out.push(16);
+                    u2(out, *index);
                 }
                 Constant::Reserved => continue,
                 Constant::Long(v) => {
@@ -116,11 +163,13 @@ impl Pool {
                 Constant::Field(a, b)
                 | Constant::Method(a, b)
                 | Constant::InterfaceMethod(a, b)
+                | Constant::Dynamic(a, b)
                 | Constant::NameType(a, b) => {
                     out.push(match item {
                         Constant::Field(..) => 9,
                         Constant::Method(..) => 10,
                         Constant::InterfaceMethod(..) => 11,
+                        Constant::Dynamic(..) => 18,
                         _ => 12,
                     });
                     u2(out, *a);
@@ -199,6 +248,10 @@ impl Code {
             self.bytes.push(kind);
         }
         Ok(())
+    }
+    pub fn invoke_dynamic(&mut self, index: u16, delta: i32) {
+        self.indexed(0xba, index, delta);
+        self.bytes.extend([0, 0]);
     }
     pub fn invoke_interface(&mut self, index: u16, params: usize, delta: i32) -> Result<()> {
         self.indexed(0xb9, index, delta);
@@ -476,6 +529,17 @@ pub fn encode(
             pool.utf("Signature"),
             index.to_be_bytes().to_vec(),
         )?;
+        n += 1;
+    }
+    if !pool.bootstraps.is_empty() {
+        let mut table = vec![];
+        count(&mut table, pool.bootstraps.len())?;
+        for [method, erased, implementation, instantiated] in &pool.bootstraps {
+            for value in [*method, 3, *erased, *implementation, *instantiated] {
+                u2(&mut table, value);
+            }
+        }
+        attribute(&mut data, pool.utf("BootstrapMethods"), table)?;
         n += 1;
     }
     u2(&mut body, n);

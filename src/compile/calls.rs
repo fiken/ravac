@@ -2,9 +2,18 @@ use super::*;
 
 pub(super) struct Candidate<'a> {
     method: &'a Method,
-    owner: &'a Class,
-    params: Vec<Type>,
+    pub(super) owner: &'a Class,
+    pub(super) params: Vec<Type>,
     pub(super) result: Type,
+}
+
+impl Candidate<'_> {
+    pub(super) fn infer_from_result(&mut self, target: &Type, args: &[Expr]) {
+        if let Some((params, result)) = generics::from_target(self.method, target, args) {
+            self.params = params;
+            self.result = result;
+        }
+    }
 }
 
 impl<'a> std::ops::Deref for Candidate<'a> {
@@ -84,8 +93,23 @@ impl<'a> Context<'a, '_> {
         let outer = std::mem::take(&mut self.code);
         let mut actual = vec![];
         let mut code = vec![];
-        for arg in args {
-            actual.push(self.expr(arg)?);
+        for (index, arg) in args.iter().enumerate() {
+            let ty = if let Expr::BoundReference(base, name) = arg {
+                let param = methods[0]
+                    .params
+                    .get(index)
+                    .ok_or("method reference needs a fixed parameter")?;
+                if methods.iter().any(|m| m.params.get(index) != Some(param)) {
+                    return Err(
+                        "method reference with competing target types is unsupported".into(),
+                    );
+                }
+                self.bound_reference(base, name, param)?;
+                param.clone()
+            } else {
+                self.expr(arg)?
+            };
+            actual.push(ty);
             code.push(std::mem::take(&mut self.code));
         }
         self.code = outer;

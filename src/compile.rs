@@ -3,6 +3,7 @@ mod conversions;
 mod enums;
 mod generics;
 mod hierarchy;
+mod references;
 mod resources;
 mod strings;
 use crate::classpath::Classes;
@@ -395,7 +396,12 @@ impl<'a, 'p> Context<'a, 'p> {
         if let Expr::Conditional(condition, yes, no) = expr {
             return self.conditional_value(condition, yes, no, ty);
         }
-        let actual = if let Expr::New(name, args, true) = expr {
+        if let Expr::BoundReference(base, name) = expr {
+            return self.bound_reference(base, name, ty);
+        }
+        let actual = if let Expr::Call(receiver, name, args) = expr {
+            self.target_call(receiver.as_deref(), name, args, Some(ty))?
+        } else if let Expr::New(name, args, true) = expr {
             let Type::Parameterized(_, target_args) = ty else {
                 return Err("diamond requires a parameterized target type".into());
             };
@@ -581,6 +587,15 @@ impl<'a, 'p> Context<'a, 'p> {
             || self.imported_field_owner(name)?.is_some())
     }
     fn call(&mut self, receiver: Option<&Expr>, name: &str, args: &[Expr]) -> Result<Type> {
+        self.target_call(receiver, name, args, None)
+    }
+    fn target_call(
+        &mut self,
+        receiver: Option<&Expr>,
+        name: &str,
+        args: &[Expr],
+        target: Option<&Type>,
+    ) -> Result<Type> {
         if let Some(Expr::Field(base, field)) = receiver
             && matches!(base.as_ref(), Expr::Name(n) if n == "System" && !self.bound_name(n)?)
             && field == "out"
@@ -643,7 +658,12 @@ impl<'a, 'p> Context<'a, 'p> {
                 (self.object(ty)?, Some(true))
             }
         };
-        let candidates = self.candidates(owner, receiver_type.as_ref(), name, args.len())?;
+        let mut candidates = self.candidates(owner, receiver_type.as_ref(), name, args.len())?;
+        if let Some(target) = target {
+            for candidate in &mut candidates {
+                candidate.infer_from_result(target, args);
+            }
+        }
         let is_static = candidates[0].flags & STATIC != 0;
         if candidates
             .iter()
@@ -796,6 +816,7 @@ impl<'a, 'p> Context<'a, 'p> {
             Expr::New(name, args, false) => Ok(Type::Object(self.construct(name, args, false)?)),
             Expr::New(_, _, true) => Err("diamond requires a target type".into()),
             Expr::Call(receiver, name, args) => self.call(receiver.as_deref(), name, args),
+            Expr::BoundReference(..) => Err("method reference requires a target interface".into()),
             Expr::Conditional(..) => Err("conditional expression requires a target type".into()),
             Expr::Increment(name, up, prefix) => {
                 let (slot, ty) = self

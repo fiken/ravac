@@ -1150,3 +1150,35 @@ fn static_imports_and_multi_catch_handle_both_exception_types() {
         b"io\nparse\n6\n2147483647\n"
     );
 }
+
+#[test]
+fn bound_references_capture_once_and_infer_the_stream_element() {
+    let src = r#"package demo;
+        import java.lang.NullPointerException;
+        import java.util.function.IntFunction;
+        import java.util.stream.IntStream;
+        import java.util.stream.Stream;
+        public class Main {
+            static int calls;
+            static Main make() { calls = calls + 1; return new Main(); }
+            String label(int n) { return "item" + n; }
+            static Stream<String> stream() {
+                return IntStream.range(3, 4).mapToObj(make()::label);
+            }
+            public static void main(String[] args) {
+                Stream<String> values = stream();
+                System.out.println(calls);
+                System.out.println(values.findFirst().get());
+                IntFunction<String> f = make()::label;
+                System.out.println(f.apply(7));
+                System.out.println(calls);
+                Main empty = null;
+                try { IntFunction<String> g = empty::label; }
+                catch (NullPointerException e) { System.out.println("null"); }
+            }
+        }"#;
+    assert_eq!(
+        compare_program("bound-reference", src),
+        b"1\nitem3\nitem7\n2\nnull\n"
+    );
+}

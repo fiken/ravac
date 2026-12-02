@@ -225,6 +225,7 @@ pub enum Stmt {
 }
 
 pub enum Expr {
+    BoundReference(Box<Expr>, String),
     Conditional(Box<Expr>, Box<Expr>, Box<Expr>),
     InstanceOf(Box<Expr>, Type),
     Increment(String, bool, bool),
@@ -375,7 +376,7 @@ fn tokens(source: &str) -> Result<Vec<(usize, &str)>> {
                 .count()
         } else if tail.starts_with("...") {
             3
-        } else if ["==", "!=", "<=", ">=", "++", "--", "&&", "||"]
+        } else if ["==", "!=", "<=", ">=", "++", "--", "&&", "||", "::"]
             .iter()
             .any(|s| tail.starts_with(s))
         {
@@ -1354,6 +1355,9 @@ impl<'a> Parser<'a> {
             } else {
                 Expr::Field(Box::new(expr), name)
             };
+        }
+        if self.take("::") {
+            expr = Expr::BoundReference(Box::new(expr), self.name()?);
         }
         if matches!(self.peek(), "++" | "--") {
             let Expr::Name(name) = expr else {

@@ -26,6 +26,7 @@ SOURCES = ["no/difi/asic/" + name for name in (
     "BCHelper",
     "CadesAsicManifest",
     "CadesAsicWriter",
+    "DomUtils",
     "InputStreamWrapper",
     "KeyStoreType",
     "ManifestVerifier",
