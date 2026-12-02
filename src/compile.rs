@@ -394,21 +394,7 @@ impl<'a> Context<'a, '_> {
             }
         };
         for exception in &selected.exceptions {
-            let mut handled = false;
-            for allowed in &self.method.exceptions {
-                if self.classes.is_subtype(exception, allowed)? {
-                    handled = true;
-                    break;
-                }
-            }
-            if !handled
-                && !self
-                    .classes
-                    .is_subtype(exception, "java/lang/RuntimeException")?
-                && !self.classes.is_subtype(exception, "java/lang/Error")?
-            {
-                return Err(format!("unhandled checked exception {exception}"));
-            }
+            self.check_exception(exception)?;
         }
         self.access(owner, selected.flags, &selected.name)?;
         if selected.params.len() > args.len() {
@@ -418,6 +404,20 @@ impl<'a> Context<'a, '_> {
             self.code.empty_array(descriptor, self.pool)?;
         }
         Ok(selected)
+    }
+    fn check_exception(&self, exception: &str) -> Result<()> {
+        for allowed in self
+            .method
+            .exceptions
+            .iter()
+            .map(String::as_str)
+            .chain(["java/lang/RuntimeException", "java/lang/Error"])
+        {
+            if self.classes.is_subtype(exception, allowed)? {
+                return Ok(());
+            }
+        }
+        Err(format!("unhandled checked exception {exception}"))
     }
     fn bound_name(&self, name: &str) -> bool {
         self.slot(name).is_some() || self.class.fields.iter().any(|f| f.name == name)
@@ -651,8 +651,67 @@ impl<'a> Context<'a, '_> {
             self.locals.iter().map(|(_, ty)| ty.clone()).collect(),
         )
     }
+    fn for_each(&mut self, ty: &Type, name: &str, iterable: &Expr, body: &[Stmt]) -> Result<()> {
+        let scope = self.locals.len();
+        let array = self.expr(iterable)?;
+        let Type::Array(descriptor) = &array else {
+            return Err("for-each currently requires an array".into());
+        };
+        let element = crate::classpath::value_type(&mut &descriptor[1..])
+            .ok_or("unsupported array element type")?;
+        expect(self.classes, &element, ty)?;
+        let array_slot = self.declare(&format!("<array:{scope}>"), &array)?;
+        self.code.local(0x3a, array_slot, -1)?;
+        let index_slot = self.declare(&format!("<index:{scope}>"), &Type::Int)?;
+        self.code.integer(0, self.pool);
+        self.code.local(0x36, index_slot, -1)?;
+        let head = self
+            .code
+            .mark(self.locals.iter().map(|(_, t)| t.clone()).collect());
+        self.code.local(0x15, index_slot, 1)?;
+        self.code.local(0x19, array_slot, 1)?;
+        self.code.op(0xbe, 0);
+        let end = self.code.jump(0xa2, -2);
+        self.code.local(0x19, array_slot, 1)?;
+        self.code.local(0x15, index_slot, 1)?;
+        self.code.op(
+            match element {
+                Type::Int => 0x2e,
+                Type::Boolean => 0x33,
+                _ => 0x32,
+            },
+            -1,
+        );
+        let item = self.declare(name, ty)?;
+        self.code
+            .local(if ty.reference() { 0x3a } else { 0x36 }, item, -1)?;
+        if self.block(body)? {
+            self.code.local(0x15, index_slot, 1)?;
+            self.code.integer(1, self.pool);
+            self.code.op(0x60, -1);
+            self.code.local(0x36, index_slot, -1)?;
+            let back = self.code.jump(0xa7, 0);
+            self.code.patch_jump(back, head)?;
+        }
+        self.locals.truncate(scope);
+        self.land(end)
+    }
     fn statement(&mut self, stmt: &Stmt) -> Result<bool> {
         match stmt {
+            Stmt::ForEach(ty, name, iterable, body) => self.for_each(ty, name, iterable, body)?,
+            Stmt::Throw(expr) => {
+                let ty = self.expr(expr)?;
+                if let Type::Object(name) = &ty {
+                    if !self.classes.is_subtype(name, "java/lang/Throwable")? {
+                        return Err(format!("cannot throw {name}"));
+                    }
+                    self.check_exception(name)?;
+                } else if ty != Type::Null {
+                    return Err("throw requires a Throwable".into());
+                }
+                self.code.op(0xbf, -1);
+                return Ok(false);
+            }
             Stmt::Local(ty, name, init) => {
                 let slot = self.declare(name, ty)?;
                 self.initializing = Some(name.clone());

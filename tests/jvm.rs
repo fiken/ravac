@@ -457,3 +457,44 @@ fn class_literals_and_array_casts_link_from_javac() {
         b"true\ntrue\ncast\n"
     );
 }
+
+#[test]
+fn enhanced_for_checks_empty_and_nonempty_arrays() {
+    let s = r#"package demo; public class Main {
+        public static void main(String[] args) {
+            int count = 0;
+            for (String arg: args) { count = count + 1; System.out.println(arg); }
+            System.out.println(count);
+            if (count == 2) throw new IllegalArgumentException("two");
+        }
+    }"#;
+    let w = Workspace::new("foreach");
+    let src = w.0.join("Main.java");
+    fs::write(&src, s).unwrap();
+    success(
+        Command::new(env!("CARGO_BIN_EXE_ravac"))
+            .arg("-d")
+            .arg(&w.0)
+            .arg(src),
+    );
+    for args in [vec![], vec!["a"], vec!["a", "b"]] {
+        let r = jdk("java")
+            .args(["-Xverify:all", "-cp"])
+            .arg(&w.0)
+            .arg("demo.Main")
+            .args(&args)
+            .output()
+            .unwrap();
+        assert_eq!(r.status.success(), args.len() != 2);
+        if args.len() == 2 {
+            assert!(String::from_utf8_lossy(&r.stderr).contains("IllegalArgumentException: two"));
+        }
+        let expected = [args.join("\n"), args.len().to_string()]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n";
+        assert_eq!(r.stdout, expected.as_bytes());
+    }
+}

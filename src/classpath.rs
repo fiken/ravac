@@ -209,7 +209,7 @@ fn text<'a>(pool: &[Slot<'a>], index: u16) -> Result<Cow<'a, str>> {
     cesu8::from_java_cesu8(s).map_err(|e| e.to_string())
 }
 
-fn value_type(desc: &mut &str) -> Option<Type> {
+pub fn value_type(desc: &mut &str) -> Option<Type> {
     if let Some(rest) = desc.strip_prefix('Z') {
         *desc = rest;
         return Some(Type::Boolean);

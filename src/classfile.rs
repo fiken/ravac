@@ -203,10 +203,18 @@ impl Code {
     }
     pub fn land(&mut self, branch: usize, locals: Vec<Type>) -> Result<()> {
         debug_assert_eq!(self.depth, 0);
-        let pos = self.bytes.len();
-        let offset =
-            i16::try_from(pos - branch).map_err(|_| "branch exceeds signed 16-bit offset")?;
+        let pos = self.mark(locals);
+        self.patch_jump(branch, pos)
+    }
+    pub fn patch_jump(&mut self, branch: usize, target: usize) -> Result<()> {
+        let offset = i16::try_from(target as i64 - branch as i64)
+            .map_err(|_| "branch exceeds signed 16-bit offset")?;
         self.bytes[branch + 1..branch + 3].copy_from_slice(&offset.to_be_bytes());
+        Ok(())
+    }
+    pub fn mark(&mut self, locals: Vec<Type>) -> usize {
+        debug_assert_eq!(self.depth, 0);
+        let pos = self.bytes.len();
         self.frames
             .entry(pos)
             .and_modify(|frame| {
@@ -218,7 +226,7 @@ impl Code {
                 frame.truncate(common);
             })
             .or_insert(locals);
-        Ok(())
+        pos
     }
     fn attribute(self, pool: &mut Pool) -> Result<Vec<u8>> {
         if self.bytes.len() > 65535 {

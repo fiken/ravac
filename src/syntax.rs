@@ -63,6 +63,9 @@ pub struct Class {
 
 impl Class {
     pub fn qualify(&self, name: &str) -> String {
+        if name.contains('/') {
+            return name.into();
+        }
         if let Some(binary) = self.imports.get(name) {
             return binary.clone();
         }
@@ -106,6 +109,8 @@ impl Method {
 }
 
 pub enum Stmt {
+    ForEach(Type, String, Expr, Vec<Stmt>),
+    Throw(Expr),
     Local(Type, String, Expr),
     Assign(Expr, Expr),
     Eval(Expr),
@@ -257,7 +262,7 @@ fn tokens(source: &str) -> Result<Vec<(usize, &str)>> {
             .any(|s| tail.starts_with(s))
         {
             2
-        } else if b"(){}[];.,=+-*/%<>@".contains(&byte) {
+        } else if b"(){}[];:.,=+-*/%<>@".contains(&byte) {
             1
         } else {
             return Err(format!(
@@ -394,7 +399,17 @@ impl<'a> Parser<'a> {
             return target.clone();
         }
         match name {
-            "String" | "Object" | "Class" | "Override" | "Boolean" | "Integer" | "Long"
+            "String"
+            | "Object"
+            | "Class"
+            | "Override"
+            | "Boolean"
+            | "Integer"
+            | "Long"
+            | "IllegalArgumentException"
+            | "Exception"
+            | "IllegalStateException"
+            | "RuntimeException"
             | "Throwable" => format!("java/lang/{name}"),
             _ => format!("{}{name}", self.package),
         }
@@ -755,6 +770,20 @@ impl<'a> Parser<'a> {
         if self.peek() == "{" {
             return Ok(Stmt::Block(self.block()?));
         }
+        if self.take("throw") {
+            let exception = self.expr(0)?;
+            self.need(";")?;
+            return Ok(Stmt::Throw(exception));
+        }
+        if self.take("for") {
+            self.need("(")?;
+            let ty = self.ty()?;
+            let name = self.name()?;
+            self.need(":")?;
+            let iterable = self.expr(0)?;
+            self.need(")")?;
+            return Ok(Stmt::ForEach(ty, name, iterable, self.arm()?));
+        }
         if self.take("if") {
             self.need("(")?;
             let lhs = self.expr(0)?;
@@ -876,7 +905,7 @@ impl<'a> Parser<'a> {
         } else if self.take("null") {
             Expr::Null
         } else if self.take("new") {
-            let name = self.name()?;
+            let name = self.type_name()?;
             let diamond = self.take("<");
             if diamond {
                 self.need(">")?;
