@@ -602,3 +602,50 @@ fn super_arguments_precede_instance_initializers() {
         assert!(!r.status.success(), "{body}");
     }
 }
+
+#[test]
+fn interface_calls_dispatch_to_overrides_and_super_calls_to_base() {
+    let w = Workspace::new("interfaces");
+    let mut files = vec![];
+    for (name, source) in [
+        ("Top", "public interface Top { int get(); }"),
+        ("Child", "public interface Child extends Top {}"),
+        (
+            "Base",
+            "public abstract class Base { public int get() { return 4; } }",
+        ),
+        (
+            "Main",
+            r#"public class Main extends Base implements Child {
+            public int get() { return super.get() * 2; }
+            public static void main(String[] args) { Child c = new Main(); System.out.println(c.get()); }
+        }"#,
+        ),
+    ] {
+        let file = w.0.join(format!("{name}.java"));
+        fs::write(&file, format!("package demo; {source}")).unwrap();
+        files.push(file);
+    }
+    for (mut cmd, dir) in [
+        (jdk("javac"), "jdk"),
+        (Command::new(env!("CARGO_BIN_EXE_ravac")), "ours"),
+    ] {
+        let out = w.0.join(dir);
+        fs::create_dir(&out).unwrap();
+        success(cmd.arg("-d").arg(&out).args(&files));
+        assert_eq!(execute(&out).stdout, b"8\n");
+    }
+    fs::write(
+        files.last().unwrap(),
+        "package demo; public class Main implements Child {}",
+    )
+    .unwrap();
+    let error = Command::new(env!("CARGO_BIN_EXE_ravac"))
+        .arg("-d")
+        .arg(w.0.join("ours"))
+        .args(&files)
+        .output()
+        .unwrap();
+    assert!(!error.status.success());
+    assert!(String::from_utf8_lossy(&error.stderr).contains("must implement"));
+}

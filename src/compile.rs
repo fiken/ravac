@@ -1,4 +1,5 @@
 mod enums;
+mod hierarchy;
 use crate::classpath::Classes;
 use std::collections::HashSet;
 
@@ -102,42 +103,6 @@ fn expect(classes: &Classes<'_>, actual: &Type, wanted: &Type) -> Result<()> {
     Ok(())
 }
 
-fn overrides_method(
-    class: &Class,
-    supers: &[&Class],
-    method: &Method,
-    classes: &Classes<'_>,
-) -> Result<bool> {
-    if method.flags & (PRIVATE | STATIC) != 0 {
-        return Ok(false);
-    }
-    let matches = |parent: &Class| {
-        parent.methods.iter().any(|m| {
-            m.name == method.name
-                && m.descriptor() == method.descriptor()
-                && m.flags & (PRIVATE | FINAL | STATIC) == 0
-        })
-    };
-    if supers.iter().any(|parent| matches(parent)) {
-        return Ok(true);
-    }
-    let mut interfaces: Vec<_> = std::iter::once(class)
-        .chain(supers.iter().copied())
-        .flat_map(|parent| &parent.interfaces)
-        .collect();
-    let mut seen = HashSet::new();
-    while let Some(name) = interfaces.pop() {
-        if seen.insert(name) {
-            let interface = classes.get(name)?;
-            if matches(interface) {
-                return Ok(true);
-            }
-            interfaces.extend(&interface.interfaces);
-        }
-    }
-    Ok(false)
-}
-
 pub fn compile(class: &Class, classes: &Classes<'_>) -> Result<Vec<u8>> {
     let supers = classes.superclasses(&class.name)?;
     if let Some(parent) = supers.first()
@@ -145,6 +110,8 @@ pub fn compile(class: &Class, classes: &Classes<'_>) -> Result<Vec<u8>> {
     {
         return Err(format!("invalid superclass {}", parent.name));
     }
+    let interfaces = hierarchy::interfaces(class, &supers, classes)?;
+    hierarchy::check_implementations(class, &supers, &interfaces)?;
     let mut pool = Pool::default();
     let mut methods = vec![];
     for field in &class.fields {
@@ -161,7 +128,18 @@ pub fn compile(class: &Class, classes: &Classes<'_>) -> Result<Vec<u8>> {
             && method.params.is_empty()
             && method.ret == Type::Object("java/lang/String".into())
             && method.flags & (PUBLIC | STATIC) == PUBLIC;
-        if method.overrides && !object_string && !overrides_method(class, &supers, method, classes)?
+        if method.overrides
+            && !object_string
+            && !(method.flags & (STATIC | PRIVATE) == 0
+                && supers
+                    .iter()
+                    .chain(&interfaces)
+                    .flat_map(|c| &c.methods)
+                    .any(|m| {
+                        m.name == method.name
+                            && m.descriptor() == method.descriptor()
+                            && m.flags & (PRIVATE | FINAL | STATIC) == 0
+                    }))
         {
             return Err(format!(
                 "{} does not override a supported superclass method",
@@ -203,7 +181,7 @@ struct Context<'a, 'p> {
 }
 
 impl<'a> Context<'a, '_> {
-    fn compile_method(mut self) -> Result<Code> {
+    fn compile_method(mut self) -> Result<Option<Code>> {
         let method = self.method;
         check_type(&method.ret, self.classes)?;
         if method.flags & STATIC == 0 {
@@ -214,6 +192,9 @@ impl<'a> Context<'a, '_> {
         }
         if self.locals.len() > 255 {
             return Err("too many method parameters".into());
+        }
+        if method.flags & ABSTRACT != 0 {
+            return Ok(None);
         }
         let mut body = method.body.as_slice();
         if method.name == "<init>" {
@@ -264,7 +245,7 @@ impl<'a> Context<'a, '_> {
             self.check_finals()?;
             self.code.op(0xb1, 0);
         }
-        Ok(self.code)
+        Ok(Some(self.code))
     }
     fn check_finals(&self) -> Result<()> {
         if self.method.name == "<init>" {
@@ -395,15 +376,38 @@ impl<'a> Context<'a, '_> {
         Ok(())
     }
     fn candidates(&self, owner: &'a Class, name: &str, arity: usize) -> Result<Vec<&'a Method>> {
-        let methods: Vec<_> = owner
-            .methods
-            .iter()
-            .filter(|m| {
-                m.name == name
-                    && (m.params.len() == arity
-                        || (m.flags & 0x0080 != 0 && m.params.len() == arity + 1))
-            })
-            .collect();
+        let mut owners = vec![owner];
+        if name != "<init>" {
+            let supers = self.classes.superclasses(&owner.name)?;
+            let interfaces = hierarchy::interfaces(owner, &supers, self.classes)?;
+            owners.extend(supers);
+            owners.extend(interfaces);
+        }
+        let mut methods = vec![];
+        let mut seen = HashSet::new();
+        for declaring in owners {
+            for method in declaring.methods.iter().filter(|m| m.name == name) {
+                if method.flags & 0x0040 != 0
+                    || (method.params.len() != arity
+                        && !(method.flags & 0x0080 != 0 && method.params.len() == arity + 1))
+                {
+                    continue;
+                }
+                if declaring.name != owner.name
+                    && (method.flags & PRIVATE != 0
+                        || (declaring.flags & INTERFACE != 0 && method.flags & STATIC != 0)
+                        || (method.flags & (PUBLIC | PROTECTED) == 0
+                            && declaring.name.rsplit_once('/').map(|p| p.0)
+                                != owner.name.rsplit_once('/').map(|p| p.0)))
+                {
+                    continue;
+                }
+                let signature: Vec<_> = method.params.iter().map(|(_, t)| t.descriptor()).collect();
+                if seen.insert(signature) {
+                    methods.push(method);
+                }
+            }
+        }
         if methods.is_empty() {
             return Err(format!(
                 "no method '{}.{name}' with {arity} supported parameters",
@@ -542,7 +546,16 @@ impl<'a> Context<'a, '_> {
             self.code.indexed(0xb6, println, -2);
             return Ok(Type::Void);
         }
+        let super_call = matches!(receiver, Some(Expr::Super));
         let (owner, has_instance) = match receiver {
+            Some(Expr::Super) => {
+                self.load_this()?;
+                (
+                    self.classes
+                        .get(self.class.parent.as_deref().ok_or("no superclass")?)?,
+                    Some(true),
+                )
+            }
             None => (self.class, None),
             Some(Expr::Name(n)) if !self.bound_name(n)? => (self.named_class(n)?, Some(false)),
             Some(expr) => {
@@ -571,7 +584,10 @@ impl<'a> Context<'a, '_> {
             _ => {}
         }
         let method = self.select(owner, &candidates, args)?;
-        let interface = owner.flags & 0x0200 != 0;
+        if super_call && method.flags & ABSTRACT != 0 {
+            return Err(format!("cannot call abstract superclass method {name}"));
+        }
+        let interface = owner.flags & INTERFACE != 0;
         let index = if interface {
             self.pool
                 .interface_method(&owner.name, name, &method.descriptor())
@@ -585,8 +601,17 @@ impl<'a> Context<'a, '_> {
             self.code
                 .invoke_interface(index, method.params.len(), delta)?;
         } else {
-            self.code
-                .indexed(if is_static { 0xb8 } else { 0xb6 }, index, delta);
+            self.code.indexed(
+                if is_static {
+                    0xb8
+                } else if super_call {
+                    0xb7
+                } else {
+                    0xb6
+                },
+                index,
+                delta,
+            );
         }
         Ok(method.ret.clone())
     }
@@ -652,6 +677,7 @@ impl<'a> Context<'a, '_> {
                 self.code.indexed(0x13, constant, 1);
                 Ok(Type::Object("java/lang/String".into()))
             }
+            Expr::Super => Err("super requires a method call".into()),
             Expr::This => self.load_this(),
             Expr::Name(name) => {
                 if self.initializing.as_ref() == Some(name) {

@@ -295,7 +295,7 @@ fn signature(data: &mut Vec<u8>, pool: &mut Pool, sig: String, descriptor: &str)
 pub fn encode(
     class: &Class,
     mut pool: Pool,
-    methods: Vec<Code>,
+    methods: Vec<Option<Code>>,
     classes: &Classes<'_>,
 ) -> Result<Vec<u8>> {
     let mut body = vec![];
@@ -310,7 +310,10 @@ pub fn encode(
         &mut body,
         class.parent.as_ref().map_or(0, |name| pool.class(name)),
     );
-    u2(&mut body, 0);
+    count(&mut body, class.interfaces.len())?;
+    for interface in &class.interfaces {
+        u2(&mut body, pool.class(interface));
+    }
     count(&mut body, class.fields.len())?;
     for field in &class.fields {
         u2(&mut body, field.flags);
@@ -335,9 +338,14 @@ pub fn encode(
         let params: String = method.params.iter().map(|(_, t)| t.signature()).collect();
         let sig = format!("({params}){}", method.ret.signature());
         let n = n + signature(&mut data, &mut pool, sig, &method.descriptor())?;
-        u2(&mut body, 1 + n + u16::from(!method.exceptions.is_empty()));
+        u2(
+            &mut body,
+            u16::from(code.is_some()) + n + u16::from(!method.exceptions.is_empty()),
+        );
         body.extend(data);
-        attribute(&mut body, pool.utf("Code"), code.attribute(&mut pool)?)?;
+        if let Some(code) = code {
+            attribute(&mut body, pool.utf("Code"), code.attribute(&mut pool)?)?;
+        }
         if !method.exceptions.is_empty() {
             let mut list = vec![];
             count(&mut list, method.exceptions.len())?;

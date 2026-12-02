@@ -48,6 +48,8 @@ pub const PRIVATE: u16 = 2;
 pub const PROTECTED: u16 = 4;
 pub const STATIC: u16 = 8;
 pub const FINAL: u16 = 16;
+pub const INTERFACE: u16 = 0x0200;
+pub const ABSTRACT: u16 = 0x0400;
 pub const ENUM: u16 = 0x4000;
 
 pub struct Class {
@@ -135,6 +137,7 @@ pub enum Expr {
     String(String),
     Name(String),
     This,
+    Super,
     Null,
     New(String, Vec<Expr>, bool),
     Field(Box<Expr>, String),
@@ -578,12 +581,18 @@ impl<'a> Parser<'a> {
             self.pos += 1;
             flags |= flag;
         }
-        let is_enum = self.take("enum");
+        let is_interface = self.take("interface");
+        let is_enum = !is_interface && self.take("enum");
         if is_enum {
             if flags & !PUBLIC != 0 {
                 return Err("invalid enum modifiers".into());
             }
             flags |= ENUM | FINAL;
+        } else if is_interface {
+            if flags & FINAL != 0 {
+                return Err("an interface cannot be final".into());
+            }
+            flags |= INTERFACE | ABSTRACT;
         } else {
             self.need("class")?;
         }
@@ -593,17 +602,34 @@ impl<'a> Parser<'a> {
         }
         let parent = if is_enum {
             "java/lang/Enum".into()
-        } else if self.take("extends") {
+        } else if !is_interface && self.take("extends") {
             self.type_name()?
         } else {
             "java/lang/Object".into()
         };
+        let mut interfaces = vec![];
+        if self.take(if is_interface {
+            "extends"
+        } else {
+            "implements"
+        }) {
+            loop {
+                let name = self.type_name()?;
+                if interfaces.contains(&name) {
+                    return Err(format!("duplicate interface {name}"));
+                }
+                interfaces.push(name);
+                if !self.take(",") {
+                    break;
+                }
+            }
+        }
         let mut class = Class {
             annotations,
             signature: None,
             definition: None,
             parent: Some(parent),
-            interfaces: vec![],
+            interfaces,
             name: format!("{}{simple}", self.package),
             flags,
             imports: self.imports.clone(),
@@ -637,6 +663,7 @@ impl<'a> Parser<'a> {
                     "public" => PUBLIC,
                     "private" => PRIVATE,
                     "protected" => PROTECTED,
+                    "abstract" => ABSTRACT,
                     "static" => STATIC,
                     "final" => FINAL,
                     _ => break,
@@ -653,8 +680,8 @@ impl<'a> Parser<'a> {
             let constructor = self.peek() == simple && self.words[self.pos + 1].1 == "(";
             let (ty, name) = if constructor {
                 self.pos += 1;
-                if flags & (STATIC | FINAL) != 0 {
-                    return Err("static or final constructor".into());
+                if is_interface || flags & (STATIC | FINAL | ABSTRACT) != 0 {
+                    return Err("invalid constructor declaration".into());
                 }
                 (Type::Void, "<init>".into())
             } else {
@@ -666,6 +693,9 @@ impl<'a> Parser<'a> {
                 (ty, self.name()?)
             };
             if self.peek() == ";" || self.peek() == "=" {
+                if is_interface || flags & ABSTRACT != 0 {
+                    return Err("unsupported interface or abstract field".into());
+                }
                 if ty == Type::Void || override_method {
                     return Err("expected field with a value type".into());
                 }
@@ -735,6 +765,21 @@ impl<'a> Parser<'a> {
             )) {
                 return Err(format!("duplicate method '{name}'"));
             }
+            if is_interface {
+                if flags & (PRIVATE | STATIC | PROTECTED | FINAL) != 0 {
+                    return Err("only public abstract interface methods are supported".into());
+                }
+                flags |= PUBLIC | ABSTRACT;
+            }
+            let body = if flags & ABSTRACT != 0 {
+                if class.flags & ABSTRACT == 0 || flags & (STATIC | PRIVATE | FINAL) != 0 {
+                    return Err("invalid abstract method".into());
+                }
+                self.need(";")?;
+                vec![]
+            } else {
+                self.block()?
+            };
             class.methods.push(Method {
                 annotations,
                 overrides: override_method,
@@ -743,13 +788,13 @@ impl<'a> Parser<'a> {
                 flags,
                 params,
                 ret: ty,
-                body: self.block()?,
+                body,
             });
         }
         if !self.peek().is_empty() {
             return Err("expected one class per source file".into());
         }
-        if !class.methods.iter().any(|m| m.name == "<init>") {
+        if !is_interface && !class.methods.iter().any(|m| m.name == "<init>") {
             class.methods.push(Method {
                 annotations: vec![],
                 overrides: false,
@@ -800,7 +845,8 @@ impl<'a> Parser<'a> {
         if self.peek() == "{" {
             return Ok(Stmt::Block(self.block()?));
         }
-        if self.take("super") {
+        if self.peek() == "super" && self.words[self.pos + 1].1 == "(" {
+            self.pos += 1;
             let args = self.args()?;
             self.need(";")?;
             return Ok(Stmt::Super(args));
@@ -955,6 +1001,8 @@ impl<'a> Parser<'a> {
             self.need(".")?;
             self.need("class")?;
             Expr::ClassLiteral(ty)
+        } else if self.take("super") {
+            Expr::Super
         } else if self.take("this") {
             Expr::This
         } else if self
