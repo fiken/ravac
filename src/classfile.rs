@@ -2,7 +2,7 @@ mod annotations;
 use crate::classpath::Classes;
 use std::collections::{BTreeMap, HashMap};
 
-use crate::syntax::{Class, Result, Type};
+use crate::syntax::{Class, Literal, Result, Type};
 
 fn u2(out: &mut Vec<u8>, value: u16) {
     out.extend(value.to_be_bytes());
@@ -368,7 +368,20 @@ pub fn encode(
             field.ty.signature(),
             &field.ty.descriptor(),
         )?;
-        u2(&mut body, n);
+        if let Some(value) = field.constant.get() {
+            let index = match value {
+                Literal::Int(i) => pool.int(*i),
+                Literal::String(s) => pool.string(s),
+            };
+            attribute(
+                &mut data,
+                pool.utf("ConstantValue"),
+                index.to_be_bytes().to_vec(),
+            )?;
+            u2(&mut body, n + 1);
+        } else {
+            u2(&mut body, n);
+        }
         body.extend(data);
     }
     count(&mut body, methods.len())?;

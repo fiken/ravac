@@ -94,7 +94,7 @@ pub(super) fn lower(
             flags: PUBLIC | STATIC | FINAL | ENUM,
             ty: own.clone(),
             initializer: None,
-            constant: None,
+            constant: Default::default(),
             annotations: c.annotations,
         });
         init.push(Stmt::InitStatic(c.name.clone(), Expr::EnumNew(args)));
@@ -106,7 +106,7 @@ pub(super) fn lower(
         flags: PRIVATE | STATIC | FINAL | 0x1000,
         ty: array.clone(),
         initializer: None,
-        constant: None,
+        constant: Default::default(),
         annotations: vec![],
     });
     class.fields = fields;

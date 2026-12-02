@@ -4,6 +4,7 @@ mod hierarchy;
 mod strings;
 use crate::classpath::Classes;
 use std::collections::HashSet;
+pub use strings::resolve_constants;
 
 use crate::classfile::{self, Code, Pool};
 use crate::syntax::*;
@@ -157,19 +158,7 @@ pub fn compile(class: &Class, classes: &Classes<'_>) -> Result<Vec<u8>> {
                 method.name
             ));
         }
-        let context = Context {
-            class,
-            classes,
-            method,
-            locals: vec![],
-            initializing: None,
-            before_super: false,
-            catches: vec![],
-            finals: FinalAssignments::default(),
-            conditional: false,
-            pool: &mut pool,
-            code: Code::default(),
-        };
+        let context = Context::new(class, classes, method, &mut pool);
         methods.push(
             context
                 .compile_method()
@@ -202,6 +191,7 @@ struct Context<'a, 'p> {
     method: &'a Method,
     locals: Vec<(String, Type)>,
     initializing: Option<String>,
+    initializing_field: Option<&'a Field>,
     before_super: bool,
     catches: Vec<String>,
     finals: FinalAssignments,
@@ -210,7 +200,29 @@ struct Context<'a, 'p> {
     code: Code,
 }
 
-impl<'a> Context<'a, '_> {
+impl<'a, 'p> Context<'a, 'p> {
+    fn new(
+        class: &'a Class,
+        classes: &'a Classes<'a>,
+        method: &'a Method,
+        pool: &'p mut Pool,
+    ) -> Self {
+        Self {
+            class,
+            classes,
+            method,
+            locals: vec![],
+            initializing: None,
+            initializing_field: None,
+            before_super: false,
+            catches: vec![],
+            finals: FinalAssignments::default(),
+            conditional: false,
+            pool,
+            code: Code::default(),
+        }
+    }
+
     fn compile_method(mut self) -> Result<Option<Code>> {
         let method = self.method;
         check_type(&method.ret, self.classes)?;
@@ -287,6 +299,7 @@ impl<'a> Context<'a, '_> {
     }
     fn initializes_final(&self, f: &Field) -> bool {
         f.flags & FINAL != 0
+            && f.constant.get().is_none()
             && f.initializer.is_none()
             && match self.method.name.as_str() {
                 "<init>" => f.flags & STATIC == 0,
@@ -373,8 +386,24 @@ impl<'a> Context<'a, '_> {
         let index = self.pool.field(&owner.name, name, &field.ty.descriptor());
         Ok((index, field))
     }
+    fn check_forward_read(&self, field: &Field) -> Result<()> {
+        if let Some(initializer) = self.initializing_field
+            && self
+                .class
+                .fields
+                .iter()
+                .skip_while(|f| !std::ptr::eq(*f, initializer))
+                .any(|f| std::ptr::eq(f, field))
+        {
+            return Err(format!("illegal forward reference to {}", field.name));
+        }
+        Ok(())
+    }
     fn read_field(&mut self, receiver: Option<&Expr>, name: &str) -> Result<Type> {
         let (index, field) = self.field_access(receiver, name)?;
+        if receiver.is_none() {
+            self.check_forward_read(field)?;
+        }
         if self.initializes_final(field)
             && self.class.fields.iter().any(|f| std::ptr::eq(f, field))
             && field.initializer.is_none()
@@ -383,7 +412,7 @@ impl<'a> Context<'a, '_> {
         {
             return Err(format!("uninitialized final field {name}"));
         }
-        if let Some(value) = &field.constant
+        if let Some(value) = field.constant.get()
             && field.flags & STATIC != 0
         {
             match value {
@@ -894,10 +923,15 @@ impl<'a> Context<'a, '_> {
             }
             Stmt::InitStatic(name, expr) => {
                 let (index, field) = self.field_access(None, name)?;
+                if field.constant.get().is_some() {
+                    return Ok(true);
+                }
                 if field.flags & FINAL != 0 && self.finals.possible.contains(name) {
                     return Err(format!("cannot assign final field '{name}' twice"));
                 }
+                self.initializing_field = Some(field);
                 self.checked_expr(expr, &field.ty)?;
+                self.initializing_field = None;
                 if field.flags & FINAL != 0 {
                     self.finals.record(name);
                 }

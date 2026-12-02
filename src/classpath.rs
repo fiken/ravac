@@ -428,7 +428,7 @@ fn decode(bytes: &[u8], expected: &str) -> Result<Class> {
                         name: name.into_owned(),
                         flags,
                         ty,
-                        constant,
+                        constant: constant.map(std::cell::OnceCell::from).unwrap_or_default(),
                     });
                 }
             }

@@ -791,3 +791,69 @@ fn blank_static_finals_are_assigned_on_every_path() {
         assert!(!status.status.success(), "{body}");
     }
 }
+
+#[test]
+fn javac_inlines_ravac_constants_without_initializing_the_owner() {
+    let w = Workspace::new("constant-fields");
+    let a = w.0.join("A.java");
+    let b = w.0.join("B.java");
+    let main = w.0.join("Client.java");
+    fs::write(
+        &a,
+        r#"public class A {
+        public static final int VALUE = B.BASE + 2;
+        public static final boolean ON = true;
+        public static final String LABEL = "item" + VALUE;
+        public static final String DYNAMIC = build();
+        static String build() { System.out.println("init"); return LABEL; }
+    }"#,
+    )
+    .unwrap();
+    fs::write(&b, "public class B { public static final int BASE = 5; }").unwrap();
+    let out = w.0.join("classes");
+    success(
+        Command::new(env!("CARGO_BIN_EXE_ravac"))
+            .arg("-d")
+            .arg(&out)
+            .arg(&a)
+            .arg(&b),
+    );
+    fs::write(
+        &main,
+        r#"public class Client { public static void main(String[] args) {
+        switch(7) { case A.VALUE: System.out.println(A.ON + ":" + A.LABEL); }
+        System.out.println(A.DYNAMIC);
+    } }"#,
+    )
+    .unwrap();
+    success(
+        jdk("javac")
+            .arg("-cp")
+            .arg(&out)
+            .arg("-d")
+            .arg(&out)
+            .arg(main),
+    );
+    assert_eq!(
+        success(
+            jdk("java")
+                .args(["-Xverify:all", "-cp"])
+                .arg(&out)
+                .arg("Client")
+        )
+        .stdout,
+        b"true:item7\ninit\nitem7\n"
+    );
+    fs::write(
+        &a,
+        "class A { static final int F = G; static final int G = 7; }",
+    )
+    .unwrap();
+    let error = Command::new(env!("CARGO_BIN_EXE_ravac"))
+        .arg("-d")
+        .arg(&out)
+        .arg(a)
+        .output()
+        .unwrap();
+    assert!(!error.status.success());
+}

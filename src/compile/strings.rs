@@ -19,6 +19,56 @@ impl std::fmt::Display for Constant {
     }
 }
 
+pub fn resolve_constants(units: &[Class], classes: &Classes<'_>) -> Result<()> {
+    let mut pending = vec![];
+    for class in units {
+        let Some(init) = class.methods.iter().find(|m| m.name == "<clinit>") else {
+            continue;
+        };
+        for stmt in &init.body {
+            if let Stmt::InitStatic(name, expr) = stmt {
+                let field = class.fields.iter().find(|f| &f.name == name).unwrap();
+                if field.flags & FINAL != 0
+                    && (matches!(field.ty, Type::Int | Type::Boolean)
+                        || matches!(&field.ty, Type::Object(s) if s == STRING))
+                {
+                    pending.push((class, init, field, expr));
+                }
+            }
+        }
+    }
+    loop {
+        let size = pending.len();
+        let mut unresolved = Vec::new();
+        for (class, init, field, expr) in pending {
+            let mut pool = Pool::default();
+            let mut context = Context::new(class, classes, init, &mut pool);
+            context.initializing_field = Some(field);
+            let Some(value) = context.constant(expr)? else {
+                unresolved.push((class, init, field, expr));
+                continue;
+            };
+            let value = match (&field.ty, value) {
+                (Type::Int, Constant::Int(n)) => Literal::Int(n),
+                (Type::Boolean, Constant::Bool(b)) => Literal::Int(i32::from(b)),
+                (Type::Object(s), Constant::Text(t)) if s == STRING => Literal::String(t),
+                _ => {
+                    return Err(format!(
+                        "invalid constant initializer for {}.{}",
+                        class.name, field.name
+                    ));
+                }
+            };
+            let _ = field.constant.set(value);
+        }
+        if unresolved.len() == size || unresolved.is_empty() {
+            break;
+        }
+        pending = unresolved;
+    }
+    Ok(())
+}
+
 impl Context<'_, '_> {
     fn constant(&self, expr: &Expr) -> Result<Option<Constant>> {
         use Constant::*;
@@ -60,8 +110,11 @@ impl Context<'_, '_> {
                 };
                 if let Some((owner, field)) = self.find_field(owner, name)?
                     && field.flags & (STATIC | FINAL) == STATIC | FINAL
-                    && let Some(value) = &field.constant
+                    && let Some(value) = field.constant.get()
                 {
+                    if matches!(expr, Expr::Name(_)) {
+                        self.check_forward_read(field)?;
+                    }
                     self.access(owner, field.flags, name)?;
                     Ok(Some(match value {
                         Literal::String(s) => Text(s.clone()),

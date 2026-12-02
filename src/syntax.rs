@@ -136,7 +136,7 @@ pub enum Literal {
 pub struct Field {
     pub initializer: Option<Expr>,
     pub annotations: Vec<Annotation>,
-    pub constant: Option<Literal>,
+    pub constant: std::cell::OnceCell<Literal>,
     pub name: String,
     pub ty: Type,
     pub flags: u16,
@@ -800,12 +800,6 @@ impl<'a> Parser<'a> {
                 if ty == Type::Void || override_method {
                     return Err("expected field with a value type".into());
                 }
-                if flags & (STATIC | FINAL) == STATIC | FINAL
-                    && self.peek() == "="
-                    && (!ty.reference() || ty == Type::Object("java/lang/String".into()))
-                {
-                    return Err("static final primitive/string constants and blank static finals are unsupported".into());
-                }
                 if flags & (STATIC | FINAL) == FINAL
                     && self.peek() == "="
                     && (!ty.reference() || ty == Type::Object("java/lang/String".into()))
@@ -831,7 +825,7 @@ impl<'a> Parser<'a> {
                     name,
                     ty,
                     flags,
-                    constant: None,
+                    constant: Default::default(),
                 });
                 continue;
             }

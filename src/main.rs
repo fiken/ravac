@@ -85,6 +85,7 @@ fn run() -> Result<()> {
         units.push(class);
     }
     let classes = libraries.bind(&units)?;
+    compile::resolve_constants(&units, &classes)?;
     let mut files = vec![];
     for (class, path) in units.iter().zip(&inputs) {
         let bytes = compile::compile(class, &classes)
