@@ -8,7 +8,7 @@ import tempfile
 from compile import REVISION
 
 ROOT = Path(__file__).resolve().parents[1]
-SOURCES = ["no/difi/asic/MimeType"]
+SOURCES = ["no/difi/asic/MimeType", "no/difi/asic/InputStreamWrapper"]
 
 
 def verify(repo, ravac):

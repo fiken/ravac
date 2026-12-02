@@ -23,10 +23,13 @@ impl Type {
 
 pub const PUBLIC: u16 = 1;
 pub const PRIVATE: u16 = 2;
+pub const PROTECTED: u16 = 4;
 pub const STATIC: u16 = 8;
 pub const FINAL: u16 = 16;
 
 pub struct Class {
+    pub parent: Option<String>,
+    pub interfaces: Vec<String>,
     pub name: String,
     pub flags: u16,
     pub imports: HashMap<String, String>,
@@ -59,6 +62,8 @@ pub struct Field {
 }
 
 pub struct Method {
+    pub overrides: bool,
+    pub exceptions: Vec<String>,
     pub name: String,
     pub flags: u16,
     pub params: Vec<(String, Type)>,
@@ -294,13 +299,15 @@ impl<'a> Parser<'a> {
             self.need("]")?;
             return Ok(Type::StringArray);
         }
+        Ok(Type::Object(self.type_name()?))
+    }
+    fn type_name(&mut self) -> Result<String> {
         let name = self.name()?;
-        Ok(Type::Object(
-            self.imports
-                .get(&name)
-                .cloned()
-                .unwrap_or_else(|| format!("{}{name}", self.package)),
-        ))
+        Ok(self
+            .imports
+            .get(&name)
+            .cloned()
+            .unwrap_or_else(|| format!("{}{name}", self.package)))
     }
     fn class(&mut self) -> Result<Class> {
         if self.take("package") {
@@ -334,7 +341,14 @@ impl<'a> Parser<'a> {
         if matches!(simple.as_str(), "System" | "String" | "Object") {
             return Err(format!("unsupported class name '{simple}'"));
         }
+        let parent = if self.take("extends") {
+            self.type_name()?
+        } else {
+            "java/lang/Object".into()
+        };
         let mut class = Class {
+            parent: Some(parent),
+            interfaces: vec![],
             name: format!("{}{simple}", self.package),
             flags,
             imports: self.imports.clone(),
@@ -355,12 +369,14 @@ impl<'a> Parser<'a> {
                 let flag = match self.peek() {
                     "public" => PUBLIC,
                     "private" => PRIVATE,
+                    "protected" => PROTECTED,
                     "static" => STATIC,
                     "final" => FINAL,
                     _ => break,
                 };
                 if flags & flag != 0
-                    || (flag & (PUBLIC | PRIVATE) != 0 && flags & (PUBLIC | PRIVATE) != 0)
+                    || (flag & (PUBLIC | PRIVATE | PROTECTED) != 0
+                        && flags & (PUBLIC | PRIVATE | PROTECTED) != 0)
                 {
                     return Err("conflicting member modifiers".into());
                 }
@@ -424,13 +440,14 @@ impl<'a> Parser<'a> {
                     self.need(",")?;
                 }
             }
-            if override_method
-                && !(name == "toString"
-                    && params.is_empty()
-                    && ty == Type::Object("java/lang/String".into())
-                    && flags & (STATIC | PRIVATE | PUBLIC) == PUBLIC)
-            {
-                return Err(format!("unsupported @Override on {name}"));
+            let mut exceptions = vec![];
+            if self.take("throws") {
+                loop {
+                    exceptions.push(self.type_name()?);
+                    if !self.take(",") {
+                        break;
+                    }
+                }
             }
             if !methods.insert((
                 name.clone(),
@@ -442,6 +459,8 @@ impl<'a> Parser<'a> {
                 return Err(format!("duplicate method '{name}'"));
             }
             class.methods.push(Method {
+                overrides: override_method,
+                exceptions,
                 name,
                 flags,
                 params,
@@ -454,6 +473,8 @@ impl<'a> Parser<'a> {
         }
         if !static_init.is_empty() {
             class.methods.push(Method {
+                overrides: false,
+                exceptions: vec![],
                 name: "<clinit>".into(),
                 flags: STATIC,
                 params: vec![],
@@ -463,6 +484,8 @@ impl<'a> Parser<'a> {
         }
         if !class.methods.iter().any(|m| m.name == "<init>") {
             class.methods.push(Method {
+                overrides: false,
+                exceptions: vec![],
                 name: "<init>".into(),
                 flags,
                 params: vec![],

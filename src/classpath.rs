@@ -1,6 +1,6 @@
 use std::borrow::Cow;
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
@@ -73,6 +73,41 @@ impl<'a> Classes<'a> {
             loaded: FrozenMap::new(),
             entries: RefCell::new(entries),
         })
+    }
+
+    pub fn is_subtype(&self, source: &str, target: &str) -> Result<bool> {
+        let mut pending = vec![source];
+        let mut visited = HashSet::new();
+        while let Some(name) = pending.pop() {
+            if name == target || target == "java/lang/Object" {
+                return Ok(true);
+            }
+            if name == "java/lang/Object" || !visited.insert(name) {
+                continue;
+            }
+            let class = self.get(name)?;
+            pending.extend(class.parent.as_deref());
+            pending.extend(class.interfaces.iter().map(String::as_str));
+        }
+        Ok(false)
+    }
+
+    pub fn superclasses(&self, name: &str) -> Result<Vec<&Class>> {
+        let mut result = vec![];
+        let mut seen = HashSet::from([name]);
+        let mut parent = self.get(name)?.parent.as_deref();
+        while let Some(name) = parent {
+            if name == "java/lang/Object" {
+                break;
+            }
+            if !seen.insert(name) {
+                return Err(format!("cyclic superclass {name}"));
+            }
+            let class = self.get(name)?;
+            result.push(class);
+            parent = class.parent.as_deref();
+        }
+        Ok(result)
     }
 
     pub fn get(&self, name: &str) -> Result<&Class> {
@@ -214,18 +249,29 @@ fn decode(bytes: &[u8], expected: &str) -> Result<Class> {
     r.bytes(4)?;
     let pool = pool(&mut r)?;
     let flags = r.u2()?;
-    let Some(Slot::Class(index)) = pool.get(usize::from(r.u2()?)) else {
-        return Err("invalid class index".into());
+    let class_name = |i: u16| -> Result<String> {
+        let Some(Slot::Class(index)) = pool.get(usize::from(i)) else {
+            return Err("invalid class index".into());
+        };
+        Ok(text(&pool, *index)?.into_owned())
     };
-    let name = text(&pool, *index)?;
+    let name = class_name(r.u2()?)?;
     if name != expected {
         return Err(format!("file declares '{name}'"));
     }
-    r.u2()?;
-    let interfaces = usize::from(r.u2()?);
-    r.bytes(interfaces * 2)?;
+    let super_index = r.u2()?;
+    let parent = if super_index == 0 {
+        None
+    } else {
+        Some(class_name(super_index)?)
+    };
+    let interfaces = (0..r.u2()?)
+        .map(|_| class_name(r.u2()?))
+        .collect::<Result<_>>()?;
     let mut class = Class {
-        name: name.into_owned(),
+        name,
+        parent,
+        interfaces,
         flags,
         imports: HashMap::new(),
         fields: vec![],
@@ -237,11 +283,18 @@ fn decode(bytes: &[u8], expected: &str) -> Result<Class> {
             let name = text(&pool, r.u2()?)?;
             let descriptor = text(&pool, r.u2()?)?;
             let mut constant = None;
+            let mut exceptions = vec![];
             for _ in 0..r.u2()? {
                 let attribute = r.u2()?;
                 let length = r.u4()? as usize;
                 let data = r.bytes(length)?;
-                if !is_method && text(&pool, attribute)? == "ConstantValue" {
+                let attr = text(&pool, attribute)?;
+                if is_method && attr == "Exceptions" {
+                    let mut list = Reader(data);
+                    for _ in 0..list.u2()? {
+                        exceptions.push(class_name(list.u2()?)?);
+                    }
+                } else if !is_method && attr == "ConstantValue" {
                     let index = usize::from(Reader(data).u2()?);
                     constant = match pool.get(index) {
                         Some(Slot::String(i)) => {
@@ -255,6 +308,8 @@ fn decode(bytes: &[u8], expected: &str) -> Result<Class> {
             if is_method {
                 if let Some((params, ret)) = method_types(&descriptor) {
                     class.methods.push(Method {
+                        overrides: false,
+                        exceptions,
                         name: name.into_owned(),
                         flags,
                         params,

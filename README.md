@@ -15,7 +15,7 @@ Programmet skriver `18` og `5` på hver sin linje. `Main` oppretter en `Worker` 
 - Klasser i samme pakke, instansfelt, konstruktører med implisitt `super()`, statiske metoder og instansmetoder.
 - `int`, referanser til innsendte klasser, `void` og `String`/`String[]` i eksempelvis `main`.
 - Initialiserte lokale variabler, tilordning, heltallsaritmetikk, `return` og `if`/`else` med heltallssammenligning.
-- Standardbibliotekkallet `System.out.println` støtter heltall og strenger. Enkelttypeimporter, statiske felt og overlasting med eksakte argumenttyper støttes. Arv og generics ligger utenfor denne versjonen.
+- Standardbibliotekkallet `System.out.println` støtter heltall og strenger. Enkelttypeimporter, statiske felt og overlasting med referansetyper støttes. Underklasser kan bruke implisitt superkonstruktør, overstyre metoder og deklarere kontrollerte unntak. Generics ligger utenfor denne versjonen.
 
 ## Verifisering
 

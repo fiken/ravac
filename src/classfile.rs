@@ -251,7 +251,10 @@ pub fn encode(class: &Class, mut pool: Pool, methods: Vec<Code>) -> Result<Vec<u
     let mut body = vec![];
     u2(&mut body, class.flags | 0x20); // ACC_SUPER
     u2(&mut body, pool.class(&class.name));
-    u2(&mut body, pool.class("java/lang/Object"));
+    u2(
+        &mut body,
+        class.parent.as_ref().map_or(0, |name| pool.class(name)),
+    );
     u2(&mut body, 0);
     count(&mut body, class.fields.len())?;
     for field in &class.fields {
@@ -265,8 +268,16 @@ pub fn encode(class: &Class, mut pool: Pool, methods: Vec<Code>) -> Result<Vec<u
         u2(&mut body, method.flags);
         u2(&mut body, pool.utf(&method.name));
         u2(&mut body, pool.utf(&method.descriptor()));
-        u2(&mut body, 1);
+        u2(&mut body, 1 + u16::from(!method.exceptions.is_empty()));
         attribute(&mut body, pool.utf("Code"), code.attribute(&mut pool)?)?;
+        if !method.exceptions.is_empty() {
+            let mut list = vec![];
+            count(&mut list, method.exceptions.len())?;
+            for name in &method.exceptions {
+                u2(&mut list, pool.class(name));
+            }
+            attribute(&mut body, pool.utf("Exceptions"), list)?;
+        }
     }
     u2(&mut body, 0);
     let mut result = vec![0xca, 0xfe, 0xba, 0xbe, 0, 0, 0, 65];

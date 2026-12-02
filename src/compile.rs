@@ -12,8 +12,22 @@ fn check_type(ty: &Type, classes: &Classes<'_>) -> Result<()> {
     Ok(())
 }
 
-fn expect(actual: &Type, wanted: &Type) -> Result<()> {
-    if actual != wanted {
+fn assignable(classes: &Classes<'_>, actual: &Type, wanted: &Type) -> Result<bool> {
+    if actual == wanted {
+        return Ok(true);
+    }
+    match (actual, wanted) {
+        (Type::Object(source), Type::Object(target)) => classes.is_subtype(source, target),
+        (Type::StringArray, Type::Object(target)) => Ok(matches!(
+            target.as_str(),
+            "java/lang/Object" | "java/lang/Cloneable" | "java/io/Serializable"
+        )),
+        _ => Ok(false),
+    }
+}
+
+fn expect(classes: &Classes<'_>, actual: &Type, wanted: &Type) -> Result<()> {
+    if !assignable(classes, actual, wanted)? {
         return Err(format!(
             "expected {}, found {}",
             wanted.descriptor(),
@@ -24,12 +38,44 @@ fn expect(actual: &Type, wanted: &Type) -> Result<()> {
 }
 
 pub fn compile(class: &Class, classes: &Classes<'_>) -> Result<Vec<u8>> {
+    let supers = classes.superclasses(&class.name)?;
+    if let Some(parent) = supers.first()
+        && parent.flags & (FINAL | 0x0200) != 0
+    {
+        return Err(format!("invalid superclass {}", parent.name));
+    }
     let mut pool = Pool::default();
     let mut methods = vec![];
     for field in &class.fields {
         check_type(&field.ty, classes)?;
     }
     for method in &class.methods {
+        for exception in &method.exceptions {
+            classes.get(exception)?;
+            if !classes.is_subtype(exception, "java/lang/Throwable")? {
+                return Err(format!("{exception} is not throwable"));
+            }
+        }
+        let object_string = method.name == "toString"
+            && method.params.is_empty()
+            && method.ret == Type::Object("java/lang/String".into())
+            && method.flags & (PUBLIC | STATIC) == PUBLIC;
+        if method.overrides
+            && !object_string
+            && !supers.iter().any(|parent| {
+                parent.methods.iter().any(|m| {
+                    m.name == method.name
+                        && m.descriptor() == method.descriptor()
+                        && m.flags & (PRIVATE | FINAL | STATIC) == 0
+                        && method.flags & (PRIVATE | STATIC) == 0
+                })
+            })
+        {
+            return Err(format!(
+                "{} does not override a supported superclass method",
+                method.name
+            ));
+        }
         let context = Context {
             class,
             classes,
@@ -73,7 +119,13 @@ impl<'a> Context<'a, '_> {
         }
         if method.name == "<init>" {
             self.load_this()?;
-            let init = self.pool.method("java/lang/Object", "<init>", "()V");
+            let parent = self.class.parent.as_deref().unwrap();
+            if parent != "java/lang/Object" {
+                let owner = self.classes.get(parent)?;
+                let candidates = self.candidates(owner, "<init>", 0)?;
+                self.select(owner, &candidates, &[])?;
+            }
+            let init = self.pool.method(parent, "<init>", "()V");
             self.code.indexed(0xb7, init, -1);
         }
         if self.block(&method.body)? {
@@ -109,7 +161,7 @@ impl<'a> Context<'a, '_> {
         Ok(Type::Object(self.class.name.clone()))
     }
     fn checked_expr(&mut self, expr: &Expr, ty: &Type) -> Result<()> {
-        expect(&self.expr(expr)?, ty)
+        expect(self.classes, &self.expr(expr)?, ty)
     }
     fn object(&self, ty: Type) -> Result<&'a Class> {
         if let Type::Object(name) = ty {
@@ -167,6 +219,9 @@ impl<'a> Context<'a, '_> {
         if flags & PRIVATE != 0 && owner.name != self.class.name {
             return Err(format!("'{}.{name}' is private", owner.name));
         }
+        if flags & PROTECTED != 0 && self.classes.is_subtype(&self.class.name, &owner.name)? {
+            return Ok(());
+        }
         if flags & PUBLIC == 0
             && owner.name.rsplit_once('/').map(|p| p.0)
                 != self.class.name.rsplit_once('/').map(|p| p.0)
@@ -199,31 +254,69 @@ impl<'a> Context<'a, '_> {
             .iter()
             .map(|arg| self.expr(arg))
             .collect::<Result<_>>()?;
-        let mut matches = methods
-            .iter()
-            .copied()
-            .filter(|m| m.params.iter().map(|(_, t)| t).eq(&actual));
-        let selected = match (matches.next(), matches.next()) {
-            (Some(found), None) => found,
-            (None, _) if methods.len() == 1 => {
-                for ((_, expected), got) in methods[0].params.iter().zip(&actual) {
-                    expect(got, expected)?;
+        let mut applicable = vec![];
+        for method in methods {
+            let mut valid = true;
+            for ((_, expected), got) in method.params.iter().zip(&actual) {
+                if !assignable(self.classes, got, expected)? {
+                    valid = false;
+                    break;
                 }
-                unreachable!()
             }
-            (None, _) => {
-                return Err(format!(
-                    "no exact overload for '{}.{}' with {actual:?}",
-                    owner.name, methods[0].name
-                ));
+            if valid {
+                applicable.push(*method);
+            }
+        }
+        let mut best = vec![];
+        for candidate in &applicable {
+            let mut specific = true;
+            for other in &applicable {
+                for ((_, a), (_, b)) in candidate.params.iter().zip(&other.params) {
+                    if !assignable(self.classes, a, b)? {
+                        specific = false;
+                        break;
+                    }
+                }
+                if !specific {
+                    break;
+                }
+            }
+            if specific {
+                best.push(*candidate);
+            }
+        }
+        let selected = match best.as_slice() {
+            [method] => *method,
+            [] if methods.len() == 1 => {
+                for ((_, expected), got) in methods[0].params.iter().zip(&actual) {
+                    expect(self.classes, got, expected)?;
+                }
+                return Err(format!("no applicable overload of {}", methods[0].name));
             }
             _ => {
                 return Err(format!(
-                    "ambiguous overload for '{}.{}'",
+                    "no unique overload of '{}.{}' for {actual:?}",
                     owner.name, methods[0].name
                 ));
             }
         };
+        for exception in &selected.exceptions {
+            let mut handled = false;
+            for allowed in &self.method.exceptions {
+                if self.classes.is_subtype(exception, allowed)? {
+                    handled = true;
+                    break;
+                }
+            }
+            if !handled
+                && !self
+                    .classes
+                    .is_subtype(exception, "java/lang/RuntimeException")?
+                && !self.classes.is_subtype(exception, "java/lang/Error")?
+            {
+                return Err(format!("unhandled checked exception {exception}"));
+            }
+        }
         self.access(owner, selected.flags, &selected.name)?;
         Ok(selected)
     }
