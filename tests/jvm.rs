@@ -1890,3 +1890,28 @@ fn switch_expressions_match_javac_on_the_verified_jvm() {
         b"27\n5\n5000000000\nnull\nmandag\nhi8andre\n52\n"
     );
 }
+
+#[test]
+fn inferred_loop_variables_and_nested_breaks_match_javac() {
+    let source = r#"package demo;
+        import java.util.List;
+        class Main {
+            static long twice(long n) { return n + n; }
+            public static void main(String[] args) {
+                var items = List.of("abc", "first", "last");
+                var sum = 0;
+                for (var item : items) {
+                    switch (item) {
+                        case "abc": if (sum == 0) break; return;
+                        default: sum += item.length();
+                    }
+                    if (sum > 0) break;
+                }
+                int[] numbers = { 3, 4 };
+                for (var n : numbers) sum += n;
+                var boxed = Long.valueOf(sum);
+                System.out.println(twice(boxed == null ? 0 : boxed));
+            }
+        }"#;
+    assert_eq!(compare_program("inferred-loop-break", source), b"24\n");
+}

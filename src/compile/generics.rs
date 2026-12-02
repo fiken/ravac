@@ -181,7 +181,11 @@ pub(super) fn from_target(
     parameters.is_empty().then(|| (params, target.clone()))
 }
 
-pub(super) fn from_arguments(method: &Method, actual: &[Type]) -> Option<(Vec<Type>, Type)> {
+pub(super) fn from_arguments(
+    classes: &Classes<'_>,
+    method: &Method,
+    actual: &[Type],
+) -> Option<(Vec<Type>, Type)> {
     let (mut formals, signature) = method
         .binary_signature
         .as_deref()?
@@ -192,7 +196,18 @@ pub(super) fn from_arguments(method: &Method, actual: &[Type]) -> Option<(Vec<Ty
     let mut rest = parameters;
     for (index, arg) in actual.iter().enumerate() {
         let mut next = rest;
-        if bind_result(&mut next, arg, &mut vars).is_some() {
+        let projection = if let Some(formal) = rest.strip_prefix('L')
+            && let Some(end) = formal.find(['<', ';'])
+            && formal.as_bytes()[end] == b'<'
+            && matches!(arg, Type::Parameterized(owner, _) if owner != &formal[..end])
+        {
+            as_super(classes, arg, &formal[..end]).ok()?
+        } else {
+            None
+        };
+        let mut inferred = vars.clone();
+        if bind_result(&mut next, projection.as_ref().unwrap_or(arg), &mut inferred).is_some() {
+            vars = inferred;
             rest = next;
         } else if method.flags & VARARGS != 0
             && index + 1 == method.params.len()

@@ -157,7 +157,7 @@ impl<'a> Context<'a, '_> {
         }
         self.code = outer;
         for method in methods.iter_mut() {
-            if let Some((params, result)) = generics::from_arguments(method, &actual)
+            if let Some((params, result)) = generics::from_arguments(self.classes, method, &actual)
                 && method.result == method.ret
             {
                 method.params = params;

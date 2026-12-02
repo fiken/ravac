@@ -296,7 +296,6 @@ pub struct SwitchGroup {
     pub labels: Vec<CaseLabel>,
     pub body: Vec<Stmt>,
     pub arrow: bool,
-    pub breaks: bool,
 }
 
 pub enum Stmt {
@@ -311,8 +310,10 @@ pub enum Stmt {
     EnumValues(String),
     EnumValueOf,
     RecordObjectMethod,
-    ForEach(Type, String, Expr, Vec<Stmt>),
+    ForEach(Option<Type>, String, Expr, Vec<Stmt>),
     Throw(Expr),
+    InferredLocal(String, Expr),
+    Break,
     Local(Type, String, Option<Expr>),
     Continue,
     Assign(Expr, Expr),
@@ -372,6 +373,28 @@ pub enum Expr {
     Call(Option<Box<Expr>>, String, Vec<Expr>),
     Neg(Box<Expr>),
     Binary(Box<Expr>, char, Box<Expr>),
+}
+
+impl Expr {
+    pub fn branches(&self) -> bool {
+        match self {
+            Self::Switch(_)
+            | Self::Conditional(..)
+            | Self::Compare(..)
+            | Self::And(..)
+            | Self::Or(..) => true,
+            Self::Call(receiver, _, args) => {
+                receiver.as_deref().is_some_and(Self::branches) || args.iter().any(Self::branches)
+            }
+            Self::New(_, args, _) | Self::TypedNew(_, args) => args.iter().any(Self::branches),
+            Self::ReferenceCast(_, value)
+            | Self::Field(value, _)
+            | Self::Neg(value)
+            | Self::Not(value) => value.branches(),
+            Self::Binary(lhs, _, rhs) | Self::Index(lhs, rhs) => lhs.branches() || rhs.branches(),
+            _ => false,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -1449,7 +1472,10 @@ impl<'a> Parser<'a> {
             return self.block();
         }
         let stmt = self.statement()?;
-        if matches!(stmt, Stmt::Local(..) | Stmt::Locals(..)) {
+        if matches!(
+            stmt,
+            Stmt::Local(..) | Stmt::InferredLocal(..) | Stmt::Locals(..)
+        ) {
             return Err("local declaration requires a block".into());
         }
         Ok(vec![stmt])
@@ -1534,15 +1560,22 @@ impl<'a> Parser<'a> {
         if self.take("for") {
             self.need("(")?;
             let mut scoped = vec![];
-            if self.local_declaration_start() {
-                let ty = self.ty()?;
+            if self.peek() == "var" || self.local_declaration_start() {
+                let ty = if self.take("var") {
+                    None
+                } else {
+                    Some(self.ty()?)
+                };
                 let name = self.name()?;
                 if self.take(":") {
                     let iterable = self.expr(0)?;
                     self.need(")")?;
                     return Ok(Stmt::ForEach(ty, name, iterable, self.arm()?));
                 }
-                scoped.push(self.local_declarations(ty, name)?);
+                scoped.push(match ty {
+                    Some(ty) => self.local_declarations(ty, name)?,
+                    None => self.inferred_local(name)?,
+                });
             } else if self.peek() != ";" {
                 scoped.extend(self.statement_expressions()?);
             }
@@ -1579,6 +1612,10 @@ impl<'a> Parser<'a> {
             };
             return Ok(Stmt::If(condition, yes, no));
         }
+        if self.take("break") {
+            self.need(";")?;
+            return Ok(Stmt::Break);
+        }
         if self.take("continue") {
             self.need(";")?;
             return Ok(Stmt::Continue);
@@ -1591,7 +1628,10 @@ impl<'a> Parser<'a> {
             self.need(";")?;
             return Ok(Stmt::Return(Some(expr)));
         }
-        let stmt = if self.local_declaration_start() {
+        let stmt = if self.take("var") {
+            let name = self.name()?;
+            self.inferred_local(name)?
+        } else if self.local_declaration_start() {
             let ty = self.ty()?;
             let name = self.name()?;
             self.local_declarations(ty, name)?
@@ -1609,6 +1649,10 @@ impl<'a> Parser<'a> {
         ) || identifier(self.peek())
             && (matches!(after, [(_, "["), (_, "]"), ..] | [(_, "<"), ..])
                 || identifier(after[0].1))
+    }
+    fn inferred_local(&mut self, name: String) -> Result<Stmt> {
+        self.need("=")?;
+        Ok(Stmt::InferredLocal(name, self.expr(0)?))
     }
     fn local_declarations(&mut self, ty: Type, mut name: String) -> Result<Stmt> {
         let mut locals = vec![];

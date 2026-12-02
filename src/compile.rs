@@ -221,6 +221,13 @@ impl<'a> Member<'a> {
     }
 }
 
+struct BreakTarget {
+    exits: Vec<usize>,
+    finals: Option<FinalAssignments>,
+    resources: usize,
+    yields: usize,
+}
+
 struct Context<'a, 'p> {
     class: &'a Class,
     classes: &'a Classes<'a>,
@@ -232,6 +239,7 @@ struct Context<'a, 'p> {
     resources: Vec<resources::Cleanup>,
     loops: Vec<(usize, Vec<usize>)>,
     yields: Vec<switches::YieldTarget>,
+    breaks: Vec<BreakTarget>,
     catches: Vec<String>,
     final_catch_params: HashSet<String>,
     protected_writes: Vec<HashSet<String>>,
@@ -262,6 +270,7 @@ impl<'a, 'p> Context<'a, 'p> {
             resources: vec![],
             loops: vec![],
             yields: vec![],
+            breaks: vec![],
             catches: vec![],
             final_catch_params: HashSet::new(),
             protected_writes: vec![],
@@ -719,17 +728,22 @@ impl<'a, 'p> Context<'a, 'p> {
                 .pool
                 .field("java/lang/System", "out", "Ljava/io/PrintStream;");
             self.code.indexed(0xb2, out, 1);
-            let ty = if matches!(arg, Expr::Compare(..) | Expr::And(..) | Expr::Or(..)) {
+            let ty = if arg.branches() {
                 let slot = self.local_slots();
                 let stream = Type::Object("java/io/PrintStream".into());
                 self.code.store(slot, &stream)?;
                 self.locals
                     .push(("<println receiver>".into(), stream.clone()));
-                self.checked_expr(arg, &Type::Boolean)?;
+                let result = self.expr(arg)?;
                 self.code.load(slot, &stream)?;
-                self.code.op(0x5f, 0);
+                if result.width() == 2 {
+                    self.code.op(0x5b, 1);
+                    self.code.op(0x57, -1);
+                } else {
+                    self.code.op(0x5f, 0);
+                }
                 self.locals.pop();
-                Type::Boolean
+                result
             } else {
                 self.expr(arg)?
             };
@@ -815,7 +829,41 @@ impl<'a, 'p> Context<'a, 'p> {
             }
             _ => {}
         }
+        let scope = self.locals.len();
+        let saved;
+        let args = if args.iter().any(Expr::branches)
+            && candidates
+                .iter()
+                .all(|m| m.flags & VARARGS == 0 && m.params == candidates[0].params)
+        {
+            let receiver = if is_static {
+                None
+            } else {
+                let ty = receiver_type
+                    .clone()
+                    .unwrap_or_else(|| Type::Object(self.class.name.clone()));
+                let slot = self.declare(&format!("<call-receiver:{scope}>"), &ty)?;
+                self.code.store(slot, &ty)?;
+                Some((slot, ty))
+            };
+            let mut names = vec![];
+            for (arg, ty) in args.iter().zip(&candidates[0].params) {
+                self.checked_expr(arg, ty)?;
+                let name = format!("<call-arg:{}>", self.locals.len());
+                let slot = self.declare(&name, ty)?;
+                self.code.store(slot, ty)?;
+                names.push(Expr::Name(name));
+            }
+            if let Some((slot, ty)) = receiver {
+                self.code.load(slot, &ty)?;
+            }
+            saved = names;
+            saved.as_slice()
+        } else {
+            args
+        };
         let method = self.select(owner, &mut candidates, args)?;
+        self.locals.truncate(scope);
         if super_call && method.flags & ABSTRACT != 0 {
             return Err(format!("cannot call abstract superclass method {name}"));
         }
@@ -1021,7 +1069,7 @@ impl<'a, 'p> Context<'a, 'p> {
             Expr::Lambda(_) | Expr::MethodReference(..) => {
                 Err("method reference requires a target interface".into())
             }
-            Expr::Conditional(..) => Err("conditional expression requires a target type".into()),
+            Expr::Conditional(c, y, n) => self.conditional_value(c, y, n, None),
             Expr::Compound(name, op, rhs) => self.compound(name, *op, rhs),
             Expr::Increment(place, up, prefix) => self.increment(place, *up, *prefix),
             Expr::Assign(lhs, rhs) => self.assignment(lhs, rhs, true),
@@ -1271,7 +1319,30 @@ impl<'a, 'p> Context<'a, 'p> {
             self.locals.iter().map(|(_, ty)| ty.clone()).collect(),
         )
     }
+    fn push_break_target(&mut self) {
+        self.breaks.push(BreakTarget {
+            exits: vec![],
+            finals: None,
+            resources: self.resources.len(),
+            yields: self.yields.len(),
+        });
+    }
+    fn finish_break_target(&mut self, falls: bool) -> Result<bool> {
+        let target = self.breaks.pop().unwrap();
+        self.land_all(target.exits)?;
+        if let Some(state) = target.finals {
+            if falls {
+                self.finals.merge(state);
+            } else {
+                self.finals = state;
+            }
+            Ok(true)
+        } else {
+            Ok(falls)
+        }
+    }
     fn loop_body(&mut self, body: &[Stmt]) -> Result<bool> {
+        self.push_break_target();
         self.loops.push((self.resources.len(), vec![]));
         let unassigned = self.finals.unassigned.clone();
         let falls = self.block(body)?;
@@ -1281,14 +1352,21 @@ impl<'a, 'p> Context<'a, 'p> {
         self.land_all(jumps)?;
         Ok(continues)
     }
-    fn for_each(&mut self, ty: &Type, name: &str, iterable: &Expr, body: &[Stmt]) -> Result<()> {
+    fn for_each(
+        &mut self,
+        declared: Option<&Type>,
+        name: &str,
+        iterable: &Expr,
+        body: &[Stmt],
+    ) -> Result<()> {
         let scope = self.locals.len();
         let array = self.expr(iterable)?;
         let Type::Array(descriptor) = &array else {
-            return self.for_each_iterable(&array, ty, name, body);
+            return self.for_each_iterable(&array, declared, name, body);
         };
         let element = crate::classpath::value_type(&mut &descriptor[1..])
             .ok_or("unsupported array element type")?;
+        let ty = declared.unwrap_or(&element);
         expect(self.classes, &element, ty)?;
         let array_slot = self.declare(&format!("<array:{scope}>"), &array)?;
         self.code.local(0x3a, array_slot, -1)?;
@@ -1317,12 +1395,14 @@ impl<'a, 'p> Context<'a, 'p> {
             self.code.patch_jump(back, head)?;
         }
         self.locals.truncate(scope);
-        self.land(end)
+        self.land(end)?;
+        self.finish_break_target(true)?;
+        Ok(())
     }
     fn for_each_iterable(
         &mut self,
         collection: &Type,
-        ty: &Type,
+        declared: Option<&Type>,
         name: &str,
         body: &[Stmt],
     ) -> Result<()> {
@@ -1333,6 +1413,7 @@ impl<'a, 'p> Context<'a, 'p> {
             Some(Type::Object(_)) => Type::Object("java/lang/Object".into()),
             _ => return Err("for-each requires an array or Iterable".into()),
         };
+        let ty = declared.unwrap_or(&element);
         expect(self.classes, &element, ty)?;
         let scope = self.locals.len();
         let iterator = Type::Object("java/util/Iterator".into());
@@ -1366,7 +1447,9 @@ impl<'a, 'p> Context<'a, 'p> {
             self.code.patch_jump(back, head)?;
         }
         self.locals.truncate(scope);
-        self.land(end)
+        self.land(end)?;
+        self.finish_break_target(true)?;
+        Ok(())
     }
     fn condition_with_binding(&mut self, condition: &Expr) -> Result<Vec<usize>> {
         let Expr::InstanceOf(value, ty, Some(name)) = condition else {
@@ -1624,7 +1707,7 @@ impl<'a, 'p> Context<'a, 'p> {
             }
             Stmt::ForEach(ty, name, iterable, body) => {
                 let before = std::mem::replace(&mut self.conditional, true);
-                self.for_each(ty, name, iterable, body)?;
+                self.for_each(ty.as_ref(), name, iterable, body)?;
                 self.conditional = before;
             }
             Stmt::Throw(expr) => {
@@ -1644,6 +1727,32 @@ impl<'a, 'p> Context<'a, 'p> {
                 for local in locals {
                     self.statement(local)?;
                 }
+            }
+            Stmt::InferredLocal(name, expr) => {
+                self.initializing = Some(name.clone());
+                let ty = self.expr(expr)?;
+                self.initializing = None;
+                if matches!(ty, Type::Null | Type::Void) {
+                    return Err("var requires a concrete value type".into());
+                }
+                let slot = self.declare(name, &ty)?;
+                self.code.store(slot, &ty)?;
+            }
+            Stmt::Break => {
+                let target = self
+                    .breaks
+                    .last_mut()
+                    .ok_or("break outside loop or switch")?;
+                if target.resources != self.resources.len() || target.yields != self.yields.len() {
+                    return Err("break across cleanup or switch expression is unsupported".into());
+                }
+                if let Some(state) = &mut target.finals {
+                    state.merge(self.finals.clone());
+                } else {
+                    target.finals = Some(self.finals.clone());
+                }
+                target.exits.push(self.code.jump(0xa7, 0));
+                return Ok(false);
             }
             Stmt::Local(ty, name, init) => {
                 if let Some(init) = init {
@@ -1755,7 +1864,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 }
                 self.conditional = before;
                 self.land_all(end)?;
-                return Ok(condition.is_some());
+                return self.finish_break_target(condition.is_some());
             }
             Stmt::If(condition, yes, no) => {
                 let scope = self.locals.len();

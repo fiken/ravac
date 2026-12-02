@@ -262,6 +262,9 @@ impl Context<'_, '_> {
         let slot = self.declare(&format!("<switch:{scope}>"), &ty)?;
         self.code.store(slot, &ty)?;
         let dispatch = self.switch_dispatch(switch, slot, &ty)?;
+        if !expression {
+            self.push_break_target();
+        }
         if expression {
             if !dispatch.exhaustive {
                 return Err("switch expression is not exhaustive".into());
@@ -296,10 +299,7 @@ impl Context<'_, '_> {
             }
             falls = self.block(&group.body)?;
             self.locals.truncate(scope + 1);
-            if group.breaks && !falls {
-                return Err("unreachable break".into());
-            }
-            if falls && (group.arrow || group.breaks) {
+            if falls && group.arrow {
                 if expression {
                     return Err("switch arm can finish without yielding a value".into());
                 }
@@ -352,7 +352,7 @@ impl Context<'_, '_> {
             self.land_all(exits)?;
             let continues = joined.is_some();
             self.finals = joined.unwrap_or(initial);
-            Ok((None, continues))
+            Ok((None, self.finish_break_target(continues)?))
         }
     }
 }

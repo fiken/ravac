@@ -41,7 +41,6 @@ impl Parser<'_> {
                 return Err("mixed switch label styles".into());
             }
             let mut body = vec![];
-            let mut breaks = false;
             if arrow {
                 if self.peek() == "{" {
                     body = self.block()?;
@@ -58,22 +57,14 @@ impl Parser<'_> {
                 }
             } else {
                 self.need(":")?;
-                while !matches!(self.peek(), "case" | "default" | "break" | "}") {
+                while !matches!(self.peek(), "case" | "default" | "}") {
                     body.push(self.statement()?);
-                }
-                breaks = self.take("break");
-                if breaks {
-                    if expression {
-                        return Err("break cannot exit a switch expression".into());
-                    }
-                    self.need(";")?;
                 }
             }
             groups.push(SwitchGroup {
                 labels,
                 body,
                 arrow,
-                breaks,
             });
         }
         Ok(Switch { selector, groups })
