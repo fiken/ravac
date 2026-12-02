@@ -769,6 +769,15 @@ impl<'a> Parser<'a> {
                 flags |= flag;
                 self.pos += 1;
             }
+            if self.peek() == "{"
+                && flags == STATIC
+                && !is_interface
+                && annotations.is_empty()
+                && !override_method
+            {
+                static_init.push(Stmt::Block(self.block()?));
+                continue;
+            }
             let constructor = self.peek() == simple && self.words[self.pos + 1].1 == "(";
             let (ty, name) = if constructor {
                 self.pos += 1;
@@ -792,9 +801,8 @@ impl<'a> Parser<'a> {
                     return Err("expected field with a value type".into());
                 }
                 if flags & (STATIC | FINAL) == STATIC | FINAL
-                    && (self.peek() != "="
-                        || !ty.reference()
-                        || ty == Type::Object("java/lang/String".into()))
+                    && self.peek() == "="
+                    && (!ty.reference() || ty == Type::Object("java/lang/String".into()))
                 {
                     return Err("static final primitive/string constants and blank static finals are unsupported".into());
                 }
@@ -907,7 +915,12 @@ impl<'a> Parser<'a> {
         if is_enum {
             enums::lower(&mut class, constants, &mut static_init)?;
         }
-        if !static_init.is_empty() {
+        if !static_init.is_empty()
+            || class
+                .fields
+                .iter()
+                .any(|f| f.flags & (STATIC | FINAL) == STATIC | FINAL)
+        {
             class.methods.push(Method {
                 annotations: vec![],
                 overrides: false,

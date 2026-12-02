@@ -760,3 +760,34 @@ fn typed_handlers_match_javac_on_normal_throw_and_rethrow_paths() {
         }"#;
     assert_eq!(compare_program("catch", s), b"file\n8\nio\n7\n2\n");
 }
+
+#[test]
+fn blank_static_finals_are_assigned_on_every_path() {
+    let s = r#"package demo; public class Main {
+        static final int result;
+        static int seed = seed();
+        static int seed() { return 6; }
+        static { int x = seed + 2; if (seed == 6) result = x; else result = 9; }
+        static int snapshot = result;
+        public static void main(String[] args) { System.out.println(snapshot); }
+    }"#;
+    assert_eq!(compare_program("static-block", s), b"8\n");
+    let w = Workspace::new("invalid-static");
+    let file = w.0.join("A.java");
+    for body in [
+        "",
+        "if (cond()) f = 1;",
+        "if (cond()) f = 1; f = 2;",
+        "f = f;",
+        "return;",
+    ] {
+        fs::write(&file, format!("class A {{ static final int f; static boolean cond() {{ return true; }} static {{ {body} }} }}")).unwrap();
+        let status = Command::new(env!("CARGO_BIN_EXE_ravac"))
+            .arg("-d")
+            .arg(&w.0)
+            .arg(&file)
+            .output()
+            .unwrap();
+        assert!(!status.status.success(), "{body}");
+    }
+}

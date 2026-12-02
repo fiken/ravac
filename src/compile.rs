@@ -165,7 +165,7 @@ pub fn compile(class: &Class, classes: &Classes<'_>) -> Result<Vec<u8>> {
             initializing: None,
             before_super: false,
             catches: vec![],
-            final_fields: HashSet::new(),
+            finals: FinalAssignments::default(),
             conditional: false,
             pool: &mut pool,
             code: Code::default(),
@@ -179,6 +179,23 @@ pub fn compile(class: &Class, classes: &Classes<'_>) -> Result<Vec<u8>> {
     classfile::encode(class, pool, methods, classes)
 }
 
+#[derive(Clone, Default)]
+struct FinalAssignments {
+    definite: HashSet<String>,
+    possible: HashSet<String>,
+}
+
+impl FinalAssignments {
+    fn record(&mut self, name: &str) {
+        self.definite.insert(name.into());
+        self.possible.insert(name.into());
+    }
+    fn merge(&mut self, other: Self) {
+        self.definite.retain(|f| other.definite.contains(f));
+        self.possible.extend(other.possible);
+    }
+}
+
 struct Context<'a, 'p> {
     class: &'a Class,
     classes: &'a Classes<'a>,
@@ -187,7 +204,7 @@ struct Context<'a, 'p> {
     initializing: Option<String>,
     before_super: bool,
     catches: Vec<String>,
-    final_fields: HashSet<String>,
+    finals: FinalAssignments,
     conditional: bool,
     pool: &'p mut Pool,
     code: Code,
@@ -261,17 +278,21 @@ impl<'a> Context<'a, '_> {
         Ok(Some(self.code))
     }
     fn check_finals(&self) -> Result<()> {
-        if self.method.name == "<init>" {
-            for f in &self.class.fields {
-                if f.flags & (STATIC | FINAL) == FINAL
-                    && f.initializer.is_none()
-                    && !self.final_fields.contains(&f.name)
-                {
-                    return Err(format!("uninitialized final field {}", f.name));
-                }
+        for field in &self.class.fields {
+            if self.initializes_final(field) && !self.finals.definite.contains(&field.name) {
+                return Err(format!("uninitialized final field {}", field.name));
             }
         }
         Ok(())
+    }
+    fn initializes_final(&self, f: &Field) -> bool {
+        f.flags & FINAL != 0
+            && f.initializer.is_none()
+            && match self.method.name.as_str() {
+                "<init>" => f.flags & STATIC == 0,
+                "<clinit>" => f.flags & STATIC != 0,
+                _ => false,
+            }
     }
     fn slot(&self, name: &str) -> Option<(usize, Type)> {
         self.locals
@@ -354,12 +375,11 @@ impl<'a> Context<'a, '_> {
     }
     fn read_field(&mut self, receiver: Option<&Expr>, name: &str) -> Result<Type> {
         let (index, field) = self.field_access(receiver, name)?;
-        if self.method.name == "<init>"
-            && field.flags & (STATIC | FINAL) == FINAL
+        if self.initializes_final(field)
             && self.class.fields.iter().any(|f| std::ptr::eq(f, field))
             && field.initializer.is_none()
             && matches!(receiver, None | Some(Expr::This))
-            && !self.final_fields.contains(name)
+            && !self.finals.definite.contains(name)
         {
             return Err(format!("uninitialized final field {name}"));
         }
@@ -656,19 +676,18 @@ impl<'a> Context<'a, '_> {
         };
         let (index, field) = self.field_access(receiver, name)?;
         if field.flags & FINAL != 0
-            && !(self.method.name == "<init>"
+            && !(self.initializes_final(field)
                 && !self.conditional
-                && field.flags & STATIC == 0
                 && self.class.fields.iter().any(|f| std::ptr::eq(f, field))
                 && field.initializer.is_none()
                 && matches!(receiver, None | Some(Expr::This))
-                && !self.final_fields.contains(name))
+                && !self.finals.possible.contains(name))
         {
             return Err(format!("cannot assign final field '{name}'"));
         }
         self.checked_expr(rhs, &field.ty)?;
         if field.flags & FINAL != 0 {
-            self.final_fields.insert(name.clone());
+            self.finals.record(name);
         }
         if field.flags & STATIC != 0 {
             self.code.indexed(0xb3, index, -1);
@@ -828,7 +847,10 @@ impl<'a> Context<'a, '_> {
         match stmt {
             Stmt::Try(body, catches) => return self.try_catch(body, catches),
             Stmt::Super(_) => return Err("super(...) must start a non-enum constructor".into()),
-            Stmt::EnumArray(backing, names) => self.init_enum_array(backing, names),
+            Stmt::EnumArray(backing, names) => {
+                self.init_enum_array(backing, names);
+                self.finals.record(backing);
+            }
             Stmt::EnumValues(backing) => {
                 self.return_enum_values(backing);
                 return Ok(false);
@@ -872,7 +894,13 @@ impl<'a> Context<'a, '_> {
             }
             Stmt::InitStatic(name, expr) => {
                 let (index, field) = self.field_access(None, name)?;
+                if field.flags & FINAL != 0 && self.finals.possible.contains(name) {
+                    return Err(format!("cannot assign final field '{name}' twice"));
+                }
                 self.checked_expr(expr, &field.ty)?;
+                if field.flags & FINAL != 0 {
+                    self.finals.record(name);
+                }
                 self.code.indexed(0xb3, index, -1);
             }
             Stmt::Assign(lhs, rhs) => self.assign(lhs, rhs)?,
@@ -885,6 +913,9 @@ impl<'a> Context<'a, '_> {
                 }
             }
             Stmt::Return(value) => {
+                if self.method.name == "<clinit>" {
+                    return Err("return in static initializer".into());
+                }
                 self.check_finals()?;
                 let ty = &self.method.ret;
                 match (ty, value) {
@@ -923,12 +954,19 @@ impl<'a> Context<'a, '_> {
             }
             Stmt::If(lhs, op, rhs, yes, no) => {
                 let otherwise = self.jump_if_false(lhs, op, rhs)?;
-                let before = std::mem::replace(&mut self.conditional, true);
+                let before = self.finals.clone();
                 let yes_continues = self.block(yes)?;
+                let yes_finals = std::mem::replace(&mut self.finals, before);
                 let end = (yes_continues && !no.is_empty()).then(|| self.code.jump(0xa7, 0));
                 self.land(otherwise)?;
                 let no_continues = self.block(no)?;
-                self.conditional = before;
+                if yes_continues {
+                    if no_continues {
+                        self.finals.merge(yes_finals);
+                    } else {
+                        self.finals = yes_finals;
+                    }
+                }
                 if let Some(end) = end {
                     self.land(end)?;
                 }
