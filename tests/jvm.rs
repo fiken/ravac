@@ -884,3 +884,36 @@ fn long_arithmetic_and_calls_preserve_two_slot_values() {
         b"5000000002\n13 items\n3\n"
     );
 }
+
+#[test]
+fn constructor_delegation_runs_initializers_once() {
+    let source = r#"package demo; public class Main {
+        static int n;
+        static int next() { n = n + 1; return n; }
+        int seq = next();
+        final long size;
+        Main() { this(6000000000L); }
+        Main(final long size) { this.size = size; }
+        public static void main(String args[]) {
+            Main m = new Main();
+            System.out.println(m.size + m.seq + args.length);
+            System.out.println(n);
+        }
+    }"#;
+    assert_eq!(compare_program("delegate", source), b"6000000001\n1\n");
+    let w = Workspace::new("bad-delegate");
+    let file = w.0.join("A.java");
+    for members in [
+        "A() { this(1); } A(int n) { this(); }",
+        "A(final long n) { n = 7; }",
+    ] {
+        fs::write(&file, format!("class A {{ {members} }}")).unwrap();
+        let result = Command::new(env!("CARGO_BIN_EXE_ravac"))
+            .arg("-d")
+            .arg(&w.0)
+            .arg(&file)
+            .output()
+            .unwrap();
+        assert!(!result.status.success());
+    }
+}

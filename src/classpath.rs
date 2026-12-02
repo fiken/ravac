@@ -424,6 +424,7 @@ fn decode(bytes: &[u8], expected: &str) -> Result<Class> {
                         exceptions,
                         name: name.into_owned(),
                         flags,
+                        final_params: Default::default(),
                         params,
                         ret,
                         body: vec![],

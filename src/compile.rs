@@ -3,7 +3,7 @@ mod enums;
 mod hierarchy;
 mod strings;
 use crate::classpath::Classes;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 pub use strings::resolve_constants;
 
 use crate::classfile::{self, Code, Pool};
@@ -127,6 +127,7 @@ pub fn compile(class: &Class, classes: &Classes<'_>) -> Result<Vec<u8>> {
     hierarchy::check_implementations(class, &supers, &interfaces)?;
     let mut pool = Pool::default();
     let mut methods = vec![];
+    let mut delegates = HashMap::new();
     for field in &class.fields {
         check_type(&field.ty, classes)?;
     }
@@ -162,9 +163,19 @@ pub fn compile(class: &Class, classes: &Classes<'_>) -> Result<Vec<u8>> {
         let context = Context::new(class, classes, method, &mut pool);
         methods.push(
             context
-                .compile_method()
+                .compile_method(&mut delegates)
                 .map_err(|err| format!("{}: {err}", method.name))?,
         );
+    }
+    for start in delegates.keys() {
+        let mut seen = HashSet::new();
+        let mut next = start;
+        while let Some(target) = delegates.get(next) {
+            if !seen.insert(next) {
+                return Err("recursive constructor invocation".into());
+            }
+            next = target;
+        }
     }
     classfile::encode(class, pool, methods, classes)
 }
@@ -238,7 +249,7 @@ impl<'a, 'p> Context<'a, 'p> {
         }
     }
 
-    fn compile_method(mut self) -> Result<Option<Code>> {
+    fn compile_method(mut self, delegates: &mut HashMap<String, String>) -> Result<Option<Code>> {
         let method = self.method;
         check_type(&method.ret, self.classes)?;
         if method.flags & STATIC == 0 {
@@ -257,43 +268,60 @@ impl<'a, 'p> Context<'a, 'p> {
         if method.name == "<init>" {
             self.load_this()?;
             let parent = self.class.parent.as_deref().unwrap();
+            let delegating = matches!(body.first(), Some(Stmt::This(_)));
             if self.class.flags & ENUM != 0 {
                 self.code.local(0x19, 1, 1)?;
                 self.code.local(0x15, 2, 1)?;
                 let init = self.pool.method(parent, "<init>", "(Ljava/lang/String;I)V");
                 self.code.indexed(0xb7, init, -3);
             } else {
-                let args = if let [Stmt::Super(args), rest @ ..] = body {
-                    body = rest;
-                    args.as_slice()
-                } else {
-                    &[]
+                let (owner_name, args) = match body {
+                    [Stmt::Super(args), rest @ ..] => {
+                        body = rest;
+                        (parent, args.as_slice())
+                    }
+                    [Stmt::This(args), rest @ ..] => {
+                        body = rest;
+                        (self.class.name.as_str(), args.as_slice())
+                    }
+                    _ => (parent, &[][..]),
                 };
-                let (desc, arity) = if parent == "java/lang/Object" && args.is_empty() {
+                let (desc, arity) = if owner_name == "java/lang/Object" && args.is_empty() {
                     ("()V".into(), 0)
                 } else {
-                    let owner = self.classes.get(parent)?;
+                    let owner = self.classes.get(owner_name)?;
                     let candidates = self.candidates(owner, "<init>", args.len())?;
                     self.before_super = true;
                     let target = self.select(owner, &candidates, args)?;
                     self.before_super = false;
                     (target.descriptor(), target.parameter_slots())
                 };
-                let init = self.pool.method(parent, "<init>", &desc);
+                if owner_name == self.class.name {
+                    delegates.insert(method.descriptor(), desc.clone());
+                }
+                let init = self.pool.method(owner_name, "<init>", &desc);
                 self.code.indexed(0xb7, init, -1 - arity);
             }
-            let parameters = self.locals.split_off(1);
-            for field in &self.class.fields {
-                if let Some(init) = &field.initializer {
-                    self.load_this()?;
-                    self.checked_expr(init, &field.ty)?;
-                    let index =
-                        self.pool
-                            .field(&self.class.name, &field.name, &field.ty.descriptor());
-                    self.code.indexed(0xb5, index, -field.ty.width() - 1);
+            if delegating {
+                for f in &self.class.fields {
+                    if self.initializes_final(f) {
+                        self.finals.record(&f.name);
+                    }
                 }
+            } else {
+                let parameters = self.locals.split_off(1);
+                for field in &self.class.fields {
+                    if let Some(init) = &field.initializer {
+                        self.load_this()?;
+                        self.checked_expr(init, &field.ty)?;
+                        let index =
+                            self.pool
+                                .field(&self.class.name, &field.name, &field.ty.descriptor());
+                        self.code.indexed(0xb5, index, -field.ty.width() - 1);
+                    }
+                }
+                self.locals.extend(parameters);
             }
-            self.locals.extend(parameters);
         }
         if self.block(body)? {
             if method.ret != Type::Void {
@@ -745,6 +773,9 @@ impl<'a, 'p> Context<'a, 'p> {
         let (receiver, name) = match lhs {
             Expr::Name(name) => {
                 if let Some((slot, ty)) = self.slot(name) {
+                    if self.method.final_params.contains(name) {
+                        return Err(format!("cannot assign final parameter {name}"));
+                    }
                     self.checked_expr(rhs, &ty)?;
                     return self.code.store(slot, &ty);
                 }
@@ -939,6 +970,7 @@ impl<'a, 'p> Context<'a, 'p> {
     fn statement(&mut self, stmt: &Stmt) -> Result<bool> {
         match stmt {
             Stmt::Try(body, catches) => return self.try_catch(body, catches),
+            Stmt::This(_) => return Err("this(...) must start a non-enum constructor".into()),
             Stmt::Super(_) => return Err("super(...) must start a non-enum constructor".into()),
             Stmt::EnumArray(backing, names) => {
                 self.init_enum_array(backing, names);

@@ -40,6 +40,7 @@ fn method(name: &str, params: Vec<(String, Type)>, ret: Type, body: Stmt) -> Met
     Method {
         name: name.into(),
         flags: PUBLIC | STATIC,
+        final_params: Default::default(),
         params,
         ret,
         body: vec![body],

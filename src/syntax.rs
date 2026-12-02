@@ -163,6 +163,7 @@ pub struct Method {
     pub name: String,
     pub flags: u16,
     pub params: Vec<(String, Type)>,
+    pub final_params: HashSet<String>,
     pub ret: Type,
     pub body: Vec<Stmt>,
 }
@@ -187,6 +188,7 @@ pub struct Catch {
 pub enum Stmt {
     Try(Vec<Stmt>, Vec<Catch>),
     Super(Vec<Expr>),
+    This(Vec<Expr>),
     EnumArray(String, Vec<String>),
     EnumValues(String),
     EnumValueOf,
@@ -429,6 +431,23 @@ impl<'a> Source<'a> {
     }
 }
 
+fn finish_type(base: String, args: Vec<Type>, dimensions: usize) -> Result<Type> {
+    if dimensions > 255 {
+        return Err("array exceeds JVM dimension limit".into());
+    }
+    if !args.is_empty() {
+        if dimensions != 0 {
+            return Err("generic array signatures are unsupported".into());
+        }
+        return Ok(Type::Parameterized(base[1..base.len() - 1].into(), args));
+    }
+    if dimensions != 0 {
+        return Ok(Type::Array(format!("{}{base}", "[".repeat(dimensions))));
+    }
+    crate::classpath::value_type(&mut base.as_str())
+        .ok_or_else(|| format!("unsupported scalar type {base}"))
+}
+
 impl<'a> Parser<'a> {
     fn peek(&self) -> &'a str {
         self.words[self.pos].1
@@ -455,26 +474,25 @@ impl<'a> Parser<'a> {
         self.pos += 1;
         Ok(name.into())
     }
-    fn ty(&mut self) -> Result<Type> {
-        let (base, primitive) = match self.peek() {
-            "int" => ("I", true),
-            "byte" => ("B", true),
-            "char" => ("C", true),
-            "boolean" => ("Z", true),
-            "short" => ("S", true),
-            "long" => ("J", true),
-            "double" => ("D", true),
-            "float" => ("F", true),
-            _ => ("", false),
+    fn type_prefix(&mut self) -> Result<(String, Vec<Type>)> {
+        let primitive = match self.peek() {
+            "int" => "I",
+            "byte" => "B",
+            "char" => "C",
+            "boolean" => "Z",
+            "short" => "S",
+            "long" => "J",
+            "double" => "D",
+            "float" => "F",
+            _ => "",
         };
-        let descriptor = if primitive {
+        if !primitive.is_empty() {
             self.pos += 1;
-            base.into()
-        } else {
-            format!("L{};", self.type_name()?)
-        };
-        if !primitive && self.take("<") {
-            let mut args = vec![];
+            return Ok((primitive.into(), vec![]));
+        }
+        let descriptor = format!("L{};", self.type_name()?);
+        let mut args = vec![];
+        if self.take("<") {
             loop {
                 let ty = self.ty()?;
                 if !ty.reference() {
@@ -486,37 +504,20 @@ impl<'a> Parser<'a> {
                 }
                 self.need(",")?;
             }
-            return Ok(Type::Parameterized(
-                descriptor[1..descriptor.len() - 1].into(),
-                args,
-            ));
         }
-        let mut dimensions = 0;
+        Ok((descriptor, args))
+    }
+    fn dimensions(&mut self) -> Result<usize> {
+        let mut n = 0;
         while self.take("[") {
             self.need("]")?;
-            dimensions += 1;
+            n += 1;
         }
-        if dimensions > 255 {
-            return Err("array exceeds JVM dimension limit".into());
-        }
-        if dimensions > 0 {
-            return Ok(Type::Array(format!(
-                "{}{descriptor}",
-                "[".repeat(dimensions)
-            )));
-        }
-        if primitive {
-            return if base == "I" {
-                Ok(Type::Int)
-            } else if base == "J" {
-                Ok(Type::Long)
-            } else if base == "Z" {
-                Ok(Type::Boolean)
-            } else {
-                Err(format!("unsupported scalar type {descriptor}"))
-            };
-        }
-        Ok(Type::Object(descriptor[1..descriptor.len() - 1].into()))
+        Ok(n)
+    }
+    fn ty(&mut self) -> Result<Type> {
+        let (base, args) = self.type_prefix()?;
+        finish_type(base, args, self.dimensions()?)
     }
     fn type_name(&mut self) -> Result<String> {
         let name = self.name()?;
@@ -852,16 +853,30 @@ impl<'a> Parser<'a> {
             }
             self.need("(")?;
             let mut params = vec![];
+            let mut final_params = HashSet::new();
             if !self.take(")") {
                 loop {
-                    let ty = self.ty()?;
-                    if self.take("...") {
+                    let is_final = self.take("final");
+                    let (base, args) = self.type_prefix()?;
+                    let dims = self.dimensions()?;
+                    let varargs = self.take("...");
+                    let name = self.name()?;
+                    if is_final {
+                        final_params.insert(name.clone());
+                    }
+                    let after_name = self.dimensions()?;
+                    if varargs && after_name != 0 {
+                        return Err("array brackets after varargs parameter".into());
+                    }
+                    params.push((
+                        name,
+                        finish_type(base, args, dims + after_name + usize::from(varargs))?,
+                    ));
+                    if varargs {
                         flags |= VARARGS;
-                        params.push((self.name()?, Type::Array(format!("[{}", ty.descriptor()))));
                         self.need(")")?;
                         break;
                     }
-                    params.push((self.name()?, ty));
                     if self.take(")") {
                         break;
                     }
@@ -908,6 +923,7 @@ impl<'a> Parser<'a> {
                 name,
                 flags,
                 params,
+                final_params,
                 ret: ty,
                 body,
             });
@@ -922,6 +938,7 @@ impl<'a> Parser<'a> {
                 exceptions: vec![],
                 name: "<init>".into(),
                 flags: if is_enum { PRIVATE } else { flags & PUBLIC },
+                final_params: HashSet::new(),
                 params: vec![],
                 ret: Type::Void,
                 body: vec![],
@@ -942,6 +959,7 @@ impl<'a> Parser<'a> {
                 exceptions: vec![],
                 name: "<clinit>".into(),
                 flags: STATIC,
+                final_params: HashSet::new(),
                 params: vec![],
                 ret: Type::Void,
                 body: static_init,
@@ -971,11 +989,16 @@ impl<'a> Parser<'a> {
         if self.peek() == "{" {
             return Ok(Stmt::Block(self.block()?));
         }
-        if self.peek() == "super" && self.words[self.pos + 1].1 == "(" {
+        if matches!(self.peek(), "super" | "this") && self.words[self.pos + 1].1 == "(" {
+            let own = self.peek() == "this";
             self.pos += 1;
             let args = self.args()?;
             self.need(";")?;
-            return Ok(Stmt::Super(args));
+            return Ok(if own {
+                Stmt::This(args)
+            } else {
+                Stmt::Super(args)
+            });
         }
         if self.take("try") {
             let body = self.block()?;
