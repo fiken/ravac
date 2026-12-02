@@ -1,18 +1,26 @@
 use super::*;
 
 impl Parser<'_> {
-    pub(super) fn record_components(&mut self) -> Result<Vec<(String, Type)>> {
+    pub(super) fn record_components(&mut self) -> Result<Vec<RecordComponent>> {
         let mut components = vec![];
         let mut names = HashSet::new();
         self.need("(")?;
         if !self.take(")") {
             loop {
+                let mut annotations = self.annotations()?;
+                for a in &mut annotations {
+                    a.from_component = true;
+                }
                 let ty = self.ty()?;
                 let name = self.name()?;
                 if !names.insert(name.clone()) {
                     return Err(format!("duplicate record component {name}"));
                 }
-                components.push((name, ty));
+                components.push(RecordComponent {
+                    name,
+                    ty,
+                    annotations,
+                });
                 if self.take(")") {
                     break;
                 }
@@ -21,6 +29,17 @@ impl Parser<'_> {
         }
         Ok(components)
     }
+}
+
+pub(super) fn parameters(components: &[RecordComponent]) -> Vec<(String, Type)> {
+    components
+        .iter()
+        .map(|c| (c.name.clone(), c.ty.clone()))
+        .collect()
+}
+
+pub(super) fn parameter_annotations(components: &[RecordComponent]) -> Vec<Vec<Annotation>> {
+    components.iter().map(|c| c.annotations.clone()).collect()
 }
 
 pub(super) fn assignments(params: &[(String, Type)]) -> Vec<Stmt> {
@@ -35,14 +54,14 @@ pub(super) fn assignments(params: &[(String, Type)]) -> Vec<Stmt> {
         .collect()
 }
 
-fn add_method(
-    methods: &mut Vec<Method>,
+fn add_method<'a>(
+    methods: &'a mut Vec<Method>,
     name: &str,
     flags: u16,
     params: Vec<(String, Type)>,
     ret: Type,
     body: Vec<Stmt>,
-) {
+) -> Option<&'a mut Method> {
     let method = Method {
         name: name.into(),
         flags,
@@ -61,6 +80,9 @@ fn add_method(
         .any(|m| m.name == name && m.descriptor() == method.descriptor())
     {
         methods.push(method);
+        methods.last_mut()
+    } else {
+        None
     }
 }
 
@@ -69,20 +91,25 @@ pub(super) fn lower(class: &mut Class) -> Result<()> {
     if class
         .fields
         .iter()
-        .any(|f| f.flags & STATIC == 0 || components.iter().any(|(name, _)| f.name == *name))
+        .any(|f| f.flags & STATIC == 0 || components.iter().any(|c| f.name == c.name))
     {
         return Err("record fields must be static and distinct from components".into());
     }
-    for (name, ty) in components {
+    for RecordComponent {
+        name,
+        ty,
+        annotations,
+    } in components
+    {
         class.fields.push(Field {
             initializer: None,
-            annotations: vec![],
+            annotations: annotations.clone(),
             constant: Default::default(),
             name: name.clone(),
             ty: ty.clone(),
             flags: PRIVATE | FINAL,
         });
-        add_method(
+        if let Some(accessor) = add_method(
             &mut class.methods,
             name,
             PUBLIC,
@@ -92,16 +119,22 @@ pub(super) fn lower(class: &mut Class) -> Result<()> {
                 Box::new(Expr::This),
                 name.clone(),
             )))],
-        );
+        ) {
+            accessor.annotations = annotations.clone();
+        }
     }
-    add_method(
+    let params = parameters(components);
+    let body = assignments(&params);
+    if let Some(constructor) = add_method(
         &mut class.methods,
         "<init>",
         class.flags & (PUBLIC | PROTECTED | PRIVATE),
-        components.clone(),
+        params,
         Type::Void,
-        assignments(components),
-    );
+        body,
+    ) {
+        constructor.parameter_annotations = parameter_annotations(components);
+    }
     for (name, params, ret) in [
         (
             "equals",

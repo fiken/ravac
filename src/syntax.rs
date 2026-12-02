@@ -115,8 +115,14 @@ pub const ABSTRACT: u16 = 0x0400;
 pub const VARARGS: u16 = 0x0080;
 pub const ENUM: u16 = 0x4000;
 
+pub struct RecordComponent {
+    pub name: String,
+    pub ty: Type,
+    pub annotations: Vec<Annotation>,
+}
+
 pub struct Class {
-    pub components: Option<Vec<(String, Type)>>,
+    pub components: Option<Vec<RecordComponent>>,
     pub enclosing: Option<String>,
     pub member_name: Option<String>,
     pub nested: Vec<String>,
@@ -807,6 +813,7 @@ impl<'a> Parser<'a> {
             }
         }
         Ok(Annotation {
+            from_component: false,
             name: self.qualified(&name)?,
             values,
         })
@@ -1241,13 +1248,17 @@ impl<'a> Parser<'a> {
                 continue;
             }
             let mut params = if compact {
-                class.components.clone().unwrap()
+                records::parameters(class.components.as_ref().unwrap())
             } else {
                 self.need("(")?;
                 vec![]
             };
             let mut final_params = HashSet::new();
-            let mut parameter_annotations = vec![];
+            let mut parameter_annotations = if compact {
+                records::parameter_annotations(class.components.as_ref().unwrap())
+            } else {
+                vec![]
+            };
             if !compact && !self.take(")") {
                 loop {
                     let mut modifiers = self.annotations()?;

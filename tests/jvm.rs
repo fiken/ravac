@@ -1780,3 +1780,63 @@ fn java_client_uses_default_method_and_generic_throws() {
         assert_eq!(execute(&out).stdout, b"done\nfailed\nE\n");
     }
 }
+
+#[test]
+fn annotated_record_components_propagate_to_their_applicable_targets() {
+    let w = Workspace::new("component-annotations");
+    let tags = w.0.join("Tags.java");
+    let rec = w.0.join("Row.java");
+    let main = w.0.join("Main.java");
+    fs::write(&tags, r#"package demo; import java.lang.annotation.*;
+        class Tags {
+            @Target({ElementType.FIELD, ElementType.METHOD, ElementType.PARAMETER, ElementType.RECORD_COMPONENT, ElementType.TYPE_USE})
+            @Retention(RetentionPolicy.RUNTIME) @interface All {}
+            @Target(ElementType.FIELD) @Retention(RetentionPolicy.RUNTIME) @interface FieldOnly {}
+        }"#).unwrap();
+    fs::write(
+        &rec,
+        r#"package demo; public record Row(@Tags.All @Tags.FieldOnly String key, @Tags.All int n) {
+        public Row { n = n + 1; }
+        public int n() { return n; }
+    }"#,
+    )
+    .unwrap();
+    fs::write(
+        &main,
+        r#"package demo;
+        class Main { public static void main(String[] args) throws Exception {
+            var component = Row.class.getRecordComponents()[0];
+            var field = Row.class.getDeclaredField("key");
+            var argument = Row.class.getConstructor(String.class,int.class).getParameters()[0];
+            System.out.println(component.isAnnotationPresent(Tags.All.class));
+            System.out.println(component.getAnnotatedType().isAnnotationPresent(Tags.All.class));
+            System.out.println(field.isAnnotationPresent(Tags.FieldOnly.class));
+            System.out.println(argument.isAnnotationPresent(Tags.All.class));
+            System.out.println(argument.isAnnotationPresent(Tags.FieldOnly.class));
+            System.out.println(component.getAccessor().isAnnotationPresent(Tags.All.class));
+            System.out.println(Row.class.getMethod("n").isAnnotationPresent(Tags.All.class));
+        }}"#,
+    )
+    .unwrap();
+    for (mut cmd, dir) in [
+        (jdk("javac"), "ref"),
+        (Command::new(env!("CARGO_BIN_EXE_ravac")), "ours"),
+    ] {
+        let out = w.0.join(dir);
+        fs::create_dir(&out).unwrap();
+        success(jdk("javac").arg("-d").arg(&out).arg(&tags));
+        success(cmd.arg("-cp").arg(&out).arg("-d").arg(&out).arg(&rec));
+        success(
+            jdk("javac")
+                .arg("-cp")
+                .arg(&out)
+                .arg("-d")
+                .arg(&out)
+                .arg(&main),
+        );
+        assert_eq!(
+            execute(&out).stdout,
+            b"true\ntrue\ntrue\ntrue\nfalse\ntrue\nfalse\n"
+        );
+    }
+}

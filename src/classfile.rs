@@ -133,12 +133,12 @@ impl Pool {
         let components = class.components.as_ref().unwrap();
         let names = components
             .iter()
-            .map(|(n, _)| n.as_str())
+            .map(|component| component.name.as_str())
             .collect::<Vec<_>>()
             .join(";");
         let mut args = vec![self.class(&class.name), self.string(&names)];
-        for (name, ty) in components {
-            let field = self.field(&class.name, name, &ty.descriptor());
+        for component in components {
+            let field = self.field(&class.name, &component.name, &component.ty.descriptor());
             args.push(self.add(Constant::Handle(1, field)));
         }
         let descriptor = format!("(L{};{}", class.name, &method.descriptor()[1..]);
@@ -633,8 +633,13 @@ pub fn encode(
             .clone()
             .unwrap_or_else(|| format!("({params}){}", method.ret.signature()));
         let n = n + signature(&mut data, &mut pool, sig, &method.descriptor())?;
-        let canonical =
-            method.name == "<init>" && class.components.as_ref() == Some(&method.params);
+        let canonical = method.name == "<init>"
+            && class.components.as_ref().is_some_and(|components| {
+                components
+                    .iter()
+                    .map(|c| (&c.name, &c.ty))
+                    .eq(method.params.iter().map(|(name, ty)| (name, ty)))
+            });
         let n = if canonical {
             let mut parameters =
                 vec![u8::try_from(method.params.len()).map_err(|_| "too many record components")?];
@@ -682,11 +687,17 @@ pub fn encode(
     if let Some(components) = &class.components {
         let mut record = vec![];
         count(&mut record, components.len())?;
-        for (name, ty) in components {
-            u2(&mut record, pool.utf(name));
+        for component in components {
+            let ty = &component.ty;
+            u2(&mut record, pool.utf(&component.name));
             u2(&mut record, pool.utf(&ty.descriptor()));
-            let mut attributes = vec![];
-            let size = signature(&mut attributes, &mut pool, ty.signature(), &ty.descriptor())?;
+            let (n, mut attributes) = annotations::encode(
+                &component.annotations,
+                annotations::Site::Component(ty),
+                &mut pool,
+                classes,
+            )?;
+            let size = n + signature(&mut attributes, &mut pool, ty.signature(), &ty.descriptor())?;
             u2(&mut record, size);
             record.extend(attributes);
         }

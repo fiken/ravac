@@ -84,13 +84,21 @@ fn run() -> Result<()> {
     };
     let mut units = vec![];
     let mut origins = vec![];
+    let mut errors = Vec::new();
     for (source, path) in sources.into_iter().zip(&inputs) {
-        let group = source
-            .parse(&lookup)
-            .map_err(|err| format!("{}: {err}", path.display()))?;
-        check_filename(path, &group[0])?;
-        origins.extend(std::iter::repeat_n(path, group.len()));
-        units.extend(group);
+        match source.parse(&lookup).and_then(|group| {
+            check_filename(path, &group[0])?;
+            Ok(group)
+        }) {
+            Ok(group) => {
+                origins.extend(std::iter::repeat_n(path, group.len()));
+                units.extend(group);
+            }
+            Err(err) => errors.push(format!("{}: {err}", path.display())),
+        }
+    }
+    if !errors.is_empty() {
+        return Err(errors.join("\n"));
     }
     let classes = libraries.bind(&units)?;
     compile::resolve_constants(&units, &classes)?;

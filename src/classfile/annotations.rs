@@ -8,6 +8,7 @@ use crate::syntax::{Method, Type};
 #[derive(Clone, Copy)]
 pub(super) enum Site<'a> {
     Class,
+    Component(&'a Type),
     Field(&'a Type),
     Method(&'a Method),
     Parameter(u8, &'a Type),
@@ -54,6 +55,22 @@ fn collect(
                 group.declarations.push(bytes);
                 continue;
             }
+            Site::Component(t) => {
+                if targets.is_some_and(|set| {
+                    ![
+                        "TYPE_USE",
+                        "FIELD",
+                        "METHOD",
+                        "PARAMETER",
+                        "RECORD_COMPONENT",
+                    ]
+                    .iter()
+                    .any(|k| set.contains(*k))
+                }) {
+                    return Err(format!("@{} does not apply to a record component", a.name));
+                }
+                ("RECORD_COMPONENT", t, vec![0x13])
+            }
             Site::Field(t) => ("FIELD", t, vec![0x13]),
             Site::Method(m) => (
                 if m.name == "<init>" {
@@ -87,7 +104,7 @@ fn collect(
             } else {
                 group.declarations.push(bytes);
             }
-        } else if !on_type {
+        } else if !on_type && !a.from_component {
             return Err(format!("@{} does not apply to {declaration}", a.name));
         }
     }

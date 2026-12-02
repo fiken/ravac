@@ -1,10 +1,13 @@
 use std::collections::HashMap;
 
+#[derive(Clone)]
 pub struct Annotation {
+    pub from_component: bool,
     pub name: String,
     pub values: Vec<(String, Value)>,
 }
 
+#[derive(Clone)]
 pub enum Value {
     String(String),
     Bool(bool),
