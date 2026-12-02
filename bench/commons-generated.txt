@@ -1,3 +1,4 @@
+no/difi/commons/asic/jaxb/asic/AsicFile.java
 no/difi/commons/asic/jaxb/asic/AsicManifest.java
 no/difi/commons/asic/jaxb/asic/Certificate.java
 no/difi/commons/asic/jaxb/asic/ObjectFactory.java
@@ -5,6 +6,7 @@ no/difi/commons/asic/jaxb/asic/package-info.java
 no/difi/commons/asic/jaxb/cades/ASiCManifestType.java
 no/difi/commons/asic/jaxb/cades/AnyType.java
 no/difi/commons/asic/jaxb/cades/DataObjectReferenceType.java
+no/difi/commons/asic/jaxb/cades/ExtensionType.java
 no/difi/commons/asic/jaxb/cades/ExtensionsListType.java
 no/difi/commons/asic/jaxb/cades/SigReferenceType.java
 no/difi/commons/asic/jaxb/cades/XAdESSignaturesType.java
@@ -16,6 +18,7 @@ no/difi/commons/asic/jaxb/opendocument/manifest/KeyDerivation.java
 no/difi/commons/asic/jaxb/opendocument/manifest/Manifest.java
 no/difi/commons/asic/jaxb/opendocument/manifest/ObjectFactory.java
 no/difi/commons/asic/jaxb/opendocument/manifest/package-info.java
+no/difi/commons/asic/jaxb/xades/AnyType.java
 no/difi/commons/asic/jaxb/xades/CRLIdentifierType.java
 no/difi/commons/asic/jaxb/xades/CRLRefType.java
 no/difi/commons/asic/jaxb/xades/CRLRefsType.java
@@ -34,6 +37,7 @@ no/difi/commons/asic/jaxb/xades/DataObjectFormatType.java
 no/difi/commons/asic/jaxb/xades/DigestAlgAndValueType.java
 no/difi/commons/asic/jaxb/xades/DocumentationReferencesType.java
 no/difi/commons/asic/jaxb/xades/EncapsulatedPKIDataType.java
+no/difi/commons/asic/jaxb/xades/GenericTimeStampType.java
 no/difi/commons/asic/jaxb/xades/IdentifierType.java
 no/difi/commons/asic/jaxb/xades/IncludeType.java
 no/difi/commons/asic/jaxb/xades/IntegerListType.java

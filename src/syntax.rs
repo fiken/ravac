@@ -5,6 +5,7 @@ pub type Result<T> = std::result::Result<T, String>;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Type {
+    Boolean,
     Int,
     Void,
     Array(String),
@@ -16,6 +17,7 @@ pub enum Type {
 impl Type {
     pub fn descriptor(&self) -> String {
         match self {
+            Self::Boolean => "Z".into(),
             Self::Int => "I".into(),
             Self::Void => "V".into(),
             Self::Array(desc) => desc.clone(),
@@ -77,6 +79,7 @@ pub enum Literal {
 }
 
 pub struct Field {
+    pub initializer: Option<Expr>,
     pub annotations: Vec<Annotation>,
     pub constant: Option<Literal>,
     pub name: String,
@@ -113,6 +116,7 @@ pub enum Stmt {
 }
 
 pub enum Expr {
+    Boolean(bool),
     Int(i32),
     String(String),
     Name(String),
@@ -368,6 +372,8 @@ impl<'a> Parser<'a> {
         if primitive {
             return if base == "I" {
                 Ok(Type::Int)
+            } else if base == "Z" {
+                Ok(Type::Boolean)
             } else {
                 Err(format!("unsupported scalar type {descriptor}"))
             };
@@ -534,7 +540,20 @@ impl<'a> Parser<'a> {
             });
         }
         let annotations = self.annotations()?;
-        let flags = if self.take("public") { PUBLIC } else { 0 };
+        let mut flags = 0;
+        loop {
+            let flag = match self.peek() {
+                "abstract" => 0x0400,
+                "public" => PUBLIC,
+                "final" => FINAL,
+                _ => break,
+            };
+            if flags & flag != 0 || (flag != PUBLIC && flags & (0x0400 | FINAL) != 0) {
+                return Err("conflicting class modifiers".into());
+            }
+            self.pos += 1;
+            flags |= flag;
+        }
         self.need("class")?;
         let simple = self.name()?;
         if matches!(simple.as_str(), "System" | "String" | "Object") {
@@ -614,22 +633,26 @@ impl<'a> Parser<'a> {
                 if flags & FINAL != 0
                     && (flags & STATIC == 0
                         || self.peek() != "="
-                        || ty == Type::Int
+                        || matches!(ty, Type::Int | Type::Boolean)
                         || ty == Type::Object("java/lang/String".into()))
                 {
                     return Err("only initialized static final object fields are supported".into());
                 }
+                let mut initializer = None;
                 if self.take("=") {
+                    let expr = self.expr(0)?;
                     if flags & STATIC == 0 {
-                        return Err("instance field initializers are unsupported".into());
+                        initializer = Some(expr);
+                    } else {
+                        static_init.push(Stmt::InitStatic(name.clone(), expr));
                     }
-                    static_init.push(Stmt::InitStatic(name.clone(), self.expr(0)?));
                 }
                 self.need(";")?;
                 if !fields.insert(name.clone()) {
                     return Err(format!("duplicate field '{name}'"));
                 }
                 class.fields.push(Field {
+                    initializer,
                     annotations,
                     name,
                     ty,
@@ -700,7 +723,7 @@ impl<'a> Parser<'a> {
                 overrides: false,
                 exceptions: vec![],
                 name: "<init>".into(),
-                flags,
+                flags: flags & PUBLIC,
                 params: vec![],
                 ret: Type::Void,
                 body: vec![],
@@ -733,17 +756,21 @@ impl<'a> Parser<'a> {
         if self.take("if") {
             self.need("(")?;
             let lhs = self.expr(0)?;
-            let op = match self.peek() {
-                "==" => Compare::Eq,
-                "!=" => Compare::Ne,
-                "<" => Compare::Lt,
-                "<=" => Compare::Le,
-                ">" => Compare::Gt,
-                ">=" => Compare::Ge,
-                _ => return Err("expected integer comparison in if".into()),
+            let (op, rhs) = if self.peek() == ")" {
+                (Compare::Eq, Expr::Boolean(true))
+            } else {
+                let op = match self.peek() {
+                    "==" => Compare::Eq,
+                    "!=" => Compare::Ne,
+                    "<" => Compare::Lt,
+                    "<=" => Compare::Le,
+                    ">" => Compare::Gt,
+                    ">=" => Compare::Ge,
+                    _ => return Err("expected integer comparison in if".into()),
+                };
+                self.pos += 1;
+                (op, self.expr(0)?)
             };
-            self.pos += 1;
-            let rhs = self.expr(0)?;
             self.need(")")?;
             let yes = self.arm()?;
             let no = if self.take("else") {
@@ -830,6 +857,10 @@ impl<'a> Parser<'a> {
             }
             self.pos += 1;
             Expr::String(value)
+        } else if self.take("true") {
+            Expr::Boolean(true)
+        } else if self.take("false") {
+            Expr::Boolean(false)
         } else if self.take("null") {
             Expr::Null
         } else if self.take("new") {

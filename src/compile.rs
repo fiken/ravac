@@ -181,6 +181,18 @@ impl<'a> Context<'a, '_> {
             }
             let init = self.pool.method(parent, "<init>", "()V");
             self.code.indexed(0xb7, init, -1);
+            let parameters = self.locals.split_off(1);
+            for field in &self.class.fields {
+                if let Some(init) = &field.initializer {
+                    self.load_this()?;
+                    self.checked_expr(init, &field.ty)?;
+                    let index =
+                        self.pool
+                            .field(&self.class.name, &field.name, &field.ty.descriptor());
+                    self.code.indexed(0xb5, index, -2);
+                }
+            }
+            self.locals.extend(parameters);
         }
         if self.block(&method.body)? {
             if method.ret != Type::Void {
@@ -417,6 +429,7 @@ impl<'a> Context<'a, '_> {
             let ty = self.expr(arg)?;
             let descriptor = match ty {
                 Type::Int => "(I)V",
+                Type::Boolean => "(Z)V",
                 Type::Object(s) if s == "java/lang/String" => "(Ljava/lang/String;)V",
                 _ => return Err("unsupported println argument type".into()),
             };
@@ -492,6 +505,10 @@ impl<'a> Context<'a, '_> {
     }
     fn expr(&mut self, expr: &Expr) -> Result<Type> {
         match expr {
+            Expr::Boolean(v) => {
+                self.code.integer(i32::from(*v), self.pool);
+                Ok(Type::Boolean)
+            }
             Expr::Int(value) => {
                 self.code.integer(*value, self.pool);
                 Ok(Type::Int)
@@ -507,8 +524,15 @@ impl<'a> Context<'a, '_> {
                     return Err(format!("local '{name}' used in its initializer"));
                 }
                 if let Some((slot, ty)) = self.slot(name) {
-                    self.code
-                        .local(if ty == Type::Int { 0x15 } else { 0x19 }, slot, 1)?;
+                    self.code.local(
+                        if matches!(ty, Type::Int | Type::Boolean) {
+                            0x15
+                        } else {
+                            0x19
+                        },
+                        slot,
+                        1,
+                    )?;
                     return Ok(ty);
                 }
                 self.read_field(None, name)
@@ -549,9 +573,15 @@ impl<'a> Context<'a, '_> {
             Expr::Name(name) => {
                 if let Some((slot, ty)) = self.slot(name) {
                     self.checked_expr(rhs, &ty)?;
-                    return self
-                        .code
-                        .local(if ty == Type::Int { 0x36 } else { 0x3a }, slot, -1);
+                    return self.code.local(
+                        if matches!(ty, Type::Int | Type::Boolean) {
+                            0x36
+                        } else {
+                            0x3a
+                        },
+                        slot,
+                        -1,
+                    );
                 }
                 (None, name)
             }
@@ -595,8 +625,15 @@ impl<'a> Context<'a, '_> {
                 self.initializing = Some(name.clone());
                 self.checked_expr(init, ty)?;
                 self.initializing = None;
-                self.code
-                    .local(if *ty == Type::Int { 0x36 } else { 0x3a }, slot, -1)?;
+                self.code.local(
+                    if matches!(ty, Type::Int | Type::Boolean) {
+                        0x36
+                    } else {
+                        0x3a
+                    },
+                    slot,
+                    -1,
+                )?;
             }
             Stmt::InitStatic(name, expr) => {
                 let (index, field) = self.field_access(None, name)?;
@@ -622,7 +659,14 @@ impl<'a> Context<'a, '_> {
                     (_, None) => return Err("missing return value".into()),
                     (_, Some(expr)) => {
                         self.checked_expr(expr, ty)?;
-                        self.code.op(if *ty == Type::Int { 0xac } else { 0xb0 }, -1);
+                        self.code.op(
+                            if matches!(ty, Type::Int | Type::Boolean) {
+                                0xac
+                            } else {
+                                0xb0
+                            },
+                            -1,
+                        );
                     }
                 }
                 return Ok(false);
@@ -642,15 +686,26 @@ impl<'a> Context<'a, '_> {
                         _ => return Err("expected == or != between references".into()),
                     }
                 } else {
-                    expect(self.classes, &left, &Type::Int)?;
-                    expect(self.classes, &right, &Type::Int)?;
-                    match op {
-                        Compare::Eq => 0xa0,
-                        Compare::Ne => 0x9f,
-                        Compare::Lt => 0xa2,
-                        Compare::Le => 0xa3,
-                        Compare::Gt => 0xa4,
-                        Compare::Ge => 0xa1,
+                    if left == Type::Boolean
+                        && right == Type::Boolean
+                        && matches!(op, Compare::Eq | Compare::Ne)
+                    {
+                        if matches!(op, Compare::Eq) {
+                            0xa0
+                        } else {
+                            0x9f
+                        }
+                    } else {
+                        expect(self.classes, &left, &Type::Int)?;
+                        expect(self.classes, &right, &Type::Int)?;
+                        match op {
+                            Compare::Eq => 0xa0,
+                            Compare::Ne => 0x9f,
+                            Compare::Lt => 0xa2,
+                            Compare::Le => 0xa3,
+                            Compare::Gt => 0xa4,
+                            Compare::Ge => 0xa1,
+                        }
                     }
                 };
                 let otherwise = self.code.jump(inverse, -2);

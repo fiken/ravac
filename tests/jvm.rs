@@ -388,3 +388,20 @@ fn generic_field_and_return_type_match_the_javac_client() {
         b"true\napi.Box<java.lang.String>\napi.Box<java.lang.String>\n"
     );
 }
+
+#[test]
+fn instance_initializers_use_field_scope_and_declaration_order() {
+    let source = r#"package demo;
+        public class Main {
+            int seed = 3;
+            int value = seed + 1;
+            boolean active = true;
+            Main(int seed) { this.seed = seed; }
+            public static void main(String[] args) {
+                Main m = new Main(20);
+                if (m.active) { System.out.println(m.value); }
+                System.out.println(m.seed);
+            }
+        }"#;
+    assert_eq!(compare_program("field-scope", source), b"4\n20\n");
+}

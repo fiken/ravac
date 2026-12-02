@@ -243,7 +243,7 @@ impl Code {
                 count(&mut table, locals.len())?;
                 for ty in locals {
                     match ty {
-                        Type::Int => table.push(1),
+                        Type::Int | Type::Boolean => table.push(1),
                         Type::Object(name) | Type::Parameterized(name, _) => {
                             table.push(7);
                             u2(&mut table, pool.class(&name));

@@ -210,6 +210,10 @@ fn text<'a>(pool: &[Slot<'a>], index: u16) -> Result<Cow<'a, str>> {
 }
 
 fn value_type(desc: &mut &str) -> Option<Type> {
+    if let Some(rest) = desc.strip_prefix('Z') {
+        *desc = rest;
+        return Some(Type::Boolean);
+    }
     if let Some(rest) = desc.strip_prefix('I') {
         *desc = rest;
         return Some(Type::Int);
@@ -404,6 +408,7 @@ fn decode(bytes: &[u8], expected: &str) -> Result<Class> {
                     && rest.is_empty()
                 {
                     class.fields.push(Field {
+                        initializer: None,
                         annotations: vec![],
                         name: name.into_owned(),
                         flags,
