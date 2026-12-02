@@ -440,6 +440,14 @@ impl<'a> Parser<'a> {
         Ok(annotations)
     }
     fn class(&mut self) -> Result<Class> {
+        let annotated_package = if self.peek() == "@" {
+            self.words.iter().position(|(_, word)| *word == "package")
+        } else {
+            None
+        };
+        if let Some(start) = annotated_package {
+            self.pos = start;
+        }
         if self.take("package") {
             loop {
                 let name = self.name()?;
@@ -464,6 +472,27 @@ impl<'a> Parser<'a> {
             {
                 return Err(format!("conflicting imports for {simple}"));
             }
+        }
+        if let Some(start) = annotated_package {
+            if !self.peek().is_empty() {
+                return Err("expected only an annotated package declaration and imports".into());
+            }
+            self.pos = 0;
+            let annotations = self.annotations()?;
+            if self.pos != start {
+                return Err("invalid package declaration".into());
+            }
+            return Ok(Class {
+                name: format!("{}package-info", self.package),
+                parent: Some("java/lang/Object".into()),
+                flags: 0x1600,
+                interfaces: vec![],
+                annotations,
+                definition: None,
+                imports: self.imports.clone(),
+                fields: vec![],
+                methods: vec![],
+            });
         }
         let annotations = self.annotations()?;
         let flags = if self.take("public") { PUBLIC } else { 0 };

@@ -17,7 +17,7 @@ const USAGE: &str =
 fn read(path: &Path) -> Result<Class> {
     let source = fs::read_to_string(path).map_err(|err| err.to_string())?;
     let class = syntax::parse(&source)?;
-    if class.flags & syntax::PUBLIC != 0 {
+    if class.flags & syntax::PUBLIC != 0 || class.name.ends_with("/package-info") {
         let name = class.name.rsplit('/').next().unwrap();
         if path.file_name() != Some(std::ffi::OsStr::new(&format!("{name}.java"))) {
             return Err(format!("public class {name} must be in {name}.java"));

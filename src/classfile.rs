@@ -282,7 +282,12 @@ pub fn encode(
     classes: &Classes<'_>,
 ) -> Result<Vec<u8>> {
     let mut body = vec![];
-    u2(&mut body, class.flags | 0x20); // ACC_SUPER
+    let flags = if class.flags & 0x0200 == 0 {
+        class.flags | 0x20
+    } else {
+        class.flags
+    };
+    u2(&mut body, flags);
     u2(&mut body, pool.class(&class.name));
     u2(
         &mut body,

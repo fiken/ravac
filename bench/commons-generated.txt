@@ -1,12 +1,15 @@
 no/difi/commons/asic/jaxb/asic/Certificate.java
 no/difi/commons/asic/jaxb/asic/ObjectFactory.java
+no/difi/commons/asic/jaxb/asic/package-info.java
 no/difi/commons/asic/jaxb/cades/DataObjectReferenceType.java
 no/difi/commons/asic/jaxb/cades/SigReferenceType.java
+no/difi/commons/asic/jaxb/cades/package-info.java
 no/difi/commons/asic/jaxb/opendocument/manifest/Algorithm.java
 no/difi/commons/asic/jaxb/opendocument/manifest/EncryptionData.java
 no/difi/commons/asic/jaxb/opendocument/manifest/FileEntry.java
 no/difi/commons/asic/jaxb/opendocument/manifest/KeyDerivation.java
 no/difi/commons/asic/jaxb/opendocument/manifest/ObjectFactory.java
+no/difi/commons/asic/jaxb/opendocument/manifest/package-info.java
 no/difi/commons/asic/jaxb/xades/CRLIdentifierType.java
 no/difi/commons/asic/jaxb/xades/CRLRefType.java
 no/difi/commons/asic/jaxb/xades/CertIDType.java
@@ -37,9 +40,11 @@ no/difi/commons/asic/jaxb/xades/SignedSignaturePropertiesType.java
 no/difi/commons/asic/jaxb/xades/SignerRoleType.java
 no/difi/commons/asic/jaxb/xades/UnsignedPropertiesType.java
 no/difi/commons/asic/jaxb/xades/XAdESTimeStampType.java
+no/difi/commons/asic/jaxb/xades/package-info.java
 no/difi/commons/asic/jaxb/xmldsig/DSAKeyValueType.java
 no/difi/commons/asic/jaxb/xmldsig/RSAKeyValueType.java
 no/difi/commons/asic/jaxb/xmldsig/ReferenceType.java
 no/difi/commons/asic/jaxb/xmldsig/RetrievalMethodType.java
 no/difi/commons/asic/jaxb/xmldsig/SignatureValueType.java
 no/difi/commons/asic/jaxb/xmldsig/X509IssuerSerialType.java
+no/difi/commons/asic/jaxb/xmldsig/package-info.java
