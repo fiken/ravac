@@ -11,6 +11,7 @@ from compile import REVISION
 ROOT = Path(__file__).resolve().parents[1]
 SOURCES = ["no/difi/asic/" + name for name in (
     "MimeType", "InputStreamWrapper", "AsicReaderFactory", "AsicVerifierFactory",
+    "KeyStoreType", "MessageDigestAlgorithm", "SignatureMethod",
 )]
 
 
@@ -24,15 +25,19 @@ def verify(repo, ravac):
                         "-DincludeScope=compile", "-Dmdep.outputFile=classpath.txt"], cwd=work, check=True)
         native = Path(directory) / "ravac-classes"
         classes = work / "target/classes"
-        generated = (ROOT / "bench/commons-generated.txt").read_text().splitlines()
-        inputs = [work / "src/main/java" / (name + ".java") for name in SOURCES]
-        inputs += [work / "target/generated-sources/jaxb" / name for name in generated]
+        generated_root = work / "target/generated-sources/jaxb"
+        generated = sorted(generated_root.rglob("*.java"))
+        if not generated:
+            raise RuntimeError("JAXB genererte ingen kildefiler")
+        sources = [work / "src/main/java" / (name + ".java") for name in SOURCES]
         expected = [Path(name + ".class") for name in SOURCES]
-        expected += [Path(name).with_suffix(".class") for name in generated]
+        expected += [p.relative_to(generated_root).with_suffix(".class") for p in generated]
         for path in expected:
             (classes / path).unlink()
-        classpath = os.pathsep.join([str(classes), (work / "classpath.txt").read_text().strip()])
-        subprocess.run([ravac, "-cp", classpath, "-d", native, *inputs], check=True)
+        dependencies = (work / "classpath.txt").read_text().strip()
+        subprocess.run([ravac, "-cp", dependencies, "-d", native, *generated], check=True)
+        classpath = os.pathsep.join([str(native), str(classes), dependencies])
+        subprocess.run([ravac, "-cp", classpath, "-d", native, *sources], check=True)
         for path in expected:
             if not (native / path).is_file():
                 raise RuntimeError(f"Mangler ravac-utdata for {path}")

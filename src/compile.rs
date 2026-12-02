@@ -1,4 +1,6 @@
+mod enums;
 use crate::classpath::Classes;
+use std::collections::HashSet;
 
 use crate::classfile::{self, Code, Pool};
 use crate::syntax::*;
@@ -145,6 +147,8 @@ pub fn compile(class: &Class, classes: &Classes<'_>) -> Result<Vec<u8>> {
             method,
             locals: vec![],
             initializing: None,
+            final_fields: HashSet::new(),
+            conditional: false,
             pool: &mut pool,
             code: Code::default(),
         };
@@ -163,6 +167,8 @@ struct Context<'a, 'p> {
     method: &'a Method,
     locals: Vec<(String, Type)>,
     initializing: Option<String>,
+    final_fields: HashSet<String>,
+    conditional: bool,
     pool: &'p mut Pool,
     code: Code,
 }
@@ -183,13 +189,20 @@ impl<'a> Context<'a, '_> {
         if method.name == "<init>" {
             self.load_this()?;
             let parent = self.class.parent.as_deref().unwrap();
-            if parent != "java/lang/Object" {
-                let owner = self.classes.get(parent)?;
-                let candidates = self.candidates(owner, "<init>", 0)?;
-                self.select(owner, &candidates, &[])?;
+            if self.class.flags & ENUM != 0 {
+                self.code.local(0x19, 1, 1)?;
+                self.code.local(0x15, 2, 1)?;
+                let init = self.pool.method(parent, "<init>", "(Ljava/lang/String;I)V");
+                self.code.indexed(0xb7, init, -3);
+            } else {
+                if parent != "java/lang/Object" {
+                    let owner = self.classes.get(parent)?;
+                    let candidates = self.candidates(owner, "<init>", 0)?;
+                    self.select(owner, &candidates, &[])?;
+                }
+                let init = self.pool.method(parent, "<init>", "()V");
+                self.code.indexed(0xb7, init, -1);
             }
-            let init = self.pool.method(parent, "<init>", "()V");
-            self.code.indexed(0xb7, init, -1);
             let parameters = self.locals.split_off(1);
             for field in &self.class.fields {
                 if let Some(init) = &field.initializer {
@@ -207,9 +220,23 @@ impl<'a> Context<'a, '_> {
             if method.ret != Type::Void {
                 return Err("missing return value on some paths".into());
             }
+            self.check_finals()?;
             self.code.op(0xb1, 0);
         }
         Ok(self.code)
+    }
+    fn check_finals(&self) -> Result<()> {
+        if self.method.name == "<init>" {
+            for f in &self.class.fields {
+                if f.flags & (STATIC | FINAL) == FINAL
+                    && f.initializer.is_none()
+                    && !self.final_fields.contains(&f.name)
+                {
+                    return Err(format!("uninitialized final field {}", f.name));
+                }
+            }
+        }
+        Ok(())
     }
     fn slot(&self, name: &str) -> Option<(usize, Type)> {
         self.locals
@@ -240,7 +267,7 @@ impl<'a> Context<'a, '_> {
             let Type::Parameterized(_, target_args) = ty else {
                 return Err("diamond requires a parameterized target type".into());
             };
-            let raw = self.construct(name, args)?;
+            let raw = self.construct(name, args, false)?;
             let inferred = Type::Parameterized(raw, target_args.clone());
             check_type(&inferred, self.classes)?;
             inferred
@@ -287,6 +314,14 @@ impl<'a> Context<'a, '_> {
     }
     fn read_field(&mut self, receiver: Option<&Expr>, name: &str) -> Result<Type> {
         let (index, field) = self.field_access(receiver, name)?;
+        if self.method.name == "<init>"
+            && field.flags & (STATIC | FINAL) == FINAL
+            && field.initializer.is_none()
+            && matches!(receiver, None | Some(Expr::This))
+            && !self.final_fields.contains(name)
+        {
+            return Err(format!("uninitialized final field {name}"));
+        }
         if let Some(value) = &field.constant
             && field.flags & STATIC != 0
         {
@@ -496,9 +531,9 @@ impl<'a> Context<'a, '_> {
         }
         Ok(method.ret.clone())
     }
-    fn construct(&mut self, name: &str, args: &[Expr]) -> Result<String> {
+    fn construct(&mut self, name: &str, args: &[Expr], enum_constant: bool) -> Result<String> {
         let owner = self.named_class(name)?;
-        if owner.flags & 0x0600 != 0 {
+        if owner.flags & 0x0600 != 0 || (owner.flags & ENUM != 0 && !enum_constant) {
             return Err(format!("cannot instantiate {}", owner.name));
         }
         let candidates = self.candidates(owner, "<init>", args.len())?;
@@ -538,6 +573,11 @@ impl<'a> Context<'a, '_> {
                     .indexed(0xc0, self.pool.class(&ty.descriptor()), 0);
                 Ok(ty.clone())
             }
+            Expr::EnumNew(args) => Ok(Type::Object(self.construct(
+                &self.class.name,
+                args,
+                true,
+            )?)),
             Expr::Boolean(v) => {
                 self.code.integer(i32::from(*v), self.pool);
                 Ok(Type::Boolean)
@@ -575,7 +615,7 @@ impl<'a> Context<'a, '_> {
                 self.code.op(0x01, 1);
                 Ok(Type::Null)
             }
-            Expr::New(name, args, false) => Ok(Type::Object(self.construct(name, args)?)),
+            Expr::New(name, args, false) => Ok(Type::Object(self.construct(name, args, false)?)),
             Expr::New(_, _, true) => Err("diamond requires a target type".into()),
             Expr::Call(receiver, name, args) => self.call(receiver.as_deref(), name, args),
             Expr::Neg(value) => {
@@ -622,10 +662,20 @@ impl<'a> Context<'a, '_> {
             _ => return Err("expected local or field on left side of assignment".into()),
         };
         let (index, field) = self.field_access(receiver, name)?;
-        if field.flags & FINAL != 0 {
+        if field.flags & FINAL != 0
+            && !(self.method.name == "<init>"
+                && !self.conditional
+                && field.flags & STATIC == 0
+                && field.initializer.is_none()
+                && matches!(receiver, None | Some(Expr::This))
+                && !self.final_fields.contains(name))
+        {
             return Err(format!("cannot assign final field '{name}'"));
         }
         self.checked_expr(rhs, &field.ty)?;
+        if field.flags & FINAL != 0 {
+            self.final_fields.insert(name.clone());
+        }
         if field.flags & STATIC != 0 {
             self.code.indexed(0xb3, index, -1);
         } else {
@@ -698,7 +748,20 @@ impl<'a> Context<'a, '_> {
     }
     fn statement(&mut self, stmt: &Stmt) -> Result<bool> {
         match stmt {
-            Stmt::ForEach(ty, name, iterable, body) => self.for_each(ty, name, iterable, body)?,
+            Stmt::EnumArray(backing, names) => self.init_enum_array(backing, names),
+            Stmt::EnumValues(backing) => {
+                self.return_enum_values(backing);
+                return Ok(false);
+            }
+            Stmt::EnumValueOf => {
+                self.return_enum_value_of();
+                return Ok(false);
+            }
+            Stmt::ForEach(ty, name, iterable, body) => {
+                let before = std::mem::replace(&mut self.conditional, true);
+                self.for_each(ty, name, iterable, body)?;
+                self.conditional = before;
+            }
             Stmt::Throw(expr) => {
                 let ty = self.expr(expr)?;
                 if let Type::Object(name) = &ty {
@@ -742,6 +805,7 @@ impl<'a> Context<'a, '_> {
                 }
             }
             Stmt::Return(value) => {
+                self.check_finals()?;
                 let ty = &self.method.ret;
                 match (ty, value) {
                     (Type::Void, None) => self.code.op(0xb1, 0),
@@ -801,10 +865,12 @@ impl<'a> Context<'a, '_> {
                     }
                 };
                 let otherwise = self.code.jump(inverse, -2);
+                let before = std::mem::replace(&mut self.conditional, true);
                 let yes_continues = self.block(yes)?;
                 let end = (yes_continues && !no.is_empty()).then(|| self.code.jump(0xa7, 0));
                 self.land(otherwise)?;
                 let no_continues = self.block(no)?;
+                self.conditional = before;
                 if let Some(end) = end {
                     self.land(end)?;
                 }

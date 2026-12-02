@@ -1,3 +1,4 @@
+mod enums;
 use crate::annotation::{Annotation, Definition, Value};
 use std::collections::{HashMap, HashSet};
 
@@ -47,6 +48,7 @@ pub const PRIVATE: u16 = 2;
 pub const PROTECTED: u16 = 4;
 pub const STATIC: u16 = 8;
 pub const FINAL: u16 = 16;
+pub const ENUM: u16 = 0x4000;
 
 pub struct Class {
     pub signature: Option<String>,
@@ -109,6 +111,9 @@ impl Method {
 }
 
 pub enum Stmt {
+    EnumArray(String, Vec<String>),
+    EnumValues(String),
+    EnumValueOf,
     ForEach(Type, String, Expr, Vec<Stmt>),
     Throw(Expr),
     Local(Type, String, Expr),
@@ -121,6 +126,7 @@ pub enum Stmt {
 }
 
 pub enum Expr {
+    EnumNew(Vec<Expr>),
     ClassLiteral(Type),
     ArrayCast(Type, Box<Expr>),
     Boolean(bool),
@@ -571,12 +577,22 @@ impl<'a> Parser<'a> {
             self.pos += 1;
             flags |= flag;
         }
-        self.need("class")?;
+        let is_enum = self.take("enum");
+        if is_enum {
+            if flags & !PUBLIC != 0 {
+                return Err("invalid enum modifiers".into());
+            }
+            flags |= ENUM | FINAL;
+        } else {
+            self.need("class")?;
+        }
         let simple = self.name()?;
         if matches!(simple.as_str(), "System" | "String" | "Object") {
             return Err(format!("unsupported class name '{simple}'"));
         }
-        let parent = if self.take("extends") {
+        let parent = if is_enum {
+            "java/lang/Enum".into()
+        } else if self.take("extends") {
             self.type_name()?
         } else {
             "java/lang/Object".into()
@@ -597,6 +613,11 @@ impl<'a> Parser<'a> {
         let mut fields = HashSet::new();
         let mut static_init = vec![];
         self.need("{")?;
+        let constants = if is_enum {
+            self.enum_constants(&mut fields)?
+        } else {
+            vec![]
+        };
         while !self.take("}") {
             let mut annotations = self.annotations()?;
             let override_method = annotations.iter().any(|a| a.name == "java/lang/Override");
@@ -647,13 +668,18 @@ impl<'a> Parser<'a> {
                 if ty == Type::Void || override_method {
                     return Err("expected field with a value type".into());
                 }
-                if flags & FINAL != 0
-                    && (flags & STATIC == 0
-                        || self.peek() != "="
-                        || matches!(ty, Type::Int | Type::Boolean)
+                if flags & (STATIC | FINAL) == STATIC | FINAL
+                    && (self.peek() != "="
+                        || !ty.reference()
                         || ty == Type::Object("java/lang/String".into()))
                 {
-                    return Err("only initialized static final object fields are supported".into());
+                    return Err("static final primitive/string constants and blank static finals are unsupported".into());
+                }
+                if flags & (STATIC | FINAL) == FINAL
+                    && self.peek() == "="
+                    && (!ty.reference() || ty == Type::Object("java/lang/String".into()))
+                {
+                    return Err("final constant field initializers are unsupported".into());
                 }
                 let mut initializer = None;
                 if self.take("=") {
@@ -722,6 +748,21 @@ impl<'a> Parser<'a> {
         if !self.peek().is_empty() {
             return Err("expected one class per source file".into());
         }
+        if !class.methods.iter().any(|m| m.name == "<init>") {
+            class.methods.push(Method {
+                annotations: vec![],
+                overrides: false,
+                exceptions: vec![],
+                name: "<init>".into(),
+                flags: if is_enum { PRIVATE } else { flags & PUBLIC },
+                params: vec![],
+                ret: Type::Void,
+                body: vec![],
+            });
+        }
+        if is_enum {
+            enums::lower(&mut class, constants, &mut static_init)?;
+        }
         if !static_init.is_empty() {
             class.methods.push(Method {
                 annotations: vec![],
@@ -732,18 +773,6 @@ impl<'a> Parser<'a> {
                 params: vec![],
                 ret: Type::Void,
                 body: static_init,
-            });
-        }
-        if !class.methods.iter().any(|m| m.name == "<init>") {
-            class.methods.push(Method {
-                annotations: vec![],
-                overrides: false,
-                exceptions: vec![],
-                name: "<init>".into(),
-                flags: flags & PUBLIC,
-                params: vec![],
-                ret: Type::Void,
-                body: vec![],
             });
         }
         Ok(class)

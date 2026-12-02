@@ -41,4 +41,4 @@ Begge Maven-variantene rekompilerte alle 132 filer ved begge kodeendringene. En 
 
 ## Delvis bygg med ravac
 
-Bygg med `cargo build --release` og kjør `python3 bench/verify_commons.py ../efm-asic` med JDK 21. Skriptet bygger referansen i en midlertidig klon, kompilerer utvalgte originale produksjonsfiler med ravac, erstatter de tilsvarende klassefilene og kjører hele testsuiten med JVM-verifisering. Listen `SOURCES` og [listen over genererte filer](commons-generated.txt) angir hvilke kilder ravac skal bygge. Skriptet fjerner referanseklassene for disse filene før kompilering.
+Bygg med `cargo build --release` og kjør `python3 bench/verify_commons.py ../efm-asic` med JDK 21. Skriptet bygger referansen i en midlertidig klon, kompilerer utvalgte originale produksjonsfiler med ravac, erstatter de tilsvarende klassefilene og kjører hele testsuiten med JVM-verifisering. Alle JAXB-kildene bygges samlet med kun modulens eksterne avhengigheter på classpath. Listen `SOURCES` angir de håndskrevne klassene som bygges med ravac. Skriptet fjerner referanseklassene for disse filene før kompilering.

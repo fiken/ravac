@@ -1,0 +1,127 @@
+use super::*;
+
+pub(super) struct Constant {
+    name: String,
+    annotations: Vec<Annotation>,
+    args: Vec<Expr>,
+}
+
+impl Parser<'_> {
+    pub(super) fn enum_constants(&mut self, names: &mut HashSet<String>) -> Result<Vec<Constant>> {
+        let mut constants = vec![];
+        while !matches!(self.peek(), ";" | "}") {
+            let annotations = self.annotations()?;
+            let name = self.name()?;
+            if !names.insert(name.clone()) {
+                return Err(format!("duplicate enum constant {name}"));
+            }
+            let args = if self.peek() == "(" {
+                self.args()?
+            } else {
+                vec![]
+            };
+            constants.push(Constant {
+                name,
+                annotations,
+                args,
+            });
+            if !self.take(",") {
+                break;
+            }
+        }
+        if self.peek() != "}" {
+            self.need(";")?;
+        }
+        Ok(constants)
+    }
+}
+
+fn method(name: &str, params: Vec<(String, Type)>, ret: Type, body: Stmt) -> Method {
+    Method {
+        name: name.into(),
+        flags: PUBLIC | STATIC,
+        params,
+        ret,
+        body: vec![body],
+        annotations: vec![],
+        overrides: false,
+        exceptions: vec![],
+    }
+}
+
+pub(super) fn lower(
+    class: &mut Class,
+    constants: Vec<Constant>,
+    initializers: &mut Vec<Stmt>,
+) -> Result<()> {
+    let own = Type::Object(class.name.clone());
+    let array = Type::Array(format!("[{}", own.descriptor()));
+    let string = Type::Object("java/lang/String".into());
+    for m in &mut class.methods {
+        if (m.name == "values" && m.params.is_empty())
+            || (m.name == "valueOf" && m.params.len() == 1 && m.params[0].1 == string)
+        {
+            return Err(format!("enum already declares {}", m.name));
+        }
+        if m.name == "<init>" {
+            if m.flags & (PUBLIC | PROTECTED) != 0 {
+                return Err("enum constructors must be private".into());
+            }
+            m.flags = PRIVATE;
+            m.params.splice(
+                0..0,
+                [
+                    ("<name>".into(), string.clone()),
+                    ("<ordinal>".into(), Type::Int),
+                ],
+            );
+        }
+    }
+    let mut backing = "$VALUES".to_string();
+    while class.fields.iter().any(|f| f.name == backing)
+        || constants.iter().any(|c| c.name == backing)
+    {
+        backing.push('$');
+    }
+    let mut fields = vec![];
+    let mut init = vec![];
+    let mut names = vec![];
+    for (i, c) in constants.into_iter().enumerate() {
+        let mut args = vec![Expr::String(c.name.clone()), Expr::Int(i as i32)];
+        args.extend(c.args);
+        fields.push(Field {
+            name: c.name.clone(),
+            flags: PUBLIC | STATIC | FINAL | ENUM,
+            ty: own.clone(),
+            initializer: None,
+            constant: None,
+            annotations: c.annotations,
+        });
+        init.push(Stmt::InitStatic(c.name.clone(), Expr::EnumNew(args)));
+        names.push(c.name);
+    }
+    fields.append(&mut class.fields);
+    fields.push(Field {
+        name: backing.clone(),
+        flags: PRIVATE | STATIC | FINAL | 0x1000,
+        ty: array.clone(),
+        initializer: None,
+        constant: None,
+        annotations: vec![],
+    });
+    class.fields = fields;
+    init.push(Stmt::EnumArray(backing.clone(), names));
+    init.append(initializers);
+    *initializers = init;
+    class
+        .methods
+        .push(method("values", vec![], array, Stmt::EnumValues(backing)));
+    class.methods.push(method(
+        "valueOf",
+        vec![("name".into(), string)],
+        own,
+        Stmt::EnumValueOf,
+    ));
+    class.signature = Some(format!("Ljava/lang/Enum<L{};>;", class.name));
+    Ok(())
+}

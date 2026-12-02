@@ -347,7 +347,16 @@ pub fn encode(
             attribute(&mut body, pool.utf("Exceptions"), list)?;
         }
     }
-    let (n, data) = annotations::encode(&class.annotations, &mut pool, classes)?;
+    let (mut n, mut data) = annotations::encode(&class.annotations, &mut pool, classes)?;
+    if let Some(sig) = &class.signature {
+        let index = pool.utf(sig);
+        attribute(
+            &mut data,
+            pool.utf("Signature"),
+            index.to_be_bytes().to_vec(),
+        )?;
+        n += 1;
+    }
     u2(&mut body, n);
     body.extend(data);
     let mut result = vec![0xca, 0xfe, 0xba, 0xbe, 0, 0, 0, 65];

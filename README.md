@@ -13,9 +13,11 @@ Programmet skriver `18` og `5` på hver sin linje. `Main` oppretter en `Worker` 
 ## Språkstøtte
 
 - Klasser i samme pakke, instansfelt, konstruktører med implisitt `super()`, statiske metoder og instansmetoder.
-- `int`, referanser til innsendte klasser, `void` og `String`/`String[]` i eksempelvis `main`.
+- `int`, `boolean`, referanser til innsendte klasser, `void` og `String`/`String[]` i eksempelvis `main`.
 - Initialiserte lokale variabler, tilordning, heltallsaritmetikk, `return` og `if`/`else` med heltallssammenligning.
-- Standardbibliotekkallet `System.out.println` støtter heltall og strenger. Enkelttypeimporter, statiske felt og overlasting med referansetyper støttes. Underklasser kan bruke implisitt superkonstruktør, overstyre metoder og deklarere kontrollerte unntak. Parameteriserte felt og metoder beholder JVM-signaturene sine. Kompilatoren støtter også målstyrt `new ArrayList<>()` i typede listefelt.
+- Standardbibliotekkallet `System.out.println` støtter heltall, boolske verdier og strenger. Enkelttypeimporter, statiske felt og overlasting med referansetyper støttes. Underklasser kan bruke implisitt superkonstruktør, overstyre metoder og deklarere kontrollerte unntak. Parameteriserte felt og metoder beholder JVM-signaturene sine. Kompilatoren støtter også målstyrt `new ArrayList<>()` i typede listefelt.
+
+Enum-konstanter, `values()`, `valueOf(String)`, klassekonstanter, `throw` og `for` over arrayer støttes.
 
 ## Verifisering
 

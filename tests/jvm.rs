@@ -498,3 +498,59 @@ fn enhanced_for_checks_empty_and_nonempty_arrays() {
         assert_eq!(r.stdout, expected.as_bytes());
     }
 }
+
+#[test]
+fn enum_constants_are_visible_to_reflection_and_switch() {
+    let w = Workspace::new("enum");
+    let source = w.0.join("Color.java");
+    fs::write(
+        &source,
+        r#"public enum Color {
+        RED("r"), BLUE("b");
+        private final String label;
+        Color(String label) { this.label = label; }
+        public String label() { return label; }
+    }"#,
+    )
+    .unwrap();
+    let classes = w.0.join("classes");
+    success(
+        Command::new(env!("CARGO_BIN_EXE_ravac"))
+            .arg("-d")
+            .arg(&classes)
+            .arg(&source),
+    );
+    let client = w.0.join("Client.java");
+    fs::write(
+        &client,
+        r#"class Client {
+        public static void main(String[] args) {
+            Color.values()[0] = null;
+            for (Color c : Color.class.getEnumConstants()) {
+                System.out.println(c.name()+c.ordinal()+c.label());
+                if (Color.valueOf(c.name()) != c) throw new AssertionError();
+            }
+            System.out.println(switch (Color.values()[0]) {case RED -> 1; case BLUE -> 2;});
+        }
+    }"#,
+    )
+    .unwrap();
+    success(
+        jdk("javac")
+            .args(["--release", "21", "-cp"])
+            .arg(&classes)
+            .arg("-d")
+            .arg(&classes)
+            .arg(client),
+    );
+    assert_eq!(
+        success(
+            jdk("java")
+                .args(["-Xverify:all", "-cp"])
+                .arg(&classes)
+                .arg("Client")
+        )
+        .stdout,
+        b"RED0r\nBLUE1b\n1\n"
+    );
+}
