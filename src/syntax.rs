@@ -196,6 +196,7 @@ pub struct SwitchGroup {
 pub enum Stmt {
     Switch(Expr, Vec<SwitchGroup>),
     Try(Vec<Stmt>, Vec<Catch>),
+    Resource(Type, String, Expr, Vec<Stmt>),
     Super(Vec<Expr>),
     This(Vec<Expr>),
     EnumArray(String, Vec<String>),
@@ -1066,7 +1067,25 @@ impl<'a> Parser<'a> {
             return Ok(Stmt::Switch(selector, groups));
         }
         if self.take("try") {
-            let body = self.block()?;
+            let mut resources = vec![];
+            if self.take("(") {
+                loop {
+                    self.take("final");
+                    let ty = self.ty()?;
+                    let name = self.name()?;
+                    self.need("=")?;
+                    resources.push((ty, name, self.expr(0)?));
+                    if !self.take(";") || self.peek() == ")" {
+                        break;
+                    }
+                }
+                self.need(")")?;
+            }
+            let has_resource = !resources.is_empty();
+            let mut body = self.block()?;
+            for (ty, name, init) in resources.into_iter().rev() {
+                body = vec![Stmt::Resource(ty, name, init, body)];
+            }
             let mut catches = vec![];
             while self.take("catch") {
                 self.need("(")?;
@@ -1080,6 +1099,9 @@ impl<'a> Parser<'a> {
                 });
             }
             if catches.is_empty() {
+                if has_resource {
+                    return Ok(Stmt::Block(body));
+                }
                 return Err("try requires a catch clause".into());
             }
             return Ok(Stmt::Try(body, catches));

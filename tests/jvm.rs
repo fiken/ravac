@@ -1026,3 +1026,44 @@ fn boxed_calls_choose_java_overloads_and_convert_arguments_in_order() {
         b"long\nboxed\n8\n23\nnull\n"
     );
 }
+
+#[test]
+fn resources_close_in_reverse_order_and_preserve_suppressed_exceptions() {
+    let w = Workspace::new("resources");
+    let r = w.0.join("R.java");
+    let m = w.0.join("Main.java");
+    fs::write(&r, r#"package demo; import java.lang.AutoCloseable; import java.io.IOException;
+        class R implements AutoCloseable {
+            int n; boolean fail;
+            R(int n, boolean fail) { this.n=n; this.fail=fail; }
+            public void close() throws IOException { System.out.println(n); if(fail) throw new IOException("close"); }
+        }"#).unwrap();
+    fs::write(
+        &m,
+        r#"package demo; import java.io.IOException; public class Main {
+        static long run(boolean fail) throws IOException {
+            try (R a = new R(1, fail); R b = new R(2, fail); R empty = null) {
+                if(fail) throw new IOException("body");
+                return 3000000000L;
+            }
+        }
+        public static void main(String[] args) throws IOException {
+            System.out.println(run(false));
+            try { run(true); } catch(IOException e) {
+                System.out.println(e.getMessage());
+                System.out.println(e.getSuppressed().length);
+            }
+        }
+    }"#,
+    )
+    .unwrap();
+    for (mut cmd, dir) in [
+        (jdk("javac"), "jdk"),
+        (Command::new(env!("CARGO_BIN_EXE_ravac")), "ours"),
+    ] {
+        let out = w.0.join(dir);
+        fs::create_dir(&out).unwrap();
+        success(cmd.arg("-d").arg(&out).arg(&m).arg(&r));
+        assert_eq!(execute(&out).stdout, b"2\n1\n3000000000\n2\n1\nbody\n2\n");
+    }
+}

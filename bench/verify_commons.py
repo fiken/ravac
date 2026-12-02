@@ -11,6 +11,7 @@ from compile import REVISION
 ROOT = Path(__file__).resolve().parents[1]
 SOURCES = ["no/difi/asic/" + name for name in (
     "AbstractAsicManifest",
+    "AbstractAsicWriter",
     "AsicInputStream",
     "AsicOutputStream",
     "AsicReader",
@@ -29,11 +30,13 @@ SOURCES = ["no/difi/asic/" + name for name in (
     "MessageDigestAlgorithm",
     "MimeType",
     "OasisManifest",
+    "SignatureHelper",
     "SignatureMethod",
     "SignatureVerifier",
     "XadesArtifacts",
     "XadesAsicWriter",
     "extras/CmsEncryptedAsicAbstract",
+    "extras/CmsEncryptedAsicWriter",
     "zipbomb/MaxSizeProtectedOutputStream",
 )]
 

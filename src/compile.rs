@@ -3,6 +3,7 @@ mod conversions;
 mod enums;
 mod generics;
 mod hierarchy;
+mod resources;
 mod strings;
 use crate::classpath::Classes;
 use std::collections::{HashMap, HashSet};
@@ -201,6 +202,7 @@ struct Context<'a, 'p> {
     initializing: Option<String>,
     initializing_field: Option<&'a Field>,
     before_super: bool,
+    resources: Vec<resources::ActiveResource>,
     catches: Vec<String>,
     finals: FinalAssignments,
     conditional: bool,
@@ -223,6 +225,7 @@ impl<'a, 'p> Context<'a, 'p> {
             initializing: None,
             initializing_field: None,
             before_super: false,
+            resources: vec![],
             catches: vec![],
             finals: FinalAssignments::default(),
             conditional: false,
@@ -774,7 +777,9 @@ impl<'a, 'p> Context<'a, 'p> {
         let (receiver, name) = match lhs {
             Expr::Name(name) => {
                 if let Some((slot, ty)) = self.slot(name) {
-                    if self.method.final_params.contains(name) {
+                    if self.method.final_params.contains(name)
+                        || self.resources.iter().any(|r| &r.name == name)
+                    {
                         return Err(format!("cannot assign final parameter {name}"));
                     }
                     self.checked_expr(rhs, &ty)?;
@@ -1063,6 +1068,7 @@ impl<'a, 'p> Context<'a, 'p> {
     }
     fn statement(&mut self, stmt: &Stmt) -> Result<bool> {
         match stmt {
+            Stmt::Resource(ty, name, init, body) => return self.resource(ty, name, init, body),
             Stmt::Switch(selector, groups) => return self.enum_switch(selector, groups),
             Stmt::Try(body, catches) => return self.try_catch(body, catches),
             Stmt::This(_) => return Err("this(...) must start a non-enum constructor".into()),
@@ -1138,23 +1144,16 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.check_finals()?;
                 let ty = &self.method.ret;
                 match (ty, value) {
-                    (Type::Void, None) => self.code.op(0xb1, 0),
+                    (Type::Void, None) => {}
                     (Type::Void, Some(_)) => {
                         return Err("void method cannot return an expression".into());
                     }
                     (_, None) => return Err("missing return value".into()),
                     (_, Some(expr)) => {
                         self.checked_expr(expr, ty)?;
-                        self.code.op(
-                            match ty {
-                                Type::Long => 0xad,
-                                t if t.reference() => 0xb0,
-                                _ => 0xac,
-                            },
-                            -ty.width(),
-                        );
                     }
                 }
+                self.emit_return()?;
                 return Ok(false);
             }
             Stmt::Block(body) => return self.block(body),
