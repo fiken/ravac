@@ -69,11 +69,27 @@ fn assignable(classes: &Classes<'_>, actual: &Type, wanted: &Type) -> Result<boo
         (Type::Parameterized(..) | Type::Object(_), Type::Parameterized(target, args)) => {
             Ok(match generics::as_super(classes, actual, target)? {
                 Some(Type::Parameterized(_, got)) => {
-                    got.len() == args.len()
-                        && got
-                            .iter()
-                            .zip(args)
-                            .all(|(a, b)| a == b || *b == Type::Wildcard)
+                    if got.len() != args.len() {
+                        return Ok(false);
+                    }
+                    for (arg, bound) in got.iter().zip(args) {
+                        let compatible = match bound {
+                            Type::Wildcard => true,
+                            Type::Extends(t) => match arg {
+                                Type::Extends(a) => assignable(classes, a, t)?,
+                                _ => assignable(classes, arg, t)?,
+                            },
+                            Type::Super(t) => match arg {
+                                Type::Super(a) => assignable(classes, t, a)?,
+                                _ => assignable(classes, t, arg)?,
+                            },
+                            t => arg == t,
+                        };
+                        if !compatible {
+                            return Ok(false);
+                        }
+                    }
+                    true
                 }
                 Some(Type::Object(_)) => args.iter().all(|t| *t == Type::Wildcard),
                 _ => false,
@@ -300,9 +316,9 @@ impl<'a, 'p> Context<'a, 'p> {
                     ("()V".into(), 0)
                 } else {
                     let owner = self.classes.get(owner_name)?;
-                    let candidates = self.candidates(owner, None, "<init>", args.len())?;
+                    let mut candidates = self.candidates(owner, None, "<init>", args.len())?;
                     self.before_super = true;
-                    let target = self.select(owner, &candidates, args)?;
+                    let target = self.select(owner, &mut candidates, args)?;
                     self.before_super = false;
                     (target.descriptor(), target.parameter_slots())
                 };
@@ -694,7 +710,7 @@ impl<'a, 'p> Context<'a, 'p> {
             }
             _ => {}
         }
-        let method = self.select(owner, &candidates, args)?;
+        let method = self.select(owner, &mut candidates, args)?;
         if super_call && method.flags & ABSTRACT != 0 {
             return Err(format!("cannot call abstract superclass method {name}"));
         }
@@ -743,10 +759,10 @@ impl<'a, 'p> Context<'a, 'p> {
         if owner.flags & 0x0600 != 0 || (owner.flags & ENUM != 0 && !enum_constant) {
             return Err(format!("cannot instantiate {}", owner.name));
         }
-        let candidates = self.candidates(owner, None, "<init>", args.len())?;
+        let mut candidates = self.candidates(owner, None, "<init>", args.len())?;
         self.code.indexed(0xbb, self.pool.class(&owner.name), 1);
         self.code.op(0x59, 1);
-        let method = self.select(owner, &candidates, args)?;
+        let method = self.select(owner, &mut candidates, args)?;
         let index = self
             .pool
             .method(&owner.name, "<init>", &method.descriptor());

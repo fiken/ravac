@@ -422,7 +422,11 @@ impl Code {
                             table.push(7);
                             u2(&mut table, pool.class(&descriptor));
                         }
-                        Type::Void | Type::Null | Type::Wildcard => unreachable!(),
+                        Type::Void
+                        | Type::Null
+                        | Type::Extends(_)
+                        | Type::Super(_)
+                        | Type::Wildcard => unreachable!(),
                     }
                 }
                 u2(&mut table, u16::from(exception.is_some()));

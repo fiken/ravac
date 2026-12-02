@@ -87,7 +87,7 @@ impl<'a> Context<'a, '_> {
     pub(super) fn select<'m>(
         &mut self,
         owner: &'a Class,
-        methods: &'m [Candidate<'a>],
+        methods: &'m mut [Candidate<'a>],
         args: &[Expr],
     ) -> Result<&'m Candidate<'a>> {
         let outer = std::mem::take(&mut self.code);
@@ -113,9 +113,17 @@ impl<'a> Context<'a, '_> {
             code.push(std::mem::take(&mut self.code));
         }
         self.code = outer;
+        for method in methods.iter_mut() {
+            if let Some((params, result)) = generics::from_arguments(method, &actual)
+                && method.result == method.ret
+            {
+                method.params = params;
+                method.result = result;
+            }
+        }
         for (loose, expand) in [(false, false), (true, false), (true, true)] {
             let mut applicable = vec![];
-            for method in methods {
+            for method in methods.iter() {
                 let mut params = method.params.clone();
                 if expand {
                     if method.flags & VARARGS == 0 {

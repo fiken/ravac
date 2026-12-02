@@ -3,6 +3,14 @@ use super::*;
 type Bindings<'a> = HashMap<&'a str, Type>;
 
 fn ty(s: &mut &str, bindings: &Bindings<'_>) -> Option<Type> {
+    if let Some(rest) = s.strip_prefix('+') {
+        *s = rest;
+        return Some(Type::Extends(Box::new(ty(s, bindings)?)));
+    }
+    if let Some(rest) = s.strip_prefix('-') {
+        *s = rest;
+        return Some(Type::Super(Box::new(ty(s, bindings)?)));
+    }
     if let Some(rest) = s.strip_prefix('*') {
         *s = rest;
         return Some(Type::Wildcard);
@@ -120,6 +128,12 @@ pub(super) fn method_types(
 }
 
 fn bind_result<'a>(sig: &mut &'a str, target: &Type, vars: &mut Bindings<'a>) -> Option<()> {
+    *sig = sig.strip_prefix(['+', '-']).unwrap_or(sig);
+    if let (Some(rest), Type::Array(desc)) = (sig.strip_prefix('['), target) {
+        *sig = rest;
+        let item = crate::classpath::value_type(&mut &desc[1..])?;
+        return bind_result(sig, &item, vars);
+    }
     if let Some(rest) = sig.strip_prefix('T') {
         let (name, tail) = rest.split_once(';')?;
         if !target.reference() || *target == Type::Wildcard {
@@ -191,4 +205,44 @@ pub(super) fn from_target(
         }
     }
     parameters.is_empty().then(|| (params, target.clone()))
+}
+
+pub(super) fn from_arguments(method: &Method, actual: &[Type]) -> Option<(Vec<Type>, Type)> {
+    let (mut formals, signature) = method
+        .binary_signature
+        .as_deref()?
+        .strip_prefix('<')?
+        .split_once('>')?;
+    let (parameters, result) = signature.strip_prefix('(')?.split_once(')')?;
+    let mut vars = Bindings::new();
+    let mut rest = parameters;
+    for (index, arg) in actual.iter().enumerate() {
+        let mut next = rest;
+        if bind_result(&mut next, arg, &mut vars).is_some() {
+            rest = next;
+        } else if method.flags & VARARGS != 0
+            && index + 1 == method.params.len()
+            && rest.starts_with("[T")
+        {
+            rest = &rest[1..];
+            bind_result(&mut rest, arg, &mut vars)?;
+            break;
+        } else {
+            ty(&mut rest, &vars)?;
+        }
+    }
+    if !rest.is_empty() {
+        return None;
+    }
+    while !formals.is_empty() {
+        let (name, tail) = formals.split_once(':')?;
+        vars.get(name)?;
+        formals = tail.strip_prefix("Ljava/lang/Object;")?;
+    }
+    let mut rest = parameters;
+    let mut params = vec![];
+    while !rest.is_empty() {
+        params.push(ty(&mut rest, &vars)?);
+    }
+    Some((params, ty(&mut &*result, &vars)?))
 }

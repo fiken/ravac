@@ -14,6 +14,8 @@ pub enum Type {
     Object(String),
     Parameterized(String, Vec<Type>),
     Wildcard,
+    Extends(Box<Type>),
+    Super(Box<Type>),
     Null,
 }
 
@@ -38,12 +40,15 @@ impl Type {
             Self::Array(desc) => desc.clone(),
             Self::Object(name) | Self::Parameterized(name, _) => format!("L{name};"),
             Self::Null => "null".into(),
-            Self::Wildcard => "Ljava/lang/Object;".into(),
+            Self::Extends(t) => t.descriptor(),
+            Self::Super(_) | Self::Wildcard => "Ljava/lang/Object;".into(),
         }
     }
     pub fn signature(&self) -> String {
         match self {
             Self::Wildcard => "*".into(),
+            Self::Extends(t) => format!("+{}", t.signature()),
+            Self::Super(t) => format!("-{}", t.signature()),
             Self::Parameterized(name, args) => format!(
                 "L{name}<{}>;",
                 args.iter().map(Type::signature).collect::<String>()
@@ -58,6 +63,8 @@ impl Type {
                 | Self::Parameterized(..)
                 | Self::Array(_)
                 | Self::Null
+                | Self::Extends(_)
+                | Self::Super(_)
                 | Self::Wildcard
         )
     }

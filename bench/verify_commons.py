@@ -37,6 +37,7 @@ SOURCES = ["no/difi/asic/" + name for name in (
     "SignatureMethod",
     "SignatureVerifier",
     "XadesArtifacts",
+    "XadesAsicManifest",
     "XadesAsicWriter",
     "extras/CmsEncryptedAsicAbstract",
     "extras/CmsEncryptedAsicReader",
