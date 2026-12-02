@@ -725,3 +725,38 @@ fn string_addition_matches_javac_for_constants_and_runtime_operands() {
         b"constant\nobj0x\ntrue3null\n"
     );
 }
+
+#[test]
+fn typed_handlers_match_javac_on_normal_throw_and_rethrow_paths() {
+    let s = r#"package demo;
+        import java.io.IOException;
+        import java.io.FileNotFoundException;
+        public class Main {
+            static int mayThrow(int n) throws IOException {
+                if (n == 0) throw new FileNotFoundException("file");
+                if (n == 1) throw new IOException("io");
+                return n;
+            }
+            static int run(int n) {
+                try {
+                    try {
+                        return mayThrow(n);
+                    } catch (FileNotFoundException e) {
+                        System.out.println(e.getMessage());
+                        throw e;
+                    } catch (IOException e) {
+                        System.out.println(e.getMessage());
+                    }
+                    return 7;
+                } catch (IOException e) {
+                    return 8;
+                }
+            }
+            public static void main(String[] args) {
+                System.out.println(run(0));
+                System.out.println(run(1));
+                System.out.println(run(2));
+            }
+        }"#;
+    assert_eq!(compare_program("catch", s), b"file\n8\nio\n7\n2\n");
+}

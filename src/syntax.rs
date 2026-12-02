@@ -160,7 +160,14 @@ impl Method {
     }
 }
 
+pub struct Catch {
+    pub exception: String,
+    pub name: String,
+    pub body: Vec<Stmt>,
+}
+
 pub enum Stmt {
+    Try(Vec<Stmt>, Vec<Catch>),
     Super(Vec<Expr>),
     EnumArray(String, Vec<String>),
     EnumValues(String),
@@ -941,6 +948,25 @@ impl<'a> Parser<'a> {
             let args = self.args()?;
             self.need(";")?;
             return Ok(Stmt::Super(args));
+        }
+        if self.take("try") {
+            let body = self.block()?;
+            let mut catches = vec![];
+            while self.take("catch") {
+                self.need("(")?;
+                let exception = self.type_name()?;
+                let name = self.name()?;
+                self.need(")")?;
+                catches.push(Catch {
+                    exception,
+                    name,
+                    body: self.block()?,
+                });
+            }
+            if catches.is_empty() {
+                return Err("try requires a catch clause".into());
+            }
+            return Ok(Stmt::Try(body, catches));
         }
         if self.take("throw") {
             let exception = self.expr(0)?;

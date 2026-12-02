@@ -122,13 +122,26 @@ impl Pool {
     }
 }
 
+struct Frame {
+    locals: Vec<Type>,
+    exception: Option<String>,
+}
+
+struct Handler {
+    start: usize,
+    end: usize,
+    entry: usize,
+    exception: String,
+}
+
 #[derive(Default)]
 pub struct Code {
     bytes: Vec<u8>,
     depth: i32,
     max_stack: i32,
     pub max_locals: usize,
-    frames: BTreeMap<usize, Vec<Type>>,
+    frames: BTreeMap<usize, Frame>,
+    handlers: Vec<Handler>,
 }
 
 impl Code {
@@ -218,14 +231,34 @@ impl Code {
             .entry(pos)
             .and_modify(|frame| {
                 let common = frame
+                    .locals
                     .iter()
                     .zip(&locals)
                     .take_while(|(a, b)| a == b)
                     .count();
-                frame.truncate(common);
+                frame.locals.truncate(common);
             })
-            .or_insert(locals);
+            .or_insert(Frame {
+                locals,
+                exception: None,
+            });
         pos
+    }
+    pub fn position(&self) -> usize {
+        self.bytes.len()
+    }
+
+    pub fn handler(&mut self, start: usize, end: usize, exception: &str, locals: Vec<Type>) {
+        let entry = self.mark(locals);
+        self.frames.get_mut(&entry).unwrap().exception = Some(exception.to_owned());
+        self.handlers.push(Handler {
+            start,
+            end,
+            entry,
+            exception: exception.to_owned(),
+        });
+        self.depth = 1;
+        self.max_stack = self.max_stack.max(1);
     }
     fn attribute(self, pool: &mut Pool) -> Result<Vec<u8>> {
         if self.bytes.len() > 65535 {
@@ -237,14 +270,20 @@ impl Code {
         count(&mut out, self.max_locals)?;
         u4(&mut out, self.bytes.len() as u32);
         out.extend(self.bytes);
-        u2(&mut out, 0);
+        count(&mut out, self.handlers.len())?;
+        for h in self.handlers {
+            count(&mut out, h.start)?;
+            count(&mut out, h.end)?;
+            count(&mut out, h.entry)?;
+            u2(&mut out, pool.class(&h.exception));
+        }
         u2(&mut out, u16::from(!self.frames.is_empty()));
         if !self.frames.is_empty() {
             let mut table = vec![];
             count(&mut table, self.frames.len())?;
             let mut next = 0;
-            for (offset, locals) in self.frames {
-                table.push(255); // full_frame, empty operand stack at statement boundaries
+            for (offset, Frame { locals, exception }) in self.frames {
+                table.push(255);
                 count(&mut table, offset - next)?;
                 next = offset + 1;
                 count(&mut table, locals.len())?;
@@ -262,7 +301,11 @@ impl Code {
                         Type::Void | Type::Null => unreachable!(),
                     }
                 }
-                u2(&mut table, 0);
+                u2(&mut table, u16::from(exception.is_some()));
+                if let Some(name) = exception {
+                    table.push(7);
+                    u2(&mut table, pool.class(&name));
+                }
             }
             attribute(&mut out, pool.utf("StackMapTable"), table)?;
         }

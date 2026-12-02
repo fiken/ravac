@@ -164,6 +164,7 @@ pub fn compile(class: &Class, classes: &Classes<'_>) -> Result<Vec<u8>> {
             locals: vec![],
             initializing: None,
             before_super: false,
+            catches: vec![],
             final_fields: HashSet::new(),
             conditional: false,
             pool: &mut pool,
@@ -185,6 +186,7 @@ struct Context<'a, 'p> {
     locals: Vec<(String, Type)>,
     initializing: Option<String>,
     before_super: bool,
+    catches: Vec<String>,
     final_fields: HashSet<String>,
     conditional: bool,
     pool: &'p mut Pool,
@@ -395,6 +397,7 @@ impl<'a> Context<'a, '_> {
             .method
             .exceptions
             .iter()
+            .chain(&self.catches)
             .map(String::as_str)
             .chain(["java/lang/RuntimeException", "java/lang/Error"])
         {
@@ -769,8 +772,61 @@ impl<'a> Context<'a, '_> {
         };
         Ok(self.code.jump(inverse, -2))
     }
+    fn try_catch(&mut self, body: &[Stmt], catches: &[Catch]) -> Result<bool> {
+        let outer = self.catches.len();
+        for catch in catches {
+            if !self
+                .classes
+                .is_subtype(&catch.exception, "java/lang/Throwable")?
+            {
+                return Err(format!("{} is not throwable", catch.exception));
+            }
+            for previous in &self.catches[outer..] {
+                if self.classes.is_subtype(&catch.exception, previous)? {
+                    return Err(format!("unreachable catch for {}", catch.exception));
+                }
+            }
+            self.catches.push(catch.exception.clone());
+        }
+        let before = std::mem::replace(&mut self.conditional, true);
+        let start = self.code.position();
+        let normal = self.block(body)?;
+        if self.code.position() == start {
+            self.code.op(0x00, 0);
+        }
+        let end = self.code.position();
+        self.catches.truncate(outer);
+        let mut exits = vec![];
+        if normal {
+            exits.push(self.code.jump(0xa7, 0));
+        }
+        let mut continues = normal;
+        for (i, catch) in catches.iter().enumerate() {
+            self.code.handler(
+                start,
+                end,
+                &catch.exception,
+                self.locals.iter().map(|(_, t)| t.clone()).collect(),
+            );
+            let slot = self.declare(&catch.name, &Type::Object(catch.exception.clone()))?;
+            self.code.local(0x3a, slot, -1)?;
+            if self.block(&catch.body)? {
+                continues = true;
+                if i + 1 < catches.len() {
+                    exits.push(self.code.jump(0xa7, 0));
+                }
+            }
+            self.locals.truncate(slot);
+        }
+        self.conditional = before;
+        for exit in exits {
+            self.land(exit)?;
+        }
+        Ok(continues)
+    }
     fn statement(&mut self, stmt: &Stmt) -> Result<bool> {
         match stmt {
+            Stmt::Try(body, catches) => return self.try_catch(body, catches),
             Stmt::Super(_) => return Err("super(...) must start a non-enum constructor".into()),
             Stmt::EnumArray(backing, names) => self.init_enum_array(backing, names),
             Stmt::EnumValues(backing) => {
