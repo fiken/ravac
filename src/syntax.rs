@@ -14,6 +14,7 @@ pub enum Type {
     Void,
     Array(String),
     Object(String),
+    Variable(String),
     Parameterized(String, Vec<Type>),
     Wildcard,
     Extends(Box<Type>),
@@ -45,11 +46,12 @@ impl Type {
             Self::Object(name) | Self::Parameterized(name, _) => format!("L{name};"),
             Self::Null => "null".into(),
             Self::Extends(t) => t.descriptor(),
-            Self::Super(_) | Self::Wildcard => "Ljava/lang/Object;".into(),
+            Self::Variable(_) | Self::Super(_) | Self::Wildcard => "Ljava/lang/Object;".into(),
         }
     }
     pub fn signature(&self) -> String {
         match self {
+            Self::Variable(name) => format!("T{name};"),
             Self::Wildcard => "*".into(),
             Self::Extends(t) => format!("+{}", t.signature()),
             Self::Super(t) => format!("-{}", t.signature()),
@@ -63,7 +65,8 @@ impl Type {
     pub fn reference(&self) -> bool {
         matches!(
             self,
-            Self::Object(_)
+            Self::Variable(_)
+                | Self::Object(_)
                 | Self::Parameterized(..)
                 | Self::Array(_)
                 | Self::Null
@@ -170,6 +173,7 @@ pub struct Field {
 }
 
 pub struct Method {
+    pub parameter_annotations: Vec<Vec<Annotation>>,
     pub annotations: Vec<Annotation>,
     pub overrides: bool,
     pub binary_signature: Option<String>,
@@ -414,6 +418,7 @@ fn tokens(source: &str) -> Result<Vec<(usize, &str)>> {
 }
 
 struct Parser<'a> {
+    type_variables: HashSet<String>,
     lambda_names: Vec<HashSet<String>>,
     lookup: &'a Lookup<'a>,
     words: Vec<(usize, &'a str)>,
@@ -465,6 +470,7 @@ impl<'a> Source<'a> {
     pub fn parse(self, lookup: &Lookup<'_>) -> Result<Class> {
         let source = self.text;
         let mut parser = Parser {
+            type_variables: HashSet::new(),
             lambda_names: vec![],
             words: self.words,
             lookup,
@@ -483,6 +489,12 @@ impl<'a> Source<'a> {
 fn finish_type(base: String, args: Vec<Type>, dimensions: usize) -> Result<Type> {
     if dimensions > 255 {
         return Err("array exceeds JVM dimension limit".into());
+    }
+    if let Some(name) = base.strip_prefix('T').and_then(|s| s.strip_suffix(';')) {
+        if dimensions != 0 {
+            return Err("arrays of type variables are unsupported".into());
+        }
+        return Ok(Type::Variable(name.to_owned()));
     }
     if !args.is_empty() {
         if dimensions != 0 {
@@ -538,6 +550,9 @@ impl<'a> Parser<'a> {
         if !primitive.is_empty() {
             self.pos += 1;
             return Ok((primitive.into(), vec![]));
+        }
+        if self.type_variables.contains(self.peek()) {
+            return Ok((format!("T{};", self.name()?), vec![]));
         }
         let descriptor = format!("L{};", self.type_name()?);
         let mut args = vec![];
@@ -883,6 +898,22 @@ impl<'a> Parser<'a> {
                 static_init.push(Stmt::Block(self.block()?));
                 continue;
             }
+            annotations.extend(self.annotations()?);
+            let mut formals = String::new();
+            if self.take("<") {
+                loop {
+                    let name = self.name()?;
+                    if !self.type_variables.insert(name.clone()) {
+                        return Err(format!("duplicate type variable {name}"));
+                    }
+                    formals.push_str(&format!("{name}:Ljava/lang/Object;"));
+                    if self.take(">") {
+                        break;
+                    }
+                    self.need(",")?;
+                }
+                annotations.extend(self.annotations()?);
+            }
             let constructor = self.peek() == simple && self.words[self.pos + 1].1 == "(";
             let (ty, name) = if constructor {
                 self.pos += 1;
@@ -902,7 +933,7 @@ impl<'a> Parser<'a> {
                 if is_interface || flags & ABSTRACT != 0 {
                     return Err("unsupported interface or abstract field".into());
                 }
-                if ty == Type::Void || override_method {
+                if !formals.is_empty() || ty == Type::Void || override_method {
                     return Err("expected field with a value type".into());
                 }
                 if flags & (STATIC | FINAL) == FINAL
@@ -937,9 +968,13 @@ impl<'a> Parser<'a> {
             self.need("(")?;
             let mut params = vec![];
             let mut final_params = HashSet::new();
+            let mut parameter_annotations = vec![];
             if !self.take(")") {
                 loop {
+                    let mut modifiers = self.annotations()?;
                     let is_final = self.take("final");
+                    modifiers.extend(self.annotations()?);
+                    parameter_annotations.push(modifiers);
                     let (base, args) = self.type_prefix()?;
                     let dims = self.dimensions()?;
                     let varargs = self.take("...");
@@ -999,9 +1034,15 @@ impl<'a> Parser<'a> {
             } else {
                 self.block()?
             };
+            let binary_signature = (!formals.is_empty()).then(|| {
+                let parameters: String = params.iter().map(|(_, t)| t.signature()).collect();
+                format!("<{formals}>({parameters}){}", ty.signature())
+            });
+            self.type_variables.clear();
             class.methods.push(Method {
+                parameter_annotations,
                 annotations,
-                binary_signature: None,
+                binary_signature,
                 overrides: override_method,
                 exceptions,
                 name,
@@ -1017,6 +1058,7 @@ impl<'a> Parser<'a> {
         }
         if !is_interface && !class.methods.iter().any(|m| m.name == "<init>") {
             class.methods.push(Method {
+                parameter_annotations: vec![],
                 annotations: vec![],
                 binary_signature: None,
                 overrides: false,
@@ -1039,6 +1081,7 @@ impl<'a> Parser<'a> {
                 .any(|f| f.flags & (STATIC | FINAL) == STATIC | FINAL)
         {
             class.methods.push(Method {
+                parameter_annotations: vec![],
                 annotations: vec![],
                 binary_signature: None,
                 overrides: false,

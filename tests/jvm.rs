@@ -1244,3 +1244,59 @@ fn character_and_numeric_casts_match_javac() {
         "verdi=ø\n1\n-32768\n12\n".as_bytes()
     );
 }
+
+#[test]
+fn generic_methods_preserve_annotation_targets_for_java_clients() {
+    let w = Workspace::new("generic-annotation-targets");
+    let ann = w.0.join("Mark.java");
+    let library = w.0.join("Library.java");
+    let main = w.0.join("Main.java");
+    fs::write(
+        &ann,
+        r#"package demo; import java.lang.annotation.*;
+        @Retention(RetentionPolicy.RUNTIME) @Target({ElementType.TYPE_USE,ElementType.PARAMETER})
+        public @interface Mark {}"#,
+    )
+    .unwrap();
+    fs::write(
+        &library,
+        r#"package demo; public class Library {
+        public static <T> @Mark T first(@Mark T value, @Mark Object... rest) { return value; }
+    }"#,
+    )
+    .unwrap();
+    fs::write(&main, r#"package demo; import java.lang.reflect.*;
+        public class Main { public static void main(String[] args) throws Exception {
+            String value = Library.first("abc", 5);
+            Method m = Library.class.getDeclaredMethod("first", Object.class, Object[].class);
+            System.out.println(value + m.getTypeParameters()[0].getName());
+            System.out.println(m.getAnnotatedReturnType().isAnnotationPresent(Mark.class));
+            System.out.println(m.getParameters()[0].isAnnotationPresent(Mark.class));
+            System.out.println(m.getAnnotatedParameterTypes()[0].isAnnotationPresent(Mark.class));
+            AnnotatedArrayType a = (AnnotatedArrayType) m.getAnnotatedParameterTypes()[1];
+            System.out.println(a.isAnnotationPresent(Mark.class));
+            System.out.println(a.getAnnotatedGenericComponentType().isAnnotationPresent(Mark.class));
+        }}
+    "#).unwrap();
+    for (mut cmd, dir) in [
+        (jdk("javac"), "ref"),
+        (Command::new(env!("CARGO_BIN_EXE_ravac")), "ours"),
+    ] {
+        let out = w.0.join(dir);
+        fs::create_dir(&out).unwrap();
+        success(jdk("javac").arg("-d").arg(&out).arg(&ann));
+        success(cmd.arg("-cp").arg(&out).arg("-d").arg(&out).arg(&library));
+        success(
+            jdk("javac")
+                .arg("-cp")
+                .arg(&out)
+                .arg("-d")
+                .arg(&out)
+                .arg(&main),
+        );
+        assert_eq!(
+            execute(&out).stdout,
+            b"abcT\ntrue\ntrue\ntrue\nfalse\ntrue\n"
+        );
+    }
+}

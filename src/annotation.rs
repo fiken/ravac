@@ -26,6 +26,7 @@ pub enum Retention {
 #[derive(Default)]
 pub struct Definition {
     pub retention: Retention,
+    pub targets: Option<std::collections::HashSet<String>>,
     pub elements: HashMap<String, Element>,
 }
 

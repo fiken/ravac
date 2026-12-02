@@ -3,40 +3,158 @@ use crate::annotation::{Annotation, Retention, Value};
 use crate::classpath::Classes;
 use crate::syntax::Result;
 
+use crate::syntax::{Method, Type};
+
+#[derive(Clone, Copy)]
+pub(super) enum Site<'a> {
+    Class,
+    Field(&'a Type),
+    Method(&'a Method),
+    Parameter(u8, &'a Type),
+}
+
+#[derive(Default)]
+struct Group {
+    declarations: Vec<Vec<u8>>,
+    types: Vec<Vec<u8>>,
+    parameters: Vec<Vec<Vec<u8>>>,
+}
+
+fn list(out: &mut Vec<u8>, entries: Vec<Vec<u8>>) -> Result<()> {
+    count(out, entries.len())?;
+    for entry in entries {
+        out.extend(entry);
+    }
+    Ok(())
+}
+
+fn collect(
+    annotations: &[Annotation],
+    site: Site<'_>,
+    groups: &mut [Group; 2],
+    pool: &mut Pool,
+    classes: &Classes<'_>,
+) -> Result<()> {
+    for a in annotations {
+        let mut bytes = vec![];
+        let group = match encode_one(a, pool, classes, &mut bytes)? {
+            Retention::Source => continue,
+            Retention::Class => &mut groups[0],
+            Retention::Runtime => &mut groups[1],
+        };
+        let targets = classes
+            .get(&a.name)?
+            .definition
+            .as_ref()
+            .unwrap()
+            .targets
+            .as_ref();
+        let (declaration, ty, mut path) = match site {
+            Site::Class => {
+                group.declarations.push(bytes);
+                continue;
+            }
+            Site::Field(t) => ("FIELD", t, vec![0x13]),
+            Site::Method(m) => (
+                if m.name == "<init>" {
+                    "CONSTRUCTOR"
+                } else {
+                    "METHOD"
+                },
+                &m.ret,
+                vec![0x14],
+            ),
+            Site::Parameter(i, t) => ("PARAMETER", t, vec![0x16, i]),
+        };
+        let on_type = targets.is_some_and(|set| set.contains("TYPE_USE"))
+            && (*ty != Type::Void || declaration == "CONSTRUCTOR");
+        if on_type {
+            let depth = match ty {
+                Type::Array(desc) => desc.bytes().take_while(|b| *b == b'[').count(),
+                _ => 0,
+            };
+            path.push(u8::try_from(depth).map_err(|_| "type path too deep")?);
+            path.resize(path.len() + 2 * depth, 0);
+            path.extend(&bytes);
+            group.types.push(path);
+        }
+        if targets.is_none_or(|set| set.contains(declaration)) {
+            if let Site::Parameter(index, _) = site {
+                group
+                    .parameters
+                    .resize_with(group.parameters.len().max(index as usize + 1), Vec::new);
+                group.parameters[index as usize].push(bytes);
+            } else {
+                group.declarations.push(bytes);
+            }
+        } else if !on_type {
+            return Err(format!("@{} does not apply to {declaration}", a.name));
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn encode(
     annotations: &[Annotation],
+    site: Site<'_>,
     pool: &mut Pool,
     classes: &Classes<'_>,
 ) -> Result<(u16, Vec<u8>)> {
-    let mut groups = [vec![], vec![]];
-    let mut counts = [0usize; 2];
-    for annotation in annotations {
-        let mut encoded = vec![];
-        let retention = encode_one(annotation, pool, classes, &mut encoded)?;
-        let group = match retention {
-            Retention::Source => continue,
-            Retention::Class => 0,
-            Retention::Runtime => 1,
-        };
-        counts[group] += 1;
-        groups[group].extend(encoded);
-    }
-    let mut attributes = vec![];
-    let mut total = 0;
-    for ((body, n), name) in groups
-        .into_iter()
-        .zip(counts)
-        .zip(["RuntimeInvisibleAnnotations", "RuntimeVisibleAnnotations"])
-    {
-        if n > 0 {
-            let mut data = vec![];
-            count(&mut data, n)?;
-            data.extend(body);
-            attribute(&mut attributes, pool.utf(name), data)?;
-            total += 1;
+    let mut groups = [Group::default(), Group::default()];
+    collect(annotations, site, &mut groups, pool, classes)?;
+    let mut parameter_count = 0;
+    if let Site::Method(method) = site {
+        parameter_count = method.parameter_annotations.len();
+        // Java reflection numbers declared parameters independently of synthetic enum parameters.
+        let offset = method.params.len() - parameter_count;
+        for (index, items) in method.parameter_annotations.iter().enumerate() {
+            let i = u8::try_from(index).map_err(|_| "too many method parameters")?;
+            collect(
+                items,
+                Site::Parameter(i, &method.params[offset + index].1),
+                &mut groups,
+                pool,
+                classes,
+            )?;
         }
     }
-    Ok((total, attributes))
+    let mut result = vec![];
+    let mut n = 0;
+    for (visibility, g) in ["RuntimeInvisible", "RuntimeVisible"]
+        .into_iter()
+        .zip(groups)
+    {
+        for (entries, suffix) in [
+            (g.declarations, "Annotations"),
+            (g.types, "TypeAnnotations"),
+        ] {
+            if !entries.is_empty() {
+                let mut body = vec![];
+                list(&mut body, entries)?;
+                attribute(
+                    &mut result,
+                    pool.utf(&format!("{visibility}{suffix}")),
+                    body,
+                )?;
+                n += 1;
+            }
+        }
+        if !g.parameters.is_empty() {
+            let mut items = g.parameters;
+            items.resize_with(parameter_count, Vec::new);
+            let mut body = vec![parameter_count as u8];
+            for entries in items {
+                list(&mut body, entries)?;
+            }
+            attribute(
+                &mut result,
+                pool.utf(&format!("{visibility}ParameterAnnotations")),
+                body,
+            )?;
+            n += 1;
+        }
+    }
+    Ok((n, result))
 }
 
 fn encode_one(

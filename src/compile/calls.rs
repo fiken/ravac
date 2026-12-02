@@ -38,6 +38,11 @@ impl<'a> Context<'a, '_> {
             let interfaces = hierarchy::interfaces(owner, &supers, self.classes)?;
             owners.extend(supers);
             owners.extend(interfaces);
+            if owner.name != "java/lang/Object"
+                && let Some(object) = self.classes.find("java/lang/Object")?
+            {
+                owners.push(object);
+            }
         }
         let mut methods = vec![];
         let mut seen = HashSet::new();

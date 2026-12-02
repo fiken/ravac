@@ -102,6 +102,7 @@ impl<'a> Context<'a, '_> {
         let final_params = method_params.iter().map(|(name, _)| name.clone()).collect();
         method_params.extend(lambda.params.iter().cloned().zip(params.iter().cloned()));
         let method = Method {
+            parameter_annotations: vec![],
             name: self.pool.lambda_name(self.class),
             flags: PRIVATE | 0x1000 | if is_static { STATIC } else { 0 },
             params: method_params,

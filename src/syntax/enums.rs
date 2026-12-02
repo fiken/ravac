@@ -38,6 +38,7 @@ impl Parser<'_> {
 
 fn method(name: &str, params: Vec<(String, Type)>, ret: Type, body: Stmt) -> Method {
     Method {
+        parameter_annotations: vec![],
         name: name.into(),
         flags: PUBLIC | STATIC,
         final_params: Default::default(),

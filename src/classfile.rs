@@ -414,6 +414,10 @@ impl Code {
                     match ty {
                         Type::Char | Type::Short | Type::Int | Type::Boolean => table.push(1),
                         Type::Long => table.push(4),
+                        Type::Variable(_) => {
+                            table.push(7);
+                            u2(&mut table, pool.class("java/lang/Object"));
+                        }
                         Type::Object(name) | Type::Parameterized(name, _) => {
                             table.push(7);
                             u2(&mut table, pool.class(&name));
@@ -489,7 +493,12 @@ pub fn encode(
         u2(&mut body, field.flags);
         u2(&mut body, pool.utf(&field.name));
         u2(&mut body, pool.utf(&field.ty.descriptor()));
-        let (n, mut data) = annotations::encode(&field.annotations, &mut pool, classes)?;
+        let (n, mut data) = annotations::encode(
+            &field.annotations,
+            annotations::Site::Field(&field.ty),
+            &mut pool,
+            classes,
+        )?;
         let n = n + signature(
             &mut data,
             &mut pool,
@@ -525,9 +534,17 @@ pub fn encode(
         u2(&mut body, method.flags);
         u2(&mut body, pool.utf(&method.name));
         u2(&mut body, pool.utf(&method.descriptor()));
-        let (n, mut data) = annotations::encode(&method.annotations, &mut pool, classes)?;
+        let (n, mut data) = annotations::encode(
+            &method.annotations,
+            annotations::Site::Method(method),
+            &mut pool,
+            classes,
+        )?;
         let params: String = method.params.iter().map(|(_, t)| t.signature()).collect();
-        let sig = format!("({params}){}", method.ret.signature());
+        let sig = method
+            .binary_signature
+            .clone()
+            .unwrap_or_else(|| format!("({params}){}", method.ret.signature()));
         let n = n + signature(&mut data, &mut pool, sig, &method.descriptor())?;
         u2(
             &mut body,
@@ -546,7 +563,12 @@ pub fn encode(
             attribute(&mut body, pool.utf("Exceptions"), list)?;
         }
     }
-    let (mut n, mut data) = annotations::encode(&class.annotations, &mut pool, classes)?;
+    let (mut n, mut data) = annotations::encode(
+        &class.annotations,
+        annotations::Site::Class,
+        &mut pool,
+        classes,
+    )?;
     if let Some(sig) = &class.signature {
         let index = pool.utf(sig);
         attribute(

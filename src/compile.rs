@@ -65,6 +65,7 @@ fn assignable(classes: &Classes<'_>, actual: &Type, wanted: &Type) -> Result<boo
     }
     match (actual, wanted) {
         (Type::Char | Type::Short, Type::Int | Type::Long) | (Type::Int, Type::Long) => Ok(true),
+        (Type::Variable(_), Type::Object(n)) => Ok(n == "java/lang/Object"),
         (Type::Null, target) => Ok(target.reference()),
         (Type::Parameterized(..) | Type::Object(_), Type::Parameterized(target, args)) => {
             Ok(match generics::as_super(classes, actual, target)? {
@@ -469,6 +470,9 @@ impl<'a, 'p> Context<'a, 'p> {
         Ok(())
     }
     fn object(&self, ty: Type) -> Result<&'a Class> {
+        if matches!(ty, Type::Variable(_)) {
+            return self.classes.get("java/lang/Object");
+        }
         if let Type::Object(name) | Type::Parameterized(name, _) = ty {
             return self.classes.get(&name);
         }

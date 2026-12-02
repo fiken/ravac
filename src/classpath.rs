@@ -315,9 +315,13 @@ fn skip_element(r: &mut Reader<'_>) -> Result<()> {
     Ok(())
 }
 
-fn retention(data: &[u8], pool: &[Slot<'_>]) -> Result<Retention> {
+fn annotation_definition(
+    data: &[u8],
+    pool: &[Slot<'_>],
+    definition: &mut Definition,
+) -> Result<()> {
     let mut r = Reader(data);
-    let mut policy = Retention::Class;
+
     for _ in 0..r.u2()? {
         let name = text(pool, r.u2()?)?;
         for _ in 0..r.u2()? {
@@ -327,18 +331,32 @@ fn retention(data: &[u8], pool: &[Slot<'_>]) -> Result<Retention> {
                     return Err("invalid @Retention value".into());
                 }
                 r.u2()?;
-                policy = match text(pool, r.u2()?)?.as_ref() {
+                definition.retention = match text(pool, r.u2()?)?.as_ref() {
                     "RUNTIME" => Retention::Runtime,
                     "CLASS" => Retention::Class,
                     "SOURCE" => Retention::Source,
                     _ => return Err("unknown annotation retention".into()),
                 };
+            } else if name == "Ljava/lang/annotation/Target;" && key == "value" {
+                if r.u1()? != b'[' {
+                    return Err("invalid @Target array".into());
+                }
+                let mut targets = HashSet::new();
+                for _ in 0..r.u2()? {
+                    if r.u1()? != b'e'
+                        || text(pool, r.u2()?)? != "Ljava/lang/annotation/ElementType;"
+                    {
+                        return Err("invalid @Target element".into());
+                    }
+                    targets.insert(text(pool, r.u2()?)?.into_owned());
+                }
+                definition.targets = Some(targets);
             } else {
                 skip_element(&mut r)?;
             }
         }
     }
-    Ok(policy)
+    Ok(())
 }
 
 fn decode(bytes: &[u8], expected: &str) -> Result<Class> {
@@ -430,6 +448,7 @@ fn decode(bytes: &[u8], expected: &str) -> Result<Class> {
                 }
                 if let Some((params, ret)) = method_types(&descriptor) {
                     class.methods.push(Method {
+                        parameter_annotations: vec![],
                         annotations: vec![],
                         binary_signature,
                         overrides: false,
@@ -468,7 +487,7 @@ fn decode(bytes: &[u8], expected: &str) -> Result<Class> {
         } else if name == "RuntimeVisibleAnnotations"
             && let Some(def) = &mut class.definition
         {
-            def.retention = retention(data, &pool)?;
+            annotation_definition(data, &pool, def)?;
         }
     }
     Ok(class)
