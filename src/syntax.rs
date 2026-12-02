@@ -106,6 +106,7 @@ impl Imports {
                 | "Object"
                 | "Class"
                 | "Override"
+                | "SuppressWarnings"
                 | "Boolean"
                 | "Integer"
                 | "Long"
@@ -532,8 +533,22 @@ impl<'a> Parser<'a> {
         let (base, args) = self.type_prefix()?;
         finish_type(base, args, self.dimensions()?)
     }
+    fn end_of_name(&self) -> usize {
+        let mut end = self.pos + 1;
+        while matches!(self.words.get(end..end+2), Some([(_, "."), (_, next)]) if identifier(next))
+        {
+            end += 2;
+        }
+        end
+    }
     fn type_name(&mut self) -> Result<String> {
-        let name = self.name()?;
+        let end = self.end_of_name();
+        let mut name = self.name()?;
+        while self.pos < end {
+            self.need(".")?;
+            name.push('/');
+            name.push_str(&self.name()?);
+        }
         self.qualified(&name)
     }
     fn qualified(&self, name: &str) -> Result<String> {
@@ -1112,8 +1127,8 @@ impl<'a> Parser<'a> {
             self.peek(),
             "int" | "byte" | "short" | "char" | "boolean" | "long" | "double" | "float"
         ) || (identifier(self.peek())
-            && (matches!(self.words[self.pos + 1].1, "[" | "<")
-                || identifier(self.words[self.pos + 1].1)))
+            && (matches!(self.words[self.end_of_name()].1, "[" | "<")
+                || identifier(self.words[self.end_of_name()].1)))
         {
             let ty = self.ty()?;
             let name = self.name()?;
@@ -1156,10 +1171,10 @@ impl<'a> Parser<'a> {
                 Expr::Neg(Box::new(self.expr(7)?))
             }
         } else if self.take("(") {
-            let tail = &self.words[self.pos..];
-            let is_cast = matches!(tail, [_, (_, "["), ..])
-                || matches!(tail, [(_, ty), (_, ")"), (_, next), ..]
-                    if identifier(ty) && (identifier(next) || matches!(*next, "(" | "new" | "this" | "null") || next.starts_with('"')));
+            let tail = self.words.get(self.end_of_name()..).unwrap_or_default();
+            let is_cast = matches!(tail, [(_, "["), ..])
+                || matches!(tail, [(_, ")"), (_, next), ..]
+                    if identifier(self.peek()) && (identifier(next) || matches!(*next, "(" | "new" | "this" | "null") || next.starts_with('"')));
             if is_cast {
                 let ty = self.ty()?;
                 self.need(")")?;
