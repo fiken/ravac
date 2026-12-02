@@ -172,3 +172,65 @@ fn static_fields_initialize_in_declaration_order() {
         }"#;
     assert_eq!(compare_program("statics", source), b"first\n9\n");
 }
+
+#[test]
+fn read_class_signatures_from_a_directory_and_a_jar() {
+    let workspace = Workspace::new("classpath");
+    let api = workspace.0.join("Api.java");
+    fs::write(
+        &api,
+        r#"package lib;
+        public interface Api {
+            String TEXT = "Blå 🌱";
+            int score(int n);
+            static Api instance() { return n -> 2*n; }
+            static int select(String s) { return s.length(); }
+            static int select(int x) { return x + 1; }
+        }"#,
+    )
+    .unwrap();
+    let lib = workspace.0.join("lib");
+    fs::create_dir(&lib).unwrap();
+    success(
+        jdk("javac")
+            .args(["--release", "21", "-d"])
+            .arg(&lib)
+            .arg(&api),
+    );
+    let jar = workspace.0.join("lib.jar");
+    success(jdk("jar").arg("cf").arg(&jar).arg("-C").arg(&lib).arg("."));
+    let main = workspace.0.join("Main.java");
+    fs::write(
+        &main,
+        r#"package demo; import lib.Api;
+        class Main {
+            public static void main(String[] args) {
+                Api api = Api.instance();
+                System.out.println(Api.TEXT);
+                System.out.println(api.score(Api.select(3)));
+                System.out.println(Api.select("abc"));
+            }
+        }"#,
+    )
+    .unwrap();
+    let out = workspace.0.join("classes");
+    for cp in [&lib, &jar] {
+        success(
+            Command::new(env!("CARGO_BIN_EXE_ravac"))
+                .arg("-cp")
+                .arg(cp)
+                .arg("-d")
+                .arg(&out)
+                .arg(&main),
+        );
+        let runtime = env::join_paths([&out, cp]).unwrap();
+        let result = success(
+            jdk("java")
+                .arg("-Xverify:all")
+                .arg("-cp")
+                .arg(runtime)
+                .arg("demo.Main"),
+        );
+        assert_eq!(result.stdout, "Blå 🌱\n8\n3\n".as_bytes());
+    }
+}

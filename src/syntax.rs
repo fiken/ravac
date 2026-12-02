@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 pub type Result<T> = std::result::Result<T, String>;
 
@@ -29,12 +29,16 @@ pub const FINAL: u16 = 16;
 pub struct Class {
     pub name: String,
     pub flags: u16,
+    pub imports: HashMap<String, String>,
     pub fields: Vec<Field>,
     pub methods: Vec<Method>,
 }
 
 impl Class {
     pub fn qualify(&self, name: &str) -> String {
+        if let Some(binary) = self.imports.get(name) {
+            return binary.clone();
+        }
         match self.name.rsplit_once('/') {
             Some((package, _)) => format!("{package}/{name}"),
             None => name.into(),
@@ -42,7 +46,13 @@ impl Class {
     }
 }
 
+pub enum Literal {
+    Int(i32),
+    String(String),
+}
+
 pub struct Field {
+    pub constant: Option<Literal>,
     pub name: String,
     pub ty: Type,
     pub flags: u16,
@@ -230,6 +240,7 @@ struct Parser<'a> {
     words: Vec<(usize, &'a str)>,
     pos: usize,
     package: String,
+    imports: HashMap<String, String>,
 }
 
 pub fn parse(source: &str) -> Result<Class> {
@@ -237,6 +248,7 @@ pub fn parse(source: &str) -> Result<Class> {
         words: tokens(source)?,
         pos: 0,
         package: String::new(),
+        imports: HashMap::new(),
     };
     parser.class().map_err(|msg| {
         let offset = parser.words[parser.pos].0;
@@ -283,7 +295,12 @@ impl<'a> Parser<'a> {
             return Ok(Type::StringArray);
         }
         let name = self.name()?;
-        Ok(Type::Object(format!("{}{name}", self.package)))
+        Ok(Type::Object(
+            self.imports
+                .get(&name)
+                .cloned()
+                .unwrap_or_else(|| format!("{}{name}", self.package)),
+        ))
     }
     fn class(&mut self) -> Result<Class> {
         if self.take("package") {
@@ -297,6 +314,20 @@ impl<'a> Parser<'a> {
             }
             self.need(";")?;
         }
+        while self.take("import") {
+            let mut name = self.name()?;
+            while self.take(".") {
+                name.push('/');
+                name.push_str(&self.name()?);
+            }
+            self.need(";")?;
+            let simple = name.rsplit('/').next().unwrap().to_owned();
+            if let Some(previous) = self.imports.insert(simple.clone(), name.clone())
+                && previous != name
+            {
+                return Err(format!("conflicting imports for {simple}"));
+            }
+        }
         let flags = if self.take("public") { PUBLIC } else { 0 };
         self.need("class")?;
         let simple = self.name()?;
@@ -306,6 +337,7 @@ impl<'a> Parser<'a> {
         let mut class = Class {
             name: format!("{}{simple}", self.package),
             flags,
+            imports: self.imports.clone(),
             fields: vec![],
             methods: vec![],
         };
@@ -372,7 +404,12 @@ impl<'a> Parser<'a> {
                 if !fields.insert(name.clone()) {
                     return Err(format!("duplicate field '{name}'"));
                 }
-                class.fields.push(Field { name, ty, flags });
+                class.fields.push(Field {
+                    name,
+                    ty,
+                    flags,
+                    constant: None,
+                });
                 continue;
             }
             self.need("(")?;
@@ -395,8 +432,14 @@ impl<'a> Parser<'a> {
             {
                 return Err(format!("unsupported @Override on {name}"));
             }
-            if !methods.insert(name.clone()) {
-                return Err(format!("duplicate or overloaded method '{name}'"));
+            if !methods.insert((
+                name.clone(),
+                params
+                    .iter()
+                    .map(|(_, t)| t.descriptor())
+                    .collect::<String>(),
+            )) {
+                return Err(format!("duplicate method '{name}'"));
             }
             class.methods.push(Method {
                 name,
@@ -418,7 +461,7 @@ impl<'a> Parser<'a> {
                 body: static_init,
             });
         }
-        if !methods.contains("<init>") {
+        if !class.methods.iter().any(|m| m.name == "<init>") {
             class.methods.push(Method {
                 name: "<init>".into(),
                 flags,

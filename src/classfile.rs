@@ -27,6 +27,7 @@ enum Constant {
     NameType(u16, u16),
     Field(u16, u16),
     Method(u16, u16),
+    InterfaceMethod(u16, u16),
 }
 
 #[derive(Default)]
@@ -74,30 +75,19 @@ impl Pool {
         let (class, ty) = self.member(owner, name, descriptor);
         self.add(Constant::Method(class, ty))
     }
+    pub fn interface_method(&mut self, owner: &str, name: &str, descriptor: &str) -> u16 {
+        let (class, ty) = self.member(owner, name, descriptor);
+        self.add(Constant::InterfaceMethod(class, ty))
+    }
     fn write(&self, out: &mut Vec<u8>) -> Result<()> {
         count(out, self.items.len() + 1)?;
         for item in &self.items {
             match item {
                 Constant::Utf8(s) => {
                     out.push(1);
-                    let length = out.len();
-                    u2(out, 0);
-                    for unit in s.encode_utf16() {
-                        match unit {
-                            1..=0x7f => out.push(unit as u8),
-                            0..=0x7ff => {
-                                out.extend([(0xc0 | (unit >> 6)) as u8, (0x80 | (unit & 63)) as u8])
-                            }
-                            _ => out.extend([
-                                (0xe0 | (unit >> 12)) as u8,
-                                (0x80 | ((unit >> 6) & 63)) as u8,
-                                (0x80 | (unit & 63)) as u8,
-                            ]),
-                        }
-                    }
-                    let n = u16::try_from(out.len() - length - 2)
-                        .map_err(|_| "string exceeds JVM UTF-8 size limit")?;
-                    out[length..length + 2].copy_from_slice(&n.to_be_bytes());
+                    let encoded = cesu8::to_java_cesu8(s);
+                    count(out, encoded.len())?;
+                    out.extend_from_slice(&encoded);
                 }
                 Constant::Int(v) => {
                     out.push(3);
@@ -111,10 +101,14 @@ impl Pool {
                     });
                     u2(out, *i);
                 }
-                Constant::Field(a, b) | Constant::Method(a, b) | Constant::NameType(a, b) => {
+                Constant::Field(a, b)
+                | Constant::Method(a, b)
+                | Constant::InterfaceMethod(a, b)
+                | Constant::NameType(a, b) => {
                     out.push(match item {
                         Constant::Field(..) => 9,
                         Constant::Method(..) => 10,
+                        Constant::InterfaceMethod(..) => 11,
                         _ => 12,
                     });
                     u2(out, *a);
@@ -145,6 +139,14 @@ impl Code {
     pub fn indexed(&mut self, opcode: u8, index: u16, delta: i32) {
         self.op(opcode, delta);
         u2(&mut self.bytes, index);
+    }
+    pub fn invoke_interface(&mut self, index: u16, params: usize, delta: i32) -> Result<()> {
+        self.indexed(0xb9, index, delta);
+        self.bytes.extend([
+            u8::try_from(params + 1).map_err(|_| "too many interface call parameters")?,
+            0,
+        ]);
+        Ok(())
     }
     pub fn local(&mut self, opcode: u8, slot: usize, delta: i32) -> Result<()> {
         if slot > u8::MAX as usize {

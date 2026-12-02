@@ -1,0 +1,285 @@
+use std::borrow::Cow;
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::fs::{self, File};
+use std::io::{ErrorKind, Read};
+use std::path::{Path, PathBuf};
+
+use elsa::FrozenMap;
+use zip::ZipArchive;
+use zip::result::ZipError;
+
+use crate::syntax::{Class, Field, Literal, Method, Result, Type};
+
+struct Entry {
+    path: PathBuf,
+    archive: Option<ZipArchive<File>>,
+}
+
+impl Entry {
+    fn read(&mut self, name: &str) -> Result<Option<Vec<u8>>> {
+        if self.path.is_dir() {
+            return match fs::read(self.path.join(format!("{name}.class"))) {
+                Ok(data) => Ok(Some(data)),
+                Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+                Err(e) => Err(e.to_string()),
+            };
+        }
+        if self.archive.is_none() {
+            let file = File::open(&self.path).map_err(|e| e.to_string())?;
+            self.archive = Some(ZipArchive::new(file).map_err(|e| e.to_string())?);
+        }
+        let prefix = if self.path.extension().is_some_and(|s| s == "jmod") {
+            "classes/"
+        } else {
+            ""
+        };
+        let archive = self.archive.as_mut().unwrap();
+        match archive.by_name(&format!("{prefix}{name}.class")) {
+            Ok(mut file) => {
+                let mut bytes = vec![];
+                file.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+                Ok(Some(bytes))
+            }
+            Err(ZipError::FileNotFound) => Ok(None),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+}
+
+pub struct Classes<'a> {
+    source: HashMap<&'a str, &'a Class>,
+    loaded: FrozenMap<String, Box<Class>>,
+    entries: RefCell<Vec<Entry>>,
+}
+
+impl<'a> Classes<'a> {
+    pub fn new(units: &'a [Class], paths: Vec<PathBuf>) -> Result<Self> {
+        let mut source = HashMap::new();
+        for unit in units {
+            if source.insert(unit.name.as_str(), unit).is_some() {
+                return Err(format!("duplicate class {}", unit.name));
+            }
+        }
+        let entries = paths
+            .into_iter()
+            .map(|path| Entry {
+                path,
+                archive: None,
+            })
+            .collect();
+        Ok(Self {
+            source,
+            loaded: FrozenMap::new(),
+            entries: RefCell::new(entries),
+        })
+    }
+
+    pub fn get(&self, name: &str) -> Result<&Class> {
+        if let Some(class) = self.source.get(name) {
+            return Ok(class);
+        }
+        if let Some(class) = self.loaded.get(name) {
+            return Ok(class);
+        }
+        if name
+            .split('/')
+            .any(|part| part.is_empty() || part.contains(['.', '\\', ':']))
+        {
+            return Err(format!("invalid binary class name '{name}'"));
+        }
+        for entry in self.entries.borrow_mut().iter_mut() {
+            let data = entry
+                .read(name)
+                .map_err(|err| format!("{}: {err}", entry.path.display()))?;
+            if let Some(data) = data {
+                let class = decode(&data, name)
+                    .map_err(|err| format!("{} ({name}): {err}", entry.path.display()))?;
+                return Ok(self.loaded.insert(name.into(), Box::new(class)));
+            }
+        }
+        Err(format!("unknown class '{name}'"))
+    }
+}
+
+struct Reader<'a>(&'a [u8]);
+
+impl<'a> Reader<'a> {
+    fn bytes(&mut self, n: usize) -> Result<&'a [u8]> {
+        let (head, tail) = self.0.split_at_checked(n).ok_or("truncated class file")?;
+        self.0 = tail;
+        Ok(head)
+    }
+    fn u1(&mut self) -> Result<u8> {
+        Ok(self.bytes(1)?[0])
+    }
+    fn u2(&mut self) -> Result<u16> {
+        Ok(u16::from_be_bytes(self.bytes(2)?.try_into().unwrap()))
+    }
+    fn u4(&mut self) -> Result<u32> {
+        Ok(u32::from_be_bytes(self.bytes(4)?.try_into().unwrap()))
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Slot<'a> {
+    Other,
+    Utf(&'a [u8]),
+    Class(u16),
+    String(u16),
+    Int(i32),
+}
+
+fn pool<'a>(r: &mut Reader<'a>) -> Result<Vec<Slot<'a>>> {
+    let count = usize::from(r.u2()?);
+    let mut slots = vec![Slot::Other];
+    while slots.len() < count {
+        let slot = match r.u1()? {
+            1 => {
+                let n = r.u2()?;
+                Slot::Utf(r.bytes(n.into())?)
+            }
+            3 => Slot::Int(r.u4()? as i32),
+            7 => Slot::Class(r.u2()?),
+            8 => Slot::String(r.u2()?),
+            4 | 9..=12 | 17 | 18 => {
+                r.bytes(4)?;
+                Slot::Other
+            }
+            5 | 6 => {
+                r.bytes(8)?;
+                slots.push(Slot::Other);
+                Slot::Other
+            }
+            15 => {
+                r.bytes(3)?;
+                Slot::Other
+            }
+            16 | 19 | 20 => {
+                r.bytes(2)?;
+                Slot::Other
+            }
+            tag => return Err(format!("unknown constant pool tag {tag}")),
+        };
+        slots.push(slot);
+    }
+    Ok(slots)
+}
+
+fn text<'a>(pool: &[Slot<'a>], index: u16) -> Result<Cow<'a, str>> {
+    let Some(Slot::Utf(s)) = pool.get(usize::from(index)) else {
+        return Err("invalid UTF-8 constant index".into());
+    };
+    cesu8::from_java_cesu8(s).map_err(|e| e.to_string())
+}
+
+fn value_type(desc: &mut &str) -> Option<Type> {
+    if let Some(rest) = desc.strip_prefix('I') {
+        *desc = rest;
+        return Some(Type::Int);
+    }
+    if let Some(rest) = desc.strip_prefix("[Ljava/lang/String;") {
+        *desc = rest;
+        return Some(Type::StringArray);
+    }
+    let (name, rest) = desc.strip_prefix('L')?.split_once(';')?;
+    *desc = rest;
+    Some(Type::Object(name.into()))
+}
+
+fn method_types(desc: &str) -> Option<(Vec<(String, Type)>, Type)> {
+    let mut rest = desc.strip_prefix('(')?;
+    let mut params = vec![];
+    while !rest.starts_with(')') {
+        params.push((String::new(), value_type(&mut rest)?));
+    }
+    rest = &rest[1..];
+    let ret = if rest == "V" {
+        Type::Void
+    } else {
+        let ty = value_type(&mut rest)?;
+        if !rest.is_empty() {
+            return None;
+        }
+        ty
+    };
+    Some((params, ret))
+}
+
+fn decode(bytes: &[u8], expected: &str) -> Result<Class> {
+    let mut r = Reader(bytes);
+    if r.u4()? != 0xcafebabe {
+        return Err("invalid class header".into());
+    }
+    r.bytes(4)?;
+    let pool = pool(&mut r)?;
+    let flags = r.u2()?;
+    let Some(Slot::Class(index)) = pool.get(usize::from(r.u2()?)) else {
+        return Err("invalid class index".into());
+    };
+    let name = text(&pool, *index)?;
+    if name != expected {
+        return Err(format!("file declares '{name}'"));
+    }
+    r.u2()?;
+    let interfaces = usize::from(r.u2()?);
+    r.bytes(interfaces * 2)?;
+    let mut class = Class {
+        name: name.into_owned(),
+        flags,
+        imports: HashMap::new(),
+        fields: vec![],
+        methods: vec![],
+    };
+    for is_method in [false, true] {
+        for _ in 0..r.u2()? {
+            let flags = r.u2()?;
+            let name = text(&pool, r.u2()?)?;
+            let descriptor = text(&pool, r.u2()?)?;
+            let mut constant = None;
+            for _ in 0..r.u2()? {
+                let attribute = r.u2()?;
+                let length = r.u4()? as usize;
+                let data = r.bytes(length)?;
+                if !is_method && text(&pool, attribute)? == "ConstantValue" {
+                    let index = usize::from(Reader(data).u2()?);
+                    constant = match pool.get(index) {
+                        Some(Slot::String(i)) => {
+                            Some(Literal::String(text(&pool, *i)?.into_owned()))
+                        }
+                        Some(Slot::Int(v)) => Some(Literal::Int(*v)),
+                        _ => None,
+                    };
+                }
+            }
+            if is_method {
+                if let Some((params, ret)) = method_types(&descriptor) {
+                    class.methods.push(Method {
+                        name: name.into_owned(),
+                        flags,
+                        params,
+                        ret,
+                        body: vec![],
+                    });
+                }
+            } else {
+                let mut rest = descriptor.as_ref();
+                if let Some(ty) = value_type(&mut rest)
+                    && rest.is_empty()
+                {
+                    class.fields.push(Field {
+                        name: name.into_owned(),
+                        flags,
+                        ty,
+                        constant,
+                    });
+                }
+            }
+        }
+    }
+    Ok(class)
+}
+
+pub fn platform_path(home: &Path) -> PathBuf {
+    home.join("jmods/java.base.jmod")
+}

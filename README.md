@@ -1,6 +1,6 @@
 # ravac
 
-En Java-kompilator skrevet i Rust. Første versjon leser én klasse per kildefil, registrerer klassene og medlemssignaturene fra alle filene og skriver JVM-bytekode for Java 21. Oppgi alle kildefiler som hører sammen i samme kall.
+En Java-kompilator skrevet i Rust. Første versjon leser én klasse per kildefil, registrerer klassene og medlemssignaturene fra alle filene og skriver JVM-bytekode for Java 21. Kompiler kilder sammen eller bruk `-cp` for ferdigbygde klasser i kataloger og JAR-er. `JAVA_HOME` eller `--system` velger JDK for oppslag i `java.base`.
 
 ```sh
 cargo build --release
@@ -15,7 +15,7 @@ Programmet skriver `18` og `5` på hver sin linje. `Main` oppretter en `Worker` 
 - Klasser i samme pakke, instansfelt, konstruktører med implisitt `super()`, statiske metoder og instansmetoder.
 - `int`, referanser til innsendte klasser, `void` og `String`/`String[]` i eksempelvis `main`.
 - Initialiserte lokale variabler, tilordning, heltallsaritmetikk, `return` og `if`/`else` med heltallssammenligning.
-- Standardbibliotekkallet `System.out.println` støtter heltall og strenger. Importer, eksterne JAR-er, arv, overlasting og generics ligger utenfor denne versjonen.
+- Standardbibliotekkallet `System.out.println` støtter heltall og strenger. Enkelttypeimporter, statiske felt og overlasting med eksakte argumenttyper støttes. Arv og generics ligger utenfor denne versjonen.
 
 ## Verifisering
 

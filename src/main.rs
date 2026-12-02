@@ -1,4 +1,5 @@
 mod classfile;
+mod classpath;
 mod compile;
 mod syntax;
 
@@ -9,7 +10,8 @@ use std::{
 };
 use syntax::{Class, Result};
 
-const USAGE: &str = "usage: ravac [-d directory] Class.java [Other.java ...]";
+const USAGE: &str =
+    "usage: ravac [-d directory] [-cp classpath] [--system jdk-home] Class.java [Other.java ...]";
 
 fn read(path: &Path) -> Result<Class> {
     let source = fs::read_to_string(path).map_err(|err| err.to_string())?;
@@ -27,9 +29,15 @@ fn run() -> Result<()> {
     let mut args = env::args_os().skip(1);
     let mut dest = PathBuf::from(".");
     let mut inputs = vec![];
+    let mut paths = Vec::new();
+    let mut platform = env::var_os("JAVA_HOME").map(PathBuf::from);
     while let Some(arg) = args.next() {
         if arg == "-d" {
             dest = args.next().ok_or(USAGE)?.into();
+        } else if arg == "-cp" || arg == "-classpath" || arg == "--class-path" {
+            paths = env::split_paths(&args.next().ok_or(USAGE)?).collect();
+        } else if arg == "--system" {
+            platform = Some(PathBuf::from(args.next().ok_or(USAGE)?));
         } else if arg == "--help" || arg == "-h" {
             println!("{USAGE}");
             return Ok(());
@@ -49,12 +57,10 @@ fn run() -> Result<()> {
     for path in &inputs {
         units.push(read(path).map_err(|err| format!("{}: {err}", path.display()))?);
     }
-    let mut classes = compile::Classes::new();
-    for class in &units {
-        if classes.insert(&class.name, class).is_some() {
-            return Err(format!("duplicate class {}", class.name));
-        }
+    if let Some(home) = platform {
+        paths.insert(0, classpath::platform_path(&home));
     }
+    let classes = classpath::Classes::new(&units, paths)?;
     let mut files = vec![];
     for (class, path) in units.iter().zip(&inputs) {
         let bytes = compile::compile(class, &classes)

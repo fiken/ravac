@@ -1,16 +1,13 @@
-use std::collections::HashMap;
+use crate::classpath::Classes;
 
 use crate::classfile::{self, Code, Pool};
 use crate::syntax::*;
 
-pub type Classes<'a> = HashMap<&'a str, &'a Class>;
-
 fn check_type(ty: &Type, classes: &Classes<'_>) -> Result<()> {
     if let Type::Object(name) = ty
         && name != "java/lang/String"
-        && !classes.contains_key(name.as_str())
     {
-        return Err(format!("unknown class '{name}'"));
+        classes.get(name)?;
     }
     Ok(())
 }
@@ -116,11 +113,7 @@ impl<'a> Context<'a, '_> {
     }
     fn object(&self, ty: Type) -> Result<&'a Class> {
         if let Type::Object(name) = ty {
-            return self
-                .classes
-                .get(name.as_str())
-                .copied()
-                .ok_or_else(|| format!("unknown class '{name}'"));
+            return self.classes.get(&name);
         }
         Err(format!("expected object, found {}", ty.descriptor()))
     }
@@ -156,7 +149,14 @@ impl<'a> Context<'a, '_> {
     }
     fn read_field(&mut self, receiver: Option<&Expr>, name: &str) -> Result<Type> {
         let (index, field) = self.field_access(receiver, name)?;
-        if field.flags & STATIC != 0 {
+        if let Some(value) = &field.constant
+            && field.flags & STATIC != 0
+        {
+            match value {
+                Literal::Int(n) => self.code.integer(*n, self.pool),
+                Literal::String(s) => self.code.indexed(0x13, self.pool.string(s), 1),
+            }
+        } else if field.flags & STATIC != 0 {
             self.code.indexed(0xb2, index, 1);
         } else {
             self.code.indexed(0xb4, index, 0);
@@ -167,30 +167,65 @@ impl<'a> Context<'a, '_> {
         if flags & PRIVATE != 0 && owner.name != self.class.name {
             return Err(format!("'{}.{name}' is private", owner.name));
         }
+        if flags & PUBLIC == 0
+            && owner.name.rsplit_once('/').map(|p| p.0)
+                != self.class.name.rsplit_once('/').map(|p| p.0)
+        {
+            return Err(format!("'{}.{name}' is inaccessible", owner.name));
+        }
         Ok(())
     }
-    fn method_ref(&self, owner: &'a Class, name: &str) -> Result<&'a Method> {
-        let method = owner
+    fn candidates(&self, owner: &'a Class, name: &str, arity: usize) -> Result<Vec<&'a Method>> {
+        let methods: Vec<_> = owner
             .methods
             .iter()
-            .find(|m| m.name == name)
-            .ok_or_else(|| format!("unknown method '{}.{name}'", owner.name))?;
-        self.access(owner, method.flags, name)?;
-        Ok(method)
-    }
-    fn arguments(&mut self, method: &Method, args: &[Expr]) -> Result<()> {
-        if method.params.len() != args.len() {
+            .filter(|m| m.name == name && m.params.len() == arity)
+            .collect();
+        if methods.is_empty() {
             return Err(format!(
-                "{} expects {} arguments, got {}",
-                method.name,
-                method.params.len(),
-                args.len()
+                "no method '{}.{name}' with {arity} supported parameters",
+                owner.name
             ));
         }
-        for (arg, (_, ty)) in args.iter().zip(&method.params) {
-            self.checked_expr(arg, ty)?;
-        }
-        Ok(())
+        Ok(methods)
+    }
+    fn select(
+        &mut self,
+        owner: &'a Class,
+        methods: &[&'a Method],
+        args: &[Expr],
+    ) -> Result<&'a Method> {
+        let actual: Vec<Type> = args
+            .iter()
+            .map(|arg| self.expr(arg))
+            .collect::<Result<_>>()?;
+        let mut matches = methods
+            .iter()
+            .copied()
+            .filter(|m| m.params.iter().map(|(_, t)| t).eq(&actual));
+        let selected = match (matches.next(), matches.next()) {
+            (Some(found), None) => found,
+            (None, _) if methods.len() == 1 => {
+                for ((_, expected), got) in methods[0].params.iter().zip(&actual) {
+                    expect(got, expected)?;
+                }
+                unreachable!()
+            }
+            (None, _) => {
+                return Err(format!(
+                    "no exact overload for '{}.{}' with {actual:?}",
+                    owner.name, methods[0].name
+                ));
+            }
+            _ => {
+                return Err(format!(
+                    "ambiguous overload for '{}.{}'",
+                    owner.name, methods[0].name
+                ));
+            }
+        };
+        self.access(owner, selected.flags, &selected.name)?;
+        Ok(selected)
     }
     fn bound_name(&self, name: &str) -> bool {
         self.slot(name).is_some() || self.class.fields.iter().any(|f| f.name == name)
@@ -228,8 +263,16 @@ impl<'a> Context<'a, '_> {
                 (self.object(ty)?, Some(true))
             }
         };
-        let method = self.method_ref(owner, name)?;
-        let is_static = method.flags & STATIC != 0;
+        let candidates = self.candidates(owner, name, args.len())?;
+        let is_static = candidates[0].flags & STATIC != 0;
+        if candidates
+            .iter()
+            .any(|m| (m.flags & STATIC != 0) != is_static)
+        {
+            return Err(format!(
+                "mixed static and instance overloads of '{name}' are unsupported"
+            ));
+        }
         match (has_instance, is_static) {
             (Some(false), false) => return Err(format!("'{name}' needs an instance")),
             (Some(true), true) => {
@@ -240,11 +283,21 @@ impl<'a> Context<'a, '_> {
             }
             _ => {}
         }
-        self.arguments(method, args)?;
-        let index = self.pool.method(&owner.name, name, &method.descriptor());
+        let method = self.select(owner, &candidates, args)?;
+        let interface = owner.flags & 0x0200 != 0;
+        let index = if interface {
+            self.pool
+                .interface_method(&owner.name, name, &method.descriptor())
+        } else {
+            self.pool.method(&owner.name, name, &method.descriptor())
+        };
         let delta = i32::from(method.ret != Type::Void) - args.len() as i32 - i32::from(!is_static);
-        self.code
-            .indexed(if is_static { 0xb8 } else { 0xb6 }, index, delta);
+        if interface && !is_static {
+            self.code.invoke_interface(index, args.len(), delta)?;
+        } else {
+            self.code
+                .indexed(if is_static { 0xb8 } else { 0xb6 }, index, delta);
+        }
         Ok(method.ret.clone())
     }
     fn expr(&mut self, expr: &Expr) -> Result<Type> {
@@ -273,10 +326,13 @@ impl<'a> Context<'a, '_> {
             Expr::Field(base, name) => self.read_field(Some(base), name),
             Expr::New(name, args) => {
                 let owner = self.named_class(name)?;
-                let method = self.method_ref(owner, "<init>")?;
+                if owner.flags & 0x0600 != 0 {
+                    return Err(format!("cannot instantiate {}", owner.name));
+                }
+                let candidates = self.candidates(owner, "<init>", args.len())?;
                 self.code.indexed(0xbb, self.pool.class(&owner.name), 1);
                 self.code.op(0x59, 1);
-                self.arguments(method, args)?;
+                let method = self.select(owner, &candidates, args)?;
                 let index = self
                     .pool
                     .method(&owner.name, "<init>", &method.descriptor());
