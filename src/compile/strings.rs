@@ -207,6 +207,7 @@ impl Context<'_, '_> {
     fn append_string(&mut self, value: &Type) -> Result<()> {
         let ty = match value {
             Type::Long => "J",
+            Type::Char => "C",
             Type::Short | Type::Int => "I",
             Type::Boolean => "Z",
             Type::Object(s) if s == STRING => "Ljava/lang/String;",

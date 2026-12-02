@@ -1226,3 +1226,21 @@ fn infer_stream_types_across_callbacks_and_specialize_thrown_exceptions() {
         }"#;
     assert_eq!(compare_program("stream-inference", src), b"found\nempty\n");
 }
+
+#[test]
+fn character_and_numeric_casts_match_javac() {
+    let src = r#"package demo; public class Main {
+        public static void main(String[] args) {
+            char c = 'ø';
+            System.out.println("verdi=" + c);
+            long n = 65_537L;
+            System.out.println((int)(char)n);
+            System.out.println((short)(n + 32_767));
+            System.out.println(Math.abs((long)-12));
+        }
+    }"#;
+    assert_eq!(
+        compare_program("numeric-casts", src),
+        "verdi=ø\n1\n-32768\n12\n".as_bytes()
+    );
+}

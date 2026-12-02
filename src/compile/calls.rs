@@ -232,6 +232,7 @@ impl<'a> Context<'a, '_> {
             self.code.op(
                 match element {
                     Type::Int => 0x4f,
+                    Type::Char => 0x55,
                     Type::Short => 0x56,
                     Type::Long => 0x50,
                     Type::Boolean => 0x54,

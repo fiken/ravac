@@ -64,7 +64,7 @@ fn assignable(classes: &Classes<'_>, actual: &Type, wanted: &Type) -> Result<boo
         return Ok(true);
     }
     match (actual, wanted) {
-        (Type::Short, Type::Int | Type::Long) | (Type::Int, Type::Long) => Ok(true),
+        (Type::Char | Type::Short, Type::Int | Type::Long) | (Type::Int, Type::Long) => Ok(true),
         (Type::Null, target) => Ok(target.reference()),
         (Type::Parameterized(..) | Type::Object(_), Type::Parameterized(target, args)) => {
             Ok(match generics::as_super(classes, actual, target)? {
@@ -657,6 +657,7 @@ impl<'a, 'p> Context<'a, 'p> {
             self.code.indexed(0xb2, out, 1);
             let ty = self.expr(arg)?;
             let descriptor = match &ty {
+                Type::Char => "(C)V",
                 Type::Short | Type::Int => "(I)V",
                 Type::Long => "(J)V",
                 Type::Boolean => "(Z)V",
@@ -809,6 +810,25 @@ impl<'a, 'p> Context<'a, 'p> {
                     vec![ty.clone()],
                 ))
             }
+            Expr::ReferenceCast(ty, value) if ty.numeric() => {
+                let from = self.expr(value)?;
+                if !from.numeric() {
+                    return Err("numeric cast requires a number".into());
+                }
+                if *ty == Type::Long {
+                    self.widen(&from, ty);
+                } else {
+                    if from == Type::Long {
+                        self.code.op(0x88, -1);
+                    }
+                    match ty {
+                        Type::Char => self.code.op(0x92, 0),
+                        Type::Short => self.code.op(0x93, 0),
+                        _ => {}
+                    }
+                }
+                Ok(ty.clone())
+            }
             Expr::ReferenceCast(ty, value) => {
                 let (Type::Object(name) | Type::Array(name)) = ty else {
                     return Err("expected reference cast".into());
@@ -839,6 +859,10 @@ impl<'a, 'p> Context<'a, 'p> {
             Expr::Long(value) => {
                 self.code.long(*value, self.pool);
                 Ok(Type::Long)
+            }
+            Expr::Char(value) => {
+                self.code.integer(i32::from(*value), self.pool);
+                Ok(Type::Char)
             }
             Expr::Int(value) => {
                 self.code.integer(*value, self.pool);
@@ -898,6 +922,9 @@ impl<'a, 'p> Context<'a, 'p> {
                     self.code.integer(1, self.pool);
                 }
                 self.arithmetic(&ty, &ty, if *up { 0x60 } else { 0x64 })?;
+                if ty == Type::Char {
+                    self.code.op(0x92, 0);
+                }
                 if ty == Type::Short {
                     self.code.op(0x93, 0);
                 }
@@ -958,7 +985,7 @@ impl<'a, 'p> Context<'a, 'p> {
         }
     }
     fn widen(&mut self, from: &Type, to: &Type) {
-        if matches!(from, Type::Short | Type::Int) && *to == Type::Long {
+        if matches!(from, Type::Char | Type::Short | Type::Int) && *to == Type::Long {
             self.code.op(0x85, 1);
         }
     }
@@ -1112,6 +1139,7 @@ impl<'a, 'p> Context<'a, 'p> {
         self.code.op(
             match element {
                 Type::Int => 0x2e,
+                Type::Char => 0x34,
                 Type::Short => 0x35,
                 Type::Long => 0x2f,
                 Type::Boolean => 0x33,

@@ -6,6 +6,7 @@ pub type Result<T> = std::result::Result<T, String>;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Type {
+    Char,
     Short,
     Long,
     Boolean,
@@ -29,12 +30,13 @@ impl Type {
         }
     }
     pub fn numeric(&self) -> bool {
-        matches!(self, Self::Short | Self::Int | Self::Long)
+        matches!(self, Self::Char | Self::Short | Self::Int | Self::Long)
     }
 
     pub fn descriptor(&self) -> String {
         match self {
             Self::Boolean => "Z".into(),
+            Self::Char => "C".into(),
             Self::Short => "S".into(),
             Self::Int => "I".into(),
             Self::Long => "J".into(),
@@ -133,13 +135,6 @@ impl Imports {
                 | "RuntimeException"
                 | "Throwable"
         );
-        if self.packages.is_empty() {
-            return Ok(if builtin {
-                format!("java/lang/{name}")
-            } else {
-                local
-            });
-        }
         if lookup(&local)?.is_some() {
             return Ok(local);
         }
@@ -245,6 +240,7 @@ pub struct Lambda {
 }
 
 pub enum Expr {
+    Char(u16),
     Lambda(Lambda),
     BoundReference(Box<Expr>, String),
     Conditional(Box<Expr>, Box<Expr>, Box<Expr>),
@@ -375,11 +371,11 @@ fn tokens(source: &str) -> Result<Vec<(usize, &str)>> {
             i += 4 + comment.find("*/").ok_or("unterminated comment")?;
             continue;
         }
-        let len = if byte == b'"' {
+        let len = if matches!(byte, b'"' | 39) {
             let mut content = tail[1..].char_indices();
             loop {
                 match content.next() {
-                    Some((end, '"')) => break end + 2,
+                    Some((end, ch)) if ch == char::from(byte) => break end + 2,
                     Some((_, '\\')) => {
                         if !matches!(content.next(), Some((_, ch)) if ch != '\r' && ch != '\n') {
                             return Err(format!("unterminated string at byte {i}"));
@@ -1325,7 +1321,8 @@ impl<'a> Parser<'a> {
             }
         } else if self.take("(") {
             let tail = self.words.get(self.end_of_name()..).unwrap_or_default();
-            let is_cast = matches!(tail, [(_, "["), ..])
+            let is_cast = matches!(self.peek(), "long" | "int" | "short" | "char")
+                || matches!(tail, [(_, "["), ..])
                 || matches!(tail, [(_, ")"), (_, next), ..]
                     if identifier(self.peek()) && (identifier(next) || matches!(*next, "(" | "new" | "this" | "null") || next.starts_with('"')));
             if is_cast {
@@ -1337,7 +1334,7 @@ impl<'a> Parser<'a> {
                 self.need(")")?;
                 inside
             }
-        } else if self.peek().starts_with('"') {
+        } else if self.peek().starts_with(['"', char::from(39)]) {
             let token = self.peek();
             let mut value = String::new();
             let mut chars = token[1..token.len() - 1].chars();
@@ -1358,7 +1355,16 @@ impl<'a> Parser<'a> {
                 });
             }
             self.pos += 1;
-            Expr::String(value)
+            if token.starts_with(char::from(39)) {
+                let mut units = value.encode_utf16();
+                let ch = units.next().ok_or("empty character literal")?;
+                if units.next().is_some() {
+                    return Err("character literal needs one UTF-16 code unit".into());
+                }
+                Expr::Char(ch)
+            } else {
+                Expr::String(value)
+            }
         } else if self.take("true") {
             Expr::Boolean(true)
         } else if self.take("false") {
@@ -1392,20 +1398,25 @@ impl<'a> Parser<'a> {
             .is_some_and(u8::is_ascii_digit)
         {
             let text = self.peek();
-            let digits = text.trim_end_matches(['l', 'L']);
+            let raw = text.trim_end_matches(['l', 'L']);
+            if raw.ends_with('_') {
+                return Err("trailing underscore in integer literal".into());
+            }
+            let digits = raw.replace('_', "");
             if digits.len() > 1 && digits.starts_with('0') {
                 return Err("only decimal integer literals are supported".into());
             }
             self.pos += 1;
-            if digits.len() != text.len() {
+            if raw.len() != text.len() {
                 Expr::Long(
-                    text[..text.len() - 1]
+                    digits
                         .parse()
                         .map_err(|_| format!("unsupported long literal '{text}'"))?,
                 )
             } else {
                 Expr::Int(
-                    text.parse()
+                    digits
+                        .parse()
                         .map_err(|_| format!("unsupported integer literal '{text}'"))?,
                 )
             }
