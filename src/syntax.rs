@@ -116,6 +116,8 @@ pub enum Stmt {
 }
 
 pub enum Expr {
+    ClassLiteral(Type),
+    ArrayCast(Type, Box<Expr>),
     Boolean(bool),
     Int(i32),
     String(String),
@@ -832,9 +834,19 @@ impl<'a> Parser<'a> {
                 Expr::Neg(Box::new(self.expr(3)?))
             }
         } else if self.take("(") {
-            let inside = self.expr(0)?;
-            self.need(")")?;
-            inside
+            if self
+                .words
+                .get(self.pos + 1)
+                .is_some_and(|(_, word)| *word == "[")
+            {
+                let ty = self.ty()?;
+                self.need(")")?;
+                Expr::ArrayCast(ty, Box::new(self.expr(3)?))
+            } else {
+                let inside = self.expr(0)?;
+                self.need(")")?;
+                inside
+            }
         } else if self.peek().starts_with('"') {
             let token = self.peek();
             let mut value = String::new();
@@ -870,6 +882,15 @@ impl<'a> Parser<'a> {
                 self.need(">")?;
             }
             Expr::New(name, self.args()?, diamond)
+        } else if self
+            .words
+            .get(self.pos + 1)
+            .is_some_and(|(_, word)| *word == "[")
+        {
+            let ty = self.ty()?;
+            self.need(".")?;
+            self.need("class")?;
+            Expr::ClassLiteral(ty)
         } else if self.take("this") {
             Expr::This
         } else if self
@@ -896,6 +917,13 @@ impl<'a> Parser<'a> {
             }
         };
         while self.take(".") {
+            if self.take("class") {
+                let Expr::Name(name) = expr else {
+                    return Err("expected type name before .class".into());
+                };
+                expr = Expr::ClassLiteral(Type::Object(self.qualified(&name)));
+                continue;
+            }
             let name = self.name()?;
             expr = if self.peek() == "(" {
                 Expr::Call(Some(Box::new(expr)), name, self.args()?)

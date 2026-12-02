@@ -405,3 +405,55 @@ fn instance_initializers_use_field_scope_and_declaration_order() {
         }"#;
     assert_eq!(compare_program("field-scope", source), b"4\n20\n");
 }
+
+#[test]
+fn class_literals_and_array_casts_link_from_javac() {
+    let workspace = Workspace::new("class-literals");
+    let api = workspace.0.join("Api.java");
+    fs::write(
+        &api,
+        r#"public class Api {
+        public static Class strings() { return String.class; }
+        public static Class bytes() { return byte[].class; }
+        public static byte[] asBytes(Object value) { return (byte[])value; }
+    }"#,
+    )
+    .unwrap();
+    let out = workspace.0.join("classes");
+    success(
+        Command::new(env!("CARGO_BIN_EXE_ravac"))
+            .arg("-d")
+            .arg(&out)
+            .arg(api),
+    );
+    let client = workspace.0.join("Client.java");
+    fs::write(
+        &client,
+        r#"class Client {
+        public static void main(String[] args) {
+            System.out.println(Api.bytes() == byte[].class && Api.strings() == String.class);
+            byte[] a = {1}; System.out.println(Api.asBytes(a) == a);
+            try {Api.asBytes("bad");} catch (ClassCastException e) {System.out.println("cast");}
+        }
+    }"#,
+    )
+    .unwrap();
+    success(
+        jdk("javac")
+            .args(["--release", "21", "-cp"])
+            .arg(&out)
+            .arg("-d")
+            .arg(&out)
+            .arg(client),
+    );
+    assert_eq!(
+        success(
+            jdk("java")
+                .args(["-Xverify:all", "-cp"])
+                .arg(&out)
+                .arg("Client")
+        )
+        .stdout,
+        b"true\ntrue\ncast\n"
+    );
+}

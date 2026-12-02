@@ -8,6 +8,7 @@ no/difi/commons/asic/jaxb/cades/AnyType.java
 no/difi/commons/asic/jaxb/cades/DataObjectReferenceType.java
 no/difi/commons/asic/jaxb/cades/ExtensionType.java
 no/difi/commons/asic/jaxb/cades/ExtensionsListType.java
+no/difi/commons/asic/jaxb/cades/ObjectFactory.java
 no/difi/commons/asic/jaxb/cades/SigReferenceType.java
 no/difi/commons/asic/jaxb/cades/XAdESSignaturesType.java
 no/difi/commons/asic/jaxb/cades/package-info.java
@@ -46,6 +47,7 @@ no/difi/commons/asic/jaxb/xades/OCSPIdentifierType.java
 no/difi/commons/asic/jaxb/xades/OCSPRefType.java
 no/difi/commons/asic/jaxb/xades/OCSPRefsType.java
 no/difi/commons/asic/jaxb/xades/OCSPValuesType.java
+no/difi/commons/asic/jaxb/xades/ObjectFactory.java
 no/difi/commons/asic/jaxb/xades/ObjectIdentifierType.java
 no/difi/commons/asic/jaxb/xades/OtherCertStatusRefsType.java
 no/difi/commons/asic/jaxb/xades/OtherCertStatusValuesType.java
@@ -75,6 +77,7 @@ no/difi/commons/asic/jaxb/xmldsig/DigestMethodType.java
 no/difi/commons/asic/jaxb/xmldsig/KeyInfoType.java
 no/difi/commons/asic/jaxb/xmldsig/KeyValueType.java
 no/difi/commons/asic/jaxb/xmldsig/ManifestType.java
+no/difi/commons/asic/jaxb/xmldsig/ObjectFactory.java
 no/difi/commons/asic/jaxb/xmldsig/ObjectType.java
 no/difi/commons/asic/jaxb/xmldsig/PGPDataType.java
 no/difi/commons/asic/jaxb/xmldsig/RSAKeyValueType.java

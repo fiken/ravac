@@ -23,6 +23,15 @@ fn unbounded_parameters(class: &Class) -> Result<(Vec<&str>, &str)> {
 }
 
 fn check_type(ty: &Type, classes: &Classes<'_>) -> Result<()> {
+    if let Type::Array(descriptor) = ty
+        && let Some(name) = descriptor
+            .trim_start_matches('[')
+            .strip_prefix('L')
+            .and_then(|s| s.strip_suffix(';'))
+        && name != "java/lang/String"
+    {
+        classes.get(name)?;
+    }
     if let Type::Parameterized(name, args) = ty {
         let (formals, _) = unbounded_parameters(classes.get(name)?)?;
         if formals.len() != args.len() {
@@ -505,6 +514,30 @@ impl<'a> Context<'a, '_> {
     }
     fn expr(&mut self, expr: &Expr) -> Result<Type> {
         match expr {
+            Expr::ClassLiteral(ty) => {
+                let name = match ty {
+                    Type::Object(name) | Type::Array(name) => name,
+                    _ => return Err("unsupported class literal".into()),
+                };
+                check_type(ty, self.classes)?;
+                self.code.indexed(0x13, self.pool.class(name), 1);
+                Ok(Type::Parameterized(
+                    "java/lang/Class".into(),
+                    vec![ty.clone()],
+                ))
+            }
+            Expr::ArrayCast(ty, value) => {
+                check_type(ty, self.classes)?;
+                let actual = self.expr(value)?;
+                if !assignable(self.classes, &actual, ty)?
+                    && !assignable(self.classes, ty, &actual)?
+                {
+                    return Err(format!("invalid cast from {actual:?} to {ty:?}"));
+                }
+                self.code
+                    .indexed(0xc0, self.pool.class(&ty.descriptor()), 0);
+                Ok(ty.clone())
+            }
             Expr::Boolean(v) => {
                 self.code.integer(i32::from(*v), self.pool);
                 Ok(Type::Boolean)
