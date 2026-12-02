@@ -179,6 +179,7 @@ enum Slot<'a> {
     Class(u16),
     String(u16),
     Int(i32),
+    Long(i64),
 }
 
 fn pool<'a>(r: &mut Reader<'a>) -> Result<Vec<Slot<'a>>> {
@@ -197,7 +198,13 @@ fn pool<'a>(r: &mut Reader<'a>) -> Result<Vec<Slot<'a>>> {
                 r.bytes(4)?;
                 Slot::Other
             }
-            5 | 6 => {
+            5 => {
+                slots.push(Slot::Long(i64::from_be_bytes(
+                    r.bytes(8)?.try_into().unwrap(),
+                )));
+                Slot::Other
+            }
+            6 => {
                 r.bytes(8)?;
                 slots.push(Slot::Other);
                 Slot::Other
@@ -228,6 +235,10 @@ pub fn value_type(desc: &mut &str) -> Option<Type> {
     if let Some(rest) = desc.strip_prefix('Z') {
         *desc = rest;
         return Some(Type::Boolean);
+    }
+    if let Some(rest) = desc.strip_prefix('J') {
+        *desc = rest;
+        return Some(Type::Long);
     }
     if let Some(rest) = desc.strip_prefix('I') {
         *desc = rest;
@@ -388,6 +399,7 @@ fn decode(bytes: &[u8], expected: &str) -> Result<Class> {
                         Some(Slot::String(i)) => {
                             Some(Literal::String(text(&pool, *i)?.into_owned()))
                         }
+                        Some(Slot::Long(v)) => Some(Literal::Long(*v)),
                         Some(Slot::Int(v)) => Some(Literal::Int(*v)),
                         _ => None,
                     };

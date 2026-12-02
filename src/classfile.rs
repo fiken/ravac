@@ -22,6 +22,8 @@ fn count(out: &mut Vec<u8>, n: usize) -> Result<()> {
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 enum Constant {
+    Long(i64),
+    Reserved,
     Utf8(String),
     Int(i32),
     Class(u16),
@@ -46,6 +48,9 @@ impl Pool {
         self.items.push(constant.clone());
         // write() checks the pool size before any class file is published.
         let index = self.items.len() as u16;
+        if matches!(constant, Constant::Long(_)) {
+            self.items.push(Constant::Reserved);
+        }
         self.indices.insert(constant, index);
         index
     }
@@ -90,6 +95,11 @@ impl Pool {
                     let encoded = cesu8::to_java_cesu8(s);
                     count(out, encoded.len())?;
                     out.extend_from_slice(&encoded);
+                }
+                Constant::Reserved => continue,
+                Constant::Long(v) => {
+                    out.push(5);
+                    out.extend(v.to_be_bytes());
                 }
                 Constant::Int(v) => {
                     out.push(3);
@@ -194,8 +204,30 @@ impl Code {
         }
         self.op(opcode, delta);
         self.bytes.push(slot as u8);
-        self.max_locals = self.max_locals.max(slot + 1);
+        self.max_locals = self.max_locals.max(slot + delta.unsigned_abs() as usize);
         Ok(())
+    }
+    pub fn long(&mut self, value: i64, pool: &mut Pool) {
+        match value {
+            0 | 1 => self.op(0x09 + value as u8, 2),
+            _ => self.indexed(0x14, pool.add(Constant::Long(value)), 2),
+        }
+    }
+    pub fn load(&mut self, slot: usize, ty: &Type) -> Result<()> {
+        let op = match ty {
+            Type::Long => 0x16,
+            t if t.reference() => 0x19,
+            _ => 0x15,
+        };
+        self.local(op, slot, ty.width())
+    }
+    pub fn store(&mut self, slot: usize, ty: &Type) -> Result<()> {
+        let op = match ty {
+            Type::Long => 0x37,
+            t if t.reference() => 0x3a,
+            _ => 0x36,
+        };
+        self.local(op, slot, -ty.width())
     }
     pub fn integer(&mut self, value: i32, pool: &mut Pool) {
         match value {
@@ -290,6 +322,7 @@ impl Code {
                 for ty in locals {
                     match ty {
                         Type::Int | Type::Boolean => table.push(1),
+                        Type::Long => table.push(4),
                         Type::Object(name) | Type::Parameterized(name, _) => {
                             table.push(7);
                             u2(&mut table, pool.class(&name));
@@ -371,6 +404,7 @@ pub fn encode(
         if let Some(value) = field.constant.get() {
             let index = match value {
                 Literal::Int(i) => pool.int(*i),
+                Literal::Long(i) => pool.add(Constant::Long(*i)),
                 Literal::String(s) => pool.string(s),
             };
             attribute(

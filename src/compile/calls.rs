@@ -109,9 +109,7 @@ impl<'a> Context<'a, '_> {
                 self.check_exception(exception)?;
             }
             self.access(owner, selected.flags, &selected.name)?;
-            if expand {
-                self.pack_varargs(selected, &actual)?;
-            }
+            self.convert_arguments(selected, &actual, expand)?;
             return Ok(selected);
         }
         if methods.len() == 1 {
@@ -132,30 +130,55 @@ impl<'a> Context<'a, '_> {
         }
         Ok(true)
     }
-    fn pack_varargs(&mut self, method: &Method, actual: &[Type]) -> Result<()> {
-        let Some((_, Type::Array(array))) = method.params.last() else {
+    fn convert_arguments(&mut self, method: &Method, actual: &[Type], expand: bool) -> Result<()> {
+        if !expand
+            && !actual
+                .iter()
+                .zip(&method.params)
+                .any(|(a, (_, p))| a == &Type::Int && p == &Type::Long)
+        {
+            return Ok(());
+        }
+        let mut next = self.scratch_slot();
+        let slots: Vec<_> = actual
+            .iter()
+            .map(|ty| {
+                let slot = next;
+                next += ty.width() as usize;
+                slot
+            })
+            .collect();
+        for (&slot, ty) in slots.iter().zip(actual).rev() {
+            self.code.store(slot, ty)?;
+        }
+        let fixed = method.params.len() - usize::from(expand);
+        for i in 0..fixed {
+            self.code.load(slots[i], &actual[i])?;
+            self.widen(&actual[i], &method.params[i].1);
+        }
+        if !expand {
+            return Ok(());
+        }
+        let Type::Array(array) = &method.params[fixed].1 else {
             return Err("invalid varargs descriptor".into());
         };
-        let tail = &actual[method.params.len() - 1..];
-        let slot = self.locals.len();
-        for (i, ty) in tail.iter().enumerate().rev() {
-            self.code
-                .local(if ty.reference() { 0x3a } else { 0x36 }, slot + i, -1)?;
-        }
-        self.code.integer(tail.len() as i32, self.pool);
+        let element =
+            crate::classpath::value_type(&mut &array[1..]).ok_or("unsupported varargs element")?;
+        self.code.integer((actual.len() - fixed) as i32, self.pool);
         self.code.new_array(array, self.pool)?;
-        for (i, ty) in tail.iter().enumerate() {
+        for i in fixed..actual.len() {
             self.code.op(0x59, 1);
-            self.code.integer(i as i32, self.pool);
-            self.code
-                .local(if ty.reference() { 0x19 } else { 0x15 }, slot + i, 1)?;
+            self.code.integer((i - fixed) as i32, self.pool);
+            self.code.load(slots[i], &actual[i])?;
+            self.widen(&actual[i], &element);
             self.code.op(
-                match &array[1..] {
-                    "I" => 0x4f,
-                    "Z" => 0x54,
+                match element {
+                    Type::Int => 0x4f,
+                    Type::Long => 0x50,
+                    Type::Boolean => 0x54,
                     _ => 0x53,
                 },
-                -3,
+                -2 - element.width(),
             );
         }
         Ok(())

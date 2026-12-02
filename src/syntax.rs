@@ -6,6 +6,7 @@ pub type Result<T> = std::result::Result<T, String>;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Type {
+    Long,
     Boolean,
     Int,
     Void,
@@ -16,10 +17,22 @@ pub enum Type {
 }
 
 impl Type {
+    pub fn width(&self) -> i32 {
+        match self {
+            Self::Long => 2,
+            Self::Void => 0,
+            _ => 1,
+        }
+    }
+    pub fn numeric(&self) -> bool {
+        matches!(self, Self::Int | Self::Long)
+    }
+
     pub fn descriptor(&self) -> String {
         match self {
             Self::Boolean => "Z".into(),
             Self::Int => "I".into(),
+            Self::Long => "J".into(),
             Self::Void => "V".into(),
             Self::Array(desc) => desc.clone(),
             Self::Object(name) | Self::Parameterized(name, _) => format!("L{name};"),
@@ -129,6 +142,7 @@ impl Imports {
 }
 
 pub enum Literal {
+    Long(i64),
     Int(i32),
     String(String),
 }
@@ -154,6 +168,10 @@ pub struct Method {
 }
 
 impl Method {
+    pub fn parameter_slots(&self) -> i32 {
+        self.params.iter().map(|(_, t)| t.width()).sum()
+    }
+
     pub fn descriptor(&self) -> String {
         let params: String = self.params.iter().map(|(_, ty)| ty.descriptor()).collect();
         format!("({params}){}", self.ret.descriptor())
@@ -185,6 +203,7 @@ pub enum Stmt {
 }
 
 pub enum Expr {
+    Long(i64),
     EnumNew(Vec<Expr>),
     ClassLiteral(Type),
     ReferenceCast(Type, Box<Expr>),
@@ -489,6 +508,8 @@ impl<'a> Parser<'a> {
         if primitive {
             return if base == "I" {
                 Ok(Type::Int)
+            } else if base == "J" {
+                Ok(Type::Long)
             } else if base == "Z" {
                 Ok(Type::Boolean)
             } else {
@@ -1067,7 +1088,9 @@ impl<'a> Parser<'a> {
     }
     fn expr(&mut self, min: u8) -> Result<Expr> {
         let mut expr = if self.take("-") {
-            if self.take("2147483648") {
+            if self.take("9223372036854775808L") || self.take("9223372036854775808l") {
+                Expr::Long(i64::MIN)
+            } else if self.take("2147483648") {
                 Expr::Int(i32::MIN)
             } else {
                 Expr::Neg(Box::new(self.expr(3)?))
@@ -1141,14 +1164,23 @@ impl<'a> Parser<'a> {
             .is_some_and(u8::is_ascii_digit)
         {
             let text = self.peek();
-            if text.len() > 1 && text.starts_with('0') {
+            let digits = text.trim_end_matches(['l', 'L']);
+            if digits.len() > 1 && digits.starts_with('0') {
                 return Err("only decimal integer literals are supported".into());
             }
-            let n = text
-                .parse()
-                .map_err(|_| format!("unsupported integer literal '{text}'"))?;
             self.pos += 1;
-            Expr::Int(n)
+            if digits.len() != text.len() {
+                Expr::Long(
+                    text[..text.len() - 1]
+                        .parse()
+                        .map_err(|_| format!("unsupported long literal '{text}'"))?,
+                )
+            } else {
+                Expr::Int(
+                    text.parse()
+                        .map_err(|_| format!("unsupported integer literal '{text}'"))?,
+                )
+            }
         } else {
             let name = self.name()?;
             if self.peek() == "(" {

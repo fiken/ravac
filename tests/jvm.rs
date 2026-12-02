@@ -857,3 +857,30 @@ fn javac_inlines_ravac_constants_without_initializing_the_owner() {
         .unwrap();
     assert!(!error.status.success());
 }
+
+#[test]
+fn long_arithmetic_and_calls_preserve_two_slot_values() {
+    let source = r#"package demo; public class Main {
+        static final long OFFSET = 5000000000L + 1;
+        long n;
+        Main(long n) { this.n = n; }
+        static long sum(int start, long... values) {
+            long total = start;
+            for (long n : values) total = total + n;
+            return total;
+        }
+        static long f(long a, int b, long c) { return a * b - c; }
+        public static void main(String[] args) {
+            Main m = new Main(OFFSET);
+            System.out.println(sum(2, 3, m.n, -4L));
+            long x = f(5, 4, 9);
+            System.out.println(2 + x + " items");
+            if (x > args.length) System.out.println(x % 4);
+            sum(0, 1);
+        }
+    }"#;
+    assert_eq!(
+        compare_program("long", source),
+        b"5000000002\n13 items\n3\n"
+    );
+}

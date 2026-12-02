@@ -4,6 +4,7 @@ const BUILDER: &str = "java/lang/StringBuilder";
 const STRING: &str = "java/lang/String";
 
 enum Constant {
+    Long(i64),
     Int(i32),
     Bool(bool),
     Text(String),
@@ -12,11 +13,23 @@ enum Constant {
 impl std::fmt::Display for Constant {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::Long(n) => n.fmt(f),
             Self::Int(n) => n.fmt(f),
             Self::Bool(b) => b.fmt(f),
             Self::Text(s) => s.fmt(f),
         }
     }
+}
+
+fn long_op(a: i64, b: i64, op: char) -> Option<Constant> {
+    Some(Constant::Long(match op {
+        '+' => a.wrapping_add(b),
+        '-' => a.wrapping_sub(b),
+        '*' => a.wrapping_mul(b),
+        '/' if b != 0 => a.wrapping_div(b),
+        '%' if b != 0 => a.wrapping_rem(b),
+        _ => return None,
+    }))
 }
 
 pub fn resolve_constants(units: &[Class], classes: &Classes<'_>) -> Result<()> {
@@ -29,7 +42,7 @@ pub fn resolve_constants(units: &[Class], classes: &Classes<'_>) -> Result<()> {
             if let Stmt::InitStatic(name, expr) = stmt {
                 let field = class.fields.iter().find(|f| &f.name == name).unwrap();
                 if field.flags & FINAL != 0
-                    && (matches!(field.ty, Type::Int | Type::Boolean)
+                    && (matches!(field.ty, Type::Int | Type::Boolean | Type::Long)
                         || matches!(&field.ty, Type::Object(s) if s == STRING))
                 {
                     pending.push((class, init, field, expr));
@@ -49,6 +62,8 @@ pub fn resolve_constants(units: &[Class], classes: &Classes<'_>) -> Result<()> {
                 continue;
             };
             let value = match (&field.ty, value) {
+                (Type::Long, Constant::Int(n)) => Literal::Long(n.into()),
+                (Type::Long, Constant::Long(n)) => Literal::Long(n),
                 (Type::Int, Constant::Int(n)) => Literal::Int(n),
                 (Type::Boolean, Constant::Bool(b)) => Literal::Int(i32::from(b)),
                 (Type::Object(s), Constant::Text(t)) if s == STRING => Literal::String(t),
@@ -74,10 +89,12 @@ impl Context<'_, '_> {
         use Constant::*;
         match expr {
             Expr::String(s) => Ok(Some(Text(s.clone()))),
+            Expr::Long(n) => Ok(Some(Long(*n))),
             Expr::Int(n) => Ok(Some(Int(*n))),
             Expr::Boolean(b) => Ok(Some(Bool(*b))),
             Expr::Neg(e) => Ok(match self.constant(e)? {
                 Some(Int(n)) => Some(Int(n.wrapping_neg())),
+                Some(Long(n)) => Some(Long(n.wrapping_neg())),
                 _ => None,
             }),
             Expr::Binary(left, op, right) => {
@@ -93,6 +110,9 @@ impl Context<'_, '_> {
                         '%' if b != 0 => Some(Int(a.wrapping_rem(b))),
                         _ => None,
                     },
+                    (Long(a), Long(b)) => long_op(a, b, *op),
+                    (Int(a), Long(b)) => long_op(i64::from(a), b, *op),
+                    (Long(a), Int(b)) => long_op(a, i64::from(b), *op),
                     (l, r) if *op == '+' && (matches!(l, Text(_)) || matches!(r, Text(_))) => {
                         Some(Text(format!("{l}{r}")))
                     }
@@ -117,6 +137,7 @@ impl Context<'_, '_> {
                     }
                     self.access(owner, field.flags, name)?;
                     Ok(Some(match value {
+                        Literal::Long(n) => Long(*n),
                         Literal::String(s) => Text(s.clone()),
                         Literal::Int(n) if field.ty == Type::Boolean => Bool(*n != 0),
                         Literal::Int(n) => Int(*n),
@@ -148,14 +169,13 @@ impl Context<'_, '_> {
             self.append_string(&rhs)?;
         } else {
             let rhs = self.expr(right)?;
-            if lhs == Type::Int && rhs == Type::Int {
-                self.code.op(0x60, -1);
-                return Ok(Type::Int);
+            if lhs.numeric() && rhs.numeric() {
+                return self.arithmetic(&lhs, &rhs, 0x60);
             }
             if rhs != string || lhs == Type::Void {
                 return Err("expected integers or a String operand for +".into());
             }
-            let slot = self.locals.len();
+            let slot = self.scratch_slot();
             self.code.local(0x3a, slot, -1)?;
             self.start_string(&lhs)?;
             self.code.local(0x19, slot, 1)?;
@@ -173,12 +193,18 @@ impl Context<'_, '_> {
         self.code.op(0x59, 1);
         self.code
             .indexed(0xb7, self.pool.method(BUILDER, "<init>", "()V"), -1);
-        self.code.op(0x5f, 0);
+        if *first == Type::Long {
+            self.code.op(0x5b, 1);
+            self.code.op(0x57, -1);
+        } else {
+            self.code.op(0x5f, 0);
+        }
         self.append_string(first)
     }
 
     fn append_string(&mut self, value: &Type) -> Result<()> {
         let ty = match value {
+            Type::Long => "J",
             Type::Int => "I",
             Type::Boolean => "Z",
             Type::Object(s) if s == STRING => "Ljava/lang/String;",
@@ -188,7 +214,7 @@ impl Context<'_, '_> {
         let method = self
             .pool
             .method(BUILDER, "append", &format!("({ty})L{BUILDER};"));
-        self.code.indexed(0xb6, method, -1);
+        self.code.indexed(0xb6, method, -value.width());
         Ok(())
     }
 }

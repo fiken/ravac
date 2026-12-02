@@ -60,6 +60,7 @@ fn assignable(classes: &Classes<'_>, actual: &Type, wanted: &Type) -> Result<boo
         return Ok(true);
     }
     match (actual, wanted) {
+        (Type::Int, Type::Long) => Ok(true),
         (Type::Null, target) => Ok(target.reference()),
         (Type::Parameterized(source, src_args), Type::Parameterized(target, dst_args))
             if src_args == dst_args =>
@@ -185,6 +186,20 @@ impl FinalAssignments {
     }
 }
 
+enum Member<'a> {
+    Field(u16, &'a Field),
+    ArrayLength,
+}
+
+impl<'a> Member<'a> {
+    fn writable(self) -> Result<(u16, &'a Field)> {
+        match self {
+            Self::Field(index, f) => Ok((index, f)),
+            Self::ArrayLength => Err("array length is read-only".into()),
+        }
+    }
+}
+
 struct Context<'a, 'p> {
     class: &'a Class,
     classes: &'a Classes<'a>,
@@ -232,7 +247,7 @@ impl<'a, 'p> Context<'a, 'p> {
         for (name, ty) in &method.params {
             self.declare(name, ty)?;
         }
-        if self.locals.len() > 255 {
+        if self.local_slots() > 255 {
             return Err("too many method parameters".into());
         }
         if method.flags & ABSTRACT != 0 {
@@ -262,10 +277,10 @@ impl<'a, 'p> Context<'a, 'p> {
                     self.before_super = true;
                     let target = self.select(owner, &candidates, args)?;
                     self.before_super = false;
-                    (target.descriptor(), target.params.len())
+                    (target.descriptor(), target.parameter_slots())
                 };
                 let init = self.pool.method(parent, "<init>", &desc);
-                self.code.indexed(0xb7, init, -1 - arity as i32);
+                self.code.indexed(0xb7, init, -1 - arity);
             }
             let parameters = self.locals.split_off(1);
             for field in &self.class.fields {
@@ -275,7 +290,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     let index =
                         self.pool
                             .field(&self.class.name, &field.name, &field.ty.descriptor());
-                    self.code.indexed(0xb5, index, -2);
+                    self.code.indexed(0xb5, index, -field.ty.width() - 1);
                 }
             }
             self.locals.extend(parameters);
@@ -308,20 +323,31 @@ impl<'a, 'p> Context<'a, 'p> {
             }
     }
     fn slot(&self, name: &str) -> Option<(usize, Type)> {
-        self.locals
-            .iter()
-            .enumerate()
-            .find(|(_, (n, _))| n == name)
-            .map(|(slot, (_, ty))| (slot, ty.clone()))
+        let mut slot = 0;
+        for (n, ty) in &self.locals {
+            if name == n {
+                return Some((slot, ty.clone()));
+            }
+            slot += ty.width() as usize;
+        }
+        None
+    }
+    fn local_slots(&self) -> usize {
+        self.locals.iter().map(|(_, t)| t.width() as usize).sum()
+    }
+    fn scratch_slot(&self) -> usize {
+        self.local_slots().max(
+            self.method.parameter_slots() as usize + usize::from(self.method.flags & STATIC == 0),
+        )
     }
     fn declare(&mut self, name: &str, ty: &Type) -> Result<usize> {
         check_type(ty, self.classes)?;
         if self.slot(name).is_some() {
             return Err(format!("duplicate local '{name}'"));
         }
-        let slot = self.locals.len();
+        let slot = self.local_slots();
         self.locals.push((name.into(), ty.clone()));
-        self.code.max_locals = self.code.max_locals.max(slot + 1);
+        self.code.max_locals = self.code.max_locals.max(slot + ty.width() as usize);
         Ok(slot)
     }
     fn load_this(&mut self) -> Result<Type> {
@@ -346,7 +372,9 @@ impl<'a, 'p> Context<'a, 'p> {
         } else {
             self.expr(expr)?
         };
-        expect(self.classes, &actual, ty)
+        expect(self.classes, &actual, ty)?;
+        self.widen(&actual, ty);
+        Ok(())
     }
     fn object(&self, ty: Type) -> Result<&'a Class> {
         if let Type::Object(name) | Type::Parameterized(name, _) = ty {
@@ -361,12 +389,15 @@ impl<'a, 'p> Context<'a, 'p> {
         })?;
         self.classes.get(&binary)
     }
-    fn field_access(&mut self, receiver: Option<&Expr>, name: &str) -> Result<(u16, &'a Field)> {
+    fn field_access(&mut self, receiver: Option<&Expr>, name: &str) -> Result<Member<'a>> {
         let (owner, qualified, loaded) = match receiver {
             None => (self.class, false, false),
             Some(Expr::Name(n)) if !self.bound_name(n)? => (self.named_class(n)?, true, false),
             Some(expr) => {
                 let ty = self.expr(expr)?;
+                if matches!(ty, Type::Array(_)) && name == "length" {
+                    return Ok(Member::ArrayLength);
+                }
                 (self.object(ty)?, false, true)
             }
         };
@@ -384,7 +415,7 @@ impl<'a, 'p> Context<'a, 'p> {
             self.load_this()?;
         }
         let index = self.pool.field(&owner.name, name, &field.ty.descriptor());
-        Ok((index, field))
+        Ok(Member::Field(index, field))
     }
     fn check_forward_read(&self, field: &Field) -> Result<()> {
         if let Some(initializer) = self.initializing_field
@@ -400,7 +431,10 @@ impl<'a, 'p> Context<'a, 'p> {
         Ok(())
     }
     fn read_field(&mut self, receiver: Option<&Expr>, name: &str) -> Result<Type> {
-        let (index, field) = self.field_access(receiver, name)?;
+        let Member::Field(index, field) = self.field_access(receiver, name)? else {
+            self.code.op(0xbe, 0);
+            return Ok(Type::Int);
+        };
         if receiver.is_none() {
             self.check_forward_read(field)?;
         }
@@ -416,13 +450,14 @@ impl<'a, 'p> Context<'a, 'p> {
             && field.flags & STATIC != 0
         {
             match value {
+                Literal::Long(n) => self.code.long(*n, self.pool),
                 Literal::Int(n) => self.code.integer(*n, self.pool),
                 Literal::String(s) => self.code.indexed(0x13, self.pool.string(s), 1),
             }
         } else if field.flags & STATIC != 0 {
-            self.code.indexed(0xb2, index, 1);
+            self.code.indexed(0xb2, index, field.ty.width());
         } else {
-            self.code.indexed(0xb4, index, 0);
+            self.code.indexed(0xb4, index, field.ty.width() - 1);
         }
         Ok(field.ty.clone())
     }
@@ -489,8 +524,9 @@ impl<'a, 'p> Context<'a, 'p> {
                 .field("java/lang/System", "out", "Ljava/io/PrintStream;");
             self.code.indexed(0xb2, out, 1);
             let ty = self.expr(arg)?;
-            let descriptor = match ty {
+            let descriptor = match &ty {
                 Type::Int => "(I)V",
+                Type::Long => "(J)V",
                 Type::Boolean => "(Z)V",
                 Type::Object(s) if s == "java/lang/String" => "(Ljava/lang/String;)V",
                 _ => return Err("unsupported println argument type".into()),
@@ -498,7 +534,7 @@ impl<'a, 'p> Context<'a, 'p> {
             let println = self
                 .pool
                 .method("java/io/PrintStream", "println", descriptor);
-            self.code.indexed(0xb6, println, -2);
+            self.code.indexed(0xb6, println, -1 - ty.width());
             return Ok(Type::Void);
         }
         let super_call = matches!(receiver, Some(Expr::Super));
@@ -549,12 +585,10 @@ impl<'a, 'p> Context<'a, 'p> {
         } else {
             self.pool.method(&owner.name, name, &method.descriptor())
         };
-        let delta = i32::from(method.ret != Type::Void)
-            - method.params.len() as i32
-            - i32::from(!is_static);
+        let delta = method.ret.width() - method.parameter_slots() - i32::from(!is_static);
         if interface && !is_static {
             self.code
-                .invoke_interface(index, method.params.len(), delta)?;
+                .invoke_interface(index, method.parameter_slots() as usize, delta)?;
         } else {
             self.code.indexed(
                 if is_static {
@@ -583,7 +617,7 @@ impl<'a, 'p> Context<'a, 'p> {
             .pool
             .method(&owner.name, "<init>", &method.descriptor());
         self.code
-            .indexed(0xb7, index, -(method.params.len() as i32) - 1);
+            .indexed(0xb7, index, -(method.parameter_slots()) - 1);
         Ok(owner.name.clone())
     }
     fn expr(&mut self, expr: &Expr) -> Result<Type> {
@@ -623,6 +657,10 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.code.integer(i32::from(*v), self.pool);
                 Ok(Type::Boolean)
             }
+            Expr::Long(value) => {
+                self.code.long(*value, self.pool);
+                Ok(Type::Long)
+            }
             Expr::Int(value) => {
                 self.code.integer(*value, self.pool);
                 Ok(Type::Int)
@@ -639,15 +677,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     return Err(format!("local '{name}' used in its initializer"));
                 }
                 if let Some((slot, ty)) = self.slot(name) {
-                    self.code.local(
-                        if matches!(ty, Type::Int | Type::Boolean) {
-                            0x15
-                        } else {
-                            0x19
-                        },
-                        slot,
-                        1,
-                    )?;
+                    self.code.load(slot, &ty)?;
                     return Ok(ty);
                 }
                 self.read_field(None, name)
@@ -661,49 +691,69 @@ impl<'a, 'p> Context<'a, 'p> {
             Expr::New(_, _, true) => Err("diamond requires a target type".into()),
             Expr::Call(receiver, name, args) => self.call(receiver.as_deref(), name, args),
             Expr::Neg(value) => {
-                self.checked_expr(value, &Type::Int)?;
-                self.code.op(0x74, 0);
-                Ok(Type::Int)
+                let ty = self.expr(value)?;
+                if !ty.numeric() {
+                    return Err("negation requires a number".into());
+                }
+                self.code.op(if ty == Type::Long { 0x75 } else { 0x74 }, 0);
+                Ok(ty)
             }
             Expr::Binary(lhs, '+', rhs) => self.add(lhs, rhs),
             Expr::Binary(lhs, op, rhs) => {
-                self.checked_expr(lhs, &Type::Int)?;
-                self.checked_expr(rhs, &Type::Int)?;
-                self.code.op(
-                    match op {
-                        '-' => 0x64,
-                        '*' => 0x68,
-                        '/' => 0x6c,
-                        '%' => 0x70,
-                        _ => unreachable!(),
-                    },
-                    -1,
-                );
-                Ok(Type::Int)
+                let left = self.expr(lhs)?;
+                let right = self.expr(rhs)?;
+                let opcode = match op {
+                    '-' => 0x64,
+                    '*' => 0x68,
+                    '/' => 0x6c,
+                    '%' => 0x70,
+                    _ => unreachable!(),
+                };
+                self.arithmetic(&left, &right, opcode)
             }
         }
+    }
+    fn widen(&mut self, from: &Type, to: &Type) {
+        if *from == Type::Int && *to == Type::Long {
+            self.code.op(0x85, 1);
+        }
+    }
+    fn promote(&mut self, left: &Type, right: &Type) -> Result<Type> {
+        if !left.numeric() || !right.numeric() {
+            return Err("expected numeric operands".into());
+        }
+        if left == right {
+            return Ok(left.clone());
+        }
+        if *left == Type::Int {
+            let slot = self.scratch_slot();
+            self.code.store(slot, right)?;
+            self.widen(left, &Type::Long);
+            self.code.load(slot, right)?;
+        } else {
+            self.widen(right, &Type::Long);
+        }
+        Ok(Type::Long)
+    }
+    fn arithmetic(&mut self, left: &Type, right: &Type, opcode: u8) -> Result<Type> {
+        let ty = self.promote(left, right)?;
+        self.code
+            .op(opcode + u8::from(ty == Type::Long), -ty.width());
+        Ok(ty)
     }
     fn assign(&mut self, lhs: &Expr, rhs: &Expr) -> Result<()> {
         let (receiver, name) = match lhs {
             Expr::Name(name) => {
                 if let Some((slot, ty)) = self.slot(name) {
                     self.checked_expr(rhs, &ty)?;
-                    return self.code.local(
-                        if matches!(ty, Type::Int | Type::Boolean) {
-                            0x36
-                        } else {
-                            0x3a
-                        },
-                        slot,
-                        -1,
-                    );
+                    return self.code.store(slot, &ty);
                 }
                 (None, name)
             }
             Expr::Field(receiver, name) => (Some(receiver.as_ref()), name),
             _ => return Err("expected local or field on left side of assignment".into()),
         };
-        let (index, field) = self.field_access(receiver, name)?;
+        let (index, field) = self.field_access(receiver, name)?.writable()?;
         if field.flags & FINAL != 0
             && !(self.initializes_final(field)
                 && !self.conditional
@@ -719,9 +769,9 @@ impl<'a, 'p> Context<'a, 'p> {
             self.finals.record(name);
         }
         if field.flags & STATIC != 0 {
-            self.code.indexed(0xb3, index, -1);
+            self.code.indexed(0xb3, index, -field.ty.width());
         } else {
-            self.code.indexed(0xb5, index, -2);
+            self.code.indexed(0xb5, index, -field.ty.width() - 1);
         }
         Ok(())
     }
@@ -769,14 +819,15 @@ impl<'a, 'p> Context<'a, 'p> {
         self.code.op(
             match element {
                 Type::Int => 0x2e,
+                Type::Long => 0x2f,
                 Type::Boolean => 0x33,
                 _ => 0x32,
             },
-            -1,
+            element.width() - 2,
         );
+        self.widen(&element, ty);
         let item = self.declare(name, ty)?;
-        self.code
-            .local(if ty.reference() { 0x3a } else { 0x36 }, item, -1)?;
+        self.code.store(item, ty)?;
         if self.block(body)? {
             self.code.local(0x15, index_slot, 1)?;
             self.code.integer(1, self.pool);
@@ -791,6 +842,19 @@ impl<'a, 'p> Context<'a, 'p> {
     fn jump_if_false(&mut self, lhs: &Expr, op: &Compare, rhs: &Expr) -> Result<usize> {
         let left = self.expr(lhs)?;
         let right = self.expr(rhs)?;
+        if left == Type::Long || right == Type::Long {
+            self.promote(&left, &right)?;
+            self.code.op(0x94, -3);
+            let inverse = match op {
+                Compare::Eq => 0x9a,
+                Compare::Ne => 0x99,
+                Compare::Lt => 0x9c,
+                Compare::Le => 0x9d,
+                Compare::Gt => 0x9e,
+                Compare::Ge => 0x9b,
+            };
+            return Ok(self.code.jump(inverse, -1));
+        }
         let inverse = if left.reference()
             && right.reference()
             && (assignable(self.classes, &left, &right)?
@@ -864,7 +928,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     exits.push(self.code.jump(0xa7, 0));
                 }
             }
-            self.locals.truncate(slot);
+            self.locals.pop();
         }
         self.conditional = before;
         for exit in exits {
@@ -911,18 +975,10 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.initializing = Some(name.clone());
                 self.checked_expr(init, ty)?;
                 self.initializing = None;
-                self.code.local(
-                    if matches!(ty, Type::Int | Type::Boolean) {
-                        0x36
-                    } else {
-                        0x3a
-                    },
-                    slot,
-                    -1,
-                )?;
+                self.code.store(slot, ty)?;
             }
             Stmt::InitStatic(name, expr) => {
-                let (index, field) = self.field_access(None, name)?;
+                let (index, field) = self.field_access(None, name)?.writable()?;
                 if field.constant.get().is_some() {
                     return Ok(true);
                 }
@@ -935,15 +991,17 @@ impl<'a, 'p> Context<'a, 'p> {
                 if field.flags & FINAL != 0 {
                     self.finals.record(name);
                 }
-                self.code.indexed(0xb3, index, -1);
+                self.code.indexed(0xb3, index, -field.ty.width());
             }
             Stmt::Assign(lhs, rhs) => self.assign(lhs, rhs)?,
             Stmt::Eval(expr) => {
                 if !matches!(expr, Expr::Call(..) | Expr::New(..)) {
                     return Err("expected method call, constructor call or assignment".into());
                 }
-                if self.expr(expr)? != Type::Void {
-                    self.code.op(0x57, -1);
+                match self.expr(expr)?.width() {
+                    1 => self.code.op(0x57, -1),
+                    2 => self.code.op(0x58, -2),
+                    _ => {}
                 }
             }
             Stmt::Return(value) => {
@@ -961,12 +1019,12 @@ impl<'a, 'p> Context<'a, 'p> {
                     (_, Some(expr)) => {
                         self.checked_expr(expr, ty)?;
                         self.code.op(
-                            if matches!(ty, Type::Int | Type::Boolean) {
-                                0xac
-                            } else {
-                                0xb0
+                            match ty {
+                                Type::Long => 0xad,
+                                t if t.reference() => 0xb0,
+                                _ => 0xac,
                             },
-                            -1,
+                            -ty.width(),
                         );
                     }
                 }

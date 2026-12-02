@@ -10,7 +10,7 @@ from compile import REVISION
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCES = ["no/difi/asic/" + name for name in (
-    "extras/CmsEncryptedAsicAbstract", "BCHelper", "AbstractAsicManifest", "AsicWriter", "AsicReader", "AsicReaderImpl", "MimeType", "InputStreamWrapper", "AsicReaderFactory", "AsicVerifier", "AsicVerifierFactory",
+    "AsicOutputStream", "extras/CmsEncryptedAsicAbstract", "BCHelper", "AbstractAsicManifest", "AsicWriter", "AsicReader", "AsicReaderImpl", "MimeType", "InputStreamWrapper", "AsicReaderFactory", "AsicVerifier", "AsicVerifierFactory",
     "KeyStoreType", "MessageDigestAlgorithm", "SignatureMethod", "XadesArtifacts", "XadesAsicWriter", "CadesAsicWriter",
 )]
 
