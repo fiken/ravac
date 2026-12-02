@@ -15,6 +15,24 @@ fn bindings<'a>(class: &'a Class, actual: &Type) -> Bindings<'a> {
     Bindings::new()
 }
 
+pub(super) fn declaration_type(class: &Class) -> Type {
+    let Some((formals, _)) = class.signature.as_deref().and_then(formals) else {
+        return Type::Object(class.name.clone());
+    };
+    let args = formals
+        .into_iter()
+        .map(|(n, bounds)| {
+            let raw = bounds
+                .first()
+                .and_then(|s| s.strip_prefix('L'))
+                .and_then(|s| s.split(['<', ';']).next())
+                .unwrap_or("java/lang/Object");
+            Type::Variable(n.to_owned(), raw.to_owned())
+        })
+        .collect();
+    Type::Parameterized(class.name.clone(), args)
+}
+
 pub(super) fn as_super(classes: &Classes<'_>, actual: &Type, target: &str) -> Result<Option<Type>> {
     let mut pending = vec![actual.clone()];
     let mut seen = HashSet::new();

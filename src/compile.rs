@@ -65,7 +65,7 @@ fn assignable(classes: &Classes<'_>, actual: &Type, wanted: &Type) -> Result<boo
     match (actual, wanted) {
         (a, b) if a.numeric() && b.numeric() && a.numeric_kind() < b.numeric_kind() => Ok(true),
         (Type::Char | Type::Short, Type::Int) => Ok(true),
-        (Type::Variable(_), Type::Object(n)) => Ok(n == "java/lang/Object"),
+        (Type::Variable(_, bound), Type::Object(n)) => classes.is_subtype(bound, n),
         (Type::Null, target) => Ok(target.reference()),
         (Type::Parameterized(..) | Type::Object(_), Type::Parameterized(target, args)) => {
             Ok(match generics::as_super(classes, actual, target)? {
@@ -172,7 +172,7 @@ pub fn compile(class: &Class, classes: &Classes<'_>) -> Result<Vec<u8>> {
                 .map_err(|err| format!("{}: {err}", method.name))?,
         );
     }
-    hierarchy::check_implementations(class, &supers, &interfaces, &bridges)?;
+    hierarchy::check_implementations(class, &supers, &interfaces, &bridges, classes)?;
     for start in delegates.keys() {
         let mut seen = HashSet::new();
         let mut next = start;
@@ -467,8 +467,8 @@ impl<'a, 'p> Context<'a, 'p> {
         Ok(())
     }
     fn object(&self, ty: Type) -> Result<&'a Class> {
-        if matches!(ty, Type::Variable(_)) {
-            return self.classes.get("java/lang/Object");
+        if let Type::Variable(_, bound) = ty {
+            return self.classes.get(&bound);
         }
         if let Type::Object(name) | Type::Parameterized(name, _) = ty {
             return self.classes.get(&name);
@@ -790,7 +790,11 @@ impl<'a, 'p> Context<'a, 'p> {
         })
     }
     fn checkcast(&mut self, ty: &Type) -> Result<()> {
-        let (Type::Object(name) | Type::Parameterized(name, _) | Type::Array(name)) = ty else {
+        let (Type::Object(name)
+        | Type::Parameterized(name, _)
+        | Type::Variable(_, name)
+        | Type::Array(name)) = ty
+        else {
             return Err("expected reference cast".into());
         };
         self.code.indexed(0xc0, self.pool.class(name), 0);
@@ -857,7 +861,11 @@ impl<'a, 'p> Context<'a, 'p> {
                 Ok(ty.clone())
             }
             Expr::ReferenceCast(ty, value) => {
-                let (Type::Object(name) | Type::Array(name)) = ty else {
+                let (Type::Object(name)
+                | Type::Parameterized(name, _)
+                | Type::Variable(_, name)
+                | Type::Array(name)) = ty
+                else {
                     return Err("expected reference cast".into());
                 };
                 check_type(ty, self.classes)?;

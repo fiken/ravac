@@ -1414,3 +1414,54 @@ fn pattern_condition_evaluates_subject_once_and_scopes_the_binding() {
         b"value5\nnone12345678901\nvalue\n3\n"
     );
 }
+
+#[test]
+fn self_bounded_class_keeps_generic_calls_and_inherited_bridges() {
+    let w = Workspace::new("self-bound");
+    let base = w.0.join("Base.java");
+    let child = w.0.join("Child.java");
+    let m = w.0.join("Main.java");
+    fs::write(
+        &base,
+        r#"package demo; public abstract class Base<T extends Base<T>> implements Comparable<T> {
+        int n; Base(int n) { this.n=n; }
+        abstract T make(int n);
+        public T add(T t) { return make(n + t.n); }
+        @Override public int compareTo(T t) { return n-t.n; }
+    }"#,
+    )
+    .unwrap();
+    fs::write(
+        &child,
+        r#"package demo; public class Child extends Base<Child> {
+        Child(int n) { super(n); }
+        @Override Child make(int n) { return new Child(n); }
+    }"#,
+    )
+    .unwrap();
+    fs::write(
+        &m,
+        r#"package demo; public class Main { public static void main(String[] args) {
+        Child a=new Child(3); Child b=a.add(new Child(4));
+        Comparable<Child> c=b; System.out.println(c.compareTo(a));
+    }}"#,
+    )
+    .unwrap();
+    for (mut cmd, dir) in [
+        (jdk("javac"), "ref"),
+        (Command::new(env!("CARGO_BIN_EXE_ravac")), "ours"),
+    ] {
+        let out = w.0.join(dir);
+        fs::create_dir(&out).unwrap();
+        success(cmd.arg("-d").arg(&out).arg(&base).arg(&child));
+        success(
+            jdk("javac")
+                .arg("-cp")
+                .arg(&out)
+                .arg("-d")
+                .arg(&out)
+                .arg(&m),
+        );
+        assert_eq!(execute(&out).stdout, b"4\n");
+    }
+}

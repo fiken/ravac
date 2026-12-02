@@ -45,6 +45,7 @@ pub(super) fn check_implementations(
     supers: &[&Class],
     interfaces: &[&Class],
     bridges: &HashSet<(String, String)>,
+    classes: &Classes<'_>,
 ) -> Result<()> {
     if class.flags & ABSTRACT != 0 {
         return Ok(());
@@ -71,7 +72,7 @@ pub(super) fn check_implementations(
                     .filter(matches)
                     .any(|m| m.flags & (STATIC | PRIVATE | ABSTRACT) == 0),
             };
-            if !implemented {
+            if !implemented && !inherited_bridge(owner, required, supers, classes)? {
                 return Err(format!(
                     "{} must implement {}.{}{}",
                     class.name, owner.name, required.name, signature
@@ -80,6 +81,35 @@ pub(super) fn check_implementations(
         }
     }
     Ok(())
+}
+
+fn inherited_bridge(
+    owner: &Class,
+    required: &Method,
+    supers: &[&Class],
+    classes: &Classes<'_>,
+) -> Result<bool> {
+    for parent in supers {
+        if !classes.is_subtype(&parent.name, &owner.name)? {
+            continue;
+        }
+        let receiver = generics::declaration_type(parent);
+        let Some((params, ret)) =
+            generics::method_types(classes, owner, Some(&receiver), required)?
+        else {
+            continue;
+        };
+        for m in &parent.methods {
+            if m.name == required.name
+                && m.flags & (ABSTRACT | PRIVATE | STATIC) == 0
+                && m.params.iter().map(|(_, t)| t).eq(&params)
+                && assignable(classes, &m.ret, &ret)?
+            {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 pub(super) fn overrides(
@@ -94,7 +124,7 @@ pub(super) fn overrides(
         return Ok(false);
     }
     let mut found = false;
-    let receiver = Type::Object(class.name.clone());
+    let receiver = generics::declaration_type(class);
     for owner in inherited {
         for prior in owner.methods.iter().filter(|m| {
             m.name == method.name
@@ -161,7 +191,10 @@ fn bridge(class: &Class, target: &Method, erased: &Method, pool: &mut Pool) -> R
         slot += from.width() as usize;
         if from.descriptor() != to.descriptor() {
             let name = match to {
-                Type::Object(n) | Type::Parameterized(n, _) | Type::Array(n) => n,
+                Type::Object(n)
+                | Type::Parameterized(n, _)
+                | Type::Variable(_, n)
+                | Type::Array(n) => n,
                 _ => return Err("unsupported bridge conversion".into()),
             };
             code.indexed(0xc0, pool.class(name), 0);

@@ -451,9 +451,9 @@ impl Code {
                         Type::Float => table.push(2),
                         Type::Double => table.push(3),
                         Type::Long => table.push(4),
-                        Type::Variable(_) => {
+                        Type::Variable(_, bound) => {
                             table.push(7);
-                            u2(&mut table, pool.class("java/lang/Object"));
+                            u2(&mut table, pool.class(&bound));
                         }
                         Type::Object(name) | Type::Parameterized(name, _) => {
                             table.push(7);

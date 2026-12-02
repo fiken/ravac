@@ -60,7 +60,7 @@ impl<'a> Context<'a, '_> {
                 owners.push(object);
             }
         }
-        let mut methods = vec![];
+        let mut methods: Vec<Candidate<'a>> = vec![];
         let mut seen = HashSet::new();
         for declaring in owners {
             for method in declaring.methods.iter().filter(|m| m.name == name) {
@@ -89,6 +89,21 @@ impl<'a> Context<'a, '_> {
                                     method.ret.clone(),
                                 )
                             });
+                    let mut overridden = false;
+                    for prior in &methods {
+                        if prior.owner.name != declaring.name
+                            && prior.params == params
+                            && self
+                                .classes
+                                .is_subtype(&prior.owner.name, &declaring.name)?
+                        {
+                            overridden = true;
+                            break;
+                        }
+                    }
+                    if overridden {
+                        continue;
+                    }
                     methods.push(Candidate {
                         inferred_exceptions: None,
                         owner: declaring,

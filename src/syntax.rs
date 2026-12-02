@@ -18,7 +18,7 @@ pub enum Type {
     Void,
     Array(String),
     Object(String),
-    Variable(String),
+    Variable(String, String),
     Parameterized(String, Vec<Type>),
     Wildcard,
     Extends(Box<Type>),
@@ -63,12 +63,13 @@ impl Type {
             Self::Object(name) | Self::Parameterized(name, _) => format!("L{name};"),
             Self::Null => "null".into(),
             Self::Extends(t) => t.descriptor(),
-            Self::Variable(_) | Self::Super(_) | Self::Wildcard => "Ljava/lang/Object;".into(),
+            Self::Variable(_, bound) => format!("L{bound};"),
+            Self::Super(_) | Self::Wildcard => "Ljava/lang/Object;".into(),
         }
     }
     pub fn signature(&self) -> String {
         match self {
-            Self::Variable(name) => format!("T{name};"),
+            Self::Variable(name, _) => format!("T{name};"),
             Self::Wildcard => "*".into(),
             Self::Extends(t) => format!("+{}", t.signature()),
             Self::Super(t) => format!("-{}", t.signature()),
@@ -82,7 +83,7 @@ impl Type {
     pub fn reference(&self) -> bool {
         matches!(
             self,
-            Self::Variable(_)
+            Self::Variable(..)
                 | Self::Object(_)
                 | Self::Parameterized(..)
                 | Self::Array(_)
@@ -442,7 +443,7 @@ fn tokens(source: &str) -> Result<Vec<(usize, &str)>> {
 }
 
 struct Parser<'a> {
-    type_variables: HashSet<String>,
+    type_variables: HashMap<String, String>,
     lambda_names: Vec<HashSet<String>>,
     lookup: &'a Lookup<'a>,
     words: Vec<(usize, &'a str)>,
@@ -494,7 +495,7 @@ impl<'a> Source<'a> {
     pub fn parse(self, lookup: &Lookup<'_>) -> Result<Class> {
         let source = self.text;
         let mut parser = Parser {
-            type_variables: HashSet::new(),
+            type_variables: HashMap::new(),
             lambda_names: vec![],
             words: self.words,
             lookup,
@@ -510,7 +511,12 @@ impl<'a> Source<'a> {
     }
 }
 
-fn finish_type(base: String, args: Vec<Type>, dimensions: usize) -> Result<Type> {
+fn finish_type(
+    base: String,
+    args: Vec<Type>,
+    dimensions: usize,
+    vars: &HashMap<String, String>,
+) -> Result<Type> {
     if dimensions > 255 {
         return Err("array exceeds JVM dimension limit".into());
     }
@@ -518,7 +524,10 @@ fn finish_type(base: String, args: Vec<Type>, dimensions: usize) -> Result<Type>
         if dimensions != 0 {
             return Err("arrays of type variables are unsupported".into());
         }
-        return Ok(Type::Variable(name.to_owned()));
+        return Ok(Type::Variable(
+            name.to_owned(),
+            vars.get(name).ok_or("unknown type variable")?.clone(),
+        ));
     }
     if !args.is_empty() {
         if dimensions != 0 {
@@ -559,6 +568,42 @@ impl<'a> Parser<'a> {
         self.pos += 1;
         Ok(name.into())
     }
+    fn type_parameters(&mut self) -> Result<String> {
+        if !self.take("<") {
+            return Ok(String::new());
+        }
+        let mut signature = String::from("<");
+        let mut names = HashSet::new();
+        loop {
+            let name = self.name()?;
+            if !names.insert(name.clone()) {
+                return Err(format!("duplicate type variable {name}"));
+            }
+            self.type_variables
+                .insert(name.clone(), "java/lang/Object".into());
+            let bound = if self.take("extends") {
+                self.ty()?
+            } else {
+                Type::Object("java/lang/Object".into())
+            };
+            let (Type::Object(raw) | Type::Parameterized(raw, _)) = &bound else {
+                return Err("unsupported type variable bound".into());
+            };
+            self.type_variables.insert(name.clone(), raw.clone());
+            signature.push_str(&name);
+            signature.push(':');
+            if (self.lookup)(raw)?.is_some_and(|flags| flags & INTERFACE != 0) {
+                signature.push(':');
+            }
+            signature.push_str(&bound.signature());
+            if self.take(">") {
+                break;
+            }
+            self.need(",")?;
+        }
+        signature.push('>');
+        Ok(signature)
+    }
     fn type_prefix(&mut self) -> Result<(String, Vec<Type>)> {
         let primitive = match self.peek() {
             "int" => "I",
@@ -575,7 +620,7 @@ impl<'a> Parser<'a> {
             self.pos += 1;
             return Ok((primitive.into(), vec![]));
         }
-        if self.type_variables.contains(self.peek()) {
+        if self.type_variables.contains_key(self.peek()) {
             return Ok((format!("T{};", self.name()?), vec![]));
         }
         let descriptor = format!("L{};", self.type_name()?);
@@ -609,7 +654,7 @@ impl<'a> Parser<'a> {
     }
     fn ty(&mut self) -> Result<Type> {
         let (base, args) = self.type_prefix()?;
-        finish_type(base, args, self.dimensions()?)
+        finish_type(base, args, self.dimensions()?, &self.type_variables)
     }
     fn end_of_name(&self) -> usize {
         let mut end = self.pos + 1;
@@ -836,6 +881,8 @@ impl<'a> Parser<'a> {
         if matches!(simple.as_str(), "System" | "String" | "Object") {
             return Err(format!("unsupported class name '{simple}'"));
         }
+        let class_formals = self.type_parameters()?;
+        let class_variables = self.type_variables.clone();
         let parent_type = if is_enum {
             Type::Object("java/lang/Enum".into())
         } else if !is_interface && self.take("extends") {
@@ -848,7 +895,7 @@ impl<'a> Parser<'a> {
             _ => Err("expected a class or interface type".to_owned()),
         };
         let parent = class_name(&parent_type)?;
-        let mut signature = parent_type.signature();
+        let mut signature = class_formals + &parent_type.signature();
         let mut generic = signature != parent_type.descriptor();
         let mut interfaces = vec![];
         if self.take(if is_interface {
@@ -892,6 +939,7 @@ impl<'a> Parser<'a> {
             vec![]
         };
         while !self.take("}") {
+            self.type_variables.clone_from(&class_variables);
             let mut annotations = self.annotations()?;
             let override_method = annotations.iter().any(|a| a.name == "java/lang/Override");
             if override_method {
@@ -933,19 +981,11 @@ impl<'a> Parser<'a> {
                 continue;
             }
             annotations.extend(self.annotations()?);
-            let mut formals = String::new();
-            if self.take("<") {
-                loop {
-                    let name = self.name()?;
-                    if !self.type_variables.insert(name.clone()) {
-                        return Err(format!("duplicate type variable {name}"));
-                    }
-                    formals.push_str(&format!("{name}:Ljava/lang/Object;"));
-                    if self.take(">") {
-                        break;
-                    }
-                    self.need(",")?;
-                }
+            if flags & STATIC != 0 {
+                self.type_variables.clear();
+            }
+            let formals = self.type_parameters()?;
+            if !formals.is_empty() {
                 annotations.extend(self.annotations()?);
             }
             let constructor = self.peek() == simple && self.words[self.pos + 1].1 == "(";
@@ -1022,7 +1062,12 @@ impl<'a> Parser<'a> {
                     }
                     params.push((
                         name,
-                        finish_type(base, args, dims + after_name + usize::from(varargs))?,
+                        finish_type(
+                            base,
+                            args,
+                            dims + after_name + usize::from(varargs),
+                            &self.type_variables,
+                        )?,
                     ));
                     if varargs {
                         flags |= VARARGS;
@@ -1068,11 +1113,12 @@ impl<'a> Parser<'a> {
             } else {
                 self.block()?
             };
-            let binary_signature = (!formals.is_empty()).then(|| {
-                let parameters: String = params.iter().map(|(_, t)| t.signature()).collect();
-                format!("<{formals}>({parameters}){}", ty.signature())
-            });
-            self.type_variables.clear();
+            let parameters: String = params.iter().map(|(_, t)| t.signature()).collect();
+            let sig = format!("{formals}({parameters}){}", ty.signature());
+            let generic = !formals.is_empty()
+                || ty.signature() != ty.descriptor()
+                || params.iter().any(|(_, t)| t.signature() != t.descriptor());
+            let binary_signature = generic.then_some(sig);
             class.methods.push(Method {
                 parameter_annotations,
                 annotations,
@@ -1420,10 +1466,28 @@ impl<'a> Parser<'a> {
             }
         } else if self.take("(") {
             let tail = self.words.get(self.end_of_name()..).unwrap_or_default();
-            let is_cast = matches!(
-                self.peek(),
-                "long" | "int" | "short" | "char" | "float" | "double"
-            ) || matches!(tail, [(_, "["), ..])
+            let generic_cast = if matches!(tail.first(), Some((_, "<"))) {
+                let mut depth = 0;
+                tail.iter()
+                    .position(|(_, word)| {
+                        match *word {
+                            "<" => depth += 1,
+                            ">" => depth -= 1,
+                            _ => {}
+                        }
+                        depth == 0
+                    })
+                    .and_then(|i| tail.get(i + 1))
+                    .is_some_and(|t| t.1 == ")")
+            } else {
+                false
+            };
+            let is_cast = generic_cast
+                || matches!(
+                    self.peek(),
+                    "long" | "int" | "short" | "char" | "float" | "double"
+                )
+                || matches!(tail, [(_, "["), ..])
                 || matches!(tail, [(_, ")"), (_, next), ..]
                     if identifier(self.peek()) && (identifier(next) || matches!(*next, "(" | "new" | "this" | "null") || next.starts_with('"')));
             if is_cast {
