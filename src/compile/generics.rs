@@ -246,3 +246,79 @@ pub(super) fn from_arguments(method: &Method, actual: &[Type]) -> Option<(Vec<Ty
     }
     Some((params, ty(&mut &*result, &vars)?))
 }
+
+pub(super) struct CallbackCall {
+    pub parameter: Type,
+    pub result: Type,
+    pub exceptions: Vec<String>,
+}
+
+// Specialize one method variable from a functional argument's return type.
+pub(super) fn callback_call(
+    classes: &Classes<'_>,
+    owner: &Class,
+    receiver: Option<&Type>,
+    method: &Method,
+    output: Option<&Type>,
+) -> Result<Option<CallbackCall>> {
+    let Some((formals, sig)) = method
+        .binary_signature
+        .as_deref()
+        .and_then(|s| s.strip_prefix('<'))
+        .and_then(|s| s.split_once('>'))
+    else {
+        return Ok(None);
+    };
+    let Some((variable, mut limit)) = formals.split_once(':') else {
+        return Ok(None);
+    };
+    let Some(bound) = ty(&mut limit, &Bindings::new()) else {
+        return Ok(None);
+    };
+    if !limit.is_empty() {
+        return Ok(None);
+    }
+    let actual = output.unwrap_or(&bound);
+    if !assignable(classes, actual, &bound)? {
+        return Ok(None);
+    }
+    let mut vars = Bindings::new();
+    if let Some(receiver) = receiver
+        && let Some(projected) = as_super(classes, receiver, &owner.name)?
+    {
+        vars = bindings(owner, &projected);
+    }
+    vars.insert(variable, actual.clone());
+    let Some(mut sig) = sig.strip_prefix('(') else {
+        return Ok(None);
+    };
+    let Some(parameter) = ty(&mut sig, &vars) else {
+        return Ok(None);
+    };
+    let Some(mut sig) = sig.strip_prefix(')') else {
+        return Ok(None);
+    };
+    let Some(result) = ty(&mut sig, &vars) else {
+        return Ok(None);
+    };
+    let mut exceptions = vec![];
+    if sig.is_empty() {
+        exceptions.clone_from(&method.exceptions);
+    } else {
+        while let Some(tail) = sig.strip_prefix('^') {
+            sig = tail;
+            let Some(Type::Object(name)) = ty(&mut sig, &vars) else {
+                return Ok(None);
+            };
+            exceptions.push(name);
+        }
+        if !sig.is_empty() {
+            return Ok(None);
+        }
+    }
+    Ok(Some(CallbackCall {
+        parameter,
+        result,
+        exceptions,
+    }))
+}

@@ -2,6 +2,7 @@ use super::*;
 
 pub(super) struct Candidate<'a> {
     method: &'a Method,
+    pub(super) inferred_exceptions: Option<Vec<String>>,
     pub(super) owner: &'a Class,
     pub(super) params: Vec<Type>,
     pub(super) result: Type,
@@ -68,6 +69,7 @@ impl<'a> Context<'a, '_> {
                                 )
                             });
                     methods.push(Candidate {
+                        inferred_exceptions: None,
                         owner: declaring,
                         method,
                         params,
@@ -169,7 +171,11 @@ impl<'a> Context<'a, '_> {
             let selected = best.ok_or_else(|| {
                 format!("ambiguous overload of '{}.{}'", owner.name, methods[0].name)
             })?;
-            for exception in &selected.exceptions {
+            for exception in selected
+                .inferred_exceptions
+                .as_ref()
+                .unwrap_or(&selected.exceptions)
+            {
                 self.check_exception(exception)?;
             }
             self.access(selected.owner, selected.flags, &selected.name)?;
@@ -226,6 +232,7 @@ impl<'a> Context<'a, '_> {
             self.code.op(
                 match element {
                     Type::Int => 0x4f,
+                    Type::Short => 0x56,
                     Type::Long => 0x50,
                     Type::Boolean => 0x54,
                     _ => 0x53,

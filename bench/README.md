@@ -39,6 +39,6 @@ Apple M5 Max, macOS 27.2.1, Oracle JDK 21. Vanlig Maven var 3.9.11. Maven Daemon
 
 Begge Maven-variantene rekompilerte alle 132 filer ved begge kodeendringene. En halvering av medianen for varm bygging etter metodeendring tilsvarer rundt 123 ms på denne maskinen. [Råmålinger](baseline.json)
 
-## Delvis bygg med ravac
+## Fullt produksjonsbygg med ravac
 
-Bygg med `cargo build --release` og kjør `python3 bench/verify_commons.py ../efm-asic` med JDK 21. Skriptet bygger referansen i en midlertidig klon, kompilerer utvalgte originale produksjonsfiler med ravac, erstatter de tilsvarende klassefilene og kjører hele testsuiten med JVM-verifisering. Alle JAXB-kildene bygges samlet med kun modulens eksterne avhengigheter på classpath. Listen `SOURCES` angir de håndskrevne klassene som bygges med ravac. Skriptet fjerner referanseklassene for disse filene før kompilering.
+Kjør `cargo build --release` og `python3 bench/verify_commons.py ../efm-asic` med JDK 21. Maven genererer JAXB-kildene i en midlertidig klon. Ravac bygger alle håndskrevne og genererte produksjonsfiler i én prosess med bare eksterne avhengigheter på classpath. Maven kompilerer deretter testkildene med javac og kjører testsuiten med `-Xverify:all`.

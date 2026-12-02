@@ -6,6 +6,7 @@ pub type Result<T> = std::result::Result<T, String>;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Type {
+    Short,
     Long,
     Boolean,
     Int,
@@ -28,12 +29,13 @@ impl Type {
         }
     }
     pub fn numeric(&self) -> bool {
-        matches!(self, Self::Int | Self::Long)
+        matches!(self, Self::Short | Self::Int | Self::Long)
     }
 
     pub fn descriptor(&self) -> String {
         match self {
             Self::Boolean => "Z".into(),
+            Self::Short => "S".into(),
             Self::Int => "I".into(),
             Self::Long => "J".into(),
             Self::Void => "V".into(),

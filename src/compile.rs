@@ -64,7 +64,7 @@ fn assignable(classes: &Classes<'_>, actual: &Type, wanted: &Type) -> Result<boo
         return Ok(true);
     }
     match (actual, wanted) {
-        (Type::Int, Type::Long) => Ok(true),
+        (Type::Short, Type::Int | Type::Long) | (Type::Int, Type::Long) => Ok(true),
         (Type::Null, target) => Ok(target.reference()),
         (Type::Parameterized(..) | Type::Object(_), Type::Parameterized(target, args)) => {
             Ok(match generics::as_super(classes, actual, target)? {
@@ -481,11 +481,31 @@ impl<'a, 'p> Context<'a, 'p> {
         })?;
         self.classes.get(&binary)
     }
+    fn class_qualifier(&self, base: &Expr) -> Result<Option<&'a Class>> {
+        let mut components = vec![];
+        let mut root = base;
+        while let Expr::Field(parent, name) = root {
+            components.push(name.as_str());
+            root = parent;
+        }
+        let Expr::Name(first) = root else {
+            return Ok(None);
+        };
+        if self.bound_name(first)? {
+            return Ok(None);
+        }
+        if components.is_empty() {
+            return self.named_class(first).map(Some);
+        }
+        components.push(first);
+        components.reverse();
+        self.classes.find(&components.join("/"))
+    }
     fn field_access(&mut self, receiver: Option<&Expr>, name: &str) -> Result<Member<'a>> {
         let (owner, qualified, loaded) = match receiver {
             None if let Some(owner) = self.imported_field_owner(name)? => (owner, true, false),
             None => (self.class, false, false),
-            Some(Expr::Name(n)) if !self.bound_name(n)? => (self.named_class(n)?, true, false),
+            Some(base) if let Some(owner) = self.class_qualifier(base)? => (owner, true, false),
             Some(expr) => {
                 let ty = self.expr(expr)?;
                 if matches!(ty, Type::Array(_)) && name == "length" {
@@ -637,7 +657,7 @@ impl<'a, 'p> Context<'a, 'p> {
             self.code.indexed(0xb2, out, 1);
             let ty = self.expr(arg)?;
             let descriptor = match &ty {
-                Type::Int => "(I)V",
+                Type::Short | Type::Int => "(I)V",
                 Type::Long => "(J)V",
                 Type::Boolean => "(Z)V",
                 Type::Object(s) if s == "java/lang/String" => "(Ljava/lang/String;)V",
@@ -678,7 +698,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 }
             }
             None => (self.class, None),
-            Some(Expr::Name(n)) if !self.bound_name(n)? => (self.named_class(n)?, Some(false)),
+            Some(base) if let Some(owner) = self.class_qualifier(base)? => (owner, Some(false)),
             Some(expr) => {
                 let ty = self.expr(expr)?;
                 receiver_type = Some(ty.clone());
@@ -686,6 +706,11 @@ impl<'a, 'p> Context<'a, 'p> {
             }
         };
         let mut candidates = self.candidates(owner, receiver_type.as_ref(), name, args.len())?;
+        if let [arg @ (Expr::BoundReference(..) | Expr::Lambda(_))] = args
+            && let [candidate] = candidates.as_mut_slice()
+        {
+            self.infer_callback(candidate, receiver_type.as_ref(), arg)?;
+        }
         if let Some(target) = target {
             for candidate in &mut candidates {
                 candidate.infer_from_result(target, args);
@@ -873,6 +898,9 @@ impl<'a, 'p> Context<'a, 'p> {
                     self.code.integer(1, self.pool);
                 }
                 self.arithmetic(&ty, &ty, if *up { 0x60 } else { 0x64 })?;
+                if ty == Type::Short {
+                    self.code.op(0x93, 0);
+                }
                 if *prefix {
                     self.code.op(dup, ty.width());
                 }
@@ -912,7 +940,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     return Err("negation requires a number".into());
                 }
                 self.code.op(if ty == Type::Long { 0x75 } else { 0x74 }, 0);
-                Ok(ty)
+                Ok(if ty == Type::Long { ty } else { Type::Int })
             }
             Expr::Binary(lhs, '+', rhs) => self.add(lhs, rhs),
             Expr::Binary(lhs, op, rhs) => {
@@ -930,7 +958,7 @@ impl<'a, 'p> Context<'a, 'p> {
         }
     }
     fn widen(&mut self, from: &Type, to: &Type) {
-        if *from == Type::Int && *to == Type::Long {
+        if matches!(from, Type::Short | Type::Int) && *to == Type::Long {
             self.code.op(0x85, 1);
         }
     }
@@ -938,10 +966,13 @@ impl<'a, 'p> Context<'a, 'p> {
         if !left.numeric() || !right.numeric() {
             return Err("expected numeric operands".into());
         }
+        if *left != Type::Long && *right != Type::Long {
+            return Ok(Type::Int);
+        }
         if left == right {
             return Ok(left.clone());
         }
-        if *left == Type::Int {
+        if *left != Type::Long {
             let slot = self.scratch_slot();
             self.code.store(slot, right)?;
             self.widen(left, &Type::Long);
@@ -1081,6 +1112,7 @@ impl<'a, 'p> Context<'a, 'p> {
         self.code.op(
             match element {
                 Type::Int => 0x2e,
+                Type::Short => 0x35,
                 Type::Long => 0x2f,
                 Type::Boolean => 0x33,
                 _ => 0x32,

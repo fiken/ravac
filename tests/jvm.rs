@@ -1205,3 +1205,24 @@ fn lambdas_use_lexical_fields_and_capture_initialized_locals() {
         }"#;
     assert_eq!(compare_program("lambda-captures", src), b"true\n12\n3\n");
 }
+
+#[test]
+fn infer_stream_types_across_callbacks_and_specialize_thrown_exceptions() {
+    let src = r#"package demo;
+        import java.util.function.IntFunction;
+        import java.util.stream.IntStream;
+        public class Main {
+            static String pick(int size, IntFunction<Object> f) {
+                return IntStream.range(0, size).mapToObj(f::apply)
+                    .filter(item -> item instanceof String).map(String.class::cast)
+                    .filter(item -> item.length() > 2).findFirst()
+                    .orElseThrow(() -> new IllegalArgumentException("empty"));
+            }
+            public static void main(String[] args) {
+                System.out.println(pick(1, i -> "found"));
+                try { pick(0, i -> "unused"); }
+                catch (IllegalArgumentException e) { System.out.println(e.getMessage()); }
+            }
+        }"#;
+    assert_eq!(compare_program("stream-inference", src), b"found\nempty\n");
+}

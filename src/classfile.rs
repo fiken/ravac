@@ -412,7 +412,7 @@ impl Code {
                 count(&mut table, locals.len())?;
                 for ty in locals {
                     match ty {
-                        Type::Int | Type::Boolean => table.push(1),
+                        Type::Short | Type::Int | Type::Boolean => table.push(1),
                         Type::Long => table.push(4),
                         Type::Object(name) | Type::Parameterized(name, _) => {
                             table.push(7);

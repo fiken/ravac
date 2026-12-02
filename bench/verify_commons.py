@@ -1,49 +1,12 @@
-"""Kjør commons-asic-testene med et voksende utvalg ravac-kompilerte klasser."""
+"""Kjør commons-asic-testene med alle produksjonsklasser bygget av ravac."""
 import argparse
-import os
 from pathlib import Path
-import shutil
 import subprocess
 import tempfile
 
 from compile import REVISION
 
 ROOT = Path(__file__).resolve().parents[1]
-SOURCES = ["no/difi/asic/" + name for name in (
-    "AbstractAsicManifest",
-    "AbstractAsicReader",
-    "AbstractAsicWriter",
-    "AsicInputStream",
-    "AsicOutputStream",
-    "AsicReader",
-    "AsicReaderFactory",
-    "AsicReaderImpl",
-    "AsicUtils",
-    "AsicVerifier",
-    "AsicVerifierFactory",
-    "AsicWriter",
-    "AsicWriterFactory",
-    "BCHelper",
-    "CadesAsicManifest",
-    "CadesAsicWriter",
-    "DomUtils",
-    "InputStreamWrapper",
-    "KeyStoreType",
-    "ManifestVerifier",
-    "MessageDigestAlgorithm",
-    "MimeType",
-    "OasisManifest",
-    "SignatureHelper",
-    "SignatureMethod",
-    "SignatureVerifier",
-    "XadesArtifacts",
-    "XadesAsicManifest",
-    "XadesAsicWriter",
-    "extras/CmsEncryptedAsicAbstract",
-    "extras/CmsEncryptedAsicReader",
-    "extras/CmsEncryptedAsicWriter",
-    "zipbomb/MaxSizeProtectedOutputStream",
-)]
 
 
 def verify(repo, ravac):
@@ -51,33 +14,29 @@ def verify(repo, ravac):
         work = Path(directory) / "commons-asic"
         subprocess.run(["git", "clone", "--quiet", "--local", "--no-checkout", repo, work], check=True)
         subprocess.run(["git", "checkout", "--quiet", "--detach", REVISION], cwd=work, check=True)
-        subprocess.run(["mvn", "-B", "-ntp", "test-compile",
+        mvn = ["mvn", "-B", "-ntp"]
+        subprocess.run([*mvn, "process-resources",
                         "org.apache.maven.plugins:maven-dependency-plugin:3.8.1:build-classpath",
                         "-DincludeScope=compile", "-Dmdep.outputFile=classpath.txt"], cwd=work, check=True)
-        native = Path(directory) / "ravac-classes"
         classes = work / "target/classes"
+        if any(classes.rglob("*.class")):
+            raise RuntimeError("Produksjonsmappen inneholder klassefiler før kompilering")
+        main_root = work / "src/main/java"
         generated_root = work / "target/generated-sources/jaxb"
+        sources = sorted(main_root.rglob("*.java"))
         generated = sorted(generated_root.rglob("*.java"))
-        if not generated:
-            raise RuntimeError("JAXB genererte ingen kildefiler")
-        sources = [work / "src/main/java" / (name + ".java") for name in SOURCES]
-        expected = [Path(name + ".class") for name in SOURCES]
-        expected += [p.relative_to(generated_root).with_suffix(".class") for p in generated]
-        for path in expected:
-            reference = classes / path
-            reference.unlink()
-            for nested in reference.parent.glob(reference.stem + "$*.class"):
-                nested.unlink()
+        if not sources or not generated:
+            raise RuntimeError("Mangler håndskrevne eller genererte Java-kilder")
         dependencies = (work / "classpath.txt").read_text().strip()
-        subprocess.run([ravac, "-cp", dependencies, "-d", native, *generated], check=True)
-        classpath = os.pathsep.join([str(native), str(classes), dependencies])
-        subprocess.run([ravac, "-cp", classpath, "-d", native, *sources], check=True)
-        for path in expected:
-            if not (native / path).is_file():
-                raise RuntimeError(f"Mangler ravac-utdata for {path}")
-        shutil.copytree(native, classes, dirs_exist_ok=True)
-        print(f"{len(SOURCES)} håndskrevne og {len(generated)} genererte filer kompilert med ravac", flush=True)
-        subprocess.run(["mvn", "-B", "-ntp", "-DargLine=-Xverify:all", "surefire:test"], cwd=work, check=True)
+        subprocess.run([ravac, "-cp", dependencies, "-d", classes, *sources, *generated], check=True)
+        for root, files in [(main_root, sources), (generated_root, generated)]:
+            for source in files:
+                expected = classes / source.relative_to(root).with_suffix(".class")
+                if not expected.is_file():
+                    raise RuntimeError(f"Mangler ravac-utdata for {source}")
+        print(f"{len(sources)} håndskrevne og {len(generated)} genererte filer kompilert med ravac", flush=True)
+        subprocess.run([*mvn, "resources:testResources", "compiler:testCompile", "surefire:test",
+                        "-DfailIfNoTests=true", "-DargLine=-Xverify:all"], cwd=work, check=True)
 
 
 if __name__ == "__main__":

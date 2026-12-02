@@ -43,7 +43,21 @@ impl<'a> Context<'a, '_> {
     fn functional_signature(&self, target: &Type) -> Result<(&'a Method, Vec<Type>, Type)> {
         let interface = self.object(target.clone())?;
         let (declaring, sam) = self.functional_method(interface)?;
-        let (params, result) = generics::method_types(self.classes, declaring, Some(target), sam)?
+        let ground = if let Type::Parameterized(name, args) = target {
+            Type::Parameterized(
+                name.clone(),
+                args.iter()
+                    .map(|t| match t {
+                        Type::Extends(bound) | Type::Super(bound) => (**bound).clone(),
+                        Type::Wildcard => Type::Object("java/lang/Object".into()),
+                        other => other.clone(),
+                    })
+                    .collect(),
+            )
+        } else {
+            target.clone()
+        };
+        let (params, result) = generics::method_types(self.classes, declaring, Some(&ground), sam)?
             .unwrap_or_else(|| {
                 (
                     sam.params.iter().map(|(_, t)| t.clone()).collect(),
@@ -171,13 +185,16 @@ impl<'a> Context<'a, '_> {
             .invoke_dynamic(index, 1 - captures.iter().map(Type::width).sum::<i32>());
         Ok(())
     }
-    pub(super) fn bound_reference(&mut self, base: &Expr, name: &str, target: &Type) -> Result<()> {
-        let (sam, params, result) = self.functional_signature(target)?;
-        let capture = self.expr(base)?;
+    fn referenced_method(
+        &self,
+        capture: &Type,
+        name: &str,
+        params: &[Type],
+    ) -> Result<calls::Candidate<'a>> {
         let receiver = self.object(capture.clone())?;
-        let methods = self.candidates(receiver, Some(&capture), name, params.len())?;
+        let methods = self.candidates(receiver, Some(capture), name, params.len())?;
         let mut found = None;
-        for method in &methods {
+        for method in methods {
             if method.flags & STATIC != 0 || method.params.len() != params.len() {
                 continue;
             }
@@ -191,6 +208,58 @@ impl<'a> Context<'a, '_> {
         }
         let method = found.ok_or_else(|| format!("no compatible method reference {name}"))?;
         self.access(method.owner, method.flags, name)?;
+        Ok(method)
+    }
+
+    pub(super) fn infer_callback(
+        &self,
+        method: &mut calls::Candidate<'a>,
+        receiver: Option<&Type>,
+        arg: &Expr,
+    ) -> Result<()> {
+        let Some(initial) =
+            generics::callback_call(self.classes, method.owner, receiver, method, None)?
+        else {
+            return Ok(());
+        };
+        let (_, params, _) = self.functional_signature(&initial.parameter)?;
+        let output = match arg {
+            Expr::BoundReference(base, name) => {
+                let capture = match base.as_ref() {
+                    Expr::Name(n) if let Some((_, ty)) = self.slot(n) => ty,
+                    Expr::ClassLiteral(ty) => {
+                        Type::Parameterized("java/lang/Class".into(), vec![ty.clone()])
+                    }
+                    _ => return Ok(()),
+                };
+                self.referenced_method(&capture, name, &params)?.result
+            }
+            Expr::Lambda(lambda) => match &lambda.body {
+                LambdaBody::Value(e) if let Expr::New(name, _, false) = e.as_ref() => {
+                    Type::Object(self.named_class(name)?.name.clone())
+                }
+                _ => return Ok(()),
+            },
+            _ => return Ok(()),
+        };
+        if let Some(call) =
+            generics::callback_call(self.classes, method.owner, receiver, method, Some(&output))?
+        {
+            let (_, args, ret) = self.functional_signature(&call.parameter)?;
+            if args == params && ret == output {
+                method.params = vec![call.parameter];
+                method.result = call.result;
+                method.inferred_exceptions = Some(call.exceptions);
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn bound_reference(&mut self, base: &Expr, name: &str, target: &Type) -> Result<()> {
+        let (sam, params, result) = self.functional_signature(target)?;
+        let capture = self.expr(base)?;
+        let receiver = self.object(capture.clone())?;
+        let method = self.referenced_method(&capture, name, &params)?;
         if result != Type::Void {
             expect(self.classes, &method.result, &result)?;
         }
