@@ -210,7 +210,7 @@ impl<'a> Member<'a> {
 struct Context<'a, 'p> {
     class: &'a Class,
     classes: &'a Classes<'a>,
-    method: &'a Method,
+    method: &'p Method,
     locals: Vec<(String, Type)>,
     initializing: Option<String>,
     initializing_field: Option<&'a Field>,
@@ -221,6 +221,9 @@ struct Context<'a, 'p> {
     final_catch_params: HashSet<String>,
     protected_writes: Vec<HashSet<String>>,
     finals: FinalAssignments,
+    captured: HashSet<String>,
+    reassigned: HashSet<String>,
+    forbidden_locals: HashSet<String>,
     conditional: bool,
     pool: &'p mut Pool,
     code: Code,
@@ -230,7 +233,7 @@ impl<'a, 'p> Context<'a, 'p> {
     fn new(
         class: &'a Class,
         classes: &'a Classes<'a>,
-        method: &'a Method,
+        method: &'p Method,
         pool: &'p mut Pool,
     ) -> Self {
         Self {
@@ -247,6 +250,9 @@ impl<'a, 'p> Context<'a, 'p> {
             final_catch_params: HashSet::new(),
             protected_writes: vec![],
             finals: FinalAssignments::default(),
+            captured: HashSet::new(),
+            reassigned: HashSet::new(),
+            forbidden_locals: HashSet::new(),
             conditional: false,
             pool,
             code: Code::default(),
@@ -374,9 +380,11 @@ impl<'a, 'p> Context<'a, 'p> {
     }
     fn declare(&mut self, name: &str, ty: &Type) -> Result<usize> {
         check_type(ty, self.classes)?;
-        if self.slot(name).is_some() {
+        if self.slot(name).is_some() || self.forbidden_locals.contains(name) {
             return Err(format!("duplicate local '{name}'"));
         }
+        self.reassigned.remove(name);
+        self.captured.remove(name);
         let slot = self.local_slots();
         self.locals.push((name.into(), ty.clone()));
         self.code.max_locals = self.code.max_locals.max(slot + ty.width() as usize);
@@ -395,6 +403,9 @@ impl<'a, 'p> Context<'a, 'p> {
     fn checked_expr(&mut self, expr: &Expr, ty: &Type) -> Result<()> {
         if let Expr::Conditional(condition, yes, no) = expr {
             return self.conditional_value(condition, yes, no, ty);
+        }
+        if let Expr::Lambda(lambda) = expr {
+            return self.lambda(lambda, ty);
         }
         if let Expr::BoundReference(base, name) = expr {
             return self.bound_reference(base, name, ty);
@@ -762,6 +773,10 @@ impl<'a, 'p> Context<'a, 'p> {
                     return Err("expected reference cast".into());
                 };
                 check_type(ty, self.classes)?;
+                if matches!(value.as_ref(), Expr::BoundReference(..) | Expr::Lambda(_)) {
+                    self.checked_expr(value, ty)?;
+                    return Ok(ty.clone());
+                }
                 let actual = self.expr(value)?;
                 if !assignable(self.classes, &actual, ty)?
                     && !assignable(self.classes, ty, &actual)?
@@ -816,7 +831,9 @@ impl<'a, 'p> Context<'a, 'p> {
             Expr::New(name, args, false) => Ok(Type::Object(self.construct(name, args, false)?)),
             Expr::New(_, _, true) => Err("diamond requires a target type".into()),
             Expr::Call(receiver, name, args) => self.call(receiver.as_deref(), name, args),
-            Expr::BoundReference(..) => Err("method reference requires a target interface".into()),
+            Expr::Lambda(_) | Expr::BoundReference(..) => {
+                Err("method reference requires a target interface".into())
+            }
             Expr::Conditional(..) => Err("conditional expression requires a target type".into()),
             Expr::Increment(name, up, prefix) => {
                 let (slot, ty) = self
@@ -828,6 +845,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 {
                     return Err(format!("cannot increment {name}"));
                 }
+                self.record_write(name)?;
                 self.code.load(slot, &ty)?;
                 let dup = if ty == Type::Long { 0x5c } else { 0x59 };
                 if !prefix {
@@ -864,7 +882,13 @@ impl<'a, 'p> Context<'a, 'p> {
                 Ok(Type::Boolean)
             }
             Expr::Compare(..) | Expr::And(..) | Expr::Or(..) => {
-                Err("logical and comparison expressions currently require a condition".into())
+                self.conditional_value(
+                    expr,
+                    &Expr::Boolean(true),
+                    &Expr::Boolean(false),
+                    &Type::Boolean,
+                )?;
+                Ok(Type::Boolean)
             }
             Expr::Neg(value) => {
                 let ty = self.expr(value)?;
@@ -917,6 +941,15 @@ impl<'a, 'p> Context<'a, 'p> {
             .op(opcode + u8::from(ty == Type::Long), -ty.width());
         Ok(ty)
     }
+    fn record_write(&mut self, name: &str) -> Result<()> {
+        if self.captured.contains(name) {
+            return Err(format!("captured local {name} must be effectively final"));
+        }
+        if !self.finals.unassigned.contains(name) || !self.loops.is_empty() {
+            self.reassigned.insert(name.into());
+        }
+        Ok(())
+    }
     fn assignment(&mut self, lhs: &Expr, rhs: &Expr, keep: bool) -> Result<Type> {
         let (receiver, name) = match lhs {
             Expr::Name(name) => {
@@ -927,6 +960,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     {
                         return Err(format!("cannot assign final parameter {name}"));
                     }
+                    self.record_write(name)?;
                     self.checked_expr(rhs, &ty)?;
                     self.finals.unassigned.remove(name);
                     if keep {

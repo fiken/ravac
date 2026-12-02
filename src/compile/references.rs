@@ -40,7 +40,7 @@ impl<'a> Context<'a, '_> {
         found.ok_or_else(|| format!("{} has no abstract method", interface.name))
     }
 
-    pub(super) fn bound_reference(&mut self, base: &Expr, name: &str, target: &Type) -> Result<()> {
+    fn functional_signature(&self, target: &Type) -> Result<(&'a Method, Vec<Type>, Type)> {
         let interface = self.object(target.clone())?;
         let (declaring, sam) = self.functional_method(interface)?;
         let (params, result) = generics::method_types(self.classes, declaring, Some(target), sam)?
@@ -50,6 +50,129 @@ impl<'a> Context<'a, '_> {
                     sam.ret.clone(),
                 )
             });
+        Ok((sam, params, result))
+    }
+
+    pub(super) fn lambda(&mut self, lambda: &Lambda, target: &Type) -> Result<()> {
+        let (sam, params, result) = self.functional_signature(target)?;
+        if lambda.params.len() != params.len() {
+            return Err("lambda parameter count mismatch".into());
+        }
+        if lambda
+            .params
+            .iter()
+            .any(|n| self.slot(n).is_some() || self.forbidden_locals.contains(n))
+        {
+            return Err("lambda parameter shadows a local variable".into());
+        }
+        let is_static = self.method.flags & STATIC != 0;
+        let mut captures = vec![];
+        let mut method_params = vec![];
+        if !is_static {
+            captures.push(self.load_this()?);
+        }
+        for (name, ty) in &self.locals {
+            if name == "this" || !lambda.names.contains(name) {
+                continue;
+            }
+            if self.reassigned.contains(name) || self.finals.unassigned.contains(name) {
+                return Err(format!(
+                    "captured local {name} must be initialized and effectively final"
+                ));
+            }
+            self.captured.insert(name.clone());
+            self.code.load(self.slot(name).unwrap().0, ty)?;
+            captures.push(ty.clone());
+            method_params.push((name.clone(), ty.clone()));
+        }
+        let final_params = method_params.iter().map(|(name, _)| name.clone()).collect();
+        method_params.extend(lambda.params.iter().cloned().zip(params.iter().cloned()));
+        let method = Method {
+            name: self.pool.lambda_name(self.class),
+            flags: PRIVATE | 0x1000 | if is_static { STATIC } else { 0 },
+            params: method_params,
+            final_params,
+            ret: result.clone(),
+            exceptions: sam.exceptions.clone(),
+            body: vec![],
+            overrides: false,
+            binary_signature: None,
+            annotations: vec![],
+        };
+        if method.parameter_slots() + i32::from(!is_static) > 255 {
+            return Err("too many lambda parameters".into());
+        }
+        let mut inner = Context::new(self.class, self.classes, &method, self.pool);
+        if !is_static {
+            inner.declare("this", &Type::Object(self.class.name.clone()))?;
+        }
+        for (n, t) in &method.params {
+            inner.declare(n, t)?;
+        }
+        inner
+            .forbidden_locals
+            .extend(self.locals.iter().map(|(n, _)| n.clone()));
+        inner
+            .forbidden_locals
+            .extend(self.forbidden_locals.iter().cloned());
+        match &lambda.body {
+            LambdaBody::Value(expr) => {
+                if result == Type::Void {
+                    if !matches!(
+                        expr.as_ref(),
+                        Expr::Call(..) | Expr::New(..) | Expr::Assign(..) | Expr::Increment(..)
+                    ) {
+                        return Err("void lambda needs a statement expression".into());
+                    }
+                    match inner.expr(expr)?.width() {
+                        1 => inner.code.op(0x57, -1),
+                        2 => inner.code.op(0x58, -2),
+                        _ => {}
+                    }
+                } else {
+                    inner.checked_expr(expr, &result)?;
+                }
+                inner.emit_return()?;
+            }
+            LambdaBody::Block(stmts) => {
+                if inner.block(stmts)? {
+                    if result != Type::Void {
+                        return Err("lambda can finish without returning a value".into());
+                    }
+                    inner.emit_return()?;
+                }
+            }
+        }
+        let code = inner.code;
+        let interface = self.class.flags & INTERFACE != 0;
+        let member = if interface {
+            self.pool
+                .interface_method(&self.class.name, &method.name, &method.descriptor())
+        } else {
+            self.pool
+                .method(&self.class.name, &method.name, &method.descriptor())
+        };
+        self.pool.add_lambda(method, code);
+        let kind = if is_static {
+            6
+        } else if interface {
+            9
+        } else {
+            5
+        };
+        let index = self.pool.lambda_factory(
+            &sam.name,
+            &descriptor(&captures, target),
+            &sam.descriptor(),
+            (kind, member),
+            &descriptor(&params, &result),
+        )?;
+        self.code
+            .invoke_dynamic(index, 1 - captures.iter().map(Type::width).sum::<i32>());
+        Ok(())
+    }
+    pub(super) fn bound_reference(&mut self, base: &Expr, name: &str, target: &Type) -> Result<()> {
+        let (sam, params, result) = self.functional_signature(target)?;
         let capture = self.expr(base)?;
         let receiver = self.object(capture.clone())?;
         let methods = self.candidates(receiver, Some(&capture), name, params.len())?;

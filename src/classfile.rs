@@ -40,11 +40,25 @@ enum Constant {
 #[derive(Default)]
 pub struct Pool {
     items: Vec<Constant>,
+    lambda_count: usize,
+    lambdas: Vec<(crate::syntax::Method, Option<Code>)>,
     bootstraps: Vec<[u16; 4]>,
     indices: HashMap<Constant, u16>,
 }
 
 impl Pool {
+    pub fn lambda_name(&mut self, class: &Class) -> String {
+        loop {
+            let name = format!("lambda${}", self.lambda_count);
+            self.lambda_count += 1;
+            if !class.methods.iter().any(|m| m.name == name) {
+                return name;
+            }
+        }
+    }
+    pub fn add_lambda(&mut self, method: crate::syntax::Method, code: Code) {
+        self.lambdas.push((method, Some(code)));
+    }
     fn add(&mut self, constant: Constant) -> u16 {
         if let Some(index) = self.indices.get(&constant) {
             return *index;
@@ -495,8 +509,15 @@ pub fn encode(
         }
         body.extend(data);
     }
-    count(&mut body, methods.len())?;
-    for (method, code) in class.methods.iter().zip(methods) {
+    let lambdas = std::mem::take(&mut pool.lambdas);
+    count(&mut body, methods.len() + lambdas.len())?;
+    let (lambda_methods, lambda_code): (Vec<_>, Vec<_>) = lambdas.into_iter().unzip();
+    for (method, code) in class
+        .methods
+        .iter()
+        .chain(&lambda_methods)
+        .zip(methods.into_iter().chain(lambda_code))
+    {
         u2(&mut body, method.flags);
         u2(&mut body, pool.utf(&method.name));
         u2(&mut body, pool.utf(&method.descriptor()));

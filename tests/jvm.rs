@@ -1182,3 +1182,26 @@ fn bound_references_capture_once_and_infer_the_stream_element() {
         b"1\nitem3\nitem7\n2\nnull\n"
     );
 }
+
+#[test]
+fn lambdas_use_lexical_fields_and_capture_initialized_locals() {
+    let src = r#"package demo;
+        import java.util.function.IntBinaryOperator;
+        import java.util.function.Predicate;
+        public class Main {
+            int base = 3;
+            IntBinaryOperator sum(int offset) {
+                return (x, y) -> { if (x > y) return base + offset; return x + y; };
+            }
+            public static void main(String[] args) {
+                Predicate<String> p = value -> value.length() > 2;
+                System.out.println(p.test("yes"));
+                Main m = new Main();
+                IntBinaryOperator f = m.sum(4);
+                m.base = 8;
+                System.out.println(f.applyAsInt(2,1));
+                System.out.println(f.applyAsInt(1,2));
+            }
+        }"#;
+    assert_eq!(compare_program("lambda-captures", src), b"true\n12\n3\n");
+}

@@ -94,7 +94,7 @@ impl<'a> Context<'a, '_> {
         let mut actual = vec![];
         let mut code = vec![];
         for (index, arg) in args.iter().enumerate() {
-            let ty = if let Expr::BoundReference(base, name) = arg {
+            let ty = if matches!(arg, Expr::BoundReference(..) | Expr::Lambda(_)) {
                 let param = methods[0]
                     .params
                     .get(index)
@@ -104,7 +104,7 @@ impl<'a> Context<'a, '_> {
                         "method reference with competing target types is unsupported".into(),
                     );
                 }
-                self.bound_reference(base, name, param)?;
+                self.checked_expr(arg, param)?;
                 param.clone()
             } else {
                 self.expr(arg)?

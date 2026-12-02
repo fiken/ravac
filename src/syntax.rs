@@ -224,7 +224,19 @@ pub enum Stmt {
     Block(Vec<Stmt>),
 }
 
+pub enum LambdaBody {
+    Value(Box<Expr>),
+    Block(Vec<Stmt>),
+}
+
+pub struct Lambda {
+    pub params: Vec<String>,
+    pub names: HashSet<String>,
+    pub body: LambdaBody,
+}
+
 pub enum Expr {
+    Lambda(Lambda),
     BoundReference(Box<Expr>, String),
     Conditional(Box<Expr>, Box<Expr>, Box<Expr>),
     InstanceOf(Box<Expr>, Type),
@@ -376,7 +388,7 @@ fn tokens(source: &str) -> Result<Vec<(usize, &str)>> {
                 .count()
         } else if tail.starts_with("...") {
             3
-        } else if ["==", "!=", "<=", ">=", "++", "--", "&&", "||", "::"]
+        } else if ["==", "!=", "<=", ">=", "++", "--", "&&", "||", "::", "->"]
             .iter()
             .any(|s| tail.starts_with(s))
         {
@@ -397,6 +409,7 @@ fn tokens(source: &str) -> Result<Vec<(usize, &str)>> {
 }
 
 struct Parser<'a> {
+    lambda_names: Vec<HashSet<String>>,
     lookup: &'a Lookup<'a>,
     words: Vec<(usize, &'a str)>,
     pos: usize,
@@ -447,6 +460,7 @@ impl<'a> Source<'a> {
     pub fn parse(self, lookup: &Lookup<'_>) -> Result<Class> {
         let source = self.text;
         let mut parser = Parser {
+            lambda_names: vec![],
             words: self.words,
             lookup,
             pos: 0,
@@ -1230,13 +1244,66 @@ impl<'a> Parser<'a> {
         }
         Ok(args)
     }
+    fn lambda_head(&self) -> bool {
+        let tokens = &self.words[self.pos..];
+        if !self.peek().eq("(") {
+            return identifier(self.peek()) && tokens.get(1).is_some_and(|t| t.1 == "->");
+        }
+        let end = tokens[1..]
+            .iter()
+            .take_while(|t| identifier(t.1) || t.1 == ",")
+            .count()
+            + 1;
+        matches!(tokens.get(end..), Some([(_, ")"), (_, "->"), ..]))
+    }
+
+    fn lambda(&mut self) -> Result<Expr> {
+        let mut params = vec![];
+        if self.take("(") {
+            if !self.take(")") {
+                loop {
+                    params.push(self.name()?);
+                    if self.take(")") {
+                        break;
+                    }
+                    self.need(",")?;
+                }
+            }
+        } else {
+            params.push(self.name()?);
+        }
+        self.need("->")?;
+        self.lambda_names.push(HashSet::new());
+        let body = if self.peek() == "{" {
+            LambdaBody::Block(self.block()?)
+        } else {
+            LambdaBody::Value(Box::new(self.expr(0)?))
+        };
+        let names = self.lambda_names.pop().unwrap();
+        Ok(Expr::Lambda(Lambda {
+            params,
+            names,
+            body,
+        }))
+    }
+
+    fn variable_use(&mut self, name: &str) {
+        for names in &mut self.lambda_names {
+            names.insert(name.into());
+        }
+    }
     fn expr(&mut self, min: u8) -> Result<Expr> {
+        if min == 0 && self.lambda_head() {
+            return self.lambda();
+        }
         let mut expr = if matches!(self.peek(), "++" | "--") {
             let up = self.take("++");
             if !up {
                 self.need("--")?;
             }
-            Expr::Increment(self.name()?, up, true)
+            let name = self.name()?;
+            self.variable_use(&name);
+            Expr::Increment(name, up, true)
         } else if self.take("!") {
             Expr::Not(Box::new(self.expr(7)?))
         } else if self.take("-") {
@@ -1338,6 +1405,7 @@ impl<'a> Parser<'a> {
             if self.peek() == "(" {
                 Expr::Call(None, name, self.args()?)
             } else {
+                self.variable_use(&name);
                 Expr::Name(name)
             }
         };
