@@ -167,7 +167,7 @@ impl<'a> Context<'a, '_> {
             self.pool
                 .method(&self.class.name, &method.name, &method.descriptor())
         };
-        self.pool.add_lambda(method, code);
+        self.pool.add_synthetic(method, code);
         let kind = if is_static {
             6
         } else if interface {

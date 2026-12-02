@@ -1300,3 +1300,76 @@ fn generic_methods_preserve_annotation_targets_for_java_clients() {
         );
     }
 }
+
+#[test]
+fn floating_point_promotions_and_nan_branches_match_javac() {
+    let src = r#"package demo; public class Main {
+        static double mixed(int n, float f) { return .5 + n * f + 1e-1D; }
+        static boolean test(double a, double b) { return a < b || a >= b; }
+        public static void main(String[] args) {
+            System.out.println(mixed(3, 2.5F));
+            double nan = 0.0 / 0.0;
+            System.out.println(test(nan, 0));
+            System.out.println(nan != nan);
+            float f = (float)42.5;
+            System.out.println((int)f++);
+            System.out.println(f);
+        }
+    }"#;
+    assert_eq!(
+        compare_program("float-promotion", src),
+        b"8.1\nfalse\ntrue\n42\n43.5\n"
+    );
+}
+
+#[test]
+fn bridges_dispatch_through_generic_and_parent_descriptors() {
+    let w = Workspace::new("bridges");
+    let a = w.0.join("Parent.java");
+    let b = w.0.join("Child.java");
+    let m = w.0.join("Main.java");
+    fs::write(
+        &a,
+        "package demo; public class Parent { public Parent self() { return null; } }",
+    )
+    .unwrap();
+    fs::write(
+        &b,
+        r#"package demo; public class Child extends Parent implements Comparable<Child> {
+        @Override public Child self() { return this; }
+        @Override public int compareTo(Child other) { return 7; }
+    }"#,
+    )
+    .unwrap();
+    fs::write(
+        &m,
+        r#"package demo; public class Main {
+        public static void main(String[] args) throws Exception {
+            Child child = new Child();
+            Parent p=child;
+            Comparable<Child> c=child;
+            System.out.println(p.self()==child);
+            System.out.println(c.compareTo(child));
+            System.out.println(Child.class.getDeclaredMethod("compareTo", Object.class).isBridge());
+        }
+    }"#,
+    )
+    .unwrap();
+    for (mut cmd, dir) in [
+        (jdk("javac"), "ref"),
+        (Command::new(env!("CARGO_BIN_EXE_ravac")), "ours"),
+    ] {
+        let out = w.0.join(dir);
+        fs::create_dir(&out).unwrap();
+        success(cmd.arg("-d").arg(&out).arg(&a).arg(&b));
+        success(
+            jdk("javac")
+                .arg("-cp")
+                .arg(&out)
+                .arg("-d")
+                .arg(&out)
+                .arg(&m),
+        );
+        assert_eq!(execute(&out).stdout, b"true\n7\ntrue\n");
+    }
+}

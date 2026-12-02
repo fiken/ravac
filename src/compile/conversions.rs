@@ -4,6 +4,8 @@ fn wrapper(ty: &Type) -> Option<(&'static str, &'static str)> {
     match ty {
         Type::Boolean => Some(("java/lang/Boolean", "booleanValue")),
         Type::Int => Some(("java/lang/Integer", "intValue")),
+        Type::Float => Some(("java/lang/Float", "floatValue")),
+        Type::Double => Some(("java/lang/Double", "doubleValue")),
         Type::Long => Some(("java/lang/Long", "longValue")),
         _ => None,
     }
@@ -16,6 +18,8 @@ fn unboxed(ty: &Type) -> Option<Type> {
     match name.as_str() {
         "java/lang/Boolean" => Some(Type::Boolean),
         "java/lang/Integer" => Some(Type::Int),
+        "java/lang/Float" => Some(Type::Float),
+        "java/lang/Double" => Some(Type::Double),
         "java/lang/Long" => Some(Type::Long),
         _ => None,
     }
@@ -64,9 +68,9 @@ impl Context<'_, '_> {
                 self.pool.method(class, method, &sig),
                 primitive.width() - 1,
             );
-            self.widen(&primitive, to);
+            self.convert_numeric(&primitive, to);
         } else {
-            self.widen(from, to);
+            self.convert_numeric(from, to);
         }
         Ok(())
     }

@@ -1,4 +1,5 @@
 mod enums;
+mod numbers;
 use crate::annotation::{Annotation, Definition, Value};
 use std::collections::{HashMap, HashSet};
 
@@ -6,6 +7,8 @@ pub type Result<T> = std::result::Result<T, String>;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Type {
+    Float,
+    Double,
     Char,
     Short,
     Long,
@@ -25,13 +28,24 @@ pub enum Type {
 impl Type {
     pub fn width(&self) -> i32 {
         match self {
-            Self::Long => 2,
+            Self::Long | Self::Double => 2,
             Self::Void => 0,
             _ => 1,
         }
     }
+    pub fn numeric_kind(&self) -> u8 {
+        match self {
+            Self::Double => 3,
+            Self::Float => 2,
+            Self::Long => 1,
+            _ => 0,
+        }
+    }
     pub fn numeric(&self) -> bool {
-        matches!(self, Self::Char | Self::Short | Self::Int | Self::Long)
+        matches!(
+            self,
+            Self::Char | Self::Short | Self::Int | Self::Long | Self::Float | Self::Double
+        )
     }
 
     pub fn descriptor(&self) -> String {
@@ -41,6 +55,8 @@ impl Type {
             Self::Short => "S".into(),
             Self::Int => "I".into(),
             Self::Long => "J".into(),
+            Self::Float => "F".into(),
+            Self::Double => "D".into(),
             Self::Void => "V".into(),
             Self::Array(desc) => desc.clone(),
             Self::Object(name) | Self::Parameterized(name, _) => format!("L{name};"),
@@ -244,6 +260,8 @@ pub struct Lambda {
 }
 
 pub enum Expr {
+    Float(f32),
+    Double(f64),
     Char(u16),
     Lambda(Lambda),
     BoundReference(Box<Expr>, String),
@@ -391,6 +409,10 @@ fn tokens(source: &str) -> Result<Vec<(usize, &str)>> {
                     _ => {}
                 }
             }
+        } else if byte.is_ascii_digit()
+            || byte == b'.' && tail.as_bytes().get(1).is_some_and(u8::is_ascii_digit)
+        {
+            numbers::length(tail)
         } else if byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'$') {
             tail.bytes()
                 .take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'$'))
@@ -812,13 +834,20 @@ impl<'a> Parser<'a> {
         if matches!(simple.as_str(), "System" | "String" | "Object") {
             return Err(format!("unsupported class name '{simple}'"));
         }
-        let parent = if is_enum {
-            "java/lang/Enum".into()
+        let parent_type = if is_enum {
+            Type::Object("java/lang/Enum".into())
         } else if !is_interface && self.take("extends") {
-            self.type_name()?
+            self.ty()?
         } else {
-            "java/lang/Object".into()
+            Type::Object("java/lang/Object".into())
         };
+        let class_name = |t: &Type| match t {
+            Type::Object(n) | Type::Parameterized(n, _) => Ok(n.clone()),
+            _ => Err("expected a class or interface type".to_owned()),
+        };
+        let parent = class_name(&parent_type)?;
+        let mut signature = parent_type.signature();
+        let mut generic = signature != parent_type.descriptor();
         let mut interfaces = vec![];
         if self.take(if is_interface {
             "extends"
@@ -826,10 +855,13 @@ impl<'a> Parser<'a> {
             "implements"
         }) {
             loop {
-                let name = self.type_name()?;
+                let ty = self.ty()?;
+                let name = class_name(&ty)?;
                 if interfaces.contains(&name) {
                     return Err(format!("duplicate interface {name}"));
                 }
+                generic |= ty.signature() != ty.descriptor();
+                signature.push_str(&ty.signature());
                 interfaces.push(name);
                 if !self.take(",") {
                     break;
@@ -838,7 +870,7 @@ impl<'a> Parser<'a> {
         }
         let mut class = Class {
             annotations,
-            signature: None,
+            signature: generic.then_some(signature),
             definition: None,
             parent: Some(parent),
             interfaces,
@@ -1364,8 +1396,10 @@ impl<'a> Parser<'a> {
             }
         } else if self.take("(") {
             let tail = self.words.get(self.end_of_name()..).unwrap_or_default();
-            let is_cast = matches!(self.peek(), "long" | "int" | "short" | "char")
-                || matches!(tail, [(_, "["), ..])
+            let is_cast = matches!(
+                self.peek(),
+                "long" | "int" | "short" | "char" | "float" | "double"
+            ) || matches!(tail, [(_, "["), ..])
                 || matches!(tail, [(_, ")"), (_, next), ..]
                     if identifier(self.peek()) && (identifier(next) || matches!(*next, "(" | "new" | "this" | "null") || next.starts_with('"')));
             if is_cast {
@@ -1439,30 +1473,11 @@ impl<'a> Parser<'a> {
             .as_bytes()
             .first()
             .is_some_and(u8::is_ascii_digit)
+            || self.peek().starts_with('.') && self.peek().len() > 1
         {
             let text = self.peek();
-            let raw = text.trim_end_matches(['l', 'L']);
-            if raw.ends_with('_') {
-                return Err("trailing underscore in integer literal".into());
-            }
-            let digits = raw.replace('_', "");
-            if digits.len() > 1 && digits.starts_with('0') {
-                return Err("only decimal integer literals are supported".into());
-            }
             self.pos += 1;
-            if raw.len() != text.len() {
-                Expr::Long(
-                    digits
-                        .parse()
-                        .map_err(|_| format!("unsupported long literal '{text}'"))?,
-                )
-            } else {
-                Expr::Int(
-                    digits
-                        .parse()
-                        .map_err(|_| format!("unsupported integer literal '{text}'"))?,
-                )
-            }
+            numbers::literal(text)?
         } else {
             let name = self.name()?;
             if self.peek() == "(" {

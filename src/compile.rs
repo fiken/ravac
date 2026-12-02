@@ -64,7 +64,8 @@ fn assignable(classes: &Classes<'_>, actual: &Type, wanted: &Type) -> Result<boo
         return Ok(true);
     }
     match (actual, wanted) {
-        (Type::Char | Type::Short, Type::Int | Type::Long) | (Type::Int, Type::Long) => Ok(true),
+        (a, b) if a.numeric() && b.numeric() && a.numeric_kind() < b.numeric_kind() => Ok(true),
+        (Type::Char | Type::Short, Type::Int) => Ok(true),
         (Type::Variable(_), Type::Object(n)) => Ok(n == "java/lang/Object"),
         (Type::Null, target) => Ok(target.reference()),
         (Type::Parameterized(..) | Type::Object(_), Type::Parameterized(target, args)) => {
@@ -135,7 +136,11 @@ pub fn compile(class: &Class, classes: &Classes<'_>) -> Result<Vec<u8>> {
         return Err(format!("invalid superclass {}", parent.name));
     }
     let interfaces = hierarchy::interfaces(class, &supers, classes)?;
-    hierarchy::check_implementations(class, &supers, &interfaces)?;
+    let mut inherited: Vec<_> = supers.iter().chain(&interfaces).copied().collect();
+    if let Some(object) = classes.find("java/lang/Object")? {
+        inherited.push(object);
+    }
+    let mut bridges = HashSet::new();
     let mut pool = Pool::default();
     let mut methods = vec![];
     let mut delegates = HashMap::new();
@@ -153,19 +158,9 @@ pub fn compile(class: &Class, classes: &Classes<'_>) -> Result<Vec<u8>> {
             && method.params.is_empty()
             && method.ret == Type::Object("java/lang/String".into())
             && method.flags & (PUBLIC | STATIC) == PUBLIC;
-        if method.overrides
-            && !object_string
-            && !(method.flags & (STATIC | PRIVATE) == 0
-                && supers
-                    .iter()
-                    .chain(&interfaces)
-                    .flat_map(|c| &c.methods)
-                    .any(|m| {
-                        m.name == method.name
-                            && m.descriptor() == method.descriptor()
-                            && m.flags & (PRIVATE | FINAL | STATIC) == 0
-                    }))
-        {
+        let overrides =
+            hierarchy::overrides(class, method, &inherited, classes, &mut pool, &mut bridges)?;
+        if method.overrides && !object_string && !overrides {
             return Err(format!(
                 "{} does not override a supported superclass method",
                 method.name
@@ -178,6 +173,7 @@ pub fn compile(class: &Class, classes: &Classes<'_>) -> Result<Vec<u8>> {
                 .map_err(|err| format!("{}: {err}", method.name))?,
         );
     }
+    hierarchy::check_implementations(class, &supers, &interfaces, &bridges)?;
     for start in delegates.keys() {
         let mut seen = HashSet::new();
         let mut next = start;
@@ -659,10 +655,25 @@ impl<'a, 'p> Context<'a, 'p> {
                 .pool
                 .field("java/lang/System", "out", "Ljava/io/PrintStream;");
             self.code.indexed(0xb2, out, 1);
-            let ty = self.expr(arg)?;
+            let ty = if matches!(arg, Expr::Compare(..) | Expr::And(..) | Expr::Or(..)) {
+                let slot = self.local_slots();
+                let stream = Type::Object("java/io/PrintStream".into());
+                self.code.store(slot, &stream)?;
+                self.locals
+                    .push(("<println receiver>".into(), stream.clone()));
+                self.checked_expr(arg, &Type::Boolean)?;
+                self.code.load(slot, &stream)?;
+                self.code.op(0x5f, 0);
+                self.locals.pop();
+                Type::Boolean
+            } else {
+                self.expr(arg)?
+            };
             let descriptor = match &ty {
                 Type::Char => "(C)V",
                 Type::Short | Type::Int => "(I)V",
+                Type::Float => "(F)V",
+                Type::Double => "(D)V",
                 Type::Long => "(J)V",
                 Type::Boolean => "(Z)V",
                 Type::Object(s) if s == "java/lang/String" => "(Ljava/lang/String;)V",
@@ -819,17 +830,11 @@ impl<'a, 'p> Context<'a, 'p> {
                 if !from.numeric() {
                     return Err("numeric cast requires a number".into());
                 }
-                if *ty == Type::Long {
-                    self.widen(&from, ty);
-                } else {
-                    if from == Type::Long {
-                        self.code.op(0x88, -1);
-                    }
-                    match ty {
-                        Type::Char => self.code.op(0x92, 0),
-                        Type::Short => self.code.op(0x93, 0),
-                        _ => {}
-                    }
+                self.convert_numeric(&from, ty);
+                match ty {
+                    Type::Char => self.code.op(0x92, 0),
+                    Type::Short => self.code.op(0x93, 0),
+                    _ => {}
                 }
                 Ok(ty.clone())
             }
@@ -859,6 +864,14 @@ impl<'a, 'p> Context<'a, 'p> {
             Expr::Boolean(v) => {
                 self.code.integer(i32::from(*v), self.pool);
                 Ok(Type::Boolean)
+            }
+            Expr::Float(v) => {
+                self.code.float(*v, self.pool);
+                Ok(Type::Float)
+            }
+            Expr::Double(v) => {
+                self.code.double(*v, self.pool);
+                Ok(Type::Double)
             }
             Expr::Long(value) => {
                 self.code.long(*value, self.pool);
@@ -916,14 +929,15 @@ impl<'a, 'p> Context<'a, 'p> {
                 }
                 self.record_write(name)?;
                 self.code.load(slot, &ty)?;
-                let dup = if ty == Type::Long { 0x5c } else { 0x59 };
+                let dup = if ty.width() == 2 { 0x5c } else { 0x59 };
                 if !prefix {
                     self.code.op(dup, ty.width());
                 }
-                if ty == Type::Long {
-                    self.code.long(1, self.pool);
-                } else {
-                    self.code.integer(1, self.pool);
+                match ty {
+                    Type::Long => self.code.long(1, self.pool),
+                    Type::Float => self.code.op(0x0c, 1),
+                    Type::Double => self.code.op(0x0f, 2),
+                    _ => self.code.integer(1, self.pool),
                 }
                 self.arithmetic(&ty, &ty, if *up { 0x60 } else { 0x64 })?;
                 if ty == Type::Char {
@@ -970,8 +984,12 @@ impl<'a, 'p> Context<'a, 'p> {
                 if !ty.numeric() {
                     return Err("negation requires a number".into());
                 }
-                self.code.op(if ty == Type::Long { 0x75 } else { 0x74 }, 0);
-                Ok(if ty == Type::Long { ty } else { Type::Int })
+                self.code.op(0x74 + ty.numeric_kind(), 0);
+                Ok(if ty.numeric_kind() == 0 {
+                    Type::Int
+                } else {
+                    ty
+                })
             }
             Expr::Binary(lhs, '+', rhs) => self.add(lhs, rhs),
             Expr::Binary(lhs, op, rhs) => {
@@ -988,35 +1006,42 @@ impl<'a, 'p> Context<'a, 'p> {
             }
         }
     }
-    fn widen(&mut self, from: &Type, to: &Type) {
-        if matches!(from, Type::Char | Type::Short | Type::Int) && *to == Type::Long {
-            self.code.op(0x85, 1);
-        }
+    fn convert_numeric(&mut self, from: &Type, to: &Type) {
+        let opcode = match (from.numeric_kind(), to.numeric_kind()) {
+            (0, 1) => 0x85,
+            (0, 2) => 0x86,
+            (0, 3) => 0x87,
+            (1, 0) => 0x88,
+            (1, 2) => 0x89,
+            (1, 3) => 0x8a,
+            (2, 0) => 0x8b,
+            (2, 1) => 0x8c,
+            (2, 3) => 0x8d,
+            (3, 0) => 0x8e,
+            (3, 1) => 0x8f,
+            (3, 2) => 0x90,
+            _ => return,
+        };
+        self.code.op(opcode, to.width() - from.width());
     }
     fn promote(&mut self, left: &Type, right: &Type) -> Result<Type> {
         if !left.numeric() || !right.numeric() {
             return Err("expected numeric operands".into());
         }
-        if *left != Type::Long && *right != Type::Long {
-            return Ok(Type::Int);
-        }
-        if left == right {
-            return Ok(left.clone());
-        }
-        if *left != Type::Long {
+        let kind = left.numeric_kind().max(right.numeric_kind());
+        let target = [Type::Int, Type::Long, Type::Float, Type::Double][kind as usize].clone();
+        if left.numeric_kind() < kind {
             let slot = self.scratch_slot();
             self.code.store(slot, right)?;
-            self.widen(left, &Type::Long);
+            self.convert_numeric(left, &target);
             self.code.load(slot, right)?;
-        } else {
-            self.widen(right, &Type::Long);
         }
-        Ok(Type::Long)
+        self.convert_numeric(right, &target);
+        Ok(target)
     }
     fn arithmetic(&mut self, left: &Type, right: &Type, opcode: u8) -> Result<Type> {
         let ty = self.promote(left, right)?;
-        self.code
-            .op(opcode + u8::from(ty == Type::Long), -ty.width());
+        self.code.op(opcode + ty.numeric_kind(), -ty.width());
         Ok(ty)
     }
     fn record_write(&mut self, name: &str) -> Result<()> {
@@ -1145,13 +1170,15 @@ impl<'a, 'p> Context<'a, 'p> {
                 Type::Int => 0x2e,
                 Type::Char => 0x34,
                 Type::Short => 0x35,
+                Type::Float => 0x30,
+                Type::Double => 0x31,
                 Type::Long => 0x2f,
                 Type::Boolean => 0x33,
                 _ => 0x32,
             },
             element.width() - 2,
         );
-        self.widen(&element, ty);
+        self.convert_numeric(&element, ty);
         let item = self.declare(name, ty)?;
         self.code.store(item, ty)?;
         if self.loop_body(body)? {
@@ -1244,7 +1271,12 @@ impl<'a, 'p> Context<'a, 'p> {
                 } else {
                     *op
                 };
-                Ok(vec![self.jump_if_false(a, &test, b)?])
+                Ok(vec![self.comparison_jump(
+                    a,
+                    &test,
+                    b,
+                    matches!(op, Compare::Lt | Compare::Le),
+                )?])
             }
             value => {
                 self.checked_expr(value, &Type::Boolean)?;
@@ -1260,12 +1292,23 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         Ok(())
     }
-    fn jump_if_false(&mut self, lhs: &Expr, op: &Compare, rhs: &Expr) -> Result<usize> {
+    fn comparison_jump(
+        &mut self,
+        lhs: &Expr,
+        op: &Compare,
+        rhs: &Expr,
+        nan_high: bool,
+    ) -> Result<usize> {
         let left = self.expr(lhs)?;
         let right = self.expr(rhs)?;
-        if left == Type::Long || right == Type::Long {
-            self.promote(&left, &right)?;
-            self.code.op(0x94, -3);
+        if left.numeric_kind() != 0 || right.numeric_kind() != 0 {
+            let t = self.promote(&left, &right)?;
+            let opcode = match t {
+                Type::Float => 0x95 + u8::from(nan_high),
+                Type::Double => 0x97 + u8::from(nan_high),
+                _ => 0x94,
+            };
+            self.code.op(opcode, 1 - 2 * t.width());
             let inverse = match op {
                 Compare::Eq => 0x9a,
                 Compare::Ne => 0x99,
@@ -1433,6 +1476,8 @@ impl<'a, 'p> Context<'a, 'p> {
                 } else {
                     self.finals.unassigned.insert(name.clone());
                     match ty {
+                        Type::Float => self.code.op(0x0b, 1),
+                        Type::Double => self.code.op(0x0e, 2),
                         Type::Long => self.code.long(0, self.pool),
                         t if t.reference() => self.code.op(0x01, 1),
                         _ => self.code.integer(0, self.pool),

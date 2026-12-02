@@ -22,6 +22,8 @@ fn count(out: &mut Vec<u8>, n: usize) -> Result<()> {
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 enum Constant {
+    Float(u32),
+    Double(u64),
     Long(i64),
     Reserved,
     Utf8(String),
@@ -41,7 +43,7 @@ enum Constant {
 pub struct Pool {
     items: Vec<Constant>,
     lambda_count: usize,
-    lambdas: Vec<(crate::syntax::Method, Option<Code>)>,
+    synthetic_methods: Vec<(crate::syntax::Method, Option<Code>)>,
     bootstraps: Vec<[u16; 4]>,
     indices: HashMap<Constant, u16>,
 }
@@ -56,8 +58,8 @@ impl Pool {
             }
         }
     }
-    pub fn add_lambda(&mut self, method: crate::syntax::Method, code: Code) {
-        self.lambdas.push((method, Some(code)));
+    pub fn add_synthetic(&mut self, method: crate::syntax::Method, code: Code) {
+        self.synthetic_methods.push((method, Some(code)));
     }
     fn add(&mut self, constant: Constant) -> u16 {
         if let Some(index) = self.indices.get(&constant) {
@@ -66,7 +68,7 @@ impl Pool {
         self.items.push(constant.clone());
         // write() checks the pool size before any class file is published.
         let index = self.items.len() as u16;
-        if matches!(constant, Constant::Long(_)) {
+        if matches!(constant, Constant::Long(_) | Constant::Double(_)) {
             self.items.push(Constant::Reserved);
         }
         self.indices.insert(constant, index);
@@ -156,6 +158,14 @@ impl Pool {
                 Constant::MethodType(index) => {
                     out.push(16);
                     u2(out, *index);
+                }
+                Constant::Float(v) => {
+                    out.push(4);
+                    out.extend(v.to_be_bytes());
+                }
+                Constant::Double(v) => {
+                    out.push(6);
+                    out.extend(v.to_be_bytes());
                 }
                 Constant::Reserved => continue,
                 Constant::Long(v) => {
@@ -284,6 +294,12 @@ impl Code {
         self.max_locals = self.max_locals.max(slot + delta.unsigned_abs() as usize);
         Ok(())
     }
+    pub fn float(&mut self, value: f32, pool: &mut Pool) {
+        self.indexed(0x13, pool.add(Constant::Float(value.to_bits())), 1);
+    }
+    pub fn double(&mut self, value: f64, pool: &mut Pool) {
+        self.indexed(0x14, pool.add(Constant::Double(value.to_bits())), 2);
+    }
     pub fn long(&mut self, value: i64, pool: &mut Pool) {
         match value {
             0 | 1 => self.op(0x09 + value as u8, 2),
@@ -292,6 +308,8 @@ impl Code {
     }
     pub fn load(&mut self, slot: usize, ty: &Type) -> Result<()> {
         let op = match ty {
+            Type::Float => 0x17,
+            Type::Double => 0x18,
             Type::Long => 0x16,
             t if t.reference() => 0x19,
             _ => 0x15,
@@ -300,6 +318,8 @@ impl Code {
     }
     pub fn store(&mut self, slot: usize, ty: &Type) -> Result<()> {
         let op = match ty {
+            Type::Float => 0x38,
+            Type::Double => 0x39,
             Type::Long => 0x37,
             t if t.reference() => 0x3a,
             _ => 0x36,
@@ -413,6 +433,8 @@ impl Code {
                 for ty in locals {
                     match ty {
                         Type::Char | Type::Short | Type::Int | Type::Boolean => table.push(1),
+                        Type::Float => table.push(2),
+                        Type::Double => table.push(3),
                         Type::Long => table.push(4),
                         Type::Variable(_) => {
                             table.push(7);
@@ -522,14 +544,14 @@ pub fn encode(
         }
         body.extend(data);
     }
-    let lambdas = std::mem::take(&mut pool.lambdas);
-    count(&mut body, methods.len() + lambdas.len())?;
-    let (lambda_methods, lambda_code): (Vec<_>, Vec<_>) = lambdas.into_iter().unzip();
+    let synthetic = std::mem::take(&mut pool.synthetic_methods);
+    count(&mut body, methods.len() + synthetic.len())?;
+    let (extra_methods, extra_code): (Vec<_>, Vec<_>) = synthetic.into_iter().unzip();
     for (method, code) in class
         .methods
         .iter()
-        .chain(&lambda_methods)
-        .zip(methods.into_iter().chain(lambda_code))
+        .chain(&extra_methods)
+        .zip(methods.into_iter().chain(extra_code))
     {
         u2(&mut body, method.flags);
         u2(&mut body, pool.utf(&method.name));

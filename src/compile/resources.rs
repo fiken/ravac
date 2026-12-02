@@ -17,6 +17,8 @@ impl Context<'_, '_> {
         } else {
             let op = match ty {
                 Type::Void => 0xb1,
+                Type::Float => 0xae,
+                Type::Double => 0xaf,
                 Type::Long => 0xad,
                 t if t.reference() => 0xb0,
                 _ => 0xac,
@@ -57,6 +59,8 @@ impl Context<'_, '_> {
         } else {
             let v = self.declare(&format!("<return:{scope}>"), ret)?;
             match ret {
+                Type::Float => self.code.op(0x0b, 1),
+                Type::Double => self.code.op(0x0e, 2),
                 Type::Long => self.code.long(0, self.pool),
                 t if t.reference() => self.code.op(0x01, 1),
                 _ => self.code.integer(0, self.pool),

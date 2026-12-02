@@ -236,6 +236,14 @@ pub fn value_type(desc: &mut &str) -> Option<Type> {
         *desc = rest;
         return Some(Type::Boolean);
     }
+    if let Some(rest) = desc.strip_prefix('D') {
+        *desc = rest;
+        return Some(Type::Double);
+    }
+    if let Some(rest) = desc.strip_prefix('F') {
+        *desc = rest;
+        return Some(Type::Float);
+    }
     if let Some(rest) = desc.strip_prefix('J') {
         *desc = rest;
         return Some(Type::Long);

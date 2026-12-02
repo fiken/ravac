@@ -239,6 +239,8 @@ impl<'a> Context<'a, '_> {
                     Type::Int => 0x4f,
                     Type::Char => 0x55,
                     Type::Short => 0x56,
+                    Type::Float => 0x51,
+                    Type::Double => 0x52,
                     Type::Long => 0x50,
                     Type::Boolean => 0x54,
                     _ => 0x53,

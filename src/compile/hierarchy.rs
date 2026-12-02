@@ -44,6 +44,7 @@ pub(super) fn check_implementations(
     class: &Class,
     supers: &[&Class],
     interfaces: &[&Class],
+    bridges: &HashSet<(String, String)>,
 ) -> Result<()> {
     if class.flags & ABSTRACT != 0 {
         return Ok(());
@@ -51,6 +52,9 @@ pub(super) fn check_implementations(
     for owner in supers.iter().chain(interfaces) {
         for required in owner.methods.iter().filter(|m| m.flags & ABSTRACT != 0) {
             let signature = required.descriptor();
+            if bridges.contains(&(required.name.clone(), signature.clone())) {
+                continue;
+            }
             let matches = |m: &&Method| m.name == required.name && m.descriptor() == signature;
             let declared = std::iter::once(class)
                 .chain(supers.iter().copied())
@@ -75,5 +79,138 @@ pub(super) fn check_implementations(
             }
         }
     }
+    Ok(())
+}
+
+pub(super) fn overrides(
+    class: &Class,
+    method: &Method,
+    inherited: &[&Class],
+    classes: &Classes<'_>,
+    pool: &mut Pool,
+    bridges: &mut HashSet<(String, String)>,
+) -> Result<bool> {
+    if method.flags & (PRIVATE | STATIC) != 0 || method.name.starts_with('<') {
+        return Ok(false);
+    }
+    let mut found = false;
+    let receiver = Type::Object(class.name.clone());
+    for owner in inherited {
+        for prior in owner.methods.iter().filter(|m| {
+            m.name == method.name
+                && m.params.len() == method.params.len()
+                && m.flags & (PRIVATE | STATIC | 0x0040) == 0
+        }) {
+            if prior.flags & (PUBLIC | PROTECTED) == 0
+                && owner.name.rsplit_once('/').map(|x| x.0)
+                    != class.name.rsplit_once('/').map(|x| x.0)
+            {
+                continue;
+            }
+            let (params, ret) = generics::method_types(classes, owner, Some(&receiver), prior)?
+                .unwrap_or_else(|| {
+                    (
+                        prior.params.iter().map(|(_, t)| t.clone()).collect(),
+                        prior.ret.clone(),
+                    )
+                });
+            if !params
+                .iter()
+                .zip(&method.params)
+                .all(|(a, (_, b))| a.descriptor() == b.descriptor())
+            {
+                continue;
+            }
+            if prior.flags & FINAL != 0 {
+                return Err(format!("cannot override final method {}", prior.name));
+            }
+            if ret != method.ret
+                && !(ret.reference()
+                    && method.ret.reference()
+                    && assignable(classes, &method.ret, &ret)?)
+            {
+                return Err(format!(
+                    "incompatible override return type for {}",
+                    method.name
+                ));
+            }
+            found = true;
+            let descriptor = prior.descriptor();
+            if method.descriptor() != descriptor && bridges.insert((prior.name.clone(), descriptor))
+            {
+                if class
+                    .methods
+                    .iter()
+                    .any(|m| m.name == prior.name && m.descriptor() == prior.descriptor())
+                {
+                    return Err(format!("bridge method clashes with {}", prior.name));
+                }
+                bridge(class, method, prior, pool)?;
+            }
+        }
+    }
+    Ok(found)
+}
+
+fn bridge(class: &Class, target: &Method, erased: &Method, pool: &mut Pool) -> Result<()> {
+    let mut code = Code::default();
+    code.op(0x2a, 1);
+    let mut slot = 1;
+    for ((_, from), (_, to)) in erased.params.iter().zip(&target.params) {
+        code.load(slot, from)?;
+        slot += from.width() as usize;
+        if from.descriptor() != to.descriptor() {
+            let name = match to {
+                Type::Object(n) | Type::Parameterized(n, _) | Type::Array(n) => n,
+                _ => return Err("unsupported bridge conversion".into()),
+            };
+            code.indexed(0xc0, pool.class(name), 0);
+        }
+    }
+    code.max_locals = slot;
+    let delta = target.ret.width() - target.parameter_slots() - 1;
+    if class.flags & INTERFACE != 0 {
+        let member = pool.interface_method(&class.name, &target.name, &target.descriptor());
+        code.invoke_interface(member, target.parameter_slots() as usize, delta)?;
+    } else {
+        let member = pool.method(&class.name, &target.name, &target.descriptor());
+        code.indexed(0xb6, member, delta);
+    }
+    let op = match &erased.ret {
+        Type::Void => 0xb1,
+        Type::Long => 0xad,
+        Type::Float => 0xae,
+        Type::Double => 0xaf,
+        t if t.reference() => 0xb0,
+        _ => 0xac,
+    };
+    code.op(op, -erased.ret.width());
+    let bridge = Method {
+        name: target.name.clone(),
+        flags: (target.flags & (PUBLIC | PROTECTED)) | 0x1040,
+        params: erased
+            .params
+            .iter()
+            .map(|(name, t)| {
+                (
+                    name.clone(),
+                    crate::classpath::value_type(&mut t.descriptor().as_str()).unwrap(),
+                )
+            })
+            .collect(),
+        ret: if erased.ret == Type::Void {
+            Type::Void
+        } else {
+            crate::classpath::value_type(&mut erased.ret.descriptor().as_str()).unwrap()
+        },
+        exceptions: erased.exceptions.clone(),
+        annotations: vec![],
+        parameter_annotations: vec![],
+        body: vec![],
+        binary_signature: None,
+        final_params: Default::default(),
+        overrides: false,
+    };
+    pool.add_synthetic(bridge, code);
     Ok(())
 }

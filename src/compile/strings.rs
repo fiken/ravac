@@ -195,7 +195,7 @@ impl Context<'_, '_> {
         self.code.op(0x59, 1);
         self.code
             .indexed(0xb7, self.pool.method(BUILDER, "<init>", "()V"), -1);
-        if *first == Type::Long {
+        if first.width() == 2 {
             self.code.op(0x5b, 1);
             self.code.op(0x57, -1);
         } else {
@@ -206,6 +206,8 @@ impl Context<'_, '_> {
 
     fn append_string(&mut self, value: &Type) -> Result<()> {
         let ty = match value {
+            Type::Float => "F",
+            Type::Double => "D",
             Type::Long => "J",
             Type::Char => "C",
             Type::Short | Type::Int => "I",
