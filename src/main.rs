@@ -2,6 +2,7 @@ mod annotation;
 mod classfile;
 mod classpath;
 mod compile;
+mod signature;
 mod syntax;
 
 use std::{
@@ -58,7 +59,12 @@ fn run() -> Result<()> {
     let libraries = classpath::Classes::new(paths);
     let texts = inputs
         .iter()
-        .map(|p| fs::read_to_string(p).map_err(|err| format!("{}: {err}", p.display())))
+        .map(|p| {
+            fs::read_to_string(p)
+                .map_err(|e| e.to_string())
+                .and_then(syntax::unicode::translate)
+                .map_err(|err| format!("{}: {err}", p.display()))
+        })
         .collect::<Result<Vec<_>>>()?;
     let sources = texts
         .iter()

@@ -423,7 +423,7 @@ fn decode(bytes: &[u8], expected: &str) -> Result<Class> {
                 if attr == "AnnotationDefault" {
                     has_default = true;
                 }
-                if is_method && attr == "Signature" {
+                if attr == "Signature" {
                     binary_signature = Some(text(&pool, Reader(data).u2()?)?.into_owned());
                 } else if is_method && attr == "Exceptions" {
                     let mut list = Reader(data);
@@ -474,6 +474,13 @@ fn decode(bytes: &[u8], expected: &str) -> Result<Class> {
                 if let Some(ty) = value_type(&mut rest)
                     && rest.is_empty()
                 {
+                    let ty = binary_signature
+                        .as_deref()
+                        .and_then(|mut sig| {
+                            crate::signature::ty(&mut sig, &Default::default())
+                                .filter(|t| sig.is_empty() && t.descriptor() == ty.descriptor())
+                        })
+                        .unwrap_or(ty);
                     class.fields.push(Field {
                         initializer: None,
                         annotations: vec![],

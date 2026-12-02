@@ -1373,3 +1373,22 @@ fn bridges_dispatch_through_generic_and_parent_descriptors() {
         assert_eq!(execute(&out).stdout, b"true\n7\ntrue\n");
     }
 }
+
+#[test]
+fn static_and_unbound_references_work_with_unicode_names_and_arrays() {
+    let src = r#"package demo;
+        import java.util.Arrays; import java.util.Objects; import java.util.List;
+        public class Main {
+            static String lengst(String a, String b) { return a.length() > b.length() ? a : b; }
+            public static void main(String[] args) {
+                String[] søk = new String[] { null, "små", "\u00d8re!", };
+                List<String> ord = Arrays.asList(søk);
+                System.out.println(ord.stream().filter(Objects::nonNull).reduce("", Main::lengst));
+                System.out.println(ord.stream().filter(Objects::nonNull).map(String::trim).count());
+            }
+        }"#;
+    assert_eq!(
+        compare_program("unicode-references", src),
+        "Øre!\n2\n".as_bytes()
+    );
+}

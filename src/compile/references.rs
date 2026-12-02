@@ -188,23 +188,32 @@ impl<'a> Context<'a, '_> {
     }
     fn referenced_method(
         &self,
-        capture: &Type,
+        owner_type: &Type,
         name: &str,
         params: &[Type],
+        qualified: bool,
     ) -> Result<calls::Candidate<'a>> {
-        let receiver = self.object(capture.clone())?;
-        let methods = self.candidates(receiver, Some(capture), name, params.len())?;
+        let owner = self.object(owner_type.clone())?;
+        let mut possibilities = vec![(qualified, params)];
+        if qualified
+            && let Some((first, rest)) = params.split_first()
+            && assignable(self.classes, first, owner_type)?
+        {
+            possibilities.push((false, rest));
+        }
         let mut found = None;
-        for method in methods {
-            if method.flags & STATIC != 0 || method.params.len() != params.len() {
-                continue;
-            }
-            let mut valid = true;
-            for (arg, param) in params.iter().zip(&method.params) {
-                valid &= assignable(self.classes, arg, param)?;
-            }
-            if valid && found.replace(method).is_some() {
-                return Err(format!("overloaded method reference {name} is unsupported"));
+        for (is_static, args) in possibilities {
+            for method in self.lookup_candidates(owner, Some(owner_type), name, args.len())? {
+                if (method.flags & STATIC != 0) != is_static || method.params.len() != args.len() {
+                    continue;
+                }
+                let mut valid = true;
+                for (arg, param) in args.iter().zip(&method.params) {
+                    valid &= assignable(self.classes, arg, param)?;
+                }
+                if valid && found.replace(method).is_some() {
+                    return Err(format!("overloaded method reference {name} is unsupported"));
+                }
             }
         }
         let method = found.ok_or_else(|| format!("no compatible method reference {name}"))?;
@@ -225,15 +234,18 @@ impl<'a> Context<'a, '_> {
         };
         let (_, params, _) = self.functional_signature(&initial.parameter)?;
         let output = match arg {
-            Expr::BoundReference(base, name) => {
+            Expr::MethodReference(base, name) => {
+                let qualifier = self.class_qualifier(base)?;
                 let capture = match base.as_ref() {
+                    _ if let Some(owner) = qualifier => Type::Object(owner.name.clone()),
                     Expr::Name(n) if let Some((_, ty)) = self.slot(n) => ty,
                     Expr::ClassLiteral(ty) => {
                         Type::Parameterized("java/lang/Class".into(), vec![ty.clone()])
                     }
                     _ => return Ok(()),
                 };
-                self.referenced_method(&capture, name, &params)?.result
+                self.referenced_method(&capture, name, &params, qualifier.is_some())?
+                    .result
             }
             Expr::Lambda(lambda) => match &lambda.body {
                 LambdaBody::Value(e) if let Expr::New(name, _, false) = e.as_ref() => {
@@ -256,11 +268,21 @@ impl<'a> Context<'a, '_> {
         Ok(())
     }
 
-    pub(super) fn bound_reference(&mut self, base: &Expr, name: &str, target: &Type) -> Result<()> {
+    pub(super) fn method_reference(
+        &mut self,
+        base: &Expr,
+        name: &str,
+        target: &Type,
+    ) -> Result<()> {
         let (sam, params, result) = self.functional_signature(target)?;
-        let capture = self.expr(base)?;
-        let receiver = self.object(capture.clone())?;
-        let method = self.referenced_method(&capture, name, &params)?;
+        let qualifier = self.class_qualifier(base)?;
+        let owner_type = if let Some(owner) = qualifier {
+            Type::Object(owner.name.clone())
+        } else {
+            self.expr(base)?
+        };
+        let receiver = self.object(owner_type.clone())?;
+        let method = self.referenced_method(&owner_type, name, &params, qualifier.is_some())?;
         if result != Type::Void {
             expect(self.classes, &method.result, &result)?;
         }
@@ -280,34 +302,40 @@ impl<'a> Context<'a, '_> {
                 ));
             }
         }
-        self.code.op(0x59, 1);
-        let check = self.pool.method(
-            "java/util/Objects",
-            "requireNonNull",
-            "(Ljava/lang/Object;)Ljava/lang/Object;",
-        );
-        self.code.indexed(0xb8, check, 0);
-        self.code.op(0x57, -1);
+        let mut captures = vec![];
+        if qualifier.is_none() {
+            self.code.op(0x59, 1);
+            let check = self.pool.method(
+                "java/util/Objects",
+                "requireNonNull",
+                "(Ljava/lang/Object;)Ljava/lang/Object;",
+            );
+            self.code.indexed(0xb8, check, 0);
+            self.code.op(0x57, -1);
+            captures.push(owner_type);
+        }
+        let is_static = method.flags & STATIC != 0;
         let implementation = if receiver.flags & INTERFACE != 0 {
             (
-                9,
+                if is_static { 6 } else { 9 },
                 self.pool
                     .interface_method(&receiver.name, name, &method.descriptor()),
             )
         } else {
             (
-                5,
+                if is_static { 6 } else { 5 },
                 self.pool.method(&receiver.name, name, &method.descriptor()),
             )
         };
         let index = self.pool.lambda_factory(
             &sam.name,
-            &descriptor(&[capture], target),
+            &descriptor(&captures, target),
             &sam.descriptor(),
             implementation,
             &descriptor(&params, &result),
         )?;
-        self.code.invoke_dynamic(index, 0);
+        self.code
+            .invoke_dynamic(index, i32::from(captures.is_empty()));
         Ok(())
     }
 }

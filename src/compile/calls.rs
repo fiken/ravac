@@ -32,6 +32,22 @@ impl<'a> Context<'a, '_> {
         name: &str,
         arity: usize,
     ) -> Result<Vec<Candidate<'a>>> {
+        let methods = self.lookup_candidates(owner, receiver, name, arity)?;
+        if methods.is_empty() {
+            return Err(format!(
+                "no method '{}.{name}' with {arity} supported parameters",
+                owner.name
+            ));
+        }
+        Ok(methods)
+    }
+    pub(super) fn lookup_candidates(
+        &self,
+        owner: &'a Class,
+        receiver: Option<&Type>,
+        name: &str,
+        arity: usize,
+    ) -> Result<Vec<Candidate<'a>>> {
         let mut owners = vec![owner];
         if name != "<init>" {
             let supers = self.classes.superclasses(&owner.name)?;
@@ -83,12 +99,6 @@ impl<'a> Context<'a, '_> {
                 }
             }
         }
-        if methods.is_empty() {
-            return Err(format!(
-                "no method '{}.{name}' with {arity} supported parameters",
-                owner.name
-            ));
-        }
         Ok(methods)
     }
     pub(super) fn select<'m>(
@@ -101,7 +111,7 @@ impl<'a> Context<'a, '_> {
         let mut actual = vec![];
         let mut code = vec![];
         for (index, arg) in args.iter().enumerate() {
-            let ty = if matches!(arg, Expr::BoundReference(..) | Expr::Lambda(_)) {
+            let ty = if matches!(arg, Expr::MethodReference(..) | Expr::Lambda(_)) {
                 let param = methods[0]
                     .params
                     .get(index)
@@ -234,19 +244,7 @@ impl<'a> Context<'a, '_> {
             self.code.integer(i as i32, self.pool);
             self.code.append_expression(code)?;
             self.convert(ty, &element)?;
-            self.code.op(
-                match element {
-                    Type::Int => 0x4f,
-                    Type::Char => 0x55,
-                    Type::Short => 0x56,
-                    Type::Float => 0x51,
-                    Type::Double => 0x52,
-                    Type::Long => 0x50,
-                    Type::Boolean => 0x54,
-                    _ => 0x53,
-                },
-                -2 - element.width(),
-            );
+            self.code.array_store(&element);
         }
         Ok(())
     }

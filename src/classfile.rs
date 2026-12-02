@@ -248,6 +248,21 @@ impl Code {
         self.op(opcode, delta);
         u2(&mut self.bytes, index);
     }
+    pub fn array_store(&mut self, element: &Type) {
+        self.op(
+            match element {
+                Type::Int => 0x4f,
+                Type::Char => 0x55,
+                Type::Short => 0x56,
+                Type::Float => 0x51,
+                Type::Double => 0x52,
+                Type::Long => 0x50,
+                Type::Boolean => 0x54,
+                _ => 0x53,
+            },
+            -2 - element.width(),
+        );
+    }
     pub fn new_array(&mut self, descriptor: &str, pool: &mut Pool) -> Result<()> {
         let element = descriptor
             .strip_prefix('[')

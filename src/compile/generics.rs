@@ -1,60 +1,16 @@
 use super::*;
 
-type Bindings<'a> = HashMap<&'a str, Type>;
-
-fn ty(s: &mut &str, bindings: &Bindings<'_>) -> Option<Type> {
-    if let Some(rest) = s.strip_prefix('+') {
-        *s = rest;
-        return Some(Type::Extends(Box::new(ty(s, bindings)?)));
-    }
-    if let Some(rest) = s.strip_prefix('-') {
-        *s = rest;
-        return Some(Type::Super(Box::new(ty(s, bindings)?)));
-    }
-    if let Some(rest) = s.strip_prefix('*') {
-        *s = rest;
-        return Some(Type::Wildcard);
-    }
-    if let Some(rest) = s.strip_prefix('T') {
-        let (name, tail) = rest.split_once(';')?;
-        *s = tail;
-        return bindings.get(name).cloned();
-    }
-    if let Some(rest) = s.strip_prefix('[') {
-        *s = rest;
-        return Some(Type::Array(format!("[{}", ty(s, bindings)?.descriptor())));
-    }
-    if let Some(rest) = s.strip_prefix('L') {
-        let end = rest.find(['<', ';'])?;
-        let name = rest[..end].to_owned();
-        *s = &rest[end..];
-        let mut args = vec![];
-        if let Some(tail) = s.strip_prefix('<') {
-            *s = tail;
-            while !s.starts_with('>') {
-                args.push(ty(s, bindings)?);
-            }
-            *s = &s[1..];
-        }
-        *s = s.strip_prefix(';')?;
-        return Some(if args.is_empty() {
-            Type::Object(name)
-        } else {
-            Type::Parameterized(name, args)
-        });
-    }
-    if let Some(tail) = s.strip_prefix('V') {
-        *s = tail;
-        return Some(Type::Void);
-    }
-    crate::classpath::value_type(s)
-}
+use crate::signature::{Bindings, formals, ty};
 
 fn bindings<'a>(class: &'a Class, actual: &Type) -> Bindings<'a> {
     if let Type::Parameterized(_, args) = actual
-        && let Ok((names, _)) = unbounded_parameters(class)
+        && let Some((parameters, _)) = class.signature.as_deref().and_then(formals)
     {
-        return names.into_iter().zip(args.iter().cloned()).collect();
+        return parameters
+            .into_iter()
+            .map(|(name, _)| name)
+            .zip(args.iter().cloned())
+            .collect();
     }
     Bindings::new()
 }
@@ -76,7 +32,7 @@ pub(super) fn as_super(classes: &Classes<'_>, actual: &Type, target: &str) -> Re
         let vars = bindings(class, &t);
         let mut sig = class.signature.as_deref().unwrap_or("");
         if sig.starts_with('<') {
-            sig = unbounded_parameters(class).map_or("", |(_, s)| s);
+            sig = formals(sig).map_or("", |(_, tail)| tail);
         }
         let mut parents = HashMap::new();
         while let Some(parent) = ty(&mut sig, &vars) {
@@ -185,7 +141,7 @@ pub(super) fn from_target(
     }
     let mut params = vec![];
     for arg in args {
-        if matches!(arg, Expr::BoundReference(..))
+        if matches!(arg, Expr::MethodReference(..))
             && let Some(rest) = parameters.strip_prefix('L')
         {
             let (name, inner) = rest.split_once('<')?;

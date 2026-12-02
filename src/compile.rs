@@ -13,25 +13,6 @@ pub use strings::resolve_constants;
 use crate::classfile::{self, Code, Pool};
 use crate::syntax::*;
 
-fn unbounded_parameters(class: &Class) -> Result<(Vec<&str>, &str)> {
-    let (formals, supers) = class
-        .signature
-        .as_deref()
-        .and_then(|s| s.strip_prefix('<'))
-        .and_then(|s| s.split_once('>'))
-        .ok_or_else(|| format!("{} has no supported type parameters", class.name))?;
-    let mut rest = formals;
-    let mut names = vec![];
-    while !rest.is_empty() {
-        let (name, tail) = rest.split_once(':').ok_or("invalid generic signature")?;
-        rest = tail
-            .strip_prefix("Ljava/lang/Object;")
-            .ok_or("bounded type parameters are unsupported")?;
-        names.push(name);
-    }
-    Ok((names, supers))
-}
-
 fn check_type(ty: &Type, classes: &Classes<'_>) -> Result<()> {
     if let Type::Array(descriptor) = ty
         && let Some(name) = descriptor
@@ -43,12 +24,30 @@ fn check_type(ty: &Type, classes: &Classes<'_>) -> Result<()> {
         classes.get(name)?;
     }
     if let Type::Parameterized(name, args) = ty {
-        let (formals, _) = unbounded_parameters(classes.get(name)?)?;
+        let (formals, _) = classes
+            .get(name)?
+            .signature
+            .as_deref()
+            .and_then(crate::signature::formals)
+            .ok_or_else(|| format!("{name} has no supported type parameters"))?;
         if formals.len() != args.len() {
             return Err(format!("wrong type argument count for {name}"));
         }
-        for arg in args {
+        let bindings = formals
+            .iter()
+            .map(|(n, _)| *n)
+            .zip(args.iter().cloned())
+            .collect();
+        for ((_, bounds), arg) in formals.iter().zip(args) {
             check_type(arg, classes)?;
+            if matches!(arg, Type::Wildcard | Type::Extends(_) | Type::Super(_)) {
+                continue;
+            }
+            for sig in bounds {
+                let limit = crate::signature::ty(&mut &**sig, &bindings)
+                    .ok_or("unsupported type parameter bound")?;
+                expect(classes, arg, &limit)?;
+            }
         }
     }
     if let Type::Object(name) = ty
@@ -292,7 +291,7 @@ impl<'a, 'p> Context<'a, 'p> {
             self.load_this()?;
             let parent = self.class.parent.as_deref().unwrap();
             let delegating = matches!(body.first(), Some(Stmt::This(_)));
-            if self.class.flags & ENUM != 0 {
+            if self.class.flags & ENUM != 0 && !delegating {
                 self.code.local(0x19, 1, 1)?;
                 self.code.local(0x15, 2, 1)?;
                 let init = self.pool.method(parent, "<init>", "(Ljava/lang/String;I)V");
@@ -420,8 +419,8 @@ impl<'a, 'p> Context<'a, 'p> {
         if let Expr::Lambda(lambda) = expr {
             return self.lambda(lambda, ty);
         }
-        if let Expr::BoundReference(base, name) = expr {
-            return self.bound_reference(base, name, ty);
+        if let Expr::MethodReference(base, name) = expr {
+            return self.method_reference(base, name, ty);
         }
         let actual = if let Expr::Call(receiver, name, args) = expr {
             self.target_call(receiver.as_deref(), name, args, Some(ty))?
@@ -722,7 +721,7 @@ impl<'a, 'p> Context<'a, 'p> {
             }
         };
         let mut candidates = self.candidates(owner, receiver_type.as_ref(), name, args.len())?;
-        if let [arg @ (Expr::BoundReference(..) | Expr::Lambda(_))] = args
+        if let [arg @ (Expr::MethodReference(..) | Expr::Lambda(_))] = args
             && let [candidate] = candidates.as_mut_slice()
         {
             self.infer_callback(candidate, receiver_type.as_ref(), arg)?;
@@ -813,6 +812,23 @@ impl<'a, 'p> Context<'a, 'p> {
     }
     fn expr(&mut self, expr: &Expr) -> Result<Type> {
         match expr {
+            Expr::ArrayInit(ty, values) => {
+                let Type::Array(desc) = ty else {
+                    return Err("expected an array".into());
+                };
+                let element = crate::classpath::value_type(&mut &desc[1..])
+                    .ok_or("unsupported array element")?;
+                check_type(ty, self.classes)?;
+                self.code.integer(values.len() as i32, self.pool);
+                self.code.new_array(desc, self.pool)?;
+                for (index, v) in values.iter().enumerate() {
+                    self.code.op(0x59, 1);
+                    self.code.integer(index as i32, self.pool);
+                    self.checked_expr(v, &element)?;
+                    self.code.array_store(&element);
+                }
+                Ok(ty.clone())
+            }
             Expr::ClassLiteral(ty) => {
                 let name = match ty {
                     Type::Object(name) | Type::Array(name) => name,
@@ -843,7 +859,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     return Err("expected reference cast".into());
                 };
                 check_type(ty, self.classes)?;
-                if matches!(value.as_ref(), Expr::BoundReference(..) | Expr::Lambda(_)) {
+                if matches!(value.as_ref(), Expr::MethodReference(..) | Expr::Lambda(_)) {
                     self.checked_expr(value, ty)?;
                     return Ok(ty.clone());
                 }
@@ -913,7 +929,7 @@ impl<'a, 'p> Context<'a, 'p> {
             Expr::New(name, args, false) => Ok(Type::Object(self.construct(name, args, false)?)),
             Expr::New(_, _, true) => Err("diamond requires a target type".into()),
             Expr::Call(receiver, name, args) => self.call(receiver.as_deref(), name, args),
-            Expr::Lambda(_) | Expr::BoundReference(..) => {
+            Expr::Lambda(_) | Expr::MethodReference(..) => {
                 Err("method reference requires a target interface".into())
             }
             Expr::Conditional(..) => Err("conditional expression requires a target type".into()),

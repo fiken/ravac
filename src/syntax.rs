@@ -1,5 +1,6 @@
 mod enums;
 mod numbers;
+pub(crate) mod unicode;
 use crate::annotation::{Annotation, Definition, Value};
 use std::collections::{HashMap, HashSet};
 
@@ -264,7 +265,8 @@ pub enum Expr {
     Double(f64),
     Char(u16),
     Lambda(Lambda),
-    BoundReference(Box<Expr>, String),
+    ArrayInit(Type, Vec<Expr>),
+    MethodReference(Box<Expr>, String),
     Conditional(Box<Expr>, Box<Expr>, Box<Expr>),
     InstanceOf(Box<Expr>, Type),
     Increment(String, bool, bool),
@@ -302,10 +304,10 @@ pub enum Compare {
 }
 
 fn identifier(word: &str) -> bool {
-    let Some(first) = word.as_bytes().first() else {
+    let Some(first) = word.chars().next() else {
         return false;
     };
-    if !(first.is_ascii_alphabetic() || matches!(first, b'_' | b'$')) {
+    if !(first.is_alphabetic() || matches!(first, '_' | '$')) {
         return false;
     }
     !matches!(
@@ -375,9 +377,6 @@ fn identifier(word: &str) -> bool {
 fn tokens(source: &str) -> Result<Vec<(usize, &str)>> {
     let mut result = Vec::new();
     let mut i = 0;
-    if source.contains("\\u") {
-        return Err("Java Unicode escapes are unsupported".into());
-    }
     while i < source.len() {
         let tail = &source[i..];
         let byte = tail.as_bytes()[0];
@@ -413,10 +412,13 @@ fn tokens(source: &str) -> Result<Vec<(usize, &str)>> {
             || byte == b'.' && tail.as_bytes().get(1).is_some_and(u8::is_ascii_digit)
         {
             numbers::length(tail)
-        } else if byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'$') {
-            tail.bytes()
-                .take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'$'))
-                .count()
+        } else if byte.is_ascii_alphabetic()
+            || matches!(byte, b'_' | b'$')
+            || !byte.is_ascii() && tail.chars().next().is_some_and(char::is_alphabetic)
+        {
+            tail.char_indices()
+                .find(|(_, c)| !(c.is_alphanumeric() || matches!(c, '_' | '$')))
+                .map_or(tail.len(), |(i, _)| i)
         } else if tail.starts_with("...") {
             3
         } else if ["==", "!=", "<=", ">=", "++", "--", "&&", "||", "::", "->"]
@@ -1310,6 +1312,28 @@ impl<'a> Parser<'a> {
         self.need(";")?;
         Ok(stmt)
     }
+    fn array_initializer(&mut self, ty: Type) -> Result<Expr> {
+        let Type::Array(desc) = &ty else {
+            return Err("expected an array type".into());
+        };
+        let element =
+            crate::classpath::value_type(&mut &desc[1..]).ok_or("unsupported array element")?;
+        self.need("{")?;
+        let mut values = vec![];
+        while !self.take("}") {
+            let value = if self.peek() == "{" {
+                self.array_initializer(element.clone())?
+            } else {
+                self.expr(0)?
+            };
+            values.push(value);
+            if self.take("}") {
+                break;
+            }
+            self.need(",")?;
+        }
+        Ok(Expr::ArrayInit(ty, values))
+    }
     fn args(&mut self) -> Result<Vec<Expr>> {
         self.need("(")?;
         let mut args = vec![];
@@ -1449,12 +1473,17 @@ impl<'a> Parser<'a> {
         } else if self.take("null") {
             Expr::Null
         } else if self.take("new") {
-            let name = self.type_name()?;
-            let diamond = self.take("<");
-            if diamond {
-                self.need(">")?;
+            if self.words[self.end_of_name()].1 == "[" {
+                let ty = self.ty()?;
+                self.array_initializer(ty)?
+            } else {
+                let name = self.type_name()?;
+                let diamond = self.take("<");
+                if diamond {
+                    self.need(">")?;
+                }
+                Expr::New(name, self.args()?, diamond)
             }
-            Expr::New(name, self.args()?, diamond)
         } else if self
             .words
             .get(self.pos + 1)
@@ -1503,7 +1532,7 @@ impl<'a> Parser<'a> {
             };
         }
         if self.take("::") {
-            expr = Expr::BoundReference(Box::new(expr), self.name()?);
+            expr = Expr::MethodReference(Box::new(expr), self.name()?);
         }
         if matches!(self.peek(), "++" | "--") {
             let Expr::Name(name) = expr else {

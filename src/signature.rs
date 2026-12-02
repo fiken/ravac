@@ -1,0 +1,89 @@
+use crate::syntax::Type;
+use std::collections::HashMap;
+
+pub(crate) type Bindings<'a> = HashMap<&'a str, Type>;
+
+pub(crate) fn ty(s: &mut &str, bindings: &Bindings<'_>) -> Option<Type> {
+    if let Some(rest) = s.strip_prefix('+') {
+        *s = rest;
+        return Some(Type::Extends(Box::new(ty(s, bindings)?)));
+    }
+    if let Some(rest) = s.strip_prefix('-') {
+        *s = rest;
+        return Some(Type::Super(Box::new(ty(s, bindings)?)));
+    }
+    if let Some(rest) = s.strip_prefix('*') {
+        *s = rest;
+        return Some(Type::Wildcard);
+    }
+    if let Some(rest) = s.strip_prefix('T') {
+        let (name, tail) = rest.split_once(';')?;
+        *s = tail;
+        return bindings.get(name).cloned();
+    }
+    if let Some(rest) = s.strip_prefix('[') {
+        *s = rest;
+        return Some(Type::Array(format!("[{}", ty(s, bindings)?.descriptor())));
+    }
+    if let Some(rest) = s.strip_prefix('L') {
+        let end = rest.find(['<', ';'])?;
+        let name = rest[..end].to_owned();
+        *s = &rest[end..];
+        let mut args = vec![];
+        if let Some(tail) = s.strip_prefix('<') {
+            *s = tail;
+            while !s.starts_with('>') {
+                args.push(ty(s, bindings)?);
+            }
+            *s = &s[1..];
+        }
+        *s = s.strip_prefix(';')?;
+        return Some(if args.is_empty() {
+            Type::Object(name)
+        } else {
+            Type::Parameterized(name, args)
+        });
+    }
+    if let Some(tail) = s.strip_prefix('V') {
+        *s = tail;
+        return Some(Type::Void);
+    }
+    crate::classpath::value_type(s)
+}
+
+fn bound<'a>(rest: &mut &'a str) -> Option<&'a str> {
+    let text = *rest;
+    let mut depth = 0usize;
+    for (i, b) in text.bytes().enumerate() {
+        match b {
+            b'<' => depth += 1,
+            b'>' => depth = depth.checked_sub(1)?,
+            b';' if depth == 0 => {
+                *rest = &text[i + 1..];
+                return Some(&text[..=i]);
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+type Formals<'a> = (Vec<(&'a str, Vec<&'a str>)>, &'a str);
+pub(crate) fn formals(signature: &str) -> Option<Formals<'_>> {
+    let mut rest = signature.strip_prefix('<')?;
+    let mut parameters = vec![];
+    while !rest.starts_with('>') {
+        let (name, tail) = rest.split_once(':')?;
+        rest = tail;
+        let mut bounds = vec![];
+        if !rest.starts_with(':') {
+            bounds.push(bound(&mut rest)?);
+        }
+        while let Some(tail) = rest.strip_prefix(':') {
+            rest = tail;
+            bounds.push(bound(&mut rest)?);
+        }
+        parameters.push((name, bounds));
+    }
+    Some((parameters, &rest[1..]))
+}

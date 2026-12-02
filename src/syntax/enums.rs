@@ -70,7 +70,13 @@ pub(super) fn lower(
             if m.flags & (PUBLIC | PROTECTED) != 0 {
                 return Err("enum constructors must be private".into());
             }
-            m.flags = PRIVATE;
+            m.flags = PRIVATE | (m.flags & VARARGS);
+            if let Some(Stmt::This(args)) = m.body.first_mut() {
+                args.splice(
+                    0..0,
+                    [Expr::Name("<name>".into()), Expr::Name("<ordinal>".into())],
+                );
+            }
             m.params.splice(
                 0..0,
                 [
