@@ -7,6 +7,7 @@ pub type Classes<'a> = HashMap<&'a str, &'a Class>;
 
 fn check_type(ty: &Type, classes: &Classes<'_>) -> Result<()> {
     if let Type::Object(name) = ty
+        && name != "java/lang/String"
         && !classes.contains_key(name.as_str())
     {
         return Err(format!("unknown class '{name}'"));
@@ -175,14 +176,21 @@ impl<'a> Context<'a, '_> {
             && name == "println"
         {
             let [arg] = args else {
-                return Err("println expects one int".into());
+                return Err("println expects one argument".into());
             };
             let out = self
                 .pool
                 .field("java/lang/System", "out", "Ljava/io/PrintStream;");
             self.code.indexed(0xb2, out, 1);
-            self.checked_expr(arg, &Type::Int)?;
-            let println = self.pool.method("java/io/PrintStream", "println", "(I)V");
+            let ty = self.expr(arg)?;
+            let descriptor = match ty {
+                Type::Int => "(I)V",
+                Type::Object(s) if s == "java/lang/String" => "(Ljava/lang/String;)V",
+                _ => return Err("unsupported println argument type".into()),
+            };
+            let println = self
+                .pool
+                .method("java/io/PrintStream", "println", descriptor);
             self.code.indexed(0xb6, println, -2);
             return Ok(Type::Void);
         }
@@ -218,6 +226,11 @@ impl<'a> Context<'a, '_> {
             Expr::Int(value) => {
                 self.code.integer(*value, self.pool);
                 Ok(Type::Int)
+            }
+            Expr::String(value) => {
+                let constant = self.pool.string(value);
+                self.code.indexed(0x13, constant, 1);
+                Ok(Type::Object("java/lang/String".into()))
             }
             Expr::This => self.load_this(),
             Expr::Name(name) => {

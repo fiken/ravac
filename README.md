@@ -13,12 +13,19 @@ Programmet skriver `18` og `5` på hver sin linje. `Main` oppretter en `Worker` 
 ## Språkstøtte
 
 - Klasser i samme pakke, instansfelt, konstruktører med implisitt `super()`, statiske metoder og instansmetoder.
-- `int`, referanser til innsendte klasser, `void` og `String[]` i eksempelvis `main`.
+- `int`, referanser til innsendte klasser, `void` og `String`/`String[]` i eksempelvis `main`.
 - Initialiserte lokale variabler, tilordning, heltallsaritmetikk, `return` og `if`/`else` med heltallssammenligning.
-- Standardbibliotekkallet `System.out.println(int)` er innebygd. Importer, eksterne JAR-er, arv, overlasting og generics ligger utenfor denne versjonen.
+- Standardbibliotekkallet `System.out.println` støtter heltall og strenger. Importer, eksterne JAR-er, arv, overlasting og generics ligger utenfor denne versjonen.
 
 ## Verifisering
 
 Kjør `cargo test` med JDK 21 eller nyere på `PATH`, eller sett `JAVA_HOME`. Integrasjonstesten sammenligner standardutdata med `javac --release 21`, kjører begge programmene med `java -Xverify:all` og prøver begge rekkefølger på kildefilene.
 
 [Referansemåling for kompileringstid](bench/README.md)
+
+## Delmål
+
+1. Kompiler en uendret produksjonsklasse fra den låste commons-asic-revisjonen og kjør den sammen med de eksisterende testene.
+2. Les klassesignaturer fra JDK og modulens classpath. Bygg de genererte JAXB-typene med korrekte annotasjoner og generiske signaturer.
+3. Bygg alle produksjonsklassene fra kilde med ravac og kjør hele commons-asic-testsuiten på en ren byggemappe.
+5. Mål rene og inkrementelle bygg mot referansen, profiler flaskehalsene og verifiser resultat og tester etter hver optimalisering.

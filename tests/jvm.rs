@@ -114,3 +114,43 @@ fn failed_type_check_leaves_previous_output_intact() {
     );
     assert_eq!(old, fs::read(out.join("A.class")).unwrap());
 }
+
+fn compare_program(name: &str, source: &str) -> Vec<u8> {
+    let workspace = Workspace::new(name);
+    let file = workspace.0.join("Main.java");
+    fs::write(&file, source).unwrap();
+    let ours = workspace.0.join("ours");
+    let reference = workspace.0.join("reference");
+    fs::create_dir(&reference).unwrap();
+    success(
+        jdk("javac")
+            .args(["--release", "21", "-d"])
+            .arg(&reference)
+            .arg(&file),
+    );
+    success(
+        Command::new(env!("CARGO_BIN_EXE_ravac"))
+            .arg("-d")
+            .arg(&ours)
+            .arg(&file),
+    );
+    let output = execute(&ours).stdout;
+    assert_eq!(output, execute(&reference).stdout);
+    output
+}
+
+#[test]
+fn string_literals_use_jvm_modified_utf8() {
+    let source = r#"package demo;
+        class Main {
+            static String echo(String value) { return value; }
+            public static void main(String[] args) {
+                String text = echo("Blå 🌱\n\"ok\"");
+                System.out.println(text);
+            }
+        }"#;
+    assert_eq!(
+        compare_program("strings", source),
+        "Blå 🌱\n\"ok\"\n".as_bytes()
+    );
+}

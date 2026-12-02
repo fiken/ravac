@@ -23,6 +23,7 @@ enum Constant {
     Utf8(String),
     Int(i32),
     Class(u16),
+    String(u16),
     NameType(u16, u16),
     Field(u16, u16),
     Method(u16, u16),
@@ -52,6 +53,10 @@ impl Pool {
         let index = self.utf(name);
         self.add(Constant::Class(index))
     }
+    pub fn string(&mut self, value: &str) -> u16 {
+        let index = self.utf(value);
+        self.add(Constant::String(index))
+    }
     pub fn int(&mut self, value: i32) -> u16 {
         self.add(Constant::Int(value))
     }
@@ -74,17 +79,36 @@ impl Pool {
         for item in &self.items {
             match item {
                 Constant::Utf8(s) => {
-                    // The frontend accepts only ASCII names and descriptors.
                     out.push(1);
-                    count(out, s.len())?;
-                    out.extend(s.as_bytes());
+                    let length = out.len();
+                    u2(out, 0);
+                    for unit in s.encode_utf16() {
+                        match unit {
+                            1..=0x7f => out.push(unit as u8),
+                            0..=0x7ff => {
+                                out.extend([(0xc0 | (unit >> 6)) as u8, (0x80 | (unit & 63)) as u8])
+                            }
+                            _ => out.extend([
+                                (0xe0 | (unit >> 12)) as u8,
+                                (0x80 | ((unit >> 6) & 63)) as u8,
+                                (0x80 | (unit & 63)) as u8,
+                            ]),
+                        }
+                    }
+                    let n = u16::try_from(out.len() - length - 2)
+                        .map_err(|_| "string exceeds JVM UTF-8 size limit")?;
+                    out[length..length + 2].copy_from_slice(&n.to_be_bytes());
                 }
                 Constant::Int(v) => {
                     out.push(3);
                     out.extend(v.to_be_bytes());
                 }
-                Constant::Class(i) => {
-                    out.push(7);
+                Constant::Class(i) | Constant::String(i) => {
+                    out.push(if matches!(item, Constant::Class(_)) {
+                        7
+                    } else {
+                        8
+                    });
                     u2(out, *i);
                 }
                 Constant::Field(a, b) | Constant::Method(a, b) | Constant::NameType(a, b) => {

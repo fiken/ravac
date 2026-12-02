@@ -73,6 +73,7 @@ pub enum Stmt {
 
 pub enum Expr {
     Int(i32),
+    String(String),
     Name(String),
     This,
     New(String, Vec<Expr>),
@@ -183,7 +184,23 @@ fn tokens(source: &str) -> Result<Vec<(usize, &str)>> {
             i += 4 + comment.find("*/").ok_or("unterminated comment")?;
             continue;
         }
-        let len = if byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'$') {
+        let len = if byte == b'"' {
+            let mut content = tail[1..].char_indices();
+            loop {
+                match content.next() {
+                    Some((end, '"')) => break end + 2,
+                    Some((_, '\\')) => {
+                        if !matches!(content.next(), Some((_, ch)) if ch != '\r' && ch != '\n') {
+                            return Err(format!("unterminated string at byte {i}"));
+                        }
+                    }
+                    None | Some((_, '\r' | '\n')) => {
+                        return Err(format!("unterminated string at byte {i}"));
+                    }
+                    _ => {}
+                }
+            }
+        } else if byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'$') {
             tail.bytes()
                 .take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'$'))
                 .count()
@@ -257,7 +274,9 @@ impl<'a> Parser<'a> {
             return Ok(Type::Int);
         }
         if self.take("String") {
-            self.need("[")?;
+            if !self.take("[") {
+                return Ok(Type::Object("java/lang/String".into()));
+            }
             self.need("]")?;
             return Ok(Type::StringArray);
         }
@@ -465,6 +484,28 @@ impl<'a> Parser<'a> {
             let inside = self.expr(0)?;
             self.need(")")?;
             inside
+        } else if self.peek().starts_with('"') {
+            let token = self.peek();
+            let mut value = String::new();
+            let mut chars = token[1..token.len() - 1].chars();
+            while let Some(ch) = chars.next() {
+                value.push(if ch == '\\' {
+                    match chars.next() {
+                        Some('n') => '\n',
+                        Some('r') => '\r',
+                        Some('t') => '\t',
+                        Some('f') => '\x0c',
+                        Some('b') => '\x08',
+                        Some('s') => ' ',
+                        Some(ch @ ('"' | '\'' | '\\')) => ch,
+                        _ => return Err("unsupported string escape".into()),
+                    }
+                } else {
+                    ch
+                });
+            }
+            self.pos += 1;
+            Expr::String(value)
         } else if self.take("new") {
             Expr::New(self.name()?, self.args()?)
         } else if self.take("this") {
