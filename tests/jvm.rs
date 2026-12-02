@@ -1840,3 +1840,53 @@ fn annotated_record_components_propagate_to_their_applicable_targets() {
         );
     }
 }
+
+#[test]
+fn switch_expressions_match_javac_on_the_verified_jvm() {
+    let source = r#"package demo;
+    import java.time.DayOfWeek;
+    class Main {
+        static int calls;
+        static String next(String s) { calls++; return s; }
+        static int text(String s) {
+            return switch (next(s)) {
+                case "Aa", "BB" -> 7;
+                case null -> 8;
+                default -> { int n = s.length(); if (n > 3) yield n; yield -1; }
+            };
+        }
+        static long day(DayOfWeek day) {
+            return switch (day) {
+                case SATURDAY, SUNDAY -> 5000000000L;
+                case MONDAY -> throw new IllegalArgumentException("mandag");
+                case TUESDAY, WEDNESDAY, THURSDAY, FRIDAY -> 1;
+            };
+        }
+        static String object(Object o) {
+            return switch(o) {
+                case String s -> s.trim();
+                case Integer n -> n.toString();
+                case null, default -> "andre";
+            };
+        }
+        static int number(int i) {
+            return switch(i) {
+                case -3: case 4: yield 10;
+                default: yield switch(i + 1) { case 2 -> 42; default -> 0; };
+            };
+        }
+        public static void main(String[] args) {
+            System.out.println(text("Aa") + text("BB") + text(null) + text("longer") + text("a"));
+            System.out.println(calls);
+            System.out.println(day(DayOfWeek.SATURDAY));
+            try { day(null); } catch (NullPointerException e) { System.out.println("null"); }
+            try { day(DayOfWeek.MONDAY); } catch (IllegalArgumentException e) { System.out.println(e.getMessage()); }
+            System.out.println(object(" hi ") + object(8) + object(null));
+            System.out.println(number(1) + number(-3));
+        }
+    }"#;
+    assert_eq!(
+        compare_program("switch-expr", source),
+        b"27\n5\n5000000000\nnull\nmandag\nhi8andre\n52\n"
+    );
+}

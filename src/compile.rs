@@ -6,6 +6,7 @@ mod hierarchy;
 mod references;
 mod resources;
 mod strings;
+mod switches;
 mod updates;
 use crate::classpath::Classes;
 use std::collections::{HashMap, HashSet};
@@ -230,6 +231,7 @@ struct Context<'a, 'p> {
     before_super: bool,
     resources: Vec<resources::Cleanup>,
     loops: Vec<(usize, Vec<usize>)>,
+    yields: Vec<switches::YieldTarget>,
     catches: Vec<String>,
     final_catch_params: HashSet<String>,
     protected_writes: Vec<HashSet<String>>,
@@ -259,6 +261,7 @@ impl<'a, 'p> Context<'a, 'p> {
             before_super: false,
             resources: vec![],
             loops: vec![],
+            yields: vec![],
             catches: vec![],
             final_catch_params: HashSet::new(),
             protected_writes: vec![],
@@ -425,6 +428,9 @@ impl<'a, 'p> Context<'a, 'p> {
         Ok(Type::Object(self.class.name.clone()))
     }
     fn checked_expr(&mut self, expr: &Expr, ty: &Type) -> Result<()> {
+        if let Expr::Switch(s) = expr {
+            return self.switch_value(s, Some(ty)).map(|_| ());
+        }
         if let Expr::Conditional(condition, yes, no) = expr {
             return self
                 .conditional_value(condition, yes, no, Some(ty))
@@ -894,6 +900,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.code.new_array(&ty.descriptor(), self.pool)?;
                 Ok(ty.clone())
             }
+            Expr::Switch(s) => self.switch_value(s, None),
             Expr::ArrayInit(ty, values) => {
                 let Type::Array(desc) = ty else {
                     return Err("expected an array".into());
@@ -1200,7 +1207,11 @@ impl<'a, 'p> Context<'a, 'p> {
         let spill = field.flags & STATIC == 0
             && matches!(
                 rhs,
-                Expr::Conditional(..) | Expr::Compare(..) | Expr::And(..) | Expr::Or(..)
+                Expr::Switch(_)
+                    | Expr::Conditional(..)
+                    | Expr::Compare(..)
+                    | Expr::And(..)
+                    | Expr::Or(..)
             );
         if spill {
             let ty = Type::Object(owner.name.clone());
@@ -1572,7 +1583,11 @@ impl<'a, 'p> Context<'a, 'p> {
     fn statement(&mut self, stmt: &Stmt) -> Result<bool> {
         match stmt {
             Stmt::Resource(ty, name, init, body) => return self.resource(ty, name, init, body),
-            Stmt::Switch(selector, groups) => return self.enum_switch(selector, groups),
+            Stmt::Switch(s) => return self.switch_statement(s),
+            Stmt::Yield(expr) => {
+                self.emit_yield(expr)?;
+                return Ok(false);
+            }
             Stmt::Finally(body, cleanup) => return self.try_finally(body, cleanup),
             Stmt::Try(body, catches) => return self.try_catch(body, catches),
             Stmt::This(_) => return Err("this(...) must start a non-enum constructor".into()),
@@ -1668,6 +1683,13 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.assignment(lhs, rhs, false)?;
             }
             Stmt::Continue => {
+                if self
+                    .yields
+                    .last()
+                    .is_some_and(|t| self.loops.len() <= t.loop_depth)
+                {
+                    return Err("continue cannot exit a switch expression".into());
+                }
                 let Some((depth, jumps)) = self.loops.last_mut() else {
                     return Err("continue outside loop".into());
                 };
@@ -1695,6 +1717,9 @@ impl<'a, 'p> Context<'a, 'p> {
                 }
             }
             Stmt::Return(value) => {
+                if !self.yields.is_empty() {
+                    return Err("return cannot exit a switch expression".into());
+                }
                 if self.method.name == "<clinit>" {
                     return Err("return in static initializer".into());
                 }

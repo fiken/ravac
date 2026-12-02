@@ -3,7 +3,7 @@ use super::*;
 const BUILDER: &str = "java/lang/StringBuilder";
 const STRING: &str = "java/lang/String";
 
-enum Constant {
+pub(super) enum Constant {
     Long(i64),
     Int(i32),
     Bool(bool),
@@ -88,7 +88,7 @@ pub fn resolve_constants(units: &[Class], classes: &Classes<'_>) -> Result<()> {
 }
 
 impl Context<'_, '_> {
-    fn constant(&self, expr: &Expr) -> Result<Option<Constant>> {
+    pub(super) fn constant(&self, expr: &Expr) -> Result<Option<Constant>> {
         use Constant::*;
         match expr {
             Expr::String(s) => Ok(Some(Text(s.clone()))),

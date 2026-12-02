@@ -2,6 +2,7 @@ mod enums;
 mod numbers;
 mod records;
 mod strings;
+mod switches;
 pub(crate) mod unicode;
 use crate::annotation::{Annotation, Definition, Value};
 use std::collections::{HashMap, HashSet};
@@ -280,14 +281,27 @@ pub struct Catch {
     pub body: Vec<Stmt>,
 }
 
+pub enum CaseLabel {
+    Default,
+    Value(Expr),
+    Pattern(Type, String),
+}
+
+pub struct Switch {
+    pub selector: Box<Expr>,
+    pub groups: Vec<SwitchGroup>,
+}
+
 pub struct SwitchGroup {
-    pub label: Option<String>,
+    pub labels: Vec<CaseLabel>,
     pub body: Vec<Stmt>,
+    pub arrow: bool,
     pub breaks: bool,
 }
 
 pub enum Stmt {
-    Switch(Expr, Vec<SwitchGroup>),
+    Switch(Switch),
+    Yield(Expr),
     Try(Vec<Stmt>, Vec<Catch>),
     Finally(Vec<Stmt>, Vec<Stmt>),
     Resource(Type, String, Expr, Vec<Stmt>),
@@ -323,6 +337,7 @@ pub struct Lambda {
 }
 
 pub enum Expr {
+    Switch(Switch),
     Float(f32),
     Double(f64),
     Char(u16),
@@ -1455,38 +1470,12 @@ impl<'a> Parser<'a> {
             });
         }
         if self.take("switch") {
-            self.need("(")?;
-            let selector = self.expr(0)?;
-            self.need(")")?;
-            self.need("{")?;
-            let mut groups = vec![];
-            let mut labels = HashSet::new();
-            while !self.take("}") {
-                let label = if self.take("case") {
-                    Some(self.name()?)
-                } else {
-                    self.need("default")?;
-                    None
-                };
-                if !labels.insert(label.clone()) {
-                    return Err("duplicate switch label".into());
-                }
-                self.need(":")?;
-                let mut body = vec![];
-                while !matches!(self.peek(), "case" | "default" | "break" | "}") {
-                    body.push(self.statement()?);
-                }
-                let breaks = self.take("break");
-                if breaks {
-                    self.need(";")?;
-                }
-                groups.push(SwitchGroup {
-                    label,
-                    body,
-                    breaks,
-                });
-            }
-            return Ok(Stmt::Switch(selector, groups));
+            return Ok(Stmt::Switch(self.switch(false)?));
+        }
+        if self.take("yield") {
+            let value = self.expr(0)?;
+            self.need(";")?;
+            return Ok(Stmt::Yield(value));
         }
         if self.take("try") {
             let mut resources = vec![];
@@ -1747,7 +1736,9 @@ impl<'a> Parser<'a> {
         if min == 0 && self.lambda_head() {
             return self.lambda();
         }
-        let mut expr = if matches!(self.peek(), "++" | "--") {
+        let mut expr = if self.take("switch") {
+            Expr::Switch(self.switch(true)?)
+        } else if matches!(self.peek(), "++" | "--") {
             let up = self.take("++");
             if !up {
                 self.need("--")?;
