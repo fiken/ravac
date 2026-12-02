@@ -1,0 +1,35 @@
+use std::collections::HashMap;
+
+pub struct Annotation {
+    pub name: String,
+    pub values: Vec<(String, Value)>,
+}
+
+pub enum Value {
+    String(String),
+    Bool(bool),
+    Int(i32),
+    Enum(String, String),
+    Class(String),
+    Array(Vec<Value>),
+    Annotation(Box<Annotation>),
+}
+
+#[derive(Default, PartialEq, Eq, Clone, Copy)]
+pub enum Retention {
+    Source,
+    #[default]
+    Class,
+    Runtime,
+}
+
+#[derive(Default)]
+pub struct Definition {
+    pub retention: Retention,
+    pub elements: HashMap<String, Element>,
+}
+
+pub struct Element {
+    pub descriptor: String,
+    pub has_default: bool,
+}

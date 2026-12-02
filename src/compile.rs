@@ -91,7 +91,7 @@ pub fn compile(class: &Class, classes: &Classes<'_>) -> Result<Vec<u8>> {
                 .map_err(|err| format!("{}: {err}", method.name))?,
         );
     }
-    classfile::encode(class, pool, methods)
+    classfile::encode(class, pool, methods, classes)
 }
 
 struct Context<'a, 'p> {

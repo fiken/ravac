@@ -1,5 +1,6 @@
 """Kjør commons-asic-testene med et voksende utvalg ravac-kompilerte klasser."""
 import argparse
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -18,14 +19,25 @@ def verify(repo, ravac):
         work = Path(directory) / "commons-asic"
         subprocess.run(["git", "clone", "--quiet", "--local", "--no-checkout", repo, work], check=True)
         subprocess.run(["git", "checkout", "--quiet", "--detach", REVISION], cwd=work, check=True)
-        subprocess.run(["mvn", "-B", "-ntp", "test-compile"], cwd=work, check=True)
+        subprocess.run(["mvn", "-B", "-ntp", "test-compile",
+                        "org.apache.maven.plugins:maven-dependency-plugin:3.8.1:build-classpath",
+                        "-DincludeScope=compile", "-Dmdep.outputFile=classpath.txt"], cwd=work, check=True)
         native = Path(directory) / "ravac-classes"
-        sources = [work / "src/main/java" / (name + ".java") for name in SOURCES]
-        subprocess.run([ravac, "-cp", work / "target/classes", "-d", native, *sources], check=True)
-        for name in SOURCES:
-            assert (native / (name + ".class")).is_file(), name
-        shutil.copytree(native, work / "target/classes", dirs_exist_ok=True)
-        print(f"{len(SOURCES)} produksjonsfiler kompilert med ravac", flush=True)
+        classes = work / "target/classes"
+        generated = (ROOT / "bench/commons-generated.txt").read_text().splitlines()
+        inputs = [work / "src/main/java" / (name + ".java") for name in SOURCES]
+        inputs += [work / "target/generated-sources/jaxb" / name for name in generated]
+        expected = [Path(name + ".class") for name in SOURCES]
+        expected += [Path(name).with_suffix(".class") for name in generated]
+        for path in expected:
+            (classes / path).unlink()
+        classpath = os.pathsep.join([str(classes), (work / "classpath.txt").read_text().strip()])
+        subprocess.run([ravac, "-cp", classpath, "-d", native, *inputs], check=True)
+        for path in expected:
+            if not (native / path).is_file():
+                raise RuntimeError(f"Mangler ravac-utdata for {path}")
+        shutil.copytree(native, classes, dirs_exist_ok=True)
+        print(f"{len(SOURCES)} håndskrevne og {len(generated)} genererte filer kompilert med ravac", flush=True)
         subprocess.run(["mvn", "-B", "-ntp", "-DargLine=-Xverify:all", "surefire:test"], cwd=work, check=True)
 
 

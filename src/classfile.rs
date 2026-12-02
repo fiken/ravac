@@ -1,3 +1,5 @@
+mod annotations;
+use crate::classpath::Classes;
 use std::collections::{BTreeMap, HashMap};
 
 use crate::syntax::{Class, Result, Type};
@@ -273,7 +275,12 @@ fn attribute(out: &mut Vec<u8>, name: u16, data: Vec<u8>) -> Result<()> {
     Ok(())
 }
 
-pub fn encode(class: &Class, mut pool: Pool, methods: Vec<Code>) -> Result<Vec<u8>> {
+pub fn encode(
+    class: &Class,
+    mut pool: Pool,
+    methods: Vec<Code>,
+    classes: &Classes<'_>,
+) -> Result<Vec<u8>> {
     let mut body = vec![];
     u2(&mut body, class.flags | 0x20); // ACC_SUPER
     u2(&mut body, pool.class(&class.name));
@@ -287,14 +294,18 @@ pub fn encode(class: &Class, mut pool: Pool, methods: Vec<Code>) -> Result<Vec<u
         u2(&mut body, field.flags);
         u2(&mut body, pool.utf(&field.name));
         u2(&mut body, pool.utf(&field.ty.descriptor()));
-        u2(&mut body, 0);
+        let (n, data) = annotations::encode(&field.annotations, &mut pool, classes)?;
+        u2(&mut body, n);
+        body.extend(data);
     }
     count(&mut body, methods.len())?;
     for (method, code) in class.methods.iter().zip(methods) {
         u2(&mut body, method.flags);
         u2(&mut body, pool.utf(&method.name));
         u2(&mut body, pool.utf(&method.descriptor()));
-        u2(&mut body, 1 + u16::from(!method.exceptions.is_empty()));
+        let (n, data) = annotations::encode(&method.annotations, &mut pool, classes)?;
+        u2(&mut body, 1 + n + u16::from(!method.exceptions.is_empty()));
+        body.extend(data);
         attribute(&mut body, pool.utf("Code"), code.attribute(&mut pool)?)?;
         if !method.exceptions.is_empty() {
             let mut list = vec![];
@@ -305,7 +316,9 @@ pub fn encode(class: &Class, mut pool: Pool, methods: Vec<Code>) -> Result<Vec<u
             attribute(&mut body, pool.utf("Exceptions"), list)?;
         }
     }
-    u2(&mut body, 0);
+    let (n, data) = annotations::encode(&class.annotations, &mut pool, classes)?;
+    u2(&mut body, n);
+    body.extend(data);
     let mut result = vec![0xca, 0xfe, 0xba, 0xbe, 0, 0, 0, 65];
     pool.write(&mut result)?;
     result.extend(body);

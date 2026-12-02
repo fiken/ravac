@@ -1,3 +1,4 @@
+use crate::annotation::{Annotation, Definition, Value};
 use std::collections::{HashMap, HashSet};
 
 pub type Result<T> = std::result::Result<T, String>;
@@ -28,6 +29,8 @@ pub const STATIC: u16 = 8;
 pub const FINAL: u16 = 16;
 
 pub struct Class {
+    pub annotations: Vec<Annotation>,
+    pub definition: Option<Definition>,
     pub parent: Option<String>,
     pub interfaces: Vec<String>,
     pub name: String,
@@ -55,6 +58,7 @@ pub enum Literal {
 }
 
 pub struct Field {
+    pub annotations: Vec<Annotation>,
     pub constant: Option<Literal>,
     pub name: String,
     pub ty: Type,
@@ -62,6 +66,7 @@ pub struct Field {
 }
 
 pub struct Method {
+    pub annotations: Vec<Annotation>,
     pub overrides: bool,
     pub exceptions: Vec<String>,
     pub name: String,
@@ -333,11 +338,106 @@ impl<'a> Parser<'a> {
     }
     fn type_name(&mut self) -> Result<String> {
         let name = self.name()?;
-        Ok(self
-            .imports
-            .get(&name)
-            .cloned()
-            .unwrap_or_else(|| format!("{}{name}", self.package)))
+        Ok(self.qualified(&name))
+    }
+    fn qualified(&self, name: &str) -> String {
+        if name.contains('/') {
+            return name.into();
+        }
+        if let Some(target) = self.imports.get(name) {
+            return target.clone();
+        }
+        match name {
+            "String" | "Object" | "Class" | "Override" | "Boolean" | "Integer" | "Long"
+            | "Throwable" => format!("java/lang/{name}"),
+            _ => format!("{}{name}", self.package),
+        }
+    }
+    fn annotation(&mut self) -> Result<Annotation> {
+        let mut name = self.name()?;
+        while self.take(".") {
+            name.push('/');
+            name.push_str(&self.name()?);
+        }
+        let mut values = vec![];
+        if self.take("(") && !self.take(")") {
+            loop {
+                let key = if identifier(self.peek()) && self.words[self.pos + 1].1 == "=" {
+                    let key = self.name()?;
+                    self.need("=")?;
+                    key
+                } else {
+                    "value".into()
+                };
+                if values.iter().any(|(k, _)| k == &key) {
+                    return Err(format!("duplicate annotation element {key}"));
+                }
+                values.push((key, self.annotation_value()?));
+                if self.take(")") {
+                    break;
+                }
+                self.need(",")?;
+            }
+        }
+        Ok(Annotation {
+            name: self.qualified(&name),
+            values,
+        })
+    }
+    fn annotation_value(&mut self) -> Result<Value> {
+        if self.take("{") {
+            let mut values = vec![];
+            while !self.take("}") {
+                values.push(self.annotation_value()?);
+                if self.take("}") {
+                    break;
+                }
+                self.need(",")?;
+            }
+            return Ok(Value::Array(values));
+        }
+        if self.take("@") {
+            return Ok(Value::Annotation(Box::new(self.annotation()?)));
+        }
+        if self.take("true") {
+            return Ok(Value::Bool(true));
+        }
+        if self.take("false") {
+            return Ok(Value::Bool(false));
+        }
+        if self.peek().starts_with('"')
+            || self
+                .peek()
+                .as_bytes()
+                .first()
+                .is_some_and(u8::is_ascii_digit)
+        {
+            return match self.expr(0)? {
+                Expr::String(s) => Ok(Value::String(s)),
+                Expr::Int(i) => Ok(Value::Int(i)),
+                _ => Err("unsupported annotation constant".into()),
+            };
+        }
+        let mut name = self.name()?;
+        while self.take(".") {
+            if self.take("class") {
+                return Ok(Value::Class(format!("L{};", self.qualified(&name))));
+            }
+            let member = self.name()?;
+            if self.peek() != "." {
+                return Ok(Value::Enum(self.qualified(&name), member));
+            }
+            name.push('/');
+            name.push_str(&member);
+        }
+        Err(format!("unsupported annotation value {name}"))
+    }
+    fn annotations(&mut self) -> Result<Vec<Annotation>> {
+        let mut annotations = vec![];
+        while self.take("@") {
+            annotations.push(self.annotation()?);
+        }
+        Ok(annotations)
     }
     fn class(&mut self) -> Result<Class> {
         if self.take("package") {
@@ -365,6 +465,7 @@ impl<'a> Parser<'a> {
                 return Err(format!("conflicting imports for {simple}"));
             }
         }
+        let annotations = self.annotations()?;
         let flags = if self.take("public") { PUBLIC } else { 0 };
         self.need("class")?;
         let simple = self.name()?;
@@ -377,6 +478,8 @@ impl<'a> Parser<'a> {
             "java/lang/Object".into()
         };
         let mut class = Class {
+            annotations,
+            definition: None,
             parent: Some(parent),
             interfaces: vec![],
             name: format!("{}{simple}", self.package),
@@ -390,9 +493,16 @@ impl<'a> Parser<'a> {
         let mut static_init = vec![];
         self.need("{")?;
         while !self.take("}") {
-            let override_method = self.take("@");
+            let mut annotations = self.annotations()?;
+            let override_method = annotations.iter().any(|a| a.name == "java/lang/Override");
             if override_method {
-                self.need("Override")?;
+                if annotations
+                    .iter()
+                    .any(|a| a.name == "java/lang/Override" && !a.values.is_empty())
+                {
+                    return Err("@Override has no elements".into());
+                }
+                annotations.retain(|a| a.name != "java/lang/Override");
             }
             let mut flags = 0;
             loop {
@@ -451,6 +561,7 @@ impl<'a> Parser<'a> {
                     return Err(format!("duplicate field '{name}'"));
                 }
                 class.fields.push(Field {
+                    annotations,
                     name,
                     ty,
                     flags,
@@ -489,6 +600,7 @@ impl<'a> Parser<'a> {
                 return Err(format!("duplicate method '{name}'"));
             }
             class.methods.push(Method {
+                annotations,
                 overrides: override_method,
                 exceptions,
                 name,
@@ -503,6 +615,7 @@ impl<'a> Parser<'a> {
         }
         if !static_init.is_empty() {
             class.methods.push(Method {
+                annotations: vec![],
                 overrides: false,
                 exceptions: vec![],
                 name: "<clinit>".into(),
@@ -514,6 +627,7 @@ impl<'a> Parser<'a> {
         }
         if !class.methods.iter().any(|m| m.name == "<init>") {
             class.methods.push(Method {
+                annotations: vec![],
                 overrides: false,
                 exceptions: vec![],
                 name: "<init>".into(),

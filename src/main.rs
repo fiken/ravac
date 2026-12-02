@@ -1,3 +1,4 @@
+mod annotation;
 mod classfile;
 mod classpath;
 mod compile;
@@ -58,7 +59,7 @@ fn run() -> Result<()> {
         units.push(read(path).map_err(|err| format!("{}: {err}", path.display()))?);
     }
     if let Some(home) = platform {
-        paths.insert(0, classpath::platform_path(&home));
+        paths.extend(classpath::platform_paths(&home)?);
     }
     let classes = classpath::Classes::new(&units, paths)?;
     let mut files = vec![];

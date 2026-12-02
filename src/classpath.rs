@@ -9,6 +9,7 @@ use elsa::FrozenMap;
 use zip::ZipArchive;
 use zip::result::ZipError;
 
+use crate::annotation::{Definition, Element, Retention};
 use crate::syntax::{Class, Field, Literal, Method, Result, Type};
 
 struct Entry {
@@ -248,6 +249,60 @@ fn method_types(desc: &str) -> Option<(Vec<(String, Type)>, Type)> {
     Some((params, ret))
 }
 
+fn skip_annotation(r: &mut Reader<'_>) -> Result<()> {
+    r.u2()?;
+    for _ in 0..r.u2()? {
+        r.u2()?;
+        skip_element(r)?;
+    }
+    Ok(())
+}
+
+fn skip_element(r: &mut Reader<'_>) -> Result<()> {
+    match r.u1()? {
+        b'e' => {
+            r.bytes(4)?;
+        }
+        b'@' => skip_annotation(r)?,
+        b'[' => {
+            for _ in 0..r.u2()? {
+                skip_element(r)?;
+            }
+        }
+        b'B' | b'C' | b'D' | b'F' | b'I' | b'J' | b'S' | b'Z' | b's' | b'c' => {
+            r.bytes(2)?;
+        }
+        tag => return Err(format!("unknown annotation element tag {tag}")),
+    }
+    Ok(())
+}
+
+fn retention(data: &[u8], pool: &[Slot<'_>]) -> Result<Retention> {
+    let mut r = Reader(data);
+    let mut policy = Retention::Class;
+    for _ in 0..r.u2()? {
+        let name = text(pool, r.u2()?)?;
+        for _ in 0..r.u2()? {
+            let key = text(pool, r.u2()?)?;
+            if name == "Ljava/lang/annotation/Retention;" && key == "value" {
+                if r.u1()? != b'e' {
+                    return Err("invalid @Retention value".into());
+                }
+                r.u2()?;
+                policy = match text(pool, r.u2()?)?.as_ref() {
+                    "RUNTIME" => Retention::Runtime,
+                    "CLASS" => Retention::Class,
+                    "SOURCE" => Retention::Source,
+                    _ => return Err("unknown annotation retention".into()),
+                };
+            } else {
+                skip_element(&mut r)?;
+            }
+        }
+    }
+    Ok(policy)
+}
+
 fn decode(bytes: &[u8], expected: &str) -> Result<Class> {
     let mut r = Reader(bytes);
     if r.u4()? != 0xcafebabe {
@@ -276,6 +331,8 @@ fn decode(bytes: &[u8], expected: &str) -> Result<Class> {
         .map(|_| class_name(r.u2()?))
         .collect::<Result<_>>()?;
     let mut class = Class {
+        annotations: vec![],
+        definition: (flags & 0x2000 != 0).then(Definition::default),
         name,
         parent,
         interfaces,
@@ -289,6 +346,7 @@ fn decode(bytes: &[u8], expected: &str) -> Result<Class> {
             let flags = r.u2()?;
             let name = text(&pool, r.u2()?)?;
             let descriptor = text(&pool, r.u2()?)?;
+            let mut has_default = false;
             let mut constant = None;
             let mut exceptions = vec![];
             for _ in 0..r.u2()? {
@@ -296,6 +354,9 @@ fn decode(bytes: &[u8], expected: &str) -> Result<Class> {
                 let length = r.u4()? as usize;
                 let data = r.bytes(length)?;
                 let attr = text(&pool, attribute)?;
+                if attr == "AnnotationDefault" {
+                    has_default = true;
+                }
                 if is_method && attr == "Exceptions" {
                     let mut list = Reader(data);
                     for _ in 0..list.u2()? {
@@ -313,8 +374,20 @@ fn decode(bytes: &[u8], expected: &str) -> Result<Class> {
                 }
             }
             if is_method {
+                if let Some(def) = &mut class.definition
+                    && let Some(ret) = descriptor.strip_prefix("()")
+                {
+                    def.elements.insert(
+                        name.to_string(),
+                        Element {
+                            descriptor: ret.into(),
+                            has_default,
+                        },
+                    );
+                }
                 if let Some((params, ret)) = method_types(&descriptor) {
                     class.methods.push(Method {
+                        annotations: vec![],
                         overrides: false,
                         exceptions,
                         name: name.into_owned(),
@@ -330,6 +403,7 @@ fn decode(bytes: &[u8], expected: &str) -> Result<Class> {
                     && rest.is_empty()
                 {
                     class.fields.push(Field {
+                        annotations: vec![],
                         name: name.into_owned(),
                         flags,
                         ty,
@@ -339,9 +413,29 @@ fn decode(bytes: &[u8], expected: &str) -> Result<Class> {
             }
         }
     }
+    if let Some(def) = &mut class.definition {
+        for _ in 0..r.u2()? {
+            let name = text(&pool, r.u2()?)?;
+            let len = r.u4()? as usize;
+            let data = r.bytes(len)?;
+            if name == "RuntimeVisibleAnnotations" {
+                def.retention = retention(data, &pool)?;
+            }
+        }
+    }
     Ok(class)
 }
 
-pub fn platform_path(home: &Path) -> PathBuf {
-    home.join("jmods/java.base.jmod")
+pub fn platform_paths(home: &Path) -> Result<Vec<PathBuf>> {
+    let directory = home.join("jmods");
+    let entries = fs::read_dir(&directory).map_err(|e| format!("{}: {e}", directory.display()))?;
+    let mut paths = vec![];
+    for entry in entries {
+        let path = entry.map_err(|e| e.to_string())?.path();
+        if path.extension().is_some_and(|s| s == "jmod") {
+            paths.push(path);
+        }
+    }
+    paths.sort();
+    Ok(paths)
 }

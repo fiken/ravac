@@ -1,6 +1,6 @@
 # ravac
 
-En Java-kompilator skrevet i Rust. Første versjon leser én klasse per kildefil, registrerer klassene og medlemssignaturene fra alle filene og skriver JVM-bytekode for Java 21. Kompiler kilder sammen eller bruk `-cp` for ferdigbygde klasser i kataloger og JAR-er. `JAVA_HOME` eller `--system` velger JDK for oppslag i `java.base`.
+En Java-kompilator skrevet i Rust. Første versjon leser én klasse per kildefil, registrerer klassene og medlemssignaturene fra alle filene og skriver JVM-bytekode for Java 21. Kompiler kilder sammen eller bruk `-cp` for ferdigbygde klasser i kataloger og JAR-er. `JAVA_HOME` eller `--system` velger JDK for oppslag i JDK-modulene.
 
 ```sh
 cargo build --release

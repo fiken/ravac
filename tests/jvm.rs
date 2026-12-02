@@ -237,3 +237,75 @@ fn read_class_signatures_from_a_directory_and_a_jar() {
         assert_eq!(result.stdout, "Blå 🌱\n8\n3\n0\n0\n".as_bytes());
     }
 }
+
+#[test]
+fn annotation_values_and_retention_survive_separate_compilation() {
+    let workspace = Workspace::new("annotations");
+    let lib = workspace.0.join("lib");
+    fs::create_dir(&lib).unwrap();
+    let mut declarations = vec![];
+    for (name, retention, member) in [
+        ("Mark", "RUNTIME", "String[] value(); Class<?> type();"),
+        ("Hidden", "CLASS", ""),
+        ("SourceOnly", "SOURCE", "String value();"),
+    ] {
+        let file = workspace.0.join(format!("{name}.java"));
+        fs::write(&file, format!("package api; import java.lang.annotation.*; @Retention(RetentionPolicy.{retention}) public @interface {name} {{ {member} }}")).unwrap();
+        declarations.push(file);
+    }
+    success(
+        jdk("javac")
+            .args(["--release", "21", "-d"])
+            .arg(&lib)
+            .args(&declarations),
+    );
+    let main = workspace.0.join("Annotated.java");
+    fs::write(
+        &main,
+        r#"package app;
+        import api.Mark; import api.Hidden; import api.SourceOnly;
+        @Mark(value = {"a", "b"}, type = String.class) @Hidden @SourceOnly("only-in-source")
+        public class Annotated { @Mark(value="single", type=String.class) public int field; }
+    "#,
+    )
+    .unwrap();
+    let out = workspace.0.join("out");
+    success(
+        Command::new(env!("CARGO_BIN_EXE_ravac"))
+            .arg("-cp")
+            .arg(&lib)
+            .arg("-d")
+            .arg(&out)
+            .arg(&main),
+    );
+    let cp = env::join_paths([&out, &lib]).unwrap();
+    let client = workspace.0.join("Client.java");
+    fs::write(&client, r#"import app.Annotated; import api.Mark;
+        class Client { public static void main(String[] args) throws Exception {
+            Mark mark = Annotated.class.getAnnotation(Mark.class);
+            System.out.println(String.join("/", mark.value()) + ":" + mark.type().getName());
+            System.out.println(Annotated.class.getField("field").getAnnotation(Mark.class).value()[0]);
+        } }"#).unwrap();
+    success(
+        jdk("javac")
+            .args(["--release", "21", "-cp"])
+            .arg(&cp)
+            .arg("-d")
+            .arg(&out)
+            .arg(&client),
+    );
+    assert_eq!(
+        success(
+            jdk("java")
+                .args(["-Xverify:all", "-cp"])
+                .arg(&cp)
+                .arg("Client")
+        )
+        .stdout,
+        b"a/b:java.lang.String\nsingle\n"
+    );
+    let bytes = fs::read(out.join("app/Annotated.class")).unwrap();
+    let contents = String::from_utf8_lossy(&bytes);
+    assert!(contents.contains("RuntimeInvisibleAnnotations") && contents.contains("Lapi/Hidden;"));
+    assert!(!contents.contains("only-in-source"));
+}
