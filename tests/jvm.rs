@@ -917,3 +917,18 @@ fn constructor_delegation_runs_initializers_once() {
         assert!(!result.status.success());
     }
 }
+
+#[test]
+fn boolean_conditions_short_circuit_left_to_right() {
+    let src = r#"package demo; public class Main {
+        static boolean mark(int n, boolean value) { System.out.println(n); return value; }
+        public static void main(String[] args) {
+            if (mark(1,false) && mark(2,true) || !mark(3,false)) System.out.println(4);
+            if (!(mark(5,true) || mark(6,true)) && mark(7,true)) System.out.println(8);
+            int i = 0;
+            while (i < 2 && (i == 0 || mark(9,true))) i = i + 1;
+            System.out.println(i);
+        }
+    }"#;
+    assert_eq!(compare_program("short-circuit", src), b"1\n3\n4\n5\n9\n2\n");
+}

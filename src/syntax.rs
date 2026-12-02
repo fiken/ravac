@@ -199,12 +199,16 @@ pub enum Stmt {
     Eval(Expr),
     InitStatic(String, Expr),
     Return(Option<Expr>),
-    While(Expr, Compare, Expr, Vec<Stmt>),
-    If(Expr, Compare, Expr, Vec<Stmt>, Vec<Stmt>),
+    While(Expr, Vec<Stmt>),
+    If(Expr, Vec<Stmt>, Vec<Stmt>),
     Block(Vec<Stmt>),
 }
 
 pub enum Expr {
+    Not(Box<Expr>),
+    And(Box<Expr>, Box<Expr>),
+    Or(Box<Expr>, Box<Expr>),
+    Compare(Box<Expr>, Compare, Box<Expr>),
     Long(i64),
     EnumNew(Vec<Expr>),
     ClassLiteral(Type),
@@ -223,6 +227,7 @@ pub enum Expr {
     Binary(Box<Expr>, char, Box<Expr>),
 }
 
+#[derive(Clone, Copy)]
 pub enum Compare {
     Eq,
     Ne,
@@ -346,12 +351,12 @@ fn tokens(source: &str) -> Result<Vec<(usize, &str)>> {
                 .count()
         } else if tail.starts_with("...") {
             3
-        } else if ["==", "!=", "<=", ">=", "++", "--"]
+        } else if ["==", "!=", "<=", ">=", "++", "--", "&&", "||"]
             .iter()
             .any(|s| tail.starts_with(s))
         {
             2
-        } else if b"(){}[];:.,=+-*/%<>@".contains(&byte) {
+        } else if b"(){}[];:.,=+-*/%<>@!".contains(&byte) {
             1
         } else {
             return Err(format!(
@@ -1037,33 +1042,18 @@ impl<'a> Parser<'a> {
             let is_loop = self.peek() == "while";
             self.pos += 1;
             self.need("(")?;
-            let lhs = self.expr(0)?;
-            let (op, rhs) = if self.peek() == ")" {
-                (Compare::Eq, Expr::Boolean(true))
-            } else {
-                let op = match self.peek() {
-                    "==" => Compare::Eq,
-                    "!=" => Compare::Ne,
-                    "<" => Compare::Lt,
-                    "<=" => Compare::Le,
-                    ">" => Compare::Gt,
-                    ">=" => Compare::Ge,
-                    _ => return Err("expected comparison in condition".into()),
-                };
-                self.pos += 1;
-                (op, self.expr(0)?)
-            };
+            let condition = self.expr(0)?;
             self.need(")")?;
             let yes = self.arm()?;
             if is_loop {
-                return Ok(Stmt::While(lhs, op, rhs, yes));
+                return Ok(Stmt::While(condition, yes));
             }
             let no = if self.take("else") {
                 self.arm()?
             } else {
                 vec![]
             };
-            return Ok(Stmt::If(lhs, op, rhs, yes, no));
+            return Ok(Stmt::If(condition, yes, no));
         }
         if self.take("return") {
             if self.take(";") {
@@ -1110,13 +1100,15 @@ impl<'a> Parser<'a> {
         Ok(args)
     }
     fn expr(&mut self, min: u8) -> Result<Expr> {
-        let mut expr = if self.take("-") {
+        let mut expr = if self.take("!") {
+            Expr::Not(Box::new(self.expr(7)?))
+        } else if self.take("-") {
             if self.take("9223372036854775808L") || self.take("9223372036854775808l") {
                 Expr::Long(i64::MIN)
             } else if self.take("2147483648") {
                 Expr::Int(i32::MIN)
             } else {
-                Expr::Neg(Box::new(self.expr(3)?))
+                Expr::Neg(Box::new(self.expr(7)?))
             }
         } else if self.take("(") {
             let tail = &self.words[self.pos..];
@@ -1126,7 +1118,7 @@ impl<'a> Parser<'a> {
             if is_cast {
                 let ty = self.ty()?;
                 self.need(")")?;
-                Expr::ReferenceCast(ty, Box::new(self.expr(3)?))
+                Expr::ReferenceCast(ty, Box::new(self.expr(7)?))
             } else {
                 let inside = self.expr(0)?;
                 self.need(")")?;
@@ -1228,19 +1220,33 @@ impl<'a> Parser<'a> {
             };
         }
         loop {
-            let (precedence, op) = match self.peek() {
-                "+" => (1, '+'),
-                "-" => (1, '-'),
-                "*" => (2, '*'),
-                "/" => (2, '/'),
-                "%" => (2, '%'),
+            let op = self.peek();
+            let precedence = match op {
+                "||" => 1,
+                "&&" => 2,
+                "==" | "!=" => 3,
+                "<" | ">" | "<=" | ">=" => 4,
+                "+" | "-" => 5,
+                "*" | "/" | "%" => 6,
                 _ => break,
             };
             if precedence < min {
                 break;
             }
             self.pos += 1;
-            expr = Expr::Binary(Box::new(expr), op, Box::new(self.expr(precedence + 1)?));
+            let left = Box::new(expr);
+            let right = Box::new(self.expr(precedence + 1)?);
+            expr = match op {
+                "||" => Expr::Or(left, right),
+                "&&" => Expr::And(left, right),
+                "==" => Expr::Compare(left, Compare::Eq, right),
+                "!=" => Expr::Compare(left, Compare::Ne, right),
+                "<" => Expr::Compare(left, Compare::Lt, right),
+                "<=" => Expr::Compare(left, Compare::Le, right),
+                ">" => Expr::Compare(left, Compare::Gt, right),
+                ">=" => Expr::Compare(left, Compare::Ge, right),
+                _ => Expr::Binary(left, char::from(op.as_bytes()[0]), right),
+            };
         }
         Ok(expr)
     }

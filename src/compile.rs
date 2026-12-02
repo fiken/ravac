@@ -718,6 +718,15 @@ impl<'a, 'p> Context<'a, 'p> {
             Expr::New(name, args, false) => Ok(Type::Object(self.construct(name, args, false)?)),
             Expr::New(_, _, true) => Err("diamond requires a target type".into()),
             Expr::Call(receiver, name, args) => self.call(receiver.as_deref(), name, args),
+            Expr::Not(value) => {
+                self.checked_expr(value, &Type::Boolean)?;
+                self.code.integer(1, self.pool);
+                self.code.op(0x82, -1);
+                Ok(Type::Boolean)
+            }
+            Expr::Compare(..) | Expr::And(..) | Expr::Or(..) => {
+                Err("logical and comparison expressions currently require a condition".into())
+            }
             Expr::Neg(value) => {
                 let ty = self.expr(value)?;
                 if !ty.numeric() {
@@ -869,6 +878,50 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         self.locals.truncate(scope);
         self.land(end)
+    }
+    fn condition_jumps(&mut self, expr: &Expr, when_true: bool) -> Result<Vec<usize>> {
+        match expr {
+            Expr::Not(value) => self.condition_jumps(value, !when_true),
+            Expr::And(a, b) | Expr::Or(a, b) => {
+                let short_value = matches!(expr, Expr::Or(..));
+                let mut first = self.condition_jumps(a, short_value)?;
+                let second = self.condition_jumps(b, when_true)?;
+                if short_value == when_true {
+                    first.extend(second);
+                    Ok(first)
+                } else {
+                    self.land_all(first)?;
+                    Ok(second)
+                }
+            }
+            Expr::Compare(a, op, b) => {
+                let test = if when_true {
+                    match op {
+                        Compare::Eq => Compare::Ne,
+                        Compare::Ne => Compare::Eq,
+                        Compare::Lt => Compare::Ge,
+                        Compare::Le => Compare::Gt,
+                        Compare::Gt => Compare::Le,
+                        Compare::Ge => Compare::Lt,
+                    }
+                } else {
+                    *op
+                };
+                Ok(vec![self.jump_if_false(a, &test, b)?])
+            }
+            value => {
+                self.checked_expr(value, &Type::Boolean)?;
+                Ok(vec![
+                    self.code.jump(if when_true { 0x9a } else { 0x99 }, -1),
+                ])
+            }
+        }
+    }
+    fn land_all(&mut self, jumps: Vec<usize>) -> Result<()> {
+        for jump in jumps {
+            self.land(jump)?;
+        }
+        Ok(())
     }
     fn jump_if_false(&mut self, lhs: &Expr, op: &Compare, rhs: &Expr) -> Result<usize> {
         let left = self.expr(lhs)?;
@@ -1063,26 +1116,26 @@ impl<'a, 'p> Context<'a, 'p> {
                 return Ok(false);
             }
             Stmt::Block(body) => return self.block(body),
-            Stmt::While(lhs, op, rhs, body) => {
+            Stmt::While(condition, body) => {
                 let head = self
                     .code
                     .mark(self.locals.iter().map(|(_, t)| t.clone()).collect());
-                let end = self.jump_if_false(lhs, op, rhs)?;
+                let end = self.condition_jumps(condition, false)?;
                 let before = std::mem::replace(&mut self.conditional, true);
                 if self.block(body)? {
                     let back = self.code.jump(0xa7, 0);
                     self.code.patch_jump(back, head)?;
                 }
                 self.conditional = before;
-                self.land(end)?;
+                self.land_all(end)?;
             }
-            Stmt::If(lhs, op, rhs, yes, no) => {
-                let otherwise = self.jump_if_false(lhs, op, rhs)?;
+            Stmt::If(condition, yes, no) => {
+                let otherwise = self.condition_jumps(condition, false)?;
                 let before = self.finals.clone();
                 let yes_continues = self.block(yes)?;
                 let yes_finals = std::mem::replace(&mut self.finals, before);
                 let end = (yes_continues && !no.is_empty()).then(|| self.code.jump(0xa7, 0));
-                self.land(otherwise)?;
+                self.land_all(otherwise)?;
                 let no_continues = self.block(no)?;
                 if yes_continues {
                     if no_continues {
