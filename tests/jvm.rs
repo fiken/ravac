@@ -705,3 +705,23 @@ fn varargs_preserve_overload_order_and_array_arguments() {
     }"#;
     assert_eq!(compare_program("varargs", source), b"123\n0\n1\n2\n2\n0\n");
 }
+
+#[test]
+fn string_addition_matches_javac_for_constants_and_runtime_operands() {
+    let s = r#"package demo; public class Main {
+        static int n;
+        public String toString() { return "obj" + n; }
+        static String bump() { n = n + 1; return "x"; }
+        public static void main(String[] args) {
+            String v = "";
+            if (v + "" == "") System.out.println("interned");
+            if ("num" + (2 * 4) == "num8") System.out.println("constant");
+            System.out.println(new Main() + bump());
+            System.out.println(true + v + 3 + null);
+        }
+    }"#;
+    assert_eq!(
+        compare_program("concat", s),
+        b"constant\nobj0x\ntrue3null\n"
+    );
+}

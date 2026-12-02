@@ -1,6 +1,7 @@
 mod calls;
 mod enums;
 mod hierarchy;
+mod strings;
 use crate::classpath::Classes;
 use std::collections::HashSet;
 
@@ -612,12 +613,12 @@ impl<'a> Context<'a, '_> {
                 self.code.op(0x74, 0);
                 Ok(Type::Int)
             }
+            Expr::Binary(lhs, '+', rhs) => self.add(lhs, rhs),
             Expr::Binary(lhs, op, rhs) => {
                 self.checked_expr(lhs, &Type::Int)?;
                 self.checked_expr(rhs, &Type::Int)?;
                 self.code.op(
                     match op {
-                        '+' => 0x60,
                         '-' => 0x64,
                         '*' => 0x68,
                         '/' => 0x6c,
