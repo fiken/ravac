@@ -185,7 +185,14 @@ pub struct Catch {
     pub body: Vec<Stmt>,
 }
 
+pub struct SwitchGroup {
+    pub label: Option<String>,
+    pub body: Vec<Stmt>,
+    pub breaks: bool,
+}
+
 pub enum Stmt {
+    Switch(Expr, Vec<SwitchGroup>),
     Try(Vec<Stmt>, Vec<Catch>),
     Super(Vec<Expr>),
     This(Vec<Expr>),
@@ -1004,6 +1011,40 @@ impl<'a> Parser<'a> {
             } else {
                 Stmt::Super(args)
             });
+        }
+        if self.take("switch") {
+            self.need("(")?;
+            let selector = self.expr(0)?;
+            self.need(")")?;
+            self.need("{")?;
+            let mut groups = vec![];
+            let mut labels = HashSet::new();
+            while !self.take("}") {
+                let label = if self.take("case") {
+                    Some(self.name()?)
+                } else {
+                    self.need("default")?;
+                    None
+                };
+                if !labels.insert(label.clone()) {
+                    return Err("duplicate switch label".into());
+                }
+                self.need(":")?;
+                let mut body = vec![];
+                while !matches!(self.peek(), "case" | "default" | "break" | "}") {
+                    body.push(self.statement()?);
+                }
+                let breaks = self.take("break");
+                if breaks {
+                    self.need(";")?;
+                }
+                groups.push(SwitchGroup {
+                    label,
+                    body,
+                    breaks,
+                });
+            }
+            return Ok(Stmt::Switch(selector, groups));
         }
         if self.take("try") {
             let body = self.block()?;

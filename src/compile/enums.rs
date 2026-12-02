@@ -49,3 +49,65 @@ impl Context<'_, '_> {
         self.code.op(0xb0, -1);
     }
 }
+
+impl Context<'_, '_> {
+    pub(super) fn enum_switch(&mut self, selector: &Expr, groups: &[SwitchGroup]) -> Result<bool> {
+        let ty = self.expr(selector)?;
+        let owner = self.object(ty.clone())?;
+        if owner.flags & ENUM == 0 {
+            return Err("switch currently requires an enum".into());
+        }
+        let scope = self.locals.len();
+        let slot = self.declare(&format!("<switch:{scope}>"), &ty)?;
+        self.code.op(0x59, 1);
+        let ordinal = self.pool.method("java/lang/Enum", "ordinal", "()I");
+        self.code.indexed(0xb6, ordinal, 0);
+        self.code.op(0x57, -1);
+        self.code.store(slot, &ty)?;
+        let mut targets = vec![];
+        for group in groups {
+            if let Some(label) = &group.label {
+                if !owner
+                    .fields
+                    .iter()
+                    .any(|f| f.name == *label && f.flags & ENUM != 0)
+                {
+                    return Err(format!("unknown enum constant {}.{label}", owner.name));
+                }
+                self.code.load(slot, &ty)?;
+                self.code.indexed(
+                    0xb2,
+                    self.pool.field(&owner.name, label, &ty.descriptor()),
+                    1,
+                );
+                targets.push(Some(self.code.jump(0xa5, -2)));
+            } else {
+                targets.push(None);
+            }
+        }
+        let default = self.code.jump(0xa7, 0);
+        let has_default = targets.iter().any(Option::is_none);
+        let mut exits = vec![];
+        if !has_default {
+            exits.push(default);
+        }
+        let before = std::mem::replace(&mut self.conditional, true);
+        let mut falls_through = false;
+        for (group, target) in groups.iter().zip(targets) {
+            self.land(target.unwrap_or(default))?;
+            falls_through = self.block(&group.body)?;
+            if group.breaks {
+                if !falls_through {
+                    return Err("unreachable break".into());
+                }
+                exits.push(self.code.jump(0xa7, 0));
+                falls_through = false;
+            }
+        }
+        self.conditional = before;
+        self.locals.truncate(scope);
+        let continues = falls_through || !exits.is_empty();
+        self.land_all(exits)?;
+        Ok(continues)
+    }
+}

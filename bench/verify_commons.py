@@ -10,8 +10,27 @@ from compile import REVISION
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCES = ["no/difi/asic/" + name for name in (
-    "AsicInputStream", "zipbomb/MaxSizeProtectedOutputStream", "AsicOutputStream", "extras/CmsEncryptedAsicAbstract", "BCHelper", "AbstractAsicManifest", "AsicWriter", "AsicReader", "AsicReaderImpl", "MimeType", "InputStreamWrapper", "AsicReaderFactory", "AsicVerifier", "AsicVerifierFactory",
-    "KeyStoreType", "MessageDigestAlgorithm", "SignatureMethod", "XadesArtifacts", "XadesAsicWriter", "CadesAsicWriter",
+    "AbstractAsicManifest",
+    "AsicInputStream",
+    "AsicOutputStream",
+    "AsicReader",
+    "AsicReaderFactory",
+    "AsicReaderImpl",
+    "AsicVerifier",
+    "AsicVerifierFactory",
+    "AsicWriter",
+    "AsicWriterFactory",
+    "BCHelper",
+    "CadesAsicWriter",
+    "InputStreamWrapper",
+    "KeyStoreType",
+    "MessageDigestAlgorithm",
+    "MimeType",
+    "SignatureMethod",
+    "XadesArtifacts",
+    "XadesAsicWriter",
+    "extras/CmsEncryptedAsicAbstract",
+    "zipbomb/MaxSizeProtectedOutputStream",
 )]
 
 
@@ -33,7 +52,10 @@ def verify(repo, ravac):
         expected = [Path(name + ".class") for name in SOURCES]
         expected += [p.relative_to(generated_root).with_suffix(".class") for p in generated]
         for path in expected:
-            (classes / path).unlink()
+            reference = classes / path
+            reference.unlink()
+            for nested in reference.parent.glob(reference.stem + "$*.class"):
+                nested.unlink()
         dependencies = (work / "classpath.txt").read_text().strip()
         subprocess.run([ravac, "-cp", dependencies, "-d", native, *generated], check=True)
         classpath = os.pathsep.join([str(native), str(classes), dependencies])

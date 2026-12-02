@@ -1022,6 +1022,7 @@ impl<'a, 'p> Context<'a, 'p> {
     }
     fn statement(&mut self, stmt: &Stmt) -> Result<bool> {
         match stmt {
+            Stmt::Switch(selector, groups) => return self.enum_switch(selector, groups),
             Stmt::Try(body, catches) => return self.try_catch(body, catches),
             Stmt::This(_) => return Err("this(...) must start a non-enum constructor".into()),
             Stmt::Super(_) => return Err("super(...) must start a non-enum constructor".into()),

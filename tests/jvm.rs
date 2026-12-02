@@ -932,3 +932,35 @@ fn boolean_conditions_short_circuit_left_to_right() {
     }"#;
     assert_eq!(compare_program("short-circuit", src), b"1\n3\n4\n5\n9\n2\n");
 }
+
+#[test]
+fn enum_switch_preserves_fallthrough_break_and_null_behavior() {
+    let w = Workspace::new("enum-switch");
+    let colors = w.0.join("Color.java");
+    let main = w.0.join("Main.java");
+    fs::write(&colors, "package demo; enum Color { RED, BLUE, GREEN; }").unwrap();
+    fs::write(
+        &main,
+        r#"package demo; public class Main {
+        static int score(Color c) {
+            int n = 0;
+            switch(c) { case RED: n = 3; case BLUE: n = n + 1; break; default: return 7; }
+            return n;
+        }
+        public static void main(String[] args) {
+            for (Color c : Color.values()) System.out.println(score(c));
+            try { score(null); } catch (RuntimeException e) { System.out.println("null"); }
+        }
+    }"#,
+    )
+    .unwrap();
+    for (mut cmd, dir) in [
+        (jdk("javac"), "jdk"),
+        (Command::new(env!("CARGO_BIN_EXE_ravac")), "ours"),
+    ] {
+        let out = w.0.join(dir);
+        fs::create_dir(&out).unwrap();
+        success(cmd.arg("-d").arg(&out).arg(&main).arg(&colors));
+        assert_eq!(execute(&out).stdout, b"4\n1\n7\nnull\n");
+    }
+}
