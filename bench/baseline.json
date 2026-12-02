@@ -1,0 +1,304 @@
+{
+  "revision": "811da8c5acea362ee457131fd8866332ba0e2d64",
+  "utc": "2026-12-02T21:19:16.028015+00:00",
+  "platform": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+  "arch": "arm64",
+  "cpu_count": 18,
+  "javac": "javac 21",
+  "release": 21,
+  "builders": {
+    "mvn": [
+      "Apache Maven 3.9.11 (3e54c93a704957b63ee3494413a2b544fd3d825b)",
+      "Java version: 21, vendor: Oracle Corporation, runtime: /Library/Java/JavaVirtualMachines/jdk-21.jdk/Contents/Home"
+    ],
+    "mvnd": [
+      "Apache Maven Daemon (mvnd) 1.0.6 darwin-aarch64 native client (e0df65807439de579e16632881cf4be14b5a3cca)",
+      "Apache Maven 3.9.16 (2bdd9fddda4b155ebf8000e807eb73fd829a51d5)",
+      "Java version: 21, vendor: Oracle Corporation, runtime: /Library/Java/JavaVirtualMachines/jdk-21.jdk/Contents/Home"
+    ]
+  },
+  "main_sources": 34,
+  "generated_sources": 98,
+  "test_sources": 18,
+  "test_result": "Tests run: 48, Failures: 0, Errors: 0, Skipped: 0",
+  "compile_jars": [
+    "jakarta.xml.bind-api-4.0.5.jar",
+    "jakarta.activation-api-2.1.4.jar",
+    "jakarta.annotation-api-3.0.0.jar",
+    "slf4j-api-2.0.17.jar",
+    "bcpkix-jdk18on-1.86.jar",
+    "bcutil-jdk18on-1.86.jar",
+    "bcprov-jdk18on-1.86.jar",
+    "guava-33.4.8-jre.jar",
+    "failureaccess-1.0.3.jar",
+    "listenablefuture-9999.0-empty-to-avoid-conflict-with-guava.jar",
+    "jspecify-1.0.0.jar",
+    "error_prone_annotations-2.36.0.jar",
+    "j2objc-annotations-3.0.0.jar"
+  ],
+  "runs": 20,
+  "warmups": 3,
+  "results": {
+    "javac.clean": {
+      "median_ms": 769.902,
+      "p95_ms": 881.77,
+      "samples_ms": [
+        701.148,
+        703.782,
+        776.361,
+        825.931,
+        905.556,
+        794.526,
+        881.77,
+        746.932,
+        769.03,
+        763.727,
+        795.448,
+        830.624,
+        722.487,
+        773.64,
+        770.774,
+        744.114,
+        744.724,
+        766.13,
+        858.143,
+        678.495
+      ],
+      "compiled_source_counts": [
+        132
+      ]
+    },
+    "mvn.clean": {
+      "median_ms": 1843.217,
+      "p95_ms": 2178.3,
+      "samples_ms": [
+        1819.781,
+        2178.3,
+        1742.516,
+        2058.786,
+        1940.417,
+        1926.545,
+        2184.54,
+        1920.373,
+        1865.531,
+        1853.464,
+        1683.655,
+        1691.647,
+        1809.725,
+        1846.423,
+        1822.622,
+        2128.4,
+        1828.742,
+        1840.011,
+        1795.687,
+        1727.204
+      ],
+      "compiled_source_counts": [
+        132
+      ]
+    },
+    "mvn.noop": {
+      "median_ms": 834.404,
+      "p95_ms": 1034.026,
+      "samples_ms": [
+        816.174,
+        872.926,
+        873.31,
+        836.811,
+        934.339,
+        857.875,
+        835.385,
+        972.942,
+        895.395,
+        830.221,
+        745.947,
+        753.342,
+        1038.543,
+        833.424,
+        797.625,
+        1034.026,
+        818.251,
+        802.363,
+        797.423,
+        781.3
+      ],
+      "compiled_source_counts": [
+        0
+      ]
+    },
+    "mvn.body": {
+      "median_ms": 1528.409,
+      "p95_ms": 1713.561,
+      "samples_ms": [
+        1471.798,
+        1622.149,
+        1613.127,
+        1518.917,
+        1681.765,
+        1583.168,
+        1561.819,
+        1654.094,
+        1464.74,
+        1513.703,
+        1496.158,
+        1454.245,
+        1537.9,
+        1511.398,
+        1575.039,
+        1713.561,
+        1517.47,
+        1737.52,
+        1455.38,
+        1425.493
+      ],
+      "compiled_source_counts": [
+        132
+      ]
+    },
+    "mvn.signature": {
+      "median_ms": 1505.019,
+      "p95_ms": 1796.262,
+      "samples_ms": [
+        1402.517,
+        1472.085,
+        1651.536,
+        1659.6,
+        1615.078,
+        1625.392,
+        1424.561,
+        1884.073,
+        1510.582,
+        1509.335,
+        1381.894,
+        1422.993,
+        1531.758,
+        1500.703,
+        1470.458,
+        1796.262,
+        1457.231,
+        1461.582,
+        1426.934,
+        1561.79
+      ],
+      "compiled_source_counts": [
+        132
+      ]
+    },
+    "mvnd.clean": {
+      "median_ms": 291.618,
+      "p95_ms": 351.857,
+      "samples_ms": [
+        337.368,
+        348.846,
+        347.53,
+        351.063,
+        311.762,
+        374.036,
+        287.921,
+        351.857,
+        286.286,
+        262.753,
+        293.946,
+        296.501,
+        261.838,
+        293.668,
+        268.703,
+        284.549,
+        269.577,
+        280.999,
+        286.716,
+        289.567
+      ],
+      "compiled_source_counts": [
+        132
+      ]
+    },
+    "mvnd.noop": {
+      "median_ms": 124.088,
+      "p95_ms": 142.806,
+      "samples_ms": [
+        129.121,
+        142.806,
+        140.501,
+        139.978,
+        133.806,
+        162.21,
+        125.358,
+        136.208,
+        119.711,
+        123.436,
+        137.476,
+        119.581,
+        121.253,
+        122.38,
+        116.155,
+        113.96,
+        119.737,
+        124.739,
+        122.979,
+        113.356
+      ],
+      "compiled_source_counts": [
+        0
+      ]
+    },
+    "mvnd.body": {
+      "median_ms": 246.833,
+      "p95_ms": 303.446,
+      "samples_ms": [
+        277.786,
+        267.956,
+        404.976,
+        297.813,
+        269.468,
+        303.446,
+        241.952,
+        265.815,
+        244.195,
+        249.018,
+        241.311,
+        241.394,
+        248.77,
+        243.779,
+        239.472,
+        244.734,
+        240.712,
+        257.814,
+        244.895,
+        239.621
+      ],
+      "compiled_source_counts": [
+        132
+      ]
+    },
+    "mvnd.signature": {
+      "median_ms": 247.082,
+      "p95_ms": 339.733,
+      "samples_ms": [
+        257.159,
+        273.492,
+        425.654,
+        284.568,
+        251.586,
+        339.733,
+        239.168,
+        271.251,
+        246.371,
+        233.77,
+        257.811,
+        244.36,
+        247.312,
+        246.852,
+        242.685,
+        231.218,
+        225.321,
+        253.989,
+        235.714,
+        226.774
+      ],
+      "compiled_source_counts": [
+        132
+      ]
+    }
+  }
+}

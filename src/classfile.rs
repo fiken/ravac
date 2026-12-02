@@ -1,0 +1,250 @@
+use std::collections::{BTreeMap, HashMap};
+
+use crate::syntax::{Class, Result, Type};
+
+fn u2(out: &mut Vec<u8>, value: u16) {
+    out.extend(value.to_be_bytes());
+}
+
+fn u4(out: &mut Vec<u8>, value: u32) {
+    out.extend(value.to_be_bytes());
+}
+
+fn count(out: &mut Vec<u8>, n: usize) -> Result<()> {
+    u2(
+        out,
+        u16::try_from(n).map_err(|_| "class file limit exceeded")?,
+    );
+    Ok(())
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+enum Constant {
+    Utf8(String),
+    Int(i32),
+    Class(u16),
+    NameType(u16, u16),
+    Field(u16, u16),
+    Method(u16, u16),
+}
+
+#[derive(Default)]
+pub struct Pool {
+    items: Vec<Constant>,
+    indices: HashMap<Constant, u16>,
+}
+
+impl Pool {
+    fn add(&mut self, constant: Constant) -> u16 {
+        if let Some(index) = self.indices.get(&constant) {
+            return *index;
+        }
+        self.items.push(constant.clone());
+        // write() checks the pool size before any class file is published.
+        let index = self.items.len() as u16;
+        self.indices.insert(constant, index);
+        index
+    }
+    fn utf(&mut self, value: &str) -> u16 {
+        self.add(Constant::Utf8(value.into()))
+    }
+    pub fn class(&mut self, name: &str) -> u16 {
+        let index = self.utf(name);
+        self.add(Constant::Class(index))
+    }
+    pub fn int(&mut self, value: i32) -> u16 {
+        self.add(Constant::Int(value))
+    }
+    fn member(&mut self, class: &str, name: &str, descriptor: &str) -> (u16, u16) {
+        let owner = self.class(class);
+        let name = self.utf(name);
+        let descriptor = self.utf(descriptor);
+        (owner, self.add(Constant::NameType(name, descriptor)))
+    }
+    pub fn field(&mut self, owner: &str, name: &str, descriptor: &str) -> u16 {
+        let (class, ty) = self.member(owner, name, descriptor);
+        self.add(Constant::Field(class, ty))
+    }
+    pub fn method(&mut self, owner: &str, name: &str, descriptor: &str) -> u16 {
+        let (class, ty) = self.member(owner, name, descriptor);
+        self.add(Constant::Method(class, ty))
+    }
+    fn write(&self, out: &mut Vec<u8>) -> Result<()> {
+        count(out, self.items.len() + 1)?;
+        for item in &self.items {
+            match item {
+                Constant::Utf8(s) => {
+                    // The frontend accepts only ASCII names and descriptors.
+                    out.push(1);
+                    count(out, s.len())?;
+                    out.extend(s.as_bytes());
+                }
+                Constant::Int(v) => {
+                    out.push(3);
+                    out.extend(v.to_be_bytes());
+                }
+                Constant::Class(i) => {
+                    out.push(7);
+                    u2(out, *i);
+                }
+                Constant::Field(a, b) | Constant::Method(a, b) | Constant::NameType(a, b) => {
+                    out.push(match item {
+                        Constant::Field(..) => 9,
+                        Constant::Method(..) => 10,
+                        _ => 12,
+                    });
+                    u2(out, *a);
+                    u2(out, *b);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+pub struct Code {
+    bytes: Vec<u8>,
+    depth: i32,
+    max_stack: i32,
+    pub max_locals: usize,
+    frames: BTreeMap<usize, Vec<Type>>,
+}
+
+impl Code {
+    pub fn op(&mut self, opcode: u8, delta: i32) {
+        self.bytes.push(opcode);
+        self.depth += delta;
+        debug_assert!(self.depth >= 0);
+        self.max_stack = self.depth.max(self.max_stack);
+    }
+    pub fn indexed(&mut self, opcode: u8, index: u16, delta: i32) {
+        self.op(opcode, delta);
+        u2(&mut self.bytes, index);
+    }
+    pub fn local(&mut self, opcode: u8, slot: usize, delta: i32) -> Result<()> {
+        if slot > u8::MAX as usize {
+            return Err("more than 256 local slots are unsupported".into());
+        }
+        self.op(opcode, delta);
+        self.bytes.push(slot as u8);
+        self.max_locals = self.max_locals.max(slot + 1);
+        Ok(())
+    }
+    pub fn integer(&mut self, value: i32, pool: &mut Pool) {
+        match value {
+            -1..=5 => self.op((3 + value) as u8, 1),
+            -128..=127 => {
+                self.op(0x10, 1);
+                self.bytes.push(value as u8);
+            }
+            -32768..=32767 => self.indexed(0x11, value as u16, 1),
+            _ => self.indexed(0x13, pool.int(value), 1),
+        }
+    }
+    pub fn jump(&mut self, opcode: u8, delta: i32) -> usize {
+        let pos = self.bytes.len();
+        self.indexed(opcode, 0, delta);
+        pos
+    }
+    pub fn land(&mut self, branch: usize, locals: Vec<Type>) -> Result<()> {
+        debug_assert_eq!(self.depth, 0);
+        let pos = self.bytes.len();
+        let offset =
+            i16::try_from(pos - branch).map_err(|_| "branch exceeds signed 16-bit offset")?;
+        self.bytes[branch + 1..branch + 3].copy_from_slice(&offset.to_be_bytes());
+        self.frames
+            .entry(pos)
+            .and_modify(|frame| {
+                let common = frame
+                    .iter()
+                    .zip(&locals)
+                    .take_while(|(a, b)| a == b)
+                    .count();
+                frame.truncate(common);
+            })
+            .or_insert(locals);
+        Ok(())
+    }
+    fn attribute(self, pool: &mut Pool) -> Result<Vec<u8>> {
+        if self.bytes.len() > 65535 {
+            return Err("method exceeds JVM code size limit".into());
+        }
+        debug_assert_eq!(self.depth, 0);
+        let mut out = vec![];
+        count(&mut out, self.max_stack as usize)?;
+        count(&mut out, self.max_locals)?;
+        u4(&mut out, self.bytes.len() as u32);
+        out.extend(self.bytes);
+        u2(&mut out, 0);
+        u2(&mut out, u16::from(!self.frames.is_empty()));
+        if !self.frames.is_empty() {
+            let mut table = vec![];
+            count(&mut table, self.frames.len())?;
+            let mut next = 0;
+            for (offset, locals) in self.frames {
+                table.push(255); // full_frame, empty operand stack at statement boundaries
+                count(&mut table, offset - next)?;
+                next = offset + 1;
+                count(&mut table, locals.len())?;
+                for ty in locals {
+                    match ty {
+                        Type::Int => table.push(1),
+                        Type::Object(name) => {
+                            table.push(7);
+                            u2(&mut table, pool.class(&name));
+                        }
+                        Type::StringArray => {
+                            table.push(7);
+                            u2(&mut table, pool.class("[Ljava/lang/String;"));
+                        }
+                        Type::Void => unreachable!(),
+                    }
+                }
+                u2(&mut table, 0);
+            }
+            attribute(&mut out, pool.utf("StackMapTable"), table)?;
+        }
+        Ok(out)
+    }
+}
+
+fn attribute(out: &mut Vec<u8>, name: u16, data: Vec<u8>) -> Result<()> {
+    u2(out, name);
+    u4(
+        out,
+        data.len()
+            .try_into()
+            .map_err(|_| "attribute exceeds JVM size limit")?,
+    );
+    out.extend(data);
+    Ok(())
+}
+
+pub fn encode(class: &Class, mut pool: Pool, methods: Vec<Code>) -> Result<Vec<u8>> {
+    let mut body = vec![];
+    u2(&mut body, class.flags | 0x20); // ACC_SUPER
+    u2(&mut body, pool.class(&class.name));
+    u2(&mut body, pool.class("java/lang/Object"));
+    u2(&mut body, 0);
+    count(&mut body, class.fields.len())?;
+    for field in &class.fields {
+        u2(&mut body, field.flags);
+        u2(&mut body, pool.utf(&field.name));
+        u2(&mut body, pool.utf(&field.ty.descriptor()));
+        u2(&mut body, 0);
+    }
+    count(&mut body, methods.len())?;
+    for (method, code) in class.methods.iter().zip(methods) {
+        u2(&mut body, method.flags);
+        u2(&mut body, pool.utf(&method.name));
+        u2(&mut body, pool.utf(&method.descriptor()));
+        u2(&mut body, 1);
+        attribute(&mut body, pool.utf("Code"), code.attribute(&mut pool)?)?;
+    }
+    u2(&mut body, 0);
+    let mut result = vec![0xca, 0xfe, 0xba, 0xbe, 0, 0, 0, 65];
+    pool.write(&mut result)?;
+    result.extend(body);
+    Ok(result)
+}

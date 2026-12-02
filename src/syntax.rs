@@ -1,0 +1,520 @@
+use std::collections::HashSet;
+
+pub type Result<T> = std::result::Result<T, String>;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Type {
+    Int,
+    Void,
+    StringArray,
+    Object(String),
+}
+
+impl Type {
+    pub fn descriptor(&self) -> String {
+        match self {
+            Self::Int => "I".into(),
+            Self::Void => "V".into(),
+            Self::StringArray => "[Ljava/lang/String;".into(),
+            Self::Object(name) => format!("L{name};"),
+        }
+    }
+}
+
+pub const PUBLIC: u16 = 1;
+pub const PRIVATE: u16 = 2;
+pub const STATIC: u16 = 8;
+
+pub struct Class {
+    pub name: String,
+    pub flags: u16,
+    pub fields: Vec<Field>,
+    pub methods: Vec<Method>,
+}
+
+impl Class {
+    pub fn qualify(&self, name: &str) -> String {
+        match self.name.rsplit_once('/') {
+            Some((package, _)) => format!("{package}/{name}"),
+            None => name.into(),
+        }
+    }
+}
+
+pub struct Field {
+    pub name: String,
+    pub ty: Type,
+    pub flags: u16,
+}
+
+pub struct Method {
+    pub name: String,
+    pub flags: u16,
+    pub params: Vec<(String, Type)>,
+    pub ret: Type,
+    pub body: Vec<Stmt>,
+}
+
+impl Method {
+    pub fn descriptor(&self) -> String {
+        let params: String = self.params.iter().map(|(_, ty)| ty.descriptor()).collect();
+        format!("({params}){}", self.ret.descriptor())
+    }
+}
+
+pub enum Stmt {
+    Local(Type, String, Expr),
+    Assign(Expr, Expr),
+    Eval(Expr),
+    Return(Option<Expr>),
+    If(Expr, Compare, Expr, Vec<Stmt>, Vec<Stmt>),
+    Block(Vec<Stmt>),
+}
+
+pub enum Expr {
+    Int(i32),
+    Name(String),
+    This,
+    New(String, Vec<Expr>),
+    Field(Box<Expr>, String),
+    Call(Option<Box<Expr>>, String, Vec<Expr>),
+    Neg(Box<Expr>),
+    Binary(Box<Expr>, char, Box<Expr>),
+}
+
+pub enum Compare {
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+}
+
+fn identifier(word: &str) -> bool {
+    let Some(first) = word.as_bytes().first() else {
+        return false;
+    };
+    if !(first.is_ascii_alphabetic() || matches!(first, b'_' | b'$')) {
+        return false;
+    }
+    !matches!(
+        word,
+        "abstract"
+            | "assert"
+            | "boolean"
+            | "break"
+            | "byte"
+            | "case"
+            | "catch"
+            | "char"
+            | "class"
+            | "const"
+            | "continue"
+            | "default"
+            | "do"
+            | "double"
+            | "else"
+            | "enum"
+            | "extends"
+            | "final"
+            | "finally"
+            | "float"
+            | "for"
+            | "goto"
+            | "if"
+            | "implements"
+            | "import"
+            | "instanceof"
+            | "int"
+            | "interface"
+            | "long"
+            | "native"
+            | "new"
+            | "package"
+            | "private"
+            | "protected"
+            | "public"
+            | "return"
+            | "short"
+            | "static"
+            | "strictfp"
+            | "super"
+            | "switch"
+            | "synchronized"
+            | "this"
+            | "throw"
+            | "throws"
+            | "transient"
+            | "try"
+            | "void"
+            | "volatile"
+            | "while"
+            | "true"
+            | "false"
+            | "null"
+            | "_"
+            | "var"
+            | "record"
+            | "sealed"
+            | "permits"
+            | "yield"
+    )
+}
+
+fn tokens(source: &str) -> Result<Vec<(usize, &str)>> {
+    let mut result = Vec::new();
+    let mut i = 0;
+    if source.contains("\\u") {
+        return Err("Java Unicode escapes are unsupported".into());
+    }
+    while i < source.len() {
+        let tail = &source[i..];
+        let byte = tail.as_bytes()[0];
+        if byte.is_ascii_whitespace() {
+            i += 1;
+            continue;
+        }
+        if tail.starts_with("//") {
+            i += tail.find(['\r', '\n']).unwrap_or(tail.len());
+            continue;
+        }
+        if let Some(comment) = tail.strip_prefix("/*") {
+            i += 4 + comment.find("*/").ok_or("unterminated comment")?;
+            continue;
+        }
+        let len = if byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'$') {
+            tail.bytes()
+                .take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'$'))
+                .count()
+        } else if ["==", "!=", "<=", ">=", "++", "--"]
+            .iter()
+            .any(|s| tail.starts_with(s))
+        {
+            2
+        } else if b"(){}[];.,=+-*/%<>".contains(&byte) {
+            1
+        } else {
+            return Err(format!(
+                "unsupported token at byte {i}: {:?}",
+                tail.chars().next().unwrap()
+            ));
+        };
+        result.push((i, &tail[..len]));
+        i += len;
+    }
+    result.push((source.len(), ""));
+    Ok(result)
+}
+
+struct Parser<'a> {
+    words: Vec<(usize, &'a str)>,
+    pos: usize,
+    package: String,
+}
+
+pub fn parse(source: &str) -> Result<Class> {
+    let mut parser = Parser {
+        words: tokens(source)?,
+        pos: 0,
+        package: String::new(),
+    };
+    parser.class().map_err(|msg| {
+        let offset = parser.words[parser.pos].0;
+        let line = source[..offset].bytes().filter(|&b| b == b'\n').count() + 1;
+        format!("line {line}: {msg}")
+    })
+}
+
+impl<'a> Parser<'a> {
+    fn peek(&self) -> &'a str {
+        self.words[self.pos].1
+    }
+    fn take(&mut self, s: &str) -> bool {
+        if self.peek() != s {
+            return false;
+        }
+        self.pos += 1;
+        true
+    }
+    fn need(&mut self, s: &str) -> Result<()> {
+        if self.take(s) {
+            Ok(())
+        } else {
+            Err(format!("expected '{s}', found '{}'", self.peek()))
+        }
+    }
+    fn name(&mut self) -> Result<String> {
+        let name = self.peek();
+        if !identifier(name) {
+            return Err(format!("expected identifier, found '{name}'"));
+        }
+        self.pos += 1;
+        Ok(name.into())
+    }
+    fn ty(&mut self) -> Result<Type> {
+        if self.take("int") {
+            return Ok(Type::Int);
+        }
+        if self.take("String") {
+            self.need("[")?;
+            self.need("]")?;
+            return Ok(Type::StringArray);
+        }
+        let name = self.name()?;
+        Ok(Type::Object(format!("{}{name}", self.package)))
+    }
+    fn class(&mut self) -> Result<Class> {
+        if self.take("package") {
+            loop {
+                let name = self.name()?;
+                self.package.push_str(&name);
+                self.package.push('/');
+                if !self.take(".") {
+                    break;
+                }
+            }
+            self.need(";")?;
+        }
+        let flags = if self.take("public") { PUBLIC } else { 0 };
+        self.need("class")?;
+        let simple = self.name()?;
+        if matches!(simple.as_str(), "System" | "String" | "Object") {
+            return Err(format!("unsupported class name '{simple}'"));
+        }
+        let mut class = Class {
+            name: format!("{}{simple}", self.package),
+            flags,
+            fields: vec![],
+            methods: vec![],
+        };
+        let mut methods = HashSet::new();
+        let mut fields = HashSet::new();
+        self.need("{")?;
+        while !self.take("}") {
+            let mut flags = 0;
+            loop {
+                let flag = match self.peek() {
+                    "public" => PUBLIC,
+                    "private" => PRIVATE,
+                    "static" => STATIC,
+                    _ => break,
+                };
+                if flags & flag != 0 || (flag != STATIC && flags & (PUBLIC | PRIVATE) != 0) {
+                    return Err("conflicting member modifiers".into());
+                }
+                flags |= flag;
+                self.pos += 1;
+            }
+            let constructor = self.peek() == simple && self.words[self.pos + 1].1 == "(";
+            let (ty, name) = if constructor {
+                self.pos += 1;
+                if flags & STATIC != 0 {
+                    return Err("static constructor".into());
+                }
+                (Type::Void, "<init>".into())
+            } else {
+                let ty = if self.take("void") {
+                    Type::Void
+                } else {
+                    self.ty()?
+                };
+                (ty, self.name()?)
+            };
+            if self.take(";") {
+                if ty == Type::Void || flags & STATIC != 0 {
+                    return Err("expected an instance field with a value type".into());
+                }
+                if !fields.insert(name.clone()) {
+                    return Err(format!("duplicate field '{name}'"));
+                }
+                class.fields.push(Field { name, ty, flags });
+                continue;
+            }
+            self.need("(")?;
+            let mut params = vec![];
+            if !self.take(")") {
+                loop {
+                    let ty = self.ty()?;
+                    params.push((self.name()?, ty));
+                    if self.take(")") {
+                        break;
+                    }
+                    self.need(",")?;
+                }
+            }
+            if !methods.insert(name.clone()) {
+                return Err(format!("duplicate or overloaded method '{name}'"));
+            }
+            class.methods.push(Method {
+                name,
+                flags,
+                params,
+                ret: ty,
+                body: self.block()?,
+            });
+        }
+        if !self.peek().is_empty() {
+            return Err("expected one class per source file".into());
+        }
+        if !methods.contains("<init>") {
+            class.methods.push(Method {
+                name: "<init>".into(),
+                flags,
+                params: vec![],
+                ret: Type::Void,
+                body: vec![],
+            });
+        }
+        Ok(class)
+    }
+    fn block(&mut self) -> Result<Vec<Stmt>> {
+        self.need("{")?;
+        let mut statements = vec![];
+        while !self.take("}") {
+            statements.push(self.statement()?);
+        }
+        Ok(statements)
+    }
+    fn arm(&mut self) -> Result<Vec<Stmt>> {
+        if self.peek() == "{" {
+            return self.block();
+        }
+        let stmt = self.statement()?;
+        if matches!(stmt, Stmt::Local(..)) {
+            return Err("local declaration requires a block".into());
+        }
+        Ok(vec![stmt])
+    }
+    fn statement(&mut self) -> Result<Stmt> {
+        if self.peek() == "{" {
+            return Ok(Stmt::Block(self.block()?));
+        }
+        if self.take("if") {
+            self.need("(")?;
+            let lhs = self.expr(0)?;
+            let op = match self.peek() {
+                "==" => Compare::Eq,
+                "!=" => Compare::Ne,
+                "<" => Compare::Lt,
+                "<=" => Compare::Le,
+                ">" => Compare::Gt,
+                ">=" => Compare::Ge,
+                _ => return Err("expected integer comparison in if".into()),
+            };
+            self.pos += 1;
+            let rhs = self.expr(0)?;
+            self.need(")")?;
+            let yes = self.arm()?;
+            let no = if self.take("else") {
+                self.arm()?
+            } else {
+                vec![]
+            };
+            return Ok(Stmt::If(lhs, op, rhs, yes, no));
+        }
+        if self.take("return") {
+            if self.take(";") {
+                return Ok(Stmt::Return(None));
+            }
+            let expr = self.expr(0)?;
+            self.need(";")?;
+            return Ok(Stmt::Return(Some(expr)));
+        }
+        let stmt = if self.peek() == "int"
+            || (identifier(self.peek())
+                && (self.peek() == "String" || identifier(self.words[self.pos + 1].1)))
+        {
+            let ty = self.ty()?;
+            let name = self.name()?;
+            self.need("=")?;
+            Stmt::Local(ty, name, self.expr(0)?)
+        } else {
+            let expr = self.expr(0)?;
+            if self.take("=") {
+                Stmt::Assign(expr, self.expr(0)?)
+            } else {
+                Stmt::Eval(expr)
+            }
+        };
+        self.need(";")?;
+        Ok(stmt)
+    }
+    fn args(&mut self) -> Result<Vec<Expr>> {
+        self.need("(")?;
+        let mut args = vec![];
+        if !self.take(")") {
+            loop {
+                args.push(self.expr(0)?);
+                if self.take(")") {
+                    break;
+                }
+                self.need(",")?;
+            }
+        }
+        Ok(args)
+    }
+    fn expr(&mut self, min: u8) -> Result<Expr> {
+        let mut expr = if self.take("-") {
+            if self.take("2147483648") {
+                Expr::Int(i32::MIN)
+            } else {
+                Expr::Neg(Box::new(self.expr(3)?))
+            }
+        } else if self.take("(") {
+            let inside = self.expr(0)?;
+            self.need(")")?;
+            inside
+        } else if self.take("new") {
+            Expr::New(self.name()?, self.args()?)
+        } else if self.take("this") {
+            Expr::This
+        } else if self
+            .peek()
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_digit)
+        {
+            let text = self.peek();
+            if text.len() > 1 && text.starts_with('0') {
+                return Err("only decimal integer literals are supported".into());
+            }
+            let n = text
+                .parse()
+                .map_err(|_| format!("unsupported integer literal '{text}'"))?;
+            self.pos += 1;
+            Expr::Int(n)
+        } else {
+            let name = self.name()?;
+            if self.peek() == "(" {
+                Expr::Call(None, name, self.args()?)
+            } else {
+                Expr::Name(name)
+            }
+        };
+        while self.take(".") {
+            let name = self.name()?;
+            expr = if self.peek() == "(" {
+                Expr::Call(Some(Box::new(expr)), name, self.args()?)
+            } else {
+                Expr::Field(Box::new(expr), name)
+            };
+        }
+        loop {
+            let (precedence, op) = match self.peek() {
+                "+" => (1, '+'),
+                "-" => (1, '-'),
+                "*" => (2, '*'),
+                "/" => (2, '/'),
+                "%" => (2, '%'),
+                _ => break,
+            };
+            if precedence < min {
+                break;
+            }
+            self.pos += 1;
+            expr = Expr::Binary(Box::new(expr), op, Box::new(self.expr(precedence + 1)?));
+        }
+        Ok(expr)
+    }
+}
