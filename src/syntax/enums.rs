@@ -45,6 +45,7 @@ fn method(name: &str, params: Vec<(String, Type)>, ret: Type, body: Stmt) -> Met
         ret,
         body: vec![body],
         annotations: vec![],
+        binary_signature: None,
         overrides: false,
         exceptions: vec![],
     }

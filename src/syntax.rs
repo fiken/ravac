@@ -159,6 +159,7 @@ pub struct Field {
 pub struct Method {
     pub annotations: Vec<Annotation>,
     pub overrides: bool,
+    pub binary_signature: Option<String>,
     pub exceptions: Vec<String>,
     pub name: String,
     pub flags: u16,
@@ -930,6 +931,7 @@ impl<'a> Parser<'a> {
             };
             class.methods.push(Method {
                 annotations,
+                binary_signature: None,
                 overrides: override_method,
                 exceptions,
                 name,
@@ -946,6 +948,7 @@ impl<'a> Parser<'a> {
         if !is_interface && !class.methods.iter().any(|m| m.name == "<init>") {
             class.methods.push(Method {
                 annotations: vec![],
+                binary_signature: None,
                 overrides: false,
                 exceptions: vec![],
                 name: "<init>".into(),
@@ -967,6 +970,7 @@ impl<'a> Parser<'a> {
         {
             class.methods.push(Method {
                 annotations: vec![],
+                binary_signature: None,
                 overrides: false,
                 exceptions: vec![],
                 name: "<clinit>".into(),

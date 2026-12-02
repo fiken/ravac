@@ -1,12 +1,27 @@
 use super::*;
 
+pub(super) struct Candidate<'a> {
+    method: &'a Method,
+    owner: &'a Class,
+    params: Vec<Type>,
+    pub(super) result: Type,
+}
+
+impl<'a> std::ops::Deref for Candidate<'a> {
+    type Target = Method;
+    fn deref(&self) -> &Method {
+        self.method
+    }
+}
+
 impl<'a> Context<'a, '_> {
     pub(super) fn candidates(
         &self,
         owner: &'a Class,
+        receiver: Option<&Type>,
         name: &str,
         arity: usize,
-    ) -> Result<Vec<&'a Method>> {
+    ) -> Result<Vec<Candidate<'a>>> {
         let mut owners = vec![owner];
         if name != "<init>" {
             let supers = self.classes.superclasses(&owner.name)?;
@@ -35,7 +50,20 @@ impl<'a> Context<'a, '_> {
                 }
                 let signature: Vec<_> = method.params.iter().map(|(_, t)| t.descriptor()).collect();
                 if seen.insert(signature) {
-                    methods.push(method);
+                    let (params, result) =
+                        generics::method_types(self.classes, declaring, receiver, method)?
+                            .unwrap_or_else(|| {
+                                (
+                                    method.params.iter().map(|(_, t)| t.clone()).collect(),
+                                    method.ret.clone(),
+                                )
+                            });
+                    methods.push(Candidate {
+                        owner: declaring,
+                        method,
+                        params,
+                        result,
+                    });
                 }
             }
         }
@@ -47,20 +75,20 @@ impl<'a> Context<'a, '_> {
         }
         Ok(methods)
     }
-    pub(super) fn select(
+    pub(super) fn select<'m>(
         &mut self,
         owner: &'a Class,
-        methods: &[&'a Method],
+        methods: &'m [Candidate<'a>],
         args: &[Expr],
-    ) -> Result<&'a Method> {
+    ) -> Result<&'m Candidate<'a>> {
         let actual = args
             .iter()
             .map(|arg| self.expr(arg))
             .collect::<Result<Vec<_>>>()?;
         for expand in [false, true] {
             let mut applicable = vec![];
-            for &method in methods {
-                let mut params: Vec<_> = method.params.iter().map(|(_, ty)| ty.clone()).collect();
+            for method in methods {
+                let mut params = method.params.clone();
                 if expand {
                     if method.flags & VARARGS == 0 {
                         continue;
@@ -108,12 +136,12 @@ impl<'a> Context<'a, '_> {
             for exception in &selected.exceptions {
                 self.check_exception(exception)?;
             }
-            self.access(owner, selected.flags, &selected.name)?;
+            self.access(selected.owner, selected.flags, &selected.name)?;
             self.convert_arguments(selected, &actual, expand)?;
             return Ok(selected);
         }
         if methods.len() == 1 {
-            for ((_, expected), got) in methods[0].params.iter().zip(&actual) {
+            for (expected, got) in methods[0].params.iter().zip(&actual) {
                 expect(self.classes, got, expected)?;
             }
         }
@@ -130,12 +158,17 @@ impl<'a> Context<'a, '_> {
         }
         Ok(true)
     }
-    fn convert_arguments(&mut self, method: &Method, actual: &[Type], expand: bool) -> Result<()> {
+    fn convert_arguments(
+        &mut self,
+        method: &Candidate<'_>,
+        actual: &[Type],
+        expand: bool,
+    ) -> Result<()> {
         if !expand
             && !actual
                 .iter()
                 .zip(&method.params)
-                .any(|(a, (_, p))| a == &Type::Int && p == &Type::Long)
+                .any(|(a, p)| a == &Type::Int && p == &Type::Long)
         {
             return Ok(());
         }
@@ -154,12 +187,12 @@ impl<'a> Context<'a, '_> {
         let fixed = method.params.len() - usize::from(expand);
         for i in 0..fixed {
             self.code.load(slots[i], &actual[i])?;
-            self.widen(&actual[i], &method.params[i].1);
+            self.widen(&actual[i], &method.params[i]);
         }
         if !expand {
             return Ok(());
         }
-        let Type::Array(array) = &method.params[fixed].1 else {
+        let Type::Array(array) = &method.params[fixed] else {
             return Err("invalid varargs descriptor".into());
         };
         let element =

@@ -1,5 +1,6 @@
 mod calls;
 mod enums;
+mod generics;
 mod hierarchy;
 mod strings;
 use crate::classpath::Classes;
@@ -62,28 +63,8 @@ fn assignable(classes: &Classes<'_>, actual: &Type, wanted: &Type) -> Result<boo
     match (actual, wanted) {
         (Type::Int, Type::Long) => Ok(true),
         (Type::Null, target) => Ok(target.reference()),
-        (Type::Parameterized(source, src_args), Type::Parameterized(target, dst_args))
-            if src_args == dst_args =>
-        {
-            let (formals, supers) = unbounded_parameters(classes.get(source)?)?;
-            let params: String = formals.iter().map(|p| format!("T{p};")).collect();
-            let signature = format!("L{target}<{params}>;");
-            let mut depth = 0u32;
-            let mut start = 0;
-            for (i, ch) in supers.bytes().enumerate() {
-                match ch {
-                    b'<' => depth += 1,
-                    b'>' => depth = depth.checked_sub(1).ok_or("invalid generic signature")?,
-                    b';' if depth == 0 => {
-                        if supers[start..=i] == signature {
-                            return Ok(true);
-                        }
-                        start = i + 1;
-                    }
-                    _ => {}
-                }
-            }
-            Ok(false)
+        (Type::Parameterized(..) | Type::Object(_), Type::Parameterized(target, _)) => {
+            Ok(generics::as_super(classes, actual, target)?.as_ref() == Some(wanted))
         }
         (Type::Object(source) | Type::Parameterized(source, _), Type::Object(target)) => {
             classes.is_subtype(source, target)
@@ -290,7 +271,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     ("()V".into(), 0)
                 } else {
                     let owner = self.classes.get(owner_name)?;
-                    let candidates = self.candidates(owner, "<init>", args.len())?;
+                    let candidates = self.candidates(owner, None, "<init>", args.len())?;
                     self.before_super = true;
                     let target = self.select(owner, &candidates, args)?;
                     self.before_super = false;
@@ -566,6 +547,7 @@ impl<'a, 'p> Context<'a, 'p> {
             return Ok(Type::Void);
         }
         let super_call = matches!(receiver, Some(Expr::Super));
+        let mut receiver_type = None;
         let (owner, has_instance) = match receiver {
             Some(Expr::Super) => {
                 self.load_this()?;
@@ -579,10 +561,11 @@ impl<'a, 'p> Context<'a, 'p> {
             Some(Expr::Name(n)) if !self.bound_name(n)? => (self.named_class(n)?, Some(false)),
             Some(expr) => {
                 let ty = self.expr(expr)?;
+                receiver_type = Some(ty.clone());
                 (self.object(ty)?, Some(true))
             }
         };
-        let candidates = self.candidates(owner, name, args.len())?;
+        let candidates = self.candidates(owner, receiver_type.as_ref(), name, args.len())?;
         let is_static = candidates[0].flags & STATIC != 0;
         if candidates
             .iter()
@@ -630,14 +613,24 @@ impl<'a, 'p> Context<'a, 'p> {
                 delta,
             );
         }
-        Ok(method.ret.clone())
+        if method.result.descriptor() != method.ret.descriptor() {
+            self.checkcast(&method.result)?;
+        }
+        Ok(method.result.clone())
+    }
+    fn checkcast(&mut self, ty: &Type) -> Result<()> {
+        let (Type::Object(name) | Type::Parameterized(name, _) | Type::Array(name)) = ty else {
+            return Err("expected reference cast".into());
+        };
+        self.code.indexed(0xc0, self.pool.class(name), 0);
+        Ok(())
     }
     fn construct(&mut self, name: &str, args: &[Expr], enum_constant: bool) -> Result<String> {
         let owner = self.named_class(name)?;
         if owner.flags & 0x0600 != 0 || (owner.flags & ENUM != 0 && !enum_constant) {
             return Err(format!("cannot instantiate {}", owner.name));
         }
-        let candidates = self.candidates(owner, "<init>", args.len())?;
+        let candidates = self.candidates(owner, None, "<init>", args.len())?;
         self.code.indexed(0xbb, self.pool.class(&owner.name), 1);
         self.code.op(0x59, 1);
         let method = self.select(owner, &candidates, args)?;
@@ -837,7 +830,7 @@ impl<'a, 'p> Context<'a, 'p> {
         let scope = self.locals.len();
         let array = self.expr(iterable)?;
         let Type::Array(descriptor) = &array else {
-            return Err("for-each currently requires an array".into());
+            return self.for_each_iterable(&array, ty, name, body);
         };
         let element = crate::classpath::value_type(&mut &descriptor[1..])
             .ok_or("unsupported array element type")?;
@@ -873,6 +866,55 @@ impl<'a, 'p> Context<'a, 'p> {
             self.code.integer(1, self.pool);
             self.code.op(0x60, -1);
             self.code.local(0x36, index_slot, -1)?;
+            let back = self.code.jump(0xa7, 0);
+            self.code.patch_jump(back, head)?;
+        }
+        self.locals.truncate(scope);
+        self.land(end)
+    }
+    fn for_each_iterable(
+        &mut self,
+        collection: &Type,
+        ty: &Type,
+        name: &str,
+        body: &[Stmt],
+    ) -> Result<()> {
+        let element = match generics::as_super(self.classes, collection, "java/lang/Iterable")? {
+            Some(Type::Parameterized(_, args)) if args.len() == 1 => {
+                args.into_iter().next().unwrap()
+            }
+            Some(Type::Object(_)) => Type::Object("java/lang/Object".into()),
+            _ => return Err("for-each requires an array or Iterable".into()),
+        };
+        expect(self.classes, &element, ty)?;
+        let scope = self.locals.len();
+        let iterator = Type::Object("java/util/Iterator".into());
+        let slot = self.declare(&format!("<iterator:{scope}>"), &iterator)?;
+        let iter =
+            self.pool
+                .interface_method("java/lang/Iterable", "iterator", "()Ljava/util/Iterator;");
+        self.code.invoke_interface(iter, 0, 0)?;
+        self.code.store(slot, &iterator)?;
+        let head = self
+            .code
+            .mark(self.locals.iter().map(|(_, t)| t.clone()).collect());
+        self.code.load(slot, &iterator)?;
+        let has_next = self
+            .pool
+            .interface_method("java/util/Iterator", "hasNext", "()Z");
+        self.code.invoke_interface(has_next, 0, 0)?;
+        let end = self.code.jump(0x99, -1);
+        self.code.load(slot, &iterator)?;
+        let next = self
+            .pool
+            .interface_method("java/util/Iterator", "next", "()Ljava/lang/Object;");
+        self.code.invoke_interface(next, 0, 0)?;
+        if ty != &Type::Object("java/lang/Object".into()) {
+            self.checkcast(ty)?;
+        }
+        let item = self.declare(name, ty)?;
+        self.code.store(item, ty)?;
+        if self.block(body)? {
             let back = self.code.jump(0xa7, 0);
             self.code.patch_jump(back, head)?;
         }

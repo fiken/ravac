@@ -377,6 +377,7 @@ fn decode(bytes: &[u8], expected: &str) -> Result<Class> {
             let flags = r.u2()?;
             let name = text(&pool, r.u2()?)?;
             let descriptor = text(&pool, r.u2()?)?;
+            let mut binary_signature = None;
             let mut has_default = false;
             let mut constant = None;
             let mut exceptions = vec![];
@@ -388,7 +389,9 @@ fn decode(bytes: &[u8], expected: &str) -> Result<Class> {
                 if attr == "AnnotationDefault" {
                     has_default = true;
                 }
-                if is_method && attr == "Exceptions" {
+                if is_method && attr == "Signature" {
+                    binary_signature = Some(text(&pool, Reader(data).u2()?)?.into_owned());
+                } else if is_method && attr == "Exceptions" {
                     let mut list = Reader(data);
                     for _ in 0..list.u2()? {
                         exceptions.push(class_name(list.u2()?)?);
@@ -420,6 +423,7 @@ fn decode(bytes: &[u8], expected: &str) -> Result<Class> {
                 if let Some((params, ret)) = method_types(&descriptor) {
                     class.methods.push(Method {
                         annotations: vec![],
+                        binary_signature,
                         overrides: false,
                         exceptions,
                         name: name.into_owned(),

@@ -964,3 +964,46 @@ fn enum_switch_preserves_fallthrough_break_and_null_behavior() {
         assert_eq!(execute(&out).stdout, b"4\n1\n7\nnull\n");
     }
 }
+
+#[test]
+fn generic_binary_methods_preserve_element_types_across_inheritance() {
+    let w = Workspace::new("iterable");
+    let lib = w.0.join("lib");
+    fs::create_dir(&lib).unwrap();
+    let bag = w.0.join("Bag.java");
+    fs::write(
+        &bag,
+        r#"package api; import java.util.*;
+        public class Bag extends ArrayList<String> {
+            public List<String> snapshot() { return this; }
+        }"#,
+    )
+    .unwrap();
+    success(jdk("javac").arg("-d").arg(&lib).arg(&bag));
+    let file = w.0.join("Main.java");
+    let src = r#"package demo; import api.Bag; public class Main {
+        public static void main(String[] args) {
+            Bag b = new Bag(); b.add("left"); b.add("right");
+            String first = b.get(0); System.out.println(first);
+            for (String x : b.snapshot()) System.out.println(x);
+        }
+    }"#;
+    fs::write(&file, src).unwrap();
+    let ours = w.0.join("ours");
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_ravac"));
+    cmd.arg("-cp").arg(&lib).arg("-d").arg(&ours).arg(&file);
+    success(&mut cmd);
+    let cp = env::join_paths([&lib, &ours]).unwrap();
+    assert_eq!(
+        success(
+            jdk("java")
+                .args(["-Xverify:all", "-cp"])
+                .arg(cp)
+                .arg("demo.Main")
+        )
+        .stdout,
+        b"left\nleft\nright\n"
+    );
+    fs::write(&file, src.replace("b.add(\"left\")", "b.add(new Object())")).unwrap();
+    assert!(!cmd.output().unwrap().status.success());
+}
