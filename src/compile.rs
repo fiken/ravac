@@ -227,7 +227,7 @@ struct Context<'a, 'p> {
     initializing: Option<String>,
     initializing_field: Option<&'a Field>,
     before_super: bool,
-    resources: Vec<resources::ActiveResource>,
+    resources: Vec<resources::Cleanup>,
     loops: Vec<(usize, Vec<usize>)>,
     catches: Vec<String>,
     final_catch_params: HashSet<String>,
@@ -1167,7 +1167,10 @@ impl<'a, 'p> Context<'a, 'p> {
                 if let Some((slot, ty)) = self.slot(name) {
                     if self.method.final_params.contains(name)
                         || self.final_catch_params.contains(name)
-                        || self.resources.iter().any(|r| &r.name == name)
+                        || self
+                            .resources
+                            .iter()
+                            .any(|r| r.resource_name.as_ref() == Some(name))
                     {
                         return Err(format!("cannot assign final parameter {name}"));
                     }
@@ -1585,6 +1588,7 @@ impl<'a, 'p> Context<'a, 'p> {
         match stmt {
             Stmt::Resource(ty, name, init, body) => return self.resource(ty, name, init, body),
             Stmt::Switch(selector, groups) => return self.enum_switch(selector, groups),
+            Stmt::Finally(body, cleanup) => return self.try_finally(body, cleanup),
             Stmt::Try(body, catches) => return self.try_catch(body, catches),
             Stmt::This(_) => return Err("this(...) must start a non-enum constructor".into()),
             Stmt::Super(_) => return Err("super(...) must start a non-enum constructor".into()),

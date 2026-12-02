@@ -267,6 +267,7 @@ pub struct SwitchGroup {
 pub enum Stmt {
     Switch(Expr, Vec<SwitchGroup>),
     Try(Vec<Stmt>, Vec<Catch>),
+    Finally(Vec<Stmt>, Vec<Stmt>),
     Resource(Type, String, Expr, Vec<Stmt>),
     Super(Vec<Expr>),
     This(Vec<Expr>),
@@ -1397,13 +1398,16 @@ impl<'a> Parser<'a> {
                     body: self.block()?,
                 });
             }
-            if catches.is_empty() {
-                if has_resource {
-                    return Ok(Stmt::Block(body));
-                }
-                return Err("try requires a catch clause".into());
+            if !catches.is_empty() {
+                body = vec![Stmt::Try(body, catches)];
+            } else if !has_resource && self.peek() != "finally" {
+                return Err("try requires catch or finally".into());
             }
-            return Ok(Stmt::Try(body, catches));
+            return if self.take("finally") {
+                Ok(Stmt::Finally(body, self.block()?))
+            } else {
+                Ok(Stmt::Block(body))
+            };
         }
         if self.take("throw") {
             let exception = self.expr(0)?;

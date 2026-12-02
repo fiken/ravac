@@ -1612,3 +1612,42 @@ fn bit_masks_and_radix_literals_match_javac() {
     }"#;
     compare_program("bit-masks", src);
 }
+
+#[test]
+fn finally_runs_after_normal_return_catch_and_rethrow_paths() {
+    let source = r#"package demo; class Main {
+        static int sequence;
+        static long run(int mode) {
+            try {
+                try {
+                    if (mode == 1) return 12345678901L;
+                    if (mode >= 2) throw new IllegalStateException("inner");
+                    sequence = sequence + 1;
+                } catch (IllegalStateException ex) {
+                    if (mode == 2) throw ex;
+                    return 3;
+                } finally {
+                    sequence = sequence * 10 + 4;
+                    if (mode == 4) return 44;
+                }
+            } finally {
+                sequence = sequence * 10 + 5;
+            }
+            return 0;
+        }
+        public static void main(String[] args) {
+            int i = 0;
+            while (i < 5) {
+                sequence = 0;
+                try { System.out.println(run(i)); }
+                catch (RuntimeException ex) { System.out.println(ex.getMessage()); }
+                System.out.println(sequence);
+                i++;
+            }
+        }
+    }"#;
+    assert_eq!(
+        compare_program("finally", source),
+        b"0\n145\n12345678901\n45\ninner\n45\n3\n45\n44\n45\n"
+    );
+}

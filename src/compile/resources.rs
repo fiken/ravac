@@ -1,7 +1,7 @@
 use super::*;
 
-pub(super) struct ActiveResource {
-    pub(super) name: String,
+pub(super) struct Cleanup {
+    pub(super) resource_name: Option<String>,
     value: Option<usize>,
     returns: Vec<usize>,
 }
@@ -35,6 +35,109 @@ impl Context<'_, '_> {
         self.land(skip)
     }
 
+    fn begin_cleanup(&mut self, name: Option<&str>) -> Result<Option<usize>> {
+        let scope = self.locals.len();
+        let ret = &self.method.ret;
+        let value = if *ret == Type::Void {
+            None
+        } else {
+            let v = self.declare(&format!("<return:{scope}>"), ret)?;
+            match ret {
+                Type::Float => self.code.op(0x0b, 1),
+                Type::Double => self.code.op(0x0e, 2),
+                Type::Long => self.code.long(0, self.pool),
+                t if t.reference() => self.code.op(0x01, 1),
+                _ => self.code.integer(0, self.pool),
+            }
+            self.code.store(v, ret)?;
+            Some(v)
+        };
+        self.resources.push(Cleanup {
+            resource_name: name.map(str::to_owned),
+            value,
+            returns: vec![],
+        });
+        Ok(value)
+    }
+
+    pub(super) fn try_finally(&mut self, body: &[Stmt], cleanup: &[Stmt]) -> Result<bool> {
+        let scope = self.locals.len();
+        let value = self.begin_cleanup(None)?;
+        let throwable = Type::Object("java/lang/Throwable".into());
+        let primary = self.declare(&format!("<exception:{scope}>"), &throwable)?;
+        self.code.op(0x01, 1);
+        self.code.store(primary, &throwable)?;
+        let returning = self.declare(&format!("<returning:{scope}>"), &Type::Boolean)?;
+        self.code.integer(0, self.pool);
+        self.code.store(returning, &Type::Boolean)?;
+        let before = self.finals.clone();
+        let start = self.code.position();
+        let normal = self.block(body)?;
+        let exits = self.resources.pop().unwrap().returns;
+        if start == self.code.position() {
+            self.code.op(0x00, 0);
+        }
+        let end = self.code.position();
+        let mut paths = vec![];
+        if normal {
+            paths.push(self.code.jump(0xa7, 0));
+        }
+        let has_return = !exits.is_empty();
+        if has_return {
+            self.land_all(exits)?;
+            self.code.integer(1, self.pool);
+            self.code.store(returning, &Type::Boolean)?;
+            paths.push(self.code.jump(0xa7, 0));
+        }
+        self.code.handler(
+            start,
+            end,
+            "java/lang/Throwable",
+            self.locals.iter().map(|(_, t)| t.clone()).collect(),
+        );
+        self.code.store(primary, &throwable)?;
+        self.land_all(paths)?;
+        let normal_state = self.finals.clone();
+        self.finals.merge(before);
+        let cleanup_entry = self.finals.clone();
+        let falls = self.block(cleanup)?;
+        if falls {
+            if normal || has_return {
+                self.code.load(primary, &throwable)?;
+                let success = self.code.jump(0xc6, -1);
+                self.code.load(primary, &throwable)?;
+                self.code.op(0xbf, -1);
+                self.land(success)?;
+                if has_return {
+                    let continuing = if normal {
+                        self.code.load(returning, &Type::Boolean)?;
+                        Some(self.code.jump(0x99, -1))
+                    } else {
+                        None
+                    };
+                    if let Some(slot) = value {
+                        self.code.load(slot, &self.method.ret)?;
+                    }
+                    self.emit_return()?;
+                    if let Some(edge) = continuing {
+                        self.land(edge)?;
+                    }
+                }
+            } else {
+                self.code.load(primary, &throwable)?;
+                self.code.op(0xbf, -1);
+            }
+        }
+        if normal {
+            self.finals.definite.extend(normal_state.definite);
+            self.finals.unassigned.retain(|n| {
+                normal_state.unassigned.contains(n) || !cleanup_entry.unassigned.contains(n)
+            });
+        }
+        self.locals.truncate(scope);
+        Ok(normal && falls)
+    }
+
     pub(super) fn resource(
         &mut self,
         ty: &Type,
@@ -53,26 +156,8 @@ impl Context<'_, '_> {
         self.checked_expr(init, ty)?;
         self.initializing = None;
         self.code.store(slot, ty)?;
+        let value = self.begin_cleanup(Some(name))?;
         let ret = &self.method.ret;
-        let value = if *ret == Type::Void {
-            None
-        } else {
-            let v = self.declare(&format!("<return:{scope}>"), ret)?;
-            match ret {
-                Type::Float => self.code.op(0x0b, 1),
-                Type::Double => self.code.op(0x0e, 2),
-                Type::Long => self.code.long(0, self.pool),
-                t if t.reference() => self.code.op(0x01, 1),
-                _ => self.code.integer(0, self.pool),
-            }
-            self.code.store(v, ret)?;
-            Some(v)
-        };
-        self.resources.push(ActiveResource {
-            name: name.into(),
-            value,
-            returns: vec![],
-        });
         let start = self.code.position();
         let normal = self.block(body)?;
         let resource = self.resources.pop().unwrap();
