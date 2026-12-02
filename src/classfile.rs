@@ -286,6 +286,9 @@ impl Code {
             });
         pos
     }
+    pub fn empty_stack(&self) -> bool {
+        self.depth == 0
+    }
     pub fn position(&self) -> usize {
         self.bytes.len()
     }
@@ -341,7 +344,7 @@ impl Code {
                             table.push(7);
                             u2(&mut table, pool.class(&descriptor));
                         }
-                        Type::Void | Type::Null => unreachable!(),
+                        Type::Void | Type::Null | Type::Wildcard => unreachable!(),
                     }
                 }
                 u2(&mut table, u16::from(exception.is_some()));

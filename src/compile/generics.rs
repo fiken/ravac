@@ -3,6 +3,10 @@ use super::*;
 type Bindings<'a> = HashMap<&'a str, Type>;
 
 fn ty(s: &mut &str, bindings: &Bindings<'_>) -> Option<Type> {
+    if let Some(rest) = s.strip_prefix('*') {
+        *s = rest;
+        return Some(Type::Wildcard);
+    }
     if let Some(rest) = s.strip_prefix('T') {
         let (name, tail) = rest.split_once(';')?;
         *s = tail;

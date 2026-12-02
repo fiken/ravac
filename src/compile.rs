@@ -65,8 +65,18 @@ fn assignable(classes: &Classes<'_>, actual: &Type, wanted: &Type) -> Result<boo
     match (actual, wanted) {
         (Type::Int, Type::Long) => Ok(true),
         (Type::Null, target) => Ok(target.reference()),
-        (Type::Parameterized(..) | Type::Object(_), Type::Parameterized(target, _)) => {
-            Ok(generics::as_super(classes, actual, target)?.as_ref() == Some(wanted))
+        (Type::Parameterized(..) | Type::Object(_), Type::Parameterized(target, args)) => {
+            Ok(match generics::as_super(classes, actual, target)? {
+                Some(Type::Parameterized(_, got)) => {
+                    got.len() == args.len()
+                        && got
+                            .iter()
+                            .zip(args)
+                            .all(|(a, b)| a == b || *b == Type::Wildcard)
+                }
+                Some(Type::Object(_)) => args.iter().all(|t| *t == Type::Wildcard),
+                _ => false,
+            })
         }
         (Type::Object(source) | Type::Parameterized(source, _), Type::Object(target)) => {
             classes.is_subtype(source, target)
@@ -374,6 +384,9 @@ impl<'a, 'p> Context<'a, 'p> {
         Ok(Type::Object(self.class.name.clone()))
     }
     fn checked_expr(&mut self, expr: &Expr, ty: &Type) -> Result<()> {
+        if let Expr::Conditional(condition, yes, no) = expr {
+            return self.conditional_value(condition, yes, no, ty);
+        }
         let actual = if let Expr::New(name, args, true) = expr {
             let Type::Parameterized(_, target_args) = ty else {
                 return Err("diamond requires a parameterized target type".into());
@@ -386,6 +399,30 @@ impl<'a, 'p> Context<'a, 'p> {
             self.expr(expr)?
         };
         self.convert(&actual, ty)
+    }
+    fn conditional_value(
+        &mut self,
+        condition: &Expr,
+        yes: &Expr,
+        no: &Expr,
+        ty: &Type,
+    ) -> Result<()> {
+        if !self.code.empty_stack() {
+            return Err("conditional expression requires an empty operand stack".into());
+        }
+        let otherwise = self.condition_jumps(condition, false)?;
+        let slot = self.local_slots();
+        self.checked_expr(yes, ty)?;
+        self.code.store(slot, ty)?;
+        let end = self.code.jump(0xa7, 0);
+        self.land_all(otherwise)?;
+        self.checked_expr(no, ty)?;
+        self.code.store(slot, ty)?;
+        self.declare(&format!("<conditional:{slot}>"), ty)?;
+        self.land(end)?;
+        self.code.load(slot, ty)?;
+        self.locals.pop();
+        Ok(())
     }
     fn object(&self, ty: Type) -> Result<&'a Class> {
         if let Type::Object(name) | Type::Parameterized(name, _) = ty {
@@ -618,7 +655,11 @@ impl<'a, 'p> Context<'a, 'p> {
         if method.result.descriptor() != method.ret.descriptor() {
             self.checkcast(&method.result)?;
         }
-        Ok(method.result.clone())
+        Ok(if method.result == Type::Wildcard {
+            Type::Object("java/lang/Object".into())
+        } else {
+            method.result.clone()
+        })
     }
     fn checkcast(&mut self, ty: &Type) -> Result<()> {
         let (Type::Object(name) | Type::Parameterized(name, _) | Type::Array(name)) = ty else {
@@ -713,6 +754,19 @@ impl<'a, 'p> Context<'a, 'p> {
             Expr::New(name, args, false) => Ok(Type::Object(self.construct(name, args, false)?)),
             Expr::New(_, _, true) => Err("diamond requires a target type".into()),
             Expr::Call(receiver, name, args) => self.call(receiver.as_deref(), name, args),
+            Expr::Conditional(..) => Err("conditional expression requires a target type".into()),
+            Expr::Assign(lhs, rhs) => self.assignment(lhs, rhs, true),
+            Expr::InstanceOf(value, ty) => {
+                if !self.expr(value)?.reference() {
+                    return Err("instanceof requires a reference".into());
+                }
+                let (Type::Array(name) | Type::Object(name)) = ty else {
+                    return Err("unsupported instanceof type".into());
+                };
+                check_type(ty, self.classes)?;
+                self.code.indexed(0xc1, self.pool.class(name), 0);
+                Ok(Type::Boolean)
+            }
             Expr::Not(value) => {
                 self.checked_expr(value, &Type::Boolean)?;
                 self.code.integer(1, self.pool);
@@ -773,7 +827,7 @@ impl<'a, 'p> Context<'a, 'p> {
             .op(opcode + u8::from(ty == Type::Long), -ty.width());
         Ok(ty)
     }
-    fn assign(&mut self, lhs: &Expr, rhs: &Expr) -> Result<()> {
+    fn assignment(&mut self, lhs: &Expr, rhs: &Expr, keep: bool) -> Result<Type> {
         let (receiver, name) = match lhs {
             Expr::Name(name) => {
                 if let Some((slot, ty)) = self.slot(name) {
@@ -783,7 +837,12 @@ impl<'a, 'p> Context<'a, 'p> {
                         return Err(format!("cannot assign final parameter {name}"));
                     }
                     self.checked_expr(rhs, &ty)?;
-                    return self.code.store(slot, &ty);
+                    if keep {
+                        self.code
+                            .op(if ty.width() == 2 { 0x5c } else { 0x59 }, ty.width());
+                    }
+                    self.code.store(slot, &ty)?;
+                    return Ok(ty);
                 }
                 (None, name)
             }
@@ -805,12 +864,21 @@ impl<'a, 'p> Context<'a, 'p> {
         if field.flags & FINAL != 0 {
             self.finals.record(name);
         }
+        if keep {
+            let op = match (field.flags & STATIC != 0, field.ty.width()) {
+                (true, 1) => 0x59,
+                (true, _) => 0x5c,
+                (false, 1) => 0x5a,
+                (false, _) => 0x5d,
+            };
+            self.code.op(op, field.ty.width());
+        }
         if field.flags & STATIC != 0 {
             self.code.indexed(0xb3, index, -field.ty.width());
         } else {
             self.code.indexed(0xb5, index, -field.ty.width() - 1);
         }
-        Ok(())
+        Ok(field.ty.clone())
     }
     fn block(&mut self, statements: &[Stmt]) -> Result<bool> {
         let scope = self.locals.len();
@@ -1104,10 +1172,10 @@ impl<'a, 'p> Context<'a, 'p> {
                 return Ok(false);
             }
             Stmt::Local(ty, name, init) => {
-                let slot = self.declare(name, ty)?;
                 self.initializing = Some(name.clone());
                 self.checked_expr(init, ty)?;
                 self.initializing = None;
+                let slot = self.declare(name, ty)?;
                 self.code.store(slot, ty)?;
             }
             Stmt::InitStatic(name, expr) => {
@@ -1126,7 +1194,9 @@ impl<'a, 'p> Context<'a, 'p> {
                 }
                 self.code.indexed(0xb3, index, -field.ty.width());
             }
-            Stmt::Assign(lhs, rhs) => self.assign(lhs, rhs)?,
+            Stmt::Assign(lhs, rhs) => {
+                self.assignment(lhs, rhs, false)?;
+            }
             Stmt::Eval(expr) => {
                 if !matches!(expr, Expr::Call(..) | Expr::New(..)) {
                     return Err("expected method call, constructor call or assignment".into());

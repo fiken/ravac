@@ -1067,3 +1067,23 @@ fn resources_close_in_reverse_order_and_preserve_suppressed_exceptions() {
         assert_eq!(execute(&out).stdout, b"2\n1\n3000000000\n2\n1\nbody\n2\n");
     }
 }
+
+#[test]
+fn assignments_and_conditional_values_preserve_branch_side_effects() {
+    let src = r#"package demo; public class Main {
+        static int n;
+        static String label(Object o) {
+            String value = o instanceof String ? ((String)o) : "empty";
+            return o == null ? value : value + (n = n + 1);
+        }
+        public static void main(String[] args) {
+            System.out.println(label(null));
+            System.out.println(label("x"));
+            while ((n = n + 1) < 3) System.out.println(n);
+        }
+    }"#;
+    assert_eq!(
+        compare_program("conditional-values", src),
+        b"empty\nx1\n2\n"
+    );
+}

@@ -13,6 +13,7 @@ pub enum Type {
     Array(String),
     Object(String),
     Parameterized(String, Vec<Type>),
+    Wildcard,
     Null,
 }
 
@@ -37,10 +38,12 @@ impl Type {
             Self::Array(desc) => desc.clone(),
             Self::Object(name) | Self::Parameterized(name, _) => format!("L{name};"),
             Self::Null => "null".into(),
+            Self::Wildcard => "Ljava/lang/Object;".into(),
         }
     }
     pub fn signature(&self) -> String {
         match self {
+            Self::Wildcard => "*".into(),
             Self::Parameterized(name, args) => format!(
                 "L{name}<{}>;",
                 args.iter().map(Type::signature).collect::<String>()
@@ -51,7 +54,11 @@ impl Type {
     pub fn reference(&self) -> bool {
         matches!(
             self,
-            Self::Object(_) | Self::Parameterized(..) | Self::Array(_) | Self::Null
+            Self::Object(_)
+                | Self::Parameterized(..)
+                | Self::Array(_)
+                | Self::Null
+                | Self::Wildcard
         )
     }
 }
@@ -215,6 +222,9 @@ pub enum Stmt {
 }
 
 pub enum Expr {
+    Conditional(Box<Expr>, Box<Expr>, Box<Expr>),
+    InstanceOf(Box<Expr>, Type),
+    Assign(Box<Expr>, Box<Expr>),
     Not(Box<Expr>),
     And(Box<Expr>, Box<Expr>),
     Or(Box<Expr>, Box<Expr>),
@@ -366,7 +376,7 @@ fn tokens(source: &str) -> Result<Vec<(usize, &str)>> {
             .any(|s| tail.starts_with(s))
         {
             2
-        } else if b"(){}[];:.,=+-*/%<>@!".contains(&byte) {
+        } else if b"(){}[];:.,=+-*/%<>@!?".contains(&byte) {
             1
         } else {
             return Err(format!(
@@ -509,7 +519,11 @@ impl<'a> Parser<'a> {
         let mut args = vec![];
         if self.take("<") {
             loop {
-                let ty = self.ty()?;
+                let ty = if self.take("?") {
+                    Type::Wildcard
+                } else {
+                    self.ty()?
+                };
                 if !ty.reference() {
                     return Err("generic arguments must be reference types".into());
                 }
@@ -1158,8 +1172,8 @@ impl<'a> Parser<'a> {
             Stmt::Local(ty, name, self.expr(0)?)
         } else {
             let expr = self.expr(0)?;
-            if self.take("=") {
-                Stmt::Assign(expr, self.expr(0)?)
+            if let Expr::Assign(lhs, rhs) = expr {
+                Stmt::Assign(*lhs, *rhs)
             } else {
                 Stmt::Eval(expr)
             }
@@ -1307,7 +1321,7 @@ impl<'a> Parser<'a> {
                 "||" => 1,
                 "&&" => 2,
                 "==" | "!=" => 3,
-                "<" | ">" | "<=" | ">=" => 4,
+                "<" | ">" | "<=" | ">=" | "instanceof" => 4,
                 "+" | "-" => 5,
                 "*" | "/" | "%" => 6,
                 _ => break,
@@ -1317,6 +1331,10 @@ impl<'a> Parser<'a> {
             }
             self.pos += 1;
             let left = Box::new(expr);
+            if op == "instanceof" {
+                expr = Expr::InstanceOf(left, self.ty()?);
+                continue;
+            }
             let right = Box::new(self.expr(precedence + 1)?);
             expr = match op {
                 "||" => Expr::Or(left, right),
@@ -1329,6 +1347,14 @@ impl<'a> Parser<'a> {
                 ">=" => Expr::Compare(left, Compare::Ge, right),
                 _ => Expr::Binary(left, char::from(op.as_bytes()[0]), right),
             };
+        }
+        if min == 0 && self.take("?") {
+            let yes = self.expr(0)?;
+            self.need(":")?;
+            expr = Expr::Conditional(Box::new(expr), Box::new(yes), Box::new(self.expr(0)?));
+        }
+        if min == 0 && self.take("=") {
+            expr = Expr::Assign(Box::new(expr), Box::new(self.expr(0)?));
         }
         Ok(expr)
     }
