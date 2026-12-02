@@ -127,15 +127,41 @@ impl<'a> Context<'a, '_> {
     fn named_class(&self, name: &str) -> Result<&'a Class> {
         self.object(Type::Object(self.class.qualify(name)))
     }
-    fn field_ref(&mut self, owner: &'a Class, name: &str) -> Result<(u16, &'a Type)> {
+    fn field_access(&mut self, receiver: Option<&Expr>, name: &str) -> Result<(u16, &'a Field)> {
+        let (owner, qualified, loaded) = match receiver {
+            None => (self.class, false, false),
+            Some(Expr::Name(n)) if !self.bound_name(n) => (self.named_class(n)?, true, false),
+            Some(expr) => {
+                let ty = self.expr(expr)?;
+                (self.object(ty)?, false, true)
+            }
+        };
         let field = owner
             .fields
             .iter()
             .find(|f| f.name == name)
             .ok_or_else(|| format!("unknown field '{}.{name}'", owner.name))?;
         self.access(owner, field.flags, name)?;
+        if field.flags & STATIC != 0 {
+            if loaded {
+                self.code.op(0x57, -1);
+            }
+        } else if qualified {
+            return Err(format!("field '{name}' needs an instance"));
+        } else if !loaded {
+            self.load_this()?;
+        }
         let index = self.pool.field(&owner.name, name, &field.ty.descriptor());
-        Ok((index, &field.ty))
+        Ok((index, field))
+    }
+    fn read_field(&mut self, receiver: Option<&Expr>, name: &str) -> Result<Type> {
+        let (index, field) = self.field_access(receiver, name)?;
+        if field.flags & STATIC != 0 {
+            self.code.indexed(0xb2, index, 1);
+        } else {
+            self.code.indexed(0xb4, index, 0);
+        }
+        Ok(field.ty.clone())
     }
     fn access(&self, owner: &Class, flags: u16, name: &str) -> Result<()> {
         if flags & PRIVATE != 0 && owner.name != self.class.name {
@@ -242,18 +268,9 @@ impl<'a> Context<'a, '_> {
                         .local(if ty == Type::Int { 0x15 } else { 0x19 }, slot, 1)?;
                     return Ok(ty);
                 }
-                self.load_this()?;
-                let (field, ty) = self.field_ref(self.class, name)?;
-                self.code.indexed(0xb4, field, 0);
-                Ok(ty.clone())
+                self.read_field(None, name)
             }
-            Expr::Field(base, name) => {
-                let ty = self.expr(base)?;
-                let owner = self.object(ty)?;
-                let (field, ty) = self.field_ref(owner, name)?;
-                self.code.indexed(0xb4, field, 0);
-                Ok(ty.clone())
-            }
+            Expr::Field(base, name) => self.read_field(Some(base), name),
             Expr::New(name, args) => {
                 let owner = self.named_class(name)?;
                 let method = self.method_ref(owner, "<init>")?;
@@ -291,7 +308,7 @@ impl<'a> Context<'a, '_> {
         }
     }
     fn assign(&mut self, lhs: &Expr, rhs: &Expr) -> Result<()> {
-        let (owner, name) = match lhs {
+        let (receiver, name) = match lhs {
             Expr::Name(name) => {
                 if let Some((slot, ty)) = self.slot(name) {
                     self.checked_expr(rhs, &ty)?;
@@ -299,18 +316,21 @@ impl<'a> Context<'a, '_> {
                         .code
                         .local(if ty == Type::Int { 0x36 } else { 0x3a }, slot, -1);
                 }
-                self.load_this()?;
-                (self.class, name)
+                (None, name)
             }
-            Expr::Field(receiver, name) => {
-                let ty = self.expr(receiver)?;
-                (self.object(ty)?, name)
-            }
+            Expr::Field(receiver, name) => (Some(receiver.as_ref()), name),
             _ => return Err("expected local or field on left side of assignment".into()),
         };
-        let (field, ty) = self.field_ref(owner, name)?;
-        self.checked_expr(rhs, ty)?;
-        self.code.indexed(0xb5, field, -2);
+        let (index, field) = self.field_access(receiver, name)?;
+        if field.flags & FINAL != 0 {
+            return Err(format!("cannot assign final field '{name}'"));
+        }
+        self.checked_expr(rhs, &field.ty)?;
+        if field.flags & STATIC != 0 {
+            self.code.indexed(0xb3, index, -1);
+        } else {
+            self.code.indexed(0xb5, index, -2);
+        }
         Ok(())
     }
     fn block(&mut self, statements: &[Stmt]) -> Result<bool> {
@@ -340,6 +360,11 @@ impl<'a> Context<'a, '_> {
                 self.initializing = None;
                 self.code
                     .local(if *ty == Type::Int { 0x36 } else { 0x3a }, slot, -1)?;
+            }
+            Stmt::InitStatic(name, expr) => {
+                let (index, field) = self.field_access(None, name)?;
+                self.checked_expr(expr, &field.ty)?;
+                self.code.indexed(0xb3, index, -1);
             }
             Stmt::Assign(lhs, rhs) => self.assign(lhs, rhs)?,
             Stmt::Eval(expr) => {

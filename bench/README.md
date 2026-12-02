@@ -38,3 +38,7 @@ Apple M5 Max, macOS 27.2.1, Oracle JDK 21. Vanlig Maven var 3.9.11. Maven Daemon
 | `mvnd compile`, varm | 292 / 352 | 124 / 143 | 247 / 303 | 247 / 340 |
 
 Begge Maven-variantene rekompilerte alle 132 filer ved begge kodeendringene. En halvering av medianen for varm bygging etter metodeendring tilsvarer rundt 123 ms på denne maskinen. [Råmålinger](baseline.json)
+
+## Delvis bygg med ravac
+
+Bygg med `cargo build --release` og kjør `python3 bench/verify_commons.py ../efm-asic` med JDK 21. Skriptet bygger referansen i en midlertidig klon, kompilerer utvalgte originale produksjonsfiler med ravac, erstatter de tilsvarende klassefilene og kjører hele testsuiten med JVM-verifisering. Utvalget starter med `MimeType`.

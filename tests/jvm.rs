@@ -154,3 +154,21 @@ fn string_literals_use_jvm_modified_utf8() {
         "Blå 🌱\n\"ok\"\n".as_bytes()
     );
 }
+
+#[test]
+fn static_fields_initialize_in_declaration_order() {
+    let source = r#"package demo;
+        public class Main {
+            static int count = 1;
+            static final Main FIRST = make();
+            static String value = FIRST.toString();
+            static Main make() { count = count + 2; return new Main(); }
+            @Override public String toString() { return "first"; }
+            public static void main(String[] args) {
+                System.out.println(value);
+                Main.make().count = 9;
+                System.out.println(Main.count);
+            }
+        }"#;
+    assert_eq!(compare_program("statics", source), b"first\n9\n");
+}

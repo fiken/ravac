@@ -24,6 +24,7 @@ impl Type {
 pub const PUBLIC: u16 = 1;
 pub const PRIVATE: u16 = 2;
 pub const STATIC: u16 = 8;
+pub const FINAL: u16 = 16;
 
 pub struct Class {
     pub name: String,
@@ -66,6 +67,7 @@ pub enum Stmt {
     Local(Type, String, Expr),
     Assign(Expr, Expr),
     Eval(Expr),
+    InitStatic(String, Expr),
     Return(Option<Expr>),
     If(Expr, Compare, Expr, Vec<Stmt>, Vec<Stmt>),
     Block(Vec<Stmt>),
@@ -209,7 +211,7 @@ fn tokens(source: &str) -> Result<Vec<(usize, &str)>> {
             .any(|s| tail.starts_with(s))
         {
             2
-        } else if b"(){}[];.,=+-*/%<>".contains(&byte) {
+        } else if b"(){}[];.,=+-*/%<>@".contains(&byte) {
             1
         } else {
             return Err(format!(
@@ -309,17 +311,25 @@ impl<'a> Parser<'a> {
         };
         let mut methods = HashSet::new();
         let mut fields = HashSet::new();
+        let mut static_init = vec![];
         self.need("{")?;
         while !self.take("}") {
+            let override_method = self.take("@");
+            if override_method {
+                self.need("Override")?;
+            }
             let mut flags = 0;
             loop {
                 let flag = match self.peek() {
                     "public" => PUBLIC,
                     "private" => PRIVATE,
                     "static" => STATIC,
+                    "final" => FINAL,
                     _ => break,
                 };
-                if flags & flag != 0 || (flag != STATIC && flags & (PUBLIC | PRIVATE) != 0) {
+                if flags & flag != 0
+                    || (flag & (PUBLIC | PRIVATE) != 0 && flags & (PUBLIC | PRIVATE) != 0)
+                {
                     return Err("conflicting member modifiers".into());
                 }
                 flags |= flag;
@@ -328,8 +338,8 @@ impl<'a> Parser<'a> {
             let constructor = self.peek() == simple && self.words[self.pos + 1].1 == "(";
             let (ty, name) = if constructor {
                 self.pos += 1;
-                if flags & STATIC != 0 {
-                    return Err("static constructor".into());
+                if flags & (STATIC | FINAL) != 0 {
+                    return Err("static or final constructor".into());
                 }
                 (Type::Void, "<init>".into())
             } else {
@@ -340,10 +350,25 @@ impl<'a> Parser<'a> {
                 };
                 (ty, self.name()?)
             };
-            if self.take(";") {
-                if ty == Type::Void || flags & STATIC != 0 {
-                    return Err("expected an instance field with a value type".into());
+            if self.peek() == ";" || self.peek() == "=" {
+                if ty == Type::Void || override_method {
+                    return Err("expected field with a value type".into());
                 }
+                if flags & FINAL != 0
+                    && (flags & STATIC == 0
+                        || self.peek() != "="
+                        || ty == Type::Int
+                        || ty == Type::Object("java/lang/String".into()))
+                {
+                    return Err("only initialized static final object fields are supported".into());
+                }
+                if self.take("=") {
+                    if flags & STATIC == 0 {
+                        return Err("instance field initializers are unsupported".into());
+                    }
+                    static_init.push(Stmt::InitStatic(name.clone(), self.expr(0)?));
+                }
+                self.need(";")?;
                 if !fields.insert(name.clone()) {
                     return Err(format!("duplicate field '{name}'"));
                 }
@@ -362,6 +387,14 @@ impl<'a> Parser<'a> {
                     self.need(",")?;
                 }
             }
+            if override_method
+                && !(name == "toString"
+                    && params.is_empty()
+                    && ty == Type::Object("java/lang/String".into())
+                    && flags & (STATIC | PRIVATE | PUBLIC) == PUBLIC)
+            {
+                return Err(format!("unsupported @Override on {name}"));
+            }
             if !methods.insert(name.clone()) {
                 return Err(format!("duplicate or overloaded method '{name}'"));
             }
@@ -375,6 +408,15 @@ impl<'a> Parser<'a> {
         }
         if !self.peek().is_empty() {
             return Err("expected one class per source file".into());
+        }
+        if !static_init.is_empty() {
+            class.methods.push(Method {
+                name: "<clinit>".into(),
+                flags: STATIC,
+                params: vec![],
+                ret: Type::Void,
+                body: static_init,
+            });
         }
         if !methods.contains("<init>") {
             class.methods.push(Method {
