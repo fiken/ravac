@@ -44,7 +44,7 @@ pub struct Pool {
     items: Vec<Constant>,
     lambda_count: usize,
     synthetic_methods: Vec<(crate::syntax::Method, Option<Code>)>,
-    bootstraps: Vec<[u16; 4]>,
+    bootstraps: Vec<(u16, Vec<u16>)>,
     indices: HashMap<Constant, u16>,
 }
 
@@ -119,12 +119,32 @@ impl Pool {
         instantiated: &str,
     ) -> Result<u16> {
         let meta = self.method("java/lang/invoke/LambdaMetafactory", "metafactory", "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodHandle;Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/CallSite;");
-        let bootstrap = [
-            self.add(Constant::Handle(6, meta)),
+        let handle = self.add(Constant::Handle(6, meta));
+        let args = vec![
             self.method_type(sam),
             self.add(Constant::Handle(implementation.0, implementation.1)),
             self.method_type(instantiated),
         ];
+        self.dynamic(name, factory, (handle, args))
+    }
+    pub fn record_method(&mut self, class: &Class, method: &crate::syntax::Method) -> Result<u16> {
+        let bootstrap = self.method("java/lang/runtime/ObjectMethods", "bootstrap", "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/TypeDescriptor;Ljava/lang/Class;Ljava/lang/String;[Ljava/lang/invoke/MethodHandle;)Ljava/lang/Object;");
+        let handle = self.add(Constant::Handle(6, bootstrap));
+        let components = class.components.as_ref().unwrap();
+        let names = components
+            .iter()
+            .map(|(n, _)| n.as_str())
+            .collect::<Vec<_>>()
+            .join(";");
+        let mut args = vec![self.class(&class.name), self.string(&names)];
+        for (name, ty) in components {
+            let field = self.field(&class.name, name, &ty.descriptor());
+            args.push(self.add(Constant::Handle(1, field)));
+        }
+        let descriptor = format!("(L{};{}", class.name, &method.descriptor()[1..]);
+        self.dynamic(&method.name, &descriptor, (handle, args))
+    }
+    fn dynamic(&mut self, name: &str, factory: &str, bootstrap: (u16, Vec<u16>)) -> Result<u16> {
         let index = self
             .bootstraps
             .iter()
@@ -219,6 +239,7 @@ struct Handler {
 
 #[derive(Default)]
 pub struct Code {
+    pub initialized_this_at: usize,
     bytes: Vec<u8>,
     depth: i32,
     max_stack: i32,
@@ -445,7 +466,11 @@ impl Code {
                 count(&mut table, offset - next)?;
                 next = offset + 1;
                 count(&mut table, locals.len())?;
-                for ty in locals {
+                for (index, ty) in locals.into_iter().enumerate() {
+                    if index == 0 && offset < self.initialized_this_at {
+                        table.push(6);
+                        continue;
+                    }
                     match ty {
                         Type::Char | Type::Short | Type::Int | Type::Boolean => table.push(1),
                         Type::Float => table.push(2),
@@ -463,11 +488,10 @@ impl Code {
                             table.push(7);
                             u2(&mut table, pool.class(&descriptor));
                         }
-                        Type::Void
-                        | Type::Null
-                        | Type::Extends(_)
-                        | Type::Super(_)
-                        | Type::Wildcard => unreachable!(),
+                        Type::Null => table.push(5),
+                        Type::Void | Type::Extends(_) | Type::Super(_) | Type::Wildcard => {
+                            unreachable!()
+                        }
                     }
                 }
                 u2(&mut table, u16::from(exception.is_some()));
@@ -583,6 +607,20 @@ pub fn encode(
             .clone()
             .unwrap_or_else(|| format!("({params}){}", method.ret.signature()));
         let n = n + signature(&mut data, &mut pool, sig, &method.descriptor())?;
+        let canonical =
+            method.name == "<init>" && class.components.as_ref() == Some(&method.params);
+        let n = if canonical {
+            let mut parameters =
+                vec![u8::try_from(method.params.len()).map_err(|_| "too many record components")?];
+            for (name, _) in &method.params {
+                u2(&mut parameters, pool.utf(name));
+                u2(&mut parameters, 0);
+            }
+            attribute(&mut data, pool.utf("MethodParameters"), parameters)?;
+            n + 1
+        } else {
+            n
+        };
         u2(
             &mut body,
             u16::from(code.is_some()) + n + u16::from(!method.exceptions.is_empty()),
@@ -613,6 +651,20 @@ pub fn encode(
             pool.utf("Signature"),
             index.to_be_bytes().to_vec(),
         )?;
+        n += 1;
+    }
+    if let Some(components) = &class.components {
+        let mut record = vec![];
+        count(&mut record, components.len())?;
+        for (name, ty) in components {
+            u2(&mut record, pool.utf(name));
+            u2(&mut record, pool.utf(&ty.descriptor()));
+            let mut attributes = vec![];
+            let size = signature(&mut attributes, &mut pool, ty.signature(), &ty.descriptor())?;
+            u2(&mut record, size);
+            record.extend(attributes);
+        }
+        attribute(&mut data, pool.utf("Record"), record)?;
         n += 1;
     }
     if class.enclosing.is_some() || !class.nested.is_empty() {
@@ -650,9 +702,11 @@ pub fn encode(
     if !pool.bootstraps.is_empty() {
         let mut table = vec![];
         count(&mut table, pool.bootstraps.len())?;
-        for [method, erased, implementation, instantiated] in &pool.bootstraps {
-            for value in [*method, 3, *erased, *implementation, *instantiated] {
-                u2(&mut table, value);
+        for (method, args) in &pool.bootstraps {
+            u2(&mut table, *method);
+            count(&mut table, args.len())?;
+            for value in args {
+                u2(&mut table, *value);
             }
         }
         attribute(&mut data, pool.utf("BootstrapMethods"), table)?;

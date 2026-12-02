@@ -395,6 +395,7 @@ fn decode(bytes: &[u8], expected: &str) -> Result<Class> {
         .map(|_| class_name(r.u2()?))
         .collect::<Result<_>>()?;
     let mut class = Class {
+        components: None,
         enclosing: None,
         nested: vec![],
         signature: None,

@@ -288,10 +288,10 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         let mut body = method.body.as_slice();
         if method.name == "<init>" {
-            self.load_this()?;
             let parent = self.class.parent.as_deref().unwrap();
             let delegating = matches!(body.first(), Some(Stmt::This(_)));
             if self.class.flags & ENUM != 0 && !delegating {
+                self.load_this()?;
                 self.code.local(0x19, 1, 1)?;
                 self.code.local(0x15, 2, 1)?;
                 let init = self.pool.method(parent, "<init>", "(Ljava/lang/String;I)V");
@@ -308,22 +308,33 @@ impl<'a, 'p> Context<'a, 'p> {
                     }
                     _ => (parent, &[][..]),
                 };
+                let scope = self.locals.len();
+                self.before_super = true;
+                let saved;
+                let args = if args.iter().any(|arg| matches!(arg, Expr::Conditional(..))) {
+                    saved = self.save_constructor_arguments(args)?;
+                    saved.as_slice()
+                } else {
+                    args
+                };
+                self.code.op(0x2a, 1);
                 let (desc, arity) = if owner_name == "java/lang/Object" && args.is_empty() {
                     ("()V".into(), 0)
                 } else {
                     let owner = self.classes.get(owner_name)?;
                     let mut candidates = self.candidates(owner, None, "<init>", args.len())?;
-                    self.before_super = true;
                     let target = self.select(owner, &mut candidates, args)?;
-                    self.before_super = false;
                     (target.descriptor(), target.parameter_slots())
                 };
+                self.locals.truncate(scope);
+                self.before_super = false;
                 if owner_name == self.class.name {
                     delegates.insert(method.descriptor(), desc.clone());
                 }
                 let init = self.pool.method(owner_name, "<init>", &desc);
                 self.code.indexed(0xb7, init, -1 - arity);
             }
+            self.code.initialized_this_at = self.code.position();
             if delegating {
                 for f in &self.class.fields {
                     if self.initializes_final(f) {
@@ -414,7 +425,9 @@ impl<'a, 'p> Context<'a, 'p> {
     }
     fn checked_expr(&mut self, expr: &Expr, ty: &Type) -> Result<()> {
         if let Expr::Conditional(condition, yes, no) = expr {
-            return self.conditional_value(condition, yes, no, ty);
+            return self
+                .conditional_value(condition, yes, no, Some(ty))
+                .map(|_| ());
         }
         if let Expr::Lambda(lambda) = expr {
             return self.lambda(lambda, ty);
@@ -437,13 +450,29 @@ impl<'a, 'p> Context<'a, 'p> {
         };
         self.convert(&actual, ty)
     }
+    fn save_constructor_arguments(&mut self, args: &[Expr]) -> Result<Vec<Expr>> {
+        let mut saved = vec![];
+        for (index, arg) in args.iter().enumerate() {
+            let name = format!("<constructor-arg:{index}>");
+            let slot = self.local_slots();
+            let ty = if let Expr::Conditional(condition, yes, no) = arg {
+                self.conditional_value(condition, yes, no, None)?
+            } else {
+                self.expr(arg)?
+            };
+            self.code.store(slot, &ty)?;
+            self.declare(&name, &ty)?;
+            saved.push(Expr::Name(name));
+        }
+        Ok(saved)
+    }
     fn conditional_value(
         &mut self,
         condition: &Expr,
         yes: &Expr,
         no: &Expr,
-        ty: &Type,
-    ) -> Result<()> {
+        target: Option<&Type>,
+    ) -> Result<Type> {
         if !self.code.empty_stack() {
             return Err("conditional expression requires an empty operand stack".into());
         }
@@ -451,20 +480,38 @@ impl<'a, 'p> Context<'a, 'p> {
         let slot = self.local_slots();
         let otherwise = self.condition_with_binding(condition)?;
         let before = self.finals.unassigned.clone();
-        self.checked_expr(yes, ty)?;
+        let ty = if let Some(target) = target {
+            self.checked_expr(yes, target)?;
+            target.clone()
+        } else {
+            let ty = self.expr(yes)?;
+            if matches!(ty, Type::Void | Type::Null) {
+                return Err("conditional argument requires a concrete value type".into());
+            }
+            ty
+        };
         self.locals.truncate(scope);
         let yes_state = std::mem::replace(&mut self.finals.unassigned, before);
-        self.code.store(slot, ty)?;
+        self.code.store(slot, &ty)?;
         let end = self.code.jump(0xa7, 0);
         self.land_all(otherwise)?;
-        self.checked_expr(no, ty)?;
+        if target.is_some() {
+            self.checked_expr(no, &ty)?;
+        } else {
+            let other = self.expr(no)?;
+            if other != ty && !(other == Type::Null && ty.reference()) {
+                return Err(
+                    "conditional constructor argument requires matching branch types".into(),
+                );
+            }
+        }
         self.finals.unassigned.extend(yes_state);
-        self.code.store(slot, ty)?;
-        self.declare(&format!("<conditional:{slot}>"), ty)?;
+        self.code.store(slot, &ty)?;
+        self.declare(&format!("<conditional:{slot}>"), &ty)?;
         self.land(end)?;
-        self.code.load(slot, ty)?;
+        self.code.load(slot, &ty)?;
         self.locals.pop();
-        Ok(())
+        Ok(ty)
     }
     fn object(&self, ty: Type) -> Result<&'a Class> {
         if let Type::Variable(_, bound) = ty {
@@ -1012,7 +1059,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     expr,
                     &Expr::Boolean(true),
                     &Expr::Boolean(false),
-                    &Type::Boolean,
+                    Some(&Type::Boolean),
                 )?;
                 Ok(Type::Boolean)
             }
@@ -1523,6 +1570,24 @@ impl<'a, 'p> Context<'a, 'p> {
             }
             Stmt::EnumValues(backing) => {
                 self.return_enum_values(backing);
+                return Ok(false);
+            }
+            Stmt::RecordObjectMethod => {
+                let target = self.pool.record_method(self.class, self.method)?;
+                self.load_this()?;
+                if self.method.name == "equals" {
+                    self.code.local(0x19, 1, 1)?;
+                }
+                self.code
+                    .invoke_dynamic(target, -self.method.parameter_slots());
+                self.code.op(
+                    if self.method.ret.reference() {
+                        0xb0
+                    } else {
+                        0xac
+                    },
+                    -1,
+                );
                 return Ok(false);
             }
             Stmt::EnumValueOf => {

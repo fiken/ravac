@@ -1,5 +1,6 @@
 mod enums;
 mod numbers;
+mod records;
 pub(crate) mod unicode;
 use crate::annotation::{Annotation, Definition, Value};
 use std::collections::{HashMap, HashSet};
@@ -106,6 +107,7 @@ pub const VARARGS: u16 = 0x0080;
 pub const ENUM: u16 = 0x4000;
 
 pub struct Class {
+    pub components: Option<Vec<(String, Type)>>,
     pub enclosing: Option<String>,
     pub nested: Vec<String>,
     pub signature: Option<String>,
@@ -239,6 +241,7 @@ pub enum Stmt {
     EnumArray(String, Vec<String>),
     EnumValues(String),
     EnumValueOf,
+    RecordObjectMethod,
     ForEach(Type, String, Expr, Vec<Stmt>),
     Throw(Expr),
     Local(Type, String, Option<Expr>),
@@ -473,7 +476,7 @@ impl<'a> Source<'a> {
     pub fn declaration(&self) -> Option<(String, u16)> {
         let words = &self.words;
         let declaration = words.windows(2).position(|pair| {
-            matches!(pair[0].1, "class" | "interface" | "enum") && identifier(pair[1].1)
+            matches!(pair[0].1, "class" | "interface" | "enum" | "record") && identifier(pair[1].1)
         })?;
         let mut name = String::new();
         if let Some(start) = words[..declaration]
@@ -860,6 +863,7 @@ impl<'a> Parser<'a> {
                 return Err("invalid package declaration".into());
             }
             return Ok(Class {
+                components: None,
                 enclosing: None,
                 nested: vec![],
                 name: format!("{}package-info", self.package),
@@ -891,7 +895,13 @@ impl<'a> Parser<'a> {
         }
         let is_interface = self.take("interface");
         let is_enum = !is_interface && self.take("enum");
-        if is_enum {
+        let is_record = !is_interface && !is_enum && self.take("record");
+        if is_record {
+            if flags & ABSTRACT != 0 {
+                return Err("record cannot be abstract".into());
+            }
+            flags |= FINAL;
+        } else if is_enum {
             if flags & !PUBLIC != 0 {
                 return Err("invalid enum modifiers".into());
             }
@@ -909,7 +919,14 @@ impl<'a> Parser<'a> {
             return Err(format!("unsupported class name '{simple}'"));
         }
         let class_formals = self.type_parameters()?;
-        let parent_type = if is_enum {
+        let components = if is_record {
+            Some(self.record_components()?)
+        } else {
+            None
+        };
+        let parent_type = if is_record {
+            Type::Object("java/lang/Record".into())
+        } else if is_enum {
             Type::Object("java/lang/Enum".into())
         } else if !is_interface && self.take("extends") {
             self.ty()?
@@ -944,6 +961,7 @@ impl<'a> Parser<'a> {
             }
         }
         let class = Class {
+            components,
             enclosing: None,
             nested: vec![],
             annotations,
@@ -1027,7 +1045,11 @@ impl<'a> Parser<'a> {
             if !formals.is_empty() {
                 annotations.extend(self.annotations()?);
             }
-            let constructor = self.peek() == simple && self.words[self.pos + 1].1 == "(";
+            let compact = class.components.is_some()
+                && self.peek() == simple
+                && self.words[self.pos + 1].1 == "{";
+            let constructor =
+                compact || (self.peek() == simple && self.words[self.pos + 1].1 == "(");
             let (ty, name) = if constructor {
                 self.pos += 1;
                 if is_interface || flags & (STATIC | FINAL | ABSTRACT) != 0 {
@@ -1083,11 +1105,15 @@ impl<'a> Parser<'a> {
                 });
                 continue;
             }
-            self.need("(")?;
-            let mut params = vec![];
+            let mut params = if compact {
+                class.components.clone().unwrap()
+            } else {
+                self.need("(")?;
+                vec![]
+            };
             let mut final_params = HashSet::new();
             let mut parameter_annotations = vec![];
-            if !self.take(")") {
+            if !compact && !self.take(")") {
                 loop {
                     let mut modifiers = self.annotations()?;
                     let is_final = self.take("final");
@@ -1148,7 +1174,7 @@ impl<'a> Parser<'a> {
                 }
                 flags |= PUBLIC | ABSTRACT;
             }
-            let body = if flags & ABSTRACT != 0 {
+            let mut body = if flags & ABSTRACT != 0 {
                 if class.flags & ABSTRACT == 0 || flags & (STATIC | PRIVATE | FINAL) != 0 {
                     return Err("invalid abstract method".into());
                 }
@@ -1157,6 +1183,9 @@ impl<'a> Parser<'a> {
             } else {
                 self.block()?
             };
+            if compact {
+                body.extend(records::assignments(&params));
+            }
             let parameters: String = params.iter().map(|(_, t)| t.signature()).collect();
             let sig = format!("{formals}({parameters}){}", ty.signature());
             let generic = !formals.is_empty()
@@ -1177,7 +1206,9 @@ impl<'a> Parser<'a> {
                 body,
             });
         }
-        if !is_interface && !class.methods.iter().any(|m| m.name == "<init>") {
+        if class.components.is_some() {
+            records::lower(&mut class)?;
+        } else if !is_interface && !class.methods.iter().any(|m| m.name == "<init>") {
             class.methods.push(Method {
                 parameter_annotations: vec![],
                 annotations: vec![],
@@ -1610,6 +1641,7 @@ impl<'a> Parser<'a> {
                         ty.signature()
                     };
                     let class = Class {
+                        components: None,
                         enclosing: Some(host.clone()),
                         nested: vec![],
                         name: nested.clone(),

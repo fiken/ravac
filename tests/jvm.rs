@@ -1489,3 +1489,51 @@ fn anonymous_thread_locals_dispatch_and_report_enclosing_class() {
         b"first\nsecond\ntrue\ndemo.Main\ndemo.Main\n"
     );
 }
+
+#[test]
+fn record_components_constructors_and_object_methods_match_javac() {
+    let w = Workspace::new("records");
+    let record = w.0.join("Entry.java");
+    let empty = w.0.join("Empty.java");
+    let main = w.0.join("Main.java");
+    fs::write(&record, r#"package demo;
+        public record Entry<T>(T item, long count) {
+            public Entry { count = count + 1; }
+            public Entry(T item, long count, boolean twice) { this(item, twice ? count * 2 : count); }
+        }"#).unwrap();
+    fs::write(&empty, "package demo; public record Empty() {}").unwrap();
+    fs::write(&main, r#"package demo;
+        public class Main {
+            public static void main(String[] args) throws Exception {
+                Entry<String> e = new Entry<>("abc", 3, true);
+                System.out.println(e);
+                System.out.println(e.count());
+                System.out.println(e.equals(new Entry<>("abc", 6)));
+                System.out.println(e.equals(null));
+                System.out.println(e.hashCode());
+                System.out.println(Entry.class.isRecord());
+                System.out.println(Entry.class.getRecordComponents()[0].getGenericType());
+                System.out.println(Entry.class.getConstructor(Object.class, long.class).getParameters()[1].getName());
+                System.out.println(new Empty());
+            }
+        }"#).unwrap();
+    let mut outputs = vec![];
+    for (mut cmd, dir) in [
+        (jdk("javac"), "ref"),
+        (Command::new(env!("CARGO_BIN_EXE_ravac")), "ours"),
+    ] {
+        let out = w.0.join(dir);
+        fs::create_dir(&out).unwrap();
+        success(cmd.arg("-d").arg(&out).arg(&record).arg(&empty));
+        success(
+            jdk("javac")
+                .arg("-cp")
+                .arg(&out)
+                .arg("-d")
+                .arg(&out)
+                .arg(&main),
+        );
+        outputs.push(execute(&out).stdout);
+    }
+    assert_eq!(outputs[0], outputs[1]);
+}
