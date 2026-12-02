@@ -6,7 +6,7 @@ pub type Result<T> = std::result::Result<T, String>;
 pub enum Type {
     Int,
     Void,
-    StringArray,
+    Array(String),
     Object(String),
 }
 
@@ -15,7 +15,7 @@ impl Type {
         match self {
             Self::Int => "I".into(),
             Self::Void => "V".into(),
-            Self::StringArray => "[Ljava/lang/String;".into(),
+            Self::Array(desc) => desc.clone(),
             Self::Object(name) => format!("L{name};"),
         }
     }
@@ -289,17 +289,47 @@ impl<'a> Parser<'a> {
         Ok(name.into())
     }
     fn ty(&mut self) -> Result<Type> {
-        if self.take("int") {
-            return Ok(Type::Int);
-        }
-        if self.take("String") {
-            if !self.take("[") {
-                return Ok(Type::Object("java/lang/String".into()));
-            }
+        let (base, primitive) = match self.peek() {
+            "int" => ("I", true),
+            "byte" => ("B", true),
+            "char" => ("C", true),
+            "boolean" => ("Z", true),
+            "short" => ("S", true),
+            "long" => ("J", true),
+            "double" => ("D", true),
+            "float" => ("F", true),
+            _ => ("", false),
+        };
+        let descriptor = if primitive {
+            self.pos += 1;
+            base.into()
+        } else if self.take("String") {
+            "Ljava/lang/String;".into()
+        } else {
+            format!("L{};", self.type_name()?)
+        };
+        let mut dimensions = 0;
+        while self.take("[") {
             self.need("]")?;
-            return Ok(Type::StringArray);
+            dimensions += 1;
         }
-        Ok(Type::Object(self.type_name()?))
+        if dimensions > 255 {
+            return Err("array exceeds JVM dimension limit".into());
+        }
+        if dimensions > 0 {
+            return Ok(Type::Array(format!(
+                "{}{descriptor}",
+                "[".repeat(dimensions)
+            )));
+        }
+        if primitive {
+            return if base == "I" {
+                Ok(Type::Int)
+            } else {
+                Err(format!("unsupported scalar type {descriptor}"))
+            };
+        }
+        Ok(Type::Object(descriptor[1..descriptor.len() - 1].into()))
     }
     fn type_name(&mut self) -> Result<String> {
         let name = self.name()?;
@@ -548,9 +578,11 @@ impl<'a> Parser<'a> {
             self.need(";")?;
             return Ok(Stmt::Return(Some(expr)));
         }
-        let stmt = if self.peek() == "int"
-            || (identifier(self.peek())
-                && (self.peek() == "String" || identifier(self.words[self.pos + 1].1)))
+        let stmt = if matches!(
+            self.peek(),
+            "int" | "byte" | "short" | "char" | "boolean" | "long" | "double" | "float"
+        ) || (identifier(self.peek())
+            && (self.words[self.pos + 1].1 == "[" || identifier(self.words[self.pos + 1].1)))
         {
             let ty = self.ty()?;
             let name = self.name()?;

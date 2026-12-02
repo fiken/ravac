@@ -8,7 +8,9 @@ import tempfile
 from compile import REVISION
 
 ROOT = Path(__file__).resolve().parents[1]
-SOURCES = ["no/difi/asic/MimeType", "no/difi/asic/InputStreamWrapper"]
+SOURCES = ["no/difi/asic/" + name for name in (
+    "MimeType", "InputStreamWrapper", "AsicReaderFactory", "AsicVerifierFactory",
+)]
 
 
 def verify(repo, ravac):
@@ -19,7 +21,7 @@ def verify(repo, ravac):
         subprocess.run(["mvn", "-B", "-ntp", "test-compile"], cwd=work, check=True)
         native = Path(directory) / "ravac-classes"
         sources = [work / "src/main/java" / (name + ".java") for name in SOURCES]
-        subprocess.run([ravac, "-d", native, *sources], check=True)
+        subprocess.run([ravac, "-cp", work / "target/classes", "-d", native, *sources], check=True)
         for name in SOURCES:
             assert (native / (name + ".class")).is_file(), name
         shutil.copytree(native, work / "target/classes", dirs_exist_ok=True)

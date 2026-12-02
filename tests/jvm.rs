@@ -184,6 +184,7 @@ fn read_class_signatures_from_a_directory_and_a_jar() {
             String TEXT = "Blå 🌱";
             int score(int n);
             static Api instance() { return n -> 2*n; }
+            static int count(String... values) { return values.length; }
             static int select(String s) { return s.length(); }
             static int select(int x) { return x + 1; }
         }"#,
@@ -209,6 +210,8 @@ fn read_class_signatures_from_a_directory_and_a_jar() {
                 System.out.println(Api.TEXT);
                 System.out.println(api.score(Api.select(3)));
                 System.out.println(Api.select("abc"));
+                System.out.println(Api.count());
+                System.out.println(Api.count(args));
             }
         }"#,
     )
@@ -231,6 +234,6 @@ fn read_class_signatures_from_a_directory_and_a_jar() {
                 .arg(runtime)
                 .arg("demo.Main"),
         );
-        assert_eq!(result.stdout, "Blå 🌱\n8\n3\n".as_bytes());
+        assert_eq!(result.stdout, "Blå 🌱\n8\n3\n0\n0\n".as_bytes());
     }
 }

@@ -213,9 +213,16 @@ fn value_type(desc: &mut &str) -> Option<Type> {
         *desc = rest;
         return Some(Type::Int);
     }
-    if let Some(rest) = desc.strip_prefix("[Ljava/lang/String;") {
+    if desc.starts_with('[') {
+        let leaf = desc.trim_start_matches('[');
+        let n = match leaf.as_bytes().first()? {
+            b'L' => leaf.find(';')? + 1,
+            b'B' | b'C' | b'D' | b'F' | b'I' | b'J' | b'S' | b'Z' => 1,
+            _ => return None,
+        };
+        let (array, rest) = desc.split_at(desc.len() - leaf.len() + n);
         *desc = rest;
-        return Some(Type::StringArray);
+        return Some(Type::Array(array.into()));
     }
     let (name, rest) = desc.strip_prefix('L')?.split_once(';')?;
     *desc = rest;

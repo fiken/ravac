@@ -18,7 +18,7 @@ fn assignable(classes: &Classes<'_>, actual: &Type, wanted: &Type) -> Result<boo
     }
     match (actual, wanted) {
         (Type::Object(source), Type::Object(target)) => classes.is_subtype(source, target),
-        (Type::StringArray, Type::Object(target)) => Ok(matches!(
+        (Type::Array(_), Type::Object(target)) => Ok(matches!(
             target.as_str(),
             "java/lang/Object" | "java/lang/Cloneable" | "java/io/Serializable"
         )),
@@ -234,7 +234,11 @@ impl<'a> Context<'a, '_> {
         let methods: Vec<_> = owner
             .methods
             .iter()
-            .filter(|m| m.name == name && m.params.len() == arity)
+            .filter(|m| {
+                m.name == name
+                    && (m.params.len() == arity
+                        || (m.flags & 0x0080 != 0 && m.params.len() == arity + 1))
+            })
             .collect();
         if methods.is_empty() {
             return Err(format!(
@@ -266,6 +270,9 @@ impl<'a> Context<'a, '_> {
             if valid {
                 applicable.push(*method);
             }
+        }
+        if applicable.iter().any(|m| m.params.len() == actual.len()) {
+            applicable.retain(|m| m.params.len() == actual.len());
         }
         let mut best = vec![];
         for candidate in &applicable {
@@ -318,6 +325,12 @@ impl<'a> Context<'a, '_> {
             }
         }
         self.access(owner, selected.flags, &selected.name)?;
+        if selected.params.len() > args.len() {
+            let Some((_, Type::Array(descriptor))) = selected.params.last() else {
+                return Err("invalid varargs descriptor".into());
+            };
+            self.code.empty_array(descriptor, self.pool)?;
+        }
         Ok(selected)
     }
     fn bound_name(&self, name: &str) -> bool {
@@ -384,9 +397,12 @@ impl<'a> Context<'a, '_> {
         } else {
             self.pool.method(&owner.name, name, &method.descriptor())
         };
-        let delta = i32::from(method.ret != Type::Void) - args.len() as i32 - i32::from(!is_static);
+        let delta = i32::from(method.ret != Type::Void)
+            - method.params.len() as i32
+            - i32::from(!is_static);
         if interface && !is_static {
-            self.code.invoke_interface(index, args.len(), delta)?;
+            self.code
+                .invoke_interface(index, method.params.len(), delta)?;
         } else {
             self.code
                 .indexed(if is_static { 0xb8 } else { 0xb6 }, index, delta);
@@ -429,7 +445,8 @@ impl<'a> Context<'a, '_> {
                 let index = self
                     .pool
                     .method(&owner.name, "<init>", &method.descriptor());
-                self.code.indexed(0xb7, index, -(args.len() as i32) - 1);
+                self.code
+                    .indexed(0xb7, index, -(method.params.len() as i32) - 1);
                 Ok(Type::Object(owner.name.clone()))
             }
             Expr::Call(receiver, name, args) => self.call(receiver.as_deref(), name, args),

@@ -140,6 +140,32 @@ impl Code {
         self.op(opcode, delta);
         u2(&mut self.bytes, index);
     }
+    pub fn empty_array(&mut self, descriptor: &str, pool: &mut Pool) -> Result<()> {
+        let element = descriptor
+            .strip_prefix('[')
+            .ok_or("expected varargs array")?;
+        self.op(0x03, 1);
+        if let Some(name) = element.strip_prefix('L').and_then(|s| s.strip_suffix(';')) {
+            self.indexed(0xbd, pool.class(name), 0);
+        } else if element.starts_with('[') {
+            self.indexed(0xbd, pool.class(element), 0);
+        } else {
+            let kind = match element {
+                "Z" => 4,
+                "C" => 5,
+                "F" => 6,
+                "D" => 7,
+                "B" => 8,
+                "S" => 9,
+                "I" => 10,
+                "J" => 11,
+                _ => return Err(format!("invalid array type {element}")),
+            };
+            self.op(0xbc, 0);
+            self.bytes.push(kind);
+        }
+        Ok(())
+    }
     pub fn invoke_interface(&mut self, index: u16, params: usize, delta: i32) -> Result<()> {
         self.indexed(0xb9, index, delta);
         self.bytes.extend([
@@ -220,9 +246,9 @@ impl Code {
                             table.push(7);
                             u2(&mut table, pool.class(&name));
                         }
-                        Type::StringArray => {
+                        Type::Array(descriptor) => {
                             table.push(7);
-                            u2(&mut table, pool.class("[Ljava/lang/String;"));
+                            u2(&mut table, pool.class(&descriptor));
                         }
                         Type::Void => unreachable!(),
                     }
