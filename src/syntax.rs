@@ -13,6 +13,7 @@ pub enum Type {
     Float,
     Double,
     Char,
+    Byte,
     Short,
     Long,
     Boolean,
@@ -47,7 +48,13 @@ impl Type {
     pub fn numeric(&self) -> bool {
         matches!(
             self,
-            Self::Char | Self::Short | Self::Int | Self::Long | Self::Float | Self::Double
+            Self::Char
+                | Self::Byte
+                | Self::Short
+                | Self::Int
+                | Self::Long
+                | Self::Float
+                | Self::Double
         )
     }
 
@@ -55,6 +62,7 @@ impl Type {
         match self {
             Self::Boolean => "Z".into(),
             Self::Char => "C".into(),
+            Self::Byte => "B".into(),
             Self::Short => "S".into(),
             Self::Int => "I".into(),
             Self::Long => "J".into(),
@@ -291,7 +299,8 @@ pub enum Stmt {
     Eval(Expr),
     InitStatic(String, Expr),
     Return(Option<Expr>),
-    While(Expr, Vec<Stmt>),
+    Loop(Option<Expr>, Vec<Stmt>, Vec<Stmt>),
+    Locals(Vec<Stmt>),
     If(Expr, Vec<Stmt>, Vec<Stmt>),
     Block(Vec<Stmt>),
 }
@@ -313,11 +322,14 @@ pub enum Expr {
     Char(u16),
     Lambda(Lambda),
     ArrayInit(Type, Vec<Expr>),
+    NewArray(Type, Box<Expr>),
+    Index(Box<Expr>, Box<Expr>),
     TypedNew(Type, Vec<Expr>),
     MethodReference(Box<Expr>, String),
     Conditional(Box<Expr>, Box<Expr>, Box<Expr>),
     InstanceOf(Box<Expr>, Type, Option<String>),
-    Increment(String, bool, bool),
+    Increment(Box<Expr>, bool, bool),
+    Compound(String, char, Box<Expr>),
     Assign(Box<Expr>, Box<Expr>),
     Not(Box<Expr>),
     And(Box<Expr>, Box<Expr>),
@@ -471,9 +483,12 @@ fn tokens(source: &str) -> Result<Vec<(usize, &str)>> {
                 .map_or(tail.len(), |(i, _)| i)
         } else if tail.starts_with("...") {
             3
-        } else if ["==", "!=", "<=", ">=", "++", "--", "&&", "||", "::", "->"]
-            .iter()
-            .any(|s| tail.starts_with(s))
+        } else if [
+            "==", "!=", "<=", ">=", "++", "--", "&&", "||", "::", "->", "+=", "-=", "*=", "/=",
+            "%=",
+        ]
+        .iter()
+        .any(|s| tail.starts_with(s))
         {
             2
         } else if b"(){}[];:.,=+-*/%<>@!?|&^~".contains(&byte) {
@@ -1090,13 +1105,22 @@ impl<'a> Parser<'a> {
                 annotations.retain(|a| a.name != "java/lang/Override");
             }
             let mut flags = 0;
+            let mut default_method = false;
             loop {
+                if self.take("default") {
+                    if !is_interface || default_method {
+                        return Err("invalid default modifier".into());
+                    }
+                    default_method = true;
+                    continue;
+                }
                 let flag = match self.peek() {
                     "public" => PUBLIC,
                     "private" => PRIVATE,
                     "protected" => PROTECTED,
                     "abstract" => ABSTRACT,
                     "static" => STATIC,
+                    "synchronized" => 0x20,
                     "final" => FINAL,
                     _ => break,
                 };
@@ -1119,6 +1143,13 @@ impl<'a> Parser<'a> {
                 continue;
             }
             annotations.extend(self.annotations()?);
+            if flags & 0x20 != 0
+                && (is_interface
+                    || matches!(self.peek(), "class" | "interface" | "record" | "enum")
+                    || flags & ABSTRACT != 0)
+            {
+                return Err("invalid synchronized declaration".into());
+            }
             if matches!(self.peek(), "class" | "interface" | "record" | "enum") {
                 if is_interface {
                     flags |= PUBLIC | STATIC;
@@ -1150,7 +1181,7 @@ impl<'a> Parser<'a> {
                 compact || (self.peek() == simple && self.words[self.pos + 1].1 == "(");
             let (ty, name) = if constructor {
                 self.pos += 1;
-                if is_interface || flags & (STATIC | FINAL | ABSTRACT) != 0 {
+                if is_interface || flags & (STATIC | FINAL | ABSTRACT | 0x20) != 0 {
                     return Err("invalid constructor declaration".into());
                 }
                 (Type::Void, "<init>".into())
@@ -1163,8 +1194,14 @@ impl<'a> Parser<'a> {
                 (ty, self.name()?)
             };
             if self.peek() == ";" || self.peek() == "=" {
-                if is_interface || flags & ABSTRACT != 0 {
-                    return Err("unsupported interface or abstract field".into());
+                if flags & (ABSTRACT | 0x20) != 0 || default_method {
+                    return Err("invalid field modifier".into());
+                }
+                if is_interface {
+                    if flags & (PRIVATE | PROTECTED) != 0 || self.peek() != "=" {
+                        return Err("interface fields must be public and initialized".into());
+                    }
+                    flags |= PUBLIC | STATIC | FINAL;
                 }
                 if !formals.is_empty() || ty == Type::Void || override_method {
                     return Err("expected field with a value type".into());
@@ -1181,7 +1218,7 @@ impl<'a> Parser<'a> {
                     if flags & STATIC != 0 {
                         self.field_host = Some(class.name.clone());
                     }
-                    let expr = self.expr(0)?;
+                    let expr = self.initializer(&ty)?;
                     self.field_host = previous;
                     if flags & STATIC == 0 {
                         initializer = Some(expr);
@@ -1249,9 +1286,21 @@ impl<'a> Parser<'a> {
                 }
             }
             let mut exceptions = vec![];
+            let mut thrown_signature = String::new();
+            let mut generic_throws = false;
             if self.take("throws") {
                 loop {
-                    exceptions.push(self.type_name()?);
+                    let exception = self.ty()?;
+                    thrown_signature.push('^');
+                    thrown_signature.push_str(&exception.signature());
+                    match exception {
+                        Type::Variable(_, bound) => {
+                            generic_throws = true;
+                            exceptions.push(bound);
+                        }
+                        Type::Object(name) => exceptions.push(name),
+                        _ => return Err("invalid exception type".into()),
+                    }
                     if !self.take(",") {
                         break;
                     }
@@ -1267,10 +1316,17 @@ impl<'a> Parser<'a> {
                 return Err(format!("duplicate method '{name}'"));
             }
             if is_interface {
-                if flags & (PRIVATE | STATIC | PROTECTED | FINAL) != 0 {
-                    return Err("only public abstract interface methods are supported".into());
+                if flags & (PROTECTED | FINAL) != 0
+                    || default_method && flags & (PRIVATE | STATIC | ABSTRACT) != 0
+                {
+                    return Err("invalid interface method modifiers".into());
                 }
-                flags |= PUBLIC | ABSTRACT;
+                if flags & PRIVATE == 0 {
+                    flags |= PUBLIC;
+                }
+                if !default_method && flags & (STATIC | PRIVATE) == 0 {
+                    flags |= ABSTRACT;
+                }
             }
             let mut body = if flags & ABSTRACT != 0 {
                 if class.flags & ABSTRACT == 0 || flags & (STATIC | PRIVATE | FINAL) != 0 {
@@ -1285,8 +1341,12 @@ impl<'a> Parser<'a> {
                 body.extend(records::assignments(&params));
             }
             let parameters: String = params.iter().map(|(_, t)| t.signature()).collect();
-            let sig = format!("{formals}({parameters}){}", ty.signature());
-            let generic = !formals.is_empty()
+            let mut sig = format!("{formals}({parameters}){}", ty.signature());
+            if generic_throws {
+                sig.push_str(&thrown_signature);
+            }
+            let generic = generic_throws
+                || !formals.is_empty()
                 || ty.signature() != ty.descriptor()
                 || params.iter().any(|(_, t)| t.signature() != t.descriptor());
             let binary_signature = generic.then_some(sig);
@@ -1363,7 +1423,7 @@ impl<'a> Parser<'a> {
             return self.block();
         }
         let stmt = self.statement()?;
-        if matches!(stmt, Stmt::Local(..)) {
+        if matches!(stmt, Stmt::Local(..) | Stmt::Locals(..)) {
             return Err("local declaration requires a block".into());
         }
         Ok(vec![stmt])
@@ -1473,12 +1533,34 @@ impl<'a> Parser<'a> {
         }
         if self.take("for") {
             self.need("(")?;
-            let ty = self.ty()?;
-            let name = self.name()?;
-            self.need(":")?;
-            let iterable = self.expr(0)?;
+            let mut scoped = vec![];
+            if self.local_declaration_start() {
+                let ty = self.ty()?;
+                let name = self.name()?;
+                if self.take(":") {
+                    let iterable = self.expr(0)?;
+                    self.need(")")?;
+                    return Ok(Stmt::ForEach(ty, name, iterable, self.arm()?));
+                }
+                scoped.push(self.local_declarations(ty, name)?);
+            } else if self.peek() != ";" {
+                scoped.extend(self.statement_expressions()?);
+            }
+            self.need(";")?;
+            let condition = if self.peek() == ";" {
+                None
+            } else {
+                Some(self.expr(0)?)
+            };
+            self.need(";")?;
+            let updates = if self.peek() == ")" {
+                vec![]
+            } else {
+                self.statement_expressions()?
+            };
             self.need(")")?;
-            return Ok(Stmt::ForEach(ty, name, iterable, self.arm()?));
+            scoped.push(Stmt::Loop(condition, self.arm()?, updates));
+            return Ok(Stmt::Block(scoped));
         }
         if matches!(self.peek(), "if" | "while") {
             let is_loop = self.peek() == "while";
@@ -1488,7 +1570,7 @@ impl<'a> Parser<'a> {
             self.need(")")?;
             let yes = self.arm()?;
             if is_loop {
-                return Ok(Stmt::While(condition, yes));
+                return Ok(Stmt::Loop(Some(condition), yes, vec![]));
             }
             let no = if self.take("else") {
                 self.arm()?
@@ -1509,31 +1591,62 @@ impl<'a> Parser<'a> {
             self.need(";")?;
             return Ok(Stmt::Return(Some(expr)));
         }
-        let stmt = if matches!(
-            self.peek(),
-            "int" | "byte" | "short" | "char" | "boolean" | "long" | "double" | "float"
-        ) || (identifier(self.peek())
-            && (matches!(self.words[self.end_of_name()].1, "[" | "<")
-                || identifier(self.words[self.end_of_name()].1)))
-        {
+        let stmt = if self.local_declaration_start() {
             let ty = self.ty()?;
             let name = self.name()?;
-            let init = if self.take("=") {
-                Some(self.expr(0)?)
-            } else {
-                None
-            };
-            Stmt::Local(ty, name, init)
+            self.local_declarations(ty, name)?
         } else {
-            let expr = self.expr(0)?;
-            if let Expr::Assign(lhs, rhs) = expr {
-                Stmt::Assign(*lhs, *rhs)
-            } else {
-                Stmt::Eval(expr)
-            }
+            Self::statement_expression(self.expr(0)?)
         };
         self.need(";")?;
         Ok(stmt)
+    }
+    fn local_declaration_start(&self) -> bool {
+        let after = &self.words[self.end_of_name()..];
+        matches!(
+            self.peek(),
+            "int" | "byte" | "short" | "char" | "boolean" | "long" | "double" | "float"
+        ) || identifier(self.peek())
+            && (matches!(after, [(_, "["), (_, "]"), ..] | [(_, "<"), ..])
+                || identifier(after[0].1))
+    }
+    fn local_declarations(&mut self, ty: Type, mut name: String) -> Result<Stmt> {
+        let mut locals = vec![];
+        loop {
+            let init = if self.take("=") {
+                Some(self.initializer(&ty)?)
+            } else {
+                None
+            };
+            locals.push(Stmt::Local(ty.clone(), name, init));
+            if !self.take(",") {
+                break;
+            }
+            name = self.name()?;
+        }
+        Ok(Stmt::Locals(locals))
+    }
+    fn initializer(&mut self, ty: &Type) -> Result<Expr> {
+        if self.peek() == "{" {
+            self.array_initializer(ty.clone())
+        } else {
+            self.expr(0)
+        }
+    }
+    fn statement_expressions(&mut self) -> Result<Vec<Stmt>> {
+        let mut exprs = vec![];
+        loop {
+            exprs.push(Self::statement_expression(self.expr(0)?));
+            if !self.take(",") {
+                return Ok(exprs);
+            }
+        }
+    }
+    fn statement_expression(expr: Expr) -> Stmt {
+        match expr {
+            Expr::Assign(lhs, rhs) => Stmt::Assign(*lhs, *rhs),
+            other => Stmt::Eval(other),
+        }
     }
     fn array_initializer(&mut self, ty: Type) -> Result<Expr> {
         let Type::Array(desc) = &ty else {
@@ -1628,9 +1741,7 @@ impl<'a> Parser<'a> {
             if !up {
                 self.need("--")?;
             }
-            let name = self.name()?;
-            self.variable_use(&name);
-            Expr::Increment(name, up, true)
+            Expr::Increment(Box::new(self.expr(10)?), up, true)
         } else if self.take("~") {
             Expr::Binary(Box::new(self.expr(10)?), '^', Box::new(Expr::Int(-1)))
         } else if self.take("!") {
@@ -1664,9 +1775,9 @@ impl<'a> Parser<'a> {
             let is_cast = generic_cast
                 || matches!(
                     self.peek(),
-                    "long" | "int" | "short" | "char" | "float" | "double"
+                    "long" | "int" | "byte" | "short" | "char" | "float" | "double"
                 )
-                || matches!(tail, [(_, "["), ..])
+                || matches!(tail, [(_, "["), (_, "]"), ..])
                 || matches!(tail, [(_, ")"), (_, next), ..]
                     if identifier(self.peek()) && (identifier(next) || matches!(*next, "(" | "new" | "this" | "null") || next.starts_with('"')));
             if is_cast {
@@ -1700,8 +1811,22 @@ impl<'a> Parser<'a> {
             Expr::Null
         } else if self.take("new") {
             if self.words[self.end_of_name()].1 == "[" {
-                let ty = self.ty()?;
-                self.array_initializer(ty)?
+                let (base, args) = self.type_prefix()?;
+                self.need("[")?;
+                let length = if self.take("]") {
+                    None
+                } else {
+                    let value = self.expr(0)?;
+                    self.need("]")?;
+                    Some(value)
+                };
+                let dimensions = 1 + self.dimensions()?;
+                let ty = finish_type(base, args, dimensions, &self.type_variables)?;
+                if let Some(length) = length {
+                    Expr::NewArray(ty, Box::new(length))
+                } else {
+                    self.array_initializer(ty)?
+                }
             } else {
                 let name = self.type_name()?;
                 let angle = self.take("<");
@@ -1766,8 +1891,8 @@ impl<'a> Parser<'a> {
             }
         } else if self
             .words
-            .get(self.pos + 1)
-            .is_some_and(|(_, word)| *word == "[")
+            .get(self.pos + 1..self.pos + 3)
+            .is_some_and(|words| words[0].1 == "[" && words[1].1 == "]")
         {
             let ty = self.ty()?;
             self.need(".")?;
@@ -1796,7 +1921,16 @@ impl<'a> Parser<'a> {
                 Expr::Name(name)
             }
         };
-        while self.take(".") {
+        loop {
+            if self.take("[") {
+                let index = self.expr(0)?;
+                self.need("]")?;
+                expr = Expr::Index(Box::new(expr), Box::new(index));
+                continue;
+            }
+            if !self.take(".") {
+                break;
+            }
             if self.take("class") {
                 let Expr::Name(name) = expr else {
                     return Err("expected type name before .class".into());
@@ -1815,14 +1949,11 @@ impl<'a> Parser<'a> {
             expr = Expr::MethodReference(Box::new(expr), self.name()?);
         }
         if matches!(self.peek(), "++" | "--") {
-            let Expr::Name(name) = expr else {
-                return Err("increment requires a local variable".into());
-            };
             let up = self.take("++");
             if !up {
                 self.need("--")?;
             }
-            expr = Expr::Increment(name, up, false);
+            expr = Expr::Increment(Box::new(expr), up, false);
         }
         loop {
             let op = self.peek();
@@ -1870,6 +2001,14 @@ impl<'a> Parser<'a> {
             let yes = self.expr(0)?;
             self.need(":")?;
             expr = Expr::Conditional(Box::new(expr), Box::new(yes), Box::new(self.expr(0)?));
+        }
+        if min == 0 && matches!(self.peek(), "+=" | "-=" | "*=" | "/=" | "%=") {
+            let Expr::Name(name) = expr else {
+                return Err("compound assignment requires a local".into());
+            };
+            let op = char::from(self.peek().as_bytes()[0]);
+            self.pos += 1;
+            return Ok(Expr::Compound(name, op, Box::new(self.expr(0)?)));
         }
         if min == 0 && self.take("=") {
             expr = Expr::Assign(Box::new(expr), Box::new(self.expr(0)?));

@@ -6,6 +6,7 @@ mod hierarchy;
 mod references;
 mod resources;
 mod strings;
+mod updates;
 use crate::classpath::Classes;
 use std::collections::{HashMap, HashSet};
 pub use strings::resolve_constants;
@@ -64,7 +65,7 @@ fn assignable(classes: &Classes<'_>, actual: &Type, wanted: &Type) -> Result<boo
     }
     match (actual, wanted) {
         (a, b) if a.numeric() && b.numeric() && a.numeric_kind() < b.numeric_kind() => Ok(true),
-        (Type::Char | Type::Short, Type::Int) => Ok(true),
+        (Type::Byte, Type::Short) | (Type::Byte | Type::Char | Type::Short, Type::Int) => Ok(true),
         (Type::Variable(_, bound), Type::Object(n)) => classes.is_subtype(bound, n),
         (Type::Null, target) => Ok(target.reference()),
         (Type::Parameterized(..) | Type::Object(_), Type::Parameterized(target, args)) => {
@@ -728,7 +729,7 @@ impl<'a, 'p> Context<'a, 'p> {
             };
             let descriptor = match &ty {
                 Type::Char => "(C)V",
-                Type::Short | Type::Int => "(I)V",
+                Type::Byte | Type::Short | Type::Int => "(I)V",
                 Type::Float => "(F)V",
                 Type::Double => "(D)V",
                 Type::Long => "(J)V",
@@ -882,6 +883,17 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.construct(name, args, false)?;
                 Ok(ty.clone())
             }
+            Expr::Index(base, index) => {
+                let element = self.array_index(base, index)?;
+                self.code.array_load(&element);
+                Ok(element)
+            }
+            Expr::NewArray(ty, length) => {
+                check_type(ty, self.classes)?;
+                self.checked_expr(length, &Type::Int)?;
+                self.code.new_array(&ty.descriptor(), self.pool)?;
+                Ok(ty.clone())
+            }
             Expr::ArrayInit(ty, values) => {
                 let Type::Array(desc) = ty else {
                     return Err("expected an array".into());
@@ -917,11 +929,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     return Err("numeric cast requires a number".into());
                 }
                 self.convert_numeric(&from, ty);
-                match ty {
-                    Type::Char => self.code.op(0x92, 0),
-                    Type::Short => self.code.op(0x93, 0),
-                    _ => {}
-                }
+                self.narrow_integer(ty);
                 Ok(ty.clone())
             }
             Expr::ReferenceCast(ty, value) => {
@@ -1007,41 +1015,8 @@ impl<'a, 'p> Context<'a, 'p> {
                 Err("method reference requires a target interface".into())
             }
             Expr::Conditional(..) => Err("conditional expression requires a target type".into()),
-            Expr::Increment(name, up, prefix) => {
-                let (slot, ty) = self
-                    .slot(name)
-                    .ok_or("increment requires a local variable")?;
-                if !ty.numeric()
-                    || self.method.final_params.contains(name)
-                    || self.finals.unassigned.contains(name)
-                {
-                    return Err(format!("cannot increment {name}"));
-                }
-                self.record_write(name)?;
-                self.code.load(slot, &ty)?;
-                let dup = if ty.width() == 2 { 0x5c } else { 0x59 };
-                if !prefix {
-                    self.code.op(dup, ty.width());
-                }
-                match ty {
-                    Type::Long => self.code.long(1, self.pool),
-                    Type::Float => self.code.op(0x0c, 1),
-                    Type::Double => self.code.op(0x0f, 2),
-                    _ => self.code.integer(1, self.pool),
-                }
-                self.arithmetic(&ty, &ty, if *up { 0x60 } else { 0x64 })?;
-                if ty == Type::Char {
-                    self.code.op(0x92, 0);
-                }
-                if ty == Type::Short {
-                    self.code.op(0x93, 0);
-                }
-                if *prefix {
-                    self.code.op(dup, ty.width());
-                }
-                self.code.store(slot, &ty)?;
-                Ok(ty)
-            }
+            Expr::Compound(name, op, rhs) => self.compound(name, *op, rhs),
+            Expr::Increment(place, up, prefix) => self.increment(place, *up, *prefix),
             Expr::Assign(lhs, rhs) => self.assignment(lhs, rhs, true),
             Expr::InstanceOf(_, _, Some(_)) => {
                 Err("pattern binding requires an if or conditional expression".into())
@@ -1163,7 +1138,27 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         Ok(())
     }
+    fn array_index(&mut self, base: &Expr, index: &Expr) -> Result<Type> {
+        let Type::Array(desc) = self.expr(base)? else {
+            return Err("indexing requires an array".into());
+        };
+        self.checked_expr(index, &Type::Int)?;
+        crate::classpath::value_type(&mut &desc[1..])
+            .ok_or_else(|| "unsupported array element".into())
+    }
     fn assignment(&mut self, lhs: &Expr, rhs: &Expr, keep: bool) -> Result<Type> {
+        if let Expr::Index(base, index) = lhs {
+            let element = self.array_index(base, index)?;
+            self.checked_expr(rhs, &element)?;
+            if keep {
+                self.code.op(
+                    if element.width() == 2 { 0x5e } else { 0x5b },
+                    element.width(),
+                );
+            }
+            self.code.array_store(&element);
+            return Ok(element);
+        }
         let (receiver, name) = match lhs {
             Expr::Name(name) => {
                 if let Some((slot, ty)) = self.slot(name) {
@@ -1298,19 +1293,7 @@ impl<'a, 'p> Context<'a, 'p> {
         let end = self.code.jump(0xa2, -2);
         self.code.local(0x19, array_slot, 1)?;
         self.code.local(0x15, index_slot, 1)?;
-        self.code.op(
-            match element {
-                Type::Int => 0x2e,
-                Type::Char => 0x34,
-                Type::Short => 0x35,
-                Type::Float => 0x30,
-                Type::Double => 0x31,
-                Type::Long => 0x2f,
-                Type::Boolean => 0x33,
-                _ => 0x32,
-            },
-            element.width() - 2,
-        );
+        self.code.array_load(&element);
         self.convert_numeric(&element, ty);
         let item = self.declare(name, ty)?;
         self.code.store(item, ty)?;
@@ -1642,6 +1625,11 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.code.op(0xbf, -1);
                 return Ok(false);
             }
+            Stmt::Locals(locals) => {
+                for local in locals {
+                    self.statement(local)?;
+                }
+            }
             Stmt::Local(ty, name, init) => {
                 if let Some(init) = init {
                     self.initializing = Some(name.clone());
@@ -1690,7 +1678,14 @@ impl<'a, 'p> Context<'a, 'p> {
                 return Ok(false);
             }
             Stmt::Eval(expr) => {
-                if !matches!(expr, Expr::Call(..) | Expr::New(..) | Expr::Increment(..)) {
+                if !matches!(
+                    expr,
+                    Expr::Call(..)
+                        | Expr::New(..)
+                        | Expr::TypedNew(..)
+                        | Expr::Increment(..)
+                        | Expr::Compound(..)
+                ) {
                     return Err("expected method call, constructor call or assignment".into());
                 }
                 match self.expr(expr)?.width() {
@@ -1719,18 +1714,23 @@ impl<'a, 'p> Context<'a, 'p> {
                 return Ok(false);
             }
             Stmt::Block(body) => return self.block(body),
-            Stmt::While(condition, body) => {
+            Stmt::Loop(condition, body, updates) => {
                 let head = self
                     .code
                     .mark(self.locals.iter().map(|(_, t)| t.clone()).collect());
-                let end = self.condition_jumps(condition, false)?;
+                let end = match condition {
+                    Some(condition) => self.condition_jumps(condition, false)?,
+                    None => vec![],
+                };
                 let before = std::mem::replace(&mut self.conditional, true);
                 if self.loop_body(body)? {
+                    self.block(updates)?;
                     let back = self.code.jump(0xa7, 0);
                     self.code.patch_jump(back, head)?;
                 }
                 self.conditional = before;
                 self.land_all(end)?;
+                return Ok(condition.is_some());
             }
             Stmt::If(condition, yes, no) => {
                 let scope = self.locals.len();

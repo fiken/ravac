@@ -269,6 +269,21 @@ impl Code {
         self.op(opcode, delta);
         u2(&mut self.bytes, index);
     }
+    pub fn array_load(&mut self, element: &Type) {
+        self.op(
+            match element {
+                Type::Int => 0x2e,
+                Type::Char => 0x34,
+                Type::Short => 0x35,
+                Type::Float => 0x30,
+                Type::Double => 0x31,
+                Type::Long => 0x2f,
+                Type::Boolean | Type::Byte => 0x33,
+                _ => 0x32,
+            },
+            element.width() - 2,
+        );
+    }
     pub fn array_store(&mut self, element: &Type) {
         self.op(
             match element {
@@ -278,7 +293,7 @@ impl Code {
                 Type::Float => 0x51,
                 Type::Double => 0x52,
                 Type::Long => 0x50,
-                Type::Boolean => 0x54,
+                Type::Boolean | Type::Byte => 0x54,
                 _ => 0x53,
             },
             -2 - element.width(),
@@ -472,7 +487,9 @@ impl Code {
                         continue;
                     }
                     match ty {
-                        Type::Char | Type::Short | Type::Int | Type::Boolean => table.push(1),
+                        Type::Char | Type::Byte | Type::Short | Type::Int | Type::Boolean => {
+                            table.push(1)
+                        }
                         Type::Float => table.push(2),
                         Type::Double => table.push(3),
                         Type::Long => table.push(4),

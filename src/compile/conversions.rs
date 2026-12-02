@@ -3,6 +3,9 @@ use super::*;
 fn wrapper(ty: &Type) -> Option<(&'static str, &'static str)> {
     match ty {
         Type::Boolean => Some(("java/lang/Boolean", "booleanValue")),
+        Type::Byte => Some(("java/lang/Byte", "byteValue")),
+        Type::Short => Some(("java/lang/Short", "shortValue")),
+        Type::Char => Some(("java/lang/Character", "charValue")),
         Type::Int => Some(("java/lang/Integer", "intValue")),
         Type::Float => Some(("java/lang/Float", "floatValue")),
         Type::Double => Some(("java/lang/Double", "doubleValue")),
@@ -17,6 +20,9 @@ fn unboxed(ty: &Type) -> Option<Type> {
     };
     match name.as_str() {
         "java/lang/Boolean" => Some(Type::Boolean),
+        "java/lang/Byte" => Some(Type::Byte),
+        "java/lang/Short" => Some(Type::Short),
+        "java/lang/Character" => Some(Type::Char),
         "java/lang/Integer" => Some(Type::Int),
         "java/lang/Float" => Some(Type::Float),
         "java/lang/Double" => Some(Type::Double),

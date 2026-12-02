@@ -222,7 +222,7 @@ impl Context<'_, '_> {
             Type::Double => "D",
             Type::Long => "J",
             Type::Char => "C",
-            Type::Short | Type::Int => "I",
+            Type::Byte | Type::Short | Type::Int => "I",
             Type::Boolean => "Z",
             Type::Object(s) if s == STRING => "Ljava/lang/String;",
             t if t.reference() => "Ljava/lang/Object;",

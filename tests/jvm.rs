@@ -1703,3 +1703,80 @@ fn member_types_resolve_before_declaration_across_source_files() {
         );
     }
 }
+
+#[test]
+fn indexed_updates_for_loops_and_synchronized_methods_match_javac() {
+    let src = r#"package demo;
+        public class Main {
+            long seq = 2;
+            synchronized long next() { return seq++; }
+            public static void main(String[] args) throws Exception {
+                Main m = new Main();
+                System.out.println(m.next() + m.next());
+                byte[] a = new byte[3];
+                int count = 0, sum = 0;
+                for (int i = 0; i < a.length; ++i) {
+                    a[i] = (byte)(126 + i);
+                    if (i == 1) continue;
+                    sum += a[i]++;
+                    count++;
+                }
+                System.out.println(sum + ":" + count + ":" + a[2]);
+                long[] b = { 7L };
+                System.out.println(++b[0]);
+                System.out.println(java.lang.reflect.Modifier.isSynchronized(Main.class.getDeclaredMethod("next").getModifiers()));
+            }
+        }"#;
+    assert_eq!(
+        compare_program("indexed-updates", src),
+        b"5\n-2:2:-127\n8\ntrue\n"
+    );
+}
+
+#[test]
+fn java_client_uses_default_method_and_generic_throws() {
+    let w = Workspace::new("default-throws");
+    let api = w.0.join("Task.java");
+    let client = w.0.join("Main.java");
+    fs::write(
+        &api,
+        r#"package demo; public interface Task<E extends Exception> {
+        String MESSAGE = "done";
+        void run() throws E;
+        private static String message() { return MESSAGE; }
+        default String execute() throws E { run(); return message(); }
+    }"#,
+    )
+    .unwrap();
+    fs::write(
+        &client,
+        r#"package demo; import java.io.IOException;
+        public class Main {
+            static String test(Task<IOException> task) throws IOException { return task.execute(); }
+            public static void main(String[] args) throws Exception {
+                System.out.println(test(() -> {}));
+                try { test(() -> { throw new IOException("failed"); }); }
+                catch (IOException e) { System.out.println(e.getMessage()); }
+                System.out.println(Task.class.getMethod("execute").getGenericExceptionTypes()[0]);
+            }
+        }"#,
+    )
+    .unwrap();
+    for (mut cmd, dir) in [
+        (jdk("javac"), "ref"),
+        (Command::new(env!("CARGO_BIN_EXE_ravac")), "ours"),
+    ] {
+        let out = w.0.join(dir);
+        fs::create_dir(&out).unwrap();
+        success(cmd.arg("-d").arg(&out).arg(&api));
+        success(
+            jdk("javac")
+                .arg("-cp")
+                .arg(&out)
+                .arg("-d")
+                .arg(&out)
+                .arg(&client),
+        );
+        assert_eq!(execute(&out).stdout, b"done\nfailed\nE\n");
+    }
+}

@@ -259,6 +259,10 @@ pub fn value_type(desc: &mut &str) -> Option<Type> {
         *desc = rest;
         return Some(Type::Char);
     }
+    if let Some(rest) = desc.strip_prefix('B') {
+        *desc = rest;
+        return Some(Type::Byte);
+    }
     if let Some(rest) = desc.strip_prefix('S') {
         *desc = rest;
         return Some(Type::Short);
