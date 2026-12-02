@@ -124,6 +124,7 @@ pub enum Stmt {
     Eval(Expr),
     InitStatic(String, Expr),
     Return(Option<Expr>),
+    While(Expr, Compare, Expr, Vec<Stmt>),
     If(Expr, Compare, Expr, Vec<Stmt>, Vec<Stmt>),
     Block(Vec<Stmt>),
 }
@@ -865,7 +866,9 @@ impl<'a> Parser<'a> {
             self.need(")")?;
             return Ok(Stmt::ForEach(ty, name, iterable, self.arm()?));
         }
-        if self.take("if") {
+        if matches!(self.peek(), "if" | "while") {
+            let is_loop = self.peek() == "while";
+            self.pos += 1;
             self.need("(")?;
             let lhs = self.expr(0)?;
             let (op, rhs) = if self.peek() == ")" {
@@ -878,13 +881,16 @@ impl<'a> Parser<'a> {
                     "<=" => Compare::Le,
                     ">" => Compare::Gt,
                     ">=" => Compare::Ge,
-                    _ => return Err("expected integer comparison in if".into()),
+                    _ => return Err("expected comparison in condition".into()),
                 };
                 self.pos += 1;
                 (op, self.expr(0)?)
             };
             self.need(")")?;
             let yes = self.arm()?;
+            if is_loop {
+                return Ok(Stmt::While(lhs, op, rhs, yes));
+            }
             let no = if self.take("else") {
                 self.arm()?
             } else {

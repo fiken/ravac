@@ -834,6 +834,38 @@ impl<'a> Context<'a, '_> {
         self.locals.truncate(scope);
         self.land(end)
     }
+    fn jump_if_false(&mut self, lhs: &Expr, op: &Compare, rhs: &Expr) -> Result<usize> {
+        let left = self.expr(lhs)?;
+        let right = self.expr(rhs)?;
+        let inverse = if left.reference()
+            && right.reference()
+            && (assignable(self.classes, &left, &right)?
+                || assignable(self.classes, &right, &left)?)
+        {
+            match op {
+                Compare::Eq => 0xa6,
+                Compare::Ne => 0xa5,
+                _ => return Err("expected == or != between references".into()),
+            }
+        } else {
+            if !(left == Type::Boolean
+                && right == Type::Boolean
+                && matches!(op, Compare::Eq | Compare::Ne))
+            {
+                expect(self.classes, &left, &Type::Int)?;
+                expect(self.classes, &right, &Type::Int)?;
+            }
+            match op {
+                Compare::Eq => 0xa0,
+                Compare::Ne => 0x9f,
+                Compare::Lt => 0xa2,
+                Compare::Le => 0xa3,
+                Compare::Gt => 0xa4,
+                Compare::Ge => 0xa1,
+            }
+        };
+        Ok(self.code.jump(inverse, -2))
+    }
     fn statement(&mut self, stmt: &Stmt) -> Result<bool> {
         match stmt {
             Stmt::Super(_) => return Err("super(...) must start a non-enum constructor".into()),
@@ -917,43 +949,21 @@ impl<'a> Context<'a, '_> {
                 return Ok(false);
             }
             Stmt::Block(body) => return self.block(body),
+            Stmt::While(lhs, op, rhs, body) => {
+                let head = self
+                    .code
+                    .mark(self.locals.iter().map(|(_, t)| t.clone()).collect());
+                let end = self.jump_if_false(lhs, op, rhs)?;
+                let before = std::mem::replace(&mut self.conditional, true);
+                if self.block(body)? {
+                    let back = self.code.jump(0xa7, 0);
+                    self.code.patch_jump(back, head)?;
+                }
+                self.conditional = before;
+                self.land(end)?;
+            }
             Stmt::If(lhs, op, rhs, yes, no) => {
-                let left = self.expr(lhs)?;
-                let right = self.expr(rhs)?;
-                let inverse = if left.reference()
-                    && right.reference()
-                    && (assignable(self.classes, &left, &right)?
-                        || assignable(self.classes, &right, &left)?)
-                {
-                    match op {
-                        Compare::Eq => 0xa6,
-                        Compare::Ne => 0xa5,
-                        _ => return Err("expected == or != between references".into()),
-                    }
-                } else {
-                    if left == Type::Boolean
-                        && right == Type::Boolean
-                        && matches!(op, Compare::Eq | Compare::Ne)
-                    {
-                        if matches!(op, Compare::Eq) {
-                            0xa0
-                        } else {
-                            0x9f
-                        }
-                    } else {
-                        expect(self.classes, &left, &Type::Int)?;
-                        expect(self.classes, &right, &Type::Int)?;
-                        match op {
-                            Compare::Eq => 0xa0,
-                            Compare::Ne => 0x9f,
-                            Compare::Lt => 0xa2,
-                            Compare::Le => 0xa3,
-                            Compare::Gt => 0xa4,
-                            Compare::Ge => 0xa1,
-                        }
-                    }
-                };
-                let otherwise = self.code.jump(inverse, -2);
+                let otherwise = self.jump_if_false(lhs, op, rhs)?;
                 let before = std::mem::replace(&mut self.conditional, true);
                 let yes_continues = self.block(yes)?;
                 let end = (yes_continues && !no.is_empty()).then(|| self.code.jump(0xa7, 0));
