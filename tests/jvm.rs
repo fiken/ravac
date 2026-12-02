@@ -1120,3 +1120,33 @@ fn continue_advances_the_inner_loop_and_blank_locals_require_assignment() {
     assert!(!r.status.success());
     assert!(String::from_utf8_lossy(&r.stderr).contains("uninitialized"));
 }
+
+#[test]
+fn static_imports_and_multi_catch_handle_both_exception_types() {
+    let src = r#"package demo;
+        import java.io.IOException;
+        import java.text.ParseException;
+        import static java.lang.Math.abs;
+        import static java.lang.Integer.MAX_VALUE;
+        public class Main {
+            static final int seed;
+            static { try { seed=abs(-3); } catch(RuntimeException e) { throw e; } }
+            static int read(boolean first) {
+                try {
+                    if(first) throw new IOException("io");
+                    throw new ParseException("parse", 0);
+                } catch (IOException | ParseException e) {
+                    System.out.println(e.getMessage());
+                    return seed;
+                }
+            }
+            public static void main(String[] args) {
+                System.out.println(read(true) + read(false));
+                System.out.println(MAX_VALUE);
+            }
+        }"#;
+    assert_eq!(
+        compare_program("multi-catch", src),
+        b"io\nparse\n6\n2147483647\n"
+    );
+}

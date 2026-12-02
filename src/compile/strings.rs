@@ -121,7 +121,9 @@ impl Context<'_, '_> {
             }
             Expr::Name(_) | Expr::Field(..) => {
                 let (owner, name) = match expr {
-                    Expr::Name(n) if self.slot(n).is_none() => (self.class, n),
+                    Expr::Name(n) if self.slot(n).is_none() => {
+                        (self.imported_field_owner(n)?.unwrap_or(self.class), n)
+                    }
                     Expr::Field(receiver, n) => match receiver.as_ref() {
                         Expr::Name(base) if !self.bound_name(base)? => (self.named_class(base)?, n),
                         _ => return Ok(None),

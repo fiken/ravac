@@ -91,6 +91,7 @@ pub type Lookup<'a> = dyn Fn(&str) -> Result<Option<u16>> + 'a;
 #[derive(Clone, Default)]
 pub struct Imports {
     pub singles: HashMap<String, String>,
+    pub static_members: HashMap<String, String>,
     packages: Vec<String>,
 }
 
@@ -189,7 +190,8 @@ impl Method {
 }
 
 pub struct Catch {
-    pub exception: String,
+    pub alternatives: Vec<String>,
+    pub readonly: bool,
     pub name: String,
     pub body: Vec<Stmt>,
 }
@@ -378,7 +380,7 @@ fn tokens(source: &str) -> Result<Vec<(usize, &str)>> {
             .any(|s| tail.starts_with(s))
         {
             2
-        } else if b"(){}[];:.,=+-*/%<>@!?".contains(&byte) {
+        } else if b"(){}[];:.,=+-*/%<>@!?|".contains(&byte) {
             1
         } else {
             return Err(format!(
@@ -679,6 +681,7 @@ impl<'a> Parser<'a> {
             self.need(";")?;
         }
         while self.take("import") {
+            let is_static = self.take("static");
             let mut name = self.name()?;
             let mut wildcard = false;
             while self.take(".") {
@@ -690,6 +693,21 @@ impl<'a> Parser<'a> {
                 name.push_str(&self.name()?);
             }
             self.need(";")?;
+            if is_static {
+                if wildcard {
+                    return Err("static wildcard imports are unsupported".into());
+                }
+                let (owner, member) = name.rsplit_once('/').ok_or("expected a static member")?;
+                if let Some(previous) = self
+                    .imports
+                    .static_members
+                    .insert(member.into(), owner.into())
+                    && previous != owner
+                {
+                    return Err(format!("conflicting static imports for {member}"));
+                }
+                continue;
+            }
             if wildcard {
                 if !self.imports.packages.contains(&name) {
                     self.imports.packages.push(name);
@@ -1105,11 +1123,17 @@ impl<'a> Parser<'a> {
             let mut catches = vec![];
             while self.take("catch") {
                 self.need("(")?;
-                let exception = self.type_name()?;
+                let explicit_final = self.take("final");
+                let mut alternatives = vec![self.type_name()?];
+                while self.take("|") {
+                    alternatives.push(self.type_name()?);
+                }
+                let readonly = explicit_final || alternatives.len() > 1;
                 let name = self.name()?;
                 self.need(")")?;
                 catches.push(Catch {
-                    exception,
+                    alternatives,
+                    readonly,
                     name,
                     body: self.block()?,
                 });

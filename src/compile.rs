@@ -217,6 +217,8 @@ struct Context<'a, 'p> {
     resources: Vec<resources::ActiveResource>,
     loops: Vec<(usize, Vec<usize>)>,
     catches: Vec<String>,
+    final_catch_params: HashSet<String>,
+    protected_writes: Vec<HashSet<String>>,
     finals: FinalAssignments,
     conditional: bool,
     pool: &'p mut Pool,
@@ -241,6 +243,8 @@ impl<'a, 'p> Context<'a, 'p> {
             resources: vec![],
             loops: vec![],
             catches: vec![],
+            final_catch_params: HashSet::new(),
+            protected_writes: vec![],
             finals: FinalAssignments::default(),
             conditional: false,
             pool,
@@ -446,6 +450,7 @@ impl<'a, 'p> Context<'a, 'p> {
     }
     fn field_access(&mut self, receiver: Option<&Expr>, name: &str) -> Result<Member<'a>> {
         let (owner, qualified, loaded) = match receiver {
+            None if let Some(owner) = self.imported_field_owner(name)? => (owner, true, false),
             None => (self.class, false, false),
             Some(Expr::Name(n)) if !self.bound_name(n)? => (self.named_class(n)?, true, false),
             Some(expr) => {
@@ -562,8 +567,18 @@ impl<'a, 'p> Context<'a, 'p> {
                     .map(|f| (parent, f))
             }))
     }
+    fn imported_field_owner(&self, name: &str) -> Result<Option<&'a Class>> {
+        if let Some(owner) = self.class.imports.static_members.get(name)
+            && self.find_field(self.class, name)?.is_none()
+        {
+            return self.classes.get(owner).map(Some);
+        }
+        Ok(None)
+    }
     fn bound_name(&self, name: &str) -> Result<bool> {
-        Ok(self.slot(name).is_some() || self.find_field(self.class, name)?.is_some())
+        Ok(self.slot(name).is_some()
+            || self.find_field(self.class, name)?.is_some()
+            || self.imported_field_owner(name)?.is_some())
     }
     fn call(&mut self, receiver: Option<&Expr>, name: &str, args: &[Expr]) -> Result<Type> {
         if let Some(Expr::Field(base, field)) = receiver
@@ -602,6 +617,23 @@ impl<'a, 'p> Context<'a, 'p> {
                         .get(self.class.parent.as_deref().ok_or("no superclass")?)?,
                     Some(true),
                 )
+            }
+            None if let Some(owner) = self.class.imports.static_members.get(name) => {
+                let supers = self.classes.superclasses(&self.class.name)?;
+                let interfaces = hierarchy::interfaces(self.class, &supers, self.classes)?;
+                let shadowed = std::iter::once(self.class)
+                    .chain(supers)
+                    .chain(interfaces)
+                    .any(|c| {
+                        c.methods.iter().any(|m| {
+                            m.name == name && (m.flags & PRIVATE == 0 || c.name == self.class.name)
+                        })
+                    });
+                if shadowed {
+                    (self.class, None)
+                } else {
+                    (self.classes.get(owner)?, Some(false))
+                }
             }
             None => (self.class, None),
             Some(Expr::Name(n)) if !self.bound_name(n)? => (self.named_class(n)?, Some(false)),
@@ -869,6 +901,7 @@ impl<'a, 'p> Context<'a, 'p> {
             Expr::Name(name) => {
                 if let Some((slot, ty)) = self.slot(name) {
                     if self.method.final_params.contains(name)
+                        || self.final_catch_params.contains(name)
                         || self.resources.iter().any(|r| &r.name == name)
                     {
                         return Err(format!("cannot assign final parameter {name}"));
@@ -901,6 +934,9 @@ impl<'a, 'p> Context<'a, 'p> {
         self.checked_expr(rhs, &field.ty)?;
         if field.flags & FINAL != 0 {
             self.finals.record(name);
+            for writes in &mut self.protected_writes {
+                writes.insert(name.clone());
+            }
         }
         if keep {
             let op = match (field.flags & STATIC != 0, field.ty.width()) {
@@ -1136,24 +1172,40 @@ impl<'a, 'p> Context<'a, 'p> {
     }
     fn try_catch(&mut self, body: &[Stmt], catches: &[Catch]) -> Result<bool> {
         let outer = self.catches.len();
+        let mut common_types = vec![];
         for catch in catches {
-            if !self
-                .classes
-                .is_subtype(&catch.exception, "java/lang/Throwable")?
-            {
-                return Err(format!("{} is not throwable", catch.exception));
-            }
-            for previous in &self.catches[outer..] {
-                if self.classes.is_subtype(&catch.exception, previous)? {
-                    return Err(format!("unreachable catch for {}", catch.exception));
+            let group = self.catches.len();
+            let mut common = catch.alternatives[0].as_str();
+            for exception in &catch.alternatives {
+                if !self.classes.is_subtype(exception, "java/lang/Throwable")? {
+                    return Err(format!("{exception} is not throwable"));
                 }
+                for (index, previous) in self.catches[outer..].iter().enumerate() {
+                    if self.classes.is_subtype(exception, previous)?
+                        || (index + outer >= group
+                            && self.classes.is_subtype(previous, exception)?)
+                    {
+                        return Err(format!("overlapping or unreachable catch for {exception}"));
+                    }
+                }
+                while !self.classes.is_subtype(exception, common)? {
+                    common = self
+                        .classes
+                        .get(common)?
+                        .parent
+                        .as_deref()
+                        .ok_or("invalid exception hierarchy")?;
+                }
+                self.catches.push(exception.clone());
             }
-            self.catches.push(catch.exception.clone());
+            common_types.push(common.to_owned());
         }
-        let before = std::mem::replace(&mut self.conditional, true);
+        let before = self.conditional;
+        let initial = self.finals.clone();
         let start = self.code.position();
-        let unassigned = self.finals.unassigned.clone();
+        self.protected_writes.push(HashSet::new());
         let normal = self.block(body)?;
+        let writes = self.protected_writes.pop().unwrap();
         if self.code.position() == start {
             self.code.op(0x00, 0);
         }
@@ -1163,27 +1215,39 @@ impl<'a, 'p> Context<'a, 'p> {
         if normal {
             exits.push(self.code.jump(0xa7, 0));
         }
-        let mut continues = normal;
-        for (i, catch) in catches.iter().enumerate() {
-            self.finals.unassigned.clone_from(&unassigned);
-            self.code.handler(
+        let mut joined = normal.then(|| self.finals.clone());
+        self.conditional = true;
+        for (i, (catch, common)) in catches.iter().zip(common_types).enumerate() {
+            self.finals = initial.clone();
+            self.finals.possible.extend(writes.iter().cloned());
+            self.code.handlers(
                 start,
                 end,
-                &catch.exception,
+                catch.alternatives.iter().map(String::as_str),
+                &common,
                 self.locals.iter().map(|(_, t)| t.clone()).collect(),
             );
-            let slot = self.declare(&catch.name, &Type::Object(catch.exception.clone()))?;
+            let slot = self.declare(&catch.name, &Type::Object(common))?;
+            if catch.readonly {
+                self.final_catch_params.insert(catch.name.clone());
+            }
             self.code.local(0x3a, slot, -1)?;
             if self.block(&catch.body)? {
-                continues = true;
+                if let Some(state) = &mut joined {
+                    state.merge(self.finals.clone());
+                } else {
+                    joined = Some(self.finals.clone());
+                }
                 if i + 1 < catches.len() {
                     exits.push(self.code.jump(0xa7, 0));
                 }
             }
             self.locals.pop();
+            self.final_catch_params.remove(&catch.name);
         }
         self.conditional = before;
-        self.finals.unassigned = unassigned;
+        let continues = joined.is_some();
+        self.finals = joined.unwrap_or(initial);
         for exit in exits {
             self.land(exit)?;
         }
