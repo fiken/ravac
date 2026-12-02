@@ -100,6 +100,13 @@ impl<'a> Classes<'a> {
         Ok(false)
     }
 
+    pub fn nest_host<'b>(&'b self, mut class: &'b Class) -> Result<&'b Class> {
+        while let Some(owner) = &class.enclosing {
+            class = self.get(owner)?;
+        }
+        Ok(class)
+    }
+
     pub fn superclasses(&self, name: &str) -> Result<Vec<&Class>> {
         let mut result = vec![];
         let mut seen = HashSet::from([name]);
@@ -396,6 +403,7 @@ fn decode(bytes: &[u8], expected: &str) -> Result<Class> {
         .collect::<Result<_>>()?;
     let mut class = Class {
         components: None,
+        member_name: None,
         enclosing: None,
         nested: vec![],
         signature: None,

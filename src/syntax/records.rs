@@ -97,7 +97,7 @@ pub(super) fn lower(class: &mut Class) -> Result<()> {
     add_method(
         &mut class.methods,
         "<init>",
-        class.flags & PUBLIC,
+        class.flags & (PUBLIC | PROTECTED | PRIVATE),
         components.clone(),
         Type::Void,
         assignments(components),

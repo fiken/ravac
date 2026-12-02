@@ -1651,3 +1651,55 @@ fn finally_runs_after_normal_return_catch_and_rethrow_paths() {
         b"0\n145\n12345678901\n45\ninner\n45\n3\n45\n44\n45\n"
     );
 }
+
+#[test]
+fn member_types_resolve_before_declaration_across_source_files() {
+    let w = Workspace::new("nested-members");
+    let outer = w.0.join("Outer.java");
+    let main = w.0.join("Main.java");
+    fs::write(
+        &outer,
+        r#"package api; public class Outer {
+        public static Container.Key key() { return new Container.Key("ok"); }
+        private static String value() { return "nested"; }
+        public static class Container {
+            public record Key(String label) {
+                public String extra() { return Outer.value(); }
+            }
+        }
+    }"#,
+    )
+    .unwrap();
+    fs::write(
+        &main,
+        r#"package demo; import api.Outer; import api.Outer.Container.Key;
+        class Main { public static void main(String[] args) {
+            Key k = Outer.key();
+            System.out.println(k.label() + k.extra());
+            System.out.println(k.getClass().getCanonicalName());
+            System.out.println(k.getClass().getNestHost().getName());
+            System.out.println(k.getClass().getDeclaringClass().getName());
+        } }"#,
+    )
+    .unwrap();
+    for (mut cmd, dir) in [
+        (jdk("javac"), "ref"),
+        (Command::new(env!("CARGO_BIN_EXE_ravac")), "ours"),
+    ] {
+        let out = w.0.join(dir);
+        fs::create_dir(&out).unwrap();
+        success(cmd.arg("-d").arg(&out).arg(&main).arg(&outer));
+        success(
+            jdk("javac")
+                .arg("-cp")
+                .arg(&out)
+                .arg("-d")
+                .arg(&out)
+                .arg(&main),
+        );
+        assert_eq!(
+            execute(&out).stdout,
+            b"oknested\napi.Outer.Container.Key\napi.Outer\napi.Outer$Container\n"
+        );
+    }
+}

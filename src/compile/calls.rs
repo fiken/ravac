@@ -127,15 +127,26 @@ impl<'a> Context<'a, '_> {
         let mut code = vec![];
         for (index, arg) in args.iter().enumerate() {
             let ty = if matches!(arg, Expr::MethodReference(..) | Expr::Lambda(_)) {
-                let param = methods[0]
-                    .params
-                    .get(index)
-                    .ok_or("method reference needs a fixed parameter")?;
-                if methods.iter().any(|m| m.params.get(index) != Some(param)) {
-                    return Err(
-                        "method reference with competing target types is unsupported".into(),
-                    );
+                let mut target = None;
+                for param in methods.iter().filter_map(|m| m.params.get(index)) {
+                    let Ok(interface) = self.object(param.clone()) else {
+                        continue;
+                    };
+                    let Ok((_, sam)) = self.functional_method(interface) else {
+                        continue;
+                    };
+                    if matches!(arg, Expr::Lambda(lambda) if lambda.params.len() != sam.params.len())
+                    {
+                        continue;
+                    }
+                    if target
+                        .replace(param)
+                        .is_some_and(|previous| previous != param)
+                    {
+                        return Err("method reference or lambda with competing functional targets is unsupported".into());
+                    }
                 }
+                let param = target.ok_or("no applicable functional parameter")?;
                 self.checked_expr(arg, param)?;
                 param.clone()
             } else {

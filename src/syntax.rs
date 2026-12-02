@@ -110,6 +110,7 @@ pub const ENUM: u16 = 0x4000;
 pub struct Class {
     pub components: Option<Vec<(String, Type)>>,
     pub enclosing: Option<String>,
+    pub member_name: Option<String>,
     pub nested: Vec<String>,
     pub signature: Option<String>,
     pub annotations: Vec<Annotation>,
@@ -131,6 +132,7 @@ pub struct Imports {
     pub static_members: HashMap<String, String>,
     packages: Vec<String>,
     member_owners: Vec<String>,
+    lexical_owners: Vec<String>,
 }
 
 impl Imports {
@@ -142,6 +144,12 @@ impl Imports {
                 return Ok(member);
             }
             return Self::binary_name(name, lookup);
+        }
+        for owner in self.lexical_owners.iter().rev() {
+            let member = format!("{owner}${name}");
+            if lookup(&member)?.is_some() {
+                return Ok(member);
+            }
         }
         let mut inherited = None;
         for owner in &self.member_owners {
@@ -508,39 +516,55 @@ impl<'a> Source<'a> {
         })
     }
 
-    pub fn declaration(&self) -> Option<(String, u16)> {
-        let words = &self.words;
-        let declaration = words.windows(2).position(|pair| {
-            matches!(pair[0].1, "class" | "interface" | "enum" | "record") && identifier(pair[1].1)
-        })?;
-        let mut name = String::new();
-        if let Some(start) = words[..declaration]
-            .iter()
-            .position(|(_, w)| *w == "package")
-        {
-            for (_, word) in words[start + 1..declaration]
-                .iter()
-                .take_while(|(_, w)| *w != ";")
-            {
-                name.push_str(if *word == "." { "/" } else { word });
+    pub fn declarations(&self) -> Vec<(String, u16)> {
+        let mut declarations = Vec::new();
+        let mut scopes: Vec<Option<String>> = Vec::new();
+        let mut pending = None;
+        let mut parens = 0usize;
+        let mut flags = 0;
+        let mut package = String::new();
+        for (i, &(_, word)) in self.words.iter().enumerate() {
+            match word {
+                "(" => parens += 1,
+                ")" => parens = parens.saturating_sub(1),
+                _ if parens != 0 => continue,
+                "package" if scopes.is_empty() => {
+                    for &(_, part) in self.words[i + 1..].iter().take_while(|t| t.1 != ";") {
+                        package.push_str(if part == "." { "/" } else { part });
+                    }
+                    package.push('/');
+                }
+                "public" => flags |= PUBLIC,
+                "{" => {
+                    scopes.push(pending.take());
+                    flags = 0;
+                }
+                "}" => {
+                    scopes.pop();
+                    flags = 0;
+                }
+                ";" => flags = 0,
+                "class" | "record" | "enum" | "interface"
+                    if scopes.last().is_none_or(Option::is_some) =>
+                {
+                    if let Some(&(_, simple)) = self.words.get(i + 1)
+                        && identifier(simple)
+                    {
+                        let binary = match scopes.last() {
+                            Some(Some(owner)) => format!("{owner}${simple}"),
+                            _ => format!("{package}{simple}"),
+                        };
+                        declarations.push((
+                            binary.clone(),
+                            flags | if word == "interface" { INTERFACE } else { 0 },
+                        ));
+                        pending = Some(binary);
+                    }
+                }
+                _ => {}
             }
-            name.push('/');
         }
-        name.push_str(words[declaration + 1].1);
-        let flags = if words[..declaration].iter().any(|(_, w)| *w == "public") {
-            PUBLIC
-        } else {
-            0
-        };
-        Some((
-            name,
-            flags
-                | if words[declaration].1 == "interface" {
-                    INTERFACE
-                } else {
-                    0
-                },
-        ))
+        declarations
     }
 
     pub fn parse(self, lookup: &Lookup<'_>) -> Result<Vec<Class>> {
@@ -901,6 +925,7 @@ impl<'a> Parser<'a> {
             }
             return Ok(Class {
                 components: None,
+                member_name: None,
                 enclosing: None,
                 nested: vec![],
                 name: format!("{}package-info", self.package),
@@ -930,6 +955,19 @@ impl<'a> Parser<'a> {
             self.pos += 1;
             flags |= flag;
         }
+        let class = self.type_declaration(None, flags, annotations)?;
+        if !self.peek().is_empty() {
+            return Err("expected one class per source file".into());
+        }
+        Ok(class)
+    }
+
+    fn type_declaration(
+        &mut self,
+        owner: Option<&str>,
+        mut flags: u16,
+        annotations: Vec<Annotation>,
+    ) -> Result<Class> {
         let is_interface = self.take("interface");
         let is_enum = !is_interface && self.take("enum");
         let is_record = !is_interface && !is_enum && self.take("record");
@@ -939,7 +977,7 @@ impl<'a> Parser<'a> {
             }
             flags |= FINAL;
         } else if is_enum {
-            if flags & !PUBLIC != 0 {
+            if flags & !(PUBLIC | PRIVATE | PROTECTED | STATIC) != 0 {
                 return Err("invalid enum modifiers".into());
             }
             flags |= ENUM | FINAL;
@@ -955,6 +993,11 @@ impl<'a> Parser<'a> {
         if matches!(simple.as_str(), "System" | "String" | "Object") {
             return Err(format!("unsupported class name '{simple}'"));
         }
+        let name = match owner {
+            Some(owner) => format!("{owner}${simple}"),
+            None => format!("{}{simple}", self.package),
+        };
+        self.imports.lexical_owners.push(name.clone());
         let class_formals = self.type_parameters()?;
         let components = if is_record {
             Some(self.record_components()?)
@@ -1003,24 +1046,21 @@ impl<'a> Parser<'a> {
             .extend(interfaces.iter().cloned());
         let class = Class {
             components,
-            enclosing: None,
+            member_name: owner.map(|_| simple.clone()),
+            enclosing: owner.map(str::to_owned),
             nested: vec![],
             annotations,
             signature: generic.then_some(signature),
             definition: None,
             parent: Some(parent),
             interfaces,
-            name: format!("{}{simple}", self.package),
+            name,
             flags,
             imports: self.imports.clone(),
             fields: vec![],
             methods: vec![],
         };
-        let class = self.members(class, &simple)?;
-        if !self.peek().is_empty() {
-            return Err("expected one class per source file".into());
-        }
-        Ok(class)
+        self.members(class, &simple)
     }
 
     fn members(&mut self, mut class: Class, simple: &str) -> Result<Class> {
@@ -1079,6 +1119,23 @@ impl<'a> Parser<'a> {
                 continue;
             }
             annotations.extend(self.annotations()?);
+            if matches!(self.peek(), "class" | "interface" | "record" | "enum") {
+                if is_interface {
+                    flags |= PUBLIC | STATIC;
+                }
+                if self.peek() != "class" {
+                    flags |= STATIC;
+                }
+                if flags & STATIC == 0 {
+                    return Err("non-static inner classes are unsupported".into());
+                }
+                let imports = self.imports.clone();
+                self.type_variables.clear();
+                let member = self.type_declaration(Some(&class.name), flags, annotations)?;
+                self.generated.push(member);
+                self.imports = imports;
+                continue;
+            }
             if flags & STATIC != 0 {
                 self.type_variables.clear();
             }
@@ -1121,7 +1178,7 @@ impl<'a> Parser<'a> {
                 let mut initializer = None;
                 if self.take("=") {
                     let previous = self.field_host.take();
-                    if flags & STATIC != 0 && class.enclosing.is_none() {
+                    if flags & STATIC != 0 {
                         self.field_host = Some(class.name.clone());
                     }
                     let expr = self.expr(0)?;
@@ -1260,7 +1317,7 @@ impl<'a> Parser<'a> {
                 flags: if is_enum {
                     PRIVATE
                 } else {
-                    class.flags & PUBLIC
+                    class.flags & (PUBLIC | PROTECTED | PRIVATE)
                 },
                 final_params: HashSet::new(),
                 params: vec![],
@@ -1662,7 +1719,13 @@ impl<'a> Parser<'a> {
                     let host = self.field_host.take().ok_or(
                         "anonymous class outside a static field initializer is unsupported",
                     )?;
-                    let nested = format!("{host}${}", self.generated.len() + 1);
+                    let ordinal = self
+                        .generated
+                        .iter()
+                        .filter(|c| c.enclosing.as_ref() == Some(&host) && c.member_name.is_none())
+                        .count()
+                        + 1;
+                    let nested = format!("{host}${ordinal}");
                     let interface = (self.lookup)(&name)?.is_some_and(|f| f & INTERFACE != 0);
                     let signature = if interface {
                         format!("Ljava/lang/Object;{}", ty.signature())
@@ -1671,6 +1734,7 @@ impl<'a> Parser<'a> {
                     };
                     let class = Class {
                         components: None,
+                        member_name: None,
                         enclosing: Some(host.clone()),
                         nested: vec![],
                         name: nested.clone(),

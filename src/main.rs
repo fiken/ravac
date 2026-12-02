@@ -73,7 +73,7 @@ fn run() -> Result<()> {
         .collect::<Result<Vec<_>>>()?;
     let declarations: std::collections::HashMap<_, _> = sources
         .iter()
-        .filter_map(syntax::Source::declaration)
+        .flat_map(syntax::Source::declarations)
         .collect();
     let lookup = |name: &str| {
         if let Some(&flags) = declarations.get(name) {

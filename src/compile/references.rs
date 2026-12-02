@@ -9,7 +9,10 @@ fn descriptor(params: &[Type], result: &Type) -> String {
 }
 
 impl<'a> Context<'a, '_> {
-    fn functional_method(&self, interface: &'a Class) -> Result<(&'a Class, &'a Method)> {
+    pub(super) fn functional_method(
+        &self,
+        interface: &'a Class,
+    ) -> Result<(&'a Class, &'a Method)> {
         if interface.flags & INTERFACE == 0 {
             return Err(format!("{} is not a functional interface", interface.name));
         }

@@ -539,7 +539,16 @@ pub fn encode(
     } else {
         class.flags
     };
-    u2(&mut body, flags);
+    let visibility = if flags & crate::syntax::PROTECTED != 0 {
+        crate::syntax::PUBLIC
+    } else {
+        0
+    };
+    u2(
+        &mut body,
+        (flags & !(crate::syntax::STATIC | crate::syntax::PRIVATE | crate::syntax::PROTECTED))
+            | visibility,
+    );
     u2(&mut body, pool.class(&class.name));
     u2(
         &mut body,
@@ -668,33 +677,53 @@ pub fn encode(
         n += 1;
     }
     if class.enclosing.is_some() || !class.nested.is_empty() {
-        let mut entries = vec![];
-        let names = if let Some(host) = &class.enclosing {
-            let index = pool.class(host);
+        let host = classes.nest_host(class)?;
+        let mut names = vec![];
+        if let Some(owner) = &class.enclosing {
+            let index = pool.class(&host.name);
             attribute(
                 &mut data,
                 pool.utf("NestHost"),
                 index.to_be_bytes().to_vec(),
             )?;
-            let mut enclosing = index.to_be_bytes().to_vec();
-            u2(&mut enclosing, 0);
-            attribute(&mut data, pool.utf("EnclosingMethod"), enclosing)?;
-            n += 2;
-            std::slice::from_ref(&class.name)
+            n += 1;
+            if class.member_name.is_none() {
+                let mut enclosing = pool.class(owner).to_be_bytes().to_vec();
+                u2(&mut enclosing, 0);
+                attribute(&mut data, pool.utf("EnclosingMethod"), enclosing)?;
+                n += 1;
+            }
+            let mut ancestor = class;
+            while let Some(owner) = &ancestor.enclosing {
+                names.push(ancestor);
+                ancestor = classes.get(owner)?;
+            }
         } else {
             let mut members = vec![];
-            count(&mut members, class.nested.len())?;
-            for name in &class.nested {
+            count(&mut members, host.nested.len())?;
+            for name in &host.nested {
                 u2(&mut members, pool.class(name));
             }
             attribute(&mut data, pool.utf("NestMembers"), members)?;
             n += 1;
-            class.nested.as_slice()
-        };
+        }
+        for name in &host.nested {
+            let nested = classes.get(name)?;
+            if nested.enclosing.as_ref() == Some(&class.name) {
+                names.push(nested);
+            }
+        }
+        let mut entries = vec![];
         count(&mut entries, names.len())?;
-        for name in names {
-            u2(&mut entries, pool.class(name));
-            entries.extend([0; 6]);
+        for nested in names {
+            u2(&mut entries, pool.class(&nested.name));
+            if let Some(simple) = &nested.member_name {
+                u2(&mut entries, pool.class(nested.enclosing.as_ref().unwrap()));
+                u2(&mut entries, pool.utf(simple));
+                u2(&mut entries, nested.flags);
+            } else {
+                entries.extend([0; 6]);
+            }
         }
         attribute(&mut data, pool.utf("InnerClasses"), entries)?;
         n += 1;

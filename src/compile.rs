@@ -630,7 +630,9 @@ impl<'a, 'p> Context<'a, 'p> {
         Ok(field.ty.clone())
     }
     fn access(&self, owner: &Class, flags: u16, name: &str) -> Result<()> {
-        if flags & PRIVATE != 0 && owner.name != self.class.name {
+        if flags & PRIVATE != 0
+            && self.classes.nest_host(owner)?.name != self.classes.nest_host(self.class)?.name
+        {
             return Err(format!("'{}.{name}' is private", owner.name));
         }
         if flags & PROTECTED != 0 && self.classes.is_subtype(&self.class.name, &owner.name)? {
