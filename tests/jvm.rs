@@ -554,3 +554,51 @@ fn enum_constants_are_visible_to_reflection_and_switch() {
         b"RED0r\nBLUE1b\n1\n"
     );
 }
+
+#[test]
+fn super_arguments_precede_instance_initializers() {
+    let w = Workspace::new("super");
+    let base = w.0.join("Base.java");
+    let main = w.0.join("Main.java");
+    fs::write(
+        &base,
+        "package demo; class Base { protected int seed; Base(int n) { seed = n; } }",
+    )
+    .unwrap();
+    fs::write(
+        &main,
+        r#"package demo; public class Main extends Base {
+        int value = seed + 1;
+        Main(int n) { super(n * 2); }
+        public static void main(String[] args) {
+            Base b = new Main(6);
+            System.out.println(((Main)b).value);
+        }
+    }"#,
+    )
+    .unwrap();
+    for (mut compiler, dir) in [
+        (Command::new(env!("CARGO_BIN_EXE_ravac")), "ours"),
+        (jdk("javac"), "jdk"),
+    ] {
+        let out = w.0.join(dir);
+        fs::create_dir(&out).unwrap();
+        success(compiler.arg("-d").arg(&out).arg(&main).arg(&base));
+        assert_eq!(execute(&out).stdout, b"13\n");
+    }
+    for body in ["super(seed);", "super(this.value);", "super(1); super(2);"] {
+        fs::write(
+            &main,
+            format!("package demo; class Main extends Base {{ int value; Main() {{ {body} }} }}"),
+        )
+        .unwrap();
+        let r = Command::new(env!("CARGO_BIN_EXE_ravac"))
+            .arg("-d")
+            .arg(w.0.join("ours"))
+            .arg(&main)
+            .arg(&base)
+            .output()
+            .unwrap();
+        assert!(!r.status.success(), "{body}");
+    }
+}

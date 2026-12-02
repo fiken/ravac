@@ -102,6 +102,42 @@ fn expect(classes: &Classes<'_>, actual: &Type, wanted: &Type) -> Result<()> {
     Ok(())
 }
 
+fn overrides_method(
+    class: &Class,
+    supers: &[&Class],
+    method: &Method,
+    classes: &Classes<'_>,
+) -> Result<bool> {
+    if method.flags & (PRIVATE | STATIC) != 0 {
+        return Ok(false);
+    }
+    let matches = |parent: &Class| {
+        parent.methods.iter().any(|m| {
+            m.name == method.name
+                && m.descriptor() == method.descriptor()
+                && m.flags & (PRIVATE | FINAL | STATIC) == 0
+        })
+    };
+    if supers.iter().any(|parent| matches(parent)) {
+        return Ok(true);
+    }
+    let mut interfaces: Vec<_> = std::iter::once(class)
+        .chain(supers.iter().copied())
+        .flat_map(|parent| &parent.interfaces)
+        .collect();
+    let mut seen = HashSet::new();
+    while let Some(name) = interfaces.pop() {
+        if seen.insert(name) {
+            let interface = classes.get(name)?;
+            if matches(interface) {
+                return Ok(true);
+            }
+            interfaces.extend(&interface.interfaces);
+        }
+    }
+    Ok(false)
+}
+
 pub fn compile(class: &Class, classes: &Classes<'_>) -> Result<Vec<u8>> {
     let supers = classes.superclasses(&class.name)?;
     if let Some(parent) = supers.first()
@@ -125,16 +161,7 @@ pub fn compile(class: &Class, classes: &Classes<'_>) -> Result<Vec<u8>> {
             && method.params.is_empty()
             && method.ret == Type::Object("java/lang/String".into())
             && method.flags & (PUBLIC | STATIC) == PUBLIC;
-        if method.overrides
-            && !object_string
-            && !supers.iter().any(|parent| {
-                parent.methods.iter().any(|m| {
-                    m.name == method.name
-                        && m.descriptor() == method.descriptor()
-                        && m.flags & (PRIVATE | FINAL | STATIC) == 0
-                        && method.flags & (PRIVATE | STATIC) == 0
-                })
-            })
+        if method.overrides && !object_string && !overrides_method(class, &supers, method, classes)?
         {
             return Err(format!(
                 "{} does not override a supported superclass method",
@@ -147,6 +174,7 @@ pub fn compile(class: &Class, classes: &Classes<'_>) -> Result<Vec<u8>> {
             method,
             locals: vec![],
             initializing: None,
+            before_super: false,
             final_fields: HashSet::new(),
             conditional: false,
             pool: &mut pool,
@@ -167,6 +195,7 @@ struct Context<'a, 'p> {
     method: &'a Method,
     locals: Vec<(String, Type)>,
     initializing: Option<String>,
+    before_super: bool,
     final_fields: HashSet<String>,
     conditional: bool,
     pool: &'p mut Pool,
@@ -186,6 +215,7 @@ impl<'a> Context<'a, '_> {
         if self.locals.len() > 255 {
             return Err("too many method parameters".into());
         }
+        let mut body = method.body.as_slice();
         if method.name == "<init>" {
             self.load_this()?;
             let parent = self.class.parent.as_deref().unwrap();
@@ -195,13 +225,24 @@ impl<'a> Context<'a, '_> {
                 let init = self.pool.method(parent, "<init>", "(Ljava/lang/String;I)V");
                 self.code.indexed(0xb7, init, -3);
             } else {
-                if parent != "java/lang/Object" {
+                let args = if let [Stmt::Super(args), rest @ ..] = body {
+                    body = rest;
+                    args.as_slice()
+                } else {
+                    &[]
+                };
+                let (desc, arity) = if parent == "java/lang/Object" && args.is_empty() {
+                    ("()V".into(), 0)
+                } else {
                     let owner = self.classes.get(parent)?;
-                    let candidates = self.candidates(owner, "<init>", 0)?;
-                    self.select(owner, &candidates, &[])?;
-                }
-                let init = self.pool.method(parent, "<init>", "()V");
-                self.code.indexed(0xb7, init, -1);
+                    let candidates = self.candidates(owner, "<init>", args.len())?;
+                    self.before_super = true;
+                    let target = self.select(owner, &candidates, args)?;
+                    self.before_super = false;
+                    (target.descriptor(), target.params.len())
+                };
+                let init = self.pool.method(parent, "<init>", &desc);
+                self.code.indexed(0xb7, init, -1 - arity as i32);
             }
             let parameters = self.locals.split_off(1);
             for field in &self.class.fields {
@@ -216,7 +257,7 @@ impl<'a> Context<'a, '_> {
             }
             self.locals.extend(parameters);
         }
-        if self.block(&method.body)? {
+        if self.block(body)? {
             if method.ret != Type::Void {
                 return Err("missing return value on some paths".into());
             }
@@ -256,6 +297,9 @@ impl<'a> Context<'a, '_> {
         Ok(slot)
     }
     fn load_this(&mut self) -> Result<Type> {
+        if self.before_super {
+            return Err("cannot use this before calling the superclass constructor".into());
+        }
         if self.method.flags & STATIC != 0 {
             return Err("this requires an instance".into());
         }
@@ -288,16 +332,14 @@ impl<'a> Context<'a, '_> {
     fn field_access(&mut self, receiver: Option<&Expr>, name: &str) -> Result<(u16, &'a Field)> {
         let (owner, qualified, loaded) = match receiver {
             None => (self.class, false, false),
-            Some(Expr::Name(n)) if !self.bound_name(n) => (self.named_class(n)?, true, false),
+            Some(Expr::Name(n)) if !self.bound_name(n)? => (self.named_class(n)?, true, false),
             Some(expr) => {
                 let ty = self.expr(expr)?;
                 (self.object(ty)?, false, true)
             }
         };
-        let field = owner
-            .fields
-            .iter()
-            .find(|f| f.name == name)
+        let (owner, field) = self
+            .find_field(owner, name)?
             .ok_or_else(|| format!("unknown field '{}.{name}'", owner.name))?;
         self.access(owner, field.flags, name)?;
         if field.flags & STATIC != 0 {
@@ -316,6 +358,7 @@ impl<'a> Context<'a, '_> {
         let (index, field) = self.field_access(receiver, name)?;
         if self.method.name == "<init>"
             && field.flags & (STATIC | FINAL) == FINAL
+            && self.class.fields.iter().any(|f| std::ptr::eq(f, field))
             && field.initializer.is_none()
             && matches!(receiver, None | Some(Expr::This))
             && !self.final_fields.contains(name)
@@ -454,12 +497,28 @@ impl<'a> Context<'a, '_> {
         }
         Err(format!("unhandled checked exception {exception}"))
     }
-    fn bound_name(&self, name: &str) -> bool {
-        self.slot(name).is_some() || self.class.fields.iter().any(|f| f.name == name)
+    fn find_field(&self, owner: &'a Class, name: &str) -> Result<Option<(&'a Class, &'a Field)>> {
+        if let Some(field) = owner.fields.iter().find(|f| f.name == name) {
+            return Ok(Some((owner, field)));
+        }
+        Ok(self
+            .classes
+            .superclasses(&owner.name)?
+            .into_iter()
+            .find_map(|parent| {
+                parent
+                    .fields
+                    .iter()
+                    .find(|f| f.name == name)
+                    .map(|f| (parent, f))
+            }))
+    }
+    fn bound_name(&self, name: &str) -> Result<bool> {
+        Ok(self.slot(name).is_some() || self.find_field(self.class, name)?.is_some())
     }
     fn call(&mut self, receiver: Option<&Expr>, name: &str, args: &[Expr]) -> Result<Type> {
         if let Some(Expr::Field(base, field)) = receiver
-            && matches!(base.as_ref(), Expr::Name(n) if n == "System" && !self.bound_name(n))
+            && matches!(base.as_ref(), Expr::Name(n) if n == "System" && !self.bound_name(n)?)
             && field == "out"
             && name == "println"
         {
@@ -485,7 +544,7 @@ impl<'a> Context<'a, '_> {
         }
         let (owner, has_instance) = match receiver {
             None => (self.class, None),
-            Some(Expr::Name(n)) if !self.bound_name(n) => (self.named_class(n)?, Some(false)),
+            Some(Expr::Name(n)) if !self.bound_name(n)? => (self.named_class(n)?, Some(false)),
             Some(expr) => {
                 let ty = self.expr(expr)?;
                 (self.object(ty)?, Some(true))
@@ -561,7 +620,10 @@ impl<'a> Context<'a, '_> {
                     vec![ty.clone()],
                 ))
             }
-            Expr::ArrayCast(ty, value) => {
+            Expr::ReferenceCast(ty, value) => {
+                let (Type::Object(name) | Type::Array(name)) = ty else {
+                    return Err("expected reference cast".into());
+                };
                 check_type(ty, self.classes)?;
                 let actual = self.expr(value)?;
                 if !assignable(self.classes, &actual, ty)?
@@ -569,8 +631,7 @@ impl<'a> Context<'a, '_> {
                 {
                     return Err(format!("invalid cast from {actual:?} to {ty:?}"));
                 }
-                self.code
-                    .indexed(0xc0, self.pool.class(&ty.descriptor()), 0);
+                self.code.indexed(0xc0, self.pool.class(name), 0);
                 Ok(ty.clone())
             }
             Expr::EnumNew(args) => Ok(Type::Object(self.construct(
@@ -666,6 +727,7 @@ impl<'a> Context<'a, '_> {
             && !(self.method.name == "<init>"
                 && !self.conditional
                 && field.flags & STATIC == 0
+                && self.class.fields.iter().any(|f| std::ptr::eq(f, field))
                 && field.initializer.is_none()
                 && matches!(receiver, None | Some(Expr::This))
                 && !self.final_fields.contains(name))
@@ -748,6 +810,7 @@ impl<'a> Context<'a, '_> {
     }
     fn statement(&mut self, stmt: &Stmt) -> Result<bool> {
         match stmt {
+            Stmt::Super(_) => return Err("super(...) must start a non-enum constructor".into()),
             Stmt::EnumArray(backing, names) => self.init_enum_array(backing, names),
             Stmt::EnumValues(backing) => {
                 self.return_enum_values(backing);

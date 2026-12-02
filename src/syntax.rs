@@ -111,6 +111,7 @@ impl Method {
 }
 
 pub enum Stmt {
+    Super(Vec<Expr>),
     EnumArray(String, Vec<String>),
     EnumValues(String),
     EnumValueOf,
@@ -128,7 +129,7 @@ pub enum Stmt {
 pub enum Expr {
     EnumNew(Vec<Expr>),
     ClassLiteral(Type),
-    ArrayCast(Type, Box<Expr>),
+    ReferenceCast(Type, Box<Expr>),
     Boolean(bool),
     Int(i32),
     String(String),
@@ -799,6 +800,11 @@ impl<'a> Parser<'a> {
         if self.peek() == "{" {
             return Ok(Stmt::Block(self.block()?));
         }
+        if self.take("super") {
+            let args = self.args()?;
+            self.need(";")?;
+            return Ok(Stmt::Super(args));
+        }
         if self.take("throw") {
             let exception = self.expr(0)?;
             self.need(";")?;
@@ -892,14 +898,14 @@ impl<'a> Parser<'a> {
                 Expr::Neg(Box::new(self.expr(3)?))
             }
         } else if self.take("(") {
-            if self
-                .words
-                .get(self.pos + 1)
-                .is_some_and(|(_, word)| *word == "[")
-            {
+            let tail = &self.words[self.pos..];
+            let is_cast = matches!(tail, [_, (_, "["), ..])
+                || matches!(tail, [(_, ty), (_, ")"), (_, next), ..]
+                    if identifier(ty) && (identifier(next) || matches!(*next, "(" | "new" | "this" | "null") || next.starts_with('"')));
+            if is_cast {
                 let ty = self.ty()?;
                 self.need(")")?;
-                Expr::ArrayCast(ty, Box::new(self.expr(3)?))
+                Expr::ReferenceCast(ty, Box::new(self.expr(3)?))
             } else {
                 let inside = self.expr(0)?;
                 self.need(")")?;
