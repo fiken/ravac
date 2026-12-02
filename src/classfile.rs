@@ -155,6 +155,16 @@ pub struct Code {
 }
 
 impl Code {
+    pub fn append_expression(&mut self, expression: Code) -> Result<()> {
+        if !expression.frames.is_empty() || !expression.handlers.is_empty() {
+            return Err("unsupported control flow inside call argument".into());
+        }
+        self.max_stack = self.max_stack.max(self.depth + expression.max_stack);
+        self.depth += expression.depth;
+        self.max_locals = self.max_locals.max(expression.max_locals);
+        self.bytes.extend(expression.bytes);
+        Ok(())
+    }
     pub fn op(&mut self, opcode: u8, delta: i32) {
         self.bytes.push(opcode);
         self.depth += delta;

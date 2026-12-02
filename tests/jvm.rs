@@ -1007,3 +1007,22 @@ fn generic_binary_methods_preserve_element_types_across_inheritance() {
     fs::write(&file, src.replace("b.add(\"left\")", "b.add(new Object())")).unwrap();
     assert!(!cmd.output().unwrap().status.success());
 }
+
+#[test]
+fn boxed_calls_choose_java_overloads_and_convert_arguments_in_order() {
+    let src = r#"package demo; public class Main {
+        static void pick(long x) { System.out.println("long"); }
+        static void pick(Integer x) { System.out.println("boxed"); }
+        static String side() { System.out.println("late"); return ""; }
+        static void use(int n, String s) {}
+        public static void main(String[] args) {
+            pick(8); Integer i = 8; pick(i); long n = i; System.out.println(n);
+            Boolean b = true; if (b) System.out.println(String.format("%s", 23));
+            try { i = null; use(i, side()); } catch (RuntimeException e) { System.out.println("null"); }
+        }
+    }"#;
+    assert_eq!(
+        compare_program("boxing", src),
+        b"long\nboxed\n8\n23\nnull\n"
+    );
+}

@@ -21,6 +21,7 @@ SOURCES = ["no/difi/asic/" + name for name in (
     "AsicWriter",
     "AsicWriterFactory",
     "BCHelper",
+    "CadesAsicManifest",
     "CadesAsicWriter",
     "InputStreamWrapper",
     "KeyStoreType",

@@ -1,4 +1,5 @@
 mod calls;
+mod conversions;
 mod enums;
 mod generics;
 mod hierarchy;
@@ -381,9 +382,7 @@ impl<'a, 'p> Context<'a, 'p> {
         } else {
             self.expr(expr)?
         };
-        expect(self.classes, &actual, ty)?;
-        self.widen(&actual, ty);
-        Ok(())
+        self.convert(&actual, ty)
     }
     fn object(&self, ty: Type) -> Result<&'a Class> {
         if let Type::Object(name) | Type::Parameterized(name, _) = ty {

@@ -81,11 +81,15 @@ impl<'a> Context<'a, '_> {
         methods: &'m [Candidate<'a>],
         args: &[Expr],
     ) -> Result<&'m Candidate<'a>> {
-        let actual = args
-            .iter()
-            .map(|arg| self.expr(arg))
-            .collect::<Result<Vec<_>>>()?;
-        for expand in [false, true] {
+        let outer = std::mem::take(&mut self.code);
+        let mut actual = vec![];
+        let mut code = vec![];
+        for arg in args {
+            actual.push(self.expr(arg)?);
+            code.push(std::mem::take(&mut self.code));
+        }
+        self.code = outer;
+        for (loose, expand) in [(false, false), (true, false), (true, true)] {
             let mut applicable = vec![];
             for method in methods {
                 let mut params = method.params.clone();
@@ -107,7 +111,7 @@ impl<'a> Context<'a, '_> {
                 } else if params.len() != actual.len() {
                     continue;
                 }
-                if self.compatible(&actual, &params)? {
+                if self.compatible(&actual, &params, loose)? {
                     applicable.push((method, params));
                 }
             }
@@ -118,7 +122,7 @@ impl<'a> Context<'a, '_> {
             for (method, types) in &applicable {
                 let mut specific = true;
                 for (_, other) in &applicable {
-                    if !self.compatible(types, other)? {
+                    if !self.compatible(types, other, false)? {
                         specific = false;
                         break;
                     }
@@ -137,7 +141,7 @@ impl<'a> Context<'a, '_> {
                 self.check_exception(exception)?;
             }
             self.access(selected.owner, selected.flags, &selected.name)?;
-            self.convert_arguments(selected, &actual, expand)?;
+            self.emit_arguments(selected, &actual, code, expand)?;
             return Ok(selected);
         }
         if methods.len() == 1 {
@@ -150,44 +154,27 @@ impl<'a> Context<'a, '_> {
             owner.name, methods[0].name
         ))
     }
-    fn compatible(&self, actual: &[Type], params: &[Type]) -> Result<bool> {
+    fn compatible(&self, actual: &[Type], params: &[Type], loose: bool) -> Result<bool> {
         for (ty, param) in actual.iter().zip(params) {
-            if !assignable(self.classes, ty, param)? {
+            if !self.convertible(ty, param, loose)? {
                 return Ok(false);
             }
         }
         Ok(true)
     }
-    fn convert_arguments(
+    fn emit_arguments(
         &mut self,
         method: &Candidate<'_>,
         actual: &[Type],
+        code: Vec<Code>,
         expand: bool,
     ) -> Result<()> {
-        if !expand
-            && !actual
-                .iter()
-                .zip(&method.params)
-                .any(|(a, p)| a == &Type::Int && p == &Type::Long)
-        {
-            return Ok(());
-        }
-        let mut next = self.scratch_slot();
-        let slots: Vec<_> = actual
-            .iter()
-            .map(|ty| {
-                let slot = next;
-                next += ty.width() as usize;
-                slot
-            })
-            .collect();
-        for (&slot, ty) in slots.iter().zip(actual).rev() {
-            self.code.store(slot, ty)?;
-        }
         let fixed = method.params.len() - usize::from(expand);
-        for i in 0..fixed {
-            self.code.load(slots[i], &actual[i])?;
-            self.widen(&actual[i], &method.params[i]);
+        let mut args = code.into_iter().zip(actual);
+        for param in &method.params[..fixed] {
+            let (code, ty) = args.next().unwrap();
+            self.code.append_expression(code)?;
+            self.convert(ty, param)?;
         }
         if !expand {
             return Ok(());
@@ -197,13 +184,13 @@ impl<'a> Context<'a, '_> {
         };
         let element =
             crate::classpath::value_type(&mut &array[1..]).ok_or("unsupported varargs element")?;
-        self.code.integer((actual.len() - fixed) as i32, self.pool);
+        self.code.integer(args.len() as i32, self.pool);
         self.code.new_array(array, self.pool)?;
-        for i in fixed..actual.len() {
+        for (i, (code, ty)) in args.enumerate() {
             self.code.op(0x59, 1);
-            self.code.integer((i - fixed) as i32, self.pool);
-            self.code.load(slots[i], &actual[i])?;
-            self.widen(&actual[i], &element);
+            self.code.integer(i as i32, self.pool);
+            self.code.append_expression(code)?;
+            self.convert(ty, &element)?;
             self.code.op(
                 match element {
                     Type::Int => 0x4f,
