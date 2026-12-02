@@ -1575,3 +1575,40 @@ fn resolves_member_types_from_imports_and_direct_supertypes() {
         assert_eq!(execute(&out).stdout, b"api.Library$Entry\nokok\n");
     }
 }
+
+#[test]
+fn text_blocks_match_javac_after_indentation_and_escape_processing() {
+    let source = r####"package demo; class Main {
+        static final String SQL = """
+                SELECT "field",\s
+                  2 FROM \
+                table_name
+                WHERE x = 'ø'
+              """;
+        public static void main(String[] args) {
+            System.out.println(SQL);
+            System.out.println("""
+                \"""embedded\"""
+                \101\377\477""");
+        }
+    }"####
+        .replace('\n', "\r\n");
+    compare_program("text-block", &source);
+}
+
+#[test]
+fn bit_masks_and_radix_literals_match_javac() {
+    let src = r#"package demo; class Main {
+        static final int MASK = 0xffFF_ffff ^ 017;
+        static int calls;
+        static boolean next() { calls = calls + 1; return true; }
+        public static void main(String[] args) {
+            int v = 0b1010;
+            System.out.println((~v & 0xFF | v ^ 044) + MASK);
+            System.out.println(0xffFF_FFFF_FFFF_ffffL & (v + 1));
+            System.out.println(false & next() | true ^ next());
+            System.out.println(calls);
+        }
+    }"#;
+    compare_program("bit-masks", src);
+}

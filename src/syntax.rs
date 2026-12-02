@@ -1,6 +1,7 @@
 mod enums;
 mod numbers;
 mod records;
+mod strings;
 pub(crate) mod unicode;
 use crate::annotation::{Annotation, Definition, Value};
 use std::collections::{HashMap, HashSet};
@@ -430,7 +431,9 @@ fn tokens(source: &str) -> Result<Vec<(usize, &str)>> {
             i += 4 + comment.find("*/").ok_or("unterminated comment")?;
             continue;
         }
-        let len = if matches!(byte, b'"' | 39) {
+        let len = if tail.starts_with("\"\"\"") {
+            strings::text_block_length(tail).map_err(|e| format!("{e} at byte {i}"))?
+        } else if matches!(byte, b'"' | 39) {
             let mut content = tail[1..].char_indices();
             loop {
                 match content.next() {
@@ -464,7 +467,7 @@ fn tokens(source: &str) -> Result<Vec<(usize, &str)>> {
             .any(|s| tail.starts_with(s))
         {
             2
-        } else if b"(){}[];:.,=+-*/%<>@!?|".contains(&byte) {
+        } else if b"(){}[];:.,=+-*/%<>@!?|&^~".contains(&byte) {
             1
         } else {
             return Err(format!(
@@ -1567,15 +1570,17 @@ impl<'a> Parser<'a> {
             let name = self.name()?;
             self.variable_use(&name);
             Expr::Increment(name, up, true)
+        } else if self.take("~") {
+            Expr::Binary(Box::new(self.expr(10)?), '^', Box::new(Expr::Int(-1)))
         } else if self.take("!") {
-            Expr::Not(Box::new(self.expr(7)?))
+            Expr::Not(Box::new(self.expr(10)?))
         } else if self.take("-") {
             if self.take("9223372036854775808L") || self.take("9223372036854775808l") {
                 Expr::Long(i64::MIN)
             } else if self.take("2147483648") {
                 Expr::Int(i32::MIN)
             } else {
-                Expr::Neg(Box::new(self.expr(7)?))
+                Expr::Neg(Box::new(self.expr(10)?))
             }
         } else if self.take("(") {
             let tail = self.words.get(self.end_of_name()..).unwrap_or_default();
@@ -1606,7 +1611,7 @@ impl<'a> Parser<'a> {
             if is_cast {
                 let ty = self.ty()?;
                 self.need(")")?;
-                Expr::ReferenceCast(ty, Box::new(self.expr(7)?))
+                Expr::ReferenceCast(ty, Box::new(self.expr(10)?))
             } else {
                 let inside = self.expr(0)?;
                 self.need(")")?;
@@ -1614,24 +1619,7 @@ impl<'a> Parser<'a> {
             }
         } else if self.peek().starts_with(['"', char::from(39)]) {
             let token = self.peek();
-            let mut value = String::new();
-            let mut chars = token[1..token.len() - 1].chars();
-            while let Some(ch) = chars.next() {
-                value.push(if ch == '\\' {
-                    match chars.next() {
-                        Some('n') => '\n',
-                        Some('r') => '\r',
-                        Some('t') => '\t',
-                        Some('f') => '\x0c',
-                        Some('b') => '\x08',
-                        Some('s') => ' ',
-                        Some(ch @ ('"' | '\'' | '\\')) => ch,
-                        _ => return Err("unsupported string escape".into()),
-                    }
-                } else {
-                    ch
-                });
-            }
+            let value = strings::decode(token)?;
             self.pos += 1;
             if token.starts_with(char::from(39)) {
                 let mut units = value.encode_utf16();
@@ -1773,10 +1761,13 @@ impl<'a> Parser<'a> {
             let precedence = match op {
                 "||" => 1,
                 "&&" => 2,
-                "==" | "!=" => 3,
-                "<" | ">" | "<=" | ">=" | "instanceof" => 4,
-                "+" | "-" => 5,
-                "*" | "/" | "%" => 6,
+                "|" => 3,
+                "^" => 4,
+                "&" => 5,
+                "==" | "!=" => 6,
+                "<" | ">" | "<=" | ">=" | "instanceof" => 7,
+                "+" | "-" => 8,
+                "*" | "/" | "%" => 9,
                 _ => break,
             };
             if precedence < min {

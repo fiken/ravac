@@ -1087,6 +1087,23 @@ impl<'a, 'p> Context<'a, 'p> {
                 let left = self.expr(lhs)?;
                 let right = self.expr(rhs)?;
                 let opcode = match op {
+                    '&' | '|' | '^' => {
+                        let opcode = match op {
+                            '&' => 0x7e,
+                            '|' => 0x80,
+                            _ => 0x82,
+                        };
+                        if left == Type::Boolean && right == Type::Boolean {
+                            self.code.op(opcode, -1);
+                            return Ok(Type::Boolean);
+                        }
+                        if left.numeric_kind() > 1 || right.numeric_kind() > 1 {
+                            return Err(
+                                "bitwise operators require integral or boolean operands".into()
+                            );
+                        }
+                        opcode
+                    }
                     '-' => 0x64,
                     '*' => 0x68,
                     '/' => 0x6c,

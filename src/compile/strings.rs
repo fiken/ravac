@@ -23,6 +23,9 @@ impl std::fmt::Display for Constant {
 
 fn long_op(a: i64, b: i64, op: char) -> Option<Constant> {
     Some(Constant::Long(match op {
+        '&' => a & b,
+        '|' => a | b,
+        '^' => a ^ b,
         '+' => a.wrapping_add(b),
         '-' => a.wrapping_sub(b),
         '*' => a.wrapping_mul(b),
@@ -103,11 +106,20 @@ impl Context<'_, '_> {
                 };
                 Ok(match (l, r) {
                     (Int(a), Int(b)) => match op {
+                        '&' => Some(Int(a & b)),
+                        '|' => Some(Int(a | b)),
+                        '^' => Some(Int(a ^ b)),
                         '+' => Some(Int(a.wrapping_add(b))),
                         '-' => Some(Int(a.wrapping_sub(b))),
                         '*' => Some(Int(a.wrapping_mul(b))),
                         '/' if b != 0 => Some(Int(a.wrapping_div(b))),
                         '%' if b != 0 => Some(Int(a.wrapping_rem(b))),
+                        _ => None,
+                    },
+                    (Bool(a), Bool(b)) => match op {
+                        '&' => Some(Bool(a & b)),
+                        '|' => Some(Bool(a | b)),
+                        '^' => Some(Bool(a ^ b)),
                         _ => None,
                     },
                     (Long(a), Long(b)) => long_op(a, b, *op),

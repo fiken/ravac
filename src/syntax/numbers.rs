@@ -2,6 +2,13 @@ use super::{Expr, Result};
 
 pub(super) fn length(s: &str) -> usize {
     let b = s.as_bytes();
+    if matches!(b.get(..2), Some([b'0', b'x' | b'X' | b'b' | b'B'])) {
+        let n = 2 + b[2..]
+            .iter()
+            .take_while(|ch| ch.is_ascii_hexdigit() || **ch == b'_')
+            .count();
+        return n + usize::from(matches!(b.get(n), Some(b'l' | b'L')));
+    }
     let digits = |n: usize| {
         n + b[n..]
             .iter()
@@ -26,6 +33,27 @@ pub(super) fn length(s: &str) -> usize {
 }
 
 pub(super) fn literal(text: &str) -> Result<Expr> {
+    let unsuffixed = text.strip_suffix(['l', 'L']).unwrap_or(text);
+    let nondecimal = match unsuffixed.as_bytes() {
+        [b'0', b'x' | b'X', ..] => Some((16, &unsuffixed[2..])),
+        [b'0', b'b' | b'B', ..] => Some((2, &unsuffixed[2..])),
+        [b'0', b'0'..=b'9' | b'_', ..] if !text.contains(['e', 'E', '.', 'f', 'F', 'd', 'D']) => {
+            Some((8, unsuffixed))
+        }
+        _ => None,
+    };
+    if let Some((radix, digits)) = nondecimal {
+        let err = || format!("invalid base-{radix} integer {text}");
+        if digits.starts_with('_') || digits.ends_with('_') {
+            return Err(err());
+        }
+        let value = u64::from_str_radix(&digits.replace('_', ""), radix).map_err(|_| err())?;
+        return if unsuffixed.len() < text.len() {
+            Ok(Expr::Long(value as i64))
+        } else {
+            Ok(Expr::Int(u32::try_from(value).map_err(|_| err())? as i32))
+        };
+    }
     let raw = text.trim_end_matches(['f', 'F', 'd', 'D', 'l', 'L']);
     for part in raw.split(['.', 'e', 'E', '+', '-']) {
         if part.starts_with('_') || part.ends_with('_') {
