@@ -3,7 +3,35 @@ use crate::classpath::Classes;
 use crate::classfile::{self, Code, Pool};
 use crate::syntax::*;
 
+fn unbounded_parameters(class: &Class) -> Result<(Vec<&str>, &str)> {
+    let (formals, supers) = class
+        .signature
+        .as_deref()
+        .and_then(|s| s.strip_prefix('<'))
+        .and_then(|s| s.split_once('>'))
+        .ok_or_else(|| format!("{} has no supported type parameters", class.name))?;
+    let mut rest = formals;
+    let mut names = vec![];
+    while !rest.is_empty() {
+        let (name, tail) = rest.split_once(':').ok_or("invalid generic signature")?;
+        rest = tail
+            .strip_prefix("Ljava/lang/Object;")
+            .ok_or("bounded type parameters are unsupported")?;
+        names.push(name);
+    }
+    Ok((names, supers))
+}
+
 fn check_type(ty: &Type, classes: &Classes<'_>) -> Result<()> {
+    if let Type::Parameterized(name, args) = ty {
+        let (formals, _) = unbounded_parameters(classes.get(name)?)?;
+        if formals.len() != args.len() {
+            return Err(format!("wrong type argument count for {name}"));
+        }
+        for arg in args {
+            check_type(arg, classes)?;
+        }
+    }
     if let Type::Object(name) = ty
         && name != "java/lang/String"
     {
@@ -17,7 +45,33 @@ fn assignable(classes: &Classes<'_>, actual: &Type, wanted: &Type) -> Result<boo
         return Ok(true);
     }
     match (actual, wanted) {
-        (Type::Object(source), Type::Object(target)) => classes.is_subtype(source, target),
+        (Type::Null, target) => Ok(target.reference()),
+        (Type::Parameterized(source, src_args), Type::Parameterized(target, dst_args))
+            if src_args == dst_args =>
+        {
+            let (formals, supers) = unbounded_parameters(classes.get(source)?)?;
+            let params: String = formals.iter().map(|p| format!("T{p};")).collect();
+            let signature = format!("L{target}<{params}>;");
+            let mut depth = 0u32;
+            let mut start = 0;
+            for (i, ch) in supers.bytes().enumerate() {
+                match ch {
+                    b'<' => depth += 1,
+                    b'>' => depth = depth.checked_sub(1).ok_or("invalid generic signature")?,
+                    b';' if depth == 0 => {
+                        if supers[start..=i] == signature {
+                            return Ok(true);
+                        }
+                        start = i + 1;
+                    }
+                    _ => {}
+                }
+            }
+            Ok(false)
+        }
+        (Type::Object(source) | Type::Parameterized(source, _), Type::Object(target)) => {
+            classes.is_subtype(source, target)
+        }
         (Type::Array(_), Type::Object(target)) => Ok(matches!(
             target.as_str(),
             "java/lang/Object" | "java/lang/Cloneable" | "java/io/Serializable"
@@ -161,10 +215,21 @@ impl<'a> Context<'a, '_> {
         Ok(Type::Object(self.class.name.clone()))
     }
     fn checked_expr(&mut self, expr: &Expr, ty: &Type) -> Result<()> {
-        expect(self.classes, &self.expr(expr)?, ty)
+        let actual = if let Expr::New(name, args, true) = expr {
+            let Type::Parameterized(_, target_args) = ty else {
+                return Err("diamond requires a parameterized target type".into());
+            };
+            let raw = self.construct(name, args)?;
+            let inferred = Type::Parameterized(raw, target_args.clone());
+            check_type(&inferred, self.classes)?;
+            inferred
+        } else {
+            self.expr(expr)?
+        };
+        expect(self.classes, &actual, ty)
     }
     fn object(&self, ty: Type) -> Result<&'a Class> {
-        if let Type::Object(name) = ty {
+        if let Type::Object(name) | Type::Parameterized(name, _) = ty {
             return self.classes.get(&name);
         }
         Err(format!("expected object, found {}", ty.descriptor()))
@@ -409,6 +474,22 @@ impl<'a> Context<'a, '_> {
         }
         Ok(method.ret.clone())
     }
+    fn construct(&mut self, name: &str, args: &[Expr]) -> Result<String> {
+        let owner = self.named_class(name)?;
+        if owner.flags & 0x0600 != 0 {
+            return Err(format!("cannot instantiate {}", owner.name));
+        }
+        let candidates = self.candidates(owner, "<init>", args.len())?;
+        self.code.indexed(0xbb, self.pool.class(&owner.name), 1);
+        self.code.op(0x59, 1);
+        let method = self.select(owner, &candidates, args)?;
+        let index = self
+            .pool
+            .method(&owner.name, "<init>", &method.descriptor());
+        self.code
+            .indexed(0xb7, index, -(method.params.len() as i32) - 1);
+        Ok(owner.name.clone())
+    }
     fn expr(&mut self, expr: &Expr) -> Result<Type> {
         match expr {
             Expr::Int(value) => {
@@ -433,22 +514,12 @@ impl<'a> Context<'a, '_> {
                 self.read_field(None, name)
             }
             Expr::Field(base, name) => self.read_field(Some(base), name),
-            Expr::New(name, args) => {
-                let owner = self.named_class(name)?;
-                if owner.flags & 0x0600 != 0 {
-                    return Err(format!("cannot instantiate {}", owner.name));
-                }
-                let candidates = self.candidates(owner, "<init>", args.len())?;
-                self.code.indexed(0xbb, self.pool.class(&owner.name), 1);
-                self.code.op(0x59, 1);
-                let method = self.select(owner, &candidates, args)?;
-                let index = self
-                    .pool
-                    .method(&owner.name, "<init>", &method.descriptor());
-                self.code
-                    .indexed(0xb7, index, -(method.params.len() as i32) - 1);
-                Ok(Type::Object(owner.name.clone()))
+            Expr::Null => {
+                self.code.op(0x01, 1);
+                Ok(Type::Null)
             }
+            Expr::New(name, args, false) => Ok(Type::Object(self.construct(name, args)?)),
+            Expr::New(_, _, true) => Err("diamond requires a target type".into()),
             Expr::Call(receiver, name, args) => self.call(receiver.as_deref(), name, args),
             Expr::Neg(value) => {
                 self.checked_expr(value, &Type::Int)?;
@@ -558,15 +629,29 @@ impl<'a> Context<'a, '_> {
             }
             Stmt::Block(body) => return self.block(body),
             Stmt::If(lhs, op, rhs, yes, no) => {
-                self.checked_expr(lhs, &Type::Int)?;
-                self.checked_expr(rhs, &Type::Int)?;
-                let inverse = match op {
-                    Compare::Eq => 0xa0,
-                    Compare::Ne => 0x9f,
-                    Compare::Lt => 0xa2,
-                    Compare::Le => 0xa3,
-                    Compare::Gt => 0xa4,
-                    Compare::Ge => 0xa1,
+                let left = self.expr(lhs)?;
+                let right = self.expr(rhs)?;
+                let inverse = if left.reference()
+                    && right.reference()
+                    && (assignable(self.classes, &left, &right)?
+                        || assignable(self.classes, &right, &left)?)
+                {
+                    match op {
+                        Compare::Eq => 0xa6,
+                        Compare::Ne => 0xa5,
+                        _ => return Err("expected == or != between references".into()),
+                    }
+                } else {
+                    expect(self.classes, &left, &Type::Int)?;
+                    expect(self.classes, &right, &Type::Int)?;
+                    match op {
+                        Compare::Eq => 0xa0,
+                        Compare::Ne => 0x9f,
+                        Compare::Lt => 0xa2,
+                        Compare::Le => 0xa3,
+                        Compare::Gt => 0xa4,
+                        Compare::Ge => 0xa1,
+                    }
                 };
                 let otherwise = self.code.jump(inverse, -2);
                 let yes_continues = self.block(yes)?;

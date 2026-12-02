@@ -309,3 +309,82 @@ fn annotation_values_and_retention_survive_separate_compilation() {
     assert!(contents.contains("RuntimeInvisibleAnnotations") && contents.contains("Lapi/Hidden;"));
     assert!(!contents.contains("only-in-source"));
 }
+
+#[test]
+fn generic_field_and_return_type_match_the_javac_client() {
+    let workspace = Workspace::new("generics");
+    let lib = workspace.0.join("lib");
+    fs::create_dir(&lib).unwrap();
+    let mut declarations = vec![];
+    for (name, body) in [
+        ("Box", "class Box<T> {}"),
+        ("Child", "class Child<T> extends Box<T> {}"),
+    ] {
+        let path = workspace.0.join(format!("{name}.java"));
+        fs::write(&path, format!("package api; public {body}")).unwrap();
+        declarations.push(path);
+    }
+    success(
+        jdk("javac")
+            .args(["--release", "21", "-d"])
+            .arg(&lib)
+            .args(declarations),
+    );
+    let holder = workspace.0.join("Holder.java");
+    fs::write(
+        &holder,
+        r#"package app;
+        import api.Box; import api.Child;
+        public class Holder {
+            public Box<String> box;
+            public Box<String> get() {
+                if (box == null) { box = new Child<>(); }
+                return box;
+            }
+        }"#,
+    )
+    .unwrap();
+    let out = workspace.0.join("out");
+    success(
+        Command::new(env!("CARGO_BIN_EXE_ravac"))
+            .arg("-cp")
+            .arg(&lib)
+            .arg("-d")
+            .arg(&out)
+            .arg(holder),
+    );
+    let cp = env::join_paths([&lib, &out]).unwrap();
+    let client = workspace.0.join("Client.java");
+    fs::write(
+        &client,
+        r#"import app.Holder; import api.Box;
+        class Client {
+            public static void main(String[] args) throws Exception {
+                Holder h = new Holder();
+                Box<String> b = h.get();
+                System.out.println(b == h.get());
+                System.out.println(Holder.class.getField("box").getGenericType());
+                System.out.println(Holder.class.getMethod("get").getGenericReturnType());
+            }
+        }"#,
+    )
+    .unwrap();
+    success(
+        jdk("javac")
+            .args(["--release", "21", "-Xlint:unchecked", "-Werror", "-cp"])
+            .arg(&cp)
+            .arg("-d")
+            .arg(&out)
+            .arg(client),
+    );
+    assert_eq!(
+        success(
+            jdk("java")
+                .args(["-Xverify:all", "-cp"])
+                .arg(cp)
+                .arg("Client")
+        )
+        .stdout,
+        b"true\napi.Box<java.lang.String>\napi.Box<java.lang.String>\n"
+    );
+}

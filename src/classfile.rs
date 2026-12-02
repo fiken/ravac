@@ -244,7 +244,7 @@ impl Code {
                 for ty in locals {
                     match ty {
                         Type::Int => table.push(1),
-                        Type::Object(name) => {
+                        Type::Object(name) | Type::Parameterized(name, _) => {
                             table.push(7);
                             u2(&mut table, pool.class(&name));
                         }
@@ -252,7 +252,7 @@ impl Code {
                             table.push(7);
                             u2(&mut table, pool.class(&descriptor));
                         }
-                        Type::Void => unreachable!(),
+                        Type::Void | Type::Null => unreachable!(),
                     }
                 }
                 u2(&mut table, 0);
@@ -273,6 +273,15 @@ fn attribute(out: &mut Vec<u8>, name: u16, data: Vec<u8>) -> Result<()> {
     );
     out.extend(data);
     Ok(())
+}
+
+fn signature(data: &mut Vec<u8>, pool: &mut Pool, sig: String, descriptor: &str) -> Result<u16> {
+    if sig == descriptor {
+        return Ok(0);
+    }
+    let index = pool.utf(&sig);
+    attribute(data, pool.utf("Signature"), index.to_be_bytes().to_vec())?;
+    Ok(1)
 }
 
 pub fn encode(
@@ -299,7 +308,13 @@ pub fn encode(
         u2(&mut body, field.flags);
         u2(&mut body, pool.utf(&field.name));
         u2(&mut body, pool.utf(&field.ty.descriptor()));
-        let (n, data) = annotations::encode(&field.annotations, &mut pool, classes)?;
+        let (n, mut data) = annotations::encode(&field.annotations, &mut pool, classes)?;
+        let n = n + signature(
+            &mut data,
+            &mut pool,
+            field.ty.signature(),
+            &field.ty.descriptor(),
+        )?;
         u2(&mut body, n);
         body.extend(data);
     }
@@ -308,7 +323,10 @@ pub fn encode(
         u2(&mut body, method.flags);
         u2(&mut body, pool.utf(&method.name));
         u2(&mut body, pool.utf(&method.descriptor()));
-        let (n, data) = annotations::encode(&method.annotations, &mut pool, classes)?;
+        let (n, mut data) = annotations::encode(&method.annotations, &mut pool, classes)?;
+        let params: String = method.params.iter().map(|(_, t)| t.signature()).collect();
+        let sig = format!("({params}){}", method.ret.signature());
+        let n = n + signature(&mut data, &mut pool, sig, &method.descriptor())?;
         u2(&mut body, 1 + n + u16::from(!method.exceptions.is_empty()));
         body.extend(data);
         attribute(&mut body, pool.utf("Code"), code.attribute(&mut pool)?)?;

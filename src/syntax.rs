@@ -9,6 +9,8 @@ pub enum Type {
     Void,
     Array(String),
     Object(String),
+    Parameterized(String, Vec<Type>),
+    Null,
 }
 
 impl Type {
@@ -17,8 +19,24 @@ impl Type {
             Self::Int => "I".into(),
             Self::Void => "V".into(),
             Self::Array(desc) => desc.clone(),
-            Self::Object(name) => format!("L{name};"),
+            Self::Object(name) | Self::Parameterized(name, _) => format!("L{name};"),
+            Self::Null => "null".into(),
         }
+    }
+    pub fn signature(&self) -> String {
+        match self {
+            Self::Parameterized(name, args) => format!(
+                "L{name}<{}>;",
+                args.iter().map(Type::signature).collect::<String>()
+            ),
+            _ => self.descriptor(),
+        }
+    }
+    pub fn reference(&self) -> bool {
+        matches!(
+            self,
+            Self::Object(_) | Self::Parameterized(..) | Self::Array(_) | Self::Null
+        )
     }
 }
 
@@ -29,6 +47,7 @@ pub const STATIC: u16 = 8;
 pub const FINAL: u16 = 16;
 
 pub struct Class {
+    pub signature: Option<String>,
     pub annotations: Vec<Annotation>,
     pub definition: Option<Definition>,
     pub parent: Option<String>,
@@ -98,7 +117,8 @@ pub enum Expr {
     String(String),
     Name(String),
     This,
-    New(String, Vec<Expr>),
+    Null,
+    New(String, Vec<Expr>, bool),
     Field(Box<Expr>, String),
     Call(Option<Box<Expr>>, String, Vec<Expr>),
     Neg(Box<Expr>),
@@ -313,6 +333,24 @@ impl<'a> Parser<'a> {
         } else {
             format!("L{};", self.type_name()?)
         };
+        if !primitive && self.take("<") {
+            let mut args = vec![];
+            loop {
+                let ty = self.ty()?;
+                if !ty.reference() {
+                    return Err("generic arguments must be reference types".into());
+                }
+                args.push(ty);
+                if self.take(">") {
+                    break;
+                }
+                self.need(",")?;
+            }
+            return Ok(Type::Parameterized(
+                descriptor[1..descriptor.len() - 1].into(),
+                args,
+            ));
+        }
         let mut dimensions = 0;
         while self.take("[") {
             self.need("]")?;
@@ -488,6 +526,7 @@ impl<'a> Parser<'a> {
                 flags: 0x1600,
                 interfaces: vec![],
                 annotations,
+                signature: None,
                 definition: None,
                 imports: self.imports.clone(),
                 fields: vec![],
@@ -508,6 +547,7 @@ impl<'a> Parser<'a> {
         };
         let mut class = Class {
             annotations,
+            signature: None,
             definition: None,
             parent: Some(parent),
             interfaces: vec![],
@@ -725,7 +765,8 @@ impl<'a> Parser<'a> {
             self.peek(),
             "int" | "byte" | "short" | "char" | "boolean" | "long" | "double" | "float"
         ) || (identifier(self.peek())
-            && (self.words[self.pos + 1].1 == "[" || identifier(self.words[self.pos + 1].1)))
+            && (matches!(self.words[self.pos + 1].1, "[" | "<")
+                || identifier(self.words[self.pos + 1].1)))
         {
             let ty = self.ty()?;
             let name = self.name()?;
@@ -789,8 +830,15 @@ impl<'a> Parser<'a> {
             }
             self.pos += 1;
             Expr::String(value)
+        } else if self.take("null") {
+            Expr::Null
         } else if self.take("new") {
-            Expr::New(self.name()?, self.args()?)
+            let name = self.name()?;
+            let diamond = self.take("<");
+            if diamond {
+                self.need(">")?;
+            }
+            Expr::New(name, self.args()?, diamond)
         } else if self.take("this") {
             Expr::This
         } else if self

@@ -331,6 +331,7 @@ fn decode(bytes: &[u8], expected: &str) -> Result<Class> {
         .map(|_| class_name(r.u2()?))
         .collect::<Result<_>>()?;
     let mut class = Class {
+        signature: None,
         annotations: vec![],
         definition: (flags & 0x2000 != 0).then(Definition::default),
         name,
@@ -413,14 +414,16 @@ fn decode(bytes: &[u8], expected: &str) -> Result<Class> {
             }
         }
     }
-    if let Some(def) = &mut class.definition {
-        for _ in 0..r.u2()? {
-            let name = text(&pool, r.u2()?)?;
-            let len = r.u4()? as usize;
-            let data = r.bytes(len)?;
-            if name == "RuntimeVisibleAnnotations" {
-                def.retention = retention(data, &pool)?;
-            }
+    for _ in 0..r.u2()? {
+        let name = text(&pool, r.u2()?)?;
+        let len = r.u4()? as usize;
+        let data = r.bytes(len)?;
+        if name == "Signature" {
+            class.signature = Some(text(&pool, Reader(data).u2()?)?.into_owned());
+        } else if name == "RuntimeVisibleAnnotations"
+            && let Some(def) = &mut class.definition
+        {
+            def.retention = retention(data, &pool)?;
         }
     }
     Ok(class)
