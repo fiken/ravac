@@ -547,7 +547,14 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         components.push(first);
         components.reverse();
-        self.classes.find(&components.join("/"))
+        let package = self.class.name.rsplit_once('/').map_or("", |p| p.0);
+        let binary = self
+            .class
+            .imports
+            .resolve(package, &components.join("/"), &|n| {
+                Ok(self.classes.find(n)?.map(|c| c.flags))
+            })?;
+        self.classes.find(&binary)
     }
     fn field_access(&mut self, receiver: Option<&Expr>, name: &str) -> Result<Member<'a>> {
         let (owner, qualified, loaded) = match receiver {

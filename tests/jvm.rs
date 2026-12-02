@@ -1537,3 +1537,41 @@ fn record_components_constructors_and_object_methods_match_javac() {
     }
     assert_eq!(outputs[0], outputs[1]);
 }
+
+#[test]
+fn resolves_member_types_from_imports_and_direct_supertypes() {
+    let w = Workspace::new("member-types");
+    let lib = w.0.join("Library.java");
+    let app = w.0.join("Main.java");
+    fs::write(
+        &lib,
+        r#"package api; public interface Library {
+        class Entry { public static String get() { return "ok"; } }
+    }"#,
+    )
+    .unwrap();
+    fs::write(
+        &app,
+        r#"package demo;
+        import api.Library;
+        import static api.Library.Entry.get;
+        class Main implements Library {
+            static Library.Entry make() { return new Entry(); }
+            public static void main(String[] args) {
+                System.out.println(make().getClass().getName());
+                System.out.println(Library.Entry.get() + get());
+            }
+        }"#,
+    )
+    .unwrap();
+    for (mut cmd, dir) in [
+        (jdk("javac"), "ref"),
+        (Command::new(env!("CARGO_BIN_EXE_ravac")), "ours"),
+    ] {
+        let out = w.0.join(dir);
+        fs::create_dir(&out).unwrap();
+        success(jdk("javac").arg("-d").arg(&out).arg(&lib));
+        success(cmd.arg("-cp").arg(&out).arg("-d").arg(&out).arg(&app));
+        assert_eq!(execute(&out).stdout, b"api.Library$Entry\nokok\n");
+    }
+}

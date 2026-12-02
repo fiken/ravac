@@ -129,12 +129,31 @@ pub struct Imports {
     pub singles: HashMap<String, String>,
     pub static_members: HashMap<String, String>,
     packages: Vec<String>,
+    member_owners: Vec<String>,
 }
 
 impl Imports {
     pub fn resolve(&self, package: &str, name: &str, lookup: &Lookup<'_>) -> Result<String> {
-        if name.contains('/') {
-            return Ok(name.into());
+        if let Some((first, rest)) = name.split_once('/') {
+            let owner = self.resolve(package, first, lookup)?;
+            let member = format!("{owner}${}", rest.replace('/', "$"));
+            if lookup(&member)?.is_some() {
+                return Ok(member);
+            }
+            return Self::binary_name(name, lookup);
+        }
+        let mut inherited = None;
+        for owner in &self.member_owners {
+            let member = format!("{owner}${name}");
+            if lookup(&member)?.is_some_and(|flags| flags & PUBLIC != 0) {
+                if inherited.as_ref().is_some_and(|prior| prior != &member) {
+                    return Err(format!("ambiguous inherited member type {name}"));
+                }
+                inherited = Some(member);
+            }
+        }
+        if let Some(member) = inherited {
+            return Ok(member);
         }
         if let Some(binary) = self.singles.get(name) {
             return Ok(binary.clone());
@@ -176,6 +195,18 @@ impl Imports {
             }
         }
         Ok(found.unwrap_or(local))
+    }
+    fn binary_name(name: &str, lookup: &Lookup<'_>) -> Result<String> {
+        let mut candidate = name.to_owned();
+        loop {
+            if lookup(&candidate)?.is_some() {
+                return Ok(candidate);
+            }
+            let Some(pos) = candidate.rfind('/') else {
+                return Ok(name.to_owned());
+            };
+            candidate.replace_range(pos..=pos, "$");
+        }
     }
 }
 
@@ -830,10 +861,11 @@ impl<'a> Parser<'a> {
                     return Err("static wildcard imports are unsupported".into());
                 }
                 let (owner, member) = name.rsplit_once('/').ok_or("expected a static member")?;
+                let owner = Imports::binary_name(owner, self.lookup)?;
                 if let Some(previous) = self
                     .imports
                     .static_members
-                    .insert(member.into(), owner.into())
+                    .insert(member.into(), owner.clone())
                     && previous != owner
                 {
                     return Err(format!("conflicting static imports for {member}"));
@@ -847,6 +879,7 @@ impl<'a> Parser<'a> {
                 continue;
             }
             let simple = name.rsplit('/').next().unwrap().to_owned();
+            let name = Imports::binary_name(&name, self.lookup)?;
             if let Some(previous) = self.imports.singles.insert(simple.clone(), name.clone())
                 && previous != name
             {
@@ -960,6 +993,10 @@ impl<'a> Parser<'a> {
                 }
             }
         }
+        self.imports.member_owners.push(parent.clone());
+        self.imports
+            .member_owners
+            .extend(interfaces.iter().cloned());
         let class = Class {
             components,
             enclosing: None,
