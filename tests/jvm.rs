@@ -1392,3 +1392,25 @@ fn static_and_unbound_references_work_with_unicode_names_and_arrays() {
         "Øre!\n2\n".as_bytes()
     );
 }
+
+#[test]
+fn pattern_condition_evaluates_subject_once_and_scopes_the_binding() {
+    let src = r#"package demo; public class Main {
+        static int n; String name; long size;
+        Main(Object obj) {
+            this.name=next(obj) instanceof String s ? s : "none";
+            this.size=obj instanceof String s ? s.length() : 12345678901L;
+        }
+        static Object next(Object o) { n=n+1; return o; }
+        public static void main(String[] args) {
+            Main m=new Main("value"); Main empty=new Main(null);
+            System.out.println(m.name + m.size); System.out.println(empty.name + empty.size);
+            if (next(m.name) instanceof String s) System.out.println(s);
+            System.out.println(n);
+        }
+    }"#;
+    assert_eq!(
+        compare_program("pattern-condition", src),
+        b"value5\nnone12345678901\nvalue\n3\n"
+    );
+}

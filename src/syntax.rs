@@ -268,7 +268,7 @@ pub enum Expr {
     ArrayInit(Type, Vec<Expr>),
     MethodReference(Box<Expr>, String),
     Conditional(Box<Expr>, Box<Expr>, Box<Expr>),
-    InstanceOf(Box<Expr>, Type),
+    InstanceOf(Box<Expr>, Type, Option<String>),
     Increment(String, bool, bool),
     Assign(Box<Expr>, Box<Expr>),
     Not(Box<Expr>),
@@ -1561,7 +1561,13 @@ impl<'a> Parser<'a> {
             self.pos += 1;
             let left = Box::new(expr);
             if op == "instanceof" {
-                expr = Expr::InstanceOf(left, self.ty()?);
+                let ty = self.ty()?;
+                let binding = if identifier(self.peek()) {
+                    Some(self.name()?)
+                } else {
+                    None
+                };
+                expr = Expr::InstanceOf(left, ty, binding);
                 continue;
             }
             let right = Box::new(self.expr(precedence + 1)?);

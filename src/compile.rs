@@ -206,14 +206,14 @@ impl FinalAssignments {
 }
 
 enum Member<'a> {
-    Field(u16, &'a Field),
+    Field(u16, &'a Field, &'a Class),
     ArrayLength,
 }
 
 impl<'a> Member<'a> {
-    fn writable(self) -> Result<(u16, &'a Field)> {
+    fn writable(self) -> Result<(u16, &'a Field, &'a Class)> {
         match self {
-            Self::Field(index, f) => Ok((index, f)),
+            Self::Field(index, f, owner) => Ok((index, f, owner)),
             Self::ArrayLength => Err("array length is read-only".into()),
         }
     }
@@ -447,10 +447,12 @@ impl<'a, 'p> Context<'a, 'p> {
         if !self.code.empty_stack() {
             return Err("conditional expression requires an empty operand stack".into());
         }
-        let otherwise = self.condition_jumps(condition, false)?;
+        let scope = self.locals.len();
         let slot = self.local_slots();
+        let otherwise = self.condition_with_binding(condition)?;
         let before = self.finals.unassigned.clone();
         self.checked_expr(yes, ty)?;
+        self.locals.truncate(scope);
         let yes_state = std::mem::replace(&mut self.finals.unassigned, before);
         self.code.store(slot, ty)?;
         let end = self.code.jump(0xa7, 0);
@@ -527,7 +529,7 @@ impl<'a, 'p> Context<'a, 'p> {
             self.load_this()?;
         }
         let index = self.pool.field(&owner.name, name, &field.ty.descriptor());
-        Ok(Member::Field(index, field))
+        Ok(Member::Field(index, field, owner))
     }
     fn check_forward_read(&self, field: &Field) -> Result<()> {
         if let Some(initializer) = self.initializing_field
@@ -543,7 +545,7 @@ impl<'a, 'p> Context<'a, 'p> {
         Ok(())
     }
     fn read_field(&mut self, receiver: Option<&Expr>, name: &str) -> Result<Type> {
-        let Member::Field(index, field) = self.field_access(receiver, name)? else {
+        let Member::Field(index, field, _) = self.field_access(receiver, name)? else {
             self.code.op(0xbe, 0);
             return Ok(Type::Int);
         };
@@ -969,7 +971,10 @@ impl<'a, 'p> Context<'a, 'p> {
                 Ok(ty)
             }
             Expr::Assign(lhs, rhs) => self.assignment(lhs, rhs, true),
-            Expr::InstanceOf(value, ty) => {
+            Expr::InstanceOf(_, _, Some(_)) => {
+                Err("pattern binding requires an if or conditional expression".into())
+            }
+            Expr::InstanceOf(value, ty, None) => {
                 if !self.expr(value)?.reference() {
                     return Err("instanceof requires a reference".into());
                 }
@@ -1094,7 +1099,7 @@ impl<'a, 'p> Context<'a, 'p> {
             Expr::Field(receiver, name) => (Some(receiver.as_ref()), name),
             _ => return Err("expected local or field on left side of assignment".into()),
         };
-        let (index, field) = self.field_access(receiver, name)?.writable()?;
+        let (index, field, owner) = self.field_access(receiver, name)?.writable()?;
         if field.flags & FINAL != 0
             && !(self.initializes_final(field)
                 && !self.conditional
@@ -1105,7 +1110,27 @@ impl<'a, 'p> Context<'a, 'p> {
         {
             return Err(format!("cannot assign final field '{name}'"));
         }
-        self.checked_expr(rhs, &field.ty)?;
+        let spill = field.flags & STATIC == 0
+            && matches!(
+                rhs,
+                Expr::Conditional(..) | Expr::Compare(..) | Expr::And(..) | Expr::Or(..)
+            );
+        if spill {
+            let ty = Type::Object(owner.name.clone());
+            let slot = self.declare(&format!("<field receiver:{}>", self.locals.len()), &ty)?;
+            self.code.store(slot, &ty)?;
+            self.checked_expr(rhs, &field.ty)?;
+            self.code.load(slot, &ty)?;
+            if field.ty.width() == 2 {
+                self.code.op(0x5b, 1);
+                self.code.op(0x57, -1);
+            } else {
+                self.code.op(0x5f, 0);
+            }
+            self.locals.pop();
+        } else {
+            self.checked_expr(rhs, &field.ty)?;
+        }
         if field.flags & FINAL != 0 {
             self.finals.record(name);
             for writes in &mut self.protected_writes {
@@ -1256,6 +1281,28 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         self.locals.truncate(scope);
         self.land(end)
+    }
+    fn condition_with_binding(&mut self, condition: &Expr) -> Result<Vec<usize>> {
+        let Expr::InstanceOf(value, ty, Some(name)) = condition else {
+            return self.condition_jumps(condition, false);
+        };
+        let (Type::Object(class) | Type::Array(class)) = ty else {
+            return Err("pattern requires a reifiable reference type".into());
+        };
+        let source = self.expr(value)?;
+        if !source.reference() {
+            return Err("instanceof requires a reference".into());
+        }
+        let slot = self.local_slots();
+        self.code.op(0x59, 1);
+        self.code.local(0x3a, slot, -1)?;
+        self.code.indexed(0xc1, self.pool.class(class), 0);
+        let no = self.code.jump(0x99, -1);
+        self.code.local(0x19, slot, 1)?;
+        self.checkcast(ty)?;
+        self.declare(name, ty)?;
+        self.code.store(slot, ty)?;
+        Ok(vec![no])
     }
     fn condition_jumps(&mut self, expr: &Expr, when_true: bool) -> Result<Vec<usize>> {
         match expr {
@@ -1503,7 +1550,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.code.store(slot, ty)?;
             }
             Stmt::InitStatic(name, expr) => {
-                let (index, field) = self.field_access(None, name)?.writable()?;
+                let (index, field, _) = self.field_access(None, name)?.writable()?;
                 if field.constant.get().is_some() {
                     return Ok(true);
                 }
@@ -1575,9 +1622,11 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.land_all(end)?;
             }
             Stmt::If(condition, yes, no) => {
-                let otherwise = self.condition_jumps(condition, false)?;
+                let scope = self.locals.len();
+                let otherwise = self.condition_with_binding(condition)?;
                 let before = self.finals.clone();
                 let yes_continues = self.block(yes)?;
+                self.locals.truncate(scope);
                 let yes_finals = std::mem::replace(&mut self.finals, before);
                 let end = (yes_continues && !no.is_empty()).then(|| self.code.jump(0xa7, 0));
                 self.land_all(otherwise)?;
