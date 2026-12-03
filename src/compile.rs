@@ -1156,8 +1156,32 @@ impl<'a, 'p> Context<'a, 'p> {
             Some(base) if let Some(owner) = self.class_qualifier(base)? => (owner, Some(false)),
             Some(expr) => {
                 let ty = self.expr(expr)?;
-                receiver_type = Some(ty.clone());
-                (self.object(ty)?, Some(true))
+                let owner = if matches!(ty, Type::Array(_)) {
+                    if name == "clone" && args.is_empty() {
+                        if let Some(types) = types {
+                            for arg in &types.args {
+                                check_type(arg, self.classes)?;
+                            }
+                            self.code.annotate_instruction(
+                                &types.annotations,
+                                self.pool,
+                                self.class,
+                                self.classes,
+                            )?;
+                        }
+                        let clone =
+                            self.pool
+                                .method(&ty.descriptor(), name, "()Ljava/lang/Object;");
+                        self.code.indexed(0xb6, clone, 0);
+                        self.checkcast(&ty)?;
+                        return Ok(ty);
+                    }
+                    self.classes.get("java/lang/Object")?
+                } else {
+                    self.object(ty.clone())?
+                };
+                receiver_type = Some(ty);
+                (owner, Some(true))
             }
         };
         let mut candidates = match imported {
@@ -1239,7 +1263,15 @@ impl<'a, 'p> Context<'a, 'p> {
         let call = self.select(owner, receiver_type.as_ref(), &mut candidates, args)?;
         let method = call.method;
         let owner = method.qualifier;
-        let result = if call.unchecked_inference {
+        let result = if method.name == "getClass"
+            && method.owner.name == "java/lang/Object"
+            && let Some(actual) = &receiver_type
+        {
+            Type::Parameterized(
+                "java/lang/Class".into(),
+                vec![Type::Extends(Box::new(actual.erased()))],
+            )
+        } else if call.unchecked_inference {
             method.ret.erased()
         } else {
             method.result.clone().read_type()

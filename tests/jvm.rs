@@ -5432,3 +5432,30 @@ fn inner_classes_keep_owner_arguments_across_compilers() {
         }
     }
 }
+
+#[test]
+fn array_clone_copies_the_array_and_preserves_its_type() {
+    let source = r#"package demo; class Main {
+        static int calls = 0;
+        static long[] data() { calls++; return new long[]{2, 5}; }
+        public static void main(String[] args) {
+            long[] a = data().clone();
+            System.out.println(a[1] + calls);
+            String[][] grid = {{"x"}};
+            String[][] copy = grid.clone();
+            copy[0][0] = "y";
+            System.out.println(grid[0][0]);
+            System.out.println(grid.equals(copy));
+            Class<? extends String[][]> type = copy.getClass();
+            System.out.println(type.getName());
+            Object[] objects = new String[]{"entry"};
+            System.out.println(objects.clone().getClass().getName());
+            try { a = null; a.clone(); }
+            catch (NullPointerException e) { System.out.println("null"); }
+        }
+    }"#;
+    assert_eq!(
+        compare_program("array-clone", source),
+        b"6\ny\nfalse\n[[Ljava.lang.String;\n[Ljava.lang.String;\nnull\n"
+    );
+}
