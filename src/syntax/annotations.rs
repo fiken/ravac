@@ -75,8 +75,7 @@ impl Parser<'_> {
     }
 
     pub(super) fn annotation_return_type(&mut self) -> Result<(Type, Option<String>)> {
-        let (base, args) = self.type_prefix()?;
-        let leaf = finish_type(base, args, 0, &self.type_variables)?;
+        let leaf = self.type_prefix()?;
         match self.dimensions()? {
             0 => Ok((leaf, None)),
             1 => {

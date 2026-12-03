@@ -5340,3 +5340,88 @@ fn annotation_expressions_resolve_source_and_binary_constants() {
         );
     }
 }
+
+#[test]
+fn inner_classes_keep_owner_arguments_across_compilers() {
+    let w = Workspace::new("generic-owner");
+    let tree = w.0.join("Tree.java");
+    let main = w.0.join("Main.java");
+    fs::write(
+        &tree,
+        r#"package demo;
+        public class Tree<T> {
+            public class Builder {
+                public T value;
+                public Builder put(T t) { value = t; return this; }
+                public Builder put(java.util.Collection<T> xs) { return put(xs.iterator().next()); }
+                public T get() { return value; }
+            }
+            public class Pair<U extends T> {
+                private U next;
+                public Pair(U u) { next = u; }
+                public U get() { return next; }
+            }
+            public Builder start() { return new Builder(); }
+        }"#,
+    )
+    .unwrap();
+    let source = r#"package demo;
+        class Text extends Tree<CharSequence> {}
+        class Main {
+            public static void main(String[] args) {
+                Text text = new Text();
+                Tree<CharSequence>.Builder b = text.start().put("first");
+                System.out.println(b.value.length());
+                System.out.println(b.put(java.util.List.<CharSequence>of("second")).get().length());
+                Tree<CharSequence>.Pair<String> p = text.new Pair<String>("pair");
+                System.out.println(p.get().length());
+                var inferred = text.new Pair<>("value");
+                System.out.println(inferred.get().length());
+            }
+        }"#;
+    fs::write(&main, source).unwrap();
+    let compiler = |ravac| {
+        if ravac {
+            Command::new(env!("CARGO_BIN_EXE_ravac"))
+        } else {
+            jdk("javac")
+        }
+    };
+    for (lib, client) in [(false, false), (false, true), (true, false), (true, true)] {
+        let out = w.0.join(format!("classes-{lib}-{client}"));
+        fs::create_dir(&out).unwrap();
+        success(compiler(lib).arg("-d").arg(&out).arg(&tree));
+        success(
+            compiler(client)
+                .arg("-cp")
+                .arg(&out)
+                .arg("-d")
+                .arg(&out)
+                .arg(&main),
+        );
+        assert_eq!(execute(&out).stdout, b"5\n6\n4\n5\n");
+    }
+    let cp = w.0.join("classes-true-true");
+    for bad in [
+        "b.put(1);",
+        "Tree<String>.Builder wrong = b;",
+        "text.new Pair<Integer>(1);",
+    ] {
+        fs::write(
+            &main,
+            source.replace("System.out.println(b.value.length());", bad),
+        )
+        .unwrap();
+        for ravac in [false, true] {
+            let result = compiler(ravac)
+                .arg("-cp")
+                .arg(&cp)
+                .arg("-d")
+                .arg(&cp)
+                .arg(&main)
+                .output()
+                .unwrap();
+            assert!(!result.status.success(), "accepted {bad}");
+        }
+    }
+}

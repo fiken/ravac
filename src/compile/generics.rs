@@ -44,11 +44,21 @@ pub(super) fn capture_argument(classes: &Classes<'_>, mut actual: Type, expr: &E
     actual
 }
 
-fn bindings<'a>(class: &'a Class, actual: &Type) -> Bindings<'a> {
+pub(super) fn bindings<'a>(
+    classes: &'a Classes<'_>,
+    class: &'a Class,
+    actual: &Type,
+) -> Result<Bindings<'a>> {
+    let (mut vars, actual) = if let Type::Member(outer, inner) = actual {
+        let parent = classes.get(&outer.class_name().ok_or("expected enclosing class")?)?;
+        (bindings(classes, parent, outer)?, inner.as_ref())
+    } else {
+        (Bindings::new(), actual)
+    };
     if let Type::Parameterized(_, args) = actual
         && let Some((parameters, _)) = class.signature.as_deref().and_then(formals)
     {
-        let mut vars = formal_bindings(&parameters, args);
+        vars.extend(formal_bindings(&parameters, args));
         for ((name, bounds), arg) in parameters.iter().zip(args) {
             if *arg == Type::Wildcard
                 && let Some(bound) = bounds.first().filter(|b| **b != "Ljava/lang/Object;")
@@ -58,9 +68,8 @@ fn bindings<'a>(class: &'a Class, actual: &Type) -> Bindings<'a> {
                 vars.insert(name, Type::Extends(Box::new(upper)));
             }
         }
-        return vars;
     }
-    Bindings::new()
+    Ok(vars)
 }
 
 pub(super) fn wildcard_upper(
@@ -76,18 +85,17 @@ pub(super) fn wildcard_upper(
     ty(&mut &*sig, &vars)
 }
 
-pub(super) fn declaration_type(class: &Class) -> Type {
-    let Some(params) = class
-        .signature
-        .as_deref()
-        .and_then(crate::signature::declaration_parameters)
-    else {
-        return Type::Object(class.name.clone());
-    };
-    Type::Parameterized(
-        class.name.clone(),
-        params.into_iter().map(|(_, ty)| ty).collect(),
-    )
+pub(super) fn instance_type(classes: &Classes<'_>, class: &Class) -> Result<Type> {
+    let member = class.declaration_type();
+    if class.member_name.is_some()
+        && let Some(outer) = class.outer_instance()
+    {
+        let parent = instance_type(classes, classes.get(outer)?)?;
+        if !matches!(parent, Type::Object(_)) {
+            return Ok(Type::Member(Box::new(parent), Box::new(member)));
+        }
+    }
+    Ok(member)
 }
 
 pub(super) fn upper_bound(bound: &Type, variable: &Type) -> Type {
@@ -124,16 +132,22 @@ pub(super) fn as_super(classes: &Classes<'_>, actual: &Type, target: &str) -> Re
             pending.extend(bounds.into_iter().rev());
             continue;
         }
-        let (Type::Object(name) | Type::Parameterized(name, _)) = &t else {
+        if !matches!(
+            t,
+            Type::Object(_) | Type::Parameterized(..) | Type::Member(..)
+        ) {
+            continue;
+        }
+        let Some(name) = t.class_name() else {
             continue;
         };
         if name == target {
             return Ok(Some(t));
         }
-        if !seen.insert(name.clone()) || !classes.is_subtype(name, target)? {
+        if !seen.insert(name.to_string()) || !classes.is_subtype(&name, target)? {
             continue;
         }
-        let class = classes.get(name)?;
+        let class = classes.get(&name)?;
         if let Some(parent) = class
             .anonymous
             .as_ref()
@@ -142,7 +156,7 @@ pub(super) fn as_super(classes: &Classes<'_>, actual: &Type, target: &str) -> Re
             pending.push(parent.clone());
             continue;
         }
-        let vars = bindings(class, &t);
+        let vars = bindings(classes, class, &t)?;
         let mut sig = class.signature.as_deref().unwrap_or("");
         if sig.starts_with('<') {
             sig = if matches!(t, Type::Object(_)) {
@@ -174,16 +188,28 @@ pub(super) fn field_type(
     receiver: &Type,
     field: &Field,
 ) -> Result<Type> {
-    if field.flags & STATIC == 0 && owner.signature.as_ref().is_some_and(|s| s.starts_with('<')) {
-        let signature = field.ty.signature();
+    if field.flags & STATIC == 0
+        && (owner.outer_instance().is_some()
+            || owner.signature.as_ref().is_some_and(|s| s.starts_with('<')))
+    {
+        let signature = field
+            .binary_signature
+            .clone()
+            .unwrap_or_else(|| field.ty.signature());
         if signature != field.ty.descriptor() {
             match as_super(classes, receiver, &owner.name)? {
-                Some(actual @ Type::Parameterized(..)) => {
-                    if let Some(ty) = ty(&mut signature.as_str(), &bindings(owner, &actual)) {
+                Some(actual @ (Type::Parameterized(..) | Type::Member(..))) => {
+                    if let Some(ty) =
+                        ty(&mut signature.as_str(), &bindings(classes, owner, &actual)?)
+                    {
                         return Ok(ty);
                     }
                 }
-                Some(Type::Object(_)) => return Ok(field.ty.erased()),
+                Some(Type::Object(_))
+                    if owner.signature.as_ref().is_some_and(|s| s.starts_with('<')) =>
+                {
+                    return Ok(field.ty.erased());
+                }
                 _ => (),
             }
         }
@@ -208,7 +234,7 @@ pub(super) fn method_types(
     if let Some(receiver) = receiver
         && let Some(actual) = as_super(classes, receiver, &owner.name)?
     {
-        vars = bindings(owner, &actual);
+        vars = bindings(classes, owner, &actual)?;
     }
     let mut params = vec![];
     while !sig.starts_with(')') {
@@ -280,11 +306,14 @@ pub(super) fn constructed_type(
     class: &Class,
     target: &Type,
 ) -> Result<Type> {
+    if matches!(target, Type::Member(..)) && target.class_name().as_deref() == Some(&class.name) {
+        return Ok(target.clone());
+    }
     let raw = Type::Object(class.name.clone());
     let Type::Parameterized(supertype, _) = target else {
         return Ok(raw);
     };
-    let declared = declaration_type(class);
+    let declared = class.declaration_type();
     let Some(projected) = as_super(classes, &declared, supertype)? else {
         return Ok(raw);
     };
@@ -299,14 +328,32 @@ pub(super) fn constructed_type(
     Ok(raw)
 }
 
+pub(super) fn needs_diamond(owner: &Class, receiver: Option<&Type>) -> bool {
+    match receiver {
+        Some(Type::Wildcard) => true,
+        Some(Type::Member(_, inner)) if matches!(inner.as_ref(), Type::Object(_)) => owner
+            .signature
+            .as_deref()
+            .is_some_and(|s| s.starts_with('<')),
+        _ => false,
+    }
+}
+
 pub(super) fn diamond_from_arguments(
     classes: &Classes<'_>,
     owner: &Class,
+    receiver: Option<&Type>,
     ctor: &Method,
     actual: &[Type],
 ) -> Option<Type> {
     let (formals, _) = formals(owner.signature.as_deref()?)?;
-    let mut vars = Bindings::new();
+    let mut vars = match receiver {
+        Some(t @ Type::Member(..)) => bindings(classes, owner, t).ok()?,
+        _ => Bindings::new(),
+    };
+    for (name, _) in &formals {
+        vars.remove(name);
+    }
     if let Some(mut rest) = ctor
         .binary_signature
         .as_deref()
@@ -326,19 +373,23 @@ pub(super) fn diamond_from_arguments(
         }
     }
     check_bounds(classes, &formals, &vars)?;
-    Some(Type::Parameterized(
+    let inner = Type::Parameterized(
         owner.name.clone(),
         formals.iter().map(|(n, _)| vars[n].clone()).collect(),
-    ))
+    );
+    Some(match receiver {
+        Some(Type::Member(outer, _)) => Type::Member(outer.clone(), Box::new(inner)),
+        _ => inner,
+    })
 }
 
 fn receiver_bindings<'a>(
-    classes: &Classes<'_>,
+    classes: &'a Classes<'_>,
     owner: &'a Class,
     receiver: Option<&Type>,
 ) -> Option<Bindings<'a>> {
     match receiver {
-        Some(r) => Some(bindings(owner, &as_super(classes, r, &owner.name).ok()??)),
+        Some(r) => bindings(classes, owner, &as_super(classes, r, &owner.name).ok()??).ok(),
         None => Some(Bindings::new()),
     }
 }
@@ -1078,7 +1129,7 @@ pub(super) fn callback_call(
     if let Some(receiver) = receiver
         && let Some(projected) = as_super(classes, receiver, &owner.name)?
     {
-        vars = bindings(owner, &projected);
+        vars = bindings(classes, owner, &projected)?;
     }
     vars.insert(variable, actual.clone());
     let Some(mut sig) = sig.strip_prefix('(') else {

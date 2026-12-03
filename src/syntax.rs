@@ -32,6 +32,7 @@ pub enum Type {
     Capture(Box<CapturedType>),
     Intersection(Vec<Type>),
     Parameterized(String, Vec<Type>),
+    Member(Box<Type>, Box<Type>),
     Wildcard,
     Extends(Box<Type>),
     Super(Box<Type>),
@@ -96,6 +97,7 @@ impl Type {
         match self {
             Self::Variable(_, bound) => bound.class_name(),
             Self::Capture(c) => c.upper.class_name(),
+            Self::Member(_, inner) => inner.class_name(),
             Self::Intersection(bounds) => bounds[0].class_name(),
             Self::Object(n) | Self::Parameterized(n, _) => Some(n.as_str().into()),
             Self::Array(_) => Some(self.descriptor().into()),
@@ -106,6 +108,7 @@ impl Type {
         match self {
             Self::Variable(..) | Self::Intersection(_) | Self::Capture(_) => false,
             Self::Array(element) => element.reifiable(),
+            Self::Member(outer, inner) => outer.reifiable() && inner.reifiable(),
             Self::Parameterized(_, args) => args.iter().all(|a| *a == Self::Wildcard),
             _ => true,
         }
@@ -116,6 +119,12 @@ impl Type {
             Self::Super(_) | Self::Wildcard => Self::Object("java/lang/Object".into()),
             other => other,
         }
+    }
+    fn with_dimensions(self, n: usize) -> Result<Type> {
+        if n > 255 {
+            return Err("array exceeds JVM dimension limit".into());
+        }
+        Ok(self.array_of(n))
     }
     pub fn array_of(self, dimensions: usize) -> Self {
         (0..dimensions).fold(self, |t, _| Self::Array(Box::new(t)))
@@ -152,6 +161,7 @@ impl Type {
     }
     pub fn captures_from(&self, expr: &Expr) -> bool {
         match self {
+            Self::Member(outer, inner) => outer.captures_from(expr) || inner.captures_from(expr),
             Self::Capture(c) => c.site == std::ptr::from_ref(expr) as usize,
             Self::Parameterized(_, args) | Self::Intersection(args) => {
                 args.iter().any(|t| t.captures_from(expr))
@@ -162,6 +172,7 @@ impl Type {
     }
     pub fn descriptor(&self) -> String {
         match self {
+            Self::Member(_, inner) => inner.descriptor(),
             Self::Boolean => "Z".into(),
             Self::Char => "C".into(),
             Self::Byte => "B".into(),
@@ -187,6 +198,7 @@ impl Type {
             Self::Variable(_, bound) | Self::Extends(bound) => bound.erased(),
             Self::Capture(c) => c.upper.erased(),
             Self::Intersection(bounds) => bounds[0].erased(),
+            Self::Member(_, inner) => inner.erased(),
             Self::Parameterized(name, _) => Self::Object(name.clone()),
             Self::Super(_) | Self::Wildcard => Self::Object("java/lang/Object".into()),
             other => other.clone(),
@@ -194,6 +206,12 @@ impl Type {
     }
     pub fn signature(&self) -> String {
         match self {
+            Self::Member(outer, inner) => {
+                let owner = outer.signature();
+                let member = inner.signature();
+                let prefix = outer.class_name().unwrap().len() + 2;
+                format!("{}.{}", &owner[..owner.len() - 1], &member[prefix..])
+            }
             Self::Array(element) => format!("[{}", element.signature()),
             Self::Variable(name, _) => format!("T{name};"),
             Self::Wildcard => "*".into(),
@@ -213,6 +231,7 @@ impl Type {
                 | Self::Capture(_)
                 | Self::Intersection(_)
                 | Self::Object(_)
+                | Self::Member(..)
                 | Self::Parameterized(..)
                 | Self::Array(_)
                 | Self::Null
@@ -302,6 +321,20 @@ pub struct Class {
 }
 
 impl Class {
+    pub fn declaration_type(&self) -> Type {
+        let Some(params) = self
+            .signature
+            .as_deref()
+            .and_then(crate::signature::declaration_parameters)
+        else {
+            return Type::Object(self.name.clone());
+        };
+        Type::Parameterized(
+            self.name.clone(),
+            params.into_iter().map(|(_, ty)| ty).collect(),
+        )
+    }
+
     pub fn has_instance_initializers(&self) -> bool {
         !self.initializer_blocks.is_empty() || self.fields.iter().any(|f| f.initializer.is_some())
     }
@@ -489,6 +522,7 @@ pub enum Literal {
 }
 
 pub struct Field {
+    pub binary_signature: Option<String>,
     pub initializer: Option<Expr>,
     pub annotations: Vec<Annotation>,
     pub constant: std::cell::OnceCell<Literal>,
@@ -920,6 +954,7 @@ fn tokens(source: &str) -> Result<Vec<(usize, &str)>> {
 }
 
 struct Parser<'a> {
+    generic_owners: Vec<Type>,
     has_assertion: bool,
     generated: Vec<Class>,
     enclosing_method: Option<(String, String)>,
@@ -1027,6 +1062,7 @@ impl<'a> Source<'a> {
 
     fn parser<'b>(&'b self, lookup: &'b Lookup<'b>) -> Parser<'b> {
         Parser {
+            generic_owners: vec![],
             has_assertion: false,
             generated: vec![],
             enclosing_method: None,
@@ -1163,14 +1199,13 @@ impl<'a> Parser<'a> {
         }
         Ok(format!("L{};", self.type_name()?))
     }
-    fn type_prefix(&mut self) -> Result<(String, Vec<Type>)> {
-        let descriptor = self.type_base()?;
-        let args = if self.take("<") {
-            self.type_arguments()?
-        } else {
-            vec![]
-        };
-        Ok((descriptor, args))
+    fn type_prefix(&mut self) -> Result<Type> {
+        let mut annotations = vec![];
+        let ty = self.declared_prefix(&mut annotations)?;
+        if !annotations.is_empty() {
+            return Err("type annotations in this expression are unsupported".into());
+        }
+        Ok(ty)
     }
     fn type_arguments(&mut self) -> Result<Vec<Type>> {
         let mut annotations = vec![];
@@ -1189,8 +1224,8 @@ impl<'a> Parser<'a> {
         Ok(n)
     }
     fn ty(&mut self) -> Result<Type> {
-        let (base, args) = self.type_prefix()?;
-        finish_type(base, args, self.dimensions()?, &self.type_variables)
+        let ty = self.type_prefix()?;
+        ty.with_dimensions(self.dimensions()?)
     }
     fn end_of_name(&self) -> usize {
         let mut end = self.pos + 1;
@@ -1561,6 +1596,15 @@ impl<'a> Parser<'a> {
     }
 
     fn members(&mut self, mut class: Class, simple: &str) -> Result<Class> {
+        let mut declared = class.declaration_type();
+        if let Some(outer) = class.outer_instance()
+            && let Some(parent) = self.generic_owners.last()
+            && parent.class_name().as_deref() == Some(outer)
+            && !matches!(parent, Type::Object(_))
+        {
+            declared = Type::Member(Box::new(parent.clone()), Box::new(declared));
+        }
+        self.generic_owners.push(declared);
         let enclosing_assertion = std::mem::take(&mut self.has_assertion);
         let is_interface = class.flags & INTERFACE != 0;
         let is_enum = class.flags & ENUM != 0;
@@ -1746,6 +1790,7 @@ impl<'a> Parser<'a> {
                         return Err(format!("duplicate field '{name}'"));
                     }
                     class.fields.push(Field {
+                        binary_signature: None,
                         initializer,
                         annotations: field_annotations,
                         name,
@@ -1786,7 +1831,7 @@ impl<'a> Parser<'a> {
                     let is_final = self.take("final");
                     modifiers.extend(self.annotations()?);
                     let mut positioned = vec![];
-                    let (base, args) = self.declared_prefix(&mut positioned)?;
+                    let parameter = self.declared_prefix(&mut positioned)?;
                     let (dims, varargs) = self.declared_dimensions(&mut positioned, true)?;
                     let name = self.name()?;
                     if is_final {
@@ -1798,10 +1843,7 @@ impl<'a> Parser<'a> {
                     if varargs && after_name != 0 {
                         return Err("array brackets after varargs parameter".into());
                     }
-                    params.push((
-                        name,
-                        finish_type(base, args, dims + after_name, &self.type_variables)?,
-                    ));
+                    params.push((name, parameter.with_dimensions(dims + after_name)?));
                     if varargs {
                         flags |= VARARGS;
                         self.need(")")?;
@@ -1967,6 +2009,7 @@ impl<'a> Parser<'a> {
                 None,
             );
             class.fields.push(Field {
+                binary_signature: None,
                 name: ASSERTIONS_DISABLED.into(),
                 ty: Type::Boolean,
                 flags: STATIC | FINAL | 0x1000 | if is_interface { PUBLIC } else { PRIVATE },
@@ -1999,6 +2042,7 @@ impl<'a> Parser<'a> {
                 body: static_init,
             });
         }
+        self.generic_owners.pop();
         Ok(class)
     }
     fn block(&mut self) -> Result<Vec<Stmt>> {
@@ -2579,6 +2623,7 @@ impl<'a> Parser<'a> {
             Expr::Null
         } else if self.take("new") {
             let mut annotations = self.type_annotations(TypeTarget::New)?;
+            let simple = self.end_of_name() == self.pos + 1;
             let base = self.annotated_base(&mut annotations)?;
             let angle = self.take("<");
             if angle && !base.starts_with('L') {
@@ -2602,6 +2647,7 @@ impl<'a> Parser<'a> {
                     .ok_or("expected a class to instantiate")?
                     .to_owned();
                 let ty = finish_type(base, arguments, 0, &self.type_variables)?;
+                let ty = if simple { self.lexical_member(ty)? } else { ty };
                 let args = self.args()?;
                 if self.peek() == "{" {
                     if !annotations.is_empty() {

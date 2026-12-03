@@ -26,23 +26,40 @@ pub(crate) fn ty(s: &mut &str, bindings: &Bindings<'_>) -> Option<Type> {
         return Some(ty(s, bindings)?.array_of(1));
     }
     if let Some(rest) = s.strip_prefix('L') {
-        let end = rest.find(['<', ';'])?;
-        let name = rest[..end].to_owned();
-        *s = &rest[end..];
-        let mut args = vec![];
-        if let Some(tail) = s.strip_prefix('<') {
-            *s = tail;
-            while !s.starts_with('>') {
-                args.push(ty(s, bindings)?);
+        *s = rest;
+        let mut owner: Option<Type> = None;
+        loop {
+            let end = s.find(['<', '.', ';'])?;
+            let segment = &s[..end];
+            let name = match &owner {
+                Some(t) => format!("{}${segment}", t.class_name()?),
+                None => segment.to_owned(),
+            };
+            *s = &s[end..];
+            let mut args = vec![];
+            if let Some(tail) = s.strip_prefix('<') {
+                *s = tail;
+                while !s.starts_with('>') {
+                    args.push(ty(s, bindings)?);
+                }
+                *s = &s[1..];
             }
-            *s = &s[1..];
+            let inner = if args.is_empty() {
+                Type::Object(name)
+            } else {
+                Type::Parameterized(name, args)
+            };
+            let value = match owner {
+                Some(outer) => Type::Member(Box::new(outer), Box::new(inner)),
+                None => inner,
+            };
+            if let Some(rest) = s.strip_prefix(';') {
+                *s = rest;
+                return Some(value);
+            }
+            *s = s.strip_prefix('.')?;
+            owner = Some(value);
         }
-        *s = s.strip_prefix(';')?;
-        return Some(if args.is_empty() {
-            Type::Object(name)
-        } else {
-            Type::Parameterized(name, args)
-        });
     }
     if let Some(tail) = s.strip_prefix('V') {
         *s = tail;

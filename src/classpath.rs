@@ -688,6 +688,7 @@ fn decode(bytes: &[u8], expected: &str) -> Result<Class> {
                         field_signatures.push((class.fields.len(), signature));
                     }
                     class.fields.push(Field {
+                        binary_signature: None,
                         initializer: None,
                         annotations: vec![],
                         name: name.into_owned(),
@@ -780,6 +781,8 @@ fn decode(bytes: &[u8], expected: &str) -> Result<Class> {
                 && ty.descriptor() == field.ty.descriptor()
             {
                 field.ty = ty;
+            } else {
+                field.binary_signature = Some(signature);
             }
         }
     }

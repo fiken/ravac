@@ -117,7 +117,7 @@ fn inherited_default(
         if !classes.is_subtype(&interface.name, &owner.name)? {
             continue;
         }
-        let receiver = generics::declaration_type(interface);
+        let receiver = interface.declaration_type();
         let specialized = generics::method_types(classes, owner, Some(&receiver), required)?;
         if let Some(method) = interface.methods.iter().find(|m| {
             m.name == required.name
@@ -160,7 +160,7 @@ fn inherited_implementation<'a>(
     supers: &[&'a Class],
     classes: &Classes<'_>,
 ) -> Result<Option<&'a Method>> {
-    let receiver = generics::declaration_type(class);
+    let receiver = class.declaration_type();
     let types = |owner: &Class, method: &Method| -> Result<(Vec<Type>, Type)> {
         Ok(
             generics::method_types(classes, owner, Some(&receiver), method)?.unwrap_or_else(|| {
@@ -199,7 +199,7 @@ fn inherited_bridge(
         if !classes.is_subtype(&parent.name, &owner.name)? {
             continue;
         }
-        let receiver = generics::declaration_type(parent);
+        let receiver = parent.declaration_type();
         let Some((params, ret)) =
             generics::method_types(classes, owner, Some(&receiver), required)?
         else {
@@ -230,7 +230,7 @@ pub(super) fn overrides(
         return Ok(false);
     }
     let mut found = false;
-    let receiver = generics::declaration_type(class);
+    let receiver = class.declaration_type();
     for owner in inherited {
         for prior in owner.methods.iter().filter(|m| {
             m.name == method.name

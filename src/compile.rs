@@ -20,12 +20,26 @@ use crate::classfile::{self, Code, Pool};
 use crate::syntax::*;
 
 fn check_type(ty: &Type, classes: &Classes<'_>) -> Result<()> {
-    if let Type::Array(element) = ty {
+    let leaf = if let Type::Member(outer, inner) = ty {
+        check_type(outer, classes)?;
+        let member = classes.get(&inner.class_name().ok_or("expected member class")?)?;
+        if member.outer_instance() != outer.class_name().as_deref() {
+            return Err(format!(
+                "{} is not an inner class of {}",
+                member.name,
+                outer.signature()
+            ));
+        }
+        inner
+    } else {
+        ty
+    };
+    if let Type::Array(element) = leaf {
         return check_type(element, classes);
     }
-    if let Type::Parameterized(name, args) = ty {
-        let (formals, _) = classes
-            .get(name)?
+    if let Type::Parameterized(name, args) = leaf {
+        let class = classes.get(name)?;
+        let (formals, _) = class
             .signature
             .as_deref()
             .and_then(crate::signature::formals)
@@ -33,11 +47,7 @@ fn check_type(ty: &Type, classes: &Classes<'_>) -> Result<()> {
         if formals.len() != args.len() {
             return Err(format!("wrong type argument count for {name}"));
         }
-        let bindings = formals
-            .iter()
-            .map(|(n, _)| *n)
-            .zip(args.iter().cloned())
-            .collect();
+        let bindings = generics::bindings(classes, class, ty)?;
         for ((_, bounds), arg) in formals.iter().zip(args) {
             check_type(arg, classes)?;
             if matches!(arg, Type::Wildcard | Type::Extends(_) | Type::Super(_)) {
@@ -92,49 +102,59 @@ fn assignable(classes: &Classes<'_>, actual: &Type, wanted: &Type) -> Result<boo
         (Type::Variable(_, bound), wanted) => {
             assignable(classes, &generics::upper_bound(bound, actual), wanted)
         }
-        (Type::Parameterized(..) | Type::Object(_), Type::Parameterized(target, args)) => {
-            Ok(match generics::as_super(classes, actual, target)? {
-                Some(Type::Parameterized(_, got)) => {
-                    if got.len() != args.len() {
-                        return Ok(false);
-                    }
-                    for (i, (arg, bound)) in got.iter().zip(args).enumerate() {
-                        let compatible = match bound {
-                            Type::Wildcard => true,
-                            Type::Extends(t) => match arg {
-                                Type::Extends(a) => assignable(classes, a, t)?,
-                                Type::Wildcard | Type::Super(_) => {
-                                    matches!(t.as_ref(), Type::Object(n) if n == "java/lang/Object")
-                                        || match generics::wildcard_upper(classes, target, &got, i)
-                                        {
-                                            Some(upper) => assignable(classes, &upper, t)?,
-                                            None => false,
-                                        }
-                                }
-                                _ => assignable(classes, arg, t)?,
-                            },
-                            Type::Super(t) => match arg {
-                                Type::Super(a) => assignable(classes, t, a)?,
-                                _ => assignable(classes, t, arg)?,
-                            },
-                            Type::Parameterized(name, _) if matches!(arg, Type::Parameterized(n, _) if n == name) => {
-                                assignable(classes, arg, bound)? && assignable(classes, bound, arg)?
-                            }
-                            t => arg == t,
-                        };
-                        if !compatible {
-                            return Ok(false);
-                        }
-                    }
-                    true
+        (_, Type::Member(outer, inner)) => {
+            let name = inner.class_name().ok_or("expected member class")?;
+            Ok(match generics::as_super(classes, actual, &name)? {
+                Some(Type::Member(owner, member)) => {
+                    assignable(classes, &owner, outer)? && assignable(classes, &member, inner)?
                 }
-                Some(Type::Object(_)) => args.iter().all(|t| *t == Type::Wildcard),
                 _ => false,
             })
         }
+        (
+            Type::Member(..) | Type::Parameterized(..) | Type::Object(_),
+            Type::Parameterized(target, args),
+        ) => Ok(match generics::as_super(classes, actual, target)? {
+            Some(Type::Parameterized(_, got)) => {
+                if got.len() != args.len() {
+                    return Ok(false);
+                }
+                for (i, (arg, bound)) in got.iter().zip(args).enumerate() {
+                    let compatible = match bound {
+                        Type::Wildcard => true,
+                        Type::Extends(t) => match arg {
+                            Type::Extends(a) => assignable(classes, a, t)?,
+                            Type::Wildcard | Type::Super(_) => {
+                                matches!(t.as_ref(), Type::Object(n) if n == "java/lang/Object")
+                                    || match generics::wildcard_upper(classes, target, &got, i) {
+                                        Some(upper) => assignable(classes, &upper, t)?,
+                                        None => false,
+                                    }
+                            }
+                            _ => assignable(classes, arg, t)?,
+                        },
+                        Type::Super(t) => match arg {
+                            Type::Super(a) => assignable(classes, t, a)?,
+                            _ => assignable(classes, t, arg)?,
+                        },
+                        Type::Parameterized(name, _) if matches!(arg, Type::Parameterized(n, _) if n == name) => {
+                            assignable(classes, arg, bound)? && assignable(classes, bound, arg)?
+                        }
+                        t => arg == t,
+                    };
+                    if !compatible {
+                        return Ok(false);
+                    }
+                }
+                true
+            }
+            Some(Type::Object(_)) => args.iter().all(|t| *t == Type::Wildcard),
+            _ => false,
+        }),
         (Type::Object(source) | Type::Parameterized(source, _), Type::Object(target)) => {
             classes.is_subtype(source, target)
         }
+        (Type::Member(_, inner), Type::Object(_)) => assignable(classes, inner, wanted),
         (Type::Array(a), Type::Array(b)) if a.reference() && b.reference() => {
             assignable(classes, a, b)
         }
@@ -509,7 +529,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     ("()V".into(), 0)
                 } else {
                     let owner = self.classes.get(owner_name)?;
-                    let receiver = generics::declaration_type(self.class);
+                    let receiver = generics::instance_type(self.classes, self.class)?;
                     let mut candidates =
                         self.candidates(owner, Some(&receiver), "<init>", args.len())?;
                     let saved;
@@ -660,7 +680,7 @@ impl<'a, 'p> Context<'a, 'p> {
             return Err("this requires an instance".into());
         }
         self.code.op(0x2a, 1);
-        Ok(generics::declaration_type(self.class))
+        generics::instance_type(self.classes, self.class)
     }
     fn checked_expr(&mut self, expr: &Expr, ty: &Type) -> Result<()> {
         let actual = self.target_expr(expr, ty)?;
@@ -813,7 +833,7 @@ impl<'a, 'p> Context<'a, 'p> {
             let ty = generics::field_type(
                 self.classes,
                 owner,
-                &generics::declaration_type(scoped.receiver),
+                &generics::instance_type(self.classes, scoped.receiver)?,
                 field,
             )?;
             return Ok(Member::Field(idx, field, owner, ty));
@@ -1114,14 +1134,14 @@ impl<'a, 'p> Context<'a, 'p> {
                 };
                 receiver_type = generics::as_super(
                     self.classes,
-                    &generics::declaration_type(self.class),
+                    &generics::instance_type(self.classes, self.class)?,
                     owner,
                 )?;
                 (self.classes.get(owner)?, Some(true))
             }
             None => {
                 if let Some(scope) = self.lexical_method_owner(name)? {
-                    receiver_type = Some(generics::declaration_type(scope));
+                    receiver_type = Some(generics::instance_type(self.classes, scope)?);
                     (scope, None)
                 } else {
                     let methods = self.imported_methods(name, args.len())?;
@@ -1254,7 +1274,7 @@ impl<'a, 'p> Context<'a, 'p> {
             if method.owner.flags & INTERFACE == 0 {
                 return Err(format!("{name} is not an interface default method"));
             }
-            let this = generics::declaration_type(self.class);
+            let this = generics::instance_type(self.classes, self.class)?;
             for parent in self.class.interfaces.iter().chain(&self.class.parent) {
                 if parent == &owner.name {
                     continue;
@@ -1392,16 +1412,29 @@ impl<'a, 'p> Context<'a, 'p> {
         let scope = self.locals.len();
         let slot = self.declare(&format!("<qualifier:{scope}>"), &receiver)?;
         self.code.store(slot, &receiver)?;
-        let explicit;
-        let expected = match types {
-            None => None,
-            Some([]) => Some(target.unwrap_or(&Type::Wildcard)),
-            Some(args) => {
-                explicit = Type::Parameterized(binary.clone(), args.to_vec());
-                check_type(&explicit, self.classes)?;
-                Some(&explicit)
-            }
+        let parent = generics::as_super(self.classes, &receiver, inner.outer_instance().unwrap())?;
+        let leaf = match types {
+            Some(args) if !args.is_empty() => Type::Parameterized(binary.clone(), args.to_vec()),
+            _ => Type::Object(binary.clone()),
         };
+        let diamond = types == Some(&[]);
+        let qualified = match parent {
+            Some(t @ (Type::Parameterized(..) | Type::Member(..))) => {
+                let leaf = match target {
+                    Some(Type::Member(_, inner))
+                        if diamond && inner.class_name().as_deref() == Some(&binary) =>
+                    {
+                        (**inner).clone()
+                    }
+                    _ => leaf,
+                };
+                Type::Member(Box::new(t), Box::new(leaf))
+            }
+            _ if diamond => target.cloned().unwrap_or(Type::Wildcard),
+            _ => leaf,
+        };
+        check_type(&qualified, self.classes)?;
+        let expected = (!matches!(qualified, Type::Object(_))).then_some(&qualified);
         let result = self.construct(&binary, args, false, expected, Some(slot))?;
         self.locals.truncate(scope);
         Ok(result)
@@ -1414,17 +1447,28 @@ impl<'a, 'p> Context<'a, 'p> {
         target: Option<&Type>,
         annotations: &[Annotation],
     ) -> Result<Type> {
-        let (name, expected) = match owner {
-            Type::Object(name) => (name, target),
-            Type::Parameterized(name, _) => {
+        let name = owner
+            .class_name()
+            .ok_or("expected a class to instantiate")?;
+        let expected = match owner {
+            Type::Object(_) => target,
+            Type::Member(outer, _)
+                if target.is_some_and(|expected| {
+                    matches!(expected, Type::Member(parent, _) if parent == outer)
+                        && expected.class_name() == owner.class_name()
+                }) =>
+            {
+                target
+            }
+            Type::Parameterized(..) | Type::Member(..) => {
                 check_type(owner, self.classes)?;
-                (name, Some(owner))
+                Some(owner)
             }
             _ => return Err("expected a class to instantiate".into()),
         };
         self.code
             .annotate_instruction(annotations, self.pool, self.class, self.classes)?;
-        self.construct(name, args, false, expected, None)
+        self.construct(&name, args, false, expected, None)
     }
     fn construct(
         &mut self,
@@ -1442,7 +1486,7 @@ impl<'a, 'p> Context<'a, 'p> {
             .map(|t| generics::constructed_type(self.classes, owner, t))
             .transpose()?;
         let receiver = match &inferred {
-            Some(t @ Type::Parameterized(..)) => Some(t),
+            Some(t @ (Type::Parameterized(..) | Type::Member(..))) => Some(t),
             Some(_) => Some(&Type::Wildcard),
             None => None,
         };
@@ -1463,12 +1507,17 @@ impl<'a, 'p> Context<'a, 'p> {
             index,
             -method.parameter_slots() - 1 - i32::from(owner.outer_instance().is_some()),
         );
-        match inferred {
-            Some(t @ Type::Parameterized(..)) => Ok(t),
-            Some(_) => generics::diamond_from_arguments(self.classes, owner, method, &actual)
-                .ok_or_else(|| format!("cannot infer type arguments for {}", owner.name)),
-            None => Ok(Type::Object(owner.name.clone())),
+        if generics::needs_diamond(owner, receiver) {
+            return generics::diamond_from_arguments(
+                self.classes,
+                owner,
+                receiver,
+                method,
+                &actual,
+            )
+            .ok_or_else(|| format!("cannot infer type arguments for {}", owner.name));
         }
+        Ok(inferred.unwrap_or_else(|| Type::Object(owner.name.clone())))
     }
     fn expr(&mut self, expr: &Expr) -> Result<Type> {
         match expr {

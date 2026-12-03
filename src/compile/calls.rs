@@ -405,9 +405,14 @@ impl<'a> Context<'a, '_> {
         self.code = outer;
         for method in methods.iter_mut() {
             if method.name == "<init>"
-                && matches!(receiver_type, Some(Type::Wildcard))
-                && let Some(inferred) =
-                    generics::diamond_from_arguments(self.classes, owner, method, &actual)
+                && generics::needs_diamond(owner, receiver_type)
+                && let Some(inferred) = generics::diamond_from_arguments(
+                    self.classes,
+                    owner,
+                    receiver_type,
+                    method,
+                    &actual,
+                )
                 && let Some((params, _)) =
                     generics::method_types(self.classes, owner, Some(&inferred), method)?
             {

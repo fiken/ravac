@@ -103,7 +103,8 @@ impl<'a> Context<'a, '_> {
                 return Err("inconsistent superclass constructor for anonymous class".into());
             }
             if anon.diamond && !matches!(inferred, Some(Type::Parameterized(..))) {
-                inferred = generics::diamond_from_arguments(self.classes, parent, method, &actual);
+                inferred =
+                    generics::diamond_from_arguments(self.classes, parent, None, method, &actual);
             }
         }
         if anon.diamond {
@@ -131,6 +132,7 @@ impl<'a> Context<'a, '_> {
                 .map(|(local, ty)| Capture {
                     local: local.clone(),
                     field: Field {
+                        binary_signature: None,
                         name: format!("-capture-{local}"),
                         ty: ty.clone(),
                         flags: FINAL | 0x1000,

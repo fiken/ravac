@@ -50,9 +50,9 @@ impl Parser<'_> {
             loop {
                 let mut annotations = self.annotations()?;
                 let mut positioned = vec![];
-                let (base, args) = self.declared_prefix(&mut positioned)?;
+                let leaf = self.declared_prefix(&mut positioned)?;
                 let (dims, varargs) = self.declared_dimensions(&mut positioned, true)?;
-                let ty = finish_type(base, args, dims, &self.type_variables)?;
+                let ty = leaf.with_dimensions(dims)?;
                 annotations.extend(positioned);
                 for a in &mut annotations {
                     a.from_component = true;
@@ -154,6 +154,7 @@ pub(super) fn lower(class: &mut Class) -> Result<()> {
     } in components
     {
         class.fields.push(Field {
+            binary_signature: None,
             initializer: None,
             annotations: annotations.clone(),
             constant: Default::default(),
