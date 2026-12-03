@@ -1,6 +1,47 @@
 use super::*;
 
 impl Parser<'_> {
+    pub(super) fn component_patterns(&mut self) -> Result<Vec<ComponentPattern>> {
+        let mut result = vec![];
+        if self.take(")") {
+            return Ok(result);
+        }
+        loop {
+            let readonly = self.take("final");
+            let ty = if self.peek() == "_" || self.take("var") {
+                None
+            } else {
+                Some(self.ty()?)
+            };
+            let pattern = if self.take("(") {
+                if readonly {
+                    return Err("final requires a pattern variable".into());
+                }
+                ComponentPattern::Record(
+                    ty.ok_or("expected record type")?,
+                    self.component_patterns()?,
+                )
+            } else {
+                let name = if self.take("_") {
+                    "_".into()
+                } else {
+                    self.name()?
+                };
+                ComponentPattern::Bind(LocalDecl {
+                    name,
+                    ty,
+                    readonly,
+                    annotations: vec![],
+                })
+            };
+            result.push(pattern);
+            if self.take(")") {
+                return Ok(result);
+            }
+            self.need(",")?;
+        }
+    }
+
     pub(super) fn record_components(&mut self) -> Result<Vec<RecordComponent>> {
         let mut components = vec![];
         let mut names = HashSet::new();

@@ -465,20 +465,18 @@ impl Code {
     }
 
     pub fn handler(&mut self, start: usize, end: usize, exception: &str, locals: Vec<Type>) {
-        self.handlers(start, end, [exception], exception, locals);
+        self.handlers([(start, end, exception)], exception, locals);
     }
     pub fn handlers<'e>(
         &mut self,
-        start: usize,
-        end: usize,
-        types: impl IntoIterator<Item = &'e str>,
+        ranges: impl IntoIterator<Item = (usize, usize, &'e str)>,
         common: &str,
         locals: Vec<Type>,
     ) {
         let entry = self.mark(locals);
         self.frames.get_mut(&entry).unwrap().exception = Some(common.to_owned());
         self.handlers
-            .extend(types.into_iter().map(|exception| Handler {
+            .extend(ranges.into_iter().map(|(start, end, exception)| Handler {
                 start,
                 end,
                 entry,

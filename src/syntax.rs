@@ -186,7 +186,7 @@ pub struct RecordComponent {
     pub name: String,
     pub ty: Type,
     pub annotations: Vec<Annotation>,
-    varargs: bool,
+    pub(crate) varargs: bool,
 }
 
 #[derive(Default)]
@@ -552,6 +552,20 @@ impl BinaryOp {
     }
 }
 
+pub enum ComponentPattern {
+    Bind(LocalDecl),
+    Record(Type, Vec<ComponentPattern>),
+}
+
+impl ComponentPattern {
+    fn any_binding(&self, matches: &impl Fn(&str) -> bool) -> bool {
+        match self {
+            Self::Bind(local) => local.name != "_" && matches(&local.name),
+            Self::Record(_, children) => children.iter().any(|p| p.any_binding(matches)),
+        }
+    }
+}
+
 pub enum Expr {
     Switch(Switch),
     Float(f32),
@@ -568,6 +582,7 @@ pub enum Expr {
     ArrayConstructor(Type),
     Conditional(Box<Expr>, Box<Expr>, Box<Expr>),
     InstanceOf(Box<Expr>, Type, Option<String>),
+    RecordPattern(Box<Expr>, Type, Vec<ComponentPattern>),
     Increment(Box<Expr>, bool, bool),
     Compound(Box<Expr>, BinaryOp, Box<Expr>),
     Assign(Box<Expr>, Box<Expr>),
@@ -603,6 +618,9 @@ impl Expr {
     pub fn any_binding(&self, outcome: bool, matches: &impl Fn(&str) -> bool) -> bool {
         match self {
             Self::InstanceOf(_, _, Some(name)) => outcome && matches(name),
+            Self::RecordPattern(_, _, children) => {
+                outcome && children.iter().any(|p| p.any_binding(matches))
+            }
             Self::Not(value) => value.any_binding(!outcome, matches),
             Self::And(a, b) if outcome => {
                 a.any_binding(true, matches) || b.any_binding(true, matches)
@@ -616,7 +634,8 @@ impl Expr {
 
     pub fn branches(&self) -> bool {
         match self {
-            Self::Switch(_)
+            Self::RecordPattern(..)
+            | Self::Switch(_)
             | Self::Conditional(..)
             | Self::Compare(..)
             | Self::And(..)
@@ -2531,6 +2550,10 @@ impl<'a> Parser<'a> {
             let left = Box::new(expr);
             if op == "instanceof" {
                 let ty = self.ty()?;
+                if self.take("(") {
+                    expr = Expr::RecordPattern(left, ty, self.component_patterns()?);
+                    continue;
+                }
                 let binding = if identifier(self.peek()) {
                     Some(self.name()?)
                 } else {

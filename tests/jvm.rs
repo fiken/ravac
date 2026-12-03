@@ -4512,3 +4512,79 @@ fn static_imports_combine_overloads_and_resolve_fields_and_types() {
         }
     }
 }
+
+#[test]
+fn record_patterns_match_javac_for_source_and_binary_records() {
+    let w = Workspace::new("record-patterns");
+    let pair = w.0.join("Pair.java");
+    let main = w.0.join("Main.java");
+    fs::write(
+        &pair,
+        r#"package demo;
+        public record Pair<T>(T left, Object right) {
+            public static int reads;
+            public T left() { reads = reads * 10 + 1; return left; }
+            public Object right() {
+                reads = reads * 10 + 2;
+                if ("throw".equals(right)) throw new IllegalStateException("accessor");
+                return right;
+            }
+        }"#,
+    )
+    .unwrap();
+    fs::write(&main, r#"package demo;
+        class Main {
+            record Value(long n, String label) {}
+            static int evaluations;
+            static Object once(Object o) { evaluations++; return o; }
+            static long read(Object o) {
+                if (!(once(o) instanceof Pair(Value(final long n, String label), String text))) return -1;
+                return n + text.length() + (label == null ? 10 : 0);
+            }
+            static int generic(Pair<String> pair) {
+                return pair instanceof Pair(var s, Object other) && s != null ? s.length() : 0;
+            }
+            static void show(Object o) {
+                Pair.reads = 0;
+                System.out.println(read(o));
+                System.out.println(Pair.reads);
+            }
+            public static void main(String[] args) {
+                show(new Pair<>(new Value(4, null), "abc")); show(null);
+                show(new Pair<>(null, "throw")); show(new Pair<>(new Value(0, ""), null));
+                System.out.println(generic(new Pair<>("abcd", null)));
+                try { read(new Pair<>(new Value(1, ""), "throw")); }
+                catch (MatchException ex) { System.out.println(ex.getMessage()); System.out.println(ex.getCause().getMessage()); }
+                System.out.println(evaluations);
+            }
+        }"#).unwrap();
+    let reference = w.0.join("javac");
+    fs::create_dir(&reference).unwrap();
+    success(
+        jdk("javac")
+            .args(["--release", "21", "-d"])
+            .arg(&reference)
+            .args([&pair, &main]),
+    );
+    let output = execute(&reference).stdout;
+    assert_eq!(output, b"17\n12\n-1\n0\n-1\n1\n-1\n12\n4\njava.lang.IllegalStateException: accessor\naccessor\n5\n");
+    for binary in [false, true] {
+        let out = w.0.join(if binary { "binary" } else { "source" });
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_ravac"));
+        cmd.arg("-d").arg(&out);
+        if binary {
+            fs::create_dir(&out).unwrap();
+            success(
+                jdk("javac")
+                    .args(["--release", "21", "-d"])
+                    .arg(&out)
+                    .arg(&pair),
+            );
+            cmd.arg("-cp").arg(&out);
+        } else {
+            cmd.arg(&pair);
+        }
+        success(cmd.arg(&main));
+        assert_eq!(execute(&out).stdout, output);
+    }
+}

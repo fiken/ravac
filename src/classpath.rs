@@ -703,6 +703,26 @@ fn decode(bytes: &[u8], expected: &str) -> Result<Class> {
         let data = r.bytes(len)?;
         if name == "Signature" {
             class.signature = Some(text(&pool, Reader(data).u2()?)?.into_owned());
+        } else if name == "Record" {
+            let mut entries = Reader(data);
+            let mut components = vec![];
+            for _ in 0..entries.u2()? {
+                let name = text(&pool, entries.u2()?)?.into_owned();
+                let descriptor = text(&pool, entries.u2()?)?;
+                let ty = value_type(&mut descriptor.as_ref()).ok_or("invalid record component")?;
+                components.push(crate::syntax::RecordComponent {
+                    name,
+                    ty,
+                    annotations: vec![],
+                    varargs: false,
+                });
+                for _ in 0..entries.u2()? {
+                    entries.u2()?;
+                    let len = entries.u4()? as usize;
+                    entries.bytes(len)?;
+                }
+            }
+            class.components = Some(components);
         } else if name == "PermittedSubclasses" {
             let mut entries = Reader(data);
             let names = (0..entries.u2()?)

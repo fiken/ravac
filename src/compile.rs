@@ -4,6 +4,7 @@ mod conversions;
 mod enums;
 mod generics;
 mod hierarchy;
+mod patterns;
 mod references;
 mod resources;
 mod strings;
@@ -1490,7 +1491,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.code.op(0x82, -1);
                 Ok(Type::Boolean)
             }
-            Expr::Compare(..) | Expr::And(..) | Expr::Or(..) => {
+            Expr::Compare(..) | Expr::And(..) | Expr::Or(..) | Expr::RecordPattern(..) => {
                 self.conditional_value(
                     expr,
                     &Expr::Boolean(true),
@@ -1961,6 +1962,9 @@ impl<'a, 'p> Context<'a, 'p> {
     }
     fn condition_jumps(&mut self, expr: &Expr, when_true: bool) -> Result<Vec<usize>> {
         match expr {
+            Expr::RecordPattern(value, ty, children) => {
+                self.record_jumps(value, ty, children, when_true)
+            }
             Expr::InstanceOf(value, ty, Some(name)) if !when_true => {
                 Ok(vec![self.pattern_jump(value, ty, name)?])
             }
@@ -2196,9 +2200,10 @@ impl<'a, 'p> Context<'a, 'p> {
                 .local_writes
                 .extend(writes.local_writes.iter().cloned());
             self.code.handlers(
-                start,
-                end,
-                catch.alternatives.iter().map(String::as_str),
+                catch
+                    .alternatives
+                    .iter()
+                    .map(|name| (start, end, name.as_str())),
                 &common,
                 self.locals.iter().map(|(_, t)| t.clone()).collect(),
             );
