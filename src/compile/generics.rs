@@ -382,7 +382,7 @@ pub(super) fn argument_context(
             }
             for (name, _) in &missing {
                 if let Some(inferred) = values.remove(**name) {
-                    vars.insert(name, inferred);
+                    vars.insert(name, inferred.resolve(ctx.classes)?);
                 }
             }
         }
@@ -414,17 +414,53 @@ pub(super) fn input_context(
     }
     ty(&mut sig, &vars)
 }
+#[derive(Default)]
+struct TargetBounds {
+    exact: Option<Type>,
+    lower: Vec<Type>,
+    upper: Vec<Type>,
+}
+
+impl TargetBounds {
+    fn constrain(&mut self, target: &Type) -> Option<()> {
+        match target {
+            Type::Extends(t) => self.upper.push((**t).clone()),
+            Type::Super(t) => self.lower.push((**t).clone()),
+            t if t.reference() && self.exact.as_ref().is_none_or(|prev| prev == t) => {
+                self.exact = Some(t.clone());
+            }
+            _ => return None,
+        }
+        Some(())
+    }
+
+    fn resolve(self, classes: &Classes<'_>) -> Option<Type> {
+        let fits = |t: &Type| {
+            self.lower
+                .iter()
+                .all(|a| assignable(classes, a, t).unwrap_or(false))
+                && self
+                    .upper
+                    .iter()
+                    .all(|b| assignable(classes, t, b).unwrap_or(false))
+        };
+        if let Some(t) = self.exact {
+            return fits(&t).then_some(t);
+        }
+        common_vararg_type(classes, &self.lower)
+            .filter(&fits)
+            .or_else(|| self.upper.iter().find(|t| fits(t)).cloned())
+    }
+}
+
 fn target_bindings(
     classes: &Classes<'_>,
     pattern: &Type,
     target: &Type,
-    values: &mut HashMap<String, Type>,
+    values: &mut HashMap<String, TargetBounds>,
 ) -> Option<()> {
     if target == &Type::Wildcard || pattern == &Type::Wildcard {
         return Some(());
-    }
-    if let Type::Super(bound) | Type::Extends(bound) = target {
-        return target_bindings(classes, pattern, bound, values);
     }
     if let Type::Super(bound) | Type::Extends(bound) = pattern {
         return target_bindings(classes, bound, target, values);
@@ -432,11 +468,10 @@ fn target_bindings(
     if let Type::Variable(name, _) = pattern
         && let Some(name) = name.strip_prefix('#')
     {
-        if !target.reference() {
-            return None;
-        }
-        let previous = values.entry(name.into()).or_insert_with(|| target.clone());
-        return (*previous == *target).then_some(());
+        return values.entry(name.into()).or_default().constrain(target);
+    }
+    if let Type::Super(bound) | Type::Extends(bound) = target {
+        return target_bindings(classes, pattern, bound, values);
     }
     if let (Type::Array(a), Type::Array(b)) = (pattern, target) {
         return target_bindings(classes, a, b, values);
@@ -486,7 +521,7 @@ pub(super) fn from_target(
     target_bindings(classes, &pattern, target, &mut values)?;
     for (name, _) in &parameters {
         if let Some(value) = values.remove(*name) {
-            vars.insert(name, value);
+            vars.insert(name, value.resolve(classes)?);
         }
     }
     for (name, bounds) in &parameters {
@@ -501,6 +536,31 @@ pub(super) fn from_target(
                 if bind_result(&mut &**bound, &projected, &mut inferred).is_some() {
                     vars = inferred;
                 }
+            }
+        }
+    }
+    if parameters.iter().any(|(name, _)| !vars.contains_key(name))
+        && args
+            .iter()
+            .any(|a| matches!(a, Expr::Lambda(_) | Expr::MethodReference(..)))
+    {
+        let mut rest = inputs;
+        for arg in args {
+            let mut sig = rest;
+            ty(&mut rest, &symbols)?;
+            if matches!(
+                arg,
+                Expr::Lambda(_) | Expr::MethodReference(..) | Expr::ArrayConstructor(_)
+            ) {
+                continue;
+            }
+            let formal = &sig[..sig.len() - rest.len()];
+            if parameters
+                .iter()
+                .any(|(name, _)| !vars.contains_key(name) && formal.contains(&format!("T{name};")))
+                && let Ok(actual) = ctx.type_probe(&mut Pool::default()).expr(arg)
+            {
+                bind_argument(classes, &mut sig, &actual, &mut vars);
             }
         }
     }

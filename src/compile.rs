@@ -79,6 +79,9 @@ fn assignable(classes: &Classes<'_>, actual: &Type, wanted: &Type) -> Result<boo
                             Type::Wildcard => true,
                             Type::Extends(t) => match arg {
                                 Type::Extends(a) => assignable(classes, a, t)?,
+                                Type::Wildcard | Type::Super(_) => {
+                                    matches!(t.as_ref(), Type::Object(n) if n == "java/lang/Object")
+                                }
                                 _ => assignable(classes, arg, t)?,
                             },
                             Type::Super(t) => match arg {

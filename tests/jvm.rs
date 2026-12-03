@@ -2610,6 +2610,37 @@ fn chained_collector_and_overloaded_lambda_match_javac() {
 }
 
 #[test]
+fn generic_returns_combine_argument_and_target_bounds() {
+    let src = r#"package demo;
+        import java.util.*;
+        import java.util.function.Function;
+        import java.util.stream.Collectors;
+        class Main {
+            static <A, B> List<B> map(Iterable<A> items, Function<? super A, ? extends B> f) {
+                List<B> out = new ArrayList<>();
+                for (A item : items) out.add(f.apply(item));
+                return out;
+            }
+            static List<Number> mapped(List<Integer> ints) { return map(ints, i -> i); }
+            static List<Number> collected(List<Integer> ints) {
+                return ints.stream().collect(Collectors.toUnmodifiableList());
+            }
+            static int count(Collection<? extends Object> items) { return items.size(); }
+            static int countUnknown(Collection<?> items) { return count(items); }
+            public static void main(String[] args) {
+                List<Integer> ints = List.of(3, 5);
+                System.out.println(mapped(ints));
+                System.out.println(collected(ints));
+                System.out.println(countUnknown(ints));
+            }
+        }"#;
+    assert_eq!(
+        compare_program("generic-target-bounds", src),
+        b"[3, 5]\n[3, 5]\n2\n"
+    );
+}
+
+#[test]
 fn nested_collectors_and_comparators_infer_callback_types() {
     let src = r#"package demo;
         import java.util.Map;
