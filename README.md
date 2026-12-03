@@ -25,8 +25,6 @@ ravac støtter abstrakte metoder, grensesnitt med abstrakte metoder, `implements
 
 Kjør `cargo test` med JDK 21 eller nyere på `PATH`, eller sett `JAVA_HOME`. Integrasjonstesten sammenligner standardutdata med `javac --release 21`, kjører begge programmene med `java -Xverify:all` og prøver begge rekkefølger på kildefilene.
 
-[Referansemåling for kompileringstid](bench/README.md)
-
 ## Delmål
 
 1. Kompiler en uendret produksjonsklasse fra den låste commons-asic-revisjonen og kjør den sammen med de eksisterende testene.
