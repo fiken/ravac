@@ -324,6 +324,7 @@ impl Method {
 }
 
 pub struct Catch {
+    pub effectively_final: bool,
     pub alternatives: Vec<String>,
     pub readonly: bool,
     pub name: String,
@@ -624,6 +625,7 @@ struct Parser<'a> {
     enclosing_method: Option<(String, String)>,
     type_variables: HashMap<String, Type>,
     lambda_names: Vec<HashSet<String>>,
+    catch_writes: Vec<(String, bool)>,
     lookup: &'a Lookup<'a>,
     words: Vec<(usize, &'a str)>,
     pos: usize,
@@ -715,6 +717,7 @@ impl<'a> Source<'a> {
             enclosing_method: None,
             type_variables: HashMap::new(),
             lambda_names: vec![],
+            catch_writes: vec![],
             words: self.words,
             lookup,
             pos: 0,
@@ -1568,11 +1571,15 @@ impl<'a> Parser<'a> {
                 let readonly = explicit_final || alternatives.len() > 1;
                 let name = self.binding_name()?;
                 self.need(")")?;
+                self.catch_writes.push((name.clone(), false));
+                let body = self.block()?;
+                let (_, reassigned) = self.catch_writes.pop().unwrap();
                 catches.push(Catch {
                     alternatives,
                     readonly,
                     name,
-                    body: self.block()?,
+                    body,
+                    effectively_final: !reassigned,
                 });
             }
             if !catches.is_empty() {
@@ -2121,6 +2128,12 @@ impl<'a> Parser<'a> {
             return Ok(Expr::Compound(name, op, Box::new(self.expr(0)?)));
         }
         if min == 0 && self.take("=") {
+            if let Expr::Name(name) = &expr
+                && let Some((_, written)) =
+                    self.catch_writes.iter_mut().rev().find(|(n, _)| n == name)
+            {
+                *written = true;
+            }
             expr = Expr::Assign(Box::new(expr), Box::new(self.expr(0)?));
         }
         Ok(expr)

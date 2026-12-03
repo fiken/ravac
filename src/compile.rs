@@ -63,6 +63,7 @@ fn assignable(classes: &Classes<'_>, actual: &Type, wanted: &Type) -> Result<boo
         (a, b) if a.numeric() && b.numeric() && a.numeric_kind() < b.numeric_kind() => Ok(true),
         (Type::Byte, Type::Short) | (Type::Byte | Type::Char | Type::Short, Type::Int) => Ok(true),
         (source, Type::Super(lower)) => assignable(classes, source, lower),
+        (Type::Extends(upper), target) => assignable(classes, upper, target),
         (Type::Variable(_, bound), wanted) => {
             assignable(classes, &generics::upper_bound(bound, actual), wanted)
         }
@@ -277,7 +278,8 @@ struct Context<'a, 'p> {
     yields: Vec<switches::YieldTarget>,
     breaks: Vec<BreakTarget>,
     catches: Vec<String>,
-    final_catch_params: HashMap<String, Vec<String>>,
+    thrown: Option<HashSet<String>>,
+    rethrow_types: HashMap<String, Vec<String>>,
     protected_writes: Vec<FinalAssignments>,
     final_local_depth: HashMap<String, usize>,
     finals: FinalAssignments,
@@ -310,7 +312,8 @@ impl<'a, 'p> Context<'a, 'p> {
             yields: vec![],
             breaks: vec![],
             catches: vec![],
-            final_catch_params: HashMap::new(),
+            thrown: None,
+            rethrow_types: HashMap::new(),
             protected_writes: vec![],
             final_local_depth: HashMap::new(),
             finals: FinalAssignments::default(),
@@ -720,7 +723,10 @@ impl<'a, 'p> Context<'a, 'p> {
     fn access(&self, owner: &Class, flags: u16, name: &str) -> Result<()> {
         self.classes.check_access(self.class, owner, flags, name)
     }
-    fn check_exception(&self, exception: &str) -> Result<()> {
+    fn check_exception(&mut self, exception: &str) -> Result<()> {
+        if let Some(thrown) = &mut self.thrown {
+            thrown.insert(exception.to_owned());
+        }
         for allowed in self
             .method
             .exceptions
@@ -879,28 +885,37 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         let scope = self.locals.len();
         let saved;
-        let parameter_types = if args.iter().any(Expr::branches)
-            && candidates.iter().all(|m| m.flags & VARARGS == 0)
-        {
-            if candidates.iter().all(|m| m.params == candidates[0].params) {
+        let parameter_types = if args.iter().any(Expr::branches) {
+            if candidates
+                .iter()
+                .all(|m| m.flags & VARARGS == 0 && m.params == candidates[0].params)
+            {
                 Some(candidates[0].params.clone())
             } else {
                 let mut pool = Pool::default();
                 let mut probe = self.type_probe(&mut pool);
                 let mut names = vec![];
+                let mut actual = vec![];
                 for arg in args {
                     let ty = probe.expr(arg)?;
                     probe.code = Code::default();
                     let name = format!("<overload:{}>", probe.locals.len());
                     probe.declare(&name, &ty)?;
+                    actual.push(ty);
                     names.push(Expr::Name(name));
                 }
-                Some(
-                    probe
-                        .select(owner, receiver_type.as_ref(), &mut candidates, &names)?
-                        .params
-                        .clone(),
-                )
+                let selected =
+                    probe.select(owner, receiver_type.as_ref(), &mut candidates, &names)?;
+                let mut params = selected.params.clone();
+                if selected.flags & VARARGS != 0
+                    && (params.len() != args.len() || !self.compatible(&actual, &params, true)?)
+                {
+                    let Some(Type::Array(element)) = params.pop() else {
+                        return Err("invalid varargs descriptor".into());
+                    };
+                    params.resize(args.len(), *element);
+                }
+                Some(params)
             }
         } else {
             None
@@ -1329,7 +1344,6 @@ impl<'a, 'p> Context<'a, 'p> {
             Expr::Name(name) => {
                 if let Some((slot, ty)) = self.slot(name) {
                     if self.method.final_params.contains(name)
-                        || self.final_catch_params.contains_key(name)
                         || self
                             .resources
                             .iter()
@@ -1777,7 +1791,9 @@ impl<'a, 'p> Context<'a, 'p> {
         let initial = self.finals.clone();
         let start = self.code.position();
         self.protected_writes.push(Default::default());
+        let enclosing = self.thrown.replace(HashSet::new());
         let normal = self.block(body)?;
+        let mut thrown = std::mem::replace(&mut self.thrown, enclosing).unwrap();
         let writes = self.protected_writes.pop().unwrap();
         if self.code.position() == start {
             self.code.op(0x00, 0);
@@ -1804,9 +1820,24 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.locals.iter().map(|(_, t)| t.clone()).collect(),
             );
             let slot = self.declare(&catch.name, &Type::Object(common))?;
+            let mut caught = vec![];
+            for alternative in &catch.alternatives {
+                for exception in thrown.clone() {
+                    if self.classes.is_subtype(&exception, alternative)? {
+                        thrown.remove(&exception);
+                        caught.push(exception);
+                    } else if self.classes.is_subtype(alternative, &exception)? {
+                        caught.push(alternative.clone());
+                    }
+                }
+            }
+            if catch.effectively_final || catch.readonly {
+                self.rethrow_types.insert(catch.name.clone(), caught);
+            }
             if catch.readonly {
-                self.final_catch_params
-                    .insert(catch.name.clone(), catch.alternatives.clone());
+                self.final_local_depth
+                    .insert(catch.name.clone(), self.loops.len());
+                self.finals.local_writes.insert(catch.name.clone());
             }
             self.code.local(0x3a, slot, -1)?;
             if self.block(&catch.body)? {
@@ -1820,7 +1851,10 @@ impl<'a, 'p> Context<'a, 'p> {
                 }
             }
             self.locals.pop();
-            self.final_catch_params.remove(&catch.name);
+            self.rethrow_types.remove(&catch.name);
+        }
+        if let Some(enclosing) = &mut self.thrown {
+            enclosing.extend(thrown);
         }
         self.conditional = before;
         let continues = joined.is_some();
@@ -1887,10 +1921,10 @@ impl<'a, 'p> Context<'a, 'p> {
                         return Err(format!("cannot throw {name}"));
                     }
                     if let Expr::Name(param) = expr
-                        && let Some(alternatives) = self.final_catch_params.get(param)
+                        && let Some(alternatives) = self.rethrow_types.get(param).cloned()
                     {
                         for exception in alternatives {
-                            self.check_exception(exception)?;
+                            self.check_exception(&exception)?;
                         }
                     } else {
                         self.check_exception(name)?;

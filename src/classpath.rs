@@ -136,16 +136,26 @@ impl<'a> Classes<'a> {
         if let Some(field) = owner.fields.iter().find(|f| f.name == name) {
             return Ok(Some((owner, field)));
         }
-        Ok(self
-            .superclasses(&owner.name)?
-            .into_iter()
-            .find_map(|parent| {
-                parent
-                    .fields
-                    .iter()
-                    .find(|f| f.name == name)
-                    .map(|f| (parent, f))
-            }))
+        let mut found = None;
+        let mut seen = HashSet::from([owner.name.as_str()]);
+        let mut pending: Vec<_> = owner.interfaces.iter().chain(&owner.parent).collect();
+        while let Some(parent) = pending.pop() {
+            if parent == "java/lang/Object" || !seen.insert(parent) {
+                continue;
+            }
+            let class = self.get(parent)?;
+            if let Some(field) = class.fields.iter().find(|field| field.name == name) {
+                if field.flags & PRIVATE == 0 {
+                    if found.is_some() {
+                        return Err(format!("ambiguous inherited field '{}.{name}'", owner.name));
+                    }
+                    found = Some((class, field));
+                }
+            } else {
+                pending.extend(class.interfaces.iter().chain(&class.parent));
+            }
+        }
+        Ok(found)
     }
     pub fn superclasses(&self, name: &str) -> Result<Vec<&Class>> {
         let mut result = vec![];

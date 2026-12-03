@@ -119,6 +119,24 @@ impl<'a> Context<'a, '_> {
         let mut code = vec![];
         for (index, arg) in args.iter().enumerate() {
             let ty = if matches!(arg, Expr::MethodReference(..) | Expr::Lambda(_)) {
+                if !actual.is_empty() {
+                    for method in methods.iter_mut() {
+                        if method
+                            .params
+                            .get(index)
+                            .is_some_and(|param| *param == method.method.params[index].1)
+                            && let Some(target) = generics::callback_context(
+                                self,
+                                method,
+                                receiver_type,
+                                &actual,
+                                arg,
+                            )
+                        {
+                            method.params[index] = target;
+                        }
+                    }
+                }
                 let mut targets = Vec::new();
                 for param in methods.iter().filter_map(|m| m.params.get(index)) {
                     let Ok(interface) = self.object(param.clone()) else {

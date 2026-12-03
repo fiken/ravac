@@ -130,6 +130,7 @@ pub(super) fn method_types(
 }
 
 fn bind_result<'a>(sig: &mut &'a str, target: &Type, vars: &mut Bindings<'a>) -> Option<()> {
+    let lower = sig.starts_with('-');
     *sig = sig.strip_prefix(['+', '-']).unwrap_or(sig);
     if let Some(rest) = sig.strip_prefix('*') {
         *sig = rest;
@@ -148,10 +149,14 @@ fn bind_result<'a>(sig: &mut &'a str, target: &Type, vars: &mut Bindings<'a>) ->
         if !target.reference() {
             return None;
         }
-        if let Some(old) = vars.insert(name, target.clone())
-            && old != *target
-        {
-            return None;
+        if let Some(old) = vars.get(name) {
+            if old != target
+                && !(lower && matches!(old, Type::Extends(upper) if **upper == *target))
+            {
+                return None;
+            }
+        } else {
+            vars.insert(name, target.clone());
         }
         *sig = tail;
     } else if let Type::Parameterized(name, args) = target {
@@ -202,6 +207,76 @@ fn receiver_bindings<'a>(
         Some(r) => Some(bindings(owner, &as_super(classes, r, &owner.name).ok()??)),
         None => Some(Bindings::new()),
     }
+}
+
+fn bind_argument<'a>(
+    classes: &Classes<'_>,
+    sig: &mut &'a str,
+    arg: &Type,
+    vars: &mut Bindings<'a>,
+) -> Option<()> {
+    let mut next = *sig;
+    let projection = if let Some(formal) = next.strip_prefix('L')
+        && let Some((owner, _)) = formal.split_once('<')
+        && !owner.contains(';')
+        && matches!(arg, Type::Parameterized(name, _) if owner != name)
+    {
+        as_super(classes, arg, owner).ok()?
+    } else {
+        None
+    };
+    let boxed = if next.starts_with('T') {
+        conversions::wrapper(arg).map(|(name, _)| Type::Object(name.into()))
+    } else {
+        None
+    };
+    let mut inferred = vars.clone();
+    bind_result(
+        &mut next,
+        projection.as_ref().or(boxed.as_ref()).unwrap_or(arg),
+        &mut inferred,
+    )?;
+    *sig = next;
+    *vars = inferred;
+    Some(())
+}
+
+pub(super) fn callback_context(
+    ctx: &Context<'_, '_>,
+    method: &calls::Candidate<'_>,
+    receiver: Option<&Type>,
+    prefix: &[Type],
+    arg: &Expr,
+) -> Option<Type> {
+    let (formals, signature) = formals(method.binary_signature.as_deref()?)?;
+    let mut inputs = signature.strip_prefix('(')?;
+    let mut vars = receiver_bindings(ctx.classes, method.owner, receiver)?;
+    for (name, _) in &formals {
+        vars.remove(name);
+    }
+    for input in prefix {
+        if bind_argument(ctx.classes, &mut inputs, input, &mut vars).is_none() {
+            ty(&mut inputs, &vars)?;
+        }
+    }
+    let mut missing = vec![];
+    for (name, _) in &formals {
+        if !vars.contains_key(name) {
+            let marker = Type::Variable(
+                format!("#{name}"),
+                Box::new(Type::Object("java/lang/Object".into())),
+            );
+            vars.insert(name, marker.clone());
+            missing.push((name, marker));
+        }
+    }
+    let parameter = ty(&mut &*inputs, &vars)?;
+    for (name, marker) in missing {
+        if parameter.signature().contains(&marker.signature()) {
+            vars.insert(name, ctx.callback_result(arg, &parameter, &marker)?);
+        }
+    }
+    ty(&mut inputs, &vars)
 }
 
 pub(super) fn input_context(
@@ -372,23 +447,10 @@ pub(super) fn from_arguments(
     }
     let mut rest = parameters;
     for (index, arg) in actual.iter().enumerate() {
-        let mut next = rest;
-        let projection = if let Some(formal) = rest.strip_prefix('L')
-            && let Some(end) = formal.find(['<', ';'])
-            && formal.as_bytes()[end] == b'<'
-            && matches!(arg, Type::Parameterized(owner, _) if owner != &formal[..end])
-        {
-            as_super(classes, arg, &formal[..end]).ok()?
-        } else {
-            None
-        };
-        let mut inferred = vars.clone();
-        if bind_result(&mut next, projection.as_ref().unwrap_or(arg), &mut inferred).is_some() {
-            vars = inferred;
-            rest = next;
-        } else if method.flags & VARARGS != 0
-            && index + 1 == method.params.len()
-            && rest.starts_with("[T")
+        if bind_argument(classes, &mut rest, arg, &mut vars).is_some() {
+            continue;
+        }
+        if method.flags & VARARGS != 0 && index + 1 == method.params.len() && rest.starts_with("[T")
         {
             rest = &rest[1..];
             bind_result(&mut rest, arg, &mut vars)?;

@@ -2639,3 +2639,88 @@ fn wildcard_streams_and_overloaded_calls_with_branches_match_javac() {
         b"ran\nbc!1\n"
     );
 }
+
+#[test]
+fn generic_callback_inputs_follow_prior_arguments() {
+    let src = r#"package demo;
+        import java.util.List;
+        import java.util.function.BiFunction;
+        class Main {
+            static <A, B, R> R zip(List<A> a, List<B> b, BiFunction<? super A, ? super B, R> f) {
+                return f.apply(a.get(0), b.get(0));
+            }
+            static void print(long value) { System.out.println(value); }
+            static void print(List<Long> values) { System.out.println(values.get(0).longValue()); }
+            public static void main(String[] args) {
+                List<Integer> a = List.of(6);
+                List<Integer> b = List.of(7);
+                System.out.println(zip(a, b, (x,y) -> x * y).intValue());
+                print(List.of(12L));
+            }
+        }"#;
+    assert_eq!(compare_program("generic-prefix", src), b"42\n12\n");
+}
+
+#[test]
+fn rethrow_preserves_uncaught_checked_types() {
+    let src = r#"package demo;
+        import java.io.IOException;
+        import java.sql.SQLException;
+        class Main {
+            static void fail(int i) throws IOException, SQLException {
+                if (i == 0) throw new IOException();
+                if (i == 1) throw new SQLException();
+                throw new IllegalArgumentException();
+            }
+            static void test(int i) throws IOException {
+                try {
+                    try { fail(i); } catch (SQLException e) { System.out.println("sql"); }
+                } catch (Exception e) { throw e; }
+            }
+            public static void main(String[] args) {
+                for (int i = 0; i < 3; i++) {
+                    try { test(i); }
+                    catch (IOException e) { System.out.println("io"); }
+                    catch (RuntimeException e) { System.out.println("runtime"); }
+                }
+            }
+        }"#;
+    assert_eq!(
+        compare_program("precise-rethrow", src),
+        b"io\nsql\nruntime\n"
+    );
+
+    let workspace = Workspace::new("reassigned-rethrow");
+    let file = workspace.0.join("Bad.java");
+    fs::write(&file, "class Bad { static void f(boolean flag) { try { throw new RuntimeException(); } catch (Exception e) { if (flag) throw e; e = new Exception(); } } }").unwrap();
+    for mut compiler in [jdk("javac"), Command::new(env!("CARGO_BIN_EXE_ravac"))] {
+        assert!(
+            !compiler
+                .arg("-d")
+                .arg(&workspace.0)
+                .arg(&file)
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+    }
+}
+
+#[test]
+fn inherited_constants_and_branching_varargs_match_javac() {
+    let src = r#"package demo;
+        class Main {
+            interface Base { String KEY = "key"; }
+            interface Left extends Base {}
+            interface Right extends Base {}
+            static class Both implements Left, Right {}
+            static void log(String s, Object a, Object b) { System.out.println(s + a + b); }
+            static void log(String s, Object... values) { System.out.println(s + values.length); }
+            public static void main(String[] args) {
+                log(Both.KEY, "A", args.length == 0 ? "B" : "C");
+                log(Right.KEY, "A", "B", args.length == 0 ? "C" : "D");
+            }
+        }"#;
+    assert_eq!(compare_program("inherited-varargs", src), b"keyAB\nkey3\n");
+}
