@@ -5617,3 +5617,53 @@ fn flat_map_infers_elements_across_lambda_return_paths() {
         }"#;
     assert_eq!(compare_program("flat-map-returns", src), b"test\n3\n");
 }
+
+#[test]
+fn diamond_infers_concrete_arguments_under_wildcard_targets() {
+    let source = r#"package demo;
+        import java.util.*;
+        import java.util.stream.*;
+        interface Code { int value(); }
+        record Entry(int value) implements Code {}
+        record Codes<T extends Code>(List<Codes<T>> children, List<T> values) {}
+        record Bound<T extends Number>(Class<T> type) {}
+        class Main {
+            static Bound<?> bound(Class<?> raw) { return new Bound<>(raw.asSubclass(Number.class)); }
+            static Codes<? extends Code> first() {
+                return new Codes<>(List.of(), Stream.of(1,2).map(i -> new Entry(i)).toList());
+            }
+            static Codes<? extends Code> second() {
+                var actual = new Codes<>(List.of(), Stream.of(1,2).map(i -> new Entry(i)).toList());
+                return actual;
+            }
+            public static void main(String[] args) {
+                System.out.println(first().values().get(0).value() + second().values().get(1).value());
+                System.out.println(bound(Integer.class).type().getName());
+            }
+        }"#;
+    assert_eq!(
+        compare_program("wildcard-diamond", source),
+        b"3\njava.lang.Integer\n"
+    );
+    let w = Workspace::new("invalid-wildcard-diamond");
+    let file = w.0.join("Main.java");
+    fs::write(
+        &file,
+        source.replace(
+            "return new Codes<>(List.of(), Stream.of(1,2).map(i -> new Entry(i)).toList());",
+            "return new Codes<>(List.of(), List.of(1));",
+        ),
+    )
+    .unwrap();
+    for mut cmd in [jdk("javac"), Command::new(env!("CARGO_BIN_EXE_ravac"))] {
+        assert!(
+            !cmd.arg("-d")
+                .arg(&w.0)
+                .arg(&file)
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+    }
+}

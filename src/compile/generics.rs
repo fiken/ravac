@@ -306,7 +306,12 @@ pub(super) fn constructed_type(
     class: &Class,
     target: &Type,
 ) -> Result<Type> {
-    if matches!(target, Type::Member(..)) && target.class_name().as_deref() == Some(&class.name) {
+    if target.class_name().as_deref() == Some(&class.name)
+        && (matches!(target, Type::Member(..))
+            || matches!(target, Type::Parameterized(_, args) if args.iter().all(|t|
+                !matches!(t, Type::Wildcard | Type::Extends(_) | Type::Super(_)))))
+    {
+        check_type(target, classes)?;
         return Ok(target.clone());
     }
     let raw = Type::Object(class.name.clone());
@@ -339,6 +344,48 @@ pub(super) fn needs_diamond(owner: &Class, receiver: Option<&Type>) -> bool {
     }
 }
 
+pub(super) fn diamond_context(
+    ctx: &Context<'_, '_>,
+    owner: &Class,
+    target: &Type,
+    args: &[Expr],
+) -> Option<Type> {
+    if args.is_empty()
+        || !(*target == Type::Wildcard
+            || matches!(target, Type::Parameterized(_, ts)
+        if ts.iter().any(|t| matches!(t, Type::Wildcard | Type::Extends(_) | Type::Super(_)))))
+    {
+        return None;
+    }
+    let actual: Vec<_> = args
+        .iter()
+        .map(|arg| {
+            let ty = ctx
+                .type_probe(&mut Pool::default())
+                .expr(arg)
+                .unwrap_or(Type::Null);
+            capture_argument(ctx.classes, ty, arg)
+        })
+        .collect();
+    let mut inferred = None;
+    for ctor in owner.methods.iter().filter(|m| m.name == "<init>") {
+        if ctor.flags & VARARGS != 0 && args.len() + 1 >= ctor.params.len() {
+            return None;
+        }
+        if ctor.params.len() != args.len() {
+            continue;
+        }
+        let ty = diamond_from_arguments(ctx.classes, owner, None, ctor, &actual)?;
+        if inferred.as_ref().is_some_and(|t| t != &ty) {
+            return None;
+        }
+        inferred = Some(ty);
+    }
+    inferred.filter(|t| {
+        *target == Type::Wildcard || assignable(ctx.classes, t, target).unwrap_or(false)
+    })
+}
+
 pub(super) fn diamond_from_arguments(
     classes: &Classes<'_>,
     owner: &Class,
@@ -359,9 +406,15 @@ pub(super) fn diamond_from_arguments(
         .as_deref()
         .and_then(|s| s.strip_prefix('('))
     {
+        let mut symbols = vars.clone();
+        for (name, bounds) in &formals {
+            symbols.insert(name, inference_variable(name, bounds, &symbols));
+        }
         for arg in actual {
-            if bind_argument(classes, &mut rest, arg, &mut vars).is_none() {
-                ty(&mut rest, &vars)?;
+            let mut formal = rest;
+            ty(&mut rest, &symbols)?;
+            if *arg != Type::Null {
+                bind_argument(classes, &mut formal, arg, &mut vars);
             }
         }
     }

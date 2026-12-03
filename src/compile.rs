@@ -1483,8 +1483,14 @@ impl<'a, 'p> Context<'a, 'p> {
         let name = owner
             .class_name()
             .ok_or("expected a class to instantiate")?;
+        let inferred;
         let expected = match owner {
-            Type::Object(_) => target,
+            Type::Object(_) => {
+                inferred = target.and_then(|t| {
+                    generics::diamond_context(self, self.classes.get(&name).ok()?, t, args)
+                });
+                inferred.as_ref().or(target)
+            }
             Type::Member(outer, _)
                 if target.is_some_and(|expected| {
                     matches!(expected, Type::Member(parent, _) if parent == outer)

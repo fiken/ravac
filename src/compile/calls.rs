@@ -449,7 +449,10 @@ impl<'a> Context<'a, '_> {
                 self.expr(arg)?
             };
             actual.push(
-                if capture
+                if (capture
+                    || methods
+                        .iter()
+                        .any(|m| m.params.get(index).is_some_and(|t| t.captures_from(arg))))
                     && !matches!(
                         arg,
                         Expr::Lambda(_) | Expr::MethodReference(..) | Expr::ArrayConstructor(_)
