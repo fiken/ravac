@@ -140,6 +140,71 @@ fn compare_program(name: &str, source: &str) -> Vec<u8> {
 }
 
 #[test]
+fn forward_type_bounds_match_javac_across_classfiles() {
+    let w = Workspace::new("forward-type-bounds");
+    let api = w.0.join("Api.java");
+    let main = w.0.join("Main.java");
+    fs::write(
+        &api,
+        r#"package demo;
+        class Api<A extends B, B extends CharSequence> {
+            A field;
+            Api(A text) { field = text; }
+            interface Input<V> { V get(); }
+            record Path<T>(T leaf) {}
+            static <T extends Input<V>, V> V value(Path<T> path) { return path.leaf().get(); }
+            static <X extends Y, Y extends Z, Z extends Number> int number(X x) {
+                return x.intValue();
+            }
+        }"#,
+    )
+    .unwrap();
+    fs::write(
+        &main,
+        r#"package demo;
+        class Main {
+            public static void main(String[] args) throws Exception {
+                Api<String,String> api = new Api<>("hello");
+                System.out.println(api.field.length());
+                System.out.println(Api.class.getDeclaredField("field").getType().getName());
+                Api.Path<Api.Input<String>> path = new Api.Path<>(() -> "abc");
+                System.out.println(Api.value(path).length());
+                System.out.println(Api.number(5));
+            }
+        }"#,
+    )
+    .unwrap();
+    for (i, (ours_api, ours_main)) in [(false, false), (true, true), (false, true), (true, false)]
+        .into_iter()
+        .enumerate()
+    {
+        let out = w.0.join(i.to_string());
+        fs::create_dir(&out).unwrap();
+        for (ours, file) in [(ours_api, &api), (ours_main, &main)] {
+            let mut cmd = if ours {
+                Command::new(env!("CARGO_BIN_EXE_ravac"))
+            } else {
+                jdk("javac")
+            };
+            success(cmd.arg("-cp").arg(&out).arg("-d").arg(&out).arg(file));
+        }
+        assert_eq!(execute(&out).stdout, b"5\njava.lang.CharSequence\n3\n5\n");
+    }
+    fs::write(&api, "class Api<A extends B,B extends A> {}").unwrap();
+    for mut cmd in [jdk("javac"), Command::new(env!("CARGO_BIN_EXE_ravac"))] {
+        assert!(
+            !cmd.arg("-d")
+                .arg(&w.0)
+                .arg(&api)
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+    }
+}
+
+#[test]
 fn nested_call_uses_the_bound_of_its_target_parameter() {
     compare_program(
         "nested-call-bound",

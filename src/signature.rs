@@ -4,13 +4,17 @@ use std::collections::HashMap;
 pub(crate) type Bindings<'a> = HashMap<&'a str, Type>;
 
 pub(crate) fn ty(s: &mut &str, bindings: &Bindings<'_>) -> Option<Type> {
+    read_type(s, &mut |name| bindings.get(name).cloned())
+}
+
+fn read_type(s: &mut &str, resolve: &mut dyn FnMut(&str) -> Option<Type>) -> Option<Type> {
     if let Some(rest) = s.strip_prefix('+') {
         *s = rest;
-        return Some(Type::Extends(Box::new(ty(s, bindings)?)));
+        return Some(Type::Extends(Box::new(read_type(s, resolve)?)));
     }
     if let Some(rest) = s.strip_prefix('-') {
         *s = rest;
-        return Some(Type::Super(Box::new(ty(s, bindings)?)));
+        return Some(Type::Super(Box::new(read_type(s, resolve)?)));
     }
     if let Some(rest) = s.strip_prefix('*') {
         *s = rest;
@@ -19,11 +23,11 @@ pub(crate) fn ty(s: &mut &str, bindings: &Bindings<'_>) -> Option<Type> {
     if let Some(rest) = s.strip_prefix('T') {
         let (name, tail) = rest.split_once(';')?;
         *s = tail;
-        return bindings.get(name).cloned();
+        return resolve(name);
     }
     if let Some(rest) = s.strip_prefix('[') {
         *s = rest;
-        return Some(ty(s, bindings)?.array_of(1));
+        return Some(read_type(s, resolve)?.array_of(1));
     }
     if let Some(rest) = s.strip_prefix('L') {
         *s = rest;
@@ -40,7 +44,7 @@ pub(crate) fn ty(s: &mut &str, bindings: &Bindings<'_>) -> Option<Type> {
             if let Some(tail) = s.strip_prefix('<') {
                 *s = tail;
                 while !s.starts_with('>') {
-                    args.push(ty(s, bindings)?);
+                    args.push(read_type(s, resolve)?);
                 }
                 *s = &s[1..];
             }
@@ -106,28 +110,97 @@ pub(crate) fn formals(signature: &str) -> Option<Formals<'_>> {
 }
 
 pub(crate) fn declaration_parameters(signature: &str) -> Option<Vec<(&str, Type)>> {
+    scoped_parameters(signature, &|_| None)
+}
+
+pub(crate) fn scoped_parameters<'a>(
+    signature: &'a str,
+    enclosing: &dyn Fn(&str) -> Option<Type>,
+) -> Option<Vec<(&'a str, Type)>> {
     let (formals, _) = formals(signature)?;
-    let mut vars = Bindings::new();
-    for (name, _) in &formals {
-        vars.insert(
-            *name,
-            Type::Variable(
-                (*name).into(),
-                Box::new(Type::Object("java/lang/Object".into())),
-            ),
-        );
+    let mut resolved = resolve_parameters(&formals, Bindings::new(), "", enclosing)?;
+    formals
+        .into_iter()
+        .map(|(name, _)| Some((name, resolved.remove(name)?)))
+        .collect()
+}
+
+pub(crate) fn resolve_parameters<'a>(
+    formals: &[(&'a str, Vec<&'a str>)],
+    initial: Bindings<'a>,
+    prefix: &str,
+    enclosing: &dyn Fn(&str) -> Option<Type>,
+) -> Option<Bindings<'a>> {
+    let mut resolver = ParameterResolver {
+        declarations: formals
+            .iter()
+            .map(|(name, bounds)| (*name, bounds.as_slice()))
+            .collect(),
+        resolved: initial,
+        visiting: Vec::new(),
+        prefix,
+        enclosing,
+    };
+    for (name, _) in formals {
+        resolver.resolve(name)?;
     }
-    let mut args = vec![];
-    for (name, bounds) in formals {
-        let bound = Type::from_bounds(
-            bounds
-                .iter()
-                .map(|s| ty(&mut &**s, &vars))
-                .collect::<Option<Vec<_>>>()?,
-        );
-        let parameter = Type::Variable(name.into(), Box::new(bound));
-        vars.insert(name, parameter.clone());
-        args.push((name, parameter));
+    Some(resolver.resolved)
+}
+
+struct ParameterResolver<'a, 'b> {
+    declarations: HashMap<&'a str, &'b [&'a str]>,
+    resolved: Bindings<'a>,
+    visiting: Vec<&'a str>,
+    prefix: &'b str,
+    enclosing: &'b dyn Fn(&str) -> Option<Type>,
+}
+
+impl ParameterResolver<'_, '_> {
+    fn resolve(&mut self, name: &str) -> Option<Type> {
+        if let Some(known) = self.resolved.get(name) {
+            return Some(known.clone());
+        }
+        let Some((&name, &bounds)) = self.declarations.get_key_value(name) else {
+            return (self.enclosing)(name);
+        };
+        let variable = format!("{}{name}", self.prefix);
+        if self.visiting.contains(&name) {
+            return Some(Type::Variable(
+                variable,
+                Box::new(self.recursive_erasure(name)?),
+            ));
+        }
+        self.visiting.push(name);
+        let upper = bounds
+            .iter()
+            .map(|s| read_type(&mut &**s, &mut |n| self.resolve(n)))
+            .collect::<Option<Vec<_>>>()?;
+        self.visiting.pop();
+        let result = Type::Variable(variable, Box::new(Type::from_bounds(upper)));
+        self.resolved.insert(name, result.clone());
+        Some(result)
     }
-    Some(args)
+
+    fn recursive_erasure(&self, name: &str) -> Option<Type> {
+        let mut current = name;
+        let mut seen = Vec::new();
+        while let Some(bounds) = self.declarations.get(current) {
+            if seen.contains(&current) {
+                return None;
+            }
+            seen.push(current);
+            let mut first = *bounds.first()?;
+            if let Some(parent) = first.strip_prefix('T').and_then(|s| s.strip_suffix(';')) {
+                current = parent;
+            } else {
+                return Some(
+                    read_type(&mut first, &mut |_| {
+                        Some(Type::Object("java/lang/Object".into()))
+                    })?
+                    .erased(),
+                );
+            }
+        }
+        Some((self.enclosing)(current)?.erased())
+    }
 }

@@ -936,6 +936,35 @@ fn target_bindings(
     assignable(classes, pattern, target).ok()?.then_some(())
 }
 
+fn infer_from_bounds<'a>(
+    classes: &Classes<'_>,
+    parameters: &[(&'a str, Vec<&'a str>)],
+    vars: &mut Bindings<'a>,
+) {
+    while parameters.iter().any(|(name, _)| !vars.contains_key(name)) {
+        let before = vars.len();
+        for (name, bounds) in parameters {
+            let Some(actual) = vars.get(name).cloned() else {
+                continue;
+            };
+            for bound in bounds {
+                if let Some((supertype, _)) =
+                    bound.strip_prefix('L').and_then(|s| s.split_once('<'))
+                    && let Some(projected) = as_super(classes, &actual, supertype).ok().flatten()
+                {
+                    let mut inferred = vars.clone();
+                    if bind_result(&mut &**bound, &projected, &mut inferred, None, None).is_some() {
+                        *vars = inferred;
+                    }
+                }
+            }
+        }
+        if before == vars.len() {
+            break;
+        }
+    }
+}
+
 pub(super) fn from_target(
     ctx: &Context<'_, '_>,
     owner: &Class,
@@ -969,21 +998,7 @@ pub(super) fn from_target(
             vars.insert(name, value.resolve(classes)?);
         }
     }
-    for (name, bounds) in &parameters {
-        let Some(actual) = vars.get(name).cloned() else {
-            continue;
-        };
-        for bound in bounds {
-            if let Some((supertype, _)) = bound.strip_prefix('L').and_then(|s| s.split_once('<'))
-                && let Some(projected) = as_super(classes, &actual, supertype).ok()?
-            {
-                let mut inferred = vars.clone();
-                if bind_result(&mut &**bound, &projected, &mut inferred, None, None).is_some() {
-                    vars = inferred;
-                }
-            }
-        }
-    }
+    infer_from_bounds(classes, &parameters, &mut vars);
     if parameters.iter().any(|(name, _)| !vars.contains_key(name)) {
         let callback = args
             .iter()
@@ -1518,12 +1533,11 @@ pub(super) fn from_arguments(
             }
         }
     }
-    if matches!(context, CallContext::Evidence) {
-        for (name, bounds) in &formals {
-            if !vars.contains_key(name) {
-                vars.insert(name, inference_variable(name, bounds, &vars));
-            }
-        }
+    infer_from_bounds(classes, &formals, &mut vars);
+    if matches!(context, CallContext::Evidence)
+        && formals.iter().any(|(n, _)| !vars.contains_key(n))
+    {
+        vars = crate::signature::resolve_parameters(&formals, vars, "#", &|_| None)?;
     }
     if matches!(context, CallContext::Standalone) {
         let unconstrained = formals

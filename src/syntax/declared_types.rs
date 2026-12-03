@@ -9,6 +9,35 @@ impl Parser<'_> {
         if !self.take("<") {
             return Ok(String::new());
         }
+        let mut depth = 0usize;
+        let mut parens = 0usize;
+        let mut in_bound = false;
+        let mut previous = "";
+        for &(_, word) in &self.words[self.pos..] {
+            match word {
+                "(" => parens += 1,
+                ")" => {
+                    parens = parens
+                        .checked_sub(1)
+                        .ok_or("unexpected ')' in type parameters")?
+                }
+                _ if parens > 0 => {}
+                "<" => depth += 1,
+                ">" if depth > 0 => depth -= 1,
+                "extends" | "," | ">" if depth == 0 => {
+                    if !in_bound && type_identifier(previous) {
+                        self.type_variables
+                            .insert(previous.into(), Type::Object("java/lang/Object".into()));
+                    }
+                    if word == ">" {
+                        break;
+                    }
+                    in_bound = word == "extends";
+                }
+                _ => {}
+            }
+            previous = word;
+        }
         let mut signature = String::from("<");
         let mut names = HashSet::new();
         loop {
@@ -18,8 +47,6 @@ impl Parser<'_> {
             if !names.insert(name.clone()) {
                 return Err(format!("duplicate type variable {name}"));
             }
-            self.type_variables
-                .insert(name.clone(), Type::Object("java/lang/Object".into()));
             let mut bound_annotations = vec![];
             let bound = if self.take("extends") {
                 self.declared_type(&mut bound_annotations, TypeTarget::Declared)?
@@ -79,6 +106,19 @@ impl Parser<'_> {
             self.need(",")?;
         }
         signature.push('>');
+        let parameters = crate::signature::scoped_parameters(&signature, &|name| {
+            Some(Type::Variable(
+                name.into(),
+                Box::new(self.type_variables.get(name)?.clone()),
+            ))
+        })
+        .ok_or("invalid or cyclic type variable bound")?;
+        for (name, parameter) in parameters {
+            let Type::Variable(_, bound) = parameter else {
+                unreachable!()
+            };
+            self.type_variables.insert(name.into(), *bound);
+        }
         Ok(signature)
     }
 
