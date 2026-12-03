@@ -13,7 +13,7 @@ pub(super) struct SourcePath {
     files: HashMap<String, usize>,
     requested: HashSet<String>,
     prefer_source: bool,
-    pub pending: Vec<(PathBuf, String)>,
+    pub pending: Vec<(PathBuf, Vec<u8>)>,
 }
 
 impl SourcePath {
@@ -103,8 +103,7 @@ impl SourcePath {
             let bytes = entries[i]
                 .read(&member, &member)?
                 .ok_or_else(|| format!("missing source {}", path.display()))?;
-            self.pending
-                .push((path, String::from_utf8(bytes).map_err(|e| e.to_string())?));
+            self.pending.push((path, bytes));
         }
         Ok(true)
     }

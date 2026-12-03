@@ -8911,6 +8911,87 @@ fn source_path_compiles_reachable_units_from_directories_and_jars() {
 }
 
 #[test]
+fn source_encoding_applies_to_explicit_directory_and_archived_sources() {
+    let w = Workspace::new("source-encoding");
+    fs::create_dir(w.0.join("src")).unwrap();
+    fs::create_dir(w.0.join("lib")).unwrap();
+    fs::write(w.0.join("Main.java"), b"class Main { public static void main(String[] args) { System.out.println(\"\x80\" + A.value() + B.value()); } }").unwrap();
+    fs::write(
+        w.0.join("src/A.java"),
+        b"class A { static String value() { return \"\x9c\"; } }",
+    )
+    .unwrap();
+    fs::write(
+        w.0.join("lib/B.java"),
+        b"class B { static String value() { return \"\xe9\"; } }",
+    )
+    .unwrap();
+    success(
+        jdk("jar")
+            .current_dir(&w.0)
+            .args(["cf", "src.jar", "-C", "lib", "B.java"]),
+    );
+    let roots = env::join_paths(["src", "src.jar"]).unwrap();
+    for (mut cc, out) in [
+        (jdk("javac"), "javac"),
+        (Command::new(env!("CARGO_BIN_EXE_ravac")), "ravac"),
+    ] {
+        success(
+            cc.current_dir(&w.0)
+                .args(["-d", out, "-encoding", "Cp1252", "--source-path"])
+                .arg(&roots)
+                .arg("Main.java"),
+        );
+        assert_eq!(
+            success(jdk("java").current_dir(&w.0).args([
+                "-Dfile.encoding=UTF-8",
+                "-Xverify:all",
+                "-cp",
+                out,
+                "Main"
+            ]))
+            .stdout,
+            "€œé\n".as_bytes()
+        );
+    }
+}
+
+#[test]
+fn malformed_source_encodings_match_javac() {
+    let w = Workspace::new("malformed-encoding");
+    let encode = |s: &str| {
+        s.encode_utf16()
+            .flat_map(u16::to_be_bytes)
+            .collect::<Vec<_>>()
+    };
+    let mut utf16 = encode("class C {\r\n//🦀\t");
+    utf16.extend_from_slice(&[0xd8, 0x00, 0x00, 0x61]);
+    utf16.extend(encode("\n}"));
+    for (name, data) in [
+        ("unicodeBIG", utf16),
+        ("utf8", b"class C {\n//a\xed\xa0\x80\xff\n}".to_vec()),
+        ("ascii", b"class C {\r//\t\xff\x80\r}".to_vec()),
+        ("cp5348", b"class C {\n//\x81\n}".to_vec()),
+    ] {
+        fs::write(w.0.join("C.java"), data).unwrap();
+        let compare = |mut cc: Command| {
+            let result = cc
+                .current_dir(&w.0)
+                .args(["-XDrawDiagnostics", "-encoding", name, "C.java"])
+                .output()
+                .unwrap();
+            assert_eq!(result.status.code(), Some(1));
+            assert!(!w.0.join("C.class").exists());
+            result.stderr
+        };
+        assert_eq!(
+            compare(Command::new(env!("CARGO_BIN_EXE_ravac"))),
+            compare(jdk("javac"))
+        );
+    }
+}
+
+#[test]
 fn implicit_source_selection_respects_classpath_order_and_timestamps() {
     use std::time::{Duration, UNIX_EPOCH};
     let w = Workspace::new("source-preference");

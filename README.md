@@ -12,6 +12,8 @@ Programmet skriver `18` og `5` på hver sin linje. `Main` oppretter en `Worker` 
 
 Med `JAVA_HOME` satt velger `--release 16` til `--release 21` klassefilversjon og JDK-API. For eldre utgaver leser ravac API-signaturene fra JDK-ens `lib/ct.sym`.
 
+Kildekodingen er UTF-8 som standard. `-encoding navn` gjelder også kilder funnet på kildesøkestien og i JAR-er. Ravac støtter UTF-8, UTF-16, UTF-16BE, UTF-16LE, US-ASCII, ISO-8859-1 og Windows-1252.
+
 Ravac inkluderer kildefilnavn og linjenumre som standard. Bruk `-g` for lokale variabler og generiske signaturer, `-g:vars,lines,source` for å velge opplysninger, eller `-g:none` for å slå dem av.
 
 Med `-Xlint:unchecked` viser ravac kildeposisjoner for blant annet ukontrollerte typekonverteringer, kall på råtyper og generiske varargs. `@SuppressWarnings("unchecked")` demper dem i deklarasjonen. `-Werror` gjør advarsler til kompileringsfeil.

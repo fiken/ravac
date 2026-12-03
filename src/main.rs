@@ -4,6 +4,7 @@ mod classpath;
 mod compile;
 mod constant;
 mod diagnostics;
+mod encoding;
 mod lint;
 mod output;
 mod processing;
@@ -18,7 +19,7 @@ use std::{
 };
 use syntax::{Class, Result};
 
-const USAGE: &str = "usage: ravac [-g|-g:none|-g:lines,vars,source] [-Werror] [-Xlint:unchecked] [-Xlint:rawtypes] [-Xlint:serial] [-Xlint:-strictfp] [-parameters] [-processor names] [--processor-path path] [-proc:none|only|full] [-s directory] [-XDrawDiagnostics] [-d directory] [-cp classpath] [--source-path path] [-implicit:none|class] [--add-modules modules] [--add-exports module/package=targets] [--system jdk-home | --release 16..21] Class.java [Other.java ...]";
+const USAGE: &str = "usage: ravac [-g|-g:none|-g:lines,vars,source] [-Werror] [-Xlint:unchecked] [-Xlint:rawtypes] [-Xlint:serial] [-Xlint:-strictfp] [-parameters] [-encoding charset] [-processor names] [--processor-path path] [-proc:none|only|full] [-s directory] [-XDrawDiagnostics] [-d directory] [-cp classpath] [--source-path path] [-implicit:none|class] [--add-modules modules] [--add-exports module/package=targets] [--system jdk-home | --release 16..21] Class.java [Other.java ...]";
 
 fn check_filename(path: &Path, class: &Class) -> Result<()> {
     if class.flags & syntax::PUBLIC != 0 || class.name.ends_with("/package-info") {
@@ -67,6 +68,7 @@ fn run() -> Result<ExitCode> {
     let arguments: Vec<_> = env::args_os().skip(1).collect();
     let mut args = arguments.iter();
     let mut processing = processing::Processing::default();
+    let mut encoding_name = "UTF-8";
     let mut dest = PathBuf::from(".");
     let mut inputs = vec![];
     let mut draw_diagnostics = false;
@@ -88,6 +90,8 @@ fn run() -> Result<ExitCode> {
         let start = arguments.len() - args.len() - 1;
         if arg == "-d" {
             dest = args.next().ok_or(USAGE)?.into();
+        } else if arg == "-encoding" {
+            encoding_name = args.next().ok_or(USAGE)?.to_str().ok_or(USAGE)?;
         } else if arg == "-O" {
             continue;
         } else if arg == "-Werror" {
@@ -172,6 +176,18 @@ fn run() -> Result<ExitCode> {
         }
     }
     paths.retain(|path| path.exists());
+    let Some(encoding) = encoding::Encoding::named(encoding_name) else {
+        let sources: std::collections::HashSet<_> = inputs.iter().collect();
+        for _ in 0..sources.len().min(encoding::MAX_ERRORS) {
+            if draw_diagnostics {
+                eprintln!("- compiler.err.unsupported.encoding: {encoding_name}");
+            } else {
+                eprintln!("error: unsupported encoding: {encoding_name}");
+            }
+        }
+        encoding::error_count(sources.len());
+        return Ok(ExitCode::FAILURE);
+    };
     let scratch;
     if processing.enabled() {
         fs::create_dir_all(&dest).map_err(|e| format!("{}: {e}", dest.display()))?;
@@ -210,13 +226,30 @@ fn run() -> Result<ExitCode> {
         lint::count_warnings(module_warnings);
         return Ok(ExitCode::FAILURE);
     }
-    let mut texts = map_source_files(inputs.len(), |i| {
+    let load = |path: &Path, bytes| -> Result<_> {
+        Ok(match encoding.decode(bytes) {
+            Ok(text) => Ok(syntax::unicode::translate(text)
+                .map_err(|err| format!("{}: {err}", path.display()))?),
+            Err(invalid) => Err(invalid),
+        })
+    };
+    let sources = map_source_files(inputs.len(), |i| {
         let path = &inputs[i];
-        fs::read_to_string(path)
-            .map_err(|e| e.to_string())
-            .and_then(syntax::unicode::translate)
-            .map_err(|err| format!("{}: {err}", path.display()))
+        let bytes = fs::read(path).map_err(|err| format!("{}: {err}", path.display()))?;
+        load(path, bytes)
     })?;
+    let mut texts = Vec::with_capacity(inputs.len());
+    let mut malformed = 0;
+    let append = |path: &Path, source, malformed: &mut usize| match source {
+        Ok(text) => Some(text),
+        Err(invalid) => {
+            encoding.report(path, invalid, draw_diagnostics, malformed);
+            None
+        }
+    };
+    for (path, source) in inputs.iter().zip(sources) {
+        texts.extend(append(path, source, &mut malformed));
+    }
     let emit_count = if emit_implicit {
         usize::MAX
     } else {
@@ -224,6 +257,10 @@ fn run() -> Result<ExitCode> {
     };
     let mut known_paths = None;
     loop {
+        if malformed > 0 {
+            encoding::error_count(malformed);
+            return Ok(ExitCode::FAILURE);
+        }
         lint.warning_count = module_warnings;
         let result = compile_sources(
             &inputs,
@@ -246,12 +283,9 @@ fn run() -> Result<ExitCode> {
                 .map(|p| identity(p))
                 .collect::<std::collections::HashSet<_>>()
         });
-        for (path, text) in pending {
+        for (path, bytes) in pending {
             if known.insert(identity(&path)) {
-                texts.push(
-                    syntax::unicode::translate(text)
-                        .map_err(|e| format!("{}: {e}", path.display()))?,
-                );
+                texts.extend(append(&path, load(&path, bytes)?, &mut malformed));
                 inputs.push(path);
             }
         }

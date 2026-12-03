@@ -353,7 +353,7 @@ impl Libraries {
         self.modules.get().into_iter().flat_map(|m| &m.warnings)
     }
 
-    pub fn take_sources(&self) -> Vec<(PathBuf, String)> {
+    pub fn take_sources(&self) -> Vec<(PathBuf, Vec<u8>)> {
         std::mem::take(&mut self.path.borrow_mut().sources.pending)
     }
 
