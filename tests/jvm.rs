@@ -4067,3 +4067,97 @@ fn sealed_hierarchies_support_separate_compilation_and_exhaustive_switches() {
         }
     }
 }
+
+#[test]
+fn static_imports_combine_overloads_and_resolve_fields_and_types() {
+    let w = Workspace::new("static-overloads");
+    let left = w.0.join("Left.java");
+    let right = w.0.join("Right.java");
+    let main = w.0.join("Main.java");
+    fs::write(
+        &left,
+        r#"package api;
+        class Hidden { public static int count = 4; public static int base() { return 3; } }
+        public class Left extends Hidden {
+            public static int pick(int x) { return x + 2; }
+            public static int same = 1;
+            public static class Entry { public static int value() { return 8; } }
+        }"#,
+    )
+    .unwrap();
+    fs::write(
+        &right,
+        r#"package api;
+        public class Right extends Hidden {
+            public static int pick(String s) { return s.length(); }
+            public static int same = 2;
+        }"#,
+    )
+    .unwrap();
+    let imports = r#"package demo;
+        import static api.Left.*;
+        import static api.Right.*;
+        import static api.Left.pick;
+        import static api.Right.pick;
+        import static api.Right.same;
+        import static java.lang.annotation.ElementType.*;
+        import java.lang.annotation.Target;
+    "#;
+    fs::write(
+        &main,
+        format!(
+            r#"{imports}
+        @Target({{TYPE, METHOD}}) @interface Mark {{}}
+        interface Foreign {{ static int pick(double x) {{ return 99; }} }}
+        @Mark class Main implements Foreign {{
+            boolean ownType() {{ return getClass() == Main.class; }}
+            public static void main(String[] args) {{
+                System.out.println(pick(10) + pick("five") + same + Entry.value());
+                count++;
+                System.out.println(count + base());
+                System.out.println(new Main().ownType());
+            }}
+        }}"#
+        ),
+    )
+    .unwrap();
+    for (mut compiler, dir) in [
+        (jdk("javac"), "reference"),
+        (Command::new(env!("CARGO_BIN_EXE_ravac")), "ours"),
+    ] {
+        let out = w.0.join(dir);
+        fs::create_dir(&out).unwrap();
+        success(jdk("javac").arg("-d").arg(&out).arg(&left).arg(&right));
+        success(compiler.arg("-cp").arg(&out).arg("-d").arg(&out).arg(&main));
+        assert_eq!(execute(&out).stdout, b"26\n8\ntrue\n");
+    }
+    for (imports, expression) in [
+        ("import static api.Hidden.*;", "count"),
+        (
+            "import static api.Left.*; import static api.Right.*;",
+            "same",
+        ),
+        (
+            "import static api.Left.pick; import static api.Right.*;",
+            "pick(\"x\")",
+        ),
+    ] {
+        fs::write(
+            &main,
+            format!("package demo; {imports} class Main {{ int f() {{return {expression};}} }}"),
+        )
+        .unwrap();
+        for mut compiler in [jdk("javac"), Command::new(env!("CARGO_BIN_EXE_ravac"))] {
+            let out = w.0.join("ours");
+            let result = compiler
+                .arg("-cp")
+                .arg(&out)
+                .arg("-d")
+                .arg(&out)
+                .arg(&main)
+                .output()
+                .unwrap();
+            assert!(!result.status.success(), "{expression}");
+        }
+    }
+}

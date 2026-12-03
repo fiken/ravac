@@ -723,6 +723,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 (owner, false, true)
             }
         };
+        let qualifier = owner;
         let (owner, field) = self
             .find_field(owner, name)?
             .ok_or_else(|| format!("unknown field '{}.{name}'", owner.name))?;
@@ -736,7 +737,9 @@ impl<'a, 'p> Context<'a, 'p> {
         } else if !loaded {
             self.load_this()?;
         }
-        let index = self.pool.field(&owner.name, name, &field.ty.descriptor());
+        let index = self
+            .pool
+            .field(&qualifier.name, name, &field.ty.descriptor());
         let ty = match receiver_type {
             Some(actual) => generics::field_type(self.classes, owner, &actual, field)?,
             None => field.ty.clone(),
@@ -826,15 +829,10 @@ impl<'a, 'p> Context<'a, 'p> {
         self.classes.find_field(owner, name)
     }
     fn imported_field_owner(&self, name: &str) -> Result<Option<&'a Class>> {
-        if let Some(owner) = self.class.imports.static_members.get(name)
-            && let Some(owner) = self.classes.find(owner)?
-            && self
-                .find_field(owner, name)?
-                .is_some_and(|(_, f)| f.flags & STATIC != 0)
-        {
-            return Ok(Some(owner));
-        }
-        Ok(None)
+        Ok(self
+            .classes
+            .imported_field(self.class, name)?
+            .map(|(c, _)| c))
     }
     fn bound_name(&self, name: &str) -> Result<bool> {
         Ok(self.slot(name).is_some()
@@ -967,6 +965,7 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         let super_call = matches!(receiver, Some(Expr::Super(_)));
         let mut receiver_type = None;
+        let mut imported = None;
         let (owner, has_instance) = match receiver {
             Some(Expr::Super(qualifier)) => {
                 self.load_this()?;
@@ -994,17 +993,18 @@ impl<'a, 'p> Context<'a, 'p> {
                 (self.classes.get(owner)?, Some(true))
             }
             None => {
-                let scope = self.implicit_method_owner(name)?;
-                let imported = self
-                    .class
-                    .imports
-                    .static_members
-                    .get(name)
-                    .is_some_and(|s| s == &scope.name && scope.name != self.class.name);
-                if !imported {
+                if let Some(scope) = self.lexical_method_owner(name)? {
                     receiver_type = Some(generics::declaration_type(scope));
+                    (scope, None)
+                } else {
+                    let methods = self.imported_methods(name, args.len())?;
+                    let owner = methods
+                        .first()
+                        .ok_or_else(|| format!("no applicable static import for {name}"))?
+                        .qualifier;
+                    imported = Some(methods);
+                    (owner, Some(false))
                 }
-                (scope, imported.then_some(false))
             }
             Some(base) if let Some(owner) = self.class_qualifier(base)? => (owner, Some(false)),
             Some(expr) => {
@@ -1013,7 +1013,10 @@ impl<'a, 'p> Context<'a, 'p> {
                 (self.object(ty)?, Some(true))
             }
         };
-        let mut candidates = self.candidates(owner, receiver_type.as_ref(), name, args.len())?;
+        let mut candidates = match imported {
+            Some(methods) => methods,
+            None => self.candidates(owner, receiver_type.as_ref(), name, args.len())?,
+        };
         if let Some(types) = types {
             for arg in &types.args {
                 check_type(arg, self.classes)?;
@@ -1083,6 +1086,7 @@ impl<'a, 'p> Context<'a, 'p> {
         };
         let call = self.select(owner, receiver_type.as_ref(), &mut candidates, args)?;
         let method = call.method;
+        let owner = method.qualifier;
         let result = if call.unchecked_inference {
             method.ret.erased()
         } else {

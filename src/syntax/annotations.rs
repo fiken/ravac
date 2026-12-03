@@ -85,10 +85,7 @@ impl Parser<'_> {
             name.push('/');
             name.push_str(&member);
         }
-        Ok(Value::Member(
-            self.imports.static_members.get(&name).cloned(),
-            name,
-        ))
+        Ok(Value::Member(None, name))
     }
     pub(super) fn annotations(&mut self) -> Result<Vec<Annotation>> {
         let mut annotations = vec![];

@@ -481,6 +481,10 @@ pub(super) fn encode_value(
                     && let Some(outer) = &scope.enclosing
                 {
                     scope = classes.get(outer)?;
+                } else if qualifier.is_none()
+                    && let Some(found) = classes.imported_field(caller, name)?
+                {
+                    break found;
                 } else {
                     return Err(format!("unknown annotation constant {}.{name}", scope.name));
                 }

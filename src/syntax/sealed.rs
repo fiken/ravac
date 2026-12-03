@@ -13,8 +13,7 @@ impl Parser<'_> {
         } else if matches!(
             self.words.get(self.pos..self.pos + 3),
             Some([(i, "non"), (j, "-"), (k, "sealed")]) if *j == i + 3 && *k == j + 1
-        )
-        {
+        ) {
             self.pos += 3;
             Sealing::NonSealed
         } else {

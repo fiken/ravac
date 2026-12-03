@@ -1,5 +1,14 @@
 use super::*;
 
+pub(super) fn method_in_scope(method: &Method, declaring: &Class, receiver: &Class) -> bool {
+    declaring.name == receiver.name
+        || (method.flags & PRIVATE == 0
+            && !(declaring.flags & INTERFACE != 0 && method.flags & STATIC != 0)
+            && (method.flags & (PUBLIC | PROTECTED) != 0
+                || declaring.name.rsplit_once('/').map(|p| p.0)
+                    == receiver.name.rsplit_once('/').map(|p| p.0)))
+}
+
 pub(super) fn interfaces<'a>(
     class: &'a Class,
     supers: &[&'a Class],

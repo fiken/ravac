@@ -262,6 +262,32 @@ impl<'a> Classes<'a> {
         }
         Ok(found)
     }
+    pub fn imported_field<'b>(
+        &'b self,
+        caller: &Class,
+        name: &str,
+    ) -> Result<Option<(&'b Class, &'b Field)>> {
+        let package = caller.name.rsplit_once('/').map_or("", |p| p.0);
+        for owners in caller.imports.static_sources(name) {
+            let mut found: Option<(&Class, &Field)> = None;
+            for owner in owners {
+                if let Some(import) = self.find(owner)?
+                    && let Some((declaring, field)) = self.find_field(import, name)?
+                    && crate::syntax::statically_importable(field.flags, &declaring.name, package)
+                {
+                    if found.is_some_and(|(_, prior)| !std::ptr::eq(prior, field)) {
+                        return Err(format!("ambiguous static field import {name}"));
+                    }
+                    found = Some((import, field));
+                }
+            }
+            if found.is_some() {
+                return Ok(found);
+            }
+        }
+        Ok(None)
+    }
+
     pub fn superclasses(&self, name: &str) -> Result<Vec<&Class>> {
         let mut result = vec![];
         let mut seen = HashSet::from([name]);

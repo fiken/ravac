@@ -224,12 +224,25 @@ pub struct Lookup<'a> {
 #[derive(Clone, Default)]
 pub struct Imports {
     pub singles: HashMap<String, String>,
-    pub static_members: HashMap<String, String>,
+    static_members: HashMap<String, Vec<String>>,
+    static_wildcards: Vec<String>,
     packages: Vec<String>,
     lexical_owners: Vec<String>,
 }
 
+pub fn statically_importable(flags: u16, declaring: &str, package: &str) -> bool {
+    flags & STATIC != 0
+        && flags & PRIVATE == 0
+        && (flags & PUBLIC != 0 || declaring.rsplit_once('/').map_or("", |p| p.0) == package)
+}
+
 impl Imports {
+    pub fn static_sources(&self, name: &str) -> [&[String]; 2] {
+        [
+            self.static_members.get(name).map_or(&[], Vec::as_slice),
+            &self.static_wildcards,
+        ]
+    }
     fn import_type(&mut self, name: &str, binary: String) -> Result<()> {
         if let Some(previous) = self.singles.insert(name.to_owned(), binary.clone())
             && previous != binary
@@ -287,6 +300,17 @@ impl Imports {
                 || (lookup.flags)(&binary)?.is_some_and(|flags| flags & PUBLIC != 0)
             {
                 if found.as_ref().is_some_and(|prev| prev != &binary) {
+                    return Err(format!("ambiguous imported type {name}"));
+                }
+                found = Some(binary);
+            }
+        }
+        for owner in &self.static_wildcards {
+            if let Some(binary) = (lookup.member)(owner, name)?
+                && (lookup.flags)(&binary)?
+                    .is_some_and(|flags| statically_importable(flags, &binary, package))
+            {
+                if found.as_ref().is_some_and(|n| *n != binary) {
                     return Err(format!("ambiguous imported type {name}"));
                 }
                 found = Some(binary);
@@ -1054,6 +1078,17 @@ impl<'a> Parser<'a> {
         self.imports
             .resolve(self.package.trim_end_matches('/'), name, self.lookup)
     }
+    fn static_import_type(&self, name: &str) -> Result<String> {
+        let owner = Imports::binary_name(name, self.lookup)?;
+        let package = self.package.trim_end_matches('/');
+        if let Some(flags) = (self.lookup.flags)(&owner)?
+            && (flags & PRIVATE != 0
+                || flags & PUBLIC == 0 && owner.rsplit_once('/').map_or("", |p| p.0) != package)
+        {
+            return Err(format!("inaccessible static import from {owner}"));
+        }
+        Ok(owner)
+    }
     fn import_declarations(&mut self) -> Result<Option<usize>> {
         let annotated_package = if self.peek() == "@" {
             self.words.iter().position(|(_, word)| *word == "package")
@@ -1089,27 +1124,27 @@ impl<'a> Parser<'a> {
             self.need(";")?;
             if is_static {
                 if wildcard {
-                    return Err("static wildcard imports are unsupported".into());
+                    let owner = self.static_import_type(&name)?;
+                    if !self.imports.static_wildcards.contains(&owner) {
+                        self.imports.static_wildcards.push(owner);
+                    }
+                    continue;
                 }
                 let (owner, member) = name.rsplit_once('/').ok_or("expected a static member")?;
-                let owner = Imports::binary_name(owner, self.lookup)?;
+                let owner = self.static_import_type(owner)?;
                 if let Some(binary) = (self.lookup.member)(&owner, member)?
                     && let Some(flags) = (self.lookup.flags)(&binary)?
-                    && flags & STATIC != 0
-                    && flags & PRIVATE == 0
-                    && (flags & PUBLIC != 0
-                        || self.package.trim_end_matches('/')
-                            == binary.rsplit_once('/').map_or("", |p| p.0))
+                    && statically_importable(flags, &binary, self.package.trim_end_matches('/'))
                 {
                     self.imports.import_type(member, binary)?;
                 }
-                if let Some(previous) = self
+                let owners = self
                     .imports
                     .static_members
-                    .insert(member.into(), owner.clone())
-                    && previous != owner
-                {
-                    return Err(format!("conflicting static imports for {member}"));
+                    .entry(member.into())
+                    .or_default();
+                if !owners.contains(&owner) {
+                    owners.push(owner);
                 }
                 continue;
             }

@@ -162,10 +162,16 @@ impl<'a> Context<'a, '_> {
         Ok(())
     }
 
-    pub(super) fn implicit_method_owner(&self, name: &str) -> Result<&'a Class> {
+    pub(super) fn lexical_method_owner(&self, name: &str) -> Result<Option<&'a Class>> {
         let mut scope = self.class;
-        if scope.enclosing.is_none() && !scope.imports.static_members.contains_key(name) {
-            return Ok(scope);
+        if scope.enclosing.is_none()
+            && scope
+                .imports
+                .static_sources(name)
+                .iter()
+                .all(|s| s.is_empty())
+        {
+            return Ok(Some(scope));
         }
         loop {
             let parents = self.classes.superclasses(&scope.name)?;
@@ -173,21 +179,19 @@ impl<'a> Context<'a, '_> {
             if std::iter::once(scope)
                 .chain(parents)
                 .chain(interfaces)
-                .any(|c| {
-                    c.methods
+                .chain(self.classes.find("java/lang/Object")?)
+                .any(|owner| {
+                    owner
+                        .methods
                         .iter()
-                        .any(|m| m.name == name && (m.flags & PRIVATE == 0 || c.name == scope.name))
+                        .any(|m| m.name == name && hierarchy::method_in_scope(m, owner, scope))
                 })
             {
-                return Ok(scope);
+                return Ok(Some(scope));
             }
             let Some(outer) = &scope.enclosing else { break };
             scope = self.classes.get(outer)?;
         }
-        if let Some(owner) = self.class.imports.static_members.get(name) {
-            self.classes.get(owner)
-        } else {
-            Ok(self.class)
-        }
+        Ok(None)
     }
 }

@@ -5,6 +5,7 @@ pub(super) struct Candidate<'a> {
     pub(super) explicit: bool,
     pub(super) inferred_exceptions: Option<Vec<String>>,
     pub(super) owner: &'a Class,
+    pub(super) qualifier: &'a Class,
     pub(super) params: Vec<Type>,
     pub(super) result: Type,
     pub(super) boxed_target: Option<(Vec<Type>, Type)>,
@@ -33,6 +34,38 @@ impl<'a> std::ops::Deref for Candidate<'a> {
 }
 
 impl<'a> Context<'a, '_> {
+    pub(super) fn imported_methods(&self, name: &str, arity: usize) -> Result<Vec<Candidate<'a>>> {
+        let package = self.class.name.rsplit_once('/').map_or("", |p| p.0);
+        for owners in self.class.imports.static_sources(name) {
+            let mut methods: Vec<Candidate<'a>> = vec![];
+            let mut found_name = false;
+            for import in owners {
+                let Some(owner) = self.classes.find(import)? else {
+                    continue;
+                };
+                let supers = self.classes.superclasses(&owner.name)?;
+                found_name |= std::iter::once(owner).chain(supers).any(|c| {
+                    c.methods
+                        .iter()
+                        .any(|m| m.name == name && statically_importable(m.flags, &c.name, package))
+                });
+                for m in self.lookup_candidates(owner, None, name, arity)? {
+                    if statically_importable(m.flags, &m.owner.name, package)
+                        && !methods
+                            .iter()
+                            .any(|other| std::ptr::eq(other.method, m.method))
+                    {
+                        methods.push(m);
+                    }
+                }
+            }
+            if found_name {
+                return Ok(methods);
+            }
+        }
+        Ok(vec![])
+    }
+
     pub(super) fn candidates(
         &self,
         owner: &'a Class,
@@ -78,13 +111,7 @@ impl<'a> Context<'a, '_> {
                 {
                     continue;
                 }
-                if declaring.name != owner.name
-                    && (method.flags & PRIVATE != 0
-                        || (declaring.flags & INTERFACE != 0 && method.flags & STATIC != 0)
-                        || (method.flags & (PUBLIC | PROTECTED) == 0
-                            && declaring.name.rsplit_once('/').map(|p| p.0)
-                                != owner.name.rsplit_once('/').map(|p| p.0)))
-                {
+                if !hierarchy::method_in_scope(method, declaring, owner) {
                     continue;
                 }
                 let signature: Vec<_> = method.params.iter().map(|(_, t)| t.descriptor()).collect();
@@ -117,6 +144,7 @@ impl<'a> Context<'a, '_> {
                         inferred_exceptions: None,
                         explicit: false,
                         owner: declaring,
+                        qualifier: owner,
                         method,
                         params,
                         result,
