@@ -1616,6 +1616,47 @@ fn character_and_numeric_casts_match_javac() {
 }
 
 #[test]
+fn primitive_casts_unbox_references_and_check_widening() {
+    let src = r#"package demo; class Main {
+        static <T extends Integer> long widen(T value) { return (long) value; }
+        public static void main(String[] args) {
+            Integer i = 42;
+            Number n = 11L;
+            Object c = 'x';
+            System.out.println((double) i);
+            System.out.println(widen(i));
+            System.out.println((long) n);
+            System.out.println((char) c);
+            try { System.out.println((int) n); }
+            catch (ClassCastException e) { System.out.println("cast"); }
+            c = null;
+            try { System.out.println((byte) c); }
+            catch (NullPointerException e) { System.out.println("null"); }
+        }
+    }"#;
+    assert_eq!(
+        compare_program("unbox-casts", src),
+        b"42.0\n42\n11\nx\ncast\nnull\n"
+    );
+
+    let workspace = Workspace::new("invalid-unbox-casts");
+    let file = workspace.0.join("Bad.java");
+    for (from, to) in [("Integer", "byte"), ("Number", "char"), ("Boolean", "int")] {
+        let src = format!("class Bad {{ {to} cast({from} v) {{ return ({to}) v; }} }}");
+        fs::write(&file, &src).unwrap();
+        for mut compiler in [jdk("javac"), Command::new(env!("CARGO_BIN_EXE_ravac"))] {
+            let result = compiler
+                .arg("-d")
+                .arg(&workspace.0)
+                .arg(&file)
+                .output()
+                .unwrap();
+            assert!(!result.status.success(), "{compiler:?} accepted {src}");
+        }
+    }
+}
+
+#[test]
 fn generic_methods_preserve_annotation_targets_for_java_clients() {
     let w = Workspace::new("generic-annotation-targets");
     let ann = w.0.join("Mark.java");

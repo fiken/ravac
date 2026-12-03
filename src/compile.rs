@@ -1529,26 +1529,22 @@ impl<'a, 'p> Context<'a, 'p> {
                     vec![argument],
                 ))
             }
-            Expr::ReferenceCast(Type::Boolean, value) => {
+            Expr::ReferenceCast(ty, value) if ty.numeric() || *ty == Type::Boolean => {
                 let from = self.expr(value)?;
-                let boxed = Type::Object("java/lang/Boolean".into());
-                if from == Type::Boolean || from == boxed {
-                    self.convert(&from, &Type::Boolean)?;
-                } else if from != Type::Null && reference_cast(self.classes, &from, &boxed)? {
-                    self.checkcast(&boxed)?;
-                    self.convert(&boxed, &Type::Boolean)?;
+                if from.numeric() && ty.numeric() {
+                    self.convert_numeric(&from, ty);
+                    self.narrow_integer(ty);
+                } else if from == *ty || conversions::unboxed(&from.erased()).is_some() {
+                    self.convert(&from.erased(), ty)?;
                 } else {
-                    return Err(format!("invalid cast from {from:?} to boolean"));
+                    let (name, _) = conversions::wrapper(ty).unwrap();
+                    let boxed = Type::Object(name.into());
+                    if from == Type::Null || !reference_cast(self.classes, &from, &boxed)? {
+                        return Err(format!("invalid cast from {from:?} to {ty:?}"));
+                    }
+                    self.checkcast(&boxed)?;
+                    self.convert(&boxed, ty)?;
                 }
-                Ok(Type::Boolean)
-            }
-            Expr::ReferenceCast(ty, value) if ty.numeric() => {
-                let from = self.expr(value)?;
-                if !from.numeric() {
-                    return Err("numeric cast requires a number".into());
-                }
-                self.convert_numeric(&from, ty);
-                self.narrow_integer(ty);
                 Ok(ty.clone())
             }
             Expr::ReferenceCast(ty, value) => {
