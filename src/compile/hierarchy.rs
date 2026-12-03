@@ -136,6 +136,14 @@ fn inherited_default(
     Ok(count == 1)
 }
 
+fn return_substitutable(classes: &Classes<'_>, actual: &Type, required: &Type) -> Result<bool> {
+    Ok(actual == required
+        || actual.reference()
+            && required.reference()
+            && (assignable(classes, actual, required)?
+                || conversions::unchecked_conversion(classes, actual, required)?))
+}
+
 fn inherited_implementation<'a>(
     class: &Class,
     interface: &Class,
@@ -164,7 +172,7 @@ fn inherited_implementation<'a>(
             let (inputs, output) = types(parent, candidate)?;
             if inputs == params {
                 return Ok((candidate.flags & (PUBLIC | ABSTRACT) == PUBLIC
-                    && assignable(classes, &output, &result)?)
+                    && return_substitutable(classes, &output, &result)?)
                 .then_some(candidate));
             }
         }
@@ -192,7 +200,7 @@ fn inherited_bridge(
             if m.name == required.name
                 && m.flags & (ABSTRACT | PRIVATE | STATIC) == 0
                 && m.params.iter().map(|(_, t)| t).eq(&params)
-                && assignable(classes, &m.ret, &ret)?
+                && return_substitutable(classes, &m.ret, &ret)?
             {
                 return Ok(true);
             }
@@ -243,11 +251,7 @@ pub(super) fn overrides(
             if prior.flags & FINAL != 0 {
                 return Err(format!("cannot override final method {}", prior.name));
             }
-            if ret != method.ret
-                && !(ret.reference()
-                    && method.ret.reference()
-                    && assignable(classes, &method.ret, &ret)?)
-            {
+            if !return_substitutable(classes, &method.ret, &ret)? {
                 return Err(format!(
                     "incompatible override return type for {}",
                     method.name

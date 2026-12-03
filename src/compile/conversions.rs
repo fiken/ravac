@@ -31,6 +31,19 @@ pub(super) fn unboxed(ty: &Type) -> Option<Type> {
     }
 }
 
+pub(super) fn unchecked_conversion(classes: &Classes<'_>, from: &Type, to: &Type) -> Result<bool> {
+    match (from, to) {
+        (Type::Array(a), Type::Array(b)) => unchecked_conversion(classes, a, b),
+        (_, Type::Parameterized(name, args)) if args.iter().any(|t| *t != Type::Wildcard) => {
+            Ok(matches!(
+                generics::as_super(classes, from, name)?,
+                Some(Type::Object(_))
+            ))
+        }
+        _ => Ok(false),
+    }
+}
+
 impl Context<'_, '_> {
     fn int_constant_fits(&self, expr: &Expr, ty: &Type) -> Result<bool> {
         if !matches!(ty, Type::Byte | Type::Short | Type::Char) {
@@ -114,7 +127,7 @@ impl Context<'_, '_> {
     }
 
     pub(super) fn convertible(&self, from: &Type, to: &Type, loose: bool) -> Result<bool> {
-        if assignable(self.classes, from, to)? {
+        if assignable(self.classes, from, to)? || unchecked_conversion(self.classes, from, to)? {
             return Ok(true);
         }
         if loose {

@@ -1033,6 +1033,11 @@ impl<'a, 'p> Context<'a, 'p> {
         };
         let call = self.select(owner, receiver_type.as_ref(), &mut candidates, args)?;
         let method = call.method;
+        let result = if call.unchecked_inference {
+            method.ret.erased()
+        } else {
+            method.result.clone().read_type()
+        };
         let is_static = method.flags & STATIC != 0;
         match (has_instance, is_static) {
             (Some(false), false) => return Err(format!("'{name}' needs an instance")),
@@ -1113,7 +1118,6 @@ impl<'a, 'p> Context<'a, 'p> {
                 delta,
             );
         }
-        let result = method.result.clone().read_type();
         if result.descriptor() != method.ret.descriptor() {
             self.checkcast(&result)?;
         }

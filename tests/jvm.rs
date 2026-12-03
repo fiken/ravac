@@ -3692,3 +3692,53 @@ fn record_varargs_match_javac() {
         }
     }
 }
+
+#[test]
+fn raw_supertypes_allow_unchecked_conversions() {
+    let source = r#"package demo;
+        import java.util.*;
+        interface Source { List<String> items(); }
+        class Parent { public List items() { return List.of("inherited"); } }
+        class Inherited extends Parent implements Source {}
+        class Direct implements Source { public List items() { return List.of("direct"); } }
+        class Names<T> extends ArrayList<String> {}
+        class Main {
+            static int size(List<Integer> values) { return values.size(); }
+            static <T> T first(List<T> values) { return values.get(0); }
+            public static void main(String[] args) {
+                Source a = new Inherited(), b = new Direct();
+                System.out.println(a.items().get(0) + b.items().get(0));
+                Names raw = new Names();
+                List<Integer> numbers = raw;
+                System.out.println(size(raw) + numbers.size());
+                List data = List.of("typed");
+                System.out.println(Main.<String>first(data));
+                List[] arrays = new List[]{data};
+                List<String>[] typed = arrays;
+                System.out.println(typed[0].get(0));
+            }
+        }"#;
+    assert_eq!(
+        compare_program("unchecked-raw", source),
+        b"inheriteddirect\n0\ntyped\ntyped\n"
+    );
+
+    let workspace = Workspace::new("invalid-raw");
+    let file = workspace.0.join("Invalid.java");
+    for body in [
+        "List<Integer> bad(List<String> x) { return x; }",
+        "List<Integer> bad(Object x) { return x; }",
+        "List<List<Integer>> bad(List<List> x) { return x; }",
+        "static <T> T first(List<T> x) { return x.get(0); } String bad(List x) { return first(x); }",
+    ] {
+        fs::write(
+            &file,
+            format!("import java.util.*; class Invalid {{ {body} }}"),
+        )
+        .unwrap();
+        for mut cmd in [jdk("javac"), Command::new(env!("CARGO_BIN_EXE_ravac"))] {
+            let out = cmd.arg("-d").arg(&workspace.0).arg(&file).output().unwrap();
+            assert!(!out.status.success(), "{body}");
+        }
+    }
+}

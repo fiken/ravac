@@ -73,7 +73,11 @@ pub(super) fn as_super(classes: &Classes<'_>, actual: &Type, target: &str) -> Re
         let vars = bindings(class, &t);
         let mut sig = class.signature.as_deref().unwrap_or("");
         if sig.starts_with('<') {
-            sig = formals(sig).map_or("", |(_, tail)| tail);
+            sig = if matches!(t, Type::Object(_)) {
+                ""
+            } else {
+                formals(sig).map_or("", |(_, tail)| tail)
+            };
         }
         let mut parents = HashMap::new();
         while let Some(parent) = ty(&mut sig, &vars) {

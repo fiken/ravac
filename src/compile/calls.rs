@@ -11,6 +11,7 @@ pub(super) struct Candidate<'a> {
 
 pub(super) struct SelectedCall<'m, 'a> {
     pub(super) method: &'m Candidate<'a>,
+    pub(super) unchecked_inference: bool,
     actual: Vec<Type>,
     code: Vec<Code>,
     expand: bool,
@@ -311,26 +312,45 @@ impl<'a> Context<'a, '_> {
                         }
                     }
                 }
-                if specific && best.replace(*method).is_some() {
+                if specific && best.replace((*method, types)).is_some() {
                     return Err(format!(
                         "ambiguous overload of '{}.{}'",
                         owner.name, method.name
                     ));
                 }
             }
-            let selected = best.ok_or_else(|| {
+            let (selected, params) = best.ok_or_else(|| {
                 format!("ambiguous overload of '{}.{}'", owner.name, methods[0].name)
             })?;
-            for exception in selected
-                .inferred_exceptions
-                .as_ref()
-                .unwrap_or(&selected.exceptions)
+            let mut unchecked_inference = false;
+            if !selected.explicit
+                && selected
+                    .binary_signature
+                    .as_ref()
+                    .is_some_and(|s| s.starts_with('<'))
             {
+                for (from, to) in actual.iter().zip(params) {
+                    if conversions::unchecked_conversion(self.classes, from, to)? {
+                        unchecked_inference = true;
+                        break;
+                    }
+                }
+            }
+            let exceptions = if unchecked_inference {
+                &selected.exceptions
+            } else {
+                selected
+                    .inferred_exceptions
+                    .as_ref()
+                    .unwrap_or(&selected.exceptions)
+            };
+            for exception in exceptions {
                 self.check_exception(exception)?;
             }
             self.access(selected.owner, selected.flags, &selected.name)?;
             return Ok(SelectedCall {
                 method: selected,
+                unchecked_inference,
                 actual,
                 code,
                 expand,
