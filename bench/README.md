@@ -63,11 +63,15 @@ Adapteren sender jtregs kildefiler, kildesøkestier og kompilatorflagg til ravac
 
 Resultatmappen inneholder `report/html/report.html`, `report/text/summary.txt`, en `.jtr` per test i `work/`, adapterens kallogg `calls.jsonl` og `summary.json`. Feltet `with_ravac_call` teller tester med minst ett registrert ravac-kall per utfall. Jtreg returnerer en feilkode når testsuiten har avvik. Bruk `--run-ignored` for å kjøre tester merket `@ignore`.
 
-Den 3. desember 2026 kjørte jtreg 3 756 tester med ravac `a60537c`. 2 542 bestod, 902 fikk `Failed` og 312 fikk `Error`. Alle 2 532 som bestod med `e7914e2`, bestod igjen. Av 3 733 tester med registrert ravac-kall bestod 2 528. 527 tester hadde avvik fra forventet diagnostikk, 303 stoppet med kommandolinjefeil og ni var merket `@ignore`. Ved separat kjøring av de ni ignorerte testene bestod én, sju fikk `Failed` og én fikk `Error`. [Maskinlesbart resultat](openjdk-21-javac.json)
+Den 3. desember 2026 kjørte jtreg 3 756 tester med ravac `39b7736`. 2 550 bestod, 897 fikk `Failed` og 309 fikk `Error`. Alle 2 542 som bestod forrige gang, bestod igjen. Av 3 732 tester med registrert ravac-kall bestod 2 535. 523 tester ga annen diagnostikk enn forventet. Av de 309 med `Error` stoppet 300 med kommandolinjefeil og ni var merket `@ignore`. Ved separat kjøring av de ni bestod én, sju fikk `Failed` og én fikk `Error`. [Maskinlesbart resultat](openjdk-21-javac.json)
+
+Med `39b7736` varsler ravac om en tabell eller `null` som siste argument i et varargs-kall når argumentet også kan tolkes som ett element. `VarargsWarn` skiller et slikt kall til `invokeWithArguments` fra kall til de signaturpolymorfe metodene. `ErroneousParameters` får alle fem forventede feil med kildeposisjon. I 150 direkte sammenligninger av kall, parameterdeklarasjoner og varselflagg ga ravac og javac 21 samme diagnostikk og avslutningskode.
+
+Med `a60537c` bestod 2 542 tester, 902 fikk `Failed` og 312 fikk `Error`. Alle 2 532 som bestod med `e7914e2`, bestod igjen.
 
 Med `a60537c` gir ravac og javac 21 samme diagnostikk i 43 sammenligninger av overflødige casts. Dette dekker blant annet annoterte typer, jokertegn, nestede casts og konstante felt. I 22 eksempler med `MethodHandle` og `VarHandle` fikk kallene identiske JVM-metodesignaturer. Et program med primitiv returverdi, referanseretur, `void` og betingede argumenter ga samme utskrift med JVM-verifisering.
 
-`TestCP` kontrollerer signaturene i de genererte klassefilene. `MultiReleaseJarAwareSJFM` bruker et metodehåndtak ved kjøring. `meth/VarargsWarn` mangler fortsatt varselet for et vanlig kall til `invokeWithArguments` med `Integer[]`.
+`TestCP` kontrollerer signaturene i de genererte klassefilene. `MultiReleaseJarAwareSJFM` bruker et metodehåndtak ved kjøring. `a60537c` manglet varselet i `meth/VarargsWarn` for et vanlig kall til `invokeWithArguments` med `Integer[]`.
 
 Med `e7914e2` bestod 2 532 tester, 904 fikk `Failed` og 320 fikk `Error`.
 
