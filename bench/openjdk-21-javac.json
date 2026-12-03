@@ -2,22 +2,22 @@
   "jtreg_sha256": "3067b5c4732e494675a086e510aefb7e7cc5c176c9bc2d3db863f75ceb0c0a0d",
   "openjdk_revision": "890adb6410dab4606a4f26a942aed02fb2f55387",
   "outcomes": {
-    "Error": 325,
+    "Error": 321,
     "Failed": 934,
-    "Passed": 2497
+    "Passed": 2501
   },
-  "ravac_sha256": "dbdb5e72009608cf9bd2f2c7c1119d98dbbd491b57409623e1010623827728de",
+  "ravac_sha256": "4594e2fbe3592734a34a81e27e843f624140641d81c8c5f9e46254de44599576",
   "reasons": {
     "Compilation failed": 245,
-    "Compilation failed as expected": 418,
+    "Compilation failed as expected": 419,
     "Compilation passed unexpectedly": 84,
-    "Compilation successful": 793,
+    "Compilation successful": 794,
     "Execution failed": 57,
     "Execution failed as expected": 3,
-    "Execution successful": 1283,
+    "Execution successful": 1285,
     "Output does not match reference file": 548,
     "Test ignored": 9,
-    "command line error (exit code 2)": 316
+    "command line error (exit code 2)": 312
   },
   "tests": 3756
 }

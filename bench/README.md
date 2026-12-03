@@ -63,7 +63,13 @@ Adapteren sender jtregs kildefiler, kildesøkestier og kompilatorflagg til ravac
 
 Resultatmappen inneholder `report/html/report.html`, `report/text/summary.txt`, en `.jtr` per test i `work/`, adapterens kallogg `calls.jsonl` og `summary.json`. Jtreg returnerer en feilkode når testsuiten har avvik.
 
-Den 3. desember 2026 kjørte jtreg 3 756 tester med ravac `cdaac02`. 2 497 bestod, 934 fikk `Failed` og 325 fikk `Error`. Adapteren registrerte ravac-kall for 3 732 tester, hvorav 2 482 bestod. 548 tester hadde avvik fra forventet diagnostikk, 316 stoppet med kommandolinjefeil og ni var merket `@ignore`. [Maskinlesbart resultat](openjdk-21-javac.json)
+Den 3. desember 2026 kjørte jtreg 3 756 tester med ravac `3ba7468`. 2 501 bestod, 934 fikk `Failed` og 321 fikk `Error`. Adapteren registrerte ravac-kall for 3 732 tester, hvorav 2 486 bestod. 548 tester hadde avvik fra forventet diagnostikk, 312 stoppet med kommandolinjefeil og ni var merket `@ignore`. [Maskinlesbart resultat](openjdk-21-javac.json)
+
+Fire tester som stoppet på `-encoding`, består nå. `TextBlockLang` og `T6306137` kompilerer og kjører. `TestFilerConstraints` fullfører annotasjonsbehandlingen med ISO-8859-1. `Unmappable` får forventet diagnostikk for en ugyldig ASCII-byte. Alle de 2 497 som bestod med `cdaac02`, bestod igjen.
+
+Ravac og javac 21 ga samme utfall og diagnostikk i 149 sammenligninger av kildekoding. 17 kombinasjoner av tegnsett, aliaser og byteordning ga samme utskrift på JVM-en. Begge kompilerte en Windows-1252-kilde fra en annotasjonsprosessor. Ved både ugyldige byte og syntaksfeil i samme fil kan javac gi flere feilmeldinger enn ravac.
+
+Med `cdaac02` bestod 2 497 tester, 934 fikk `Failed` og 325 fikk `Error`.
 
 Alle de 2 487 som bestod med `ea16871`, bestod igjen. Seks ugyldige programmer får nå forventet avslag, og fire tester får riktig diagnostikk. Endringen dekker blant annet parenteser rundt en hel setning som `(f());`, tilordninger i betingede uttrykk og lambdauttrykk med returtype `void`. Et metodekall med parenteser rundt mottakeren, som `(obj).f();`, er fortsatt gyldig.
 
