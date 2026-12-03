@@ -63,7 +63,11 @@ Adapteren sender jtregs kildefiler, kildesøkestier og kompilatorflagg til ravac
 
 Resultatmappen inneholder `report/html/report.html`, `report/text/summary.txt`, en `.jtr` per test i `work/`, adapterens kallogg `calls.jsonl` og `summary.json`. Jtreg returnerer en feilkode når testsuiten har avvik.
 
-Den 3. desember 2026 kjørte jtreg 3 756 tester med ravac `fe4ddbb`. 2 165 bestod, 1 091 fikk `Failed` og 500 fikk `Error`. Adapteren registrerte ravac-kall for 3 732 tester. 624 tester hadde avvik fra forventet diagnostikk, 491 stoppet med kommandolinjefeil og ni var merket `@ignore`. [Maskinlesbart resultat](openjdk-21-javac.json)
+Den 3. desember 2026 kjørte jtreg 3 756 tester med ravac `756da40`. 2 171 bestod, 1 087 fikk `Failed` og 498 fikk `Error`. Adapteren registrerte ravac-kall for 3 733 tester. 621 tester hadde avvik fra forventet diagnostikk, 489 stoppet med kommandolinjefeil og ni var merket `@ignore`. [Maskinlesbart resultat](openjdk-21-javac.json)
+
+Seks flere tester bestod enn med `fe4ddbb`. Fem negative tester fikk forventet diagnostikk, blant annet `BadConstructorModifiers` og `AnnotationTypeElementModifiers` med `--release 16`. Ravac bygde også `T6397044` med en native-metode. Testen bruker deretter JDK-ens kompilator-API for å lese modifikatorer fra sin egen kildefil. Alle tidligere beståtte tester bestod igjen.
+
+Med `fe4ddbb` bestod 2 165 tester, 1 091 fikk `Failed` og 500 fikk `Error`.
 
 Alle de 2 125 som bestod med `8c54f26`, bestod igjen. 40 flere negative tester bestod. Ravac avviste sju programmer som tidligere ble godtatt, og ga forventet diagnostikk i de øvrige 33. I `annotations/repeatingAnnotations` bestod 47 av 49. De to gjenværende krever `--release 8` og `-processor`.
 
