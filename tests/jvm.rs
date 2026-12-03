@@ -5505,3 +5505,29 @@ fn overloads_prefer_a_value_lambda_when_its_inputs_match() {
         }
     }
 }
+
+#[test]
+fn increment_boxed_numbers_preserves_postfix_identity() {
+    let src = r#"package demo; class Main {
+        static Long field = 300L;
+        static int calls;
+        static int index() { calls++; return 0; }
+        public static void main(String[] args) {
+            Integer i = 1000;
+            Integer original = i;
+            Integer old = i++;
+            System.out.println(original == old);
+            System.out.println(i.intValue());
+            System.out.println((++field).longValue());
+            Byte[] bytes = {127};
+            System.out.println((++bytes[index()]).intValue());
+            System.out.println(calls);
+            Double n = null;
+            try { n--; } catch (NullPointerException e) { System.out.println(n == null); }
+        }
+    }"#;
+    assert_eq!(
+        compare_program("boxed-inc", src),
+        b"true\n1001\n301\n-128\n1\ntrue\n"
+    );
+}

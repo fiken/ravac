@@ -173,21 +173,24 @@ impl Context<'_, '_> {
 
     pub(super) fn increment(&mut self, place: &Expr, up: bool, prefix: bool) -> Result<Type> {
         let (target, ty) = self.update_target(place)?;
-        if !ty.numeric() {
+        let number = conversions::unboxed(&ty).unwrap_or_else(|| ty.clone());
+        if !number.numeric() {
             return Err("increment requires a numeric variable".into());
         }
         target.read(self, &ty, true)?;
         if !prefix {
             target.copy_result(self, &ty);
         }
-        match ty {
+        self.convert(&ty, &number)?;
+        match number {
             Type::Long => self.code.long(1, self.pool),
             Type::Float => self.code.float(1., self.pool),
             Type::Double => self.code.double(1., self.pool),
             _ => self.code.integer(1, self.pool),
         }
-        self.arithmetic(&ty, &ty, if up { 0x60 } else { 0x64 })?;
-        self.narrow_integer(&ty);
+        self.arithmetic(&number, &number, if up { 0x60 } else { 0x64 })?;
+        self.narrow_integer(&number);
+        self.convert(&number, &ty)?;
         if prefix {
             target.copy_result(self, &ty);
         }
