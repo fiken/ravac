@@ -10,8 +10,10 @@ pub fn resolve_constants<'a>(units: &'a [Class], classes: &Classes<'_>) -> Resul
     for class in units {
         let mut consider = |init, field: &'a Field, expr| {
             if field.flags & FINAL != 0
-                && (matches!(field.ty, Type::Int | Type::Boolean | Type::Long)
-                    || matches!(&field.ty, Type::Object(s) if s == STRING))
+                && (matches!(
+                    field.ty,
+                    Type::Int | Type::Byte | Type::Short | Type::Boolean | Type::Long
+                ) || matches!(&field.ty, Type::Object(s) if s == STRING))
             {
                 pending.push((class, init, field, expr));
             }
@@ -47,6 +49,9 @@ pub fn resolve_constants<'a>(units: &'a [Class], classes: &Classes<'_>) -> Resul
                 (Type::Long, Constant::Int(n)) => Literal::Long(n.into()),
                 (Type::Long, Constant::Long(n)) => Literal::Long(n),
                 (Type::Int, Constant::Int(n)) => Literal::Int(n),
+                (Type::Byte, Constant::Int(n)) if i8::try_from(n).is_ok() => Literal::Int(n),
+                (Type::Short, Constant::Int(n)) if i16::try_from(n).is_ok() => Literal::Int(n),
+                (Type::Byte | Type::Short, _) => continue,
                 (Type::Boolean, Constant::Bool(b)) => Literal::Int(i32::from(b)),
                 (Type::Object(s), Constant::Text(t)) if s == STRING => Literal::String(t),
                 _ => {

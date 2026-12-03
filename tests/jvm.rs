@@ -8739,3 +8739,68 @@ fn qualified_super_constructor_checks_the_receiver_before_evaluating_arguments()
         b"7\nrar\n"
     );
 }
+
+#[test]
+fn strictfp_diagnostics_match_javac() {
+    let w = Workspace::new("strictfp-lint");
+    let valid = r#"strictfp interface Example {
+    default strictfp void visible() {}
+    public @SuppressWarnings({"strictfp"}) default strictfp void quiet() {}
+    @SuppressWarnings("strictfp") strictfp class Nested { strictfp void quiet() {} }
+}"#;
+    let invalid = "abstract strictfp class Example { abstract strictfp void f(); strictfp int a; strictfp Example(){} }";
+    for (source, flags, ok) in [
+        (valid, &[][..], true),
+        (valid, &["-Werror"], false),
+        (valid, &["-Werror", "-Xlint:-strictfp"], true),
+        (
+            valid,
+            &["-Xlint:strictfp", "-Xlint:-strictfp", "-Werror"],
+            false,
+        ),
+        (invalid, &[], false),
+    ] {
+        fs::write(w.0.join("Example.java"), source).unwrap();
+        let run = |mut compiler: Command| {
+            compiler
+                .current_dir(&w.0)
+                .arg("-XDrawDiagnostics")
+                .args(flags)
+                .arg("Example.java")
+                .output()
+                .unwrap()
+        };
+        let reference = run(jdk("javac"));
+        let actual = run(Command::new(env!("CARGO_BIN_EXE_ravac")));
+        assert_eq!(reference.status.success(), ok);
+        assert_eq!(actual.status.success(), ok);
+        assert_eq!(
+            String::from_utf8_lossy(&actual.stderr),
+            String::from_utf8_lossy(&reference.stderr)
+        );
+    }
+}
+
+#[test]
+fn strict_methods_box_primitives_and_switch_on_narrow_constants() {
+    compare_program(
+        "strict-methods",
+        r#"package demo;
+        import java.lang.reflect.Modifier;
+        strictfp class Main {
+            static class Tags { static final byte FIRST = -2; static final short LAST = FIRST + 200; }
+            static strictfp Object value(short tag, char ch) {
+                switch (tag) {
+                    case Tags.FIRST: return (Character) ch;
+                    case Tags.LAST: return (Number) 200L;
+                    default: return null;
+                }
+            }
+            public static void main(String[] args) throws Exception {
+                System.out.println(value(Tags.FIRST, 'x'));
+                System.out.println(value(Tags.LAST, 'y'));
+                System.out.println(Modifier.isStrict(Main.class.getDeclaredMethod("value", short.class, char.class).getModifiers()));
+            }
+        }"#,
+    );
+}

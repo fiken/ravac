@@ -25,7 +25,7 @@ pub(super) struct SelectedCall<'m, 'a> {
 
 impl SelectedCall<'_, '_> {
     pub(super) fn report_warnings(&self, classes: &Classes<'_>, offset: usize) {
-        use crate::lint::{Unchecked, Warning};
+        use crate::lint::{Warning, WarningKind};
         let method = self.method;
         if method.raw_receiver
             && let Some(sig) = &method.binary_signature
@@ -34,7 +34,7 @@ impl SelectedCall<'_, '_> {
         {
             classes.warnings.borrow_mut().push(Warning {
                 offset,
-                kind: Unchecked::RawCall {
+                kind: WarningKind::RawCall {
                     owner: method.owner.name.clone(),
                     name: method.name.clone(),
                     formals,
@@ -52,7 +52,7 @@ impl SelectedCall<'_, '_> {
         {
             classes.warnings.borrow_mut().push(Warning {
                 offset,
-                kind: Unchecked::Array(array.clone()),
+                kind: WarningKind::Array(array.clone()),
             });
         }
     }

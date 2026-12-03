@@ -1,5 +1,9 @@
 use super::{Expr, Result};
 
+pub(super) fn is_literal(text: &str) -> bool {
+    matches!(text.as_bytes(), [b'0'..=b'9', ..] | [b'.', b'0'..=b'9', ..])
+}
+
 pub(super) fn length(s: &str) -> usize {
     let b = s.as_bytes();
     if matches!(b.get(..2), Some([b'0', b'x' | b'X' | b'b' | b'B'])) {

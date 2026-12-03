@@ -261,6 +261,7 @@ pub const STATIC: u16 = 8;
 pub const FINAL: u16 = 16;
 pub const INTERFACE: u16 = 0x0200;
 pub const ABSTRACT: u16 = 0x0400;
+const STRICTFP: u16 = 0x0800;
 const VOLATILE: u16 = 0x0040;
 const TRANSIENT: u16 = 0x0080;
 pub const VARARGS: u16 = 0x0080;
@@ -1674,6 +1675,13 @@ impl<'a> Parser<'a> {
         sealed::infer_permits(&mut result)?;
         Ok(result)
     }
+    fn strictfp_warning(&mut self, offset: usize) {
+        self.warnings.events.push(crate::lint::Warning {
+            offset,
+            kind: crate::lint::WarningKind::Strictfp,
+        });
+    }
+
     fn top_level_type(&mut self) -> Result<Class> {
         let mut annotations = vec![];
         let mut flags = 0;
@@ -1684,12 +1692,15 @@ impl<'a> Parser<'a> {
                 continue;
             }
             let flag = match self.peek() {
-                "abstract" => 0x0400,
+                "abstract" => ABSTRACT,
+                "strictfp" => STRICTFP,
                 "public" => PUBLIC,
                 "final" => FINAL,
                 _ => break,
             };
-            if flags & flag != 0 || (flag != PUBLIC && flags & (0x0400 | FINAL) != 0) {
+            if flags & flag != 0
+                || (flag & (ABSTRACT | FINAL) != 0 && flags & (ABSTRACT | FINAL) != 0)
+            {
                 return Err("conflicting class modifiers".into());
             }
             self.pos += 1;
@@ -1733,6 +1744,10 @@ impl<'a> Parser<'a> {
         } else {
             None
         };
+        if flags & STRICTFP != 0 {
+            self.strictfp_warning(self.words[self.pos].0);
+            flags &= !STRICTFP;
+        }
         let is_interface = self.take("interface");
         let is_enum = !is_interface && self.take("enum");
         let is_record = !is_interface && !is_enum && self.take("record");
@@ -1939,7 +1954,10 @@ impl<'a> Parser<'a> {
     }
 
     fn members(&mut self, mut class: Class, simple: &str) -> Result<Class> {
-        let class_start = self.words[self.pos].0;
+        let class_start = class
+            .hierarchy_sites
+            .as_ref()
+            .map_or(self.words[self.pos].0, |sites| sites.declaration);
         if class.local.is_some() || class.anonymous.is_some() {
             (self.index_local)(&class);
         }
@@ -1975,21 +1993,12 @@ impl<'a> Parser<'a> {
                 continue;
             }
             self.type_variables.clone_from(&class_variables);
-            let mut annotations = self.annotations()?;
-            let override_method = annotations.iter().any(|a| a.name == "java/lang/Override");
-            if override_method {
-                if annotations
-                    .iter()
-                    .any(|a| a.name == "java/lang/Override" && !a.values.is_empty())
-                {
-                    return Err("@Override has no elements".into());
-                }
-                annotations.retain(|a| a.name != "java/lang/Override");
-            }
+            let mut annotations = vec![];
             let mut flags = 0;
             let mut default_method = false;
             let mut sealing = Sealing::Open;
             loop {
+                annotations.extend(self.annotations()?);
                 if self.sealing_modifier(&mut sealing)? {
                     continue;
                 }
@@ -2007,6 +2016,7 @@ impl<'a> Parser<'a> {
                     "abstract" => ABSTRACT,
                     "static" => STATIC,
                     "synchronized" => 0x20,
+                    "strictfp" => STRICTFP,
                     "transient" => TRANSIENT,
                     "volatile" => VOLATILE,
                     "final" => FINAL,
@@ -2020,6 +2030,16 @@ impl<'a> Parser<'a> {
                 }
                 flags |= flag;
                 self.pos += 1;
+            }
+            let override_method = annotations.iter().any(|a| a.name == "java/lang/Override");
+            if override_method {
+                if annotations
+                    .iter()
+                    .any(|a| a.name == "java/lang/Override" && !a.values.is_empty())
+                {
+                    return Err("@Override has no elements".into());
+                }
+                annotations.retain(|a| a.name != "java/lang/Override");
             }
             self.parameterized_context = parameterized && flags & STATIC == 0;
             if self.peek() == "{"
@@ -2040,7 +2060,6 @@ impl<'a> Parser<'a> {
                 }
                 continue;
             }
-            annotations.extend(self.annotations()?);
             if flags & 0x20 != 0
                 && (is_interface
                     || matches!(self.peek(), "class" | "interface" | "record" | "enum")
@@ -2105,7 +2124,27 @@ impl<'a> Parser<'a> {
                 (ty, self.name()?)
             };
             let name_offset = self.words[self.pos - 1].0;
-            if matches!(self.peek(), ";" | "=" | "," | "[" | "@") {
+            let field = matches!(self.peek(), ";" | "=" | "," | "[" | "@");
+            if flags & STRICTFP != 0 {
+                flags &= !STRICTFP;
+                if !field {
+                    self.strictfp_warning(name_offset);
+                }
+                let error = if flags & ABSTRACT != 0 {
+                    Some(DeclarationError::AbstractStrictfp)
+                } else if field
+                    || constructor
+                    || (is_interface && !default_method && flags & (STATIC | PRIVATE) == 0)
+                {
+                    Some(DeclarationError::StrictfpNotAllowed)
+                } else {
+                    None
+                };
+                if let Some(error) = error {
+                    self.declaration_errors.push((name_offset, error));
+                }
+            }
+            if field {
                 if flags & (ABSTRACT | 0x20) != 0
                     || default_method
                     || flags & (FINAL | VOLATILE) == FINAL | VOLATILE
@@ -2336,7 +2375,7 @@ impl<'a> Parser<'a> {
             {
                 self.warnings.events.push(crate::lint::Warning {
                     offset,
-                    kind: crate::lint::Unchecked::Varargs((**element).clone()),
+                    kind: crate::lint::WarningKind::Varargs((**element).clone()),
                 });
             }
             class.methods.push(Method {
@@ -2444,23 +2483,30 @@ impl<'a> Parser<'a> {
         while !self.take("}") {
             let offset = self.words[self.pos].0;
             let mut annotations = self.annotations()?;
-            let flags = if self.take("final") {
-                FINAL
-            } else if self.take("abstract") {
-                ABSTRACT
-            } else {
-                0
-            };
-            if flags != 0 {
+            let mut flags = 0;
+            loop {
+                let flag = match self.peek() {
+                    "final" => FINAL,
+                    "abstract" => ABSTRACT,
+                    "strictfp" => STRICTFP,
+                    _ => break,
+                };
+                if flags & flag != 0
+                    || flag & (ABSTRACT | FINAL) != 0 && flags & (ABSTRACT | FINAL) != 0
+                {
+                    return Err("conflicting local modifiers".into());
+                }
+                flags |= flag;
+                self.pos += 1;
                 annotations.extend(self.annotations()?);
             }
             let local_record = matches!(self.words.get(self.pos..self.pos + 3),
                 Some([(_, "record"), (_, name), (_, "(" | "<")]) if type_identifier(name));
-            if self.peek() == "class" || local_record {
+            if matches!(self.peek(), "class" | "enum" | "interface") || local_record {
                 self.local_class(flags, annotations)?;
             } else if !annotations.is_empty() || flags != 0 {
-                if flags == ABSTRACT {
-                    return Err("abstract local variable".into());
+                if flags & (ABSTRACT | STRICTFP) != 0 {
+                    return Err("invalid local variable modifier".into());
                 }
                 let local = self
                     .local_after_modifiers(annotations, flags == FINAL)?
@@ -2504,7 +2550,7 @@ impl<'a> Parser<'a> {
             .push((simple.clone(), binary.clone()));
         let imports = self.imports.clone();
         let variables = self.type_variables.clone();
-        if self.peek() == "record" {
+        if matches!(self.peek(), "record" | "enum" | "interface") {
             flags |= STATIC;
             self.type_variables.clear();
         }
@@ -3039,7 +3085,9 @@ impl<'a> Parser<'a> {
                 )
                 || matches!(tail, [(_, "["), (_, "]"), ..])
                 || matches!(tail, [(_, ")"), (_, next), ..]
-                    if identifier(self.peek()) && (identifier(next) || matches!(*next, "(" | "new" | "this" | "super" | "null") || next.starts_with('"')));
+                    if identifier(self.peek()) && (identifier(next)
+                        || matches!(*next, "(" | "new" | "this" | "super" | "null" | "true" | "false" | "!" | "~")
+                        || next.starts_with(['"', char::from(39)]) || numbers::is_literal(next)));
             if is_cast {
                 let ty = self.ty()?;
                 self.need(")")?;
@@ -3128,13 +3176,7 @@ impl<'a> Parser<'a> {
         } else if self.take("this") {
             self.variable_use("this");
             Expr::This
-        } else if self
-            .peek()
-            .as_bytes()
-            .first()
-            .is_some_and(u8::is_ascii_digit)
-            || self.peek().starts_with('.') && self.peek().len() > 1
-        {
+        } else if numbers::is_literal(self.peek()) {
             let text = self.peek();
             self.pos += 1;
             numbers::literal(text)?

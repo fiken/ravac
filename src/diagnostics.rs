@@ -2,6 +2,8 @@ use crate::classpath::Classes;
 use crate::syntax::{CapturedType, Type};
 
 pub enum DeclarationError {
+    AbstractStrictfp,
+    StrictfpNotAllowed,
     Java21(&'static str, u8),
     CyclicBound(String),
     RepeatedInterface,
@@ -13,6 +15,14 @@ pub enum DeclarationError {
 impl DeclarationError {
     pub fn message(&self, raw: bool) -> String {
         match (self, raw) {
+            (Self::AbstractStrictfp, true) => {
+                "compiler.err.illegal.combination.of.modifiers: abstract, strictfp".into()
+            }
+            (Self::AbstractStrictfp, false) => "abstract and strictfp cannot be combined".into(),
+            (Self::StrictfpNotAllowed, true) => {
+                "compiler.err.mod.not.allowed.here: strictfp".into()
+            }
+            (Self::StrictfpNotAllowed, false) => "modifier strictfp not allowed here".into(),
             (Self::Java21(feature, release), true) => {
                 let suffix = if *feature == "case.null" {
                     ""

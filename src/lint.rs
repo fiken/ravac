@@ -10,16 +10,18 @@ use std::path::PathBuf;
 #[derive(Default)]
 pub(crate) struct Lint {
     pub unchecked: bool,
+    pub strictfp: Option<bool>,
     pub werror: bool,
     pub warning_count: usize,
 }
 
 pub(crate) struct Warning {
     pub offset: usize,
-    pub kind: Unchecked,
+    pub kind: WarningKind,
 }
 
-pub(crate) enum Unchecked {
+pub(crate) enum WarningKind {
+    Strictfp,
     Cast(Type, Type),
     Assignment(Type, Type),
     Varargs(Type),
@@ -35,34 +37,58 @@ pub(crate) enum Unchecked {
 #[derive(Default)]
 pub(crate) struct SourceWarnings {
     pub events: Vec<Warning>,
-    pub suppressed: Vec<Range<usize>>,
+    suppressed: Vec<(Range<usize>, Category)>,
 }
 
 impl SourceWarnings {
     pub fn scope(&mut self, annotations: &[Annotation], span: Range<usize>) {
-        if annotations.iter().any(|a| {
-            a.name == "java/lang/SuppressWarnings"
-                && a.values
-                    .iter()
-                    .any(|(key, value)| key == "value" && suppresses(value))
-        }) {
-            self.suppressed.push(span);
+        for a in annotations
+            .iter()
+            .filter(|a| a.name == "java/lang/SuppressWarnings")
+        {
+            for (_, value) in a.values.iter().filter(|(k, _)| k == "value") {
+                self.suppress(value, &span);
+            }
+        }
+    }
+
+    fn suppress(&mut self, value: &Value, span: &Range<usize>) {
+        match value {
+            Value::String(key) => {
+                let category = match key.as_str() {
+                    "unchecked" => Category::Unchecked,
+                    "strictfp" => Category::Strictfp,
+                    _ => return,
+                };
+                self.suppressed.push((span.clone(), category));
+            }
+            Value::Array(values) => {
+                for value in values {
+                    self.suppress(value, span);
+                }
+            }
+            _ => {}
         }
     }
 }
 
-fn suppresses(value: &Value) -> bool {
-    match value {
-        Value::String(word) => word == "unchecked",
-        Value::Array(values) => values.iter().any(suppresses),
-        _ => false,
-    }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Category {
+    Unchecked,
+    Strictfp,
 }
 
-impl Unchecked {
+impl WarningKind {
     fn message(&self, classes: &Classes<'_>, raw: bool) -> String {
         let mut printer = TypePrinter::new(classes);
         let (source, target, key, label) = match self {
+            Self::Strictfp => {
+                return if raw {
+                    "compiler.warn.strictfp".into()
+                } else {
+                    "warning: [strictfp] as of release 17, all floating-point expressions are evaluated strictly and 'strictfp' is not required".into()
+                };
+            }
             Self::Array(ty) => {
                 let ty = printer.print(ty);
                 return if raw {
@@ -137,19 +163,27 @@ impl Lint {
         let mut files = BTreeSet::new();
         let mut seen = HashSet::new();
         for (i, source) in sources.iter_mut().enumerate() {
-            if self.unchecked {
-                source.events.sort_by_key(|e| e.offset);
-            }
+            source.events.sort_by_key(|e| e.offset);
             for event in &source.events {
+                let category = if matches!(event.kind, WarningKind::Strictfp) {
+                    Category::Strictfp
+                } else {
+                    Category::Unchecked
+                };
                 if source
                     .suppressed
                     .iter()
-                    .any(|span| span.contains(&event.offset))
+                    .any(|(span, kind)| *kind == category && span.contains(&event.offset))
                 {
                     continue;
                 }
-                files.insert(i);
-                if self.unchecked {
+                if category == Category::Unchecked {
+                    files.insert(i);
+                }
+                if match category {
+                    Category::Unchecked => self.unchecked,
+                    Category::Strictfp => self.strictfp.unwrap_or(true),
+                } {
                     let path = &paths[i];
                     let name = if raw {
                         path.file_name().unwrap_or_default()

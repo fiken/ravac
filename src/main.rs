@@ -17,7 +17,7 @@ use std::{
 };
 use syntax::{Class, Result};
 
-const USAGE: &str = "usage: ravac [-g|-g:none|-g:lines,vars,source] [-Werror] [-Xlint:unchecked] [-parameters] [-XDrawDiagnostics] [-d directory] [-cp classpath] [--source-path path] [-implicit:none|class] [--add-modules modules] [--add-exports module/package=targets] [--system jdk-home | --release 17..21] Class.java [Other.java ...]";
+const USAGE: &str = "usage: ravac [-g|-g:none|-g:lines,vars,source] [-Werror] [-Xlint:unchecked] [-Xlint:-strictfp] [-parameters] [-XDrawDiagnostics] [-d directory] [-cp classpath] [--source-path path] [-implicit:none|class] [--add-modules modules] [--add-exports module/package=targets] [--system jdk-home | --release 17..21] Class.java [Other.java ...]";
 
 fn check_filename(path: &Path, class: &Class) -> Result<()> {
     if class.flags & syntax::PUBLIC != 0 || class.name.ends_with("/package-info") {
@@ -86,6 +86,8 @@ fn run() -> Result<ExitCode> {
             dest = args.next().ok_or(USAGE)?.into();
         } else if arg == "-Werror" {
             lint.werror = true;
+        } else if arg == "-Xlint:strictfp" || arg == "-Xlint:-strictfp" {
+            lint.strictfp = Some(lint.strictfp == Some(true) || arg == "-Xlint:strictfp");
         } else if arg == "-Xlint:unchecked" || arg == "-Xlint:-unchecked" {
             lint.unchecked |= arg == "-Xlint:unchecked";
         } else if arg == "-XDrawDiagnostics" {
@@ -226,8 +228,15 @@ fn run() -> Result<ExitCode> {
     }
 }
 
-fn print_diagnostics(diagnostics: &[lint::Located], errors: &[String]) -> ExitCode {
+fn print_diagnostics(
+    diagnostics: &[lint::Located],
+    errors: &[String],
+    warnings: &[lint::Located],
+) -> ExitCode {
     for message in diagnostics.iter().map(|(_, _, text)| text).chain(errors) {
+        eprintln!("{message}");
+    }
+    for (_, _, message) in warnings {
         eprintln!("{message}");
     }
     let count = diagnostics.len() + errors.len();
@@ -352,7 +361,7 @@ fn compile_sources(
     }
     if !errors.is_empty() {
         if !diagnostics.is_empty() && !binary.discovering() {
-            return Ok(print_diagnostics(&diagnostics, &errors));
+            return Ok(print_diagnostics(&diagnostics, &errors, &[]));
         }
         return Err(errors.join("\n"));
     }
@@ -384,7 +393,9 @@ fn compile_sources(
         return Ok(ExitCode::SUCCESS);
     }
     if !diagnostics.is_empty() {
-        return Ok(print_diagnostics(&diagnostics, &errors));
+        let report = lint.report(&mut warnings, inputs, texts, &classes, draw_diagnostics);
+        lint.warning_count += report.warnings.len();
+        return Ok(print_diagnostics(&diagnostics, &errors, &report.warnings));
     }
     compile::resolve_constants(&units, &classes)?;
     compile::resolve_enum_modifiers(&units, &classes)?;

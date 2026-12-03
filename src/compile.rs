@@ -1920,6 +1920,10 @@ impl<'a, 'p> Context<'a, 'p> {
                     return Ok(ty.clone());
                 }
                 let actual = self.expr(value)?;
+                if conversions::wrapper(&actual).is_some() && self.convertible(&actual, ty, true)? {
+                    self.convert(&actual, ty)?;
+                    return Ok(ty.clone());
+                }
                 if !reference_cast(self.classes, &actual, ty)? {
                     let captured =
                         generics::capture_conversion(self.classes, actual.clone(), value);
@@ -1935,7 +1939,7 @@ impl<'a, 'p> Context<'a, 'p> {
                         .borrow_mut()
                         .push(crate::lint::Warning {
                             offset: *offset,
-                            kind: crate::lint::Unchecked::Cast(from, ty.clone()),
+                            kind: crate::lint::WarningKind::Cast(from, ty.clone()),
                         });
                 }
                 self.code.indexed(0xc0, self.pool.class(&name), 0);
