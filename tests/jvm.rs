@@ -3766,6 +3766,45 @@ fn explicit_method_types_preserve_bounds_and_code_annotations() {
 }
 
 #[test]
+fn array_constructor_references_adapt_raw_generic_components() {
+    let src = r#"package demo;
+        import java.util.*;
+        import java.util.function.*;
+        class Main {
+            static <T> List<T>[] array(List<List<T>> rows) { return rows.toArray(List[]::new); }
+            public static void main(String[] args) {
+                List<List<String>> rows = List.of(List.of("word"));
+                List<String>[] words = array(rows);
+                System.out.println(words[0].get(0).length());
+                IntFunction<List<String>[]> create = ArrayList[]::new;
+                System.out.println(create.apply(3).getClass().getComponentType().getSimpleName());
+            }
+        }"#;
+    assert_eq!(
+        compare_program("raw-array-reference", src),
+        b"4\nArrayList\n"
+    );
+    let w = Workspace::new("invalid-raw-array-reference");
+    let file = w.0.join("Main.java");
+    for array in ["Set[]::new", "Object[]::new"] {
+        fs::write(&file, src.replace("ArrayList[]::new", array)).unwrap();
+        for mut compiler in [jdk("javac"), Command::new(env!("CARGO_BIN_EXE_ravac"))] {
+            assert!(
+                !compiler
+                    .arg("-d")
+                    .arg(&w.0)
+                    .arg(&file)
+                    .output()
+                    .unwrap()
+                    .status
+                    .success(),
+                "{array}"
+            );
+        }
+    }
+}
+
+#[test]
 fn inherited_generic_bridges_dispatch_array_factories() {
     let src = r#"package demo;
         import java.util.*;

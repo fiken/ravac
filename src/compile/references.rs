@@ -543,7 +543,7 @@ impl<'a> Context<'a, '_> {
         let (sam, params, result) = self.functional_signature(target)?;
         if params.len() != 1
             || !self.convertible(&params[0], &Type::Int, true)?
-            || result != Type::Void && !assignable(self.classes, array, &result)?
+            || result != Type::Void && !self.convertible(array, &result, true)?
         {
             return Err("incompatible array constructor reference".into());
         }
