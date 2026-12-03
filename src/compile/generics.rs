@@ -343,6 +343,31 @@ fn receiver_bindings<'a>(
     }
 }
 
+fn throws_types(signature: &str, vars: &Bindings<'_>) -> Option<Vec<Type>> {
+    let (_, throws) = signature.split_once('^')?;
+    throws.split('^').map(|mut s| ty(&mut s, vars)).collect()
+}
+
+pub(super) fn receiver_throws(
+    classes: &Classes<'_>,
+    owner: &Class,
+    receiver: Option<&Type>,
+    method: &Method,
+) -> Option<Vec<Type>> {
+    let sig = method.binary_signature.as_deref()?;
+    if !sig.starts_with('(') || !sig.contains('^') {
+        return None;
+    }
+    throws_types(sig, &receiver_bindings(classes, owner, receiver)?)
+}
+
+pub(super) fn exception_names(types: &[Type]) -> Option<Vec<String>> {
+    types
+        .iter()
+        .map(|t| t.clone().read_type().class_name().map(|n| n.into_owned()))
+        .collect()
+}
+
 fn bind_argument<'a>(
     classes: &Classes<'_>,
     sig: &mut &'a str,
@@ -401,13 +426,54 @@ fn hidden_parameters(owner: &Class, method: &Method) -> usize {
     }
 }
 
+fn inference_variable(name: &str, bounds: &[&str], vars: &Bindings<'_>) -> Type {
+    let upper = bounds.iter().filter_map(|s| ty(&mut &**s, vars)).collect();
+    Type::Variable(format!("#{name}"), Box::new(Type::from_bounds(upper)))
+}
+
+fn callback_exception_bound(
+    ctx: &Context<'_, '_>,
+    mut inputs: &str,
+    args: &[Expr],
+    vars: &Bindings<'_>,
+    variable: &Type,
+) -> Option<Type> {
+    let mut lower = Vec::new();
+    let mut constrained = false;
+    for arg in args {
+        let formal = ty(&mut inputs, vars)?;
+        if formal.signature().contains(&variable.signature())
+            && let Some(exceptions) = ctx.callback_checked_exceptions(arg, &formal, variable)
+        {
+            constrained = true;
+            lower.extend(exceptions);
+        }
+    }
+    if !constrained {
+        return None;
+    }
+    if !lower.is_empty() {
+        return common_reference_type(ctx.classes, &lower);
+    }
+    let Type::Variable(_, upper) = variable else {
+        return None;
+    };
+    let runtime = Type::Object("java/lang/RuntimeException".into());
+    Some(if assignable(ctx.classes, &runtime, upper).ok()? {
+        runtime
+    } else {
+        (**upper).clone()
+    })
+}
+
 pub(super) fn argument_context(
     ctx: &Context<'_, '_>,
     method: &calls::Candidate<'_>,
     receiver: Option<&Type>,
     prefix: &[Type],
-    arg: &Expr,
+    args: &[Expr],
 ) -> Option<Type> {
+    let arg = args.first()?;
     let (formals, signature) = formals(method.binary_signature.as_deref()?)?;
     let mut inputs = signature.strip_prefix('(')?;
     let mut vars = receiver_bindings(ctx.classes, method.owner, receiver)?;
@@ -420,12 +486,9 @@ pub(super) fn argument_context(
         }
     }
     let mut missing = vec![];
-    for (name, _) in &formals {
+    for (name, bounds) in &formals {
         if !vars.contains_key(name) {
-            let marker = Type::Variable(
-                format!("#{name}"),
-                Box::new(Type::Object("java/lang/Object".into())),
-            );
+            let marker = inference_variable(name, bounds, &vars);
             vars.insert(name, marker.clone());
             missing.push((name, marker));
         }
@@ -467,10 +530,13 @@ pub(super) fn argument_context(
             }
         }
     }
-    let parameter = ty(&mut &*inputs, &vars)?;
     for (name, marker) in missing {
+        let parameter = ty(&mut &*inputs, &vars)?;
         if parameter.signature().contains(&marker.signature()) {
-            vars.insert(name, ctx.callback_result(arg, &parameter, &marker)?);
+            let inferred = ctx
+                .callback_result(arg, &parameter, &marker)
+                .or_else(|| callback_exception_bound(ctx, inputs, args, &vars, &marker))?;
+            vars.insert(name, inferred);
         }
     }
     ty(&mut inputs, &vars)
@@ -663,14 +729,8 @@ pub(super) fn from_target(
         .iter()
         .filter(|(name, _)| vars.get(name).is_none_or(|t| *t == Type::Wildcard))
         .collect();
-    for (name, _) in &unresolved {
-        vars.insert(
-            name,
-            Type::Variable(
-                format!("#{name}"),
-                Box::new(Type::Object("java/lang/Object".into())),
-            ),
-        );
+    for (name, bounds) in &unresolved {
+        vars.insert(name, inference_variable(name, bounds, &vars));
     }
     for (name, bounds) in unresolved {
         let marker = vars.get(name)?;
@@ -682,7 +742,10 @@ pub(super) fn from_target(
             if !formal.signature().contains(&marker.signature()) {
                 continue;
             }
-            if let Some(output) = ctx.callback_result(arg, &formal, marker) {
+            if let Some(output) = ctx
+                .callback_result(arg, &formal, marker)
+                .or_else(|| callback_exception_bound(ctx, inputs, args, &vars, marker))
+            {
                 let output = if let Expr::MethodReference(_, member) = arg
                     && member == "<init>"
                     && let Type::Object(class) = &output
@@ -841,13 +904,19 @@ pub(super) fn common_reference_type(classes: &Classes<'_>, inputs: &[Type]) -> O
     Some(Type::from_bounds(minimal))
 }
 
+pub(super) struct InferredCall {
+    pub params: Vec<Type>,
+    pub result: Type,
+    pub exceptions: Option<Vec<String>>,
+}
+
 pub(super) fn from_arguments(
     classes: &Classes<'_>,
     owner: &Class,
     receiver: Option<&Type>,
     method: &Method,
     actual: &[Type],
-) -> Option<(Vec<Type>, Type)> {
+) -> Option<InferredCall> {
     let (formals, signature) = formals(method.binary_signature.as_deref()?)?;
     let (parameters, result) = signature.strip_prefix('(')?.split_once(')')?;
     let mut vars = receiver_bindings(classes, owner, receiver)?;
@@ -914,6 +983,17 @@ pub(super) fn from_arguments(
         return None;
     }
     for (name, bounds) in formals.iter().rev() {
+        if !vars.contains_key(name)
+            && result.split('^').skip(1).any(|s| s == format!("T{name};"))
+            && bounds.iter().all(|b| {
+                matches!(
+                    *b,
+                    "Ljava/lang/Exception;" | "Ljava/lang/Throwable;" | "Ljava/lang/Object;"
+                )
+            })
+        {
+            vars.insert(name, Type::Object("java/lang/RuntimeException".into()));
+        }
         if let Some(actual) = vars.get(name).cloned() {
             for bound in bounds {
                 if let Some(parent) = bound.strip_prefix('T').and_then(|s| s.strip_suffix(';')) {
@@ -933,7 +1013,11 @@ pub(super) fn from_arguments(
     while !rest.is_empty() {
         params.push(ty(&mut rest, &vars)?);
     }
-    Some((params, ty(&mut &*result, &vars)?))
+    Some(InferredCall {
+        params,
+        result: ty(&mut &*result, &vars)?,
+        exceptions: throws_types(result, &vars).and_then(|ts| exception_names(&ts)),
+    })
 }
 
 pub(super) struct CallbackCall {

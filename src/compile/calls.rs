@@ -202,7 +202,13 @@ impl<'a> Context<'a, '_> {
                     }
                     methods.push(Candidate {
                         boxed_target: None,
-                        inferred_exceptions: None,
+                        inferred_exceptions: generics::receiver_throws(
+                            self.classes,
+                            declaring,
+                            receiver,
+                            method,
+                        )
+                        .and_then(|ts| generics::exception_names(&ts)),
                         explicit: false,
                         access_from: self.class,
                         owner: declaring,
@@ -243,8 +249,13 @@ impl<'a> Context<'a, '_> {
                             .params
                             .get(index)
                             .is_some_and(|param| *param == method.method.params[index].1)
-                        && let Some(target) =
-                            generics::argument_context(self, method, receiver_type, &actual, arg)
+                        && let Some(target) = generics::argument_context(
+                            self,
+                            method,
+                            receiver_type,
+                            &actual,
+                            &args[index..],
+                        )
                     {
                         method.params[index] = target;
                     }
@@ -304,7 +315,13 @@ impl<'a> Context<'a, '_> {
                 let mut target = None;
                 for method in methods.iter() {
                     let param = if !method.explicit && method.result == method.ret {
-                        generics::argument_context(self, method, receiver_type, &actual, arg)
+                        generics::argument_context(
+                            self,
+                            method,
+                            receiver_type,
+                            &actual,
+                            &args[index..],
+                        )
                     } else {
                         None
                     }
@@ -397,7 +414,7 @@ impl<'a> Context<'a, '_> {
                 method.params = params;
             }
             if !method.explicit
-                && let Some((params, result)) = generics::from_arguments(
+                && let Some(call) = generics::from_arguments(
                     self.classes,
                     method.owner,
                     receiver_type,
@@ -405,11 +422,14 @@ impl<'a> Context<'a, '_> {
                     &actual,
                 )
                 && (method.result == method.ret
-                    || assignable(self.classes, &result, &method.result)?
-                        && self.compatible(&actual, &params, true)?)
+                    || assignable(self.classes, &call.result, &method.result)?
+                        && self.compatible(&actual, &call.params, true)?)
             {
-                method.params = params;
-                method.result = result;
+                method.params = call.params;
+                method.result = call.result;
+                if call.exceptions.is_some() {
+                    method.inferred_exceptions = call.exceptions;
+                }
             }
             if conversions::unboxed(&method.result).is_none()
                 && let Some((params, result)) = &method.boxed_target

@@ -2521,8 +2521,8 @@ impl<'a, 'p> Context<'a, 'p> {
             }
             Stmt::Throw(expr) => {
                 let ty = self.expr(expr)?;
-                if let Type::Object(name) = &ty {
-                    if !self.classes.is_subtype(name, "java/lang/Throwable")? {
+                if let Some(name) = ty.class_name() {
+                    if !self.classes.is_subtype(&name, "java/lang/Throwable")? {
                         return Err(format!("cannot throw {name}"));
                     }
                     if let Expr::Name(param) = expr
@@ -2532,7 +2532,7 @@ impl<'a, 'p> Context<'a, 'p> {
                             self.check_exception(&exception)?;
                         }
                     } else {
-                        self.check_exception(name)?;
+                        self.check_exception(&name)?;
                     }
                 } else if ty != Type::Null {
                     return Err("throw requires a Throwable".into());

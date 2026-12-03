@@ -132,6 +132,11 @@ impl<'a> Context<'a, '_> {
             result.clone(),
             sam,
         );
+        if let Some(types) = self.functional_throws(target, sam)
+            && let Some(names) = generics::exception_names(&types)
+        {
+            method.exceptions = names;
+        }
         method
             .final_params
             .extend(method_params.iter().map(|(name, _)| name.clone()));
@@ -150,9 +155,12 @@ impl<'a> Context<'a, '_> {
         for (n, t) in &method.params {
             inner.declare(n, t)?;
         }
-        inner
-            .forbidden_locals
-            .extend(self.locals.iter().map(|(n, _)| n.clone()));
+        inner.forbidden_locals.extend(
+            self.locals
+                .iter()
+                .filter(|(n, _)| !n.starts_with('<'))
+                .map(|(n, _)| n.clone()),
+        );
         inner
             .forbidden_locals
             .extend(self.forbidden_locals.iter().cloned());
@@ -243,15 +251,18 @@ impl<'a> Context<'a, '_> {
             };
             for mut method in methods {
                 if (method.flags & STATIC != 0) == is_static {
-                    if let Some((params, result)) = generics::from_arguments(
+                    if let Some(call) = generics::from_arguments(
                         self.classes,
                         method.owner,
                         Some(receiver),
                         &method,
                         args,
                     ) {
-                        method.params = params;
-                        method.result = result;
+                        method.params = call.params;
+                        method.result = call.result;
+                        if call.exceptions.is_some() {
+                            method.inferred_exceptions = call.exceptions;
+                        }
                     }
                     candidates.push((method, args));
                 }
@@ -294,6 +305,96 @@ impl<'a> Context<'a, '_> {
         Err(format!("no compatible method reference {name}"))
     }
 
+    fn functional_throws(&self, target: &Type, sam: &Method) -> Option<Vec<Type>> {
+        if !sam.binary_signature.as_deref()?.contains('^') {
+            return None;
+        }
+        let (owner, _) = self
+            .functional_method(self.object(target.clone()).ok()?)
+            .ok()?;
+        generics::receiver_throws(self.classes, owner, Some(target), sam)
+    }
+
+    pub(super) fn callback_checked_exceptions(
+        &self,
+        arg: &Expr,
+        formal: &Type,
+        variable: &Type,
+    ) -> Option<Vec<Type>> {
+        let (sam, params, result) = self.functional_signature(formal).ok()?;
+        let allowed = self.functional_throws(formal, sam)?;
+        if !allowed.contains(variable) {
+            return None;
+        }
+        let mut pool = Pool::default();
+        let mut probe = self.type_probe(&mut pool);
+        let thrown = match arg {
+            Expr::Lambda(lambda) => {
+                let result = if result.signature().contains('#') {
+                    result.erased()
+                } else {
+                    result
+                };
+                let method = lambda_method(
+                    "<lambda>".into(),
+                    self.method.flags & STATIC != 0,
+                    result.clone(),
+                    sam,
+                );
+                probe.method = &method;
+                probe.before_super = false;
+                probe.catches = vec!["java/lang/Throwable".into()];
+                probe.thrown = Some(HashSet::new());
+                for (name, ty) in lambda.params.iter().zip(&params) {
+                    probe.declare(name, ty).ok()?;
+                }
+                match &lambda.body {
+                    LambdaBody::Value(expr) if result == Type::Void => {
+                        probe.expr(expr).ok()?;
+                    }
+                    LambdaBody::Value(expr) => probe.checked_assignment(expr, &result).ok()?,
+                    LambdaBody::Block(body) => {
+                        probe.block(body).ok()?;
+                    }
+                }
+                probe.thrown.take()?
+            }
+            Expr::MethodReference(base, name) => {
+                let (owner, qualified) = probe.reference_receiver(base, None).ok()?;
+                let (m, _) = self
+                    .referenced_method(&owner, name, &params, qualified)
+                    .ok()?;
+                m.inferred_exceptions
+                    .as_ref()
+                    .unwrap_or(&m.exceptions)
+                    .iter()
+                    .cloned()
+                    .collect()
+            }
+            _ => return None,
+        };
+        let mut lower = Vec::new();
+        for name in thrown {
+            if self
+                .classes
+                .is_subtype(&name, "java/lang/RuntimeException")
+                .ok()?
+                || self.classes.is_subtype(&name, "java/lang/Error").ok()?
+            {
+                continue;
+            }
+            let ty = Type::Object(name);
+            if !allowed
+                .iter()
+                .filter(|t| !t.signature().contains('#'))
+                .any(|bound| assignable(self.classes, &ty, bound).unwrap_or(false))
+            {
+                lower.push(ty);
+            }
+        }
+        Some(lower)
+    }
+
     pub(super) fn callback_result(
         &self,
         arg: &Expr,
@@ -333,7 +434,12 @@ impl<'a> Context<'a, '_> {
                         if probe.block(statements).ok()? {
                             return None;
                         }
-                        generics::common_reference_type(self.classes, &probe.inferred_returns?)?
+                        let returns = probe.inferred_returns?;
+                        if returns.is_empty() {
+                            Type::Null
+                        } else {
+                            generics::common_reference_type(self.classes, &returns)?
+                        }
                     }
                 }
             }
@@ -351,6 +457,11 @@ impl<'a> Context<'a, '_> {
             }
             _ => return None,
         };
+        if output == Type::Null
+            && let Type::Variable(_, bound) = variable
+        {
+            return Some((**bound).clone());
+        }
         let output = if let Some((class, _)) = conversions::wrapper(&output) {
             Type::Object(class.into())
         } else {
@@ -593,10 +704,18 @@ impl<'a> Context<'a, '_> {
                 "incompatible return type for method reference {name}"
             ));
         }
-        for exception in &method.exceptions {
+        let allowed_names = self
+            .functional_throws(target, sam)
+            .and_then(|ts| generics::exception_names(&ts));
+        for exception in method
+            .inferred_exceptions
+            .as_ref()
+            .unwrap_or(&method.exceptions)
+        {
             let mut allowed = false;
-            for bound in sam
-                .exceptions
+            for bound in allowed_names
+                .as_ref()
+                .unwrap_or(&sam.exceptions)
                 .iter()
                 .map(String::as_str)
                 .chain(["java/lang/RuntimeException", "java/lang/Error"])

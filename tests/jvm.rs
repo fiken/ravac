@@ -1515,6 +1515,68 @@ fn checked_lambda_infers_boxed_result_for_chained_call() {
 }
 
 #[test]
+fn checked_exceptions_follow_the_callback_body_and_receiver_type() {
+    let src = r#"package demo;
+        import java.io.IOException;
+        interface Task<T,E extends Exception> { T run() throws E; }
+        interface Effect<E extends Exception> { void run() throws E; }
+        class Main {
+            static <E extends Exception,T> T read(Task<T,E> task) throws E { return task.run(); }
+            static <E extends Exception> void perform(Effect<E> task) throws E { task.run(); }
+            static <E extends Exception> void both(Effect<E> first, Effect<E> second) throws E {
+                first.run(); second.run();
+            }
+            static <E extends Exception> void raise(E e) throws E { throw e; }
+            static String checked() throws IOException { throw new IOException("io"); }
+            static String ok() { return read(() -> "ok"); }
+            static String handled() {
+                return read(() -> { try { return checked(); } catch(IOException e) { return e.getMessage(); } });
+            }
+            static String propagated() throws IOException { return read(Main::checked); }
+            public static void main(String[] args) {
+                System.out.println(ok());
+                System.out.println(handled());
+                read(() -> { return null; });
+                var text = read(() -> "value");
+                System.out.println(text.length());
+                perform(() -> System.out.println("effect"));
+                try { both(() -> {}, () -> raise(new IOException("two"))); }
+                catch(IOException e) { System.out.println(e.getMessage()); }
+                try { propagated(); } catch (IOException e) { System.out.println(e.getMessage()); }
+                try { perform(() -> { throw new IOException("block"); }); }
+                catch(IOException e) { System.out.println(e.getMessage()); }
+            }
+        }"#;
+    assert_eq!(
+        compare_program("inferred-callback-throws", src),
+        b"ok\nio\n5\neffect\ntwo\nio\nblock\n"
+    );
+    let w = Workspace::new("invalid-callback-throws");
+    let file = w.0.join("Main.java");
+    for body in [
+        "read(Main::checked);",
+        "perform(() -> { throw new IOException(); });",
+        "both(() -> {}, Main::checked);",
+        "Task<String,RuntimeException> f = Main::checked;",
+        "Effect<RuntimeException> e = () -> { throw new IOException(); };",
+    ] {
+        fs::write(&file, src.replace("System.out.println(ok());", body)).unwrap();
+        for mut cmd in [jdk("javac"), Command::new(env!("CARGO_BIN_EXE_ravac"))] {
+            assert!(
+                !cmd.arg("-d")
+                    .arg(&w.0)
+                    .arg(&file)
+                    .output()
+                    .unwrap()
+                    .status
+                    .success(),
+                "{body}"
+            );
+        }
+    }
+}
+
+#[test]
 fn infer_stream_types_across_callbacks_and_specialize_thrown_exceptions() {
     let src = r#"package demo;
         import java.util.function.IntFunction;
