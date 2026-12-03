@@ -405,6 +405,18 @@ fn compile_sources(
         return Ok(ExitCode::SUCCESS);
     }
     let classes = libraries.bind(&units)?;
+    for (file, checks) in source_checks.iter().enumerate() {
+        for (owner, first, second) in &checks.duplicate_methods {
+            let owner = classes.get(owner)?;
+            let method = &owner.methods[*second];
+            let message = if draw_diagnostics {
+                compile::duplicate_method(&classes, owner, *first, *second)?
+            } else {
+                format!("duplicate method '{}'", method.name)
+            };
+            report(file, method.source_span.unwrap().name, message);
+        }
+    }
     compile::check_inheritance(&units, &origins, &classes, draw_diagnostics, &mut report)?;
     let sites = annotation::declaration_sites(&units, &origins, &source_checks);
     for (file, checks) in source_checks.iter().enumerate() {
@@ -464,7 +476,8 @@ fn compile_sources(
         }
         let mut mismatches = Vec::new();
         match compile::compile(class, &classes, draw_diagnostics.then_some(&mut mismatches)) {
-            Ok(bytes) => files.push((dest.join(format!("{}.class", class.name)), bytes)),
+            Ok(None) => (),
+            Ok(Some(bytes)) => files.push((dest.join(format!("{}.class", class.name)), bytes)),
             Err(err) => errors.push(format!("{}: {err}", path.display())),
         }
         warnings[file]
@@ -532,6 +545,7 @@ fn compile_sources(
             let bytes = anonymous
                 .bytecode
                 .into_inner()
+                .flatten()
                 .ok_or_else(|| format!("uncompiled anonymous class {}", class.name))?;
             files.push((dest.join(format!("{}.class", class.name)), bytes));
         }

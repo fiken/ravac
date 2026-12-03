@@ -2687,6 +2687,171 @@ fn floating_point_promotions_and_nan_branches_match_javac() {
 }
 
 #[test]
+fn erased_method_clashes_match_javac_for_source_and_binary_interfaces() {
+    let w = Workspace::new("erased-method-clashes");
+    fs::write(
+        w.0.join("Base.java"),
+        r#"package p;
+        import java.util.List;
+        public interface Base<T> { void f(List<T> value); }"#,
+    )
+    .unwrap();
+    fs::write(
+        w.0.join("Bad.java"),
+        r#"import java.util.List;
+        interface Other { void f(List<Integer> value); }
+        interface Bad extends p.Base<String>, Other {}
+        abstract class BadOverride implements p.Base<String> {
+            public abstract void f(List<Integer> value);
+        }"#,
+    )
+    .unwrap();
+    let binary = w.0.join("lib");
+    fs::create_dir(&binary).unwrap();
+    success(
+        jdk("javac")
+            .current_dir(&w.0)
+            .args(["--release", "21", "-d", "lib", "Base.java"]),
+    );
+    for inputs in [
+        vec!["Base.java", "Bad.java"],
+        vec!["-cp", "lib", "Bad.java"],
+    ] {
+        let run = |mut compiler: Command| {
+            let out = compiler
+                .current_dir(&w.0)
+                .args(["-XDrawDiagnostics", "-d", "."])
+                .args(&inputs)
+                .output()
+                .unwrap();
+            assert!(!out.status.success());
+            String::from_utf8(out.stderr).unwrap()
+        };
+        let reference = run(jdk("javac"));
+        assert_eq!(
+            reference
+                .matches("compiler.err.name.clash.same.erasure.no.override")
+                .count(),
+            2
+        );
+        assert_eq!(run(Command::new(env!("CARGO_BIN_EXE_ravac"))), reference);
+        assert!(!w.0.join("Bad.class").exists());
+    }
+    fs::write(
+        w.0.join("Good.java"),
+        r#"import java.util.List;
+        public class Good implements p.Base<String> {
+            public void f(List value) { System.out.println(value.size()); }
+            public static void main(String[] args) {
+                p.Base<String> b = new Good(); b.f(List.of("a","b"));
+            }
+        }"#,
+    )
+    .unwrap();
+    success(
+        Command::new(env!("CARGO_BIN_EXE_ravac"))
+            .current_dir(&w.0)
+            .args(["-cp", "lib", "-d", "lib", "Good.java"]),
+    );
+    assert_eq!(
+        success(
+            jdk("java")
+                .current_dir(&w.0)
+                .args(["-Xverify:all", "-cp", "lib", "Good"])
+        )
+        .stdout,
+        b"2\n"
+    );
+}
+
+#[test]
+fn renamed_type_parameters_and_package_boundaries_preserve_valid_overrides() {
+    let w = Workspace::new("override-visibility");
+    fs::write(
+        w.0.join("Base.java"),
+        r#"package a;
+        import java.util.List;
+        public class Base {
+            int hidden(List<String> values) { return 1; }
+            public <T extends Number> int count(List<? extends Object> xs, T n) { return 0; }
+        }"#,
+    )
+    .unwrap();
+    fs::write(
+        w.0.join("Middle.java"),
+        "package b; public class Middle extends a.Base {}",
+    )
+    .unwrap();
+    fs::write(
+        w.0.join("Main.java"),
+        r#"package a;
+        import java.util.List;
+        public class Main extends b.Middle {
+            int hidden(List<Integer> values) { return values.size(); }
+            @Override public <U extends Number> int count(List<?> xs, U n) { return n.intValue(); }
+            public static void main(String[] args) {
+                Main m = new Main();
+                Base b = m;
+                System.out.println(m.hidden(List.of(7, 9)) + b.count(List.of(), 40));
+            }
+        }"#,
+    )
+    .unwrap();
+    for (mut compiler, dest) in [
+        (jdk("javac"), "ref"),
+        (Command::new(env!("CARGO_BIN_EXE_ravac")), "ours"),
+    ] {
+        fs::create_dir(w.0.join(dest)).unwrap();
+        success(compiler.current_dir(&w.0).args([
+            "-d",
+            dest,
+            "Base.java",
+            "Middle.java",
+            "Main.java",
+        ]));
+        assert_eq!(
+            success(
+                jdk("java")
+                    .current_dir(&w.0)
+                    .args(["-Xverify:all", "-cp", dest, "a.Main"])
+            )
+            .stdout,
+            b"42\n"
+        );
+    }
+}
+
+#[test]
+fn implicit_source_declarations_reject_duplicate_generic_methods() {
+    let w = Workspace::new("implicit-duplicate");
+    fs::write(w.0.join("A.java"), "class A { B field; }").unwrap();
+    fs::write(
+        w.0.join("B.java"),
+        "class B { <T> void f(T t) {} <U> void f(U u) {} }",
+    )
+    .unwrap();
+    let run = |mut compiler: Command| {
+        let out = compiler
+            .current_dir(&w.0)
+            .args([
+                "-XDrawDiagnostics",
+                "-implicit:none",
+                "-sourcepath",
+                ".",
+                "A.java",
+            ])
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        String::from_utf8(out.stderr).unwrap()
+    };
+    let expected = run(jdk("javac"));
+    assert!(expected.contains("compiler.err.already.defined"));
+    assert_eq!(run(Command::new(env!("CARGO_BIN_EXE_ravac"))), expected);
+    assert!(!w.0.join("A.class").exists());
+}
+
+#[test]
 fn bridges_dispatch_through_generic_and_parent_descriptors() {
     let w = Workspace::new("bridges");
     let a = w.0.join("Parent.java");

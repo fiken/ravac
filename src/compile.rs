@@ -1,5 +1,7 @@
 mod anonymous;
 mod calls;
+mod clashes;
+pub(crate) use clashes::duplicate as duplicate_method;
 mod conversions;
 mod enums;
 mod generics;
@@ -266,7 +268,7 @@ pub fn compile(
     class: &Class,
     classes: &Classes<'_>,
     mut diagnostics: Option<&mut Vec<BodyDiagnostic>>,
-) -> Result<Vec<u8>> {
+) -> Result<Option<Vec<u8>>> {
     hierarchy::check_sealing(class, classes)?;
     let supers = classes.superclasses(&class.name)?;
     if let Some(parent) = supers.first()
@@ -278,6 +280,38 @@ pub fn compile(
     let mut inherited: Vec<_> = supers.iter().chain(&interfaces).copied().collect();
     if let Some(object) = classes.find("java/lang/Object")? {
         inherited.push(object);
+    }
+    let raw = diagnostics.is_some();
+    let mut issues = clashes::check(class, &inherited, classes, raw)?;
+    for method in &class.methods {
+        if let Some(span) = method.source_span
+            && span.body == span.end
+            && method.flags & (NATIVE | ABSTRACT) == 0
+            && !issues.iter().any(|(pos, _)| *pos == span.name)
+        {
+            issues.push((
+                span.name,
+                if raw {
+                    "compiler.err.missing.meth.body.or.decl.abstract".into()
+                } else {
+                    format!("missing body for method {}", method.name)
+                },
+            ));
+        }
+    }
+    if !issues.is_empty() {
+        if let Some(errors) = diagnostics {
+            errors.extend(issues.into_iter().map(|(offset, message)| BodyDiagnostic {
+                offset,
+                kind: BodyError::MethodDeclaration(message),
+            }));
+            return Ok(None);
+        }
+        return Err(format!(
+            "{}: {}",
+            classes.qualified_name(&class.name),
+            issues[0].1
+        ));
     }
     let mut bridges = HashSet::new();
     let mut pool = Pool::emitting();
@@ -382,7 +416,7 @@ pub fn compile(
         }
     }
     protected::emit(class, classes, &mut pool)?;
-    classfile::encode(class, pool, methods, classes)
+    classfile::encode(class, pool, methods, classes).map(Some)
 }
 
 #[derive(Clone, Default, PartialEq, Eq)]
@@ -603,7 +637,7 @@ impl<'a, 'p> Context<'a, 'p> {
         let parameter_scope = self.locals.len();
         let mut body = method.body.as_slice();
         if method.name == "<init>" {
-            self.source_line(method.source_span.map(|s| s.0).or_else(|| {
+            self.source_line(method.source_span.map(|s| s.body).or_else(|| {
                 self.class
                     .hierarchy_sites
                     .as_ref()
@@ -830,8 +864,8 @@ impl<'a, 'p> Context<'a, 'p> {
             if method.ret != Type::Void {
                 return Err("missing return value on some paths".into());
             }
-            self.check_finals(method.source_span.map(|s| s.1))?;
-            self.source_line(method.source_span.map(|s| s.1));
+            self.check_finals(method.source_span.map(|s| s.end))?;
+            self.source_line(method.source_span.map(|s| s.end));
             self.code.op(0xb1, 0);
         }
         for (name, offset) in std::mem::take(&mut self.missing_return_fields) {

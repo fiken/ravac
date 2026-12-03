@@ -285,7 +285,7 @@ pub struct Anonymous {
     pub enclosing_method: Option<(String, String)>,
     pub bindings: std::cell::OnceCell<Vec<Capture>>,
     pub constructor: std::cell::OnceCell<Method>,
-    pub bytecode: std::cell::OnceCell<Vec<u8>>,
+    pub bytecode: std::cell::OnceCell<Option<Vec<u8>>>,
 }
 
 pub struct SuperConstructor {
@@ -644,8 +644,15 @@ pub struct Field {
     pub flags: u16,
 }
 
+#[derive(Clone, Copy)]
+pub struct MethodSpan {
+    pub name: usize,
+    pub body: usize,
+    pub end: usize,
+}
+
 pub struct Method {
-    pub source_span: Option<(usize, usize)>,
+    pub source_span: Option<MethodSpan>,
     pub parameter_annotations: Vec<Vec<Annotation>>,
     pub annotations: Vec<Annotation>,
     pub overrides: bool,
@@ -1124,6 +1131,7 @@ fn tokens(source: &str) -> Result<Vec<(usize, &str)>> {
 
 #[derive(Default)]
 pub struct SourceChecks {
+    pub duplicate_methods: Vec<(String, usize, usize)>,
     pub intersections: Vec<(usize, Vec<Type>)>,
     pub annotations: Vec<crate::annotation::UseSite>,
     pub variables: Vec<AnnotatedVariable>,
@@ -2033,7 +2041,7 @@ impl<'a> Parser<'a> {
         let is_interface = class.flags & INTERFACE != 0;
         let is_enum = class.is_enum_declaration();
         let class_variables = self.type_variables.clone();
-        let mut methods = HashSet::new();
+        let mut methods = HashMap::new();
         let mut fields = HashSet::new();
         let mut static_init = vec![];
         self.need("{")?;
@@ -2459,15 +2467,6 @@ impl<'a> Parser<'a> {
                     }
                 }
             }
-            if !methods.insert((
-                name.clone(),
-                params
-                    .iter()
-                    .map(|(_, t)| t.descriptor())
-                    .collect::<String>(),
-            )) {
-                return Err(format!("duplicate method '{name}'"));
-            }
             if is_interface {
                 if flags & (PROTECTED | FINAL | NATIVE) != 0
                     || default_method && flags & (PRIVATE | STATIC | ABSTRACT) != 0
@@ -2514,6 +2513,8 @@ impl<'a> Parser<'a> {
                     return Err("invalid abstract method".into());
                 }
                 self.need(";")?;
+                vec![]
+            } else if self.take(";") {
                 vec![]
             } else {
                 let descriptor = format!(
@@ -2567,8 +2568,23 @@ impl<'a> Parser<'a> {
                     kind: crate::lint::WarningKind::Varargs((**element).clone()),
                 });
             }
+            let erased = params
+                .iter()
+                .map(|(_, t)| t.descriptor())
+                .collect::<String>();
+            let index = class.methods.len();
+            let previous = *methods.entry((name.clone(), erased)).or_insert(index);
+            if previous != index {
+                self.checks
+                    .duplicate_methods
+                    .push((class.name.clone(), previous, index));
+            }
             class.methods.push(Method {
-                source_span: Some((body_start, self.words[self.pos - 1].0)),
+                source_span: Some(MethodSpan {
+                    name: name_offset,
+                    body: body_start,
+                    end: self.words[self.pos - 1].0,
+                }),
                 parameter_annotations,
                 annotations,
                 binary_signature,
