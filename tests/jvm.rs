@@ -3839,6 +3839,47 @@ fn conditional_array_index_evaluates_receiver_once_before_index() {
 }
 
 #[test]
+fn standalone_generic_calls_resolve_unused_parameters_from_upper_bounds() {
+    let src = r#"package demo;
+        import java.util.*;
+        class Main {
+            static <T> List<T> items(String name) { return new ArrayList<>(); }
+            static <U extends Number, T extends U> List<T> numbers() { return new ArrayList<>(); }
+            public static void main(String[] args) {
+                var mixed = items("x");
+                mixed.add(42);
+                mixed.add("ok");
+                System.out.println(mixed);
+                System.out.println(numbers().add(3.0));
+                List<String> typed = items("x");
+                typed.add("typed");
+                System.out.println(typed.get(0).length());
+            }
+        }"#;
+    assert_eq!(
+        compare_program("standalone-upper-bound", src),
+        b"[42, ok]\ntrue\n5\n"
+    );
+    let workspace = Workspace::new("standalone-upper-bound-negative");
+    let file = workspace.0.join("Main.java");
+    for invalid in [r#"numbers().add("x");"#, r#"String s = items("x").get(0);"#] {
+        fs::write(&file, src.replace("mixed.add(42);", invalid)).unwrap();
+        for mut cmd in [jdk("javac"), Command::new(env!("CARGO_BIN_EXE_ravac"))] {
+            assert!(
+                !cmd.arg("-d")
+                    .arg(&workspace.0)
+                    .arg(&file)
+                    .output()
+                    .unwrap()
+                    .status
+                    .success(),
+                "{invalid}"
+            );
+        }
+    }
+}
+
+#[test]
 fn functional_varargs_infer_element_types_and_prefer_fixed_arity() {
     let src = r#"package demo;
         import java.util.function.*;

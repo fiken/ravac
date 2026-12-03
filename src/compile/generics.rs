@@ -1137,6 +1137,7 @@ pub(super) fn from_arguments(
     receiver: Option<&Type>,
     method: &Method,
     actual: &[Type],
+    context: CallContext,
 ) -> Option<InferredCall> {
     let (formals, signature) = formals(method.binary_signature.as_deref()?)?;
     let (parameters, result) = signature.strip_prefix('(')?.split_once(')')?;
@@ -1212,6 +1213,25 @@ pub(super) fn from_arguments(
                 if let Some(parent) = bound.strip_prefix('T').and_then(|s| s.strip_suffix(';')) {
                     vars.entry(parent).or_insert_with(|| actual.clone());
                 }
+            }
+        }
+    }
+    if matches!(context, CallContext::Standalone) {
+        loop {
+            let previous = vars.len();
+            for (name, bounds) in &formals {
+                if !vars.contains_key(name)
+                    && !parameters.contains(&format!("T{name};"))
+                    && let Some(upper) = bounds
+                        .iter()
+                        .map(|bound| ty(&mut &**bound, &vars))
+                        .collect::<Option<Vec<_>>>()
+                {
+                    vars.insert(name, Type::from_bounds(upper));
+                }
+            }
+            if vars.len() == previous {
+                break;
             }
         }
     }

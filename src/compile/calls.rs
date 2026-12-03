@@ -273,6 +273,7 @@ impl<'a> Context<'a, '_> {
         receiver_type: Option<&Type>,
         methods: &'m mut [Candidate<'a>],
         args: &[Expr],
+        context: CallContext,
     ) -> Result<SelectedCall<'m, 'a>> {
         let outer = std::mem::take(&mut self.code);
         let mut actual = vec![];
@@ -346,6 +347,7 @@ impl<'a> Context<'a, '_> {
                             receiver_type,
                             std::slice::from_mut(&mut candidate),
                             args,
+                            context,
                         ) && let Some(params) =
                             call.method.parameters_for(args.len(), call.expand)?
                         {
@@ -471,7 +473,9 @@ impl<'a> Context<'a, '_> {
                     name,
                     nested,
                     types.as_deref(),
-                    expected.as_ref(),
+                    expected
+                        .as_ref()
+                        .map_or(CallContext::Infer, CallContext::Target),
                 )?
             } else {
                 self.expr(arg)?
@@ -516,6 +520,7 @@ impl<'a> Context<'a, '_> {
                     receiver_type,
                     method,
                     &actual,
+                    context,
                 )
                 && (method.result == method.ret
                     || self.convertible(

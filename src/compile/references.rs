@@ -257,6 +257,7 @@ impl<'a> Context<'a, '_> {
                         Some(receiver),
                         &method,
                         args,
+                        CallContext::Infer,
                     ) {
                         method.params = call.params;
                         method.result = call.result;

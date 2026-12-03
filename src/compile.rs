@@ -319,6 +319,13 @@ enum ConditionalContext<'a> {
     StringOperand,
 }
 
+#[derive(Clone, Copy)]
+enum CallContext<'a> {
+    Standalone,
+    Infer,
+    Target(&'a Type),
+}
+
 enum Member<'a> {
     Field(u16, &'a Field, &'a Class, Type),
     ArrayLength,
@@ -550,7 +557,13 @@ impl<'a, 'p> Context<'a, 'p> {
                     if let Some(outer) = owner.outer_instance() {
                         self.load_enclosing_instance(outer)?;
                     }
-                    let call = self.select(owner, Some(&receiver), &mut candidates, args)?;
+                    let call = self.select(
+                        owner,
+                        Some(&receiver),
+                        &mut candidates,
+                        args,
+                        CallContext::Infer,
+                    )?;
                     let method = call.method;
                     call.emit_arguments(&mut self)?;
                     (
@@ -703,9 +716,13 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.method_reference(base, name, ty).map(|_| ty.clone())
             }
             Expr::Anonymous(name, args) => self.new_anonymous(name, args, Some(ty)),
-            Expr::Call(receiver, name, args, types) => {
-                self.target_call(receiver.as_deref(), name, args, types.as_deref(), Some(ty))
-            }
+            Expr::Call(receiver, name, args, types) => self.target_call(
+                receiver.as_deref(),
+                name,
+                args,
+                types.as_deref(),
+                CallContext::Target(ty),
+            ),
             Expr::MemberNew(base, name, types, args) => {
                 self.member_new(base, name, types.as_deref(), args, Some(ty))
             }
@@ -988,7 +1005,7 @@ impl<'a, 'p> Context<'a, 'p> {
             || self.imported_field_owner(name)?.is_some())
     }
     fn call(&mut self, receiver: Option<&Expr>, name: &str, args: &[Expr]) -> Result<Type> {
-        self.target_call(receiver, name, args, None, None)
+        self.target_call(receiver, name, args, None, CallContext::Infer)
     }
     fn branch_parameter_types(
         &self,
@@ -1027,7 +1044,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 names.push(Expr::Name(name));
             }
             let selected = probe
-                .select(owner, receiver_type, candidates, &names)?
+                .select(owner, receiver_type, candidates, &names, CallContext::Infer)?
                 .method;
             let mut params = selected.params.clone();
             if selected.flags & VARARGS != 0
@@ -1058,13 +1075,27 @@ impl<'a, 'p> Context<'a, 'p> {
         Ok(names)
     }
 
+    fn standalone_expr(&mut self, expr: &Expr) -> Result<Type> {
+        if let Expr::Call(receiver, name, args, types) = expr {
+            self.target_call(
+                receiver.as_deref(),
+                name,
+                args,
+                types.as_deref(),
+                CallContext::Standalone,
+            )
+        } else {
+            self.expr(expr)
+        }
+    }
+
     fn target_call(
         &mut self,
         receiver: Option<&Expr>,
         name: &str,
         args: &[Expr],
         types: Option<&InvocationTypes>,
-        target: Option<&Type>,
+        context: CallContext,
     ) -> Result<Type> {
         if types.is_none()
             && let Some(Expr::Field(base, field)) = receiver
@@ -1156,7 +1187,7 @@ impl<'a, 'p> Context<'a, 'p> {
             }
             Some(base) if let Some(owner) = self.class_qualifier(base)? => (owner, Some(false)),
             Some(expr) => {
-                let ty = self.expr(expr)?;
+                let ty = self.standalone_expr(expr)?;
                 let owner = if matches!(ty, Type::Array(_)) {
                     if name == "clone" && args.is_empty() {
                         if let Some(types) = types {
@@ -1216,7 +1247,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     self.infer_callback(candidate, receiver_type.as_ref(), arg)?;
                 }
             }
-            if let Some(target) = target {
+            if let CallContext::Target(target) = context {
                 let boxed = conversions::wrapper(target).map(|(name, _)| Type::Object(name.into()));
                 for candidate in &mut candidates {
                     let infer = |target| {
@@ -1262,7 +1293,13 @@ impl<'a, 'p> Context<'a, 'p> {
         } else {
             args
         };
-        let call = self.select(owner, receiver_type.as_ref(), &mut candidates, args)?;
+        let call = self.select(
+            owner,
+            receiver_type.as_ref(),
+            &mut candidates,
+            args,
+            context,
+        )?;
         let method = call.method;
         let owner = method.qualifier;
         let result = if method.name == "getClass"
@@ -1410,7 +1447,7 @@ impl<'a, 'p> Context<'a, 'p> {
         } else if let Some(outer) = owner.outer_instance() {
             self.load_enclosing_instance(outer)?;
         }
-        let call = self.select(owner, receiver, candidates, args)?;
+        let call = self.select(owner, receiver, candidates, args, CallContext::Infer)?;
         let method = call.method;
         let actual = call.emit_arguments(self)?;
         self.locals.truncate(scope);
@@ -1725,9 +1762,13 @@ impl<'a, 'p> Context<'a, 'p> {
             Expr::New(owner, args, diamond, annotations) => {
                 self.new_object(owner, args, diamond.then_some(&Type::Wildcard), annotations)
             }
-            Expr::Call(receiver, name, args, types) => {
-                self.target_call(receiver.as_deref(), name, args, types.as_deref(), None)
-            }
+            Expr::Call(receiver, name, args, types) => self.target_call(
+                receiver.as_deref(),
+                name,
+                args,
+                types.as_deref(),
+                CallContext::Infer,
+            ),
             Expr::Lambda(_) | Expr::MethodReference(..) | Expr::ArrayConstructor(_) => {
                 Err("method reference requires a target interface".into())
             }
@@ -2722,7 +2763,7 @@ impl<'a, 'p> Context<'a, 'p> {
                             self.checked_assignment(expr, ty)?;
                             ty.clone()
                         } else {
-                            let ty = self.expr(expr)?;
+                            let ty = self.standalone_expr(expr)?;
                             if matches!(ty, Type::Null | Type::Void) {
                                 return Err("var requires a concrete value type".into());
                             }
