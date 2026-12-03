@@ -59,10 +59,10 @@ python3 bench/openjdk_jtreg.py target/openjdk-21 target/openjdk-javac-21-ga \
 
 Skriptet lager en lokal JDK-visning med ravac som ekstern `bin/javac`. Jtreg tolker testdirektivene, kjører Java-programmene og sammenligner forventet diagnostikk. JDK-ens javac bygger jtregs oppstartskode. Tester som kaller kompilator-API-et inne i JVM-en bruker fortsatt JDK-implementasjonen.
 
-Adapteren sender eksplisitte kildefiler til ravac. Den utelater jtregs standard kildesøkesti og JVM-flagg, og lar ravac skrive sin egen diagnostikk ved `-XDrawDiagnostics`. Egne kildesøkestier og andre kompilatorflagg sendes videre. Jtreg rapporterer ukjente kommandolinjevalg som feil også ved `@compile/fail`. Uten en referansefil kan en negativ test bestå med en annen avslagsgrunn enn javac.
+Adapteren sender eksplisitte kildefiler til ravac. Den utelater jtregs standard kildesøkesti og JVM-flagg, og videresender `-XDrawDiagnostics`, egne kildesøkestier og andre kompilatorflagg. Ravac skriver diagnostikk i javac-format for sykliske annotasjonselementer. Jtreg rapporterer ukjente kommandolinjevalg som feil også ved `@compile/fail`. Uten en referansefil kan en negativ test bestå med en annen avslagsgrunn enn javac.
 
 Resultatmappen inneholder `report/html/report.html`, `report/text/summary.txt`, en `.jtr` per test i `work/`, adapterens kallogg `calls.jsonl` og `summary.json`. Jtreg returnerer en feilkode når testsuiten har avvik.
 
-Den 3. desember 2026 registrerte jtreg 3 756 tester mot ravac `9f6b99b`. 903 bestod, 1 310 ga feil resultat og 1 543 fikk status `Error`. Ravac ble kalt for 3 747 tester. Ni var merket `@ignore`.
+Den 3. desember 2026 registrerte jtreg 3 756 tester mot ravac `2fa36c5`. 908 bestod, 1 305 fikk `Failed` og 1 543 fikk `Error`. Ravac ble kalt for 3 747 tester. Ni var merket `@ignore`. Fem tester for sykliske annotasjoner gikk fra `Failed` til `Passed` siden `9f6b99b`. Alle andre tester beholdt samme status.
 
-Blant resultatavvikene var 773 avvik fra forventet diagnostikk, 353 uventede avvisninger, 169 uventede godkjenninger og 15 feil under programkjøring. Blant `Error`-tilfellene var 1 529 kommandolinjefeil, fire kompileringer over tidsgrensen og én stakkoverflyt i `generics/6207386/T6207386.java`, i tillegg til de ni ignorerte testene. [Maskinlesbart resultat](openjdk-21-javac.json)
+Blant resultatavvikene var 772 avvik fra forventet diagnostikk, 353 uventede avvisninger, 165 uventede godkjenninger og 15 feil under programkjøring. Av `Error`-tilfellene skyldtes 1 529 kommandolinjefeil, fire kompileringer over tidsgrensen og én stakkoverflyt i `generics/6207386/T6207386.java`, i tillegg til de ni ignorerte testene. [Maskinlesbart resultat](openjdk-21-javac.json)
