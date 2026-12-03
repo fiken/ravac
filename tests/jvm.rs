@@ -2712,6 +2712,29 @@ fn chained_collector_and_overloaded_lambda_match_javac() {
 }
 
 #[test]
+fn overloaded_constructors_supply_target_types_for_nested_calls() {
+    let src = r#"package demo;
+        import java.util.HashMap;
+        import java.util.Map;
+        import java.util.function.BinaryOperator;
+        import java.util.function.Function;
+        import java.util.stream.Collectors;
+        import java.util.stream.Stream;
+        class Main {
+            final Map<String, String> values;
+            Main(Map<String, String> values) { this.values = values; }
+            Main(String... words) {
+                this(Stream.of(words).collect(Collectors.toMap(String::trim, Function.identity())));
+            }
+            public static void main(String[] args) {
+                Map<String, BinaryOperator<String>> ops = new HashMap<>(Map.of("add", (a, b) -> a + b));
+                System.out.println(ops.get("add").apply("x", new Main(" y ").values.get("y")));
+            }
+        }"#;
+    assert_eq!(compare_program("nested-overload-target", src), b"x y \n");
+}
+
+#[test]
 fn generic_returns_combine_argument_and_target_bounds() {
     let src = r#"package demo;
         import java.util.*;

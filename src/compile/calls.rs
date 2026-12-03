@@ -305,8 +305,23 @@ impl<'a> Context<'a, '_> {
                         .or_else(|| Some(param.clone()))
                         .filter(|t| matches!(t, Type::Parameterized(..)))
                 };
-                let expected = context(&methods[0])
-                    .filter(|ty| methods[1..].iter().all(|m| context(m).as_ref() == Some(ty)));
+                let first = context(&methods[0]);
+                let expected = if methods[1..].iter().all(|m| context(m) == first) {
+                    first
+                } else {
+                    let mut viable = methods.iter().filter_map(|m| {
+                        let target = context(m);
+                        let param = target.as_ref().or_else(|| m.params.get(index))?;
+                        self.type_probe(&mut Pool::default())
+                            .checked_expr(arg, param)
+                            .ok()?;
+                        Some(target)
+                    });
+                    viable
+                        .next()
+                        .filter(|t| viable.all(|other| *t == other))
+                        .flatten()
+                };
                 self.target_call(
                     receiver.as_deref(),
                     name,
