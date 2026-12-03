@@ -8519,3 +8519,77 @@ fn nested_lambda_overloads_preserve_bounds_and_run_each_body_once() {
         }"#;
     assert_eq!(compare_program("nested-lambda-bounds", src), b"ok\n7\n22\n");
 }
+
+#[test]
+fn qualified_super_fields_calls_and_references_use_the_lexical_receiver() {
+    let source = r#"package demo;
+        import java.util.function.*;
+        interface Label { default String name() { return "label"; } }
+        class Parent<T> {
+            T value;
+            <R> R empty(int i) { return null; }
+            T get() { return value; }
+            String words(String... values) { return "parent:" + String.join("/", values); }
+        }
+        class Main extends Parent<String> implements Label {
+            String value = "hidden";
+            public String name() { return "override"; }
+            String words(String... values) { return "override"; }
+            IntFunction<String> emptyRef() { return super::empty; }
+            Supplier<String> label() { return Label.super::name; }
+            class Inner extends Parent<Integer> {
+                void run(boolean flag) {
+                    Main.super.value = "outer";
+                    super.value = 42;
+                    BiFunction<String, String, String> words = Main.super::words;
+                    System.out.println(words.apply(Main.super.value, Main.this.value));
+                    System.out.println(Main.super.words(flag ? "yes" : "no"));
+                    System.out.println(super.value);
+                }
+            }
+            static class Numeric extends Parent<Short> {
+                LongSupplier widened() { return super::get; }
+            }
+            public static void main(String[] args) {
+                Main m = new Main();
+                m.new Inner().run(true);
+                System.out.println(m.label().get());
+                System.out.println(m.emptyRef().apply(1) == null);
+                Numeric n = new Numeric();
+                n.value = (short) 9;
+                System.out.println(n.widened().getAsLong());
+            }
+        }"#;
+    assert_eq!(
+        compare_program("qualified-super", source),
+        b"parent:outer/hidden\nparent:yes\n42\nlabel\ntrue\n9\n"
+    );
+}
+
+#[test]
+fn qualified_super_constructor_checks_the_receiver_before_evaluating_arguments() {
+    let source = r#"package demo;
+        class Outer {
+            int value;
+            class Base {
+                Base(int n) { value += n; }
+            }
+        }
+        class Main extends Outer.Base {
+            static String order = "";
+            static Outer receiver(Outer o) { order += "r"; return o; }
+            static int argument() { order += "a"; return 7; }
+            Main(Outer o, boolean add) { receiver(o).super(add ? argument() : 0); }
+            public static void main(String[] args) {
+                Outer o = new Outer();
+                new Main(o, true);
+                try { new Main(null, true); } catch (NullPointerException expected) { }
+                System.out.println(o.value);
+                System.out.println(order);
+            }
+        }"#;
+    assert_eq!(
+        compare_program("super-constructor-order", source),
+        b"7\nrar\n"
+    );
+}

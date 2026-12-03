@@ -250,6 +250,7 @@ impl<'a> Context<'a, '_> {
         name: &str,
         params: &[Type],
         qualified: bool,
+        super_target: Option<SuperReceiver<'a>>,
     ) -> Result<(calls::Candidate<'a>, bool)> {
         let owner = self.object(owner_type.clone())?;
         let constructor = name == "<init>";
@@ -276,7 +277,9 @@ impl<'a> Context<'a, '_> {
             } else {
                 receiver
             };
-            let methods = if qualified {
+            let methods = if let Some(target) = super_target {
+                self.lookup_super_methods(target, Some(receiver), name, args.len())?
+            } else if qualified {
                 self.lookup_class_methods(owner, Some(receiver), name, args.len())?
             } else {
                 self.lookup_candidates(owner, Some(receiver), name, args.len())?
@@ -355,6 +358,9 @@ impl<'a> Context<'a, '_> {
             let method = best
                 .ok_or_else(|| format!("ambiguous method reference {name}"))?
                 .clone();
+            if let Some(target) = super_target {
+                self.check_super_method(target, &method, params.len())?;
+            }
             return Ok((method, expand));
         }
         Err(format!("no compatible method reference {name}"))
@@ -415,9 +421,9 @@ impl<'a> Context<'a, '_> {
                 probe.thrown.take()?
             }
             Expr::MethodReference(base, name) => {
-                let (owner, qualified) = probe.reference_receiver(base, None).ok()?;
+                let (owner, qualified, super_target) = probe.reference_receiver(base, None).ok()?;
                 let (m, _) = self
-                    .referenced_method(base, &owner, name, &params, qualified)
+                    .referenced_method(base, &owner, name, &params, qualified, super_target)
                     .ok()?;
                 m.inferred_exceptions
                     .as_ref()
@@ -551,8 +557,8 @@ impl<'a> Context<'a, '_> {
             Expr::MethodReference(base, name) => {
                 let mut pool = Pool::default();
                 let mut probe = self.type_probe(&mut pool);
-                let (owner, qualified) = probe.reference_receiver(base, None).ok()?;
-                self.referenced_method(base, &owner, name, &params, qualified)
+                let (owner, qualified, super_target) = probe.reference_receiver(base, None).ok()?;
+                self.referenced_method(base, &owner, name, &params, qualified, super_target)
                     .ok()?
                     .0
                     .result
@@ -576,7 +582,7 @@ impl<'a> Context<'a, '_> {
         name: &str,
         arity: usize,
     ) -> Option<Vec<Type>> {
-        let (ty, qualified) = self
+        let (ty, qualified, super_target) = self
             .type_probe(&mut Pool::default())
             .reference_receiver(base, None)
             .ok()?;
@@ -591,7 +597,12 @@ impl<'a> Context<'a, '_> {
             if static_call && matches!(ty, Type::Parameterized(..)) {
                 continue;
             }
-            for m in self.lookup_candidates(owner, Some(&ty), name, n).ok()? {
+            let methods = match super_target {
+                Some(target) => self.lookup_super_methods(target, Some(&ty), name, n),
+                None => self.lookup_candidates(owner, Some(&ty), name, n),
+            }
+            .ok()?;
+            for m in methods {
                 if (m.flags & STATIC != 0) != static_call {
                     continue;
                 }
@@ -691,8 +702,9 @@ impl<'a> Context<'a, '_> {
         result: &Type,
         sam: &Method,
         expand: bool,
+        bridge: Option<u16>,
     ) -> Result<u16> {
-        let owner = &target.qualifier.name;
+        let owner = &target.binary_owner().name;
         let constructor = target.name == "<init>";
         let instance = !constructor && target.flags & STATIC == 0;
         let outer = constructor && target.qualifier.outer_instance().is_some();
@@ -724,10 +736,9 @@ impl<'a> Context<'a, '_> {
             slot += arg.width() as usize;
         }
         inner.emit_arguments(target, args, loads, expand)?;
-        let interface = target.qualifier.flags & INTERFACE != 0;
-        let bridge = target.access_from.name != self.class.name;
-        let member = if bridge {
-            inner.protected_call_index(target)
+        let interface = target.binary_owner().flags & INTERFACE != 0;
+        let member = if let Some(index) = bridge {
+            index
         } else if interface {
             inner
                 .pool
@@ -743,14 +754,14 @@ impl<'a> Context<'a, '_> {
             - target.parameter_slots()
             - i32::from(instance || constructor)
             - i32::from(outer);
-        if interface && instance {
+        if interface && instance && bridge.is_none() {
             inner
                 .code
                 .invoke_interface(member, target.parameter_slots() as usize, delta)?;
         } else {
             let opcode = if constructor {
                 0xb7
-            } else if instance && !bridge {
+            } else if instance && bridge.is_none() {
                 0xb6
             } else {
                 0xb8
@@ -778,19 +789,23 @@ impl<'a> Context<'a, '_> {
         &mut self,
         base: &Expr,
         constructor_target: Option<&Type>,
-    ) -> Result<(Type, bool)> {
+    ) -> Result<(Type, bool, Option<SuperReceiver<'a>>)> {
+        if let Expr::Super(qualifier) = base {
+            let target = self.super_receiver(qualifier.as_deref())?;
+            return Ok((self.load_super_receiver(target)?, false, Some(target)));
+        }
         if let Expr::TypeQualifier(ty) = base {
             check_type(ty, self.classes)?;
-            return Ok((ty.clone(), true));
+            return Ok((ty.clone(), true, None));
         }
         if let Some(owner) = self.class_qualifier(base)? {
             let ty = match constructor_target {
                 Some(target) => generics::constructed_type(self.classes, owner, target)?,
                 None => Type::Object(owner.name.clone()),
             };
-            Ok((ty, true))
+            Ok((ty, true, None))
         } else {
-            Ok((self.expr(base)?, false))
+            Ok((self.expr(base)?, false, None))
         }
     }
     pub(super) fn method_reference(
@@ -800,11 +815,27 @@ impl<'a> Context<'a, '_> {
         target: &Type,
     ) -> Result<()> {
         let (sam, params, result) = self.functional_signature(target)?;
-        let (owner_type, qualified) =
+        let (owner_type, qualified, super_target) =
             self.reference_receiver(base, (name == "<init>").then_some(&result))?;
         let receiver = self.object(owner_type.clone())?;
-        let (method, expand) =
-            self.referenced_method(base, &owner_type, name, &params, qualified)?;
+        let (mut method, expand) =
+            self.referenced_method(base, &owner_type, name, &params, qualified, super_target)?;
+        let unbound = qualified && method.flags & STATIC == 0 && name != "<init>";
+        let actual = &params[usize::from(unbound)..];
+        if !method.fixed_parameters
+            && name != "<init>"
+            && let Some(call) = generics::from_arguments(
+                self.classes,
+                method.owner,
+                Some(&owner_type),
+                &method,
+                actual,
+                CallContext::ReferenceResult(&result),
+            )
+        {
+            method.result = call.result;
+            method.inferred_exceptions = call.exceptions.or(method.inferred_exceptions);
+        }
         if result != Type::Void && !self.convertible(&method.result, &result, true)? {
             return Err(format!(
                 "incompatible return type for method reference {name}"
@@ -835,15 +866,10 @@ impl<'a> Context<'a, '_> {
             }
         }
         let mut captures = vec![];
-        if !qualified {
-            self.code.op(0x59, 1);
-            let check = self.pool.method(
-                "java/util/Objects",
-                "requireNonNull",
-                "(Ljava/lang/Object;)Ljava/lang/Object;",
-            );
-            self.code.indexed(0xb8, check, 0);
-            self.code.op(0x57, -1);
+        if let Some(target) = super_target {
+            captures.push(Type::Object(target.host.name.clone()));
+        } else if !qualified {
+            self.check_not_null();
             captures.push(owner_type);
         } else if name == "<init>"
             && let Some(outer) = receiver.outer_instance()
@@ -852,7 +878,17 @@ impl<'a> Context<'a, '_> {
             captures.push(Type::Object(outer.into()));
         }
         let is_static = method.flags & STATIC != 0;
+        let bridge = if let Some(target) = super_target {
+            Some(self.super_call_index(target, &method))
+        } else {
+            (method.access_from.name != self.class.name).then(|| self.protected_call_index(&method))
+        };
+        let unbox_erased = !result.reference()
+            && result != Type::Void
+            && method.ret.reference()
+            && method.ret.descriptor() != method.result.descriptor();
         let implementation = if expand
+            || unbox_erased
             || captures
                 .iter()
                 .chain(&params)
@@ -862,11 +898,11 @@ impl<'a> Context<'a, '_> {
             let inputs: Vec<_> = captures.iter().chain(&params).cloned().collect();
             (
                 6,
-                self.reference_adapter(&method, &inputs, &result, sam, expand)?,
+                self.reference_adapter(&method, &inputs, &result, sam, expand, bridge)?,
             )
-        } else if method.access_from.name != self.class.name {
-            (6, self.protected_call_index(&method))
-        } else if receiver.flags & INTERFACE != 0 {
+        } else if let Some(index) = bridge {
+            (6, index)
+        } else if method.binary_owner().flags & INTERFACE != 0 {
             (
                 if is_static { 6 } else { 9 },
                 self.pool
@@ -881,8 +917,11 @@ impl<'a> Context<'a, '_> {
                 } else {
                     5
                 },
-                self.pool
-                    .method(&receiver.name, name, &receiver.binary_descriptor(&method)),
+                self.pool.method(
+                    &method.binary_owner().name,
+                    name,
+                    &receiver.binary_descriptor(&method),
+                ),
             )
         };
         let index = self.pool.lambda_factory(

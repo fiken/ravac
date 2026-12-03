@@ -1,0 +1,153 @@
+use super::*;
+
+#[derive(Clone, Copy)]
+pub(super) struct SuperReceiver<'a> {
+    pub host: &'a Class,
+    pub owner: &'a Class,
+}
+
+impl<'a> Context<'a, '_> {
+    pub(super) fn super_receiver(&self, qualifier: Option<&str>) -> Result<SuperReceiver<'a>> {
+        let mut host = self.class;
+        if let Some(name) = qualifier {
+            let owner = self.classes.get(name)?;
+            if owner.flags & INTERFACE != 0 {
+                if !host.interfaces.contains(&owner.name) {
+                    return Err(format!("{name} is not a direct superinterface"));
+                }
+                for other in host.interfaces.iter().chain(&host.parent) {
+                    if other != name && self.classes.is_subtype(other, name)? {
+                        return Err(format!(
+                            "redundant superinterface {name} inherited via {other}"
+                        ));
+                    }
+                }
+                return Ok(SuperReceiver { host, owner });
+            }
+            while host.name != name {
+                host = self.classes.get(
+                    host.enclosing
+                        .as_deref()
+                        .ok_or_else(|| format!("{name} is not an enclosing class"))?,
+                )?;
+            }
+        }
+        if host.flags & INTERFACE != 0 {
+            return Err("super requires a direct superinterface qualifier".into());
+        }
+        let owner = self
+            .classes
+            .get(host.parent.as_deref().ok_or("no superclass")?)?;
+        Ok(SuperReceiver { host, owner })
+    }
+
+    pub(super) fn load_super_receiver(&mut self, target: SuperReceiver<'a>) -> Result<Type> {
+        self.load_lexical_this(target.host)?;
+        let actual = generics::instance_type(self.classes, target.host)?;
+        generics::as_super(self.classes, &actual, &target.owner.name)?.ok_or_else(|| {
+            format!(
+                "{} has no supertype {}",
+                target.host.name, target.owner.name
+            )
+        })
+    }
+
+    pub(super) fn super_field(
+        &mut self,
+        target: SuperReceiver<'a>,
+        name: &str,
+    ) -> Result<Member<'a>> {
+        if target.owner.flags & INTERFACE != 0 {
+            return Err("a superinterface qualifier requires a method".into());
+        }
+        let actual = self.load_super_receiver(target)?;
+        let (owner, field) = self
+            .find_field(target.owner, name)?
+            .ok_or_else(|| format!("unknown field '{}.{name}'", target.owner.name))?;
+        self.classes
+            .check_access(target.host, owner, field.flags, name)?;
+        let reference = if target.host.name == self.class.name {
+            FieldRef::Direct(
+                self.pool
+                    .field(&target.owner.name, name, &field.ty.descriptor()),
+            )
+        } else {
+            FieldRef::Bridged(target.host, &target.owner.name)
+        };
+        if field.flags & STATIC != 0 {
+            self.code.op(0x57, -1);
+        }
+        let ty = generics::field_type(self.classes, owner, &actual, field)?;
+        Ok(Member::Field(reference, field, target.host, ty))
+    }
+
+    pub(super) fn lookup_super_methods(
+        &self,
+        target: SuperReceiver<'a>,
+        receiver: Option<&Type>,
+        name: &str,
+        arity: usize,
+    ) -> Result<Vec<calls::Candidate<'a>>> {
+        self.lookup_class_methods_from(target.host, target.owner, receiver, name, arity)
+    }
+
+    pub(super) fn check_super_method(
+        &self,
+        target: SuperReceiver<'a>,
+        method: &calls::Candidate<'_>,
+        arity: usize,
+    ) -> Result<()> {
+        let name = &method.name;
+        if method.flags & ABSTRACT != 0 {
+            return Err(format!("cannot call abstract superclass method {name}"));
+        }
+        if target.owner.flags & INTERFACE == 0 {
+            return Ok(());
+        }
+        if method.owner.flags & INTERFACE == 0 || method.flags & STATIC != 0 {
+            return Err(format!("{name} is not an interface default method"));
+        }
+        let this = generics::instance_type(self.classes, target.host)?;
+        for parent in target.host.interfaces.iter().chain(&target.host.parent) {
+            if parent == &target.owner.name {
+                continue;
+            }
+            for other in
+                self.lookup_candidates(self.classes.get(parent)?, Some(&this), name, arity)?
+            {
+                if other.owner.name != method.owner.name
+                    && other.flags & (STATIC | PRIVATE) == 0
+                    && other.params == method.params
+                    && self
+                        .classes
+                        .is_subtype(&other.owner.name, &method.owner.name)?
+                {
+                    return Err(format!(
+                        "default method {name} is overridden by {}",
+                        other.owner.name
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn super_call_index(
+        &mut self,
+        target: SuperReceiver<'a>,
+        method: &calls::Candidate<'_>,
+    ) -> u16 {
+        self.protected_index(
+            target.host,
+            (&method.binary_owner().name, &method.name),
+            method.descriptor(),
+            if method.flags & STATIC != 0 {
+                0xb8
+            } else {
+                0xb7
+            },
+            method.declared_params(),
+            method.ret.erased(),
+        )
+    }
+}

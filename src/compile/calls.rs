@@ -64,6 +64,14 @@ impl SelectedCall<'_, '_> {
 }
 
 impl Candidate<'_> {
+    pub(super) fn binary_owner(&self) -> &Class {
+        if self.owner.name == "java/lang/Object" {
+            self.owner
+        } else {
+            self.qualifier
+        }
+    }
+
     fn generic(&self) -> bool {
         self.binary_signature
             .as_ref()
@@ -236,6 +244,17 @@ impl<'a> Context<'a, '_> {
         name: &str,
         arity: usize,
     ) -> Result<Vec<Candidate<'a>>> {
+        self.lookup_class_methods_from(self.class, owner, receiver, name, arity)
+    }
+
+    pub(super) fn lookup_class_methods_from(
+        &self,
+        scope: &'a Class,
+        owner: &'a Class,
+        receiver: Option<&Type>,
+        name: &str,
+        arity: usize,
+    ) -> Result<Vec<Candidate<'a>>> {
         let mut owners = vec![owner];
         if name != "<init>" {
             let supers = self.classes.superclasses(&owner.name)?;
@@ -298,7 +317,7 @@ impl<'a> Context<'a, '_> {
                         )
                         .and_then(|ts| generics::exception_names(&ts)),
                         fixed_parameters: false,
-                        access_from: self.class,
+                        access_from: scope,
                         owner: declaring,
                         qualifier: owner,
                         method,
@@ -307,8 +326,11 @@ impl<'a> Context<'a, '_> {
                     };
                     if !self
                         .classes
-                        .member_accessible(self.class, declaring, method.flags)?
+                        .member_accessible(scope, declaring, method.flags)?
                     {
+                        if scope.name != self.class.name {
+                            continue;
+                        }
                         let Some(host) = self.protected_host(declaring, method.flags, owner)?
                         else {
                             continue;

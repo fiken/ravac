@@ -727,7 +727,7 @@ pub enum Stmt {
     Try(Vec<Statement>, Vec<Catch>),
     Finally(Vec<Statement>, Vec<Statement>),
     Resource(Option<LocalDecl>, Expr, Vec<Statement>),
-    Super(Vec<Expr>),
+    Super(Option<Expr>, Vec<Expr>),
     This(Vec<Expr>),
     EnumArray(String, Vec<String>),
     EnumValues(String),
@@ -858,6 +858,7 @@ pub enum Expr {
     Name(String),
     This,
     Super(Option<String>),
+    SuperConstructor(Box<Expr>, Vec<Expr>),
     Null,
     New(Type, Vec<Expr>, bool, Vec<Annotation>),
     Field(Box<Expr>, String),
@@ -1434,7 +1435,8 @@ impl<'a> Parser<'a> {
         if matches!(
             self.words.get(name_end..name_end + 2),
             Some([(_, "."), (_, "super")])
-        ) {
+        ) && self.words.get(name_end + 2).is_none_or(|w| w.1 != "(")
+        {
             let owner = self.type_name()?;
             self.pos += 2;
             self.variable_use("this");
@@ -2454,7 +2456,7 @@ impl<'a> Parser<'a> {
             return Ok(if own {
                 Stmt::This(args)
             } else {
-                Stmt::Super(args)
+                Stmt::Super(None, args)
             });
         }
         if self.take("switch") {
@@ -2736,6 +2738,7 @@ impl<'a> Parser<'a> {
     fn statement_expression(expr: Expr) -> Stmt {
         match expr {
             Expr::Assign(lhs, rhs) => Stmt::Assign(*lhs, *rhs),
+            Expr::SuperConstructor(base, args) => Stmt::Super(Some(*base), args),
             other => Stmt::Eval(other),
         }
     }
@@ -3124,6 +3127,10 @@ impl<'a> Parser<'a> {
                 break;
             }
             *offset = self.words[self.pos - 1].0;
+            if self.take("super") {
+                expr = Expr::SuperConstructor(Box::new(expr), self.args()?);
+                continue;
+            }
             if self.take("new") {
                 *offset = self.words[self.pos - 1].0;
                 let member = self.name()?;

@@ -12,6 +12,8 @@ mod protected;
 mod references;
 mod resources;
 mod strings;
+mod super_access;
+use super_access::SuperReceiver;
 mod switches;
 use switches::YieldContext;
 mod updates;
@@ -409,6 +411,7 @@ enum ConditionalContext<'a> {
 #[derive(Clone, Copy)]
 enum CallContext<'a> {
     Standalone,
+    ReferenceResult(&'a Type),
     Evidence,
     Infer,
     Target(&'a Type),
@@ -586,7 +589,7 @@ impl<'a, 'p> Context<'a, 'p> {
             let parent = self.class.parent.as_deref().unwrap();
             if let Some(index) = body
                 .iter()
-                .position(|s| matches!(s.kind, Stmt::This(_) | Stmt::Super(_)))
+                .position(|s| matches!(s.kind, Stmt::This(_) | Stmt::Super(..)))
             {
                 let (prologue, invocation) = body.split_at(index);
                 self.before_super = true;
@@ -610,7 +613,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.code.indexed(0xb5, field, -2);
             }
             if self.class.flags & ENUM != 0 && !delegating {
-                if matches!(body.first().map(|s| &s.kind), Some(Stmt::Super(_))) {
+                if matches!(body.first().map(|s| &s.kind), Some(Stmt::Super(..))) {
                     return Err("explicit super(...) in an enum constructor".into());
                 }
                 self.load_this()?;
@@ -633,16 +636,16 @@ impl<'a, 'p> Context<'a, 'p> {
                 let index = self.pool.method(parent, "<init>", &super_init.descriptor);
                 self.code.indexed(0xb7, index, -slot);
             } else {
-                let (owner_name, args) = match body {
+                let (owner_name, qualifier, args) = match body {
                     [
                         Statement {
-                            kind: Stmt::Super(args),
+                            kind: Stmt::Super(qualifier, args),
                             ..
                         },
                         rest @ ..,
                     ] => {
                         body = rest;
-                        (parent, args.as_slice())
+                        (parent, qualifier.as_ref(), args.as_slice())
                     }
                     [
                         Statement {
@@ -652,51 +655,78 @@ impl<'a, 'p> Context<'a, 'p> {
                         rest @ ..,
                     ] => {
                         body = rest;
-                        (self.class.name.as_str(), args.as_slice())
+                        (self.class.name.as_str(), None, args.as_slice())
                     }
-                    _ => (parent, &[][..]),
+                    _ => (parent, None, &[][..]),
                 };
                 let scope = self.locals.len();
                 self.before_super = true;
-                let (desc, arity) = if owner_name == "java/lang/Object" && args.is_empty() {
-                    self.code.op(0x2a, 1);
-                    ("()V".into(), 0)
-                } else {
-                    let owner = self.classes.get(owner_name)?;
-                    let receiver = generics::instance_type(self.classes, self.class)?;
-                    let mut candidates =
-                        self.candidates(owner, Some(&receiver), "<init>", args.len())?;
-                    let saved;
-                    let args = if args.iter().any(Expr::branches) {
-                        let params = self.branch_parameter_types(
+                let (desc, arity) =
+                    if owner_name == "java/lang/Object" && args.is_empty() && qualifier.is_none() {
+                        self.code.op(0x2a, 1);
+                        ("()V".into(), 0)
+                    } else {
+                        let owner = self.classes.get(owner_name)?;
+                        let receiver = generics::instance_type(self.classes, self.class)?;
+                        let qualified_outer = if let Some(base) = qualifier {
+                            let outer = owner.outer_instance().ok_or_else(|| {
+                                format!("{} does not take an enclosing instance", owner.name)
+                            })?;
+                            let required =
+                                match generics::as_super(self.classes, &receiver, &owner.name)? {
+                                    Some(Type::Member(enclosing, _)) => *enclosing,
+                                    _ => Type::Object(outer.to_owned()),
+                                };
+                            let actual = self.invocation_expr(base, CallContext::Standalone)?;
+                            if actual.class_name().is_none() {
+                                return Err(
+                                "a superclass constructor qualifier requires an enclosing object"
+                                    .into(),
+                            );
+                            }
+                            self.convert(&actual, &required)?;
+                            self.check_not_null();
+                            let slot = self.declare("<super qualifier>", &required)?;
+                            self.code.store(slot, &required)?;
+                            Some((slot, required))
+                        } else {
+                            None
+                        };
+                        let mut candidates =
+                            self.candidates(owner, Some(&receiver), "<init>", args.len())?;
+                        let saved;
+                        let args = if args.iter().any(Expr::branches) {
+                            let params = self.branch_parameter_types(
+                                owner,
+                                Some(&receiver),
+                                &mut candidates,
+                                args,
+                            )?;
+                            saved = self.save_call_arguments(args, &params)?;
+                            saved.as_slice()
+                        } else {
+                            args
+                        };
+                        self.code.op(0x2a, 1);
+                        if let Some((slot, ty)) = qualified_outer {
+                            self.code.load(slot, &ty)?;
+                        } else if let Some(outer) = owner.outer_instance() {
+                            self.load_enclosing_instance(outer)?;
+                        }
+                        let call = self.select(
                             owner,
                             Some(&receiver),
                             &mut candidates,
                             args,
+                            CallContext::Infer,
                         )?;
-                        saved = self.save_call_arguments(args, &params)?;
-                        saved.as_slice()
-                    } else {
-                        args
+                        let method = call.method;
+                        call.emit_arguments(&mut self)?;
+                        (
+                            owner.binary_descriptor(method),
+                            method.parameter_slots() + i32::from(owner.outer_instance().is_some()),
+                        )
                     };
-                    self.code.op(0x2a, 1);
-                    if let Some(outer) = owner.outer_instance() {
-                        self.load_enclosing_instance(outer)?;
-                    }
-                    let call = self.select(
-                        owner,
-                        Some(&receiver),
-                        &mut candidates,
-                        args,
-                        CallContext::Infer,
-                    )?;
-                    let method = call.method;
-                    call.emit_arguments(&mut self)?;
-                    (
-                        owner.binary_descriptor(method),
-                        method.parameter_slots() + i32::from(owner.outer_instance().is_some()),
-                    )
-                };
                 self.truncate_locals(scope);
                 self.before_super = false;
                 if owner_name == self.class.name {
@@ -985,6 +1015,10 @@ impl<'a, 'p> Context<'a, 'p> {
         self.classes.find(&binary)
     }
     fn field_access(&mut self, receiver: Option<&Expr>, name: &str) -> Result<Member<'a>> {
+        if let Some(Expr::Super(qualifier)) = receiver {
+            let target = self.super_receiver(qualifier.as_deref())?;
+            return self.super_field(target, name);
+        }
         if receiver.is_none()
             && let Some(scoped) = self.lexical_field(name)?
         {
@@ -1294,34 +1328,17 @@ impl<'a, 'p> Context<'a, 'p> {
             self.code.indexed(0xb6, println, -1 - ty.width());
             return Ok(Type::Void);
         }
-        let super_call = matches!(receiver, Some(Expr::Super(_)));
+        let super_target = match receiver {
+            Some(Expr::Super(qualifier)) => Some(self.super_receiver(qualifier.as_deref())?),
+            _ => None,
+        };
+        let super_call = super_target.is_some();
         let mut receiver_type = None;
         let mut imported = None;
         let (owner, has_instance) = match receiver {
-            Some(Expr::Super(qualifier)) => {
-                self.load_this()?;
-                let owner = match qualifier {
-                    None => self.class.parent.as_deref().ok_or("no superclass")?,
-                    Some(name) => {
-                        if !self.class.interfaces.contains(name) {
-                            return Err(format!("{name} is not a direct superinterface"));
-                        }
-                        for other in self.class.interfaces.iter().chain(&self.class.parent) {
-                            if other != name && self.classes.is_subtype(other, name)? {
-                                return Err(format!(
-                                    "redundant superinterface {name} inherited via {other}"
-                                ));
-                            }
-                        }
-                        name
-                    }
-                };
-                receiver_type = generics::as_super(
-                    self.classes,
-                    &generics::instance_type(self.classes, self.class)?,
-                    owner,
-                )?;
-                (self.classes.get(owner)?, Some(true))
+            Some(_) if let Some(target) = super_target => {
+                receiver_type = Some(self.load_super_receiver(target)?);
+                (target.owner, Some(true))
             }
             None => {
                 if let Some(scope) = self.lexical_method_owner(name)? {
@@ -1374,6 +1391,14 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         let mut candidates = match imported {
             Some(methods) => methods,
+            None if let Some(target) = super_target => {
+                let methods =
+                    self.lookup_super_methods(target, receiver_type.as_ref(), name, args.len())?;
+                if methods.is_empty() {
+                    return Err(format!("no accessible superclass method {name}"));
+                }
+                methods
+            }
             None => self.candidates(owner, receiver_type.as_ref(), name, args.len())?,
         };
         self.prune_overloads(&mut candidates, args);
@@ -1434,8 +1459,9 @@ impl<'a, 'p> Context<'a, 'p> {
             let parameter_types =
                 self.branch_parameter_types(owner, receiver_type.as_ref(), &mut candidates, args)?;
             let receiver = if has_instance == Some(true) {
-                let ty = receiver_type
-                    .clone()
+                let ty = super_target
+                    .map(|target| Type::Object(target.host.name.clone()))
+                    .or_else(|| receiver_type.clone())
                     .unwrap_or_else(|| Type::Object(self.class.name.clone()));
                 let slot = self.declare(&format!("<call-receiver:{scope}>"), &ty)?;
                 self.code.store(slot, &ty)?;
@@ -1500,49 +1526,24 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         call.emit_arguments(self)?;
         self.truncate_locals(scope);
-        if super_call && method.flags & ABSTRACT != 0 {
-            return Err(format!("cannot call abstract superclass method {name}"));
+        if let Some(target) = super_target {
+            self.check_super_method(target, method, args.len())?;
         }
-        let interface = owner.flags & INTERFACE != 0;
-        if interface && super_call {
-            if method.owner.flags & INTERFACE == 0 {
-                return Err(format!("{name} is not an interface default method"));
-            }
-            let this = generics::instance_type(self.classes, self.class)?;
-            for parent in self.class.interfaces.iter().chain(&self.class.parent) {
-                if parent == &owner.name {
-                    continue;
-                }
-                let inherited = self.lookup_candidates(
-                    self.classes.get(parent)?,
-                    Some(&this),
-                    name,
-                    args.len(),
-                )?;
-                for other in inherited {
-                    if other.owner.name != method.owner.name
-                        && other.flags & (STATIC | PRIVATE) == 0
-                        && other.params == method.params
-                        && self
-                            .classes
-                            .is_subtype(&other.owner.name, &method.owner.name)?
-                    {
-                        return Err(format!(
-                            "default method {name} is overridden by {}",
-                            other.owner.name
-                        ));
-                    }
-                }
-            }
-        }
-        let bridge = method.access_from.name != self.class.name;
-        let index = if bridge {
-            self.protected_call_index(method)
+        let binary_owner = method.binary_owner();
+        let interface = binary_owner.flags & INTERFACE != 0;
+        let bridge = if let Some(target) = super_target {
+            (target.host.name != self.class.name).then(|| self.super_call_index(target, method))
+        } else {
+            (method.access_from.name != self.class.name).then(|| self.protected_call_index(method))
+        };
+        let index = if let Some(index) = bridge {
+            index
         } else if interface {
             self.pool
-                .interface_method(&owner.name, name, &method.descriptor())
+                .interface_method(&binary_owner.name, name, &method.descriptor())
         } else {
-            self.pool.method(&owner.name, name, &method.descriptor())
+            self.pool
+                .method(&binary_owner.name, name, &method.descriptor())
         };
         if let Some(types) = types {
             self.code.annotate_instruction(
@@ -1558,7 +1559,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 .invoke_interface(index, method.parameter_slots() as usize, delta)?;
         } else {
             self.code.indexed(
-                if is_static || bridge {
+                if is_static || bridge.is_some() {
                     0xb8
                 } else if super_call {
                     0xb7
@@ -1617,6 +1618,17 @@ impl<'a, 'p> Context<'a, 'p> {
         Ok((method, actual))
     }
 
+    fn check_not_null(&mut self) {
+        self.code.op(0x59, 1);
+        let check = self.pool.method(
+            "java/util/Objects",
+            "requireNonNull",
+            "(Ljava/lang/Object;)Ljava/lang/Object;",
+        );
+        self.code.indexed(0xb8, check, 0);
+        self.code.op(0x57, -1);
+    }
+
     fn member_new(
         &mut self,
         base: &Expr,
@@ -1635,14 +1647,7 @@ impl<'a, 'p> Context<'a, 'p> {
         if inner.outer_instance().is_none() {
             return Err(format!("{binary} does not take an enclosing instance"));
         }
-        self.code.op(0x59, 1);
-        let check = self.pool.method(
-            "java/util/Objects",
-            "requireNonNull",
-            "(Ljava/lang/Object;)Ljava/lang/Object;",
-        );
-        self.code.indexed(0xb8, check, 0);
-        self.code.op(0x57, -1);
+        self.check_not_null();
         let scope = self.locals.len();
         let slot = self.declare(&format!("<qualifier:{scope}>"), &receiver)?;
         self.code.store(slot, &receiver)?;
@@ -1935,7 +1940,10 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.code.indexed(0x13, constant, 1);
                 Ok(Type::Object("java/lang/String".into()))
             }
-            Expr::Super(_) => Err("super requires a method call".into()),
+            Expr::Super(_) => Err("super requires member access".into()),
+            Expr::SuperConstructor(..) => {
+                Err("super constructor invocation requires a constructor statement".into())
+            }
             Expr::This => self.load_this(),
             Expr::EnclosingThis(name) => {
                 self.load_lexical_this(self.classes.get(name)?)?;
@@ -2901,7 +2909,7 @@ impl<'a, 'p> Context<'a, 'p> {
             }
             Stmt::Synchronized(monitor, body) => return self.synchronized_block(monitor, body),
             Stmt::Try(body, catches) => return self.try_catch(body, catches),
-            Stmt::This(_) | Stmt::Super(_) => {
+            Stmt::This(_) | Stmt::Super(..) => {
                 return Err("unexpected constructor invocation".into());
             }
             Stmt::EnumArray(backing, names) => {

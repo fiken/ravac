@@ -1919,6 +1919,36 @@ pub(super) fn from_arguments(
         }
     }
     infer_from_bounds(classes, &formals, &mut vars);
+    if let CallContext::ReferenceResult(target) = context
+        && *target != Type::Void
+        && formals.iter().any(|(name, _)| !vars.contains_key(name))
+    {
+        let markers = crate::signature::resolve_parameters(&formals, vars.clone(), "#", &|_| None)?;
+        let pattern = ty(&mut &*result, &markers)?;
+        let boxed = conversions::wrapper(target).map(|(name, _)| Type::Object(name.into()));
+        let mut values = HashMap::new();
+        target_bindings(
+            classes,
+            &pattern,
+            boxed.as_ref().unwrap_or(target),
+            &mut values,
+        )?;
+        for (name, _) in &formals {
+            if !vars.contains_key(name)
+                && let Some(bounds) = values.remove(*name)
+            {
+                let inferred = bounds.resolve(classes)?;
+                let value = match markers.get(name)? {
+                    Type::Variable(_, upper) if assignable(classes, upper, &inferred).ok()? => {
+                        (**upper).clone()
+                    }
+                    _ => inferred,
+                };
+                vars.insert(name, value);
+            }
+        }
+        infer_from_bounds(classes, &formals, &mut vars);
+    }
     if matches!(context, CallContext::Evidence)
         && formals.iter().any(|(n, _)| !vars.contains_key(n))
     {

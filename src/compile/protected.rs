@@ -113,7 +113,7 @@ impl<'a> Context<'a, '_> {
         )
     }
 
-    fn protected_index(
+    pub(super) fn protected_index(
         &mut self,
         host: &Class,
         (owner, name): (&str, &str),
@@ -134,7 +134,7 @@ impl<'a> Context<'a, '_> {
             .unwrap_or_else(|| {
                 let index = bridges.len();
                 let mut params = vec![];
-                if matches!(opcode, 0xb4..=0xb6) {
+                if matches!(opcode, 0xb4..=0xb7) {
                     params.push(("receiver".into(), Type::Object(host.name.clone())));
                 }
                 params.extend(
@@ -166,8 +166,13 @@ impl<'a> Context<'a, '_> {
                 index
             });
         let bridge = &bridges[index].bridge;
-        self.pool
-            .method(&host.name, &bridge.name, &bridge.descriptor())
+        if host.flags & INTERFACE != 0 {
+            self.pool
+                .interface_method(&host.name, &bridge.name, &bridge.descriptor())
+        } else {
+            self.pool
+                .method(&host.name, &bridge.name, &bridge.descriptor())
+        }
     }
 }
 
@@ -181,6 +186,9 @@ pub(super) fn emit(class: &Class, classes: &Classes<'_>, pool: &mut Pool) -> Res
         }
         let index = if matches!(call.opcode, 0xb2..=0xb5) {
             ctx.pool.field(&call.owner, &call.name, &call.descriptor)
+        } else if classes.get(&call.owner)?.flags & INTERFACE != 0 {
+            ctx.pool
+                .interface_method(&call.owner, &call.name, &call.descriptor)
         } else {
             ctx.pool.method(&call.owner, &call.name, &call.descriptor)
         };
