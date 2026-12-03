@@ -152,7 +152,12 @@ impl Context<'_, '_> {
         if !self.convertible(from, to, true)? {
             return expect(self.classes, from, to);
         }
-        if to.reference()
+        if from.intersection_bounds().is_some()
+            && to.reference()
+            && !assignable(self.classes, &from.erased(), &to.erased())?
+        {
+            self.checkcast(&to.erased())?;
+        } else if to.reference()
             && let Some((class, _)) = wrapper(from)
         {
             let sig = format!("({})L{class};", from.descriptor());

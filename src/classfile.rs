@@ -543,11 +543,11 @@ impl Code {
                         Type::Float => table.push(2),
                         Type::Double => table.push(3),
                         Type::Long => table.push(4),
-                        Type::Variable(_, bound) => {
+                        Type::Variable(..) | Type::Intersection(_) => {
                             table.push(7);
                             u2(
                                 &mut table,
-                                pool.class(&bound.class_name().ok_or("invalid variable bound")?),
+                                pool.class(&ty.class_name().ok_or("invalid variable bound")?),
                             );
                         }
                         Type::Object(name) | Type::Parameterized(name, _) => {

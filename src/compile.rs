@@ -60,6 +60,22 @@ fn assignable(classes: &Classes<'_>, actual: &Type, wanted: &Type) -> Result<boo
         return Ok(true);
     }
     match (actual, wanted) {
+        (source, Type::Intersection(bounds)) => {
+            for bound in bounds {
+                if !assignable(classes, source, bound)? {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        }
+        (Type::Intersection(bounds), target) => {
+            for bound in bounds {
+                if assignable(classes, bound, target)? {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        }
         (a, b) if a.numeric() && b.numeric() && a.numeric_kind() < b.numeric_kind() => Ok(true),
         (Type::Byte, Type::Short) | (Type::Byte | Type::Char | Type::Short, Type::Int) => Ok(true),
         (source, Type::Super(lower)) => assignable(classes, source, lower),
@@ -1139,6 +1155,14 @@ impl<'a, 'p> Context<'a, 'p> {
                 ));
             }
             (Some(true), true) => self.code.op(0x57, -1),
+            (Some(true), false)
+                if receiver_type.as_ref().is_some_and(|t| {
+                    t.intersection_bounds().is_some()
+                        && t.class_name().as_deref() != Some(&owner.name)
+                }) =>
+            {
+                self.checkcast(&Type::Object(owner.name.clone()))?;
+            }
             (None, false) => self.load_lexical_this(owner)?,
             _ => {}
         }

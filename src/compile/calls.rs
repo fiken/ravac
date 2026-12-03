@@ -120,6 +120,36 @@ impl<'a> Context<'a, '_> {
         name: &str,
         arity: usize,
     ) -> Result<Vec<Candidate<'a>>> {
+        if name != "<init>"
+            && let Some(bounds) = receiver.and_then(Type::intersection_bounds)
+            && bounds[0].class_name().as_deref() == Some(&owner.name)
+        {
+            let mut group: Vec<Candidate<'a>> = vec![];
+            for bound in bounds {
+                let class = self.object(bound.clone())?;
+                for candidate in self.lookup_class_methods(class, receiver, name, arity)? {
+                    if let Some(prior) = group.iter_mut().find(|m| m.params == candidate.params) {
+                        if prior.result != candidate.result
+                            && assignable(self.classes, &candidate.result, &prior.result)?
+                        {
+                            *prior = candidate;
+                        }
+                    } else {
+                        group.push(candidate);
+                    }
+                }
+            }
+            return Ok(group);
+        }
+        self.lookup_class_methods(owner, receiver, name, arity)
+    }
+    pub(super) fn lookup_class_methods(
+        &self,
+        owner: &'a Class,
+        receiver: Option<&Type>,
+        name: &str,
+        arity: usize,
+    ) -> Result<Vec<Candidate<'a>>> {
         let mut owners = vec![owner];
         if name != "<init>" {
             let supers = self.classes.superclasses(&owner.name)?;

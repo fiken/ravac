@@ -33,21 +33,46 @@ impl Parser<'_> {
                 Type::Variable(parent, _) if *parent != name => false,
                 _ => return Err("invalid type variable bound".into()),
             };
-            self.type_variables.insert(name.clone(), bound.clone());
             signature.push_str(&name);
             signature.push(':');
-            for a in &mut bound_annotations {
-                a.type_use.as_mut().unwrap().target = TypeTarget::Bound {
-                    method,
-                    index,
-                    bound: u8::from(interface),
-                };
-            }
-            annotations.extend(bound_annotations);
             if interface {
                 signature.push(':');
             }
-            signature.push_str(&bound.signature());
+            let mut bounds = vec![bound];
+            let mut position = u8::from(interface);
+            loop {
+                for a in &mut bound_annotations {
+                    a.type_use.as_mut().unwrap().target = TypeTarget::Bound {
+                        method,
+                        index,
+                        bound: position,
+                    };
+                }
+                annotations.append(&mut bound_annotations);
+                signature.push_str(&bounds.last().unwrap().signature());
+                if !self.take("&") {
+                    break;
+                }
+                if matches!(bounds[0], Type::Variable(..)) {
+                    return Err("type variable cannot be followed by another bound".into());
+                }
+                let next = self.declared_type(&mut bound_annotations, TypeTarget::Declared)?;
+                let (Type::Object(raw) | Type::Parameterized(raw, _)) = &next else {
+                    return Err("expected an interface bound".into());
+                };
+                if (self.lookup.flags)(raw)?.is_none_or(|f| f & INTERFACE == 0)
+                    || bounds
+                        .iter()
+                        .any(|t| t.class_name().as_deref() == Some(raw))
+                {
+                    return Err(format!("invalid additional bound {raw}"));
+                }
+                bounds.push(next);
+                signature.push(':');
+                position = position.checked_add(1).ok_or("too many bounds")?;
+            }
+            self.type_variables
+                .insert(name.clone(), Type::from_bounds(bounds));
             if self.take(">") {
                 break;
             }

@@ -102,10 +102,12 @@ pub(crate) fn declaration_parameters(signature: &str) -> Option<Vec<(&str, Type)
     }
     let mut args = vec![];
     for (name, bounds) in formals {
-        let bound = bounds
-            .first()
-            .and_then(|sig| ty(&mut &**sig, &vars))
-            .unwrap_or_else(|| Type::Object("java/lang/Object".into()));
+        let bound = Type::from_bounds(
+            bounds
+                .iter()
+                .map(|s| ty(&mut &**s, &vars))
+                .collect::<Option<Vec<_>>>()?,
+        );
         let parameter = Type::Variable(name.into(), Box::new(bound));
         vars.insert(name, parameter.clone());
         args.push((name, parameter));

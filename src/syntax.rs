@@ -29,6 +29,7 @@ pub enum Type {
     Array(Box<Type>),
     Object(String),
     Variable(String, Box<Type>),
+    Intersection(Vec<Type>),
     Parameterized(String, Vec<Type>),
     Wildcard,
     Extends(Box<Type>),
@@ -37,6 +38,22 @@ pub enum Type {
 }
 
 impl Type {
+    pub fn from_bounds(mut bounds: Vec<Type>) -> Self {
+        match bounds.len() {
+            0 => Self::Object("java/lang/Object".into()),
+            1 => bounds.pop().unwrap(),
+            _ => Self::Intersection(bounds),
+        }
+    }
+
+    pub fn intersection_bounds(&self) -> Option<&[Type]> {
+        match self {
+            Self::Intersection(bounds) => Some(bounds),
+            Self::Variable(_, bound) => bound.intersection_bounds(),
+            _ => None,
+        }
+    }
+
     pub fn width(&self) -> i32 {
         match self {
             Self::Long | Self::Double => 2,
@@ -68,6 +85,7 @@ impl Type {
     pub fn class_name(&self) -> Option<std::borrow::Cow<'_, str>> {
         match self {
             Self::Variable(_, bound) => bound.class_name(),
+            Self::Intersection(bounds) => bounds[0].class_name(),
             Self::Object(n) | Self::Parameterized(n, _) => Some(n.as_str().into()),
             Self::Array(_) => Some(self.descriptor().into()),
             _ => None,
@@ -75,7 +93,7 @@ impl Type {
     }
     pub fn reifiable(&self) -> bool {
         match self {
-            Self::Variable(..) => false,
+            Self::Variable(..) | Self::Intersection(_) => false,
             Self::Array(element) => element.reifiable(),
             Self::Parameterized(_, args) => args.iter().all(|a| *a == Self::Wildcard),
             _ => true,
@@ -107,6 +125,7 @@ impl Type {
             Self::Null => "null".into(),
             Self::Extends(t) => t.descriptor(),
             Self::Variable(_, bound) => bound.descriptor(),
+            Self::Intersection(bounds) => bounds[0].descriptor(),
             Self::Super(_) | Self::Wildcard => "Ljava/lang/Object;".into(),
         }
     }
@@ -114,6 +133,7 @@ impl Type {
         match self {
             Self::Array(element) => Self::Array(Box::new(element.erased())),
             Self::Variable(_, bound) | Self::Extends(bound) => bound.erased(),
+            Self::Intersection(bounds) => bounds[0].erased(),
             Self::Parameterized(name, _) => Self::Object(name.clone()),
             Self::Super(_) | Self::Wildcard => Self::Object("java/lang/Object".into()),
             other => other.clone(),
@@ -137,6 +157,7 @@ impl Type {
         matches!(
             self,
             Self::Variable(..)
+                | Self::Intersection(_)
                 | Self::Object(_)
                 | Self::Parameterized(..)
                 | Self::Array(_)

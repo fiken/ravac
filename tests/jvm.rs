@@ -3029,6 +3029,51 @@ fn recursive_and_dependent_type_bounds_preserve_java_types() {
 }
 
 #[test]
+fn intersection_bounds_preserve_interface_methods_and_inferred_results() {
+    let src = r#"package demo;
+        import java.util.List;
+        import java.util.Objects;
+        import java.util.stream.Stream;
+        class Main {
+            static class Base {
+                int base() { return 3; }
+                int pick(Object ignored) { return 10; }
+            }
+            interface Extra {
+                int extra();
+                default int pick(String ignored) { return 20; }
+            }
+            static class One extends Base implements Extra { public int extra() { return 5; } }
+            static class Two extends Base implements Extra { public int extra() { return 8; } }
+            static class Box<T extends Base & Extra> {
+                int read(T v) { return v.base() + v.extra(); }
+                int map(List<T> v) { return v.stream().map(Extra::extra).findFirst().orElseThrow(); }
+                int pick(T v) {
+                    java.util.function.BiFunction<T, String, Integer> f = Base::pick;
+                    return f.apply(v, "") + v.pick("");
+                }
+            }
+            static Extra choose(One one, Two two) {
+                return Stream.of(one, two).filter(Objects::nonNull).findFirst().orElseThrow(IllegalStateException::new);
+            }
+            public static void main(String[] args) throws Exception {
+                Box<One> box = new Box<>();
+                System.out.println(box.read(new One()));
+                System.out.println(box.map(List.of(new One())));
+                System.out.println(box.pick(new One()));
+                System.out.println(choose(null, new Two()).extra());
+                System.out.println("value=" + Objects.requireNonNullElse(nullInteger(), "open"));
+                System.out.println(Box.class.getTypeParameters()[0].getBounds().length);
+            }
+            static Integer nullInteger() { return null; }
+        }"#;
+    assert_eq!(
+        compare_program("intersection-bounds", src),
+        b"8\n5\n30\n8\nvalue=open\n2\n"
+    );
+}
+
+#[test]
 fn bounded_wildcards_use_the_declared_upper_bound() {
     let src = r#"package demo;
         import java.util.EnumSet;

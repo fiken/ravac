@@ -65,6 +65,9 @@ pub(super) fn upper_bound(bound: &Type, variable: &Type) -> Type {
             n.clone(),
             args.iter().map(|t| upper_bound(t, variable)).collect(),
         ),
+        Type::Intersection(bounds) => {
+            Type::Intersection(bounds.iter().map(|t| upper_bound(t, variable)).collect())
+        }
         Type::Array(t) => upper_bound(t, variable).array_of(1),
         Type::Extends(t) => Type::Extends(Box::new(upper_bound(t, variable))),
         Type::Super(t) => Type::Super(Box::new(upper_bound(t, variable))),
@@ -77,6 +80,10 @@ pub(super) fn as_super(classes: &Classes<'_>, actual: &Type, target: &str) -> Re
     while let Some(t) = pending.pop() {
         if let Type::Variable(_, bound) = &t {
             pending.push(upper_bound(bound, &t));
+            continue;
+        }
+        if let Type::Intersection(bounds) = t {
+            pending.extend(bounds.into_iter().rev());
             continue;
         }
         let (Type::Object(name) | Type::Parameterized(name, _)) = &t else {
@@ -752,16 +759,25 @@ pub(super) fn common_reference_type(classes: &Classes<'_>, inputs: &[Type]) -> O
             }
         }
     }
-    let mut minimal = common.iter().filter(|candidate| {
-        !common.iter().any(|other| {
-            other != *candidate && assignable(classes, other, candidate).unwrap_or(false)
+    let mut minimal: Vec<_> = common
+        .iter()
+        .filter(|candidate| {
+            !common.iter().any(|other| {
+                other != *candidate && assignable(classes, other, candidate).unwrap_or(false)
+            })
         })
-    });
-    match (minimal.next(), minimal.next()) {
-        (Some(t), None) => Some(t.clone()),
-        (None, None) => Some(Type::Object("java/lang/Object".into())),
-        _ => None,
+        .cloned()
+        .collect();
+    if minimal.len() > 1 {
+        minimal.sort_by_cached_key(|t| {
+            let name = t.class_name().unwrap();
+            (
+                classes.get(&name).is_ok_and(|c| c.flags & INTERFACE != 0),
+                name.into_owned(),
+            )
+        });
     }
+    Some(Type::from_bounds(minimal))
 }
 
 pub(super) fn from_arguments(
@@ -780,9 +796,24 @@ pub(super) fn from_arguments(
     let mut rest = parameters;
     let varargs = method.flags & VARARGS != 0;
     let fixed = method.params.len() - usize::from(varargs);
+    let mut lower = HashMap::<&str, Vec<Type>>::new();
     for arg in actual.get(..fixed)? {
-        if bind_argument(classes, &mut rest, arg, &mut vars).is_none() {
+        if let Some((name, tail)) = rest.strip_prefix('T').and_then(|s| s.split_once(';'))
+            && formals.iter().any(|(n, _)| *n == name)
+        {
+            if *arg != Type::Null {
+                let boxed = conversions::wrapper(arg)
+                    .map_or_else(|| arg.clone(), |(n, _)| Type::Object(n.into()));
+                lower.entry(name).or_default().push(boxed);
+            }
+            rest = tail;
+        } else if bind_argument(classes, &mut rest, arg, &mut vars).is_none() {
             ty(&mut rest, &vars)?;
+        }
+    }
+    for (name, types) in lower {
+        if !vars.contains_key(name) {
+            vars.insert(name, common_reference_type(classes, &types)?);
         }
     }
     if varargs {

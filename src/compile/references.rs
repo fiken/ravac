@@ -229,7 +229,12 @@ impl<'a> Context<'a, '_> {
         }
         let mut candidates = vec![];
         for (is_static, receiver, args) in possibilities {
-            for method in self.lookup_candidates(owner, Some(receiver), name, args.len())? {
+            let methods = if qualified {
+                self.lookup_class_methods(owner, Some(receiver), name, args.len())?
+            } else {
+                self.lookup_candidates(owner, Some(receiver), name, args.len())?
+            };
+            for method in methods {
                 if (method.flags & STATIC != 0) == is_static {
                     candidates.push((method, args));
                 }
@@ -451,12 +456,13 @@ impl<'a> Context<'a, '_> {
         member
     }
 
-    fn varargs_reference_adapter(
+    fn reference_adapter(
         &mut self,
         target: &calls::Candidate<'_>,
         inputs: &[Type],
         result: &Type,
         sam: &Method,
+        expand: bool,
     ) -> Result<u16> {
         let owner = &target.qualifier.name;
         let constructor = target.name == "<init>";
@@ -474,6 +480,7 @@ impl<'a> Context<'a, '_> {
             inner.code.op(0x59, 1);
         } else if instance {
             inner.code.load(0, &inputs[0])?;
+            inner.convert(&inputs[0], &Type::Object(owner.clone()))?;
         }
         let args = &inputs[usize::from(instance)..];
         let mut slot = usize::from(instance);
@@ -484,7 +491,7 @@ impl<'a> Context<'a, '_> {
             loads.push(load);
             slot += arg.width() as usize;
         }
-        inner.emit_arguments(target, args, loads, true)?;
+        inner.emit_arguments(target, args, loads, expand)?;
         let interface = target.qualifier.flags & INTERFACE != 0;
         let member = if interface {
             inner
@@ -580,11 +587,17 @@ impl<'a> Context<'a, '_> {
             captures.push(owner_type);
         }
         let is_static = method.flags & STATIC != 0;
-        let implementation = if expand {
+        let implementation = if expand
+            || captures
+                .iter()
+                .chain(&params)
+                .chain(std::iter::once(&result))
+                .any(|t| t.intersection_bounds().is_some())
+        {
             let inputs: Vec<_> = captures.iter().chain(&params).cloned().collect();
             (
                 6,
-                self.varargs_reference_adapter(&method, &inputs, &result, sam)?,
+                self.reference_adapter(&method, &inputs, &result, sam, expand)?,
             )
         } else if receiver.flags & INTERFACE != 0 {
             (
