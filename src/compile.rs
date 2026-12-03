@@ -1573,6 +1573,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 }
                 self.read_field(None, name)
             }
+            Expr::TypeQualifier(_) => Err("type qualifier requires a method reference".into()),
             Expr::Field(base, name) => self.read_field(Some(base), name),
             Expr::Null => {
                 self.code.op(0x01, 1);

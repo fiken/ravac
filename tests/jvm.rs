@@ -4399,6 +4399,27 @@ fn local_array_declarators_and_unary_promotion_match_javac() {
 }
 
 #[test]
+fn parameterized_method_references_retain_receiver_type_arguments() {
+    let source = r#"package demo;
+        import java.util.*;
+        import java.util.function.*;
+        class Main {
+            public static void main(String[] args) {
+                Comparator<List<String>> bySize = Comparator.comparing(List<String>::size).reversed();
+                System.out.println(bySize.compare(List.of("a"), List.of("a", "b")));
+                Function<Map.Entry<String, Integer>, Integer> get = Map.Entry<String, Integer>::getValue;
+                System.out.println(get.apply(Map.entry("a", 8)));
+                Supplier<List<String>> make = ArrayList<String>::new;
+                System.out.println(make.get().size());
+            }
+        }"#;
+    assert_eq!(
+        compare_program("parameterized-references", source),
+        b"1\n8\n0\n"
+    );
+}
+
+#[test]
 fn record_switch_arms_keep_bindings_and_evaluate_guards_in_order() {
     let source = r#"package demo;
         import java.util.List;

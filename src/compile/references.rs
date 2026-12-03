@@ -230,6 +230,9 @@ impl<'a> Context<'a, '_> {
         }
         let mut candidates = vec![];
         for (is_static, receiver, args) in possibilities {
+            if is_static && matches!(owner_type, Type::Parameterized(..)) {
+                continue;
+            }
             let methods = if qualified {
                 self.lookup_class_methods(owner, Some(receiver), name, args.len())?
             } else {
@@ -337,12 +340,8 @@ impl<'a> Context<'a, '_> {
                 array.clone()
             }
             Expr::MethodReference(base, name) => {
-                let qualifier = self.class_qualifier(base).ok()?;
-                let owner = match qualifier {
-                    Some(class) => Type::Object(class.name.clone()),
-                    None => probe.expr(base).ok()?,
-                };
-                self.referenced_method(&owner, name, &params, qualifier.is_some())
+                let (owner, qualified) = probe.reference_receiver(base, None).ok()?;
+                self.referenced_method(&owner, name, &params, qualified)
                     .ok()?
                     .0
                     .result
@@ -363,19 +362,21 @@ impl<'a> Context<'a, '_> {
         name: &str,
         arity: usize,
     ) -> Option<Vec<Type>> {
-        let qualified = self.class_qualifier(base).ok()?;
-        let ty = match qualified {
-            Some(owner) => Type::Object(owner.name.clone()),
-            None => self.type_probe(&mut Pool::default()).expr(base).ok()?,
-        };
+        let (ty, qualified) = self
+            .type_probe(&mut Pool::default())
+            .reference_receiver(base, None)
+            .ok()?;
         let owner = self.object(ty.clone()).ok()?;
         let mut found = None;
         for unbound in [false, true] {
-            if unbound && (arity == 0 || qualified.is_none() || name == "<init>") {
+            if unbound && (arity == 0 || !qualified || name == "<init>") {
                 continue;
             }
             let n = arity - usize::from(unbound);
-            let static_call = qualified.is_some() && !unbound && name != "<init>";
+            let static_call = qualified && !unbound && name != "<init>";
+            if static_call && matches!(ty, Type::Parameterized(..)) {
+                continue;
+            }
             for m in self.lookup_candidates(owner, Some(&ty), name, n).ok()? {
                 if (m.flags & STATIC != 0) != static_call {
                     continue;
@@ -554,6 +555,25 @@ impl<'a> Context<'a, '_> {
         Ok(self.synthetic_member(adapter, code))
     }
 
+    fn reference_receiver(
+        &mut self,
+        base: &Expr,
+        constructor_target: Option<&Type>,
+    ) -> Result<(Type, bool)> {
+        if let Expr::TypeQualifier(ty) = base {
+            check_type(ty, self.classes)?;
+            return Ok((ty.clone(), true));
+        }
+        if let Some(owner) = self.class_qualifier(base)? {
+            let ty = match constructor_target {
+                Some(target) => generics::constructed_type(self.classes, owner, target)?,
+                None => Type::Object(owner.name.clone()),
+            };
+            Ok((ty, true))
+        } else {
+            Ok((self.expr(base)?, false))
+        }
+    }
     pub(super) fn method_reference(
         &mut self,
         base: &Expr,
@@ -561,19 +581,10 @@ impl<'a> Context<'a, '_> {
         target: &Type,
     ) -> Result<()> {
         let (sam, params, result) = self.functional_signature(target)?;
-        let qualifier = self.class_qualifier(base)?;
-        let owner_type = if let Some(owner) = qualifier {
-            if name == "<init>" {
-                generics::constructed_type(self.classes, owner, &result)?
-            } else {
-                Type::Object(owner.name.clone())
-            }
-        } else {
-            self.expr(base)?
-        };
+        let (owner_type, qualified) =
+            self.reference_receiver(base, (name == "<init>").then_some(&result))?;
         let receiver = self.object(owner_type.clone())?;
-        let (method, expand) =
-            self.referenced_method(&owner_type, name, &params, qualifier.is_some())?;
+        let (method, expand) = self.referenced_method(&owner_type, name, &params, qualified)?;
         if result != Type::Void && !self.convertible(&method.result, &result, true)? {
             return Err(format!(
                 "incompatible return type for method reference {name}"
@@ -596,7 +607,7 @@ impl<'a> Context<'a, '_> {
             }
         }
         let mut captures = vec![];
-        if qualifier.is_none() {
+        if !qualified {
             self.code.op(0x59, 1);
             let check = self.pool.method(
                 "java/util/Objects",

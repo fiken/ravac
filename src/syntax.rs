@@ -683,6 +683,7 @@ pub enum Expr {
     EnumNew(Vec<Expr>),
     ClassLiteral(Type),
     LocalQualifier(String, String),
+    TypeQualifier(Type),
     ReferenceCast(Type, Box<Expr>),
     Boolean(bool),
     Int(i32),
@@ -1191,8 +1192,31 @@ impl<'a> Parser<'a> {
         }
         end
     }
+    fn after_type_arguments(&self, start: usize) -> Option<&str> {
+        if self.words.get(start)?.1 != "<" {
+            return None;
+        }
+        let mut depth = 1;
+        for (i, &(_, token)) in self.words.iter().enumerate().skip(start + 1) {
+            match token {
+                "<" => depth += 1,
+                ">" => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return self.words.get(i + 1).map(|t| t.1);
+                    }
+                }
+                ";" | "{" | "}" => break,
+                _ => {}
+            }
+        }
+        None
+    }
     fn type_expression(&mut self) -> Result<Option<Expr>> {
         let name_end = self.end_of_name();
+        if self.after_type_arguments(name_end) == Some("::") {
+            return Ok(Some(Expr::TypeQualifier(self.ty()?)));
+        }
         if matches!(
             self.words.get(name_end..name_end + 2),
             Some([(_, "."), (_, "super")])
@@ -2436,24 +2460,9 @@ impl<'a> Parser<'a> {
                 Expr::Neg(Box::new(self.expr(11)?))
             }
         } else if self.take("(") {
-            let tail = self.words.get(self.end_of_name()..).unwrap_or_default();
-            let generic_cast = if matches!(tail.first(), Some((_, "<"))) {
-                let mut depth = 0;
-                tail.iter()
-                    .position(|(_, word)| {
-                        match *word {
-                            "<" => depth += 1,
-                            ">" => depth -= 1,
-                            _ => {}
-                        }
-                        depth == 0
-                    })
-                    .and_then(|i| tail.get(i + 1))
-                    .is_some_and(|t| t.1 == ")")
-            } else {
-                false
-            };
-            let is_cast = generic_cast
+            let end = self.end_of_name();
+            let tail = self.words.get(end..).unwrap_or_default();
+            let is_cast = self.after_type_arguments(end) == Some(")")
                 || matches!(
                     self.peek(),
                     "long" | "int" | "byte" | "short" | "char" | "float" | "double" | "boolean"
