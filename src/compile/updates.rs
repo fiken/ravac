@@ -1,16 +1,16 @@
 use super::*;
 
-enum UpdateTarget {
+enum UpdateTarget<'a> {
     Local(usize),
     Field {
-        index: u16,
+        index: FieldRef<'a>,
         owner: Option<Type>,
-        declared: Type,
+        field: &'a Field,
     },
     Array,
 }
 
-impl UpdateTarget {
+impl UpdateTarget<'_> {
     fn address_width(&self) -> u8 {
         match self {
             Self::Field { owner: Some(_), .. } => 1,
@@ -29,19 +29,10 @@ impl UpdateTarget {
         }
         match self {
             Self::Local(slot) => ctx.code.load(*slot, ty)?,
-            Self::Field {
-                index,
-                owner,
-                declared,
-            } => {
-                let instance = owner.is_some();
-                ctx.code.indexed(
-                    if instance { 0xb4 } else { 0xb2 },
-                    *index,
-                    declared.width() - i32::from(instance),
-                );
+            Self::Field { index, field, .. } => {
+                ctx.emit_field(*index, field, false);
                 let read = ty.clone().read_type();
-                if read.descriptor() != declared.descriptor() {
+                if read.descriptor() != field.ty.descriptor() {
                     ctx.checkcast(&read)?;
                 }
             }
@@ -58,14 +49,7 @@ impl UpdateTarget {
     fn store(&self, ctx: &mut Context<'_, '_>, ty: &Type) -> Result<()> {
         match self {
             Self::Local(slot) => ctx.code.store(*slot, ty)?,
-            Self::Field { index, owner, .. } => {
-                let instance = owner.is_some();
-                ctx.code.indexed(
-                    if instance { 0xb5 } else { 0xb3 },
-                    *index,
-                    -ty.width() - i32::from(instance),
-                );
-            }
+            Self::Field { index, field, .. } => ctx.emit_field(*index, field, true),
             Self::Array => ctx.code.array_store(ty),
         }
         Ok(())
@@ -93,8 +77,8 @@ impl UpdateTarget {
     }
 }
 
-impl Context<'_, '_> {
-    fn update_target(&mut self, place: &Expr) -> Result<(UpdateTarget, Type)> {
+impl<'a> Context<'a, '_> {
+    fn update_target(&mut self, place: &Expr) -> Result<(UpdateTarget<'a>, Type)> {
         let (receiver, name) = match place {
             Expr::Name(name) => {
                 if let Some((slot, ty)) = self.slot(name) {
@@ -125,7 +109,7 @@ impl Context<'_, '_> {
             UpdateTarget::Field {
                 index,
                 owner: (field.flags & STATIC == 0).then(|| Type::Object(owner.name.clone())),
-                declared: field.ty.clone(),
+                field,
             },
             ty,
         ))

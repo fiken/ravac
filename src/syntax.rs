@@ -292,9 +292,10 @@ pub struct LocalClass {
 }
 
 pub struct ProtectedCall {
+    pub owner: String,
     pub name: String,
     pub descriptor: String,
-    pub is_static: bool,
+    pub opcode: u8,
     pub bridge: Method,
 }
 

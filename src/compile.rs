@@ -350,13 +350,19 @@ enum CallContext<'a> {
     Target(&'a Type),
 }
 
+#[derive(Clone, Copy)]
+enum FieldRef<'a> {
+    Direct(u16),
+    Bridged(&'a Class, &'a str),
+}
+
 enum Member<'a> {
-    Field(u16, &'a Field, &'a Class, Type),
+    Field(FieldRef<'a>, &'a Field, &'a Class, Type),
     ArrayLength,
 }
 
 impl<'a> Member<'a> {
-    fn writable(self) -> Result<(u16, &'a Field, &'a Class, Type)> {
+    fn writable(self) -> Result<(FieldRef<'a>, &'a Field, &'a Class, Type)> {
         match self {
             Self::Field(index, f, owner, ty) => Ok((index, f, owner, ty)),
             Self::ArrayLength => Err("array length is read-only".into()),
@@ -862,23 +868,20 @@ impl<'a, 'p> Context<'a, 'p> {
         {
             let owner = scoped.owner;
             let field = scoped.field;
-            self.access(owner, field.flags, name)?;
+            let (reference, address_type) = self.field_reference(owner, scoped.receiver, field)?;
             if field.flags & STATIC == 0 {
                 self.load_lexical_this(scoped.receiver)?;
                 if let Some(c) = scoped.capture {
                     c.used.set(true);
                 }
             }
-            let idx = self
-                .pool
-                .field(&owner.name, &field.name, &field.ty.descriptor());
             let ty = generics::field_type(
                 self.classes,
                 owner,
                 &generics::instance_type(self.classes, scoped.receiver)?,
                 field,
             )?;
-            return Ok(Member::Field(idx, field, owner, ty));
+            return Ok(Member::Field(reference, field, address_type, ty));
         }
         let mut receiver_type = None;
         let (owner, qualified, loaded) = match receiver {
@@ -899,7 +902,7 @@ impl<'a, 'p> Context<'a, 'p> {
         let (owner, field) = self
             .find_field(owner, name)?
             .ok_or_else(|| format!("unknown field '{}.{name}'", owner.name))?;
-        self.access(owner, field.flags, name)?;
+        let (reference, address_type) = self.field_reference(owner, qualifier, field)?;
         if field.flags & STATIC != 0 {
             if loaded {
                 self.code.op(0x57, -1);
@@ -909,14 +912,11 @@ impl<'a, 'p> Context<'a, 'p> {
         } else if !loaded {
             self.load_this()?;
         }
-        let index = self
-            .pool
-            .field(&qualifier.name, name, &field.ty.descriptor());
         let ty = match receiver_type {
             Some(actual) => generics::field_type(self.classes, owner, &actual, field)?,
             None => field.ty.clone(),
         };
-        Ok(Member::Field(index, field, owner, ty))
+        Ok(Member::Field(reference, field, address_type, ty))
     }
     fn check_forward_read(&self, field: &Field) -> Result<()> {
         if let Some(before) = self.initializer_block_before
@@ -982,10 +982,8 @@ impl<'a, 'p> Context<'a, 'p> {
                 Literal::Int(n) => self.code.integer(*n, self.pool),
                 Literal::String(s) => self.code.indexed(0x13, self.pool.string(s), 1),
             }
-        } else if field.flags & STATIC != 0 {
-            self.code.indexed(0xb2, index, field.ty.width());
         } else {
-            self.code.indexed(0xb4, index, field.ty.width() - 1);
+            self.emit_field(index, field, false);
         }
         let result = ty.read_type();
         if result.descriptor() != field.ty.descriptor() {
@@ -2064,7 +2062,7 @@ impl<'a, 'p> Context<'a, 'p> {
             let index = self
                 .pool
                 .field(&self.class.name, name, &field.ty.descriptor());
-            (index, field, self.class, field.ty.clone())
+            (FieldRef::Direct(index), field, self.class, field.ty.clone())
         } else {
             self.field_access(receiver, name)?.writable()?
         };
@@ -2108,11 +2106,7 @@ impl<'a, 'p> Context<'a, 'p> {
             };
             self.code.op(op, field.ty.width());
         }
-        if field.flags & STATIC != 0 {
-            self.code.indexed(0xb3, index, -field.ty.width());
-        } else {
-            self.code.indexed(0xb5, index, -field.ty.width() - 1);
-        }
+        self.emit_field(index, field, true);
         Ok(value_type.read_type())
     }
     fn block(&mut self, statements: &[Stmt]) -> Result<bool> {
@@ -2806,7 +2800,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 if field.flags & FINAL != 0 {
                     self.finals.record(name);
                 }
-                self.code.indexed(0xb3, index, -field.ty.width());
+                self.emit_field(index, field, true);
             }
             Stmt::Assign(lhs, rhs) => {
                 self.assignment(lhs, rhs, false)?;

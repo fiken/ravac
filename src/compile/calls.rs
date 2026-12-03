@@ -233,7 +233,8 @@ impl<'a> Context<'a, '_> {
                         .classes
                         .member_accessible(self.class, declaring, method.flags)?
                     {
-                        let Some(host) = self.protected_call_host(&candidate)? else {
+                        let Some(host) = self.protected_host(declaring, method.flags, owner)?
+                        else {
                             continue;
                         };
                         if name == "<init>" {

@@ -6384,7 +6384,8 @@ fn inner_members_keep_the_enclosing_instance_across_compilers() {
     let main = w.0.join("Main.java");
     fs::write(
         &base,
-        "package lib; public class Base { protected int adjust(int x) { return x + 2; } }",
+        "package lib; public class Base { protected long count; protected static int total;
+         protected int adjust(int x) { return x + 2; } }",
     )
     .unwrap();
     fs::write(
@@ -6399,6 +6400,13 @@ fn inner_members_keep_the_enclosing_instance_across_compilers() {
                 Inner() { this(value); }
                 public Inner(int n) { offset = n; }
                 public int result() { return adjust(Host.this.value) + offset; }
+                long update(Host other, boolean big) {
+                    lib.Base.total = 3;
+                    count = big ? 5L : 1L;
+                    long old = other.count++;
+                    other.count += big ? lib.Base.total++ : 2;
+                    return old + other.count + count + lib.Base.total;
+                }
                 class Leaf { int get() { return result() + Host.this.value; } }
                 int nested() { return new Leaf().get(); }
             }
@@ -6422,6 +6430,7 @@ fn inner_members_keep_the_enclosing_instance_across_compilers() {
                 System.out.println(two.result());
                 System.out.println(a.factory().apply(5).result());
                 System.out.println(a.child());
+                System.out.println(one.update(b, true));
                 try { choose(null).new Inner(arg()); } catch (NullPointerException expected) {}
                 System.out.println(trace);
                 System.out.println(Host.Inner.class.getDeclaredConstructor(Host.class, int.class).getParameterCount());
@@ -6449,7 +6458,25 @@ fn inner_members_keep_the_enclosing_instance_across_compilers() {
                 .arg(&out)
                 .arg(&main),
         );
-        assert_eq!(execute(&out).stdout, b"19\n16\n14\n16\nQAQ\n2\n");
+        assert_eq!(execute(&out).stdout, b"19\n16\n14\n16\n13\nQAQ\n2\n");
+    }
+    fs::write(
+        &host,
+        "package demo; class Host extends lib.Base {
+        class Inner { long read(lib.Base receiver) { return receiver.count; } }
+    }",
+    )
+    .unwrap();
+    for mut cmd in [jdk("javac"), Command::new(env!("CARGO_BIN_EXE_ravac"))] {
+        assert!(
+            !cmd.arg("-d")
+                .arg(&w.0)
+                .args([&base, &host])
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
     }
 }
 

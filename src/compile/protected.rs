@@ -1,26 +1,27 @@
 use super::*;
 
 impl<'a> Context<'a, '_> {
-    pub(super) fn protected_call_host(
+    pub(super) fn protected_host(
         &self,
-        method: &calls::Candidate<'a>,
+        owner: &Class,
+        flags: u16,
+        qualifier: &Class,
     ) -> Result<Option<&'a Class>> {
-        if method.flags & PROTECTED == 0
+        if flags & PROTECTED == 0
             || self.class.enclosing.is_none()
-            || method.owner.name.rsplit_once('/').map(|p| p.0)
+            || owner.name.rsplit_once('/').map(|p| p.0)
                 == self.class.name.rsplit_once('/').map(|p| p.0)
-            || self
-                .classes
-                .is_subtype(&self.class.name, &method.owner.name)?
+            || self.classes.is_subtype(&self.class.name, &owner.name)?
+                && (flags & STATIC != 0
+                    || self.classes.is_subtype(&qualifier.name, &self.class.name)?)
         {
             return Ok(None);
         }
         let mut scope = self.class;
         while let Some(name) = &scope.enclosing {
             scope = self.classes.get(name)?;
-            if self.classes.is_subtype(name, &method.owner.name)?
-                && (method.flags & STATIC != 0
-                    || self.classes.is_subtype(&method.qualifier.name, name)?)
+            if self.classes.is_subtype(name, &owner.name)?
+                && (flags & STATIC != 0 || self.classes.is_subtype(&qualifier.name, name)?)
             {
                 return Ok(Some(scope));
             }
@@ -28,24 +29,116 @@ impl<'a> Context<'a, '_> {
         Ok(None)
     }
 
+    pub(super) fn field_reference(
+        &mut self,
+        owner: &'a Class,
+        qualifier: &'a Class,
+        field: &Field,
+    ) -> Result<(FieldRef<'a>, &'a Class)> {
+        if let Some(host) = self.protected_host(owner, field.flags, qualifier)? {
+            let target = if field.flags & STATIC != 0 {
+                qualifier
+            } else {
+                host
+            };
+            return Ok((FieldRef::Bridged(host, &target.name), host));
+        }
+        self.access(owner, field.flags, &field.name)?;
+        if field.flags & (PROTECTED | STATIC) == PROTECTED
+            && owner.name.rsplit_once('/').map(|p| p.0)
+                != self.class.name.rsplit_once('/').map(|p| p.0)
+            && !self.classes.is_subtype(&qualifier.name, &self.class.name)?
+        {
+            return Err(format!(
+                "'{}.{}' is inaccessible through {}",
+                owner.name, field.name, qualifier.name
+            ));
+        }
+        Ok((
+            FieldRef::Direct(
+                self.pool
+                    .field(&qualifier.name, &field.name, &field.ty.descriptor()),
+            ),
+            qualifier,
+        ))
+    }
+
+    pub(super) fn emit_field(&mut self, reference: FieldRef<'_>, field: &Field, write: bool) {
+        let instance = field.flags & STATIC == 0;
+        let opcode = match (instance, write) {
+            (false, false) => 0xb2,
+            (false, true) => 0xb3,
+            (true, false) => 0xb4,
+            (true, true) => 0xb5,
+        };
+        let (opcode, index) = match reference {
+            FieldRef::Direct(index) => (opcode, index),
+            FieldRef::Bridged(host, target) => {
+                let (params, ret) = if write {
+                    (vec![field.ty.erased()], Type::Void)
+                } else {
+                    (vec![], field.ty.erased())
+                };
+                (
+                    0xb8,
+                    self.protected_index(
+                        host,
+                        (target, &field.name),
+                        field.ty.descriptor(),
+                        opcode,
+                        params,
+                        ret,
+                    ),
+                )
+            }
+        };
+        let change = if write {
+            -field.ty.width()
+        } else {
+            field.ty.width()
+        };
+        self.code
+            .indexed(opcode, index, change - i32::from(instance));
+    }
+
     pub(super) fn protected_call_index(&mut self, method: &calls::Candidate<'_>) -> u16 {
-        let host = method.access_from;
+        let is_static = method.flags & STATIC != 0;
+        self.protected_index(
+            method.access_from,
+            (&method.access_from.name, &method.name),
+            method.descriptor(),
+            if is_static { 0xb8 } else { 0xb6 },
+            method.declared_params(),
+            method.ret.erased(),
+        )
+    }
+
+    fn protected_index(
+        &mut self,
+        host: &Class,
+        (owner, name): (&str, &str),
+        descriptor: String,
+        opcode: u8,
+        args: Vec<Type>,
+        ret: Type,
+    ) -> u16 {
         let mut bridges = host.protected_calls.borrow_mut();
-        let descriptor = method.descriptor();
         let index = bridges
             .iter()
-            .position(|b| b.name == method.name && b.descriptor == descriptor)
+            .position(|b| {
+                b.owner == owner
+                    && b.name == name
+                    && b.descriptor == descriptor
+                    && b.opcode == opcode
+            })
             .unwrap_or_else(|| {
                 let index = bridges.len();
-                let is_static = method.flags & STATIC != 0;
                 let mut params = vec![];
-                if !is_static {
+                if matches!(opcode, 0xb4 | 0xb5 | 0xb6) {
                     params.push(("receiver".into(), Type::Object(host.name.clone())));
                 }
                 params.extend(
-                    method
-                        .declared_params()
-                        .into_iter()
+                    args.into_iter()
                         .enumerate()
                         .map(|(i, ty)| (format!("arg{i}"), ty)),
                 );
@@ -53,7 +146,7 @@ impl<'a> Context<'a, '_> {
                     name: format!("-access-{index}"),
                     flags: PRIVATE | STATIC | 0x1000,
                     params,
-                    ret: method.ret.erased(),
+                    ret,
                     binary_signature: None,
                     final_params: Default::default(),
                     body: vec![],
@@ -63,9 +156,10 @@ impl<'a> Context<'a, '_> {
                     overrides: false,
                 };
                 bridges.push(ProtectedCall {
-                    name: method.name.clone(),
+                    owner: owner.into(),
+                    name: name.into(),
                     descriptor,
-                    is_static,
+                    opcode,
                     bridge,
                 });
                 index
@@ -84,12 +178,13 @@ pub(super) fn emit(class: &Class, classes: &Classes<'_>, pool: &mut Pool) -> Res
             ctx.code.load(slot, ty)?;
             slot += ty.width() as usize;
         }
-        let index = ctx.pool.method(&class.name, &call.name, &call.descriptor);
-        ctx.code.indexed(
-            if call.is_static { 0xb8 } else { 0xb6 },
-            index,
-            call.bridge.ret.width() - slot as i32,
-        );
+        let index = if matches!(call.opcode, 0xb2..=0xb5) {
+            ctx.pool.field(&call.owner, &call.name, &call.descriptor)
+        } else {
+            ctx.pool.method(&call.owner, &call.name, &call.descriptor)
+        };
+        ctx.code
+            .indexed(call.opcode, index, call.bridge.ret.width() - slot as i32);
         ctx.emit_return()?;
         let code = ctx.code;
         pool.add_synthetic(call.bridge, code);
