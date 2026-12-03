@@ -435,6 +435,45 @@ pub struct InvocationTypes {
     pub annotations: Vec<Annotation>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Shift {
+    Left,
+    Right,
+    UnsignedRight,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum BinaryOp {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Rem,
+    BitAnd,
+    BitOr,
+    BitXor,
+    Shift(Shift),
+}
+
+impl BinaryOp {
+    fn from_symbol(symbol: &str) -> Option<Self> {
+        Some(match symbol {
+            "+" => Self::Add,
+            "-" => Self::Sub,
+            "*" => Self::Mul,
+            "/" => Self::Div,
+            "%" => Self::Rem,
+            "&" => Self::BitAnd,
+            "|" => Self::BitOr,
+            "^" => Self::BitXor,
+            "<<" => Self::Shift(Shift::Left),
+            ">>" => Self::Shift(Shift::Right),
+            ">>>" => Self::Shift(Shift::UnsignedRight),
+            _ => return None,
+        })
+    }
+}
+
 pub enum Expr {
     Switch(Switch),
     Float(f32),
@@ -452,7 +491,7 @@ pub enum Expr {
     Conditional(Box<Expr>, Box<Expr>, Box<Expr>),
     InstanceOf(Box<Expr>, Type, Option<String>),
     Increment(Box<Expr>, bool, bool),
-    Compound(String, char, Box<Expr>),
+    Compound(Box<Expr>, BinaryOp, Box<Expr>),
     Assign(Box<Expr>, Box<Expr>),
     Not(Box<Expr>),
     And(Box<Expr>, Box<Expr>),
@@ -478,7 +517,7 @@ pub enum Expr {
         Option<Box<InvocationTypes>>,
     ),
     Neg(Box<Expr>),
-    Binary(Box<Expr>, char, Box<Expr>),
+    Binary(Box<Expr>, BinaryOp, Box<Expr>),
 }
 
 impl Expr {
@@ -499,15 +538,15 @@ impl Expr {
             Self::ReferenceCast(_, value)
             | Self::Field(value, _)
             | Self::Neg(value)
-            | Self::Compound(_, _, value)
             | Self::Increment(value, _, _)
             | Self::MethodReference(value, _)
             | Self::InstanceOf(value, _, _)
             | Self::NewArray(_, value)
             | Self::Not(value) => value.branches(),
-            Self::Binary(lhs, _, rhs) | Self::Assign(lhs, rhs) | Self::Index(lhs, rhs) => {
-                lhs.branches() || rhs.branches()
-            }
+            Self::Binary(lhs, _, rhs)
+            | Self::Compound(lhs, _, rhs)
+            | Self::Assign(lhs, rhs)
+            | Self::Index(lhs, rhs) => lhs.branches() || rhs.branches(),
             _ => false,
         }
     }
@@ -641,11 +680,13 @@ fn tokens(source: &str) -> Result<Vec<(usize, &str)>> {
             tail.char_indices()
                 .find(|(_, c)| !(c.is_alphanumeric() || matches!(c, '_' | '$')))
                 .map_or(tail.len(), |(i, _)| i)
-        } else if tail.starts_with("...") {
+        } else if tail.starts_with(">>>=") {
+            4
+        } else if ["...", "<<=", ">>="].iter().any(|op| tail.starts_with(op)) {
             3
         } else if [
             "==", "!=", "<=", ">=", "++", "--", "&&", "||", "::", "->", "+=", "-=", "*=", "/=",
-            "%=",
+            "%=", "&=", "|=", "^=",
         ]
         .iter()
         .any(|s| tail.starts_with(s))
@@ -1997,6 +2038,21 @@ impl<'a> Parser<'a> {
             names.insert(name.into());
         }
     }
+    fn shift_operator(&self) -> Option<(&'static str, usize)> {
+        let (offset, first) = self.words[self.pos];
+        if !matches!(first, "<" | ">") || self.words.get(self.pos + 1) != Some(&(offset + 1, first))
+        {
+            return None;
+        }
+        Some(if first == "<" {
+            ("<<", 2)
+        } else if self.words.get(self.pos + 2) == Some(&(offset + 2, ">")) {
+            (">>>", 3)
+        } else {
+            (">>", 2)
+        })
+    }
+
     fn expr(&mut self, min: u8) -> Result<Expr> {
         if min == 0 && self.lambda_head() {
             return self.lambda();
@@ -2008,18 +2064,22 @@ impl<'a> Parser<'a> {
             if !up {
                 self.need("--")?;
             }
-            Expr::Increment(Box::new(self.expr(10)?), up, true)
+            Expr::Increment(Box::new(self.expr(11)?), up, true)
         } else if self.take("~") {
-            Expr::Binary(Box::new(self.expr(10)?), '^', Box::new(Expr::Int(-1)))
+            Expr::Binary(
+                Box::new(self.expr(11)?),
+                BinaryOp::BitXor,
+                Box::new(Expr::Int(-1)),
+            )
         } else if self.take("!") {
-            Expr::Not(Box::new(self.expr(10)?))
+            Expr::Not(Box::new(self.expr(11)?))
         } else if self.take("-") {
             if self.take("9223372036854775808L") || self.take("9223372036854775808l") {
                 Expr::Long(i64::MIN)
             } else if self.take("2147483648") {
                 Expr::Int(i32::MIN)
             } else {
-                Expr::Neg(Box::new(self.expr(10)?))
+                Expr::Neg(Box::new(self.expr(11)?))
             }
         } else if self.take("(") {
             let tail = self.words.get(self.end_of_name()..).unwrap_or_default();
@@ -2050,7 +2110,7 @@ impl<'a> Parser<'a> {
             if is_cast {
                 let ty = self.ty()?;
                 self.need(")")?;
-                Expr::ReferenceCast(ty, Box::new(self.expr(10)?))
+                Expr::ReferenceCast(ty, Box::new(self.expr(11)?))
             } else {
                 let inside = self.expr(0)?;
                 self.need(")")?;
@@ -2241,8 +2301,9 @@ impl<'a> Parser<'a> {
             expr = Expr::Increment(Box::new(expr), up, false);
         }
         loop {
-            let op = self.peek();
+            let (op, width) = self.shift_operator().unwrap_or((self.peek(), 1));
             let precedence = match op {
+                "<<" | ">>" | ">>>" => 8,
                 "||" => 1,
                 "&&" => 2,
                 "|" => 3,
@@ -2250,14 +2311,14 @@ impl<'a> Parser<'a> {
                 "&" => 5,
                 "==" | "!=" => 6,
                 "<" | ">" | "<=" | ">=" | "instanceof" => 7,
-                "+" | "-" => 8,
-                "*" | "/" | "%" => 9,
+                "+" | "-" => 9,
+                "*" | "/" | "%" => 10,
                 _ => break,
             };
             if precedence < min {
                 break;
             }
-            self.pos += 1;
+            self.pos += width;
             let left = Box::new(expr);
             if op == "instanceof" {
                 let ty = self.ty()?;
@@ -2279,7 +2340,7 @@ impl<'a> Parser<'a> {
                 "<=" => Expr::Compare(left, Compare::Le, right),
                 ">" => Expr::Compare(left, Compare::Gt, right),
                 ">=" => Expr::Compare(left, Compare::Ge, right),
-                _ => Expr::Binary(left, char::from(op.as_bytes()[0]), right),
+                _ => Expr::Binary(left, BinaryOp::from_symbol(op).unwrap(), right),
             };
         }
         if min == 0 && self.take("?") {
@@ -2287,13 +2348,14 @@ impl<'a> Parser<'a> {
             self.need(":")?;
             expr = Expr::Conditional(Box::new(expr), Box::new(yes), Box::new(self.expr(0)?));
         }
-        if min == 0 && matches!(self.peek(), "+=" | "-=" | "*=" | "/=" | "%=") {
-            let Expr::Name(name) = expr else {
-                return Err("compound assignment requires a local".into());
-            };
-            let op = char::from(self.peek().as_bytes()[0]);
+        if min == 0
+            && let Some(op) = self
+                .peek()
+                .strip_suffix('=')
+                .and_then(BinaryOp::from_symbol)
+        {
             self.pos += 1;
-            return Ok(Expr::Compound(name, op, Box::new(self.expr(0)?)));
+            return Ok(Expr::Compound(Box::new(expr), op, Box::new(self.expr(0)?)));
         }
         if min == 0 && self.take("=") {
             if let Expr::Name(name) = &expr

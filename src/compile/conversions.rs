@@ -102,14 +102,13 @@ impl Context<'_, '_> {
         ))
     }
 
-    pub(super) fn convert_conditional_arm(
-        &mut self,
-        from: &Type,
-        to: &Type,
-        expr: &Expr,
-    ) -> Result<()> {
-        if from == &Type::Int && self.int_constant_fits(expr, to)? {
-            return Ok(());
+    pub(super) fn convert_assignment(&mut self, from: &Type, to: &Type, expr: &Expr) -> Result<()> {
+        if from == &Type::Int {
+            let unboxed = unboxed(to);
+            let narrow = unboxed.as_ref().unwrap_or(to);
+            if self.int_constant_fits(expr, narrow)? {
+                return self.convert(narrow, to);
+            }
         }
         self.convert(from, to)
     }

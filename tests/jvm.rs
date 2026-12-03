@@ -3479,3 +3479,47 @@ fn inherited_object_methods_and_specialized_defaults_implement_interfaces() {
         assert!(String::from_utf8_lossy(&rejected.stderr).contains("compareTo"));
     }
 }
+
+#[test]
+fn compound_updates_preserve_addresses_values_and_shift_widths() {
+    let output = compare_program(
+        "compound-targets",
+        r#"package demo;
+        class Main {
+            static Main instance = new Main();
+            static int calls;
+            static int[] numbers = {7};
+            String label;
+            long count = 4L;
+            static Main get() { calls++; return instance; }
+            static int index() { calls++; return 0; }
+            static int replace() { numbers = new int[]{99}; return 5; }
+            static int touch() { calls += 10; return 1; }
+            public static void main(String[] args) {
+                int[] before = numbers;
+                int n = (numbers[index()] *= calls == 1 ? replace() : 0);
+                System.out.println(n + ":" + before[0] + ":" + numbers[0]);
+                System.out.println(get().count += calls == 2 ? (instance.count = 20L) : 0L);
+                get().label += calls == 3 ? 4 : 0;
+                System.out.println(instance.label);
+                short mask = 1;
+                mask <<= 15L;
+                mask |= 2;
+                System.out.println(mask >> 1);
+                long wide = -1L;
+                wide >>>= 33;
+                System.out.println(wide);
+                System.out.println(2 + 3 << 2);
+                Boolean flag = true;
+                flag ^= false;
+                System.out.println(flag.booleanValue());
+                try { numbers[4] += touch(); } catch (ArrayIndexOutOfBoundsException ok) {}
+                System.out.println(calls);
+            }
+        }"#,
+    );
+    assert_eq!(
+        output,
+        b"35:35:99\n24\nnull4\n-16383\n2147483647\n20\ntrue\n3\n"
+    );
+}

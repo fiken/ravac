@@ -438,7 +438,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 for field in &self.class.fields {
                     if let Some(init) = &field.initializer {
                         self.initializing_field = Some(field);
-                        self.checked_expr(init, &field.ty)?;
+                        self.checked_assignment(init, &field.ty)?;
                         self.initializing_field = None;
                         self.load_this()?;
                         if field.ty.width() == 2 {
@@ -529,6 +529,10 @@ impl<'a, 'p> Context<'a, 'p> {
         let actual = self.target_expr(expr, ty)?;
         self.convert(&actual, ty)
     }
+    fn checked_assignment(&mut self, expr: &Expr, ty: &Type) -> Result<()> {
+        let actual = self.target_expr(expr, ty)?;
+        self.convert_assignment(&actual, ty, expr)
+    }
     fn target_expr(&mut self, expr: &Expr, ty: &Type) -> Result<Type> {
         match expr {
             Expr::Switch(s) => self.switch_value(s, Some(ty)),
@@ -581,7 +585,7 @@ impl<'a, 'p> Context<'a, 'p> {
             self.expr(no)?
         };
         let ty = self.conditional_type(&left, yes, &right, no, target)?;
-        self.convert_conditional_arm(&right, &ty, no)?;
+        self.convert_assignment(&right, &ty, no)?;
         self.finals.merge(yes_state);
         self.code.store(slot, &ty)?;
         let name = format!("<conditional:{slot}>");
@@ -594,7 +598,7 @@ impl<'a, 'p> Context<'a, 'p> {
             self.declare(&name, &left)?;
             self.land(end)?;
             self.code.load(slot, &left)?;
-            self.convert_conditional_arm(&left, &ty, yes)?;
+            self.convert_assignment(&left, &ty, yes)?;
             self.code.store(slot, &ty)?;
             self.locals.pop();
             end = done;
@@ -1205,7 +1209,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 for (index, v) in values.iter().enumerate() {
                     self.code.op(0x59, 1);
                     self.code.integer(index as i32, self.pool);
-                    self.checked_expr(v, element)?;
+                    self.checked_assignment(v, element)?;
                     self.code.array_store(element);
                 }
                 Ok(ty.clone())
@@ -1322,7 +1326,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 Err("method reference requires a target interface".into())
             }
             Expr::Conditional(c, y, n) => self.conditional_value(c, y, n, None),
-            Expr::Compound(name, op, rhs) => self.compound(name, *op, rhs),
+            Expr::Compound(place, op, rhs) => self.compound(place, *op, rhs),
             Expr::Increment(place, up, prefix) => self.increment(place, *up, *prefix),
             Expr::Assign(lhs, rhs) => self.assignment(lhs, rhs, true),
             Expr::InstanceOf(_, _, Some(_)) => {
@@ -1367,39 +1371,67 @@ impl<'a, 'p> Context<'a, 'p> {
                     ty
                 })
             }
-            Expr::Binary(lhs, '+', rhs) => self.add(lhs, rhs),
+            Expr::Binary(lhs, BinaryOp::Add, rhs) => self.add(lhs, rhs),
             Expr::Binary(lhs, op, rhs) => {
                 let lhs = self.expr(lhs)?;
-                let (left, right) =
-                    self.binary_operands(lhs, rhs, |ctx, left, _| ctx.unbox_operand(left))?;
-                let right = self.unbox_operand(&right)?;
-                let opcode = match op {
-                    '&' | '|' | '^' => {
-                        let opcode = match op {
-                            '&' => 0x7e,
-                            '|' => 0x80,
-                            _ => 0x82,
-                        };
-                        if left == Type::Boolean && right == Type::Boolean {
-                            self.code.op(opcode, -1);
-                            return Ok(Type::Boolean);
-                        }
-                        if left.numeric_kind() > 1 || right.numeric_kind() > 1 {
-                            return Err(
-                                "bitwise operators require integral or boolean operands".into()
-                            );
-                        }
-                        opcode
-                    }
-                    '-' => 0x64,
-                    '*' => 0x68,
-                    '/' => 0x6c,
-                    '%' => 0x70,
-                    _ => unreachable!(),
-                };
-                self.arithmetic(&left, &right, opcode)
+                self.binary_value(lhs, *op, rhs)
             }
         }
+    }
+
+    fn binary_value(&mut self, lhs: Type, op: BinaryOp, rhs: &Expr) -> Result<Type> {
+        if op == BinaryOp::Add {
+            return self.add_value(lhs, rhs);
+        }
+        let (left, right) =
+            self.binary_operands(lhs, rhs, |ctx, left, _| ctx.unbox_operand(left))?;
+        let right = self.unbox_operand(&right)?;
+        let opcode = match op {
+            BinaryOp::BitAnd | BinaryOp::BitOr | BinaryOp::BitXor => {
+                let opcode = match op {
+                    BinaryOp::BitAnd => 0x7e,
+                    BinaryOp::BitOr => 0x80,
+                    _ => 0x82,
+                };
+                if left == Type::Boolean && right == Type::Boolean {
+                    self.code.op(opcode, -1);
+                    return Ok(Type::Boolean);
+                }
+                if left.numeric_kind() > 1 || right.numeric_kind() > 1 {
+                    return Err("bitwise operators require integral or boolean operands".into());
+                }
+                opcode
+            }
+            BinaryOp::Sub => 0x64,
+            BinaryOp::Mul => 0x68,
+            BinaryOp::Div => 0x6c,
+            BinaryOp::Rem => 0x70,
+            BinaryOp::Shift(shift) => return self.shift_value(left, shift, right),
+            BinaryOp::Add => unreachable!(),
+        };
+        self.arithmetic(&left, &right, opcode)
+    }
+
+    fn shift_value(&mut self, left: Type, op: Shift, right: Type) -> Result<Type> {
+        if !left.numeric()
+            || !right.numeric()
+            || left.numeric_kind() > 1
+            || right.numeric_kind() > 1
+        {
+            return Err("shift operands must be integral".into());
+        }
+        self.convert_numeric(&right, &Type::Int);
+        let opcode = match op {
+            Shift::Left => 0x78,
+            Shift::Right => 0x7a,
+            Shift::UnsignedRight => 0x7c,
+        };
+        self.code.op(opcode + left.numeric_kind(), -1);
+        Ok(if left == Type::Long {
+            Type::Long
+        } else {
+            Type::Int
+        })
     }
     fn convert_numeric(&mut self, from: &Type, to: &Type) {
         let opcode = match (from.numeric_kind(), to.numeric_kind()) {
@@ -1512,7 +1544,7 @@ impl<'a, 'p> Context<'a, 'p> {
     fn assignment(&mut self, lhs: &Expr, rhs: &Expr, keep: bool) -> Result<Type> {
         if let Expr::Index(base, index) = lhs {
             let element = self.array_index(base, index)?;
-            self.checked_expr(rhs, &element)?;
+            self.checked_assignment(rhs, &element)?;
             if keep {
                 self.code.op(
                     if element.width() == 2 { 0x5e } else { 0x5b },
@@ -1534,7 +1566,7 @@ impl<'a, 'p> Context<'a, 'p> {
                         return Err(format!("cannot assign final parameter {name}"));
                     }
                     self.record_write(name)?;
-                    self.checked_expr(rhs, &ty)?;
+                    self.checked_assignment(rhs, &ty)?;
                     self.finals.unassigned.remove(name);
                     if keep {
                         self.code
@@ -1563,7 +1595,7 @@ impl<'a, 'p> Context<'a, 'p> {
             let ty = Type::Object(owner.name.clone());
             let slot = self.declare(&format!("<field receiver:{}>", self.locals.len()), &ty)?;
             self.code.store(slot, &ty)?;
-            self.checked_expr(rhs, &value_type)?;
+            self.checked_assignment(rhs, &value_type)?;
             self.code.load(slot, &ty)?;
             if field.ty.width() == 2 {
                 self.code.op(0x5b, 1);
@@ -1573,7 +1605,7 @@ impl<'a, 'p> Context<'a, 'p> {
             }
             self.locals.pop();
         } else {
-            self.checked_expr(rhs, &value_type)?;
+            self.checked_assignment(rhs, &value_type)?;
         }
         if field.flags & FINAL != 0 {
             self.finals.record(name);
@@ -2146,7 +2178,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     (declared, Some(expr)) => {
                         self.initializing = Some(local.name.clone());
                         let ty = if let Some(ty) = declared {
-                            self.checked_expr(expr, ty)?;
+                            self.checked_assignment(expr, ty)?;
                             ty.clone()
                         } else {
                             let ty = self.expr(expr)?;
@@ -2182,7 +2214,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     return Err(format!("cannot assign final field '{name}' twice"));
                 }
                 self.initializing_field = Some(field);
-                self.checked_expr(expr, &field.ty)?;
+                self.checked_assignment(expr, &field.ty)?;
                 self.initializing_field = None;
                 if field.flags & FINAL != 0 {
                     self.finals.record(name);
@@ -2243,7 +2275,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     }
                     (_, None) => return Err("missing return value".into()),
                     (_, Some(expr)) => {
-                        self.checked_expr(expr, ty)?;
+                        self.checked_assignment(expr, ty)?;
                     }
                 }
                 self.emit_return()?;

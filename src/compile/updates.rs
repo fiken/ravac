@@ -1,50 +1,165 @@
 use super::*;
 
+enum UpdateTarget {
+    Local(usize),
+    Field {
+        index: u16,
+        owner: Option<Type>,
+        declared: Type,
+    },
+    Array,
+}
+
+impl UpdateTarget {
+    fn address_width(&self) -> u8 {
+        match self {
+            Self::Field { owner: Some(_), .. } => 1,
+            Self::Array => 2,
+            _ => 0,
+        }
+    }
+
+    fn read(&self, ctx: &mut Context<'_, '_>, ty: &Type, keep_address: bool) -> Result<()> {
+        if keep_address {
+            match self.address_width() {
+                1 => ctx.code.op(0x59, 1),
+                2 => ctx.code.op(0x5c, 2),
+                _ => {}
+            }
+        }
+        match self {
+            Self::Local(slot) => ctx.code.load(*slot, ty)?,
+            Self::Field {
+                index,
+                owner,
+                declared,
+            } => {
+                let instance = owner.is_some();
+                ctx.code.indexed(
+                    if instance { 0xb4 } else { 0xb2 },
+                    *index,
+                    declared.width() - i32::from(instance),
+                );
+                let read = ty.clone().read_type();
+                if read.descriptor() != declared.descriptor() {
+                    ctx.checkcast(&read)?;
+                }
+            }
+            Self::Array => ctx.code.array_load(ty),
+        }
+        Ok(())
+    }
+
+    fn copy_result(&self, ctx: &mut Context<'_, '_>, ty: &Type) {
+        let dup = if ty.width() == 2 { 0x5c } else { 0x59 };
+        ctx.code.op(dup + self.address_width(), ty.width());
+    }
+
+    fn store(&self, ctx: &mut Context<'_, '_>, ty: &Type) -> Result<()> {
+        match self {
+            Self::Local(slot) => ctx.code.store(*slot, ty)?,
+            Self::Field { index, owner, .. } => {
+                let instance = owner.is_some();
+                ctx.code.indexed(
+                    if instance { 0xb5 } else { 0xb3 },
+                    *index,
+                    -ty.width() - i32::from(instance),
+                );
+            }
+            Self::Array => ctx.code.array_store(ty),
+        }
+        Ok(())
+    }
+
+    fn save_address(&self, ctx: &mut Context<'_, '_>, ty: &Type) -> Result<Vec<(usize, Type)>> {
+        let address = match self {
+            Self::Field {
+                owner: Some(owner), ..
+            } => vec![owner.clone()],
+            Self::Array => vec![ty.clone().array_of(1), Type::Int],
+            _ => return Ok(vec![]),
+        };
+        let mut saved = vec![];
+        for part in address.into_iter().rev() {
+            let slot = ctx.declare(&format!("<update-address:{}>", ctx.locals.len()), &part)?;
+            ctx.code.store(slot, &part)?;
+            saved.push((slot, part));
+        }
+        saved.reverse();
+        for (slot, part) in &saved {
+            ctx.code.load(*slot, part)?;
+        }
+        Ok(saved)
+    }
+}
+
 impl Context<'_, '_> {
-    pub(super) fn compound(&mut self, name: &str, op: char, rhs: &Expr) -> Result<Type> {
-        let (slot, ty) = self
-            .slot(name)
-            .ok_or("compound assignment requires a local variable")?;
-        if !ty.numeric()
-            || self.method.final_params.contains(name)
-            || self.finals.unassigned.contains(name)
-        {
-            return Err(format!(
-                "cannot apply numeric compound assignment to {name}"
-            ));
+    fn update_target(&mut self, place: &Expr) -> Result<(UpdateTarget, Type)> {
+        let (receiver, name) = match place {
+            Expr::Name(name) => {
+                if let Some((slot, ty)) = self.slot(name) {
+                    if self.method.final_params.contains(name)
+                        || self.finals.unassigned.contains(name)
+                    {
+                        return Err(format!("cannot update {name}"));
+                    }
+                    self.record_write(name)?;
+                    return Ok((UpdateTarget::Local(slot), ty));
+                }
+                (None, name)
+            }
+            Expr::Field(receiver, name) => (Some(receiver.as_ref()), name),
+            Expr::Index(base, index) => {
+                return Ok((UpdateTarget::Array, self.array_index(base, index)?));
+            }
+            _ => return Err("expected a variable to update".into()),
+        };
+        let (index, field, owner, ty) = self.field_access(receiver, name)?.writable()?;
+        if field.flags & FINAL != 0 {
+            return Err(format!("cannot update final field {name}"));
         }
-        self.record_write(name)?;
-        self.code.load(slot, &ty)?;
-        let copy = self.declare(&format!("<compound:{}>", self.locals.len()), &ty)?;
-        self.code.store(copy, &ty)?;
-        let right = if let Expr::Conditional(c, y, n) = rhs {
-            self.conditional_value(c, y, n, None)?
+        if receiver.is_none() {
+            self.check_forward_read(field)?;
+        }
+        Ok((
+            UpdateTarget::Field {
+                index,
+                owner: (field.flags & STATIC == 0).then(|| Type::Object(owner.name.clone())),
+                declared: field.ty.clone(),
+            },
+            ty,
+        ))
+    }
+
+    pub(super) fn compound(&mut self, place: &Expr, op: BinaryOp, rhs: &Expr) -> Result<Type> {
+        let (target, ty) = self.update_target(place)?;
+        let scope = self.locals.len();
+        let saved = if rhs.branches() {
+            target.save_address(self, &ty)?
         } else {
-            self.expr(rhs)?
+            vec![]
         };
-        if !right.numeric() {
-            return Err("compound assignment requires numeric operands".into());
+        target.read(self, &ty, saved.is_empty())?;
+        let left = ty.clone().read_type();
+        let result = self.binary_value(left, op, rhs)?;
+        if result.numeric() && ty.numeric() {
+            self.convert_numeric(&result, &ty);
+            self.narrow_integer(&ty);
+        } else {
+            self.convert(&result, &ty)?;
         }
-        let tmp = self.scratch_slot();
-        self.code.store(tmp, &right)?;
-        self.code.load(copy, &ty)?;
-        self.code.load(tmp, &right)?;
-        self.locals.pop();
-        let opcode = match op {
-            '+' => 0x60,
-            '-' => 0x64,
-            '*' => 0x68,
-            '/' => 0x6c,
-            '%' => 0x70,
-            _ => unreachable!(),
-        };
-        let promoted = self.arithmetic(&ty, &right, opcode)?;
-        self.convert_numeric(&promoted, &ty);
-        self.narrow_integer(&ty);
-        self.code
-            .op(if ty.width() == 1 { 0x59 } else { 0x5c }, ty.width());
-        self.code.store(slot, &ty)?;
-        Ok(ty)
+        if !saved.is_empty() {
+            let result_slot = self.scratch_slot();
+            self.code.store(result_slot, &ty)?;
+            for (slot, part) in saved {
+                self.code.load(slot, &part)?;
+            }
+            self.code.load(result_slot, &ty)?;
+            self.locals.truncate(scope);
+        }
+        target.copy_result(self, &ty);
+        target.store(self, &ty)?;
+        Ok(ty.read_type())
     }
 
     pub(super) fn narrow_integer(&mut self, ty: &Type) {
@@ -55,64 +170,15 @@ impl Context<'_, '_> {
             _ => {}
         }
     }
+
     pub(super) fn increment(&mut self, place: &Expr, up: bool, prefix: bool) -> Result<Type> {
-        enum Store {
-            Local(usize),
-            Field(u16, bool),
-            Array,
-        }
-        let (ty, target, addresses) = match place {
-            Expr::Name(name) if let Some((slot, ty)) = self.slot(name) => {
-                if self.method.final_params.contains(name) || self.finals.unassigned.contains(name)
-                {
-                    return Err(format!("cannot increment {name}"));
-                }
-                self.record_write(name)?;
-                self.code.load(slot, &ty)?;
-                (ty, Store::Local(slot), 0)
-            }
-            Expr::Index(base, index) => {
-                let element = self.array_index(base, index)?;
-                self.code.op(0x5c, 2);
-                self.code.array_load(&element);
-                (element, Store::Array, 2)
-            }
-            Expr::Name(_) | Expr::Field(..) => {
-                let (receiver, name) = match place {
-                    Expr::Name(n) => (None, n),
-                    Expr::Field(base, n) => (Some(base.as_ref()), n),
-                    _ => unreachable!(),
-                };
-                let (index, field, _, _) = self.field_access(receiver, name)?.writable()?;
-                if field.flags & FINAL != 0 {
-                    return Err(format!("cannot increment final field {name}"));
-                }
-                if receiver.is_none() {
-                    self.check_forward_read(field)?;
-                }
-                let instance = field.flags & STATIC == 0;
-                if instance {
-                    self.code.op(0x59, 1);
-                }
-                self.code.indexed(
-                    if instance { 0xb4 } else { 0xb2 },
-                    index,
-                    field.ty.width() - i32::from(instance),
-                );
-                (
-                    field.ty.clone(),
-                    Store::Field(index, instance),
-                    u8::from(instance),
-                )
-            }
-            _ => return Err("expected a variable for increment".into()),
-        };
+        let (target, ty) = self.update_target(place)?;
         if !ty.numeric() {
             return Err("increment requires a numeric variable".into());
         }
-        let dup = (if ty.width() == 2 { 0x5c } else { 0x59 }) + addresses;
+        target.read(self, &ty, true)?;
         if !prefix {
-            self.code.op(dup, ty.width());
+            target.copy_result(self, &ty);
         }
         match ty {
             Type::Long => self.code.long(1, self.pool),
@@ -123,17 +189,9 @@ impl Context<'_, '_> {
         self.arithmetic(&ty, &ty, if up { 0x60 } else { 0x64 })?;
         self.narrow_integer(&ty);
         if prefix {
-            self.code.op(dup, ty.width());
+            target.copy_result(self, &ty);
         }
-        match target {
-            Store::Local(slot) => self.code.store(slot, &ty)?,
-            Store::Field(index, instance) => self.code.indexed(
-                if instance { 0xb5 } else { 0xb3 },
-                index,
-                -ty.width() - i32::from(instance),
-            ),
-            Store::Array => self.code.array_store(&ty),
-        }
+        target.store(self, &ty)?;
         Ok(ty)
     }
 }

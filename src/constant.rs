@@ -1,4 +1,4 @@
-use crate::syntax::{Expr, Result};
+use crate::syntax::{BinaryOp, Expr, Result, Shift};
 
 pub enum Constant {
     Long(i64),
@@ -18,16 +18,16 @@ impl std::fmt::Display for Constant {
     }
 }
 
-fn long_op(a: i64, b: i64, op: char) -> Option<Constant> {
+fn long_op(a: i64, b: i64, op: BinaryOp) -> Option<Constant> {
     Some(Constant::Long(match op {
-        '&' => a & b,
-        '|' => a | b,
-        '^' => a ^ b,
-        '+' => a.wrapping_add(b),
-        '-' => a.wrapping_sub(b),
-        '*' => a.wrapping_mul(b),
-        '/' if b != 0 => a.wrapping_div(b),
-        '%' if b != 0 => a.wrapping_rem(b),
+        BinaryOp::BitAnd => a & b,
+        BinaryOp::BitOr => a | b,
+        BinaryOp::BitXor => a ^ b,
+        BinaryOp::Add => a.wrapping_add(b),
+        BinaryOp::Sub => a.wrapping_sub(b),
+        BinaryOp::Mul => a.wrapping_mul(b),
+        BinaryOp::Div if b != 0 => a.wrapping_div(b),
+        BinaryOp::Rem if b != 0 => a.wrapping_rem(b),
         _ => return None,
     }))
 }
@@ -47,32 +47,55 @@ pub fn evaluate(
             Some(Long(n)) => Some(Long(n.wrapping_neg())),
             _ => None,
         }),
+        Expr::Binary(left, BinaryOp::Shift(op), right) => {
+            let value = evaluate(left, field)?;
+            let distance = match evaluate(right, field)? {
+                Some(Int(n)) => n as u32,
+                Some(Long(n)) => n as u32,
+                _ => return Ok(None),
+            };
+            Ok(match value {
+                Some(Int(n)) => Some(Int(match op {
+                    Shift::Left => n.wrapping_shl(distance),
+                    Shift::Right => n.wrapping_shr(distance),
+                    Shift::UnsignedRight => (n as u32).wrapping_shr(distance) as i32,
+                })),
+                Some(Long(n)) => Some(Long(match op {
+                    Shift::Left => n.wrapping_shl(distance),
+                    Shift::Right => n.wrapping_shr(distance),
+                    Shift::UnsignedRight => (n as u64).wrapping_shr(distance) as i64,
+                })),
+                _ => None,
+            })
+        }
         Expr::Binary(left, op, right) => {
             let (Some(l), Some(r)) = (evaluate(left, field)?, evaluate(right, field)?) else {
                 return Ok(None);
             };
             Ok(match (l, r) {
                 (Int(a), Int(b)) => match op {
-                    '&' => Some(Int(a & b)),
-                    '|' => Some(Int(a | b)),
-                    '^' => Some(Int(a ^ b)),
-                    '+' => Some(Int(a.wrapping_add(b))),
-                    '-' => Some(Int(a.wrapping_sub(b))),
-                    '*' => Some(Int(a.wrapping_mul(b))),
-                    '/' if b != 0 => Some(Int(a.wrapping_div(b))),
-                    '%' if b != 0 => Some(Int(a.wrapping_rem(b))),
+                    BinaryOp::BitAnd => Some(Int(a & b)),
+                    BinaryOp::BitOr => Some(Int(a | b)),
+                    BinaryOp::BitXor => Some(Int(a ^ b)),
+                    BinaryOp::Add => Some(Int(a.wrapping_add(b))),
+                    BinaryOp::Sub => Some(Int(a.wrapping_sub(b))),
+                    BinaryOp::Mul => Some(Int(a.wrapping_mul(b))),
+                    BinaryOp::Div if b != 0 => Some(Int(a.wrapping_div(b))),
+                    BinaryOp::Rem if b != 0 => Some(Int(a.wrapping_rem(b))),
                     _ => None,
                 },
                 (Bool(a), Bool(b)) => match op {
-                    '&' => Some(Bool(a & b)),
-                    '|' => Some(Bool(a | b)),
-                    '^' => Some(Bool(a ^ b)),
+                    BinaryOp::BitAnd => Some(Bool(a & b)),
+                    BinaryOp::BitOr => Some(Bool(a | b)),
+                    BinaryOp::BitXor => Some(Bool(a ^ b)),
                     _ => None,
                 },
                 (Long(a), Long(b)) => long_op(a, b, *op),
                 (Int(a), Long(b)) => long_op(i64::from(a), b, *op),
                 (Long(a), Int(b)) => long_op(a, i64::from(b), *op),
-                (l, r) if *op == '+' && (matches!(l, Text(_)) || matches!(r, Text(_))) => {
+                (l, r)
+                    if *op == BinaryOp::Add && (matches!(l, Text(_)) || matches!(r, Text(_))) =>
+                {
                     Some(Text(format!("{l}{r}")))
                 }
                 _ => None,

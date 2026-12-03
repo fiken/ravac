@@ -210,7 +210,7 @@ impl Context<'_, '_> {
         }
         let slot = entry.slot;
         let ty = if let Some(expected) = entry.expected.clone() {
-            self.checked_expr(expr, &expected)?;
+            self.checked_assignment(expr, &expected)?;
             expected
         } else {
             self.expr(expr)?

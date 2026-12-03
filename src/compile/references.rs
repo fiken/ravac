@@ -150,6 +150,7 @@ impl<'a> Context<'a, '_> {
                             | Expr::New(..)
                             | Expr::Anonymous(_)
                             | Expr::Assign(..)
+                            | Expr::Compound(..)
                             | Expr::Increment(..)
                     ) {
                         return Err("void lambda needs a statement expression".into());
@@ -160,7 +161,7 @@ impl<'a> Context<'a, '_> {
                         _ => {}
                     }
                 } else {
-                    inner.checked_expr(expr, &result)?;
+                    inner.checked_assignment(expr, &result)?;
                 }
                 inner.emit_return()?;
             }

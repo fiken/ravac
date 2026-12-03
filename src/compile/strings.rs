@@ -120,6 +120,11 @@ impl Context<'_, '_> {
             return Ok(string);
         }
         let left = self.expr(left)?;
+        self.add_value(left, right)
+    }
+
+    pub(super) fn add_value(&mut self, left: Type, right: &Expr) -> Result<Type> {
+        let string = Type::Object(STRING.into());
         let (lhs, rhs) = if left == string && right.branches() {
             self.start_string(&left)?;
             let builder = Type::Object(BUILDER.into());
