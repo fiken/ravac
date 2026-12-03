@@ -381,6 +381,28 @@ fn nested_factories_infer_types_from_the_stream_element() {
 }
 
 #[test]
+fn switch_yields_constrain_element_types_in_lambdas() {
+    let src = r#"package demo;
+        import java.util.*;
+        import java.util.stream.*;
+        class Main {
+            enum Kind { A, B, EMPTY }
+            record Task(Kind kind) {}
+            static Kind key(Kind k) { return k; }
+            public static void main(String[] args) {
+                var tasks = Arrays.stream(Kind.values()).flatMap(k -> switch (key(k)) {
+                    case A -> Stream.of(new Task(k));
+                    case B -> { var next = new Task(k); yield Stream.of(next); }
+                    case EMPTY -> Stream.empty();
+                }).toList();
+                System.out.println(tasks.get(0).kind());
+                System.out.println(tasks.get(1).kind());
+            }
+        }"#;
+    assert_eq!(compare_program("switch-lambda-yields", src), b"A\nB\n");
+}
+
+#[test]
 fn standalone_switch_infers_and_converts_each_result() {
     compare_program(
         "standalone-switch",

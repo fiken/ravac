@@ -1,9 +1,16 @@
 use super::*;
 use crate::constant::Constant;
 
+#[derive(Clone)]
+pub(super) enum YieldContext {
+    Standalone,
+    Assignment(Type),
+    ReturnEvidence,
+}
+
 pub(super) struct YieldTarget {
     slot: usize,
-    expected: Option<Type>,
+    context: YieldContext,
     exits: Vec<YieldExit>,
     state: Option<FinalAssignments>,
     resources: usize,
@@ -404,12 +411,14 @@ impl Context<'_, '_> {
             return Err("yield across a cleanup scope is unsupported".into());
         }
         let slot = entry.slot;
-        let standalone = entry.expected.is_none();
-        let ty = if let Some(expected) = entry.expected.clone() {
-            self.checked_assignment(expr, &expected)?;
-            expected
-        } else {
-            self.expr(expr)?
+        let standalone = !matches!(entry.context, YieldContext::Assignment(_));
+        let ty = match entry.context.clone() {
+            YieldContext::Assignment(expected) => {
+                self.checked_assignment(expr, &expected)?;
+                expected
+            }
+            YieldContext::ReturnEvidence => self.probe_return(expr)?,
+            YieldContext::Standalone => self.expr(expr)?,
         };
         if ty == Type::Void {
             return Err("switch expression arm must produce a value".into());
@@ -434,15 +443,10 @@ impl Context<'_, '_> {
     }
 
     pub(super) fn switch_statement(&mut self, switch: &Switch) -> Result<bool> {
-        self.switch_body(switch, false, None)
-            .map(|(_, falls)| falls)
+        self.switch_body(switch, None).map(|(_, falls)| falls)
     }
-    pub(super) fn switch_value(
-        &mut self,
-        switch: &Switch,
-        expected: Option<&Type>,
-    ) -> Result<Type> {
-        self.switch_body(switch, true, expected)?
+    pub(super) fn switch_value(&mut self, switch: &Switch, context: YieldContext) -> Result<Type> {
+        self.switch_body(switch, Some(context))?
             .0
             .ok_or_else(|| "switch expression has no result".into())
     }
@@ -496,9 +500,9 @@ impl Context<'_, '_> {
     fn switch_body(
         &mut self,
         switch: &Switch,
-        expression: bool,
-        expected: Option<&Type>,
+        context: Option<YieldContext>,
     ) -> Result<(Option<Type>, bool)> {
+        let expression = context.is_some();
         if !self.code.empty_stack() {
             return Err("switch requires an empty operand stack".into());
         }
@@ -517,10 +521,10 @@ impl Context<'_, '_> {
         if (expression || dispatch.enhanced) && !dispatch.exhaustive {
             return Err("switch is not exhaustive".into());
         }
-        if expression {
+        if let Some(context) = context {
             self.yields.push(YieldTarget {
                 slot,
-                expected: expected.cloned(),
+                context,
                 exits: vec![],
                 state: None,
                 resources: self.resources.len(),

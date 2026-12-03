@@ -11,6 +11,7 @@ mod references;
 mod resources;
 mod strings;
 mod switches;
+use switches::YieldContext;
 mod updates;
 use crate::annotation::Annotation;
 use crate::classpath::Classes;
@@ -755,7 +756,7 @@ impl<'a, 'p> Context<'a, 'p> {
     }
     fn target_expr(&mut self, expr: &Expr, ty: &Type) -> Result<Type> {
         match expr {
-            Expr::Switch(s) => self.switch_value(s, Some(ty)),
+            Expr::Switch(s) => self.switch_value(s, YieldContext::Assignment(ty.clone())),
             Expr::Conditional(condition, yes, no) => {
                 self.conditional_value(condition, yes, no, ConditionalContext::Assignment(ty))
             }
@@ -1653,7 +1654,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.code.new_array(&ty.descriptor(), self.pool)?;
                 Ok(ty.clone())
             }
-            Expr::Switch(s) => self.switch_value(s, None),
+            Expr::Switch(s) => self.switch_value(s, YieldContext::Standalone),
             Expr::ArrayInit(ty, values, annotations) => {
                 self.code.annotate_instruction(
                     annotations,

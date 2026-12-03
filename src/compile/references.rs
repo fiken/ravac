@@ -429,18 +429,20 @@ impl<'a> Context<'a, '_> {
     }
 
     pub(super) fn probe_return(&mut self, expr: &Expr) -> Result<Type> {
-        let value = if let Expr::Conditional(condition, yes, no) = expr {
-            let start = self.inferred_returns.as_ref().unwrap().len();
-            let ty =
-                self.conditional_value(condition, yes, no, ConditionalContext::ReturnEvidence)?;
-            if ty.reference() && conversions::unboxed(&ty).is_none() {
-                return Ok(ty);
+        let start = self.inferred_returns.as_ref().unwrap().len();
+        let value = match expr {
+            Expr::Conditional(condition, yes, no) => {
+                self.conditional_value(condition, yes, no, ConditionalContext::ReturnEvidence)?
+            }
+            Expr::Switch(switch) => self.switch_value(switch, YieldContext::ReturnEvidence)?,
+            _ => self.invocation_expr(expr, CallContext::Evidence)?,
+        };
+        if matches!(expr, Expr::Conditional(..) | Expr::Switch(_)) {
+            if value.reference() && conversions::unboxed(&value).is_none() {
+                return Ok(value);
             }
             self.inferred_returns.as_mut().unwrap().truncate(start);
-            ty
-        } else {
-            self.invocation_expr(expr, CallContext::Evidence)?
-        };
+        }
         if value != Type::Null {
             let boxed = conversions::wrapper(&value)
                 .map_or_else(|| value.clone(), |(n, _)| Type::Object(n.into()));
