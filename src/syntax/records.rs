@@ -156,6 +156,7 @@ pub(super) fn lower(class: &mut Class) -> Result<()> {
     } in components
     {
         class.fields.push(Field {
+            offset: None,
             binary_signature: None,
             initializer: None,
             annotations: annotations.clone(),

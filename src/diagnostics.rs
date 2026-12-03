@@ -68,7 +68,54 @@ pub struct BodyDiagnostic {
     pub kind: BodyError,
 }
 
+#[derive(Clone, Copy)]
+pub enum AssignmentError {
+    Uninitialized,
+    DefaultConstructor,
+    AlreadyAssigned,
+    AssignedInLoop,
+    FinalLocal,
+    FinalStatic,
+    FinalParameter,
+    MultiCatch,
+    Resource,
+}
+
+impl AssignmentError {
+    pub fn message(self, name: &str, raw: bool) -> String {
+        let key = match self {
+            Self::Uninitialized => "var.might.not.have.been.initialized",
+            Self::DefaultConstructor => "var.not.initialized.in.default.constructor",
+            Self::AlreadyAssigned => "var.might.already.be.assigned",
+            Self::AssignedInLoop => "var.might.be.assigned.in.loop",
+            Self::FinalLocal => "cant.assign.val.to.var: final",
+            Self::FinalStatic => "cant.assign.val.to.var: static final",
+            Self::FinalParameter => "final.parameter.may.not.be.assigned",
+            Self::MultiCatch => "multicatch.parameter.may.not.be.assigned",
+            Self::Resource => "try.resource.may.not.be.assigned",
+        };
+        if raw {
+            let separator = if matches!(self, Self::FinalLocal | Self::FinalStatic) {
+                ", "
+            } else {
+                ": "
+            };
+            format!("compiler.err.{key}{separator}{name}")
+        } else {
+            match self {
+                Self::Uninitialized | Self::DefaultConstructor => {
+                    format!("variable {name} may be uninitialized")
+                }
+                Self::AssignedInLoop => format!("cannot reassign final local {name} in loop"),
+                Self::AlreadyAssigned => format!("variable {name} may already be assigned"),
+                _ => format!("cannot assign final variable {name}"),
+            }
+        }
+    }
+}
+
 pub enum BodyError {
+    Assignment(AssignmentError, String),
     TypeMismatch(Type, Type),
     EnumStaticReference,
     SelfReference,
@@ -77,6 +124,7 @@ pub enum BodyError {
 impl BodyDiagnostic {
     pub fn raw_message(&self, classes: &Classes<'_>) -> String {
         let (from, to) = match &self.kind {
+            BodyError::Assignment(error, name) => return error.message(name, true),
             BodyError::EnumStaticReference => return "compiler.err.illegal.enum.static.ref".into(),
             BodyError::SelfReference => return "compiler.err.illegal.self.ref".into(),
             BodyError::TypeMismatch(from, to) => (from, to),

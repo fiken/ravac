@@ -82,12 +82,15 @@ impl<'a> Context<'a, '_> {
         let (receiver, name) = match place {
             Expr::Name(name, _) => {
                 if let Some((slot, ty)) = self.slot(name) {
-                    if self.method.final_params.contains(name)
-                        || self.finals.unassigned.contains(name)
-                    {
-                        return Err(format!("cannot update {name}"));
+                    if self.finals.unassigned.remove(name) {
+                        self.assignment_error(
+                            AssignmentError::Uninitialized,
+                            name,
+                            place.member_offset(),
+                        )?;
+                    } else {
+                        self.check_local_write(name, place.member_offset())?;
                     }
-                    self.record_write(name)?;
                     return Ok((UpdateTarget::Local(slot), ty));
                 }
                 (None, name)

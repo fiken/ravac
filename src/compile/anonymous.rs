@@ -131,6 +131,7 @@ impl<'a> Context<'a, '_> {
                 .map(|(local, ty)| Capture {
                     local: local.clone(),
                     field: Field {
+                        offset: None,
                         binary_signature: None,
                         name: format!("-capture-{local}"),
                         ty: ty.clone(),

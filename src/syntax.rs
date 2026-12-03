@@ -632,6 +632,7 @@ pub enum Literal {
 }
 
 pub struct Field {
+    pub offset: Option<usize>,
     pub binary_signature: Option<String>,
     pub initializer: Option<LocatedExpr>,
     pub annotations: Vec<Annotation>,
@@ -2167,6 +2168,7 @@ impl<'a> Parser<'a> {
                     return Err("expected field with a value type".into());
                 }
                 let mut name = name;
+                let mut name_offset = name_offset;
                 loop {
                     let mut field_annotations = annotations.clone();
                     let (dims, _) = self.declared_dimensions(&mut field_annotations, false)?;
@@ -2189,6 +2191,7 @@ impl<'a> Parser<'a> {
                     self.warnings
                         .scope(&field_annotations, name_offset..self.words[self.pos].0);
                     class.fields.push(Field {
+                        offset: Some(name_offset),
                         binary_signature: None,
                         initializer,
                         annotations: field_annotations,
@@ -2201,6 +2204,7 @@ impl<'a> Parser<'a> {
                         self.need(";")?;
                         break;
                     }
+                    name_offset = self.words[self.pos].0;
                     name = self.name()?;
                 }
                 continue;
@@ -2432,6 +2436,7 @@ impl<'a> Parser<'a> {
                 None,
             );
             class.fields.push(Field {
+                offset: None,
                 binary_signature: None,
                 name: ASSERTIONS_DISABLED.into(),
                 ty: Type::Boolean,

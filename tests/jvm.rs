@@ -8804,3 +8804,63 @@ fn strict_methods_box_primitives_and_switch_on_narrow_constants() {
         }"#,
     );
 }
+
+#[test]
+fn constructor_returns_apply_enclosing_finally_blocks() {
+    let output = compare_program(
+        "constructor-finally-assignments",
+        r#"package demo;
+        class Main {
+            final int x, y;
+            Main(boolean early) {
+                try {
+                    try {
+                        synchronized (this) {
+                            if (early) return;
+                        }
+                    } finally {
+                        x = 4;
+                    }
+                } finally {
+                    y = 2;
+                }
+            }
+            public static void main(String[] args) {
+                int value;
+                if (true) value = new Main(true).x;
+                int result = true ? (value = value + new Main(false).y) : 0;
+                System.out.println(result);
+                System.out.println(value);
+            }
+        }"#,
+    );
+    assert_eq!(output, b"6\n6\n");
+}
+
+#[test]
+fn assignment_errors_match_javac_at_each_source_position() {
+    let w = Workspace::new("assignment-diagnostics");
+    for code in [
+        "class C { static final int a, b; final int c, d; }",
+        "class C { final int x; C(boolean b) { try { if (b) return; } finally {} } }",
+        "class C { final int x; C(boolean b) { try { if (b) { x=1; return; } } finally { x=2; } } }",
+        "class C { void f(boolean b) { final int i; while (b) { if (b) i=1; else i=2; } } }",
+        "class C { void f() { int i; System.out.println(i); int j=i; final int k; int l=k; k=1; } }",
+        "class C { void f(final int i) { i++; } }",
+    ] {
+        fs::write(w.0.join("C.java"), code).unwrap();
+        let run = |mut compiler: Command| {
+            let out = compiler
+                .current_dir(&w.0)
+                .args(["-XDrawDiagnostics", "C.java"])
+                .output()
+                .unwrap();
+            assert!(!out.status.success(), "{code}");
+            String::from_utf8(out.stderr).unwrap()
+        };
+        let reference = run(jdk("javac"));
+        let actual = run(Command::new(env!("CARGO_BIN_EXE_ravac")));
+        assert_eq!(actual, reference, "{code}");
+        assert!(!w.0.join("C.class").exists());
+    }
+}

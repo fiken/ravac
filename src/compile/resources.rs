@@ -4,6 +4,7 @@ pub(super) struct Cleanup {
     pub(super) resource_name: Option<String>,
     value: Option<usize>,
     returns: Vec<usize>,
+    missing_return_fields: Vec<(String, Option<usize>)>,
     branches: Vec<(BranchTarget, usize, FinalAssignments)>,
 }
 
@@ -32,6 +33,24 @@ impl Context<'_, '_> {
             target.add(edge, &state);
         }
         Ok(())
+    }
+
+    pub(super) fn check_return_finals(&mut self, offset: Option<usize>) {
+        if self.method.name == "<init>" {
+            for field in &self.class.fields {
+                if self.initializes_final(field) && !self.finals.definite.contains(&field.name) {
+                    self.missing_return_field(&field.name, offset);
+                }
+            }
+        }
+    }
+
+    fn missing_return_field(&mut self, name: &str, offset: Option<usize>) {
+        if let Some(cleanup) = self.resources.last_mut() {
+            cleanup.missing_return_fields.push((name.into(), offset));
+        } else {
+            self.missing_return_fields.push((name.into(), offset));
+        }
     }
 
     pub(super) fn emit_return(&mut self) -> Result<()> {
@@ -83,6 +102,7 @@ impl Context<'_, '_> {
             resource_name: name.map(str::to_owned),
             value,
             returns: vec![],
+            missing_return_fields: vec![],
             branches: vec![],
         });
         Ok(value)
@@ -128,7 +148,9 @@ impl Context<'_, '_> {
         self.code.store(action, &Type::Int)?;
         let before = self.finals.clone();
         let start = self.code.position();
+        self.protected_writes.push(Default::default());
         let normal = self.block(body)?;
+        let writes = self.protected_writes.pop().unwrap();
         let protected = self.resources.pop().unwrap();
         if start == self.code.position() {
             self.code.op(0x00, 0);
@@ -161,6 +183,8 @@ impl Context<'_, '_> {
         self.land_all(paths)?;
         let normal_state = self.finals.clone();
         self.finals.merge(before);
+        self.finals.possible.extend(writes.possible);
+        self.finals.local_writes.extend(writes.local_writes);
         for (_, _, state) in &protected.branches {
             self.finals.merge(state.clone());
         }
@@ -190,6 +214,11 @@ impl Context<'_, '_> {
                     }
                 }
                 if has_return {
+                    for (name, offset) in protected.missing_return_fields {
+                        if !self.finals.definite.contains(&name) {
+                            self.missing_return_field(&name, offset);
+                        }
+                    }
                     let continuing = if normal {
                         self.code.load(action, &Type::Int)?;
                         Some(self.code.jump(0x99, -1))
@@ -234,7 +263,7 @@ impl Context<'_, '_> {
         if !matches!(field, Member::Field(_, f, _, _) if f.flags & FINAL != 0) {
             return Err(format!("resource field {name} must be final"));
         }
-        self.load_field(field, receiver, name)
+        self.load_field(field, receiver, name, init.member_offset())
     }
 
     pub(super) fn resource(
@@ -295,6 +324,9 @@ impl Context<'_, '_> {
         }
 
         if !resource.returns.is_empty() {
+            for (name, offset) in resource.missing_return_fields {
+                self.missing_return_field(&name, offset);
+            }
             self.land_all(resource.returns)?;
             self.close_resource(slot, name)?;
             if let Some(v) = value {

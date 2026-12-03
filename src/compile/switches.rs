@@ -336,7 +336,7 @@ impl Context<'_, '_> {
                         .locals
                         .drain(scope..)
                         .map(|(name, ty)| {
-                            let readonly = self.final_local_depth.contains_key(&name);
+                            let readonly = self.final_locals.contains_key(&name);
                             (name, ty, readonly)
                         })
                         .collect();
@@ -490,8 +490,10 @@ impl Context<'_, '_> {
                 self.code.start_local(self.locals.len(), slot, &name, &ty);
             }
             if readonly {
-                self.final_local_depth
-                    .insert(name.clone(), self.loops.len());
+                self.final_locals.insert(
+                    name.clone(),
+                    (self.loops.len(), AssignmentError::FinalLocal),
+                );
                 self.finals.local_writes.insert(name);
             }
         }

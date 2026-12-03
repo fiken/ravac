@@ -1072,6 +1072,7 @@ fn decode(bytes: &[u8], expected: &str) -> Result<Class> {
                         field_signatures.push((class.fields.len(), signature));
                     }
                     class.fields.push(Field {
+                        offset: None,
                         binary_signature: None,
                         initializer: None,
                         annotations: vec![],

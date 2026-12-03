@@ -138,6 +138,7 @@ pub(super) fn lower(
         let mut args = vec![Expr::String(c.name.clone()), Expr::Int(i as i32)];
         args.extend(c.args);
         fields.push(Field {
+            offset: None,
             binary_signature: None,
             name: c.name.clone(),
             flags: PUBLIC | STATIC | FINAL | ENUM,
@@ -158,6 +159,7 @@ pub(super) fn lower(
     }
     fields.append(&mut class.fields);
     fields.push(Field {
+        offset: None,
         binary_signature: None,
         name: backing.clone(),
         flags: PRIVATE | STATIC | FINAL | 0x1000,

@@ -19,7 +19,7 @@ use switches::YieldContext;
 mod updates;
 use crate::annotation::Annotation;
 use crate::classpath::Classes;
-use crate::diagnostics::{BodyDiagnostic, BodyError};
+use crate::diagnostics::{AssignmentError, BodyDiagnostic, BodyError};
 use std::collections::{HashMap, HashSet};
 pub use strings::resolve_constants;
 
@@ -286,6 +286,7 @@ pub fn compile(
         check_type(&field.ty, classes)?;
     }
     let mut anonymous_init = None;
+    let class_start = diagnostics.as_ref().map_or(0, |errors| errors.len());
     for method in &class.methods {
         if class.anonymous.is_some() && method.name == "<init>" {
             anonymous_init = Some(methods.len());
@@ -330,6 +331,7 @@ pub fn compile(
                 method.name
             ));
         }
+        let method_start = diagnostics.as_ref().map_or(0, |errors| errors.len());
         let mut context = Context::new(class, classes, method, &mut pool);
         context.diagnostics = diagnostics.as_deref_mut();
         methods.push(
@@ -337,6 +339,12 @@ pub fn compile(
                 .compile_method(&mut delegates)
                 .map_err(|err| format!("{}: {err}", method.name))?,
         );
+        if method.name == "<clinit>"
+            && let Some(errors) = diagnostics.as_deref_mut()
+        {
+            let count = errors.len() - method_start;
+            errors[class_start..].rotate_right(count);
+        }
     }
     if let Some(index) = anonymous_init {
         let anonymous = class.anonymous.as_ref().unwrap();
@@ -494,7 +502,10 @@ struct Context<'a, 'p> {
     inferred_returns: Option<Vec<Type>>,
     rethrow_types: HashMap<String, Vec<String>>,
     protected_writes: Vec<FinalAssignments>,
-    final_local_depth: HashMap<String, usize>,
+    final_locals: HashMap<String, (usize, AssignmentError)>,
+    probing_types: bool,
+    missing_return_fields: Vec<(String, Option<usize>)>,
+    final_write_sites: Vec<(String, Option<usize>)>,
     finals: FinalAssignments,
     captured: HashSet<String>,
     reassigned: HashSet<String>,
@@ -533,7 +544,10 @@ impl<'a, 'p> Context<'a, 'p> {
             inferred_returns: None,
             rethrow_types: HashMap::new(),
             protected_writes: vec![],
-            final_local_depth: HashMap::new(),
+            final_locals: HashMap::new(),
+            probing_types: false,
+            missing_return_fields: vec![],
+            final_write_sites: vec![],
             finals: FinalAssignments::default(),
             captured: HashSet::new(),
             reassigned: HashSet::new(),
@@ -791,17 +805,44 @@ impl<'a, 'p> Context<'a, 'p> {
             if method.ret != Type::Void {
                 return Err("missing return value on some paths".into());
             }
-            self.check_finals()?;
+            self.check_finals(method.source_span.map(|s| s.1))?;
             self.source_line(method.source_span.map(|s| s.1));
             self.code.op(0xb1, 0);
+        }
+        for (name, offset) in std::mem::take(&mut self.missing_return_fields) {
+            self.assignment_error(AssignmentError::Uninitialized, &name, offset)?;
         }
         self.close_local_annotations(parameter_scope)?;
         Ok(Some(self.code))
     }
-    fn check_finals(&self) -> Result<()> {
+    fn assignment_error(
+        &mut self,
+        error: AssignmentError,
+        name: &str,
+        offset: Option<usize>,
+    ) -> Result<()> {
+        if self.probing_types {
+            return Ok(());
+        }
+        if let (Some(errors), Some(offset)) = (&mut self.diagnostics, offset) {
+            errors.push(BodyDiagnostic {
+                offset,
+                kind: BodyError::Assignment(error, name.into()),
+            });
+            return Ok(());
+        }
+        Err(error.message(name, false))
+    }
+
+    fn check_finals(&mut self, offset: Option<usize>) -> Result<()> {
         for field in &self.class.fields {
             if self.initializes_final(field) && !self.finals.definite.contains(&field.name) {
-                return Err(format!("uninitialized final field {}", field.name));
+                let error = if self.method.name == "<init>" && self.method.source_span.is_none() {
+                    AssignmentError::DefaultConstructor
+                } else {
+                    AssignmentError::Uninitialized
+                };
+                self.assignment_error(error, &field.name, offset.or(field.offset))?;
             }
         }
         Ok(())
@@ -845,7 +886,7 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         self.reassigned.remove(name);
         self.captured.remove(name);
-        self.final_local_depth.remove(name);
+        self.final_locals.remove(name);
         self.finals.local_writes.remove(name);
         self.finals.unassigned.remove(name);
         let slot = self.local_slots();
@@ -922,6 +963,29 @@ impl<'a, 'p> Context<'a, 'p> {
             _ => self.expr(expr),
         }
     }
+    fn enter_condition_arm(&mut self, condition: &Expr, reverse: bool) -> Result<FinalAssignments> {
+        let mut other = self.finals.clone();
+        if let Some(crate::constant::Constant::Bool(value)) = self.constant(condition)? {
+            let blank_fields = self
+                .class
+                .fields
+                .iter()
+                .filter(|f| self.initializes_final(f))
+                .map(|f| f.name.clone())
+                .collect::<Vec<_>>();
+            let unreachable = if value == reverse {
+                &mut self.finals
+            } else {
+                &mut other
+            };
+            unreachable.unassigned.clear();
+            unreachable.possible.clear();
+            unreachable.local_writes.clear();
+            unreachable.definite.extend(blank_fields);
+        }
+        Ok(other)
+    }
+
     fn conditional_value(
         &mut self,
         condition: &Expr,
@@ -939,7 +1003,7 @@ impl<'a, 'p> Context<'a, 'p> {
         let (yes, no) = if reverse { (no, yes) } else { (yes, no) };
         self.source_line(offsets.map(|o| o[0]));
         let otherwise = self.condition_jumps(condition, reverse)?;
-        let before = self.finals.clone();
+        let before = self.enter_condition_arm(condition, reverse)?;
         self.source_line(offsets.map(|o| o[if reverse { 2 } else { 1 }]));
         let left = self.conditional_arm(yes, context)?;
         if left == Type::Void {
@@ -1117,13 +1181,14 @@ impl<'a, 'p> Context<'a, 'p> {
         offset: Option<usize>,
     ) -> Result<Type> {
         let field = self.field_access(receiver, name, offset)?;
-        self.load_field(field, receiver, name)
+        self.load_field(field, receiver, name, offset)
     }
     fn load_field(
         &mut self,
         member: Member<'a>,
         receiver: Option<&Expr>,
         name: &str,
+        offset: Option<usize>,
     ) -> Result<Type> {
         let Member::Field(index, field, _, ty) = member else {
             self.code.op(0xbe, 0);
@@ -1138,7 +1203,8 @@ impl<'a, 'p> Context<'a, 'p> {
             && matches!(receiver, None | Some(Expr::This))
             && !self.finals.definite.contains(name)
         {
-            return Err(format!("uninitialized final field {name}"));
+            self.assignment_error(AssignmentError::Uninitialized, name, offset)?;
+            self.finals.definite.insert(name.into());
         }
         if let Some(value) = field.constant.get() {
             if field.flags & STATIC == 0 {
@@ -1989,8 +2055,12 @@ impl<'a, 'p> Context<'a, 'p> {
                     return Err(format!("local '{name}' used in its initializer"));
                 }
                 if let Some((slot, ty)) = self.slot(name) {
-                    if self.finals.unassigned.contains(name) {
-                        return Err(format!("local {name} may be uninitialized"));
+                    if self.finals.unassigned.remove(name) {
+                        self.assignment_error(
+                            AssignmentError::Uninitialized,
+                            name,
+                            expr.member_offset(),
+                        )?;
                     }
                     self.code.load(slot, &ty)?;
                     return Ok(ty);
@@ -2176,8 +2246,13 @@ impl<'a, 'p> Context<'a, 'p> {
             self.finals.unassigned.insert(local.name.clone());
         }
         if local.readonly {
-            self.final_local_depth
-                .insert(local.name.clone(), self.loops.len());
+            let error = if initialized {
+                AssignmentError::FinalLocal
+            } else {
+                AssignmentError::AlreadyAssigned
+            };
+            self.final_locals
+                .insert(local.name.clone(), (self.loops.len(), error));
             if initialized {
                 self.finals.local_writes.insert(local.name.clone());
             }
@@ -2219,17 +2294,37 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         Ok(())
     }
-    fn record_write(&mut self, name: &str) -> Result<()> {
-        let first = self.finals.unassigned.contains(name)
+    fn check_local_write(&mut self, name: &str, offset: Option<usize>) -> Result<()> {
+        if self.method.final_params.contains(name) {
+            self.assignment_error(AssignmentError::FinalParameter, name, offset)
+        } else if self
+            .resources
+            .iter()
+            .any(|r| r.resource_name.as_deref() == Some(name))
+        {
+            self.assignment_error(AssignmentError::Resource, name, offset)
+        } else {
+            self.record_write(name, offset)
+        }
+    }
+    fn record_write(&mut self, name: &str, offset: Option<usize>) -> Result<()> {
+        let blank_final = matches!(
+            self.final_locals.get(name),
+            Some((_, AssignmentError::AlreadyAssigned))
+        );
+        let first = (self.finals.unassigned.contains(name) || blank_final)
             && self.finals.local_writes.insert(name.to_owned());
+        if blank_final && first {
+            self.final_write_sites.push((name.into(), offset));
+        }
         if first {
             for writes in &mut self.protected_writes {
                 writes.local_writes.insert(name.to_owned());
             }
             return Ok(());
         }
-        if self.final_local_depth.contains_key(name) {
-            return Err(format!("cannot reassign final local {name}"));
+        if let Some(&(_, error)) = self.final_locals.get(name) {
+            return self.assignment_error(error, name, offset);
         }
         if self.captured.contains(name) {
             return Err(format!("captured local {name} must be effectively final"));
@@ -2286,15 +2381,7 @@ impl<'a, 'p> Context<'a, 'p> {
         let (receiver, name) = match lhs {
             Expr::Name(name, _) => {
                 if let Some((slot, ty)) = self.slot(name) {
-                    if self.method.final_params.contains(name)
-                        || self
-                            .resources
-                            .iter()
-                            .any(|r| r.resource_name.as_ref() == Some(name))
-                    {
-                        return Err(format!("cannot assign final parameter {name}"));
-                    }
-                    self.record_write(name)?;
+                    self.check_local_write(name, lhs.member_offset())?;
                     self.located_assignment(rhs, &ty)?;
                     let first = self.finals.unassigned.remove(name);
                     if keep {
@@ -2345,7 +2432,17 @@ impl<'a, 'p> Context<'a, 'p> {
                 && matches!(receiver, None | Some(Expr::This))
                 && !self.finals.possible.contains(name))
         {
-            return Err(format!("cannot assign final field '{name}'"));
+            let error = if self.initializes_final(field)
+                && matches!(receiver, None | Some(Expr::This))
+                && self.class.fields.iter().any(|f| std::ptr::eq(f, field))
+            {
+                AssignmentError::AlreadyAssigned
+            } else if field.flags & STATIC != 0 {
+                AssignmentError::FinalStatic
+            } else {
+                AssignmentError::FinalLocal
+            };
+            self.assignment_error(error, name, lhs.member_offset())?;
         }
         if early_field.is_some() {
             self.located_assignment(rhs, &value_type)?;
@@ -2431,22 +2528,32 @@ impl<'a, 'p> Context<'a, 'p> {
             Ok(falls)
         }
     }
-    fn check_loop_backedge(&mut self, before: &HashSet<String>) -> Result<()> {
+    fn check_loop_backedge(&mut self, before: &HashSet<String>, first_site: usize) -> Result<()> {
         for name in self.finals.local_writes.difference(before) {
             if self.slot(name).is_none() {
                 continue;
             }
-            if self
-                .final_local_depth
-                .get(name)
-                .is_some_and(|depth| *depth <= self.loops.len())
-            {
-                return Err(format!("cannot reassign final local {name}"));
+            if self.final_locals.contains_key(name) {
+                continue;
             }
             if self.captured.contains(name) {
                 return Err(format!("captured local {name} must be effectively final"));
             }
             self.reassigned.insert(name.clone());
+        }
+        for i in first_site..self.final_write_sites.len() {
+            let (name, offset) = &self.final_write_sites[i];
+            if !before.contains(name)
+                && self.finals.local_writes.contains(name)
+                && self.slot(name).is_some()
+                && self
+                    .final_locals
+                    .get(name)
+                    .is_some_and(|(depth, _)| *depth <= self.loops.len())
+            {
+                let name = name.clone();
+                self.assignment_error(AssignmentError::AssignedInLoop, &name, *offset)?;
+            }
         }
         Ok(())
     }
@@ -2482,8 +2589,9 @@ impl<'a, 'p> Context<'a, 'p> {
         self.convert(element, ty)?;
         self.store_local(local, ty, true)?;
         let initial = self.finals.clone();
+        let first_site = self.final_write_sites.len();
         if self.loop_body(body)? {
-            self.check_loop_backedge(&initial.local_writes)?;
+            self.check_loop_backedge(&initial.local_writes, first_site)?;
             self.code.local(0x15, index_slot, 1)?;
             self.code.integer(1, self.pool);
             self.code.op(0x60, -1);
@@ -2545,8 +2653,9 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         self.store_local(local, ty, true)?;
         let initial = self.finals.clone();
+        let first_site = self.final_write_sites.len();
         if self.loop_body(body)? {
-            self.check_loop_backedge(&initial.local_writes)?;
+            self.check_loop_backedge(&initial.local_writes, first_site)?;
             let back = self.code.jump(0xa7, 0);
             self.code.patch_jump(back, head)?;
         }
@@ -2649,6 +2758,7 @@ impl<'a, 'p> Context<'a, 'p> {
     }
     fn type_probe<'b>(&'b self, pool: &'b mut Pool) -> Context<'a, 'b> {
         let mut probe = Context::new(self.class, self.classes, self.method, pool);
+        probe.probing_types = true;
         probe.probes = self.probes.clone();
         probe.before_super = self.before_super;
         probe.locals.clone_from(&self.locals);
@@ -2849,8 +2959,13 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.rethrow_types.insert(catch.name.clone(), caught);
             }
             if catch.readonly {
-                self.final_local_depth
-                    .insert(catch.name.clone(), self.loops.len());
+                let error = if catch.alternatives.len() > 1 {
+                    AssignmentError::MultiCatch
+                } else {
+                    AssignmentError::FinalParameter
+                };
+                self.final_locals
+                    .insert(catch.name.clone(), (self.loops.len(), error));
                 self.finals.local_writes.insert(catch.name.clone());
             }
             self.code.local(0x3a, slot, -1)?;
@@ -3134,7 +3249,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 if self.method.name == "<clinit>" {
                     return Err("return in static initializer".into());
                 }
-                self.check_finals()?;
+                self.check_return_finals(stmt.offset);
                 let ty = &self.method.ret;
                 match (ty, value) {
                     (Type::Void, None) => {}
@@ -3160,13 +3275,14 @@ impl<'a, 'p> Context<'a, 'p> {
                     .code
                     .mark(self.locals.iter().map(|(_, t)| t.clone()).collect());
                 let before = std::mem::replace(&mut self.conditional, true);
+                let first_site = self.final_write_sites.len();
                 let writes_before = self.finals.local_writes.clone();
                 let reaches_test = self.loop_body(body)?;
                 let mut falls = reaches_test;
                 if reaches_test {
                     match self.constant(condition)? {
                         Some(crate::constant::Constant::Bool(true)) => {
-                            self.check_loop_backedge(&writes_before)?;
+                            self.check_loop_backedge(&writes_before, first_site)?;
                             let edge = self.code.jump(0xa7, 0);
                             self.code.patch_jump(edge, head)?;
                             falls = false;
@@ -3174,7 +3290,7 @@ impl<'a, 'p> Context<'a, 'p> {
                         Some(crate::constant::Constant::Bool(false)) => {}
                         _ => {
                             let edges = self.condition_jumps(condition, true)?;
-                            self.check_loop_backedge(&writes_before)?;
+                            self.check_loop_backedge(&writes_before, first_site)?;
                             for edge in edges {
                                 self.code.patch_jump(edge, head)?;
                             }
@@ -3195,6 +3311,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 let head = self
                     .code
                     .mark(self.locals.iter().map(|(_, t)| t.clone()).collect());
+                let first_site = self.final_write_sites.len();
                 let writes_before = self.finals.local_writes.clone();
                 let end = match condition {
                     Some(test)
@@ -3212,7 +3329,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 let initial = self.finals.clone();
                 if self.loop_body(body)? {
                     self.block(updates)?;
-                    self.check_loop_backedge(&writes_before)?;
+                    self.check_loop_backedge(&writes_before, first_site)?;
                     let back = self.code.jump(0xa7, 0);
                     self.code.patch_jump(back, head)?;
                 }
@@ -3230,7 +3347,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 let reverse = condition.any_binding(false, &|_| true);
                 let (yes, no) = if reverse { (no, yes) } else { (yes, no) };
                 let otherwise = self.condition_jumps(condition, reverse)?;
-                let before = self.finals.clone();
+                let before = self.enter_condition_arm(condition, reverse)?;
                 let yes_continues = self.block(yes)?;
                 self.code.close_locals(scope);
                 let bindings = self.locals.split_off(scope);
