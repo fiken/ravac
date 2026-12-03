@@ -3650,3 +3650,45 @@ fn wildcard_array_creation_preserves_component_type_and_new_annotations() {
         }
     }
 }
+
+#[test]
+fn record_varargs_match_javac() {
+    let source = r#"package demo;
+        import java.lang.annotation.*;
+        @Target(ElementType.TYPE_USE) @Retention(RetentionPolicy.RUNTIME) @interface Mark {}
+        record Batch(int @Mark ... values) { Batch() { this(1, 2); } }
+        record Compact(String... values) { Compact { } }
+        record Explicit(int... values) { Explicit(int... values) { this.values = values; } }
+        class Main {
+            public static void main(String[] args) throws Exception {
+                System.out.println(new Batch().values()[1]);
+                System.out.println(new Compact().values().length);
+                System.out.println(new Explicit(new int[]{6}).values()[0]);
+                System.out.println(Batch.class.getDeclaredConstructor(int[].class).isVarArgs());
+                System.out.println(Compact.class.getDeclaredConstructor(String[].class).isVarArgs());
+                System.out.println(Explicit.class.getDeclaredConstructor(int[].class).isVarArgs());
+                System.out.println(Batch.class.getRecordComponents()[0].getAnnotatedType()
+                    .isAnnotationPresent(Mark.class));
+                System.out.println(Batch.class.getDeclaredConstructor(int[].class)
+                    .getAnnotatedParameterTypes()[0].isAnnotationPresent(Mark.class));
+            }
+        }"#;
+    assert_eq!(
+        compare_program("record-varargs", source),
+        b"2\n0\n6\ntrue\ntrue\ntrue\ntrue\ntrue\n"
+    );
+
+    let workspace = Workspace::new("invalid-record-varargs");
+    let file = workspace.0.join("Invalid.java");
+    for declaration in [
+        "record Invalid(int... a, int b) {}",
+        "record Invalid(int... a) { Invalid(int[] a) { this.a = a; } }",
+        "record Invalid(int[] a) { Invalid(int... a) { this.a = a; } }",
+    ] {
+        fs::write(&file, declaration).unwrap();
+        for mut cmd in [jdk("javac"), Command::new(env!("CARGO_BIN_EXE_ravac"))] {
+            let result = cmd.arg("-d").arg(&workspace.0).arg(&file).output().unwrap();
+            assert!(!result.status.success(), "{declaration}");
+        }
+    }
+}

@@ -163,6 +163,7 @@ pub struct RecordComponent {
     pub name: String,
     pub ty: Type,
     pub annotations: Vec<Annotation>,
+    varargs: bool,
 }
 
 #[derive(Default)]
@@ -1478,7 +1479,11 @@ impl<'a> Parser<'a> {
                 return Err("field modifier on method".into());
             }
             let mut params = if compact {
-                records::parameters(class.components.as_ref().unwrap())
+                let components = class.components.as_ref().unwrap();
+                if components.last().is_some_and(|c| c.varargs) {
+                    flags |= VARARGS;
+                }
+                records::parameters(components)
             } else {
                 self.need("(")?;
                 vec![]

@@ -8,7 +8,11 @@ impl Parser<'_> {
         if !self.take(")") {
             loop {
                 let mut annotations = self.annotations()?;
-                let ty = self.declared_type(&mut annotations, TypeTarget::Declared)?;
+                let mut positioned = vec![];
+                let (base, args) = self.declared_prefix(&mut positioned)?;
+                let (dims, varargs) = self.declared_dimensions(&mut positioned, true)?;
+                let ty = finish_type(base, args, dims, &self.type_variables)?;
+                annotations.extend(positioned);
                 for a in &mut annotations {
                     a.from_component = true;
                 }
@@ -20,9 +24,13 @@ impl Parser<'_> {
                     name,
                     ty,
                     annotations,
+                    varargs,
                 });
                 if self.take(")") {
                     break;
+                }
+                if varargs {
+                    return Err("varargs record component must be last".into());
                 }
                 self.need(",")?;
             }
@@ -99,6 +107,7 @@ pub(super) fn lower(class: &mut Class) -> Result<()> {
         name,
         ty,
         annotations,
+        ..
     } in components
     {
         class.fields.push(Field {
@@ -124,11 +133,22 @@ pub(super) fn lower(class: &mut Class) -> Result<()> {
         }
     }
     let params = parameters(components);
+    let varargs = components.last().is_some_and(|c| c.varargs);
+    if class.methods.iter().any(|m| {
+        m.name == "<init>"
+            && m.params
+                .iter()
+                .map(|(_, t)| t)
+                .eq(components.iter().map(|c| &c.ty))
+            && (m.flags & VARARGS != 0) != varargs
+    }) {
+        return Err("canonical constructor must match record component varargs".into());
+    }
     let body = assignments(&params);
     if let Some(constructor) = add_method(
         &mut class.methods,
         "<init>",
-        class.flags & (PUBLIC | PROTECTED | PRIVATE),
+        (class.flags & (PUBLIC | PROTECTED | PRIVATE)) | if varargs { VARARGS } else { 0 },
         params,
         Type::Void,
         body,
