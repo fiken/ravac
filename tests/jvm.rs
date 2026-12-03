@@ -5644,21 +5644,31 @@ fn overloads_prefer_a_value_lambda_when_its_inputs_match() {
             interface TextSource extends Supplier<String> {}
             static String source(TextSource s) { return "specific"; }
             static String source(Supplier<String> s) { return "general"; }
+            static void act() { }
+            static <T> T only(Supplier<T> f) { return f.get(); }
             static String text() { return "ok"; }
             public static void main(String[] args) {
                 System.out.println(use(() -> text()));
                 System.out.println(use(() -> { text(); }));
+                System.out.println(use(() -> act()));
+                System.out.println(use(Main::act));
+                System.out.println(use(() -> (Void)null));
                 System.out.println(take((String s) -> s.trim(), 1));
                 System.out.println(source(() -> text()));
             }
         }"#;
     assert_eq!(
         compare_program("lambda-overload", src),
-        b"value:ok\nvoid\ntext\nspecific\n"
+        b"value:ok\nvoid\nvoid\nvoid\nvalue:null\ntext\nspecific\n"
     );
     let w = Workspace::new("ambiguous-lambda-overload");
     let file = w.0.join("Main.java");
-    for stmt in ["take(s -> s.trim(), 1);", r#"mixed(() -> text(), "s");"#] {
+    for stmt in [
+        "take(s -> s.trim(), 1);",
+        r#"mixed(() -> text(), "s");"#,
+        "only(() -> act());",
+        "only(Main::act);",
+    ] {
         fs::write(
             &file,
             src.replace("System.out.println(use(() -> text()));", stmt),

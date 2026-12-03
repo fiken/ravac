@@ -535,6 +535,9 @@ pub(super) fn callback_binding(
     output: &Type,
     variable: &Type,
 ) -> Option<Type> {
+    if *output == Type::Void {
+        return None;
+    }
     if pattern == variable {
         return Some(output.clone());
     }
