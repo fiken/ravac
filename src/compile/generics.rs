@@ -1059,6 +1059,7 @@ pub(super) fn from_target(
             _ => false,
         };
         let needs_argument_context = args.iter().any(needs_target);
+        let mut lower = HashMap::new();
         let mut rest = inputs;
         for arg in args {
             let mut sig = rest;
@@ -1098,6 +1099,9 @@ pub(super) fn from_target(
                         _ => probe.expr(arg),
                     }
                 }
+                Expr::Call(..) if formal.starts_with('T') => {
+                    probe.invocation_expr(arg, CallContext::Evidence)
+                }
                 Expr::Call(..)
                 | Expr::New(_, _, true, _)
                 | Expr::Conditional(..)
@@ -1108,9 +1112,16 @@ pub(super) fn from_target(
                 }
                 _ => probe.expr(arg),
             };
-            if let Ok(actual) = actual {
+            if let Ok(actual) = actual
+                && !actual.signature().contains("T#")
+            {
                 let actual = capture_conversion(classes, actual, arg);
-                bind_argument(classes, &mut sig, &actual, &mut vars);
+                infer_argument(classes, &mut sig, &actual, &mut vars, Some(&mut lower));
+            }
+        }
+        for (name, types) in lower {
+            if !vars.contains_key(name) {
+                vars.insert(name, common_reference_type(classes, &types)?);
             }
         }
     }

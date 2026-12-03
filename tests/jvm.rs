@@ -7150,12 +7150,18 @@ fn wildcard_targets_allow_different_values_for_repeated_type_parameters() {
             static <K,V> Map<K,V> pair(K a, V x, K b, V y) { return Map.of(a, x, b, y); }
             static Map<String,?> data() { return pair("ok", true, "msg", "text"); }
             static Map<String,Number> numbers() { return pair("one", 1, "two", 2L); }
+            static int count(Map<String,?> data) { return data.size(); }
+            static int heterogeneous(Long n, Set<Long> ids, boolean flag, Set<String> names) {
+                return count(Map.of("n", Objects.requireNonNull(n), "ids", ids, "flag", flag, "names", names))
+                    + count(pair("a", ids, "b", Objects.requireNonNull(n)));
+            }
             public static void main(String[] args) {
                 System.out.println(data().get("ok").toString());
                 System.out.println(numbers().get("two").longValue());
+                System.out.println(heterogeneous(5L, Set.of(7L), true, Set.of("x")));
             }
         }"#;
-    assert_eq!(compare_program("map-value-inference", src), b"true\n2\n");
+    assert_eq!(compare_program("map-value-inference", src), b"true\n2\n6\n");
     let w = Workspace::new("invalid-map-value");
     let file = w.0.join("Main.java");
     fs::write(
