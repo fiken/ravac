@@ -294,18 +294,9 @@ fn bridge(
         params: erased
             .params
             .iter()
-            .map(|(name, t)| {
-                (
-                    name.clone(),
-                    crate::classpath::value_type(&mut t.descriptor().as_str()).unwrap(),
-                )
-            })
+            .map(|(name, t)| (name.clone(), t.erased()))
             .collect(),
-        ret: if erased.ret == Type::Void {
-            Type::Void
-        } else {
-            crate::classpath::value_type(&mut erased.ret.descriptor().as_str()).unwrap()
-        },
+        ret: erased.ret.erased(),
         exceptions: erased.exceptions.clone(),
         annotations: vec![],
         parameter_annotations: vec![],

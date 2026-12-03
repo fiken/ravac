@@ -428,8 +428,16 @@ impl<'a, 'p> Context<'a, 'p> {
                 let parameters = self.locals.split_off(1);
                 for field in &self.class.fields {
                     if let Some(init) = &field.initializer {
-                        self.load_this()?;
+                        self.initializing_field = Some(field);
                         self.checked_expr(init, &field.ty)?;
+                        self.initializing_field = None;
+                        self.load_this()?;
+                        if field.ty.width() == 2 {
+                            self.code.op(0x5b, 1);
+                            self.code.op(0x57, -1);
+                        } else {
+                            self.code.op(0x5f, 0);
+                        }
                         let index =
                             self.pool
                                 .field(&self.class.name, &field.name, &field.ty.descriptor());
@@ -690,6 +698,7 @@ impl<'a, 'p> Context<'a, 'p> {
     }
     fn check_forward_read(&self, field: &Field) -> Result<()> {
         if let Some(initializer) = self.initializing_field
+            && initializer.flags & STATIC == field.flags & STATIC
             && self
                 .class
                 .fields
@@ -717,9 +726,18 @@ impl<'a, 'p> Context<'a, 'p> {
         {
             return Err(format!("uninitialized final field {name}"));
         }
-        if let Some(value) = field.constant.get()
-            && field.flags & STATIC != 0
-        {
+        if let Some(value) = field.constant.get() {
+            if field.flags & STATIC == 0 {
+                if receiver.is_some() && !matches!(receiver, Some(Expr::This | Expr::Super)) {
+                    let check = self.pool.method(
+                        "java/util/Objects",
+                        "requireNonNull",
+                        "(Ljava/lang/Object;)Ljava/lang/Object;",
+                    );
+                    self.code.indexed(0xb8, check, 0);
+                }
+                self.code.op(0x57, -1);
+            }
             match value {
                 Literal::Long(n) => self.code.long(*n, self.pool),
                 Literal::Int(n) => self.code.integer(*n, self.pool),

@@ -5,20 +5,29 @@ const STRING: &str = "java/lang/String";
 
 use crate::constant::{self, Constant};
 
-pub fn resolve_constants(units: &[Class], classes: &Classes<'_>) -> Result<()> {
+pub fn resolve_constants<'a>(units: &'a [Class], classes: &Classes<'_>) -> Result<()> {
     let mut pending = vec![];
     for class in units {
-        let Some(init) = class.methods.iter().find(|m| m.name == "<clinit>") else {
-            continue;
+        let mut consider = |init, field: &'a Field, expr| {
+            if field.flags & FINAL != 0
+                && (matches!(field.ty, Type::Int | Type::Boolean | Type::Long)
+                    || matches!(&field.ty, Type::Object(s) if s == STRING))
+            {
+                pending.push((class, init, field, expr));
+            }
         };
-        for stmt in &init.body {
-            if let Stmt::InitStatic(name, expr) = stmt {
-                let field = class.fields.iter().find(|f| &f.name == name).unwrap();
-                if field.flags & FINAL != 0
-                    && (matches!(field.ty, Type::Int | Type::Boolean | Type::Long)
-                        || matches!(&field.ty, Type::Object(s) if s == STRING))
-                {
-                    pending.push((class, init, field, expr));
+        if let Some(init) = class.methods.iter().find(|m| m.name == "<init>") {
+            for field in &class.fields {
+                if let Some(expr) = &field.initializer {
+                    consider(init, field, expr);
+                }
+            }
+        }
+        if let Some(init) = class.methods.iter().find(|m| m.name == "<clinit>") {
+            for stmt in &init.body {
+                if let Stmt::InitStatic(name, expr) = stmt {
+                    let field = class.fields.iter().find(|f| &f.name == name).unwrap();
+                    consider(init, field, expr);
                 }
             }
         }
@@ -77,7 +86,12 @@ impl Context<'_, '_> {
                 _ => return Ok(None),
             };
             if let Some((owner, field)) = self.find_field(owner, name)?
-                && field.flags & (STATIC | FINAL) == STATIC | FINAL
+                && field.flags & FINAL != 0
+                && (field.flags & STATIC != 0
+                    || matches!(expr, Expr::Name(_))
+                        && self.method.flags & STATIC == 0
+                        && !self.before_super
+                        && self.classes.is_subtype(&self.class.name, &owner.name)?)
                 && let Some(value) = field.constant.get()
             {
                 if matches!(expr, Expr::Name(_)) {

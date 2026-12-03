@@ -281,10 +281,20 @@ impl<'a> Context<'a, '_> {
             let mut best = None;
             for (method, types) in &applicable {
                 let mut specific = true;
-                for (_, other) in &applicable {
+                for (candidate, other) in &applicable {
                     if !self.compatible(types, other, false)? {
                         specific = false;
                         break;
+                    }
+                    if !expand && types == other && !std::ptr::eq(*method, *candidate) {
+                        for ((_, a), (_, b)) in
+                            method.method.params.iter().zip(&candidate.method.params)
+                        {
+                            if !assignable(self.classes, &a.erased(), &b.erased())? {
+                                specific = false;
+                                break;
+                            }
+                        }
                     }
                 }
                 if specific && best.replace(*method).is_some() {

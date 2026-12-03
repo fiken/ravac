@@ -108,6 +108,15 @@ impl Type {
             Self::Super(_) | Self::Wildcard => "Ljava/lang/Object;".into(),
         }
     }
+    pub fn erased(&self) -> Self {
+        match self {
+            Self::Array(element) => Self::Array(Box::new(element.erased())),
+            Self::Variable(_, bound) | Self::Extends(bound) => bound.erased(),
+            Self::Parameterized(name, _) => Self::Object(name.clone()),
+            Self::Super(_) | Self::Wildcard => Self::Object("java/lang/Object".into()),
+            other => other.clone(),
+        }
+    }
     pub fn signature(&self) -> String {
         match self {
             Self::Array(element) => format!("[{}", element.signature()),
@@ -1302,13 +1311,6 @@ impl<'a> Parser<'a> {
                     let field_type = ty.clone().array_of(dims);
                     if is_interface && self.peek() != "=" {
                         return Err("interface fields must be initialized".into());
-                    }
-                    if flags & (STATIC | FINAL) == FINAL
-                        && self.peek() == "="
-                        && (!field_type.reference()
-                            || field_type == Type::Object("java/lang/String".into()))
-                    {
-                        return Err("final constant field initializers are unsupported".into());
                     }
                     let mut initializer = None;
                     if self.take("=") {

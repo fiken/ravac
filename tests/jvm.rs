@@ -480,6 +480,100 @@ fn enhanced_for_converts_array_and_iterable_elements() {
 }
 
 #[test]
+fn generic_array_overloads_preserve_fixed_arity_specificity() {
+    let src = r#"package demo;
+        import java.util.Set;
+        import java.util.stream.Stream;
+        class Main {
+            static <T> String pick(T value) { return "scalar"; }
+            static <T> String pick(T... values) { return "array"; }
+            public static void main(String[] args) {
+                String[] words = {"a", "b"};
+                System.out.println(pick(words));
+                System.out.println(pick(1));
+                System.out.println(pick(new int[]{1}));
+                System.out.println(Set.of(words).size());
+                System.out.println(Stream.of(words).count());
+            }
+        }"#;
+    assert_eq!(
+        compare_program("generic-array-overloads", src),
+        b"array\nscalar\nscalar\n2\n2\n"
+    );
+}
+
+#[test]
+fn instance_constants_keep_java_client_and_receiver_semantics() {
+    let w = Workspace::new("instance-constants");
+    let settings = w.0.join("Settings.java");
+    let main = w.0.join("Main.java");
+    fs::write(
+        &settings,
+        r#"package demo;
+        public class Settings {
+            public final String first = BASE;
+            public static final String BASE = "item";
+            public final String label = first + "7";
+            public final int key = 7;
+            public final long dynamic = flag() ? 9L : 10L;
+            static boolean flag() { return true; }
+        }"#,
+    )
+    .unwrap();
+    fs::write(
+        &main,
+        r#"package demo;
+        class Main extends Settings {
+            static Main missing() { System.out.println("receiver"); return null; }
+            String find(int n) { switch(n) { case key: return label; default: return "missing"; } }
+            public static void main(String[] args) {
+                Main s = new Main();
+                System.out.println(s.find(7));
+                System.out.println(s.dynamic);
+                try { System.out.println(missing().label); }
+                catch (NullPointerException e) { System.out.println("null"); }
+            }
+        }"#,
+    )
+    .unwrap();
+    let ours = w.0.join("ours");
+    let reference = w.0.join("reference");
+    success(
+        Command::new(env!("CARGO_BIN_EXE_ravac"))
+            .arg("-d")
+            .arg(&ours)
+            .arg(&settings),
+    );
+    success(
+        jdk("javac")
+            .arg("-d")
+            .arg(&reference)
+            .arg(&settings)
+            .arg(&main),
+    );
+    success(
+        jdk("javac")
+            .arg("-cp")
+            .arg(&ours)
+            .arg("-d")
+            .arg(&ours)
+            .arg(&main),
+    );
+    let expected = execute(&reference).stdout;
+    assert_eq!(expected, b"item7\n9\nreceiver\nnull\n");
+    assert_eq!(execute(&ours).stdout, expected);
+    success(
+        Command::new(env!("CARGO_BIN_EXE_ravac"))
+            .arg("-cp")
+            .arg(&ours)
+            .arg("-d")
+            .arg(&ours)
+            .arg(&main),
+    );
+    assert_eq!(execute(&ours).stdout, expected);
+}
+
+#[test]
 fn enhanced_for_checks_empty_and_nonempty_arrays() {
     let s = r#"package demo; public class Main {
         public static void main(String[] args) {
