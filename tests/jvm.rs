@@ -4247,6 +4247,8 @@ fn raw_supertypes_allow_unchecked_conversions() {
         class Main {
             static int size(List<Integer> values) { return values.size(); }
             static <T> T first(List<T> values) { return values.get(0); }
+            static <T> T read(String key, Class<T> type) { return type.cast(new ArrayList()); }
+            static String read(String key, int id) { return key; }
             public static void main(String[] args) {
                 Source a = new Inherited(), b = new Direct();
                 System.out.println(a.items().get(0) + b.items().get(0));
@@ -4258,11 +4260,15 @@ fn raw_supertypes_allow_unchecked_conversions() {
                 List[] arrays = new List[]{data};
                 List<String>[] typed = arrays;
                 System.out.println(typed[0].get(0));
+                List<String> result = read("", ArrayList.class);
+                result.add("item");
+                System.out.println(result.get(0));
+                System.out.println(size(read("", List.class)));
             }
         }"#;
     assert_eq!(
         compare_program("unchecked-raw", source),
-        b"inheriteddirect\n0\ntyped\ntyped\n"
+        b"inheriteddirect\n0\ntyped\ntyped\nitem\n0\n"
     );
 
     let workspace = Workspace::new("invalid-raw");
@@ -4271,6 +4277,7 @@ fn raw_supertypes_allow_unchecked_conversions() {
         "List<Integer> bad(List<String> x) { return x; }",
         "List<Integer> bad(Object x) { return x; }",
         "List<List<Integer>> bad(List<List> x) { return x; }",
+        "static <T> T read(Class<T> c) { return null; } List<String> bad(Class<List<Integer>> c) { return read(c); }",
         "static <T> T first(List<T> x) { return x.get(0); } String bad(List x) { return first(x); }",
     ] {
         fs::write(

@@ -427,7 +427,7 @@ impl<'a> Context<'a, '_> {
                     &actual,
                 )
                 && (method.result == method.ret
-                    || assignable(self.classes, &call.result, &method.result)?
+                    || self.convertible(&call.result, &method.result, false)?
                         && self.compatible(&actual, &call.params, true)?)
             {
                 method.params = call.params;
