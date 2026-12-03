@@ -793,6 +793,14 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.code.indexed(0xb7, index, -slot);
             } else {
                 let constructor_site = body.first().and_then(|s| s.offset);
+                let access_site = match body.first().map(|s| &s.kind) {
+                    Some(Stmt::This(args) | Stmt::Super(_, args)) => Some(args.offset),
+                    _ => self
+                        .method
+                        .source_span
+                        .map(|span| span.body)
+                        .or_else(|| self.class.hierarchy_sites.as_ref().map(|s| s.declaration)),
+                };
                 let (owner_name, qualifier, args, last_arg) = match body {
                     [
                         Statement {
@@ -862,6 +870,7 @@ impl<'a, 'p> Context<'a, 'p> {
                         let mut candidates =
                             self.candidates(owner, Some(&receiver), "<init>", args.len())?;
                         let saved;
+                        let mut source_types = Vec::new();
                         let args = if args.iter().any(Expr::branches) {
                             let params = self.branch_parameter_types(
                                 owner,
@@ -871,7 +880,7 @@ impl<'a, 'p> Context<'a, 'p> {
                                 constructor_site,
                                 last_arg,
                             )?;
-                            saved = self.save_call_arguments(args, &params)?;
+                            saved = self.save_call_arguments(args, &params, &mut source_types)?;
                             saved.as_slice()
                         } else {
                             args
@@ -891,6 +900,7 @@ impl<'a, 'p> Context<'a, 'p> {
                             constructor_site,
                         )?;
                         let method = call.method;
+                        call.check_varargs_access(&mut self, access_site, None, &source_types)?;
                         let offset = constructor_site
                             .or_else(|| self.class.hierarchy_sites.as_ref().map(|s| s.declaration));
                         call.emit_arguments(&mut self, offset, last_arg)?;
@@ -1307,8 +1317,8 @@ impl<'a, 'p> Context<'a, 'p> {
                 (owner, false, true)
             }
         };
-        if receiver.is_some() {
-            self.check_receiver_access(owner)?;
+        if receiver.is_some() && !self.type_accessible(owner)? {
+            return Err(format!("inaccessible receiver type '{}'", owner.name));
         }
         let qualifier = owner;
         let (owner, field) = self
@@ -1410,9 +1420,9 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         Ok(result)
     }
-    fn check_receiver_access(&self, receiver: &Class) -> Result<()> {
+    fn type_accessible(&self, receiver: &Class) -> Result<bool> {
         if receiver.flags & PUBLIC != 0 {
-            return Ok(());
+            return Ok(true);
         }
         let owner = match &receiver.enclosing {
             Some(name) => self.classes.get(name)?,
@@ -1424,10 +1434,10 @@ impl<'a, 'p> Context<'a, 'p> {
                 .classes
                 .member_accessible(scope, owner, receiver.flags)?
             {
-                return Ok(());
+                return Ok(true);
             }
             let Some(enclosing) = &scope.enclosing else {
-                return Err(format!("inaccessible receiver type '{}'", receiver.name));
+                return Ok(false);
             };
             scope = self.classes.get(enclosing)?;
         }
@@ -1505,6 +1515,7 @@ impl<'a, 'p> Context<'a, 'p> {
         &mut self,
         args: &[Expr],
         parameter_types: &[Type],
+        source_types: &mut Vec<Type>,
     ) -> Result<Vec<Expr>> {
         let mut names = vec![];
         for (arg, ty) in args.iter().zip(parameter_types) {
@@ -1515,6 +1526,9 @@ impl<'a, 'p> Context<'a, 'p> {
                 actual
             };
             self.convert(&actual, ty)?;
+            if self.diagnostics.is_some() {
+                source_types.push(actual);
+            }
             let name = format!("<call-arg:{}>", self.locals.len());
             let slot = self.declare(&name, ty)?;
             self.code.store(slot, ty)?;
@@ -1650,8 +1664,8 @@ impl<'a, 'p> Context<'a, 'p> {
                 (owner, Some(true))
             }
         };
-        if receiver.is_some() && !super_call {
-            self.check_receiver_access(owner)?;
+        if receiver.is_some() && !super_call && !self.type_accessible(owner)? {
+            return Err(format!("inaccessible receiver type '{}'", owner.name));
         }
         let mut candidates = match imported {
             Some(methods) => methods,
@@ -1737,6 +1751,7 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         let scope = self.locals.len();
         let saved;
+        let mut source_types = Vec::new();
         let args = if args.iter().any(Expr::branches) {
             let parameter_types = self.branch_parameter_types(
                 owner,
@@ -1757,7 +1772,7 @@ impl<'a, 'p> Context<'a, 'p> {
             } else {
                 None
             };
-            saved = self.save_call_arguments(args, &parameter_types)?;
+            saved = self.save_call_arguments(args, &parameter_types, &mut source_types)?;
             if let Some((slot, ty)) = receiver {
                 self.code.load(slot, &ty)?;
             }
@@ -1773,7 +1788,8 @@ impl<'a, 'p> Context<'a, 'p> {
             context,
             site.map(|s| s.selector),
         )?;
-        if self.pool.emitting
+        if call.check_varargs_access(self, site.map(|s| s.arguments), None, &source_types)?
+            && self.pool.emitting
             && let Some(offset) = site.map(|s| s.arguments)
         {
             call.report_warnings(self.classes, offset);
@@ -1883,6 +1899,7 @@ impl<'a, 'p> Context<'a, 'p> {
         let allocation = self.code.position();
         self.code.indexed(0xbb, self.pool.class(binary), 1);
         let saved;
+        let mut source_types = Vec::new();
         let args = if args.iter().any(Expr::branches) {
             let params = self.branch_parameter_types(
                 owner,
@@ -1895,7 +1912,7 @@ impl<'a, 'p> Context<'a, 'p> {
             let ty = Type::Object(binary.into());
             let slot = self.declare(&format!("<new:{scope}>"), &ty)?;
             self.code.store(slot, &ty)?;
-            saved = self.save_call_arguments(args, &params)?;
+            saved = self.save_call_arguments(args, &params, &mut source_types)?;
             self.code.load(slot, &ty)?;
             self.code.mark_uninitialized_local(scope, allocation);
             saved.as_slice()
@@ -1917,6 +1934,12 @@ impl<'a, 'p> Context<'a, 'p> {
             Some(allocation_args.offset),
         )?;
         let method = call.method;
+        call.check_varargs_access(
+            self,
+            Some(allocation_args.offset),
+            allocation_args.diamond,
+            &source_types,
+        )?;
         let actual = call.emit_arguments(
             self,
             Some(allocation_args.offset),

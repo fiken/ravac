@@ -43,6 +43,114 @@ impl SelectedCall<'_, '_> {
         }
     }
 
+    pub(super) fn check_varargs_access(
+        &self,
+        ctx: &mut Context<'_, '_>,
+        offset: Option<usize>,
+        diamond: Option<usize>,
+        source_types: &[Type],
+    ) -> Result<bool> {
+        if !self.expand || !ctx.pool.emitting {
+            return Ok(true);
+        }
+        let Some(Type::Array(element)) = self.method.params.last() else {
+            return Err("invalid varargs descriptor".into());
+        };
+        let erased = element.erased();
+        let mut leaf = &erased;
+        while let Type::Array(component) = leaf {
+            leaf = component;
+        }
+        let Type::Object(name) = leaf else {
+            return Ok(true);
+        };
+        if ctx.type_accessible(ctx.classes.get(name)?)? {
+            return Ok(true);
+        }
+        let ty = crate::diagnostics::TypePrinter::new(ctx.classes).print(element);
+        if let Some((diagnostics, pos)) = ctx.diagnostics.as_deref_mut().zip(diamond.or(offset)) {
+            let actual = if source_types.is_empty() {
+                &self.actual
+            } else {
+                source_types
+            };
+            let message = self.inaccessible_varargs_message(
+                ctx.classes,
+                ctx.class,
+                &ty,
+                actual,
+                diamond.is_some(),
+            );
+            diagnostics.push(BodyDiagnostic {
+                offset: pos,
+                kind: BodyError::Invocation(message),
+            });
+            return Ok(false);
+        }
+        Err(format!(
+            "varargs element type {ty} is inaccessible from {}",
+            ctx.class.name
+        ))
+    }
+
+    fn inaccessible_varargs_message(
+        &self,
+        classes: &Classes<'_>,
+        caller: &Class,
+        ty: &str,
+        actual: &[Type],
+        diamond: bool,
+    ) -> String {
+        let origin = if let Some(local) = &caller.local {
+            local.name.clone()
+        } else if caller.anonymous.is_some() {
+            format!(
+                "compiler.misc.anonymous.class: {}",
+                caller.name.replace('/', ".")
+            )
+        } else {
+            classes.qualified_name(&caller.name)
+        };
+        let kind = caller.diagnostic_kind();
+        let reason =
+            format!("(compiler.misc.inaccessible.varargs.type: {ty}, kindname.{kind}, {origin})");
+        let method = self.method;
+        if diamond {
+            let owner = classes.qualified_name(&method.owner.name);
+            format!(
+                "compiler.err.prob.found.req: (compiler.misc.cant.apply.diamond.1: (compiler.misc.diamond: {owner}), {reason})"
+            )
+        } else if method.generic() && !method.fixed_parameters {
+            format!("compiler.err.prob.found.req: {reason}")
+        } else {
+            let owner = crate::diagnostics::TypePrinter::new(classes)
+                .print(&method.owner.declaration_type());
+            let (kind, name) = if method.name == "<init>" {
+                (
+                    "constructor",
+                    classes
+                        .qualified_name(&method.owner.name)
+                        .rsplit('.')
+                        .next()
+                        .unwrap()
+                        .to_owned(),
+                )
+            } else {
+                ("method", method.name.clone())
+            };
+            let formal = crate::diagnostics::print_types(classes, &method.params);
+            let actual = if actual.is_empty() {
+                "compiler.misc.no.args".into()
+            } else {
+                crate::diagnostics::print_types(classes, actual)
+            };
+            let owner_kind = method.owner.diagnostic_kind();
+            format!(
+                "compiler.err.cant.apply.symbol: kindname.{kind}, {name}, {formal}, {actual}, kindname.{owner_kind}, {owner}, {reason}"
+            )
+        }
+    }
+
     pub(super) fn warn_inexact(&self, classes: &Classes<'_>, offset: usize) -> Result<()> {
         if self.expand || self.method.flags & VARARGS == 0 {
             return Ok(());
@@ -653,7 +761,7 @@ impl<'a> Context<'a, '_> {
         let (_, b) = symbol(second);
         diagnostics.push(BodyDiagnostic {
             offset,
-            kind: BodyError::AmbiguousCall(format!("compiler.err.ref.ambiguous: {name}, {a}, {b}")),
+            kind: BodyError::Invocation(format!("compiler.err.ref.ambiguous: {name}, {a}, {b}")),
         });
         Ok(())
     }

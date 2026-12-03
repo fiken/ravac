@@ -382,6 +382,20 @@ impl Class {
         }
     }
 
+    pub fn diagnostic_kind(&self) -> &'static str {
+        if self.components.is_some() {
+            "record"
+        } else if self.flags & ANNOTATION != 0 {
+            "annotation"
+        } else if self.flags & INTERFACE != 0 {
+            "interface"
+        } else if self.is_enum_declaration() {
+            "enum"
+        } else {
+            "class"
+        }
+    }
+
     pub fn is_enum_declaration(&self) -> bool {
         self.flags & ENUM != 0 && self.parent.as_deref() == Some("java/lang/Enum")
     }
@@ -820,6 +834,7 @@ pub struct Lambda {
 }
 
 pub struct InvocationArgs {
+    pub diamond: Option<usize>,
     pub last: usize,
     pub offset: usize,
     pub values: Vec<Expr>,
@@ -2996,7 +3011,7 @@ impl<'a> Parser<'a> {
         if matches!(self.peek(), "super" | "this") && self.words[self.pos + 1].1 == "(" {
             let own = self.peek() == "this";
             self.pos += 1;
-            let args = self.args(self.words[self.pos - 1].0)?;
+            let args = self.args(self.words[self.pos].0)?;
             self.need(";")?;
             return Ok(if own {
                 Stmt::This(args)
@@ -3383,6 +3398,7 @@ impl<'a> Parser<'a> {
             }
         }
         Ok(InvocationArgs {
+            diamond: None,
             values: args,
             offset,
             last,
@@ -3654,6 +3670,7 @@ impl<'a> Parser<'a> {
             let simple = end == self.pos + 1;
             let class_offset = self.words[if simple { self.pos } else { end - 2 }].0;
             let base = self.annotated_base(&mut annotations)?;
+            let angle_offset = self.words[self.pos].0;
             let angle = self.take("<");
             if angle && !base.starts_with('L') {
                 return Err("type arguments require a class or interface".into());
@@ -3685,7 +3702,8 @@ impl<'a> Parser<'a> {
                 ) {
                     return Err("expected a class to instantiate".into());
                 }
-                let args = self.args(start)?;
+                let mut args = self.args(start)?;
+                args.diamond = diamond.then_some(angle_offset);
                 if self.peek() == "{" {
                     if !annotations.is_empty() {
                         return Err("annotated anonymous superclass is unsupported".into());
@@ -3754,12 +3772,13 @@ impl<'a> Parser<'a> {
             }
             *offset = self.words[self.pos - 1].0;
             if self.take("super") {
-                expr = Expr::SuperConstructor(Box::new(expr), self.args(*offset)?);
+                expr = Expr::SuperConstructor(Box::new(expr), self.args(self.words[self.pos].0)?);
                 continue;
             }
             if self.take("new") {
                 *offset = self.words[self.pos - 1].0;
                 let member = self.name()?;
+                let angle = self.words[self.pos].0;
                 let types = if self.take("<") {
                     Some(if self.take(">") {
                         vec![]
@@ -3769,7 +3788,9 @@ impl<'a> Parser<'a> {
                 } else {
                     None
                 };
-                expr = Expr::MemberNew(Box::new(expr), member, types, self.args(*offset)?);
+                let mut args = self.args(*offset)?;
+                args.diamond = (types.as_deref() == Some(&[])).then_some(angle);
+                expr = Expr::MemberNew(Box::new(expr), member, types, args);
                 continue;
             }
             if self.take("this") {

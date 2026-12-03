@@ -1751,6 +1751,98 @@ class Main extends Base {
 }
 
 #[test]
+fn varargs_check_access_to_the_array_element_after_inference() {
+    let w = Workspace::new("varargs-access");
+    fs::write(
+        w.0.join("Api.java"),
+        r#"package lib;
+public class Api<T> {
+    private static class Hidden {}
+    public static class Sub extends Hidden {}
+    public Api(Hidden... xs) {}
+    public static Sub sub() { return new Sub(); }
+    public static Hidden[] array() { return new Hidden[3]; }
+    public static int size(Hidden... xs) { return xs.length; }
+    public static void mixed(long n, Hidden... xs) {}
+    @SafeVarargs public static <U extends Hidden> U[] bounded(U... xs) { return xs; }
+    @SafeVarargs public static int count(java.util.List<Hidden>... xs) { return xs.length; }
+}"#,
+    )
+    .unwrap();
+    fs::write(w.0.join("Good.java"), r#"import lib.Api;
+class Good {
+    public static void main(String[] args) {
+        System.out.println(Api.size(Api.array()));
+        System.out.println(Api.bounded(Api.sub(), Api.sub()).getClass().getComponentType() == Api.Sub.class);
+        System.out.println(Api.count());
+    }
+}"#).unwrap();
+    fs::write(
+        w.0.join("Bad.java"),
+        r#"import lib.Api;
+class Bad {
+    void f(boolean b) {
+        Api.mixed(b ? 1 : 2, Api.sub());
+        Api.bounded(null, null);
+        new Api<String>();
+        new Api < > () {};
+    }
+}"#,
+    )
+    .unwrap();
+    fs::create_dir(w.0.join("lib-classes")).unwrap();
+    success(
+        jdk("javac")
+            .current_dir(&w.0)
+            .args(["-d", "lib-classes", "Api.java"]),
+    );
+    for binary in [false, true] {
+        let dependencies: &[&str] = if binary {
+            &["-cp", "lib-classes"]
+        } else {
+            &["Api.java"]
+        };
+        let mut expected = None;
+        for (out, mut compiler) in [
+            ("jdk", jdk("javac")),
+            ("ravac", Command::new(env!("CARGO_BIN_EXE_ravac"))),
+        ] {
+            let out = w.0.join(format!("{out}-{binary}"));
+            fs::create_dir(&out).unwrap();
+            compiler
+                .current_dir(&w.0)
+                .args(["-XDrawDiagnostics", "-d"])
+                .arg(&out)
+                .args(dependencies);
+            success(compiler.arg("Good.java"));
+            let cp = env::join_paths([out, w.0.join("lib-classes")]).unwrap();
+            let run = success(
+                jdk("java")
+                    .arg("-Xverify:all")
+                    .arg("-cp")
+                    .arg(cp)
+                    .arg("Good"),
+            );
+            assert_eq!(run.stdout, b"3\ntrue\n0\n");
+            let result = compiler.arg("Bad.java").output().unwrap();
+            assert!(!result.status.success());
+            let message = String::from_utf8(result.stderr).unwrap();
+            assert_eq!(
+                message
+                    .matches("compiler.misc.inaccessible.varargs.type")
+                    .count(),
+                4
+            );
+            if let Some(reference) = &expected {
+                assert_eq!(&message, reference);
+            } else {
+                expected = Some(message);
+            }
+        }
+    }
+}
+
+#[test]
 fn varargs_errors_and_warning_counts_match_javac() {
     let w = Workspace::new("varargs-errors");
     for (source, flags) in [

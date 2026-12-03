@@ -334,7 +334,7 @@ pub enum BodyError {
     LambdaStatementExpected,
     Exception(String),
     MethodDeclaration(String),
-    AmbiguousCall(String),
+    Invocation(String),
     Assignment(AssignmentError, String),
     TypeMismatch(Type, Type),
     EnumStaticReference,
@@ -345,7 +345,7 @@ impl BodyDiagnostic {
     pub fn raw_message(&self, classes: &Classes<'_>) -> String {
         let (from, to) = match &self.kind {
             BodyError::MethodDeclaration(message)
-            | BodyError::AmbiguousCall(message)
+            | BodyError::Invocation(message)
             | BodyError::Exception(message) => {
                 return message.clone();
             }

@@ -25,6 +25,7 @@ impl Parser<'_> {
                 self.args(offset)?
             } else {
                 InvocationArgs {
+                    diamond: None,
                     offset,
                     last: offset,
                     values: vec![],
@@ -143,6 +144,7 @@ pub(super) fn lower(
         let mut args = vec![Expr::String(c.name.clone()), Expr::Int(i as i32)];
         args.extend(c.args.values);
         let args = InvocationArgs {
+            diamond: None,
             offset: c.args.offset,
             last: c.args.last,
             values: args,

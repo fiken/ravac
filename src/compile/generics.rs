@@ -2062,14 +2062,16 @@ pub(super) fn from_arguments(
         vars = crate::signature::resolve_parameters(&formals, vars, "#", &|_| None)?;
     }
     let standalone = matches!(context, CallContext::Standalone);
-    let unconstrained_tail = null_array || expanded && actual.len() == fixed;
+    let null_tail = null_array
+        || expanded && actual.len() > fixed && actual[fixed..].iter().all(|t| *t == Type::Null);
+    let unconstrained_tail = null_tail || expanded && actual.len() == fixed;
     if standalone || unconstrained_tail && !matches!(context, CallContext::Evidence) {
         let unconstrained = formals
             .iter()
             .filter(|(name, _)| {
                 let variable = format!("T{name};");
                 !vars.contains_key(name)
-                    && (null_array
+                    && (null_tail
                         || standalone && !parameters.contains(&variable)
                         || unconstrained_tail
                             && !result.split('^').next().unwrap().contains(&variable))
