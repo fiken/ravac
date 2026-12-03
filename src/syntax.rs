@@ -387,6 +387,11 @@ impl Method {
         self.params.iter().map(|(_, t)| t.width()).sum()
     }
 
+    pub fn signature_from_types(&self) -> String {
+        let params: String = self.params.iter().map(|(_, ty)| ty.signature()).collect();
+        format!("({params}){}", self.ret.signature())
+    }
+
     pub fn descriptor(&self) -> String {
         let params: String = self.params.iter().map(|(_, ty)| ty.descriptor()).collect();
         format!("({params}){}", self.ret.descriptor())

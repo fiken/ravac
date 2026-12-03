@@ -70,7 +70,7 @@ fn add_method<'a>(
     ret: Type,
     body: Vec<Stmt>,
 ) -> Option<&'a mut Method> {
-    let method = Method {
+    let mut method = Method {
         name: name.into(),
         flags,
         params,
@@ -87,6 +87,8 @@ fn add_method<'a>(
         .iter()
         .any(|m| m.name == name && m.descriptor() == method.descriptor())
     {
+        let sig = method.signature_from_types();
+        method.binary_signature = (sig != method.descriptor()).then_some(sig);
         methods.push(method);
         methods.last_mut()
     } else {

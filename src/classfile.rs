@@ -717,10 +717,10 @@ pub fn encode(
             n += 1;
         }
         if method.flags & 0x1000 == 0 {
-            let sig = method.binary_signature.clone().unwrap_or_else(|| {
-                let params: String = method.params.iter().map(|(_, t)| t.signature()).collect();
-                format!("({params}){}", method.ret.signature())
-            });
+            let sig = method
+                .binary_signature
+                .clone()
+                .unwrap_or_else(|| method.signature_from_types());
             n += signature(&mut data, &mut pool, sig, &method.descriptor())?;
         }
         let canonical = method.name == "<init>"

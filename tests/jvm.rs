@@ -1800,6 +1800,25 @@ fn anonymous_thread_locals_dispatch_and_report_enclosing_class() {
 }
 
 #[test]
+fn generic_record_members_are_specialized_in_the_same_compilation() {
+    let src = r#"package demo;
+        import java.util.List;
+        record Token<T>(Class<T> type, List<T> values, T value) {}
+        class Main {
+            static int length(String s) { return s.length(); }
+            public static void main(String[] args) {
+                Token<String> t = new Token<>(String.class, List.of("ab"), "xyz");
+                System.out.println(t.type().getName());
+                System.out.println(length(t.value()) + t.values().get(0).length());
+            }
+        }"#;
+    assert_eq!(
+        compare_program("generic-source-record", src),
+        b"java.lang.String\n5\n"
+    );
+}
+
+#[test]
 fn record_components_constructors_and_object_methods_match_javac() {
     let w = Workspace::new("records");
     let record = w.0.join("Entry.java");
