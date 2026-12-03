@@ -321,16 +321,16 @@ fn compile_sources(
         ));
     };
     let index_local = |class: &Class| libraries.index_local_parents(class);
-    let mut intersections = Vec::with_capacity(sources.len());
+    let mut source_checks = Vec::with_capacity(sources.len());
     for (i, source) in sources.into_iter().enumerate() {
-        intersections.push(Vec::new());
+        source_checks.push(syntax::SourceChecks::default());
         warnings.push(lint::SourceWarnings::new(lint.rawtypes));
         let path = &inputs[i];
         match source
             .parse(
                 &lookup,
                 &index_local,
-                &mut intersections[i],
+                &mut source_checks[i],
                 &mut warnings[i],
                 |offset, issue| report(i, offset, issue.message(draw_diagnostics)),
             )
@@ -378,14 +378,26 @@ fn compile_sources(
     }
     let classes = libraries.bind(&units)?;
     compile::check_inheritance(&units, &origins, &classes, draw_diagnostics, &mut report)?;
-    for (file, checks) in intersections.iter().enumerate() {
-        for (offset, bounds) in checks {
+    for (file, checks) in source_checks.iter().enumerate() {
+        annotation::check_uses(
+            &checks.annotations,
+            &classes,
+            draw_diagnostics,
+            |offset, msg| report(file, offset, msg),
+        )?;
+        for (offset, bounds) in &checks.intersections {
             compile::check_interface_bounds(&classes, bounds, draw_diagnostics, |msg| {
                 report(file, *offset, msg)
             })?;
         }
     }
     if !binary.discovering() {
+        annotation::check_element_clashes(
+            &units,
+            &classes,
+            draw_diagnostics,
+            |unit, offset, msg| report(origins[unit], offset, msg),
+        )?;
         annotation::check_cycles(&units, &classes, |unit, offset, name| {
             let message = if draw_diagnostics {
                 format!("compiler.err.cyclic.annotation.element: {name}")

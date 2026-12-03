@@ -127,7 +127,7 @@ impl Parser<'_> {
                 if !interface {
                     parents.rotate_left(1);
                 }
-                self.intersections.push((offset, parents));
+                self.checks.intersections.push((offset, parents));
             }
             self.type_variables.insert(name, Type::from_bounds(bounds));
             if self.take(">") {
@@ -276,7 +276,7 @@ impl Parser<'_> {
         Ok((ty, site))
     }
 
-    fn located_bound(
+    pub(super) fn located_bound(
         &mut self,
         out: &mut Vec<Annotation>,
         target: TypeTarget,

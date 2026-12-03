@@ -1034,6 +1034,7 @@ fn decode(bytes: &[u8], expected: &str) -> Result<Class> {
             }
             if is_method {
                 if let Some(def) = &mut class.definition
+                    && name != "<clinit>"
                     && let Some(ret) = descriptor.strip_prefix("()")
                 {
                     def.elements.insert(

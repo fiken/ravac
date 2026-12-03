@@ -9,6 +9,10 @@ pub enum DeclarationError {
     AbstractStrictfp,
     StrictfpNotAllowed,
     StaticReceiver,
+    AnnotationMemberType,
+    AnnotationParameters,
+    AnnotationTypeParameters,
+    AnnotationThrows,
     Java21(&'static str, u8),
     CyclicBound(String),
     RepeatedInterface,
@@ -20,6 +24,28 @@ pub enum DeclarationError {
 impl DeclarationError {
     pub fn message(&self, raw: bool) -> String {
         match (self, raw) {
+            (Self::AnnotationMemberType, true) => {
+                "compiler.err.invalid.annotation.member.type".into()
+            }
+            (Self::AnnotationMemberType, false) => "invalid annotation element type".into(),
+            (Self::AnnotationParameters, true) => {
+                "compiler.err.intf.annotation.members.cant.have.params".into()
+            }
+            (Self::AnnotationParameters, false) => {
+                "annotation elements cannot have parameters".into()
+            }
+            (Self::AnnotationTypeParameters, true) => {
+                "compiler.err.intf.annotation.members.cant.have.type.params".into()
+            }
+            (Self::AnnotationTypeParameters, false) => {
+                "annotation elements cannot have type parameters".into()
+            }
+            (Self::AnnotationThrows, true) => {
+                "compiler.err.throws.not.allowed.in.intf.annotation".into()
+            }
+            (Self::AnnotationThrows, false) => {
+                "annotation elements cannot declare exceptions".into()
+            }
             (Self::ArrayDimensions, true) => "compiler.err.limit.dimensions".into(),
             (Self::ArrayDimensions, false) => "array exceeds JVM dimension limit".into(),
             (Self::GenericArray, true) => "compiler.err.generic.array.creation".into(),

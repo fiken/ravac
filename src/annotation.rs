@@ -8,6 +8,120 @@ pub struct Annotation {
     pub values: Vec<(String, Value)>,
 }
 
+pub struct UseSite {
+    pub offset: usize,
+    pub name: String,
+    pub repeated: bool,
+    pub arguments: Vec<ArgumentSite>,
+}
+
+pub struct ArgumentSite {
+    pub offset: usize,
+    pub name: Option<String>,
+}
+
+impl UseSite {
+    fn key<'a>(&self, arg: &'a ArgumentSite) -> Option<&'a str> {
+        arg.name
+            .as_deref()
+            .or_else(|| (self.arguments.len() == 1).then_some("value"))
+    }
+}
+
+pub fn check_uses(
+    uses: &[UseSite],
+    classes: &crate::classpath::Classes<'_>,
+    raw: bool,
+    mut report: impl FnMut(usize, String),
+) -> crate::syntax::Result<()> {
+    let mut validation = Vec::new();
+    for site in uses {
+        let Some(class) = classes.find(&site.name)? else {
+            continue;
+        };
+        let Some(def) = &class.definition else {
+            continue;
+        };
+        let name = || classes.qualified_name(&site.name);
+        for (i, arg) in site.arguments.iter().enumerate() {
+            let Some(key) = site.key(arg) else {
+                report(
+                    arg.offset,
+                    if raw {
+                        "compiler.err.annotation.value.must.be.name.value"
+                    } else {
+                        "annotation arguments must be named when supplying multiple values"
+                    }
+                    .into(),
+                );
+                continue;
+            };
+            if !def.elements.contains_key(key) {
+                let name = name();
+                report(
+                    arg.offset,
+                    if raw {
+                        format!(
+                            "compiler.err.cant.resolve.location.args: kindname.method, {key}, , , (compiler.misc.location: kindname.annotation, {name}, null)"
+                        )
+                    } else {
+                        format!("unknown @{name} element {key}")
+                    },
+                );
+            } else if site.arguments[..i].iter().any(|a| site.key(a) == Some(key)) {
+                let name = name();
+                validation.push((
+                    arg.offset,
+                    if raw {
+                        format!("compiler.err.duplicate.annotation.member.value: {key}, {name}")
+                    } else {
+                        format!("duplicate @{name} element {key}")
+                    },
+                ));
+            }
+        }
+        if site.repeated && def.container.is_none() {
+            let name = name();
+            report(
+                site.offset,
+                if raw {
+                    format!("compiler.err.duplicate.annotation.missing.container: {name}")
+                } else {
+                    format!("@{name} is not repeatable")
+                },
+            );
+        }
+        let missing: Vec<_> = class
+            .methods
+            .iter()
+            .map(|m| m.name.as_str())
+            .filter(|&key| {
+                def.elements
+                    .get(key)
+                    .is_some_and(|e| matches!(e.default, ElementDefault::Required))
+                    && !site.arguments.iter().any(|a| site.key(a) == Some(key))
+            })
+            .collect();
+        if !missing.is_empty() {
+            let suffix = if missing.len() > 1 { ".1" } else { "" };
+            let keys = missing.join(",");
+            let name = name();
+            validation.push((
+                site.offset,
+                if raw {
+                    format!("compiler.err.annotation.missing.default.value{suffix}: {name}, {keys}")
+                } else {
+                    format!("@{name} requires '{keys}'")
+                },
+            ));
+        }
+    }
+    for (offset, message) in validation {
+        report(offset, message);
+    }
+    Ok(())
+}
+
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct TypeUse {
     pub target: TypeTarget,
@@ -207,6 +321,64 @@ pub fn check_cycles(
             stack.extend(elements(class).map(|e| Visit::Element(e, offset)));
         }
         complete.insert(root.name.as_str());
+    }
+    Ok(())
+}
+
+pub fn check_element_clashes(
+    units: &[crate::syntax::Class],
+    classes: &crate::classpath::Classes<'_>,
+    raw: bool,
+    mut report: impl FnMut(usize, usize, String),
+) -> crate::syntax::Result<()> {
+    use crate::syntax::{FINAL, PROTECTED, PUBLIC};
+    for (unit, class) in units.iter().enumerate() {
+        let Some(def) = &class.definition else {
+            continue;
+        };
+        for method in &class.methods {
+            let Some(offset) = def.elements.get(&method.name).and_then(|e| e.offset) else {
+                continue;
+            };
+            for owner in ["java/lang/annotation/Annotation", "java/lang/Object"] {
+                let Some(parent) = classes.find(owner)? else {
+                    continue;
+                };
+                let Some(inherited) = parent.methods.iter().find(|m| {
+                    m.name == method.name
+                        && m.flags & (PUBLIC | PROTECTED) != 0
+                        && m.params
+                            .iter()
+                            .map(|(_, t)| t.descriptor())
+                            .eq(method.params.iter().map(|(_, t)| t.descriptor()))
+                }) else {
+                    continue;
+                };
+                let types = inherited
+                    .params
+                    .iter()
+                    .map(|(_, ty)| ty.clone())
+                    .collect::<Vec<_>>();
+                let signature = format!(
+                    "{}({})",
+                    method.name,
+                    crate::diagnostics::print_types(classes, &types)
+                );
+                let owner = classes.qualified_name(owner);
+                let message = if !raw {
+                    format!("annotation element {signature} conflicts with {owner}")
+                } else if inherited.flags & FINAL != 0 {
+                    let name = classes.qualified_name(&class.name);
+                    format!(
+                        "compiler.err.override.meth: (compiler.misc.cant.override: {signature}, {name}, {signature}, {owner}), final"
+                    )
+                } else {
+                    format!("compiler.err.intf.annotation.member.clash: {signature}, {owner}")
+                };
+                report(unit, offset, message);
+                break;
+            }
+        }
     }
     Ok(())
 }

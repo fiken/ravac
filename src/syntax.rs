@@ -1112,12 +1112,18 @@ fn tokens(source: &str) -> Result<Vec<(usize, &str)>> {
     Ok(result)
 }
 
+#[derive(Default)]
+pub struct SourceChecks {
+    pub intersections: Vec<(usize, Vec<Type>)>,
+    pub annotations: Vec<crate::annotation::UseSite>,
+}
+
 struct Parser<'a> {
     warnings: crate::lint::SourceWarnings,
     raw_argument_depth: usize,
     release: u8,
     parameterized_context: bool,
-    intersections: Vec<(usize, Vec<Type>)>,
+    checks: SourceChecks,
     header_errors: Vec<(usize, DeclarationError)>,
     declaration_errors: Vec<(usize, DeclarationError)>,
     generic_owners: Vec<Type>,
@@ -1235,7 +1241,7 @@ impl<'a> Source<'a> {
             raw_argument_depth: 0,
             release: self.release,
             parameterized_context: false,
-            intersections: vec![],
+            checks: SourceChecks::default(),
             header_errors: vec![],
             declaration_errors: vec![],
             generic_owners: vec![],
@@ -1283,7 +1289,7 @@ impl<'a> Source<'a> {
         &self,
         lookup: &Lookup<'_>,
         index_local: &dyn Fn(&Class),
-        intersections: &mut Vec<(usize, Vec<Type>)>,
+        checks: &mut SourceChecks,
         warnings: &mut crate::lint::SourceWarnings,
         mut report: impl FnMut(usize, DeclarationError),
     ) -> Result<Vec<Class>> {
@@ -1291,7 +1297,7 @@ impl<'a> Source<'a> {
         let mut parser = self.parser(lookup, index_local);
         parser.warnings.rawtypes = warnings.rawtypes;
         let result = parser.compilation_unit();
-        *intersections = parser.intersections;
+        *checks = parser.checks;
         *warnings = parser.warnings;
         for (offset, error) in parser
             .header_errors
@@ -1696,7 +1702,7 @@ impl<'a> Parser<'a> {
         let mut flags = 0;
         let mut sealing = Sealing::Open;
         loop {
-            annotations.extend(self.annotations()?);
+            self.extend_annotations(&mut annotations)?;
             if self.sealing_modifier(&mut sealing)? {
                 continue;
             }
@@ -2008,7 +2014,7 @@ impl<'a> Parser<'a> {
             let mut default_method = false;
             let mut sealing = Sealing::Open;
             loop {
-                annotations.extend(self.annotations()?);
+                self.extend_annotations(&mut annotations)?;
                 if self.sealing_modifier(&mut sealing)? {
                     continue;
                 }
@@ -2043,12 +2049,6 @@ impl<'a> Parser<'a> {
             }
             let override_method = annotations.iter().any(|a| a.name == "java/lang/Override");
             if override_method {
-                if annotations
-                    .iter()
-                    .any(|a| a.name == "java/lang/Override" && !a.values.is_empty())
-                {
-                    return Err("@Override has no elements".into());
-                }
                 annotations.retain(|a| a.name != "java/lang/Override");
             }
             self.parameterized_context = parameterized && flags & STATIC == 0;
@@ -2105,8 +2105,15 @@ impl<'a> Parser<'a> {
             if flags & STATIC != 0 {
                 self.type_variables.clear();
             }
+            let formals_start = self.pos;
             let formals = self.type_parameters(true, &mut annotations)?;
             if !formals.is_empty() {
+                if class.definition.is_some() {
+                    self.declaration_errors.push((
+                        self.words[formals_start + 1].0,
+                        DeclarationError::AnnotationTypeParameters,
+                    ));
+                }
                 annotations.extend(self.annotations()?);
             }
             let compact = class.components.is_some()
@@ -2114,7 +2121,7 @@ impl<'a> Parser<'a> {
                 && self.words[self.pos + 1].1 == "{";
             let constructor =
                 compact || (self.peek() == simple && self.words[self.pos + 1].1 == "(");
-            let mut annotation_signature = None;
+            let mut return_offset = self.words[self.pos].0;
             let return_annotations_start = annotations.len();
             let (ty, name) = if constructor {
                 self.pos += 1;
@@ -2126,9 +2133,17 @@ impl<'a> Parser<'a> {
                 let ty = if self.take("void") {
                     Type::Void
                 } else if class.definition.is_some() {
-                    let (ty, signature) = self.annotation_return_type()?;
-                    annotation_signature = signature;
-                    ty
+                    let mut positioned = vec![];
+                    let (ty, site) = self.located_bound(&mut positioned, TypeTarget::Declared)?;
+                    let dim_start = self.words[self.pos].0;
+                    let (dims, _) = self.declared_dimensions(&mut positioned, false)?;
+                    annotations.extend(positioned);
+                    return_offset = if dims == 0 {
+                        site.application.unwrap_or(site.offset)
+                    } else {
+                        dim_start
+                    };
+                    self.array_type(ty, dims, return_offset)
                 } else {
                     self.declared_type(&mut annotations, TypeTarget::Declared)?
                 };
@@ -2170,11 +2185,7 @@ impl<'a> Parser<'a> {
                     flags |= PUBLIC | STATIC | FINAL;
                     self.parameterized_context = false;
                 }
-                if annotation_signature.is_some()
-                    || !formals.is_empty()
-                    || ty == Type::Void
-                    || override_method
-                {
+                if !formals.is_empty() || ty == Type::Void || override_method {
                     return Err("expected field with a value type".into());
                 }
                 let mut name = name;
@@ -2242,17 +2253,21 @@ impl<'a> Parser<'a> {
                 vec![]
             };
             let mut receiver_annotations = None;
+            let mut annotation_param_site = None;
             if !compact && !self.take(")") {
                 loop {
                     let parameter_start = self.words[self.pos].0;
                     let mut modifiers = self.annotations()?;
                     let is_final = self.take("final");
-                    modifiers.extend(self.annotations()?);
+                    self.extend_annotations(&mut modifiers)?;
                     let mut positioned = vec![];
                     let type_start = self.pos;
                     let parameter = self.declared_prefix(&mut positioned)?;
                     let (dims, varargs) = self.declared_dimensions(&mut positioned, true)?;
                     let param_site = self.words[self.pos].0;
+                    if class.definition.is_some() && params.is_empty() {
+                        annotation_param_site = Some(param_site);
+                    }
                     let qualified = matches!(self.words.get(self.pos..self.pos+3),
                         Some([(_, n), (_, "."), (_, "this")]) if identifier(n));
                     if qualified || self.peek() == "this" {
@@ -2318,7 +2333,12 @@ impl<'a> Parser<'a> {
                     self.need(",")?;
                 }
             }
+            if let Some(site) = annotation_param_site {
+                self.declaration_errors
+                    .push((site, DeclarationError::AnnotationParameters));
+            }
             let ty = if matches!(self.peek(), "[" | "@") && ty != Type::Void {
+                return_offset = self.words[self.pos].0;
                 let mut positioned = annotations.split_off(return_annotations_start);
                 let (dims, _) = self.declared_dimensions(&mut positioned, false)?;
                 annotations.extend(positioned);
@@ -2336,8 +2356,15 @@ impl<'a> Parser<'a> {
                 loop {
                     let index = u16::try_from(exceptions.len())
                         .map_err(|_| "too many declared exceptions")?;
-                    let exception =
-                        self.declared_type(&mut annotations, TypeTarget::Throws(index))?;
+                    let target = TypeTarget::Throws(index);
+                    let exception = if index == 0 && class.definition.is_some() {
+                        let (exception, site) = self.located_bound(&mut annotations, target)?;
+                        self.declaration_errors
+                            .push((site.offset, DeclarationError::AnnotationThrows));
+                        exception
+                    } else {
+                        self.declared_type(&mut annotations, target)?
+                    };
                     thrown_signature.push('^');
                     thrown_signature.push_str(&exception.signature());
                     match exception {
@@ -2381,18 +2408,13 @@ impl<'a> Parser<'a> {
                 }
             }
             if let Some(def) = &mut class.definition {
-                if !params.is_empty()
-                    || !formals.is_empty()
-                    || !exceptions.is_empty()
-                    || default_method
-                    || flags != (PUBLIC | ABSTRACT)
-                    || ty == Type::Void
-                    || matches!(&ty, Type::Array(component) if matches!(component.as_ref(), Type::Array(_)))
-                {
+                if default_method || flags & !VARARGS != (PUBLIC | ABSTRACT) {
                     return Err(format!("invalid annotation element {name}"));
                 }
-                def.elements
-                    .insert(name.clone(), self.annotation_element(&ty, name_offset)?);
+                def.elements.insert(
+                    name.clone(),
+                    self.annotation_element(&ty, return_offset, name_offset)?,
+                );
             }
             let body_start = self.words[self.pos].0;
             let mut body = if flags & ABSTRACT != 0 {
@@ -2436,7 +2458,7 @@ impl<'a> Parser<'a> {
                 || !formals.is_empty()
                 || ty.signature() != ty.descriptor()
                 || params.iter().any(|(_, t)| t.signature() != t.descriptor());
-            let binary_signature = annotation_signature.or_else(|| generic.then_some(sig));
+            let binary_signature = generic.then_some(sig);
             self.warnings
                 .scope(&annotations, declaration_start..self.words[self.pos].0);
             if let Some(offset) = vararg_site
@@ -2572,7 +2594,7 @@ impl<'a> Parser<'a> {
                 }
                 flags |= flag;
                 self.pos += 1;
-                annotations.extend(self.annotations()?);
+                self.extend_annotations(&mut annotations)?;
             }
             let local_record = matches!(self.words.get(self.pos..self.pos + 3),
                 Some([(_, "record"), (_, name), (_, "(" | "<")]) if type_identifier(name));
@@ -2738,7 +2760,7 @@ impl<'a> Parser<'a> {
                 self.need("(")?;
                 let mut annotations = self.annotations()?;
                 let explicit_final = self.take("final");
-                annotations.extend(self.annotations()?);
+                self.extend_annotations(&mut annotations)?;
                 let mut alternatives = vec![];
                 loop {
                     let ty = self.declared_prefix(&mut annotations)?;
@@ -2882,7 +2904,7 @@ impl<'a> Parser<'a> {
         let mut annotations = self.annotations()?;
         let readonly = self.take("final");
         if readonly {
-            annotations.extend(self.annotations()?);
+            self.extend_annotations(&mut annotations)?;
         }
         self.local_after_modifiers(annotations, readonly)
     }

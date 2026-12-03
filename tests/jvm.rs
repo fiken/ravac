@@ -1187,6 +1187,75 @@ fn instance_constants_keep_java_client_and_receiver_semantics() {
 }
 
 #[test]
+fn annotation_arguments_are_checked_against_source_and_binary_declarations() {
+    let w = Workspace::new("annotation-arguments");
+    let tag = w.0.join("Tag.java");
+    let client = w.0.join("Client.java");
+    fs::write(
+        &tag,
+        r#"package api;
+        public @interface Tag {
+            Object TOKEN = new Object();
+            int x();
+            int y() default 1;
+        }"#,
+    )
+    .unwrap();
+    let library = w.0.join("lib");
+    fs::create_dir(&library).unwrap();
+    success(
+        jdk("javac")
+            .args(["--release", "21", "-d"])
+            .arg(&library)
+            .arg(&tag),
+    );
+    for binary in [false, true] {
+        for (valid, declaration) in [
+            (true, "@Tag(x=2) class Client {}"),
+            (true, "@interface Nested { Tag[] value(); int equals(); }"),
+            (false, "@Tag(x=2, x=3, z=4) class Client {}"),
+            (false, "class Client { void f() { @Tag int unused; } }"),
+            (false, "@Tag(x=1) final @Tag(x=2) class Client {}"),
+            (
+                false,
+                "@interface Nested { Tag tag() default @Tag(y=1, y=2); } class Client {}",
+            ),
+            (false, "@Tag(1, 2) class Client {}"),
+            (false, "@interface Nested { Object clone(); }"),
+            (
+                false,
+                "@interface Nested { int f(Nested this, int x) throws java.lang.Exception; }",
+            ),
+        ] {
+            fs::write(&client, format!("import api.Tag;\n{declaration}")).unwrap();
+            let mut results = Vec::new();
+            for (tool, mut compiler) in [
+                ("jdk", jdk("javac")),
+                ("ravac", Command::new(env!("CARGO_BIN_EXE_ravac"))),
+            ] {
+                let out = w.0.join(tool);
+                fs::create_dir_all(&out).unwrap();
+                compiler
+                    .args(["--release", "21", "-XDrawDiagnostics", "-d"])
+                    .arg(out);
+                if binary {
+                    compiler.arg("-cp").arg(&library);
+                } else {
+                    compiler.arg(&tag);
+                }
+                let result = compiler.arg(&client).output().unwrap();
+                results.push((
+                    result.status.success(),
+                    String::from_utf8(result.stderr).unwrap(),
+                ));
+            }
+            assert_eq!(results[0].0, valid, "{declaration}");
+            assert_eq!(results[0], results[1], "binary={binary}: {declaration}");
+        }
+    }
+}
+
+#[test]
 fn repeatable_annotations_round_trip_across_source_and_classpath() {
     let w = Workspace::new("repeatable-annotations");
     let tags = w.0.join("Tag.java");
