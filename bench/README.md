@@ -63,7 +63,11 @@ Adapteren sender jtregs kildefiler, kildesøkestier og kompilatorflagg til ravac
 
 Resultatmappen inneholder `report/html/report.html`, `report/text/summary.txt`, en `.jtr` per test i `work/`, adapterens kallogg `calls.jsonl` og `summary.json`. Feltet `with_ravac_call` teller tester med minst ett registrert ravac-kall per utfall. Jtreg returnerer en feilkode når testsuiten har avvik. Bruk `--run-ignored` for å kjøre tester merket `@ignore`.
 
-Den 3. desember 2026 kjørte jtreg 3 756 tester med ravac `8cab4e8`. 2 553 bestod, 893 fikk `Failed` og 310 fikk `Error`. Alle 2 550 som bestod med `39b7736`, bestod igjen. Av 3 733 tester med registrert ravac-kall bestod 2 539. 523 tester ga annen diagnostikk enn forventet. Av de 310 med `Error` stoppet 301 med kommandolinjefeil og ni var merket `@ignore`. Ved separat kjøring av de ni bestod én, sju fikk `Failed` og én fikk `Error`. [Maskinlesbart resultat](openjdk-21-javac.json)
+Den 4. desember 2026 kjørte jtreg alle 3 756 testene med ravac `0378903`. 2 572 bestod, 918 fikk `Failed` og 266 fikk `Error`. Alle 2 553 som bestod med `8cab4e8`, bestod igjen. Av 3 732 tester med registrert ravac-kall bestod 2 557. 539 tester ga annen utskrift enn referansefilen. Av de ni testene merket `@ignore` bestod én ved separat kjøring, sju fikk `Failed` og én fikk `Error`. [Maskinlesbart resultat](openjdk-21-javac.json)
+
+Ravac kan bygge mot Java 8–15. For mål før Java 11 genererer den tilgangsmetoder for private medlemmer i nestede klasser. Et program med slike tilganger og en lambda i et grensesnitt ga samme utskrift som javac på Java 8u492 med JVM-verifisering. I 24 sammenligninger av språkregler og API-tilgang ga begge kompilatorene samme avslutningskode. Diagnostikken var identisk i 22. Ravac manglet et varsel for `var` på Java 9 og brukte en annen feilmelding for `List.of` på Java 8.
+
+Med `8cab4e8` bestod 2 553 tester, 893 fikk `Failed` og 310 fikk `Error`. Alle 2 550 som bestod med `39b7736`, bestod igjen.
 
 Med `8cab4e8` sjekker ravac tilgang til elementtypen når et varargs-kall oppretter en tabell. `T6313164` får alle fem forventede feil, inkludert to kall der `null` gjør at typeparameteren får sin deklarerte øvre grense. `T7175433` og `Neg18` består også. `VarargsInferredPrivateType` får forventet diagnostikk med Java 21 og stopper i neste del ved `--release 8`. En JVM-test verifiserer også videresending av en ferdig tabell og pakking av elementer med en offentlig undertype.
 
