@@ -75,6 +75,7 @@ pub struct Definition {
 }
 
 pub struct Element {
+    pub offset: Option<usize>,
     pub descriptor: String,
     pub default: ElementDefault,
 }
@@ -140,4 +141,83 @@ impl Definition {
         self.container = Some(name.into());
         Ok(())
     }
+}
+
+pub fn check_cycles(
+    units: &[crate::syntax::Class],
+    classes: &crate::classpath::Classes<'_>,
+    mut report: impl FnMut(usize, usize, String),
+) -> crate::syntax::Result<()> {
+    use crate::syntax::Class;
+    use std::collections::HashSet;
+
+    fn elements(class: &Class) -> impl DoubleEndedIterator<Item = &Element> {
+        class
+            .methods
+            .iter()
+            .filter_map(|method| class.definition.as_ref()?.elements.get(&method.name))
+    }
+
+    enum Visit<'a> {
+        Element(&'a Element, usize),
+        Finish(&'a str),
+    }
+
+    let mut complete = HashSet::new();
+    for (unit, root) in units
+        .iter()
+        .enumerate()
+        .filter(|(_, class)| class.definition.is_some())
+    {
+        let mut active = HashSet::from([root.name.as_str()]);
+        let mut stack: Vec<_> = elements(root)
+            .rev()
+            .filter_map(|e| Some(Visit::Element(e, e.offset?)))
+            .collect();
+        while let Some(visit) = stack.pop() {
+            let (element, offset) = match visit {
+                Visit::Element(element, offset) => (element, offset),
+                Visit::Finish(name) => {
+                    active.remove(name);
+                    complete.insert(name);
+                    continue;
+                }
+            };
+            let descriptor = element.descriptor.trim_start_matches('[');
+            let Some(name) = descriptor
+                .strip_prefix('L')
+                .and_then(|ty| ty.strip_suffix(';'))
+            else {
+                continue;
+            };
+            if matches!(name, "java/lang/Class" | "java/lang/String") || complete.contains(name) {
+                continue;
+            }
+            let Some(class) = classes.find(name)?.filter(|c| c.definition.is_some()) else {
+                continue;
+            };
+            if !active.insert(name) {
+                let mut owner = class;
+                let mut members = Vec::new();
+                while let (Some(enclosing), Some(member)) = (&owner.enclosing, &owner.member_name) {
+                    let Some(parent) = classes.find(enclosing)? else {
+                        break;
+                    };
+                    members.push(member.as_str());
+                    owner = parent;
+                }
+                let mut qualified = owner.name.replace('/', ".");
+                for member in members.into_iter().rev() {
+                    qualified.push('.');
+                    qualified.push_str(member);
+                }
+                report(unit, offset, qualified);
+                continue;
+            }
+            stack.push(Visit::Finish(name));
+            stack.extend(elements(class).map(|e| Visit::Element(e, offset)));
+        }
+        complete.insert(root.name.as_str());
+    }
+    Ok(())
 }

@@ -15,7 +15,7 @@ use std::{
 };
 use syntax::{Class, Result};
 
-const USAGE: &str = "usage: ravac [-parameters] [-d directory] [-cp classpath] [--system jdk-home] Class.java [Other.java ...]";
+const USAGE: &str = "usage: ravac [-parameters] [-XDrawDiagnostics] [-d directory] [-cp classpath] [--system jdk-home] Class.java [Other.java ...]";
 
 fn check_filename(path: &Path, class: &Class) -> Result<()> {
     if class.flags & syntax::PUBLIC != 0 || class.name.ends_with("/package-info") {
@@ -60,16 +60,19 @@ fn map_source_files<T: Send>(
     })
 }
 
-fn run() -> Result<()> {
+fn run() -> Result<ExitCode> {
     let mut args = env::args_os().skip(1);
     let mut dest = PathBuf::from(".");
     let mut inputs = vec![];
+    let mut draw_diagnostics = false;
     let mut emit_parameters = false;
     let mut paths = Vec::new();
     let mut platform = env::var_os("JAVA_HOME").map(PathBuf::from);
     while let Some(arg) = args.next() {
         if arg == "-d" {
             dest = args.next().ok_or(USAGE)?.into();
+        } else if arg == "-XDrawDiagnostics" {
+            draw_diagnostics = true;
         } else if arg == "-parameters" {
             emit_parameters = true;
         } else if arg == "-cp" || arg == "-classpath" || arg == "--class-path" {
@@ -78,7 +81,7 @@ fn run() -> Result<()> {
             platform = Some(PathBuf::from(args.next().ok_or(USAGE)?));
         } else if arg == "--help" || arg == "-h" {
             println!("{USAGE}");
-            return Ok(());
+            return Ok(ExitCode::SUCCESS);
         } else if arg.to_string_lossy().starts_with('-') {
             return Err(format!(
                 "unsupported option '{}'\n{USAGE}",
@@ -103,7 +106,7 @@ fn run() -> Result<()> {
             .map_err(|err| format!("{}: {err}", path.display()))
     })?;
     let (sources, declarations): (Vec<_>, Vec<_>) = map_source_files(inputs.len(), |i| {
-        let source = syntax::Source::new(&texts[i])
+        let source = syntax::Source::new(&texts[i].text)
             .map_err(|err| format!("{}: {err}", inputs[i].display()))?;
         let declarations = source.declarations();
         Ok((source, declarations))
@@ -144,7 +147,8 @@ fn run() -> Result<()> {
     let mut origins = vec![];
     let mut errors = Vec::new();
     let index_local = |class: &Class| libraries.index_local_parents(class);
-    for (source, path) in sources.into_iter().zip(&inputs) {
+    for (i, source) in sources.into_iter().enumerate() {
+        let path = &inputs[i];
         match source.parse(&lookup, &index_local).and_then(|group| {
             for top in group.iter().filter(|c| c.enclosing.is_none()) {
                 check_filename(path, top)?;
@@ -152,7 +156,7 @@ fn run() -> Result<()> {
             Ok(group)
         }) {
             Ok(group) => {
-                origins.extend(std::iter::repeat_n(path, group.len()));
+                origins.extend(std::iter::repeat_n(i, group.len()));
                 units.extend(group);
             }
             Err(err) => errors.push(format!("{}: {err}", path.display())),
@@ -163,11 +167,32 @@ fn run() -> Result<()> {
     }
     drop(flags);
     drop(declarations);
-    drop(texts);
     let classes = libraries.bind(&units)?;
+    let mut count = 0;
+    annotation::check_cycles(&units, &classes, |unit, offset, name| {
+        let file = origins[unit];
+        let (line, column) = texts[file].position(offset);
+        let path = &inputs[file];
+        if draw_diagnostics {
+            let basename = path.file_name().unwrap_or_default().to_string_lossy();
+            eprintln!("{basename}:{line}:{column}: compiler.err.cyclic.annotation.element: {name}");
+        } else {
+            eprintln!(
+                "{}:{line}:{column}: cyclic annotation element type {name}",
+                path.display()
+            );
+        }
+        count += 1;
+    })?;
+    if count > 0 {
+        eprintln!("{count} error{}", if count == 1 { "" } else { "s" });
+        return Ok(ExitCode::FAILURE);
+    }
+    drop(texts);
     compile::resolve_constants(&units, &classes)?;
     let mut files = vec![];
-    for (class, path) in units.iter().zip(origins) {
+    for (class, file) in units.iter().zip(origins) {
+        let path = &inputs[file];
         if class.anonymous.is_some() {
             continue;
         }
@@ -188,12 +213,13 @@ fn run() -> Result<()> {
             files.push((dest.join(format!("{}.class", class.name)), bytes));
         }
     }
-    output::write_classes(&files)
+    output::write_classes(&files)?;
+    Ok(ExitCode::SUCCESS)
 }
 
 fn main() -> ExitCode {
     match run() {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(code) => code,
         Err(error) => {
             eprintln!("ravac: {error}");
             ExitCode::FAILURE

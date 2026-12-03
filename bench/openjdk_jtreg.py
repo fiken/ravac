@@ -36,7 +36,7 @@ def compiler(home, ravac, log, arguments):
     translated = []
     args = iter(arguments)
     for arg in args:
-        if arg.startswith("-J") or arg == "-XDrawDiagnostics":
+        if arg.startswith("-J"):
             continue
         if arg in ("--source-path", "-sourcepath"):
             path = next(args, "")

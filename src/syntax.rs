@@ -1775,6 +1775,7 @@ impl<'a> Parser<'a> {
                 };
                 (ty, self.name()?)
             };
+            let name_offset = self.words[self.pos - 1].0;
             if matches!(self.peek(), ";" | "=" | "," | "[" | "@") {
                 if flags & (ABSTRACT | 0x20) != 0
                     || default_method
@@ -1944,7 +1945,7 @@ impl<'a> Parser<'a> {
                     return Err(format!("invalid annotation element {name}"));
                 }
                 def.elements
-                    .insert(name.clone(), self.annotation_element(&ty)?);
+                    .insert(name.clone(), self.annotation_element(&ty, name_offset)?);
             }
             let mut body = if flags & ABSTRACT != 0 {
                 if class.flags & ABSTRACT == 0 || flags & (STATIC | PRIVATE | FINAL) != 0 {

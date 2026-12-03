@@ -87,7 +87,7 @@ impl Parser<'_> {
         }
     }
 
-    pub(super) fn annotation_element(&mut self, ty: &Type) -> Result<Element> {
+    pub(super) fn annotation_element(&mut self, ty: &Type, offset: usize) -> Result<Element> {
         let descriptor = ty.descriptor();
         let scalar = descriptor.strip_prefix('[').unwrap_or(&descriptor);
         if let Some(binary) = scalar.strip_prefix('L').and_then(|s| s.strip_suffix(';'))
@@ -102,6 +102,7 @@ impl Parser<'_> {
             ElementDefault::Required
         };
         Ok(Element {
+            offset: Some(offset),
             descriptor,
             default,
         })

@@ -7691,3 +7691,41 @@ fn wildcard_targets_allow_different_values_for_repeated_type_parameters() {
         );
     }
 }
+
+#[test]
+fn annotation_cycles_across_sources_match_javac() {
+    let w = Workspace::new("annotation-cycles");
+    fs::write(
+        w.0.join("A.java"),
+        "package demo;\r\n@interface A {\r\n\t/*😀*/ B\\u005b] other();\r\n}",
+    )
+    .unwrap();
+    fs::write(
+        w.0.join("B.java"),
+        "package demo; @interface B { A value(); }",
+    )
+    .unwrap();
+    let compile = |mut cmd: Command| {
+        cmd.current_dir(&w.0)
+            .args(["-XDrawDiagnostics", "-d", ".", "A.java", "B.java"])
+            .output()
+            .unwrap()
+    };
+    let reference = compile(jdk("javac"));
+    let ravac = || Command::new(env!("CARGO_BIN_EXE_ravac"));
+    let actual = compile(ravac());
+    assert!(!reference.status.success());
+    assert_eq!(actual.status.code(), reference.status.code());
+    assert_eq!(
+        String::from_utf8(actual.stderr).unwrap(),
+        String::from_utf8(reference.stderr).unwrap()
+    );
+    assert!(!w.0.join("demo/A.class").exists());
+    fs::write(
+        w.0.join("B.java"),
+        "package demo; @interface B { C one(); C[] many(); } @interface C { String value(); }",
+    )
+    .unwrap();
+    assert!(compile(ravac()).status.success());
+    assert!(w.0.join("demo/C.class").is_file());
+}

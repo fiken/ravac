@@ -833,6 +833,7 @@ fn decode(bytes: &[u8], expected: &str) -> Result<Class> {
                     def.elements.insert(
                         name.to_string(),
                         Element {
+                            offset: None,
                             descriptor: ret.into(),
                             default: if has_default {
                                 ElementDefault::Binary

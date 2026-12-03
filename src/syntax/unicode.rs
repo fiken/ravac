@@ -1,16 +1,62 @@
 use super::Result;
 
-pub(crate) fn translate(source: String) -> Result<String> {
+pub(crate) struct Translated {
+    pub text: String,
+    original: Option<(String, Vec<(usize, usize)>)>,
+}
+
+impl Translated {
+    pub fn position(&self, byte: usize) -> (usize, usize) {
+        let mut end = self.text[..byte].encode_utf16().count();
+        let raw = if let Some((original, escapes)) = &self.original {
+            let count = escapes.partition_point(|&(decoded, _)| decoded <= end);
+            if count > 0 {
+                end += escapes[count - 1].1;
+            }
+            original
+        } else {
+            &self.text
+        };
+        let (mut line, mut column) = (1, 1);
+        let mut cr = false;
+        for ch in raw.encode_utf16().take(end) {
+            match ch {
+                13 => {
+                    line += 1;
+                    column = 1;
+                }
+                10 if cr => {}
+                10 => {
+                    line += 1;
+                    column = 1;
+                }
+                9 => column += 8 - (column - 1) % 8,
+                _ => column += 1,
+            }
+            cr = ch == 13;
+        }
+        (line, column)
+    }
+}
+
+pub(crate) fn translate(source: String) -> Result<Translated> {
     if !source.contains("\\u") {
-        return Ok(source);
+        return Ok(Translated {
+            text: source,
+            original: None,
+        });
     }
     let mut result = Vec::with_capacity(source.len());
     let mut input = source.chars().peekable();
     let mut slashes = 0;
     let mut escaped = false;
+    let mut escapes = Vec::new();
+    let mut extra = 0;
     while let Some(ch) = input.next() {
         if ch == '\\' && (escaped || slashes % 2 == 0) && input.peek() == Some(&'u') {
+            extra += 4;
             while input.peek() == Some(&'u') {
+                extra += 1;
                 input.next();
             }
             let mut unit = 0u16;
@@ -22,6 +68,7 @@ pub(crate) fn translate(source: String) -> Result<String> {
                 unit = unit * 16 + digit as u16;
             }
             result.push(unit);
+            escapes.push((result.len(), extra));
             escaped = true;
             slashes = if unit == 92 { slashes + 1 } else { 0 };
         } else {
@@ -30,5 +77,10 @@ pub(crate) fn translate(source: String) -> Result<String> {
             slashes = if ch == '\\' { slashes + 1 } else { 0 };
         }
     }
-    String::from_utf16(&result).map_err(|_| "isolated UTF-16 surrogate is unsupported".into())
+    let text =
+        String::from_utf16(&result).map_err(|_| "isolated UTF-16 surrogate is unsupported")?;
+    Ok(Translated {
+        text,
+        original: Some((source, escapes)),
+    })
 }
