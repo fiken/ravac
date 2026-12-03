@@ -63,7 +63,13 @@ Adapteren sender jtregs kildefiler, kildesøkestier og kompilatorflagg til ravac
 
 Resultatmappen inneholder `report/html/report.html`, `report/text/summary.txt`, en `.jtr` per test i `work/`, adapterens kallogg `calls.jsonl` og `summary.json`. Jtreg returnerer en feilkode når testsuiten har avvik.
 
-Den 3. desember 2026 kjørte jtreg 3 756 tester med ravac `ea16871`. 2 487 bestod, 944 fikk `Failed` og 325 fikk `Error`. Adapteren registrerte ravac-kall for 3 733 tester. 552 tester hadde avvik fra forventet diagnostikk, 316 stoppet med kommandolinjefeil og ni var merket `@ignore`. [Maskinlesbart resultat](openjdk-21-javac.json)
+Den 3. desember 2026 kjørte jtreg 3 756 tester med ravac `cdaac02`. 2 497 bestod, 934 fikk `Failed` og 325 fikk `Error`. Adapteren registrerte ravac-kall for 3 732 tester, hvorav 2 482 bestod. 548 tester hadde avvik fra forventet diagnostikk, 316 stoppet med kommandolinjefeil og ni var merket `@ignore`. [Maskinlesbart resultat](openjdk-21-javac.json)
+
+Alle de 2 487 som bestod med `ea16871`, bestod igjen. Seks ugyldige programmer får nå forventet avslag, og fire tester får riktig diagnostikk. Endringen dekker blant annet parenteser rundt en hel setning som `(f());`, tilordninger i betingede uttrykk og lambdauttrykk med returtype `void`. Et metodekall med parenteser rundt mottakeren, som `(obj).f();`, er fortsatt gyldig.
+
+Ravac og javac 21 ga samme utfall og diagnostikk for 140 uttrykk i ulike setningsposisjoner og 96 kombinasjoner av tilordninger og betingede uttrykk. Ni programmer med overlastede metoder og lambdauttrykk ga samme resultat på JVM-en.
+
+Med `ea16871` bestod 2 487 tester, 944 fikk `Failed` og 325 fikk `Error`.
 
 Alle de 2 468 som bestod med `cb66a1a`, bestod igjen. 17 tester som stoppet på `-Xlint:serial`, består nå. Det gjelder blant annet alle 13 i `warnings/Serial`. `T6500343b` kompilerer og kjører på JVM-en med betingede konstantuttrykk som `case`-verdier. `CastInCaseLabel` godtar typekonvertering til `String` i en `case`.
 
