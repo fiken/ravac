@@ -342,6 +342,7 @@ impl AssignmentError {
 pub enum BodyError {
     MissingReturn,
     UnreachableStatement,
+    SwitchFlow(&'static str),
     LambdaStatementExpected,
     Exception(String),
     MethodDeclaration(String),
@@ -357,6 +358,7 @@ impl BodyDiagnostic {
         matches!(
             self.kind,
             BodyError::MissingReturn
+                | BodyError::SwitchFlow(_)
                 | BodyError::UnreachableStatement
                 | BodyError::Assignment(
                     AssignmentError::Uninitialized
@@ -370,6 +372,7 @@ impl BodyDiagnostic {
 
     pub fn raw_message(&self, classes: &Classes<'_>) -> String {
         let (from, to) = match &self.kind {
+            BodyError::SwitchFlow(code) => return (*code).into(),
             BodyError::MissingReturn => return "compiler.err.missing.ret.stmt".into(),
             BodyError::UnreachableStatement => return "compiler.err.unreachable.stmt".into(),
             BodyError::MethodDeclaration(message)

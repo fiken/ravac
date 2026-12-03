@@ -171,7 +171,7 @@ impl Context<'_, '_> {
         expr: &Expr,
         offset: Option<usize>,
     ) -> Result<()> {
-        if from == &Type::Int {
+        if matches!(from, Type::Byte | Type::Short | Type::Char | Type::Int) {
             let unboxed = unboxed(to);
             let narrow = unboxed.as_ref().unwrap_or(to);
             if self.int_constant_fits(expr, narrow)? {

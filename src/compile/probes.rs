@@ -16,6 +16,7 @@ pub(super) enum Query {
 pub(super) struct ProbeInputs {
     query: Query,
     locals: Vec<(String, Type)>,
+    local_constants: HashMap<String, Literal>,
     before_super: bool,
     finals: FinalAssignments,
     catches: Vec<String>,
@@ -76,6 +77,7 @@ impl Context<'_, '_> {
         let inputs = ProbeInputs {
             query,
             locals: self.locals.clone(),
+            local_constants: self.local_constants.clone(),
             before_super: self.before_super,
             finals: self.finals.clone(),
             catches: self.catches.clone(),

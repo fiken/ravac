@@ -150,7 +150,16 @@ impl<'a> Context<'a, '_> {
                         flags: FINAL | 0x1000,
                         annotations: vec![],
                         initializer: None,
-                        constant: Default::default(),
+                        constant: self
+                            .local_constants
+                            .get(local)
+                            .filter(|_| {
+                                !self.finals.unassigned.contains(local)
+                                    && self.initializing.as_ref() != Some(local)
+                            })
+                            .cloned()
+                            .map(Into::into)
+                            .unwrap_or_default(),
                     },
                     used: Default::default(),
                 })
@@ -212,6 +221,25 @@ impl<'a> Context<'a, '_> {
             };
             scope = self.classes.get(outer)?;
         }
+    }
+
+    pub(super) fn capture_constant(&self, scoped: &ScopedField<'a>) -> Result<Option<&'a Literal>> {
+        let Some(value) = scoped.capture.and_then(|c| c.field.constant.get()) else {
+            return Ok(None);
+        };
+        if self.method.flags & STATIC != 0 {
+            return Ok(None);
+        }
+        let mut scope = self.class;
+        while scope.name != scoped.receiver.name {
+            let next = scope.outer_instance().or_else(|| {
+                scope.anonymous.as_ref()?.binding("this")?;
+                scope.enclosing.as_deref()
+            });
+            let Some(next) = next else { return Ok(None) };
+            scope = self.classes.get(next)?;
+        }
+        Ok(Some(value))
     }
 
     pub(super) fn load_lexical_this(&mut self, owner: &Class) -> Result<()> {

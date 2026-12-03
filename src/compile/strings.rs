@@ -60,9 +60,23 @@ impl Context<'_, '_> {
     pub(super) fn constant(&self, expr: &Expr) -> Result<Option<Constant>> {
         let field = |expr: &Expr| {
             let (owner, name) = match expr {
-                Expr::Name(n, _) if self.slot(n).is_none() => (
+                Expr::Name(n, _) if self.initializing.as_ref() == Some(n) => return Ok(None),
+                Expr::Name(n, _) if let Some((_, ty)) = self.slot(n) => {
+                    if self.finals.unassigned.contains(n) {
+                        return Ok(None);
+                    }
+                    return Ok(self
+                        .local_constants
+                        .get(n)
+                        .map(|v| Constant::from_field(v, &ty)));
+                }
+                Expr::Name(n, _) => (
                     match self.lexical_field(n)? {
-                        Some(found) if found.capture.is_some() => return Ok(None),
+                        Some(found) if found.capture.is_some() => {
+                            return Ok(self
+                                .capture_constant(&found)?
+                                .map(|v| Constant::from_field(v, &found.field.ty)));
+                        }
                         Some(found) => found.owner,
                         None => self.imported_field_owner(n)?.unwrap_or(self.class),
                     },

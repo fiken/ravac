@@ -660,6 +660,7 @@ impl Imports {
     }
 }
 
+#[derive(Clone, PartialEq, Eq)]
 pub enum Literal {
     Float(u32),
     Double(u64),
@@ -735,16 +736,24 @@ pub struct Catch {
 
 pub enum CaseLabel {
     Default,
-    Value(Expr),
+    Value {
+        expr: Expr,
+        start: usize,
+        offset: usize,
+    },
     Pattern(ComponentPattern),
 }
 
 pub struct Switch {
+    pub offset: usize,
+    pub end: usize,
     pub selector: Box<Expr>,
     pub groups: Vec<SwitchGroup>,
 }
 
 pub struct SwitchGroup {
+    pub offset: usize,
+    pub end: usize,
     pub labels: Vec<CaseLabel>,
     pub guard: Option<Expr>,
     pub body: Vec<Statement>,

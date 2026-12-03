@@ -597,6 +597,7 @@ enum FieldRef<'a> {
 
 enum Member<'a> {
     Field(FieldRef<'a>, &'a Field, &'a Class, Type),
+    CapturedConstant(&'a Literal, &'a Field),
     ArrayLength,
 }
 
@@ -604,6 +605,7 @@ impl<'a> Member<'a> {
     fn writable(self) -> Result<(FieldRef<'a>, &'a Field, &'a Class, Type)> {
         match self {
             Self::Field(index, f, owner, ty) => Ok((index, f, owner, ty)),
+            Self::CapturedConstant(_, f) => Err(format!("cannot assign final variable {}", f.name)),
             Self::ArrayLength => Err("array length is read-only".into()),
         }
     }
@@ -671,6 +673,7 @@ struct Context<'a, 'p> {
     rethrow_types: HashMap<String, Vec<Type>>,
     protected_writes: Vec<FinalAssignments>,
     final_locals: HashMap<String, (usize, AssignmentError)>,
+    local_constants: HashMap<String, Literal>,
     probing_types: bool,
     missing_return_fields: Vec<(String, Option<usize>)>,
     next_loop: usize,
@@ -714,6 +717,7 @@ impl<'a, 'p> Context<'a, 'p> {
             rethrow_types: HashMap::new(),
             protected_writes: vec![],
             final_locals: HashMap::new(),
+            local_constants: HashMap::new(),
             probing_types: false,
             missing_return_fields: vec![],
             next_loop: 0,
@@ -1095,6 +1099,7 @@ impl<'a, 'p> Context<'a, 'p> {
         self.reassigned.remove(name);
         self.captured.remove(name);
         self.final_locals.remove(name);
+        self.local_constants.remove(name);
         self.finals.local_writes.remove(name);
         self.finals.unassigned.remove(name);
         let slot = self.local_slots();
@@ -1329,6 +1334,9 @@ impl<'a, 'p> Context<'a, 'p> {
         {
             let owner = scoped.owner;
             let field = scoped.field;
+            if let Some(value) = self.capture_constant(&scoped)? {
+                return Ok(Member::CapturedConstant(value, field));
+            }
             let (reference, address_type) =
                 self.field_reference(owner, scoped.receiver, field, offset)?;
             if field.flags & STATIC == 0 {
@@ -1422,6 +1430,10 @@ impl<'a, 'p> Context<'a, 'p> {
         name: &str,
         offset: Option<usize>,
     ) -> Result<Type> {
+        if let Member::CapturedConstant(value, field) = member {
+            self.code.literal(value, self.pool);
+            return Ok(field.ty.clone());
+        }
         let Member::Field(index, field, _, ty) = member else {
             self.code.op(0xbe, 0);
             return Ok(Type::Int);
@@ -1450,13 +1462,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 }
                 self.code.op(0x57, -1);
             }
-            match value {
-                Literal::Float(bits) => self.code.float(f32::from_bits(*bits), self.pool),
-                Literal::Double(bits) => self.code.double(f64::from_bits(*bits), self.pool),
-                Literal::Long(n) => self.code.long(*n, self.pool),
-                Literal::Int(n) => self.code.integer(*n, self.pool),
-                Literal::String(s) => self.code.indexed(0x13, self.pool.string(s), 1),
-            }
+            self.code.literal(value, self.pool);
         } else {
             self.emit_field(index, field, false);
         }
@@ -3255,6 +3261,7 @@ impl<'a, 'p> Context<'a, 'p> {
         probe.probes = self.probes.clone();
         probe.before_super = self.before_super;
         probe.locals.clone_from(&self.locals);
+        probe.local_constants.clone_from(&self.local_constants);
         probe.catches.clone_from(&self.catches);
         probe.finals.clone_from(&self.finals);
         probe
@@ -3555,7 +3562,20 @@ impl<'a, 'p> Context<'a, 'p> {
                     }
                     (None, None) => return Err("var requires an initializer".into()),
                 };
+                let constant = if local.readonly
+                    && let Some(init) = init
+                    && (ty.numeric()
+                        || ty == Type::Boolean
+                        || ty == Type::Object("java/lang/String".into()))
+                {
+                    self.constant(&init.expr)?.and_then(|v| v.into_field(&ty))
+                } else {
+                    None
+                };
                 self.store_local(local, &ty, init.is_some())?;
+                if let Some(value) = constant {
+                    self.local_constants.insert(local.name.clone(), value);
+                }
             }
             Stmt::InitStatic(index, expr) => {
                 let field = &self.class.fields[*index];

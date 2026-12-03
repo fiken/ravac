@@ -424,6 +424,15 @@ impl Code {
         self.max_locals = self.max_locals.max(slot + delta.unsigned_abs() as usize);
         Ok(())
     }
+    pub fn literal(&mut self, value: &Literal, pool: &mut Pool) {
+        match value {
+            Literal::Float(bits) => self.float(f32::from_bits(*bits), pool),
+            Literal::Double(bits) => self.double(f64::from_bits(*bits), pool),
+            Literal::Long(n) => self.long(*n, pool),
+            Literal::Int(n) => self.integer(*n, pool),
+            Literal::String(s) => self.indexed(0x13, pool.string(s), 1),
+        }
+    }
     pub fn float(&mut self, value: f32, pool: &mut Pool) {
         self.indexed(0x13, pool.add(Constant::Float(value.to_bits())), 1);
     }

@@ -147,6 +147,7 @@ impl<'a> Context<'a, '_> {
             || !self.lambda_needs_receiver(lambda)?;
         let mut captures = vec![];
         let mut method_params = vec![];
+        let mut constants = vec![];
         if !is_static {
             captures.push(self.load_this()?);
         }
@@ -158,6 +159,10 @@ impl<'a> Context<'a, '_> {
                 return Err(format!(
                     "captured local {name} must be initialized and effectively final"
                 ));
+            }
+            if let Some(value) = self.local_constants.get(name) {
+                constants.push((name, ty, value));
+                continue;
             }
             self.captured.insert(name.clone());
             self.code.load(self.slot(name).unwrap().0, ty)?;
@@ -195,6 +200,15 @@ impl<'a> Context<'a, '_> {
         }
         for (n, t) in &method.params {
             inner.declare(n, t)?;
+        }
+        for (name, ty, value) in constants {
+            let slot = inner.declare(name, ty)?;
+            inner.code.literal(value, inner.pool);
+            inner.code.store(slot, ty)?;
+            inner.local_constants.insert(name.clone(), value.clone());
+            inner
+                .final_locals
+                .insert(name.clone(), (0, AssignmentError::FinalLocal));
         }
         inner.forbidden_locals.extend(
             self.locals

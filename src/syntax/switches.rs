@@ -2,6 +2,7 @@ use super::*;
 
 impl Parser<'_> {
     pub(super) fn switch(&mut self, expression: bool) -> Result<Switch> {
+        let offset = self.words[self.pos - 1].0;
         if expression {
             self.require_feature("switch.expressions", self.pos - 1, 14);
         }
@@ -12,6 +13,7 @@ impl Parser<'_> {
         let mut groups = vec![];
         let mut arrow_style = None;
         while !self.take("}") {
+            let group_offset = self.words[self.pos].0;
             let mut labels = vec![];
             if self.take("default") {
                 labels.push(CaseLabel::Default);
@@ -22,7 +24,13 @@ impl Parser<'_> {
                         self.require_feature("case.null", self.pos, 21);
                     }
                     let label = if self.take("default") {
-                        if !matches!(labels.as_slice(), [CaseLabel::Value(Expr::Null)]) {
+                        if !matches!(
+                            labels.as_slice(),
+                            [CaseLabel::Value {
+                                expr: Expr::Null,
+                                ..
+                            }]
+                        ) {
                             return Err("default can only follow case null".into());
                         }
                         CaseLabel::Default
@@ -52,7 +60,14 @@ impl Parser<'_> {
                         };
                         CaseLabel::Pattern(pattern)
                     } else {
-                        CaseLabel::Value(self.expr(1)?)
+                        let start = self.words[self.pos].0;
+                        let mut offset = start;
+                        let expr = self.expr_at(1, &mut offset)?;
+                        CaseLabel::Value {
+                            expr,
+                            start,
+                            offset,
+                        }
                     };
                     labels.push(label);
                     if self.peek() == "," {
@@ -111,12 +126,19 @@ impl Parser<'_> {
                 }
             }
             groups.push(SwitchGroup {
+                offset: group_offset,
+                end: self.words[self.pos - 1].0,
                 labels,
                 guard,
                 body,
                 arrow,
             });
         }
-        Ok(Switch { selector, groups })
+        Ok(Switch {
+            selector,
+            groups,
+            offset,
+            end: self.words[self.pos - 1].0,
+        })
     }
 }

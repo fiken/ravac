@@ -77,7 +77,7 @@ enum Key {
     Null,
     Integer(i32),
     Text(String),
-    Enum(String),
+    Enum(String, String),
 }
 
 #[derive(Default)]
@@ -91,6 +91,7 @@ struct Dispatch {
     unmatched: Option<usize>,
     exhaustive: bool,
     enhanced: bool,
+    invalid_labels: bool,
 }
 
 fn merge_state(join: &mut Option<FinalAssignments>, state: &FinalAssignments) {
@@ -128,66 +129,109 @@ impl Context<'_, '_> {
         path.remove(&class.name);
         Ok(!children.is_empty())
     }
-    fn case_key(&self, selector: &Type, label: &CaseLabel) -> Result<Key> {
-        let value = match label {
-            CaseLabel::Default | CaseLabel::Pattern(..) => unreachable!(),
-            CaseLabel::Value(Expr::Null) if selector.reference() => return Ok(Key::Null),
-            CaseLabel::Value(value) => value,
+    fn case_error(&mut self, offset: usize, kind: BodyError) -> Result<()> {
+        let error = BodyDiagnostic { offset, kind };
+        if let Some(errors) = self.diagnostics.as_deref_mut() {
+            errors.push(error);
+            Ok(())
+        } else {
+            Err(error.raw_message(self.classes))
+        }
+    }
+
+    fn case_key(&mut self, selector: &Type, expr: &Expr, offset: usize) -> Result<Option<Key>> {
+        if matches!(expr, Expr::Null) && selector.reference() {
+            return Ok(Some(Key::Null));
+        }
+        let enum_selector = if let Type::Object(n) = selector {
+            self.classes.get(n)?.flags & ENUM != 0
+        } else {
+            false
         };
-        if let Type::Object(owner) = selector
-            && self.classes.get(owner)?.flags & ENUM != 0
-        {
-            let name = match value {
-                Expr::Name(name, _) => name,
-                Expr::Field(base, name, _)
-                    if self.classes.release >= 21
-                        && self
-                            .class_qualifier(base)?
-                            .is_some_and(|c| &c.name == owner) =>
-                {
-                    name
-                }
-                _ => return Err("expected enum constant".into()),
-            };
-            if self
-                .classes
-                .get(owner)?
+        let enum_field = match expr {
+            Expr::Name(name, _) if enum_selector => Some((self.object(selector.clone())?, name)),
+            Expr::Field(base, name, _) if enum_selector || self.classes.release >= 21 => self
+                .class_qualifier(base)?
+                .filter(|c| c.flags & ENUM != 0)
+                .map(|c| (c, name)),
+            _ => None,
+        };
+        if let Some((owner, name)) = enum_field
+            && owner
                 .fields
                 .iter()
                 .any(|f| &f.name == name && f.flags & ENUM != 0)
-            {
-                return Ok(Key::Enum(name.clone()));
-            }
-            return Err(format!("unknown enum constant {owner}.{name}"));
-        }
-        let constant = self.constant(value)?.map(Constant::unary_promotion);
-        let primitive = conversions::unboxed(selector);
-        if primitive == Some(Type::Int)
-            && !matches!(value, Expr::Int(_))
-            && self.type_probe(&mut Pool::default()).expr(value)? != Type::Int
         {
-            return Err("Integer selector requires an int constant".into());
-        }
-        let selector = primitive.as_ref().unwrap_or(selector);
-        match (selector, constant) {
-            (Type::Object(n), Some(Constant::Text(s))) if n == "java/lang/String" => {
-                Ok(Key::Text(s))
+            let ty = Type::Object(owner.name.clone());
+            if self.classes.release < 21 && matches!(expr, Expr::Field(..)) {
+                self.case_error(
+                    offset,
+                    BodyError::MethodDeclaration(
+                        "compiler.err.enum.label.must.be.unqualified.enum".into(),
+                    ),
+                )?;
+                return Ok(None);
             }
-            (Type::Int | Type::Short | Type::Char | Type::Byte, Some(Constant::Int(i))) => {
-                let valid = match selector {
-                    Type::Short => i16::try_from(i).is_ok(),
-                    Type::Byte => i8::try_from(i).is_ok(),
-                    Type::Char => u16::try_from(i).is_ok(),
-                    _ => true,
-                };
-                if valid {
-                    Ok(Key::Integer(i))
-                } else {
-                    Err("case value outside selector range".into())
-                }
+            if assignable(self.classes, &ty, selector)? {
+                return Ok(Some(Key::Enum(owner.name.clone(), name.clone())));
             }
-            _ => Err("unsupported case label for selector type".into()),
+            self.case_error(offset, BodyError::TypeMismatch(ty, selector.clone()))?;
+            return Ok(None);
         }
+        let constant = self.constant(expr)?;
+        let primitive = conversions::unboxed(selector);
+        let target = primitive.as_ref().unwrap_or(selector);
+        let text = matches!(selector, Type::Object(n) if n == "java/lang/String");
+        if text && let Some(Constant::Text(s)) = constant {
+            return Ok(Some(Key::Text(s)));
+        }
+        if let Some(n) = constant.as_ref().and_then(Constant::as_int) {
+            let fits = match target {
+                Type::Int => primitive.is_none() || matches!(constant, Some(Constant::Int(_))),
+                Type::Short => i16::try_from(n).is_ok(),
+                Type::Char => u16::try_from(n).is_ok(),
+                Type::Byte => i8::try_from(n).is_ok(),
+                _ => false,
+            };
+            if fits {
+                return Ok(Some(Key::Integer(n)));
+            }
+        }
+        let actual = match constant.as_ref() {
+            Some(value) => Some(value.ty()),
+            None if self.class_qualifier(expr).ok().flatten().is_some() => None,
+            None => Some(self.type_probe(&mut Pool::default()).expr(expr)?),
+        };
+        let kind = if let Some(ty) = &actual
+            && !self.convertible(ty, selector, true)?
+        {
+            BodyError::TypeMismatch(ty.clone(), selector.clone())
+        } else {
+            let key = if enum_selector {
+                "compiler.err.enum.label.must.be.enum.constant"
+            } else if actual.is_none() {
+                "compiler.err.pattern.expected"
+            } else if text {
+                "compiler.err.string.const.req"
+            } else if matches!(target, Type::Int | Type::Byte | Type::Char | Type::Short) {
+                "compiler.err.const.expr.req"
+            } else if let Some(value) = constant {
+                let mut printer = crate::diagnostics::TypePrinter::new(self.classes);
+                let ty = value.ty();
+                let message = format!(
+                    "compiler.err.constant.label.not.compatible: {}, {}",
+                    printer.print(&ty),
+                    printer.print(selector)
+                );
+                self.case_error(offset, BodyError::MethodDeclaration(message))?;
+                return Ok(None);
+            } else {
+                "compiler.err.pattern.or.enum.req"
+            };
+            BodyError::MethodDeclaration(key.into())
+        };
+        self.case_error(offset, kind)?;
+        Ok(None)
     }
 
     fn case_jump(&mut self, key: &Key, slot: usize, ty: &Type) -> Result<usize> {
@@ -208,9 +252,8 @@ impl Context<'_, '_> {
                 self.code.indexed(0xb6, equals, -1);
                 self.code.jump(0x9a, -1)
             }
-            Key::Enum(name) => {
-                let owner = self.object(ty.clone())?;
-                let field = self.pool.field(&owner.name, name, &ty.descriptor());
+            Key::Enum(owner, name) => {
+                let field = self.pool.field(owner, name, &format!("L{owner};"));
                 self.code.indexed(0xb2, field, 1);
                 self.code.jump(0xa5, -2)
             }
@@ -225,16 +268,22 @@ impl Context<'_, '_> {
         ty: &Type,
     ) -> Result<Dispatch> {
         let mut seen = HashSet::new();
+        let mut enum_counts = HashMap::new();
+        let mut invalid_labels = false;
         let mut default = None;
         let mut groups = vec![];
         let mut total_pattern = false;
         let mut coverage = HashSet::new();
         let mut dominating_types = Vec::new();
-        let handles_null = switch
-            .groups
-            .iter()
-            .flat_map(|g| &g.labels)
-            .any(|l| matches!(l, CaseLabel::Value(Expr::Null)));
+        let handles_null = switch.groups.iter().flat_map(|g| &g.labels).any(|l| {
+            matches!(
+                l,
+                CaseLabel::Value {
+                    expr: Expr::Null,
+                    ..
+                }
+            )
+        });
         let patterns = switch
             .groups
             .iter()
@@ -339,16 +388,59 @@ impl Context<'_, '_> {
                     self.land_all(misses)?;
                     continue;
                 }
-                let key = self.case_key(ty, label)?;
+                let CaseLabel::Value {
+                    expr,
+                    start,
+                    offset,
+                } = label
+                else {
+                    unreachable!()
+                };
+                let Some(key) = self.case_key(ty, expr, *offset)? else {
+                    invalid_labels = true;
+                    continue;
+                };
+                let duplicate_site = if matches!(&key, Key::Null | Key::Enum(..)) {
+                    *start
+                } else {
+                    group.offset
+                };
+                if seen.contains(&key) {
+                    self.case_error(
+                        duplicate_site,
+                        BodyError::MethodDeclaration("compiler.err.duplicate.case.label".into()),
+                    )?;
+                    invalid_labels = true;
+                    continue;
+                }
+                if !dominating_types.is_empty() && key != Key::Null {
+                    let constant_type = match &key {
+                        Key::Enum(owner, _) => &Type::Object(owner.clone()),
+                        _ => ty,
+                    };
+                    let mut dominated = false;
+                    for prior in &dominating_types {
+                        dominated |= assignable(self.classes, constant_type, prior)?;
+                    }
+                    if dominated {
+                        self.case_error(
+                            *start,
+                            BodyError::MethodDeclaration("compiler.err.pattern.dominated".into()),
+                        )?;
+                        invalid_labels = true;
+                        continue;
+                    }
+                }
+                if let Key::Enum(owner, _) = &key {
+                    *enum_counts.entry(owner.clone()).or_insert(0usize) += 1;
+                }
                 let jump = if key == Key::Null {
-                    null_jump.take().ok_or("duplicate null label")?
+                    null_jump.take().expect("first null case has a branch")
                 } else {
                     self.case_jump(&key, comparison_slot, comparison_type)?
                 };
                 arm.jumps.push(jump);
-                if !seen.insert(key) {
-                    return Err("duplicate switch label".into());
-                }
+                seen.insert(key);
             }
             if !unconditional {
                 dominating_types.truncate(previous_types);
@@ -367,21 +459,22 @@ impl Context<'_, '_> {
                         Some(Type::Int | Type::Char | Type::Byte | Type::Short)
                     )
             }
-            t => !t.reference(),
+            t => matches!(t, Type::Int | Type::Short | Type::Byte | Type::Char),
         };
         let enhanced = handles_null || patterns || !legacy_selector;
+        for (owner, labels) in enum_counts {
+            let class = self.classes.get(&owner)?;
+            if labels == class.fields.iter().filter(|f| f.flags & ENUM != 0).count() {
+                coverage.insert(owner);
+            }
+        }
         let exhaustive = default.is_some()
             || total_pattern
             || if let Type::Object(owner) | Type::Parameterized(owner, _) = ty {
                 let class = self.classes.get(owner)?;
-                (class.flags & ENUM != 0
-                    && class
-                        .fields
-                        .iter()
-                        .filter(|f| f.flags & ENUM != 0)
-                        .all(|f| seen.contains(&Key::Enum(f.name.clone()))))
-                    || (patterns
-                        && self.covered_by_patterns(class, &coverage, &mut HashSet::new())?)
+                (!coverage.is_empty()
+                    && self.covered_by_patterns(class, &coverage, &mut HashSet::new())?)
+                    || class.flags & ENUM != 0 && class.fields.iter().all(|f| f.flags & ENUM == 0)
             } else {
                 false
             };
@@ -396,6 +489,7 @@ impl Context<'_, '_> {
             unmatched,
             exhaustive,
             enhanced,
+            invalid_labels,
         })
     }
 
@@ -510,7 +604,11 @@ impl Context<'_, '_> {
         }
         let scope = self.locals.len();
         let ty = self.expr(&switch.selector)?;
-        if !ty.reference() && !matches!(ty, Type::Int | Type::Short | Type::Byte | Type::Char) {
+        if ty == Type::Void
+            || self.classes.release < 21
+                && !ty.reference()
+                && !matches!(ty, Type::Int | Type::Short | Type::Byte | Type::Char)
+        {
             return Err("invalid switch selector".into());
         }
         let selector_name = format!("<switch:{scope}>");
@@ -520,8 +618,15 @@ impl Context<'_, '_> {
         if !expression {
             self.breaks.push(self.jump_target());
         }
-        if (expression || dispatch.enhanced) && !dispatch.exhaustive {
-            return Err("switch is not exhaustive".into());
+        if (expression || dispatch.enhanced) && !dispatch.exhaustive && !dispatch.invalid_labels {
+            self.case_error(
+                switch.offset,
+                BodyError::SwitchFlow(if expression {
+                    "compiler.err.not.exhaustive"
+                } else {
+                    "compiler.err.not.exhaustive.statement"
+                }),
+            )?;
         }
         if let Some(context) = context {
             self.yields.push(YieldTarget {
@@ -576,7 +681,14 @@ impl Context<'_, '_> {
             }
             if falls && group.arrow {
                 if expression {
-                    return Err("switch arm can finish without yielding a value".into());
+                    self.case_error(
+                        group.end,
+                        BodyError::SwitchFlow("compiler.err.rule.completes.normally"),
+                    )?;
+                    self.code.op(0x01, 1);
+                    self.code.op(0xbf, -1);
+                    falls = false;
+                    continue;
                 }
                 merge_state(&mut joined, &self.finals);
                 exits.push(self.code.jump(0xa7, 0));
@@ -585,7 +697,13 @@ impl Context<'_, '_> {
         }
         if falls {
             if expression {
-                return Err("switch expression can finish without yielding a value".into());
+                self.case_error(
+                    switch.end,
+                    BodyError::SwitchFlow("compiler.err.switch.expression.completes.normally"),
+                )?;
+                self.code.op(0x01, 1);
+                self.code.op(0xbf, -1);
+                falls = false;
             }
             merge_state(&mut joined, &self.finals);
         }
@@ -626,6 +744,21 @@ impl Context<'_, '_> {
         self.truncate_locals(scope);
         if expression {
             let target = self.yields.pop().unwrap();
+            if target.exits.is_empty() {
+                let code = if switch.groups.is_empty() {
+                    "compiler.err.switch.expression.empty"
+                } else {
+                    "compiler.err.switch.expression.no.result.expressions"
+                };
+                self.case_error(switch.offset, BodyError::MethodDeclaration(code.into()))?;
+                let ty = match target.context {
+                    YieldContext::Assignment(t) => t,
+                    _ => Type::Object("java/lang/Object".into()),
+                };
+                self.code.default_value(&ty);
+                self.finals = initial;
+                return Ok((Some(ty), true));
+            }
             let result = switch_result(self.classes, &target.exits)?;
             let mut done = vec![];
             for exit in target.exits {

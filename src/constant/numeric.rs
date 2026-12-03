@@ -2,6 +2,20 @@ use super::Constant::{self, *};
 use crate::syntax::{Literal, Type};
 
 impl Constant {
+    pub(crate) fn ty(&self) -> Type {
+        match self {
+            Byte(_) => Type::Byte,
+            Short(_) => Type::Short,
+            Char(_) => Type::Char,
+            Int(_) => Type::Int,
+            Long(_) => Type::Long,
+            Float(_) => Type::Float,
+            Double(_) => Type::Double,
+            Bool(_) => Type::Boolean,
+            Text(_) => Type::Object("java/lang/String".into()),
+        }
+    }
+
     pub(crate) fn from_field(value: &Literal, ty: &Type) -> Self {
         match value {
             Literal::Float(bits) => Float(f32::from_bits(*bits)),

@@ -2308,6 +2308,123 @@ fn folded_branches_preserve_effects_handlers_and_local_ranges() {
 }
 
 #[test]
+fn local_constants_in_switches_and_captured_scopes() {
+    let output = compare_program(
+        "local-constants",
+        r#"package demo;
+import java.util.function.Supplier;
+class Main {
+    static final int K = 77;
+    static String build(boolean flag) {
+        final var a = "q";
+        final String b = a + "w";
+        final short n = 3;
+        final Byte boxed = n;
+        final byte small = n;
+        final char c = (byte) 65;
+        final int shift = 1 << small;
+        int answer = switch ("qw") { case b -> shift; default -> 0; };
+        Supplier<String> f = () -> a + b;
+        Runnable r = new Runnable() {
+            public void run() {
+                if (("q" + b) != "qqw") throw new AssertionError();
+                switch (answer) { case shift: break; default: throw new AssertionError(); }
+            }
+        };
+        r.run();
+        int other;
+        { final int K = 13; other = switch (13) { case K -> 1; default -> 2; }; }
+        { int K = flag ? 4 : 0; other += K; }
+        return (f.get() == "qqw") + ":" + (b == "qw") + ":" + answer + ":" + c + ":"
+            + boxed + ":" + other + ":" + K + ":" + r.getClass().getDeclaredFields().length
+            + ":" + f.getClass().getDeclaredFields().length;
+    }
+    public static void main(String[] args) { System.out.println(build(true)); }
+}"#,
+    );
+    assert_eq!(output, b"true:true:8:A:3:5:77:1:0\n");
+}
+
+#[test]
+fn guarded_pattern_and_qualified_enum_constants_cover_sealed_selector() {
+    let output = compare_program(
+        "qualified-enum-switch",
+        r#"package demo;
+class Main {
+    sealed interface I permits Left, Right {}
+    enum Left implements I { A, B }
+    enum Right implements I { A }
+    static int f(I i, boolean flag) {
+        return switch (i) {
+            case Left l when flag -> 1;
+            case Left.A -> 2;
+            case Left.B -> 3;
+            case Right.A -> 4;
+            case null -> 5;
+        };
+    }
+    public static void main(String[] args) {
+        System.out.println(f(Left.A,true) + ":" + f(Left.A,false) + ":" + f(Left.B,false)
+            + ":" + f(Right.A,true) + ":" + f(null,true));
+    }
+}"#,
+    );
+    assert_eq!(output, b"1:2:3:4:5\n");
+}
+
+#[test]
+fn constant_case_errors_match_javac() {
+    let w = Workspace::new("constant-case-errors");
+    let file = w.0.join("Bad.java");
+    for (release, method) in [
+        ("17", "void f(E e) { switch(e) { case E.A: break; } }"),
+        (
+            "21",
+            "void f(Object o) { switch(o) { case E e -> {} case E.A -> {} default -> {} } }",
+        ),
+        (
+            "21",
+            "void f(String s) { switch(s) { case String v -> {} case \"x\" -> {} } }",
+        ),
+        (
+            "21",
+            "void f(int i) { final Integer k=3; switch(i) { case k: break; } }",
+        ),
+        (
+            "21",
+            "void f(int i) { final int k; k=3; switch(i) { case k: break; } }",
+        ),
+        (
+            "21",
+            "void f(String s) { var a=\"a\"; final String b=a+\"b\"; switch(s) { case b: break; } }",
+        ),
+        (
+            "21",
+            "void f(E e) { switch(e) { case A: break; case E.A: break; } }",
+        ),
+    ] {
+        fs::write(&file, format!("class Bad {{ enum E {{ A,B }} {method} }}")).unwrap();
+        let run = |mut cc: Command| {
+            cc.args(["--release", release, "-XDrawDiagnostics"])
+                .arg(&file)
+                .output()
+                .unwrap()
+        };
+        let reference = run(jdk("javac"));
+        let ours = run(Command::new(env!("CARGO_BIN_EXE_ravac")));
+        assert!(
+            !reference.status.success() && !ours.status.success(),
+            "{method}"
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&ours.stderr),
+            String::from_utf8_lossy(&reference.stderr),
+            "{method}"
+        );
+    }
+}
+
+#[test]
 fn flow_diagnostics_distinguish_java_constants_from_known_runtime_values() {
     let w = Workspace::new("constant-flow-errors");
     let file = w.0.join("Bad.java");
