@@ -2223,6 +2223,136 @@ fn constructor_delegation_runs_initializers_once() {
 }
 
 #[test]
+fn folded_branches_preserve_effects_handlers_and_local_ranges() {
+    let w = Workspace::new("folded-branches");
+    let file = w.0.join("Main.java");
+    fs::write(
+        &file,
+        r#"package demo;
+        import java.lang.annotation.*;
+        @Target(ElementType.TYPE_USE) @Retention(RetentionPolicy.RUNTIME) @interface A {}
+        public class Main {
+            static int calls;
+            static boolean mark(boolean b) { calls++; return b; }
+            static int straight() {
+                if (null == "") return 100;
+                return ((2 > 1) && (null == null)) ? 7 : 0;
+            }
+            static int test(boolean flag, Object o) {
+                @A String never;
+                if (false) never = "dead";
+                @A String text;
+                if (flag) text = "one"; else text = "two";
+                int n = text.length();
+                try {
+                    if (false) throw new RuntimeException();
+                } catch (@A RuntimeException unused) { return -1; }
+                try {
+                    if (mark(flag) && true) n += ((@A String)o).length();
+                } catch (@A ClassCastException expected) { n += 10; }
+                finally { n += 5; }
+                return n;
+            }
+            public static void main(String[] args) {
+                System.out.println(straight() + ":" + test(false,"") + ":" + test(true,"hi")
+                    + ":" + test(true,new Object()) + ":" + calls);
+            }
+        }"#,
+    )
+    .unwrap();
+    for reference in [true, false] {
+        let out = w.0.join(if reference { "javac" } else { "ravac" });
+        fs::create_dir(&out).unwrap();
+        let mut compiler = if reference {
+            jdk("javac")
+        } else {
+            Command::new(env!("CARGO_BIN_EXE_ravac"))
+        };
+        success(compiler.args(["-g", "-d"]).arg(&out).arg(&file));
+        assert_eq!(execute(&out).stdout, b"7:8:10:18:3\n");
+        let dump = String::from_utf8(
+            success(
+                jdk("javap")
+                    .args(["-v", "-p", "-cp"])
+                    .arg(&out)
+                    .arg("demo.Main"),
+            )
+            .stdout,
+        )
+        .unwrap();
+        let straight = dump
+            .split("static int straight();")
+            .nth(1)
+            .unwrap()
+            .split("static int test(")
+            .next()
+            .unwrap();
+        assert!(
+            !straight.contains(": if") && !straight.contains(": goto"),
+            "{straight}"
+        );
+        let ranges: Vec<_> = dump
+            .lines()
+            .filter(|l| l.contains("LOCAL_VARIABLE,"))
+            .collect();
+        assert_eq!(ranges.len(), 1, "{dump}");
+        assert!(ranges[0].contains("; start_pc="), "{ranges:?}");
+        assert_eq!(
+            dump.matches("EXCEPTION_PARAMETER, exception_index=0")
+                .count(),
+            1,
+            "{dump}"
+        );
+        assert_eq!(dump.matches("CAST, offset=").count(), 1, "{dump}");
+    }
+}
+
+#[test]
+fn flow_diagnostics_distinguish_java_constants_from_known_runtime_values() {
+    let w = Workspace::new("constant-flow-errors");
+    let file = w.0.join("Bad.java");
+    for method in [
+        "int f() { if (true) return 1; }",
+        "void f() { while(2 < 1) {} }",
+        "void f() { for(;false;) ; }",
+        "void f() { return; final int unused = 3; }",
+        "int f() { int n; if (null == null) n=1; return n; }",
+        "void f() { if(false) throw new java.io.IOException(); }",
+    ] {
+        fs::write(&file, format!("class Bad {{ {method} }}")).unwrap();
+        let run = |mut cc: Command| cc.arg("-XDrawDiagnostics").arg(&file).output().unwrap();
+        let reference = run(jdk("javac"));
+        let ours = run(Command::new(env!("CARGO_BIN_EXE_ravac")));
+        assert!(
+            !reference.status.success() && !ours.status.success(),
+            "{method}"
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&ours.stderr),
+            String::from_utf8_lossy(&reference.stderr),
+            "{method}"
+        );
+    }
+}
+
+#[test]
+fn oversized_dead_arm_is_checked_before_compaction() {
+    let w = Workspace::new("long-dead-branch");
+    let file = w.0.join("Main.java");
+    let head =
+        "package demo; class Main { public static void main(String[] args) { int n=3; if(false) {";
+    let body = "n++;".repeat(9000);
+    let tail = "} System.out.println(n); } }";
+    fs::write(&file, format!("{head}{body}{tail}")).unwrap();
+    let mut compiler = Command::new(env!("CARGO_BIN_EXE_ravac"));
+    compiler.arg("-d").arg(&w.0).arg(&file);
+    success(&mut compiler);
+    assert_eq!(execute(&w.0).stdout, b"3\n");
+    fs::write(&file, format!("{head}{body} n = true; {tail}")).unwrap();
+    assert!(!compiler.output().unwrap().status.success());
+}
+
+#[test]
 fn boolean_conditions_short_circuit_left_to_right() {
     let src = r#"package demo; public class Main {
         static boolean mark(int n, boolean value) { System.out.println(n); return value; }

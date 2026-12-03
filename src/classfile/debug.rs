@@ -54,6 +54,7 @@ pub(super) struct DebugTables {
     open: Vec<(usize, LocalRange)>,
 }
 
+#[derive(Clone)]
 struct LocalRange {
     start: usize,
     end: usize,
@@ -147,6 +148,36 @@ impl Code {
 }
 
 impl DebugTables {
+    pub(super) fn relocate(&mut self, offsets: &[usize], ranges: &super::branches::LocalRanges) {
+        let mut lines = Vec::new();
+        for (pc, line) in self.lines.drain(..) {
+            let pc = offsets[pc];
+            if lines.last().is_some_and(|&(old, _)| old == pc) {
+                lines.pop();
+            }
+            lines.push((pc, line));
+        }
+        self.lines = lines;
+        let locals = std::mem::take(&mut self.locals);
+        for mut var in locals {
+            if let Some(spans) = ranges.get(&(var.start, var.end, var.slot)) {
+                for &(start, end) in spans {
+                    self.locals.push(LocalRange {
+                        start,
+                        end,
+                        ..var.clone()
+                    });
+                }
+            } else {
+                var.start = offsets[var.start];
+                var.end = offsets[var.end];
+                if var.start < var.end {
+                    self.locals.push(var);
+                }
+            }
+        }
+    }
+
     pub(super) fn append(&mut self, other: Self, base: usize) {
         self.lines
             .extend(other.lines.into_iter().map(|(pc, line)| (base + pc, line)));

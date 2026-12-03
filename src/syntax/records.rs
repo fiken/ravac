@@ -28,6 +28,7 @@ impl Parser<'_> {
                     self.name()?
                 };
                 ComponentPattern::Bind(LocalDecl {
+                    name_offset: self.words[self.pos - 1].0,
                     name,
                     ty,
                     readonly,

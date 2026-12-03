@@ -589,7 +589,7 @@ impl Context<'_, '_> {
             }
             merge_state(&mut joined, &self.finals);
         }
-        self.close_local_annotations(scope + 1)?;
+        self.close_scoped_locals(scope + 1)?;
         self.truncate_locals(scope + 1);
         if let Some(edge) = dispatch.unmatched {
             if expression || dispatch.enhanced {

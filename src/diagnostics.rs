@@ -340,6 +340,8 @@ impl AssignmentError {
 }
 
 pub enum BodyError {
+    MissingReturn,
+    UnreachableStatement,
     LambdaStatementExpected,
     Exception(String),
     MethodDeclaration(String),
@@ -354,18 +356,22 @@ impl BodyDiagnostic {
     pub fn requires_flow_analysis(&self) -> bool {
         matches!(
             self.kind,
-            BodyError::Assignment(
-                AssignmentError::Uninitialized
-                    | AssignmentError::DefaultConstructor
-                    | AssignmentError::AlreadyAssigned
-                    | AssignmentError::AssignedInLoop,
-                _
-            )
+            BodyError::MissingReturn
+                | BodyError::UnreachableStatement
+                | BodyError::Assignment(
+                    AssignmentError::Uninitialized
+                        | AssignmentError::DefaultConstructor
+                        | AssignmentError::AlreadyAssigned
+                        | AssignmentError::AssignedInLoop,
+                    _
+                )
         )
     }
 
     pub fn raw_message(&self, classes: &Classes<'_>) -> String {
         let (from, to) = match &self.kind {
+            BodyError::MissingReturn => return "compiler.err.missing.ret.stmt".into(),
+            BodyError::UnreachableStatement => return "compiler.err.unreachable.stmt".into(),
             BodyError::MethodDeclaration(message)
             | BodyError::Invocation(message)
             | BodyError::Exception(message) => {

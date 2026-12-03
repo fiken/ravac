@@ -753,6 +753,7 @@ pub struct SwitchGroup {
 
 #[derive(Clone)]
 pub struct LocalDecl {
+    pub name_offset: usize,
     pub annotations: Vec<Annotation>,
     pub name: String,
     pub ty: Option<Type>,
@@ -814,7 +815,7 @@ pub enum Stmt {
     Eval(Expr),
     InitStatic(usize, LocatedExpr),
     Return(Option<LocatedExpr>),
-    Loop(Option<Expr>, Vec<Statement>, Vec<Statement>),
+    Loop(Option<Expr>, Vec<Statement>, Vec<Statement>, usize),
     DoWhile(Vec<Statement>, Expr),
     Locals(Vec<Statement>),
     If(Expr, Vec<Statement>, Vec<Statement>),
@@ -3240,7 +3241,8 @@ impl<'a> Parser<'a> {
                 self.statement_expressions()?
             };
             self.need(")")?;
-            scoped.push(Stmt::Loop(condition, self.arm()?, updates).into());
+            let body_offset = self.words[self.pos].0;
+            scoped.push(Stmt::Loop(condition, self.arm()?, updates, body_offset).into());
             return Ok(Stmt::Block(scoped));
         }
         if self.take("do") {
@@ -3258,9 +3260,10 @@ impl<'a> Parser<'a> {
             self.need("(")?;
             let condition = self.expr(0)?;
             self.need(")")?;
+            let body_offset = self.words[self.pos].0;
             let yes = self.arm()?;
             if is_loop {
-                return Ok(Stmt::Loop(Some(condition), yes, vec![]));
+                return Ok(Stmt::Loop(Some(condition), yes, vec![], body_offset));
             }
             let no = if self.take("else") {
                 self.arm()?
@@ -3345,6 +3348,7 @@ impl<'a> Parser<'a> {
         let name = self.binding_name()?;
         self.variable_annotations(&annotations, &name, "LOCAL_VARIABLE", ty.is_some());
         Ok(Some(LocalDecl {
+            name_offset: self.words[self.pos - 1].0,
             annotations,
             name,
             ty,
@@ -3389,6 +3393,7 @@ impl<'a> Parser<'a> {
                 return Ok(Stmt::Locals(locals));
             }
             local = LocalDecl {
+                name_offset: self.words[self.pos].0,
                 name: self.binding_name()?,
                 ..base.clone()
             };
@@ -3684,16 +3689,20 @@ impl<'a> Parser<'a> {
         } else if self.take("(") {
             let end = self.end_of_name();
             let tail = self.words.get(end..).unwrap_or_default();
-            let is_cast = self.peek() == "@"
-                || matches!(self.after_type_arguments(end), Some(")" | "[" | "@"))
-                || matches!(tail, [(_, "."), (_, "@"), ..] | [(_, "@"), ..])
-                || matches!(
-                    self.peek(),
-                    "long" | "int" | "byte" | "short" | "char" | "float" | "double" | "boolean"
-                )
-                || matches!(tail, [(_, "["), (_, "]"), ..])
-                || matches!(tail, [(_, ")"), (_, next), ..]
-                    if identifier(self.peek()) && (identifier(next)
+            let primitive = matches!(
+                self.peek(),
+                "long" | "int" | "byte" | "short" | "char" | "float" | "double" | "boolean"
+            );
+            let is_cast = primitive
+                || self.peek() == "@"
+                || identifier(self.peek())
+                    && (matches!(self.after_type_arguments(end), Some(")" | "[" | "@"))
+                        || matches!(
+                            tail,
+                            [(_, "."), (_, "@"), ..] | [(_, "@"), ..] | [(_, "["), (_, "]"), ..]
+                        )
+                        || matches!(tail, [(_, ")"), (_, next), ..]
+                    if identifier(next)
                         || matches!(*next, "(" | "new" | "switch" | "this" | "super" | "null" | "true" | "false" | "!" | "~")
                         || next.starts_with(['"', char::from(39)]) || numbers::is_literal(next)));
             if is_cast {

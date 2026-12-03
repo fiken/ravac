@@ -1,3 +1,4 @@
+mod branches;
 mod debug;
 pub(crate) use debug::DebugOptions;
 mod annotations;
@@ -260,6 +261,9 @@ struct Handler {
 #[derive(Default)]
 pub struct Code {
     debug: debug::DebugTables,
+    folded: Vec<(usize, usize, bool)>,
+    distant_jumps: Vec<(usize, usize)>,
+    blanks: branches::BlankLocals,
     type_annotations: [Vec<Vec<u8>>; 2],
     pub initialized_this_at: usize,
     bytes: Vec<u8>,
@@ -295,6 +299,19 @@ impl Code {
         self.max_stack = self.max_stack.max(self.depth + expression.max_stack);
         self.depth += expression.depth;
         self.max_locals = self.max_locals.max(expression.max_locals);
+        self.blanks.append(expression.blanks, base);
+        self.distant_jumps.extend(
+            expression
+                .distant_jumps
+                .into_iter()
+                .map(|(from, to)| (base + from, base + to)),
+        );
+        self.folded.extend(
+            expression
+                .folded
+                .into_iter()
+                .map(|(s, j, b)| (base + s, base + j, b)),
+        );
         self.debug.append(expression.debug, base);
         self.bytes.extend(expression.bytes);
         Ok(())
@@ -470,9 +487,11 @@ impl Code {
         self.patch_jump(branch, pos)
     }
     pub fn patch_jump(&mut self, branch: usize, target: usize) -> Result<()> {
-        let offset = i16::try_from(target as i64 - branch as i64)
-            .map_err(|_| "branch exceeds signed 16-bit offset")?;
-        self.bytes[branch + 1..branch + 3].copy_from_slice(&offset.to_be_bytes());
+        if let Ok(offset) = i16::try_from(target as i64 - branch as i64) {
+            self.bytes[branch + 1..branch + 3].copy_from_slice(&offset.to_be_bytes());
+        } else {
+            self.distant_jumps.push((branch, target));
+        }
         Ok(())
     }
     pub fn mark(&mut self, locals: Vec<Type>) -> usize {
@@ -529,7 +548,13 @@ impl Code {
         self.depth = 1;
         self.max_stack = self.max_stack.max(1);
     }
-    fn attribute(self, pool: &mut Pool) -> Result<Vec<u8>> {
+    fn attribute(mut self, pool: &mut Pool) -> Result<Vec<u8>> {
+        if !self.folded.is_empty() || !self.blanks.scopes.is_empty() {
+            self.compact_branches()?;
+        }
+        if !self.distant_jumps.is_empty() {
+            return Err("branch exceeds signed 16-bit offset".into());
+        }
         if self.bytes.len() > 65535 {
             return Err("method exceeds JVM code size limit".into());
         }

@@ -640,6 +640,14 @@ impl JumpTarget {
     }
 }
 
+struct ScopedLocal {
+    depth: usize,
+    start: usize,
+    slot: usize,
+    declaration: LocalDecl,
+    blank: bool,
+}
+
 struct Context<'a, 'p> {
     class: &'a Class,
     classes: &'a Classes<'a>,
@@ -647,7 +655,7 @@ struct Context<'a, 'p> {
     diagnostics: Option<&'p mut Vec<BodyDiagnostic>>,
     method: &'p Method,
     locals: Vec<(String, Type)>,
-    annotated_locals: Vec<(usize, usize, usize, LocalDecl)>,
+    scoped_locals: Vec<ScopedLocal>,
     initializing: Option<String>,
     initializing_field: Option<&'a Field>,
     initializer_block_before: Option<usize>,
@@ -690,7 +698,7 @@ impl<'a, 'p> Context<'a, 'p> {
             diagnostics: None,
             method,
             locals: vec![],
-            annotated_locals: vec![],
+            scoped_locals: vec![],
             initializing: None,
             initializing_field: None,
             initializer_block_before: None,
@@ -995,6 +1003,14 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         if self.statements(body)? {
             if method.ret != Type::Void {
+                if let (Some(errors), Some(span)) = (&mut self.diagnostics, method.source_span) {
+                    errors.push(BodyDiagnostic {
+                        offset: span.end,
+                        kind: BodyError::MissingReturn,
+                    });
+                    self.close_scoped_locals(parameter_scope)?;
+                    return Ok(None);
+                }
                 return Err("missing return value on some paths".into());
             }
             self.check_finals(method.source_span.map(|s| s.end))?;
@@ -1004,7 +1020,7 @@ impl<'a, 'p> Context<'a, 'p> {
         for (name, offset) in std::mem::take(&mut self.missing_return_fields) {
             self.assignment_error(AssignmentError::Uninitialized, &name, offset)?;
         }
-        self.close_local_annotations(parameter_scope)?;
+        self.close_scoped_locals(parameter_scope)?;
         Ok(Some(self.code))
     }
     fn assignment_error(
@@ -1155,9 +1171,9 @@ impl<'a, 'p> Context<'a, 'p> {
             _ => self.expr(expr),
         }
     }
-    fn enter_condition_arm(&mut self, condition: &Expr, reverse: bool) -> Result<FinalAssignments> {
+    fn enter_condition_arm(&mut self, value: Option<bool>, reverse: bool) -> FinalAssignments {
         let mut other = self.finals.clone();
-        if let Some(crate::constant::Constant::Bool(value)) = self.constant(condition)? {
+        if let Some(value) = value {
             let blank_fields = self
                 .class
                 .fields
@@ -1177,7 +1193,7 @@ impl<'a, 'p> Context<'a, 'p> {
             unreachable.local_writes.clear();
             unreachable.definite.extend(blank_fields);
         }
-        Ok(other)
+        other
     }
 
     fn conditional_value(
@@ -2622,31 +2638,46 @@ impl<'a, 'p> Context<'a, 'p> {
             self.code
                 .start_local(self.locals.len(), slot, &local.name, ty);
         }
-        if !local.annotations.is_empty() {
-            self.annotated_locals.push((
-                self.locals.len(),
-                self.code.position(),
+        if !local.annotations.is_empty() || (!initialized && self.classes.debug.vars) {
+            self.scoped_locals.push(ScopedLocal {
+                depth: self.locals.len(),
+                start: self.code.position(),
                 slot,
-                local.clone(),
-            ));
+                declaration: local.clone(),
+                blank: !initialized,
+            });
         }
         Ok(())
     }
-    fn close_local_annotations(&mut self, scope: usize) -> Result<()> {
+    fn close_scoped_locals(&mut self, scope: usize) -> Result<()> {
         while self
-            .annotated_locals
+            .scoped_locals
             .last()
-            .is_some_and(|entry| entry.0 > scope)
+            .is_some_and(|local| local.depth > scope)
         {
-            let (_, start, slot, local) = self.annotated_locals.pop().unwrap();
-            self.code.annotate_local(
-                &local,
-                (start, slot),
-                classfile::LocalTarget::Variable,
-                self.pool,
-                AnnotationScope::new(self.class, self.method.flags),
-                self.classes,
-            )?;
+            let local = self.scoped_locals.pop().unwrap();
+            if local.blank {
+                self.code.blank_scope(local.start, local.slot);
+                if self.classes.debug.vars {
+                    let ty = local
+                        .declaration
+                        .ty
+                        .as_ref()
+                        .expect("blank local requires a type");
+                    self.code
+                        .local_range(local.start, local.slot, &local.declaration.name, ty);
+                }
+            }
+            if !local.declaration.annotations.is_empty() {
+                self.code.annotate_local(
+                    &local.declaration,
+                    (local.start, local.slot),
+                    classfile::LocalTarget::Variable,
+                    self.pool,
+                    AnnotationScope::new(self.class, self.method.flags),
+                    self.classes,
+                )?;
+            }
         }
         Ok(())
     }
@@ -2743,18 +2774,19 @@ impl<'a, 'p> Context<'a, 'p> {
                 if let Some((slot, ty)) = self.slot(name) {
                     self.check_local_write(name, lhs.member_offset())?;
                     self.located_assignment(rhs, &ty)?;
-                    let first = self.finals.unassigned.remove(name);
+                    self.finals.unassigned.remove(name);
                     if keep {
                         self.code
                             .op(if ty.width() == 2 { 0x5c } else { 0x59 }, ty.width());
                     }
-                    self.code.store(slot, &ty)?;
-                    if first
-                        && self.classes.debug.vars
-                        && let Some(i) = self.locals.iter().position(|(n, _)| n == name)
+                    if self
+                        .scoped_locals
+                        .iter()
+                        .any(|local| local.blank && local.slot == slot)
                     {
-                        self.code.start_local(i + 1, slot, name, &ty);
+                        self.code.blank_store(slot);
                     }
+                    self.code.store(slot, &ty)?;
                     return Ok(ty);
                 }
                 (None, name)
@@ -2837,20 +2869,41 @@ impl<'a, 'p> Context<'a, 'p> {
         self.emit_field(index, field, true);
         Ok(value_type.read_type())
     }
+    fn unreachable_statement(&mut self, offset: Option<usize>) -> Result<()> {
+        if let (Some(errors), Some(offset)) = (&mut self.diagnostics, offset) {
+            errors.push(BodyDiagnostic {
+                offset,
+                kind: BodyError::UnreachableStatement,
+            });
+        } else if !self.probing_types {
+            return Err("unreachable statement".into());
+        }
+        Ok(())
+    }
     fn statements(&mut self, statements: &[Statement]) -> Result<bool> {
         let mut falls_through = true;
+        let mut unreachable = false;
         for statement in statements {
             if !falls_through {
-                return Err("unreachable statement".into());
+                let first = match &statement.kind {
+                    Stmt::Locals(locals) => locals.first().unwrap_or(statement),
+                    _ => statement,
+                };
+                let offset = match &first.kind {
+                    Stmt::Local(local, _) => Some(local.name_offset),
+                    _ => statement.offset,
+                };
+                self.unreachable_statement(offset)?;
+                unreachable = true;
             }
             falls_through = self.statement(statement)?;
         }
-        Ok(falls_through)
+        Ok(falls_through && !unreachable)
     }
     fn block(&mut self, statements: &[Statement]) -> Result<bool> {
         let scope = self.locals.len();
         let falls_through = self.statements(statements)?;
-        self.close_local_annotations(scope)?;
+        self.close_scoped_locals(scope)?;
         self.code.close_locals(scope);
         for (n, _) in self.locals.drain(scope..) {
             self.finals.unassigned.remove(&n);
@@ -2969,7 +3022,7 @@ impl<'a, 'p> Context<'a, 'p> {
             let back = self.code.jump(0xa7, 0);
             self.code.patch_jump(back, head)?;
         }
-        self.close_local_annotations(scope)?;
+        self.close_scoped_locals(scope)?;
         self.truncate_locals(scope);
         self.land(end)?;
         self.finals = initial;
@@ -3029,7 +3082,7 @@ impl<'a, 'p> Context<'a, 'p> {
             let back = self.code.jump(0xa7, 0);
             self.code.patch_jump(back, head)?;
         }
-        self.close_local_annotations(scope)?;
+        self.close_scoped_locals(scope)?;
         self.truncate_locals(scope);
         self.land(end)?;
         self.finals = initial;
@@ -3063,6 +3116,7 @@ impl<'a, 'p> Context<'a, 'p> {
         Ok(no)
     }
     fn condition_jumps(&mut self, expr: &Expr, when_true: bool) -> Result<ConditionBranch> {
+        let start = self.code.position();
         let (jumps, primitive_boolean) = match expr {
             Expr::RecordPattern(value, ty, children) => {
                 (self.record_jumps(value, ty, children, when_true)?, true)
@@ -3156,9 +3210,36 @@ impl<'a, 'p> Context<'a, 'p> {
                 )
             }
         };
+        use crate::constant::Constant;
+        let constant = match self.constant(expr)? {
+            Some(Constant::Bool(b)) => Some(b),
+            _ => None,
+        };
+        if self.pool.emitting
+            && let [jump] = jumps.as_slice()
+        {
+            let mut known = constant;
+            if known.is_none()
+                && let Expr::Compare(a, op @ (Compare::Eq | Compare::Ne), b) = expr
+            {
+                let other = match (&**a, &**b) {
+                    (Expr::Null, x) | (x, Expr::Null) => Some(x),
+                    _ => None,
+                };
+                if let Some(x) = other {
+                    let null = matches!(x, Expr::Null);
+                    if null || matches!(self.constant(x)?, Some(Constant::Text(_))) {
+                        known = Some(null == matches!(op, Compare::Eq));
+                    }
+                }
+            }
+            if let Some(value) = known {
+                self.code.fold_condition(start, *jump, value == when_true);
+            }
+        }
         Ok(ConditionBranch {
             jumps,
-            taken: self.enter_condition_arm(expr, when_true)?,
+            taken: self.enter_condition_arm(constant, when_true),
             primitive_boolean,
         })
     }
@@ -3598,24 +3679,25 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.conditional = before;
                 return self.finish_break_target(falls);
             }
-            Stmt::Loop(condition, body, updates) => {
+            Stmt::Loop(condition, body, updates, body_offset) => {
                 let scope = self.locals.len();
                 let head = self
                     .code
                     .mark(self.locals.iter().map(|(_, t)| t.clone()).collect());
                 let writes = self.begin_loop_writes();
                 let writes_before = self.finals.local_writes.clone();
-                let end = match condition {
-                    Some(test)
-                        if matches!(
-                            self.constant(test)?,
-                            Some(crate::constant::Constant::Bool(true))
-                        ) =>
-                    {
-                        None
+                let end = if let Some(test) = condition {
+                    match self.constant(test)? {
+                        Some(crate::constant::Constant::Bool(true)) => None,
+                        other => {
+                            if matches!(other, Some(crate::constant::Constant::Bool(false))) {
+                                self.unreachable_statement(Some(*body_offset))?;
+                            }
+                            Some(self.condition_jumps(test, false)?)
+                        }
                     }
-                    Some(condition) => Some(self.condition_jumps(condition, false)?),
-                    None => None,
+                } else {
+                    None
                 };
                 let before = std::mem::replace(&mut self.conditional, true);
                 if self.loop_body(body)? {
