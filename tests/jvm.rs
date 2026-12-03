@@ -50,6 +50,56 @@ fn execute(classpath: &Path) -> Output {
 }
 
 #[test]
+fn large_source_batches_report_the_first_bad_file_in_argument_order() {
+    let w = Workspace::new("source-order");
+    let empty = w.0.join("Empty.java");
+    let first = w.0.join("First.java");
+    let last = w.0.join("Last.java");
+    fs::write(&empty, "").unwrap();
+    fs::write(&first, "/*").unwrap();
+    fs::write(&last, "/*").unwrap();
+    let mut paths = vec![&empty; 128];
+    paths[31] = &first;
+    paths[96] = &last;
+    let result = Command::new(env!("CARGO_BIN_EXE_ravac"))
+        .current_dir(&w.0)
+        .args(paths)
+        .output()
+        .unwrap();
+    assert!(!result.status.success());
+    assert_eq!(
+        String::from_utf8(result.stderr).unwrap(),
+        format!("ravac: {}: unterminated comment\n", first.display())
+    );
+}
+
+#[test]
+fn failed_class_publication_cleans_up_staged_files() {
+    let w = Workspace::new("publish-error");
+    let source = w.0.join("Classes.java");
+    let out = w.0.join("out");
+    let blocker = out.join("C2.class");
+    fs::create_dir_all(&blocker).unwrap();
+    let code: String = (0..70).map(|i| format!("class C{i} {{}}\n")).collect();
+    fs::write(&source, code).unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_ravac"))
+        .arg("-d")
+        .arg(&out)
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(!result.status.success());
+    assert!(
+        String::from_utf8(result.stderr)
+            .unwrap()
+            .contains(&blocker.display().to_string())
+    );
+    assert!(out.join("C0.class").is_file() && out.join("C1.class").is_file());
+    assert!(blocker.is_dir());
+    assert_eq!(fs::read_dir(out).unwrap().count(), 3);
+}
+
+#[test]
 fn javac_can_use_interfaces_implemented_by_a_ravac_enum() {
     let w = Workspace::new("enum-interfaces");
     let lib = w.0.join("Feature.java");

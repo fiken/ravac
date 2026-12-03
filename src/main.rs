@@ -3,6 +3,7 @@ mod classfile;
 mod classpath;
 mod compile;
 mod constant;
+mod output;
 mod signature;
 mod syntax;
 
@@ -10,6 +11,7 @@ use std::{
     env, fs,
     path::{Path, PathBuf},
     process::ExitCode,
+    thread,
 };
 use syntax::{Class, Result};
 
@@ -23,6 +25,39 @@ fn check_filename(path: &Path, class: &Class) -> Result<()> {
         }
     }
     Ok(())
+}
+
+fn map_source_files<T: Send>(
+    count: usize,
+    process: impl Fn(usize) -> Result<T> + Sync,
+) -> Result<Vec<T>> {
+    let collect = |start, end| (start..end).map(&process).collect::<Result<Vec<_>>>();
+    if count < 64 {
+        return collect(0, count);
+    }
+    let workers = thread::available_parallelism().map_or(1, |n| n.get());
+    let chunk = count.div_ceil(workers).max(32);
+    if chunk >= count {
+        return collect(0, count);
+    }
+    thread::scope(|scope| {
+        let mut handles = Vec::new();
+        let mut start = 0;
+        while count - start > chunk {
+            let worker =
+                thread::Builder::new().spawn_scoped(scope, move || collect(start, start + chunk));
+            let Ok(handle) = worker else { break };
+            handles.push(handle);
+            start += chunk;
+        }
+        let tail = collect(start, count);
+        let mut output = Vec::with_capacity(count);
+        for handle in handles {
+            output.extend(handle.join().expect("source worker panicked")?);
+        }
+        output.extend(tail?);
+        Ok(output)
+    })
 }
 
 fn run() -> Result<()> {
@@ -60,21 +95,21 @@ fn run() -> Result<()> {
         paths.extend(classpath::platform_paths(&home)?);
     }
     let mut libraries = classpath::Classes::new(paths, emit_parameters);
-    let texts = inputs
-        .iter()
-        .map(|p| {
-            fs::read_to_string(p)
-                .map_err(|e| e.to_string())
-                .and_then(syntax::unicode::translate)
-                .map_err(|err| format!("{}: {err}", p.display()))
-        })
-        .collect::<Result<Vec<_>>>()?;
-    let sources = texts
-        .iter()
-        .zip(&inputs)
-        .map(|(text, p)| syntax::Source::new(text).map_err(|err| format!("{}: {err}", p.display())))
-        .collect::<Result<Vec<_>>>()?;
-    let declarations: Vec<_> = sources.iter().map(syntax::Source::declarations).collect();
+    let texts = map_source_files(inputs.len(), |i| {
+        let path = &inputs[i];
+        fs::read_to_string(path)
+            .map_err(|e| e.to_string())
+            .and_then(syntax::unicode::translate)
+            .map_err(|err| format!("{}: {err}", path.display()))
+    })?;
+    let (sources, declarations): (Vec<_>, Vec<_>) = map_source_files(inputs.len(), |i| {
+        let source = syntax::Source::new(&texts[i])
+            .map_err(|err| format!("{}: {err}", inputs[i].display()))?;
+        let declarations = source.declarations();
+        Ok((source, declarations))
+    })?
+    .into_iter()
+    .unzip();
     let flags: std::collections::HashMap<_, _> = declarations
         .iter()
         .flatten()
@@ -126,6 +161,9 @@ fn run() -> Result<()> {
     if !errors.is_empty() {
         return Err(errors.join("\n"));
     }
+    drop(flags);
+    drop(declarations);
+    drop(texts);
     let classes = libraries.bind(&units)?;
     compile::resolve_constants(&units, &classes)?;
     let mut files = vec![];
@@ -150,16 +188,7 @@ fn run() -> Result<()> {
             files.push((dest.join(format!("{}.class", class.name)), bytes));
         }
     }
-    for (path, bytes) in files {
-        let save = || -> std::io::Result<()> {
-            fs::create_dir_all(path.parent().unwrap())?;
-            let temp = path.with_extension(format!("class.{}.tmp", std::process::id()));
-            fs::write(&temp, bytes)?;
-            fs::rename(temp, &path)
-        };
-        save().map_err(|err| format!("{}: {err}", path.display()))?;
-    }
-    Ok(())
+    output::write_classes(&files)
 }
 
 fn main() -> ExitCode {

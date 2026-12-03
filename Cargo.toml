@@ -3,6 +3,9 @@ name = "ravac"
 version = "0.1.0"
 edition = "2024"
 
+[profile.release]
+lto = "thin"
+
 [dependencies]
 cesu8 = "1.1"
 elsa = "1.11"
