@@ -92,7 +92,32 @@ impl Parser<'_> {
         &mut self,
         annotations: &mut Vec<Annotation>,
     ) -> Result<(String, Vec<Type>)> {
-        let base = self.type_base()?;
+        let end = self.end_of_name();
+        let base = if matches!(self.words.get(end..end + 2), Some([(_, "."), (_, "@")])) {
+            let mut name = self.dotted_name()?;
+            while self.take(".") {
+                let mut level = self.type_annotations(TypeTarget::Declared)?;
+                name.push('/');
+                name.push_str(&self.name()?);
+                if !level.is_empty() {
+                    let binary = self.qualified(&name)?;
+                    let mut inner = binary.as_str();
+                    let mut depth = 0;
+                    while let Some((owner, _)) = inner.rsplit_once('$') {
+                        if (self.lookup)(inner)?.is_none_or(|flags| flags & STATIC != 0) {
+                            break;
+                        }
+                        depth += 1;
+                        inner = owner;
+                    }
+                    prepend(&mut level, [1, 0], depth);
+                    annotations.extend(level);
+                }
+            }
+            format!("L{};", self.qualified(&name)?)
+        } else {
+            self.type_base()?
+        };
         let args = if self.take("<") {
             self.declared_arguments(annotations)?
         } else {
@@ -169,11 +194,7 @@ impl Parser<'_> {
 }
 
 fn prepend(annotations: &mut [Annotation], step: [u8; 2], count: usize) {
-    for a in annotations {
-        a.type_use
-            .as_mut()
-            .unwrap()
-            .path
-            .splice(0..0, std::iter::repeat_n(step, count));
+    for position in annotations.iter_mut().filter_map(|a| a.type_use.as_mut()) {
+        position.path.splice(0..0, std::iter::repeat_n(step, count));
     }
 }

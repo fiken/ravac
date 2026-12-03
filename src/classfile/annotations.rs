@@ -361,6 +361,14 @@ pub(super) fn encode_value(
             out.push(b'Z');
             u2(out, pool.int(i32::from(*v)));
         }
+        Value::Long(v) if ty == "J" => {
+            out.push(b'J');
+            u2(out, pool.add(super::Constant::Long(*v)));
+        }
+        Value::Int(v) if ty == "J" => {
+            out.push(b'J');
+            u2(out, pool.add(super::Constant::Long(i64::from(*v))));
+        }
         Value::Int(v) if ty == "I" => {
             out.push(b'I');
             u2(out, pool.int(*v));
@@ -414,6 +422,14 @@ pub(super) fn encode_value(
                     (Some(Literal::Int(v)), t, desc) if desc == t.descriptor() => {
                         out.push(desc.as_bytes()[0]);
                         pool.int(*v)
+                    }
+                    (
+                        Some(Literal::Int(v)),
+                        Type::Byte | Type::Char | Type::Short | Type::Int,
+                        "J",
+                    ) => {
+                        out.push(b'J');
+                        pool.add(super::Constant::Long(i64::from(*v)))
                     }
                     (Some(Literal::Long(v)), Type::Long, "J") => {
                         out.push(b'J');

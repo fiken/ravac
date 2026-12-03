@@ -43,7 +43,10 @@ impl<'a> Context<'a, '_> {
         found.ok_or_else(|| format!("{} has no abstract method", interface.name))
     }
 
-    fn functional_signature(&self, target: &Type) -> Result<(&'a Method, Vec<Type>, Type)> {
+    pub(super) fn functional_signature(
+        &self,
+        target: &Type,
+    ) -> Result<(&'a Method, Vec<Type>, Type)> {
         let interface = self.object(target.clone())?;
         let (declaring, sam) = self.functional_method(interface)?;
         let ground = if let Type::Parameterized(name, args) = target {
@@ -74,6 +77,11 @@ impl<'a> Context<'a, '_> {
         let (sam, params, result) = self.functional_signature(target)?;
         if lambda.params.len() != params.len() {
             return Err("lambda parameter count mismatch".into());
+        }
+        if !lambda.explicit_types.is_empty() && lambda.explicit_types != params {
+            return Err(
+                "declared lambda parameter types differ from the functional interface".into(),
+            );
         }
         if lambda
             .params
@@ -265,7 +273,9 @@ impl<'a> Context<'a, '_> {
         variable: &Type,
     ) -> Option<Type> {
         let (_, params, result) = self.functional_signature(formal).ok()?;
-        if result != *variable || params.iter().any(|t| t.signature().contains('#')) {
+        if !result.signature().contains(&variable.signature())
+            || params.iter().any(|t| t.signature().contains('#'))
+        {
             return None;
         }
         let mut pool = Pool::default();
@@ -306,11 +316,12 @@ impl<'a> Context<'a, '_> {
             }
             _ => return None,
         };
-        Some(if let Some((class, _)) = conversions::wrapper(&output) {
+        let output = if let Some((class, _)) = conversions::wrapper(&output) {
             Type::Object(class.into())
         } else {
             output
-        })
+        };
+        generics::callback_binding(self.classes, &result, &output, variable)
     }
 
     pub(super) fn infer_callback(
@@ -324,21 +335,15 @@ impl<'a> Context<'a, '_> {
         else {
             return Ok(());
         };
-        let Ok((_, params, erased_result)) = self.functional_signature(&initial.parameter) else {
-            return Ok(());
-        };
-        let Some(output) = self.callback_result(arg, &initial.parameter, &erased_result) else {
+        let Some(output) = self.callback_result(arg, &initial.parameter, &initial.variable) else {
             return Ok(());
         };
         if let Some(call) =
             generics::callback_call(self.classes, method.owner, receiver, method, Some(&output))?
         {
-            let (_, args, ret) = self.functional_signature(&call.parameter)?;
-            if args == params && ret == output {
-                method.params = vec![call.parameter];
-                method.result = call.result;
-                method.inferred_exceptions = Some(call.exceptions);
-            }
+            method.params = vec![call.parameter];
+            method.result = call.result;
+            method.inferred_exceptions = Some(call.exceptions);
         }
         Ok(())
     }

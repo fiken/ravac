@@ -10,7 +10,9 @@ use zip::ZipArchive;
 use zip::result::ZipError;
 
 use crate::annotation::{Definition, Element, ElementDefault, Retention};
-use crate::syntax::{Class, Field, Literal, Method, PRIVATE, PROTECTED, PUBLIC, Result, Type};
+use crate::syntax::{
+    Class, Field, Literal, Method, PRIVATE, PROTECTED, PUBLIC, Result, STATIC, Type,
+};
 
 struct Entry {
     path: PathBuf,
@@ -440,7 +442,8 @@ fn decode(bytes: &[u8], expected: &str) -> Result<Class> {
         };
         Ok(text(&pool, *index)?.into_owned())
     };
-    let name = class_name(r.u2()?)?;
+    let this_index = r.u2()?;
+    let name = class_name(this_index)?;
     if name != expected {
         return Err(format!("file declares '{name}'"));
     }
@@ -567,6 +570,16 @@ fn decode(bytes: &[u8], expected: &str) -> Result<Class> {
         let data = r.bytes(len)?;
         if name == "Signature" {
             class.signature = Some(text(&pool, Reader(data).u2()?)?.into_owned());
+        } else if name == "InnerClasses" {
+            let mut entries = Reader(data);
+            for _ in 0..entries.u2()? {
+                let inner = entries.u2()?;
+                entries.bytes(4)?;
+                let flags = entries.u2()?;
+                if inner == this_index {
+                    class.flags |= flags & STATIC;
+                }
+            }
         } else if name == "RuntimeVisibleAnnotations"
             && let Some(def) = &mut class.definition
         {

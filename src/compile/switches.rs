@@ -1,5 +1,5 @@
 use super::*;
-use strings::Constant;
+use crate::constant::Constant;
 
 pub(super) struct YieldTarget {
     slot: usize,

@@ -2,6 +2,7 @@ mod annotation;
 mod classfile;
 mod classpath;
 mod compile;
+mod constant;
 mod signature;
 mod syntax;
 

@@ -1377,16 +1377,7 @@ impl<'a, 'p> Context<'a, 'p> {
         {
             return Err(format!("cannot assign final field '{name}'"));
         }
-        let spill = field.flags & STATIC == 0
-            && matches!(
-                rhs,
-                Expr::Switch(_)
-                    | Expr::Conditional(..)
-                    | Expr::Compare(..)
-                    | Expr::And(..)
-                    | Expr::Or(..)
-            );
-        if spill {
+        if field.flags & STATIC == 0 && rhs.branches() {
             let ty = Type::Object(owner.name.clone());
             let slot = self.declare(&format!("<field receiver:{}>", self.locals.len()), &ty)?;
             self.code.store(slot, &ty)?;

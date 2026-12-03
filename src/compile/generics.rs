@@ -132,6 +132,13 @@ pub(super) fn method_types(
 fn bind_result<'a>(sig: &mut &'a str, target: &Type, vars: &mut Bindings<'a>) -> Option<()> {
     let lower = sig.starts_with('-');
     *sig = sig.strip_prefix(['+', '-']).unwrap_or(sig);
+    if *target == Type::Wildcard {
+        let mut rest = *sig;
+        if ty(&mut rest, vars).is_some() {
+            *sig = rest;
+            return Some(());
+        }
+    }
     if let Some(rest) = sig.strip_prefix('*') {
         *sig = rest;
         return (*target == Type::Wildcard).then_some(());
@@ -241,6 +248,24 @@ fn bind_argument<'a>(
     Some(())
 }
 
+pub(super) fn callback_binding(
+    classes: &Classes<'_>,
+    pattern: &Type,
+    output: &Type,
+    variable: &Type,
+) -> Option<Type> {
+    if pattern == variable {
+        return Some(output.clone());
+    }
+    let Type::Variable(name, _) = variable else {
+        return None;
+    };
+    let signature = pattern.signature();
+    let mut vars = Bindings::new();
+    bind_argument(classes, &mut signature.as_str(), output, &mut vars)?;
+    vars.remove(name.as_str())
+}
+
 pub(super) fn callback_context(
     ctx: &Context<'_, '_>,
     method: &calls::Candidate<'_>,
@@ -270,6 +295,24 @@ pub(super) fn callback_context(
             missing.push((name, marker));
         }
     }
+    if let Expr::Lambda(lambda) = arg
+        && !lambda.explicit_types.is_empty()
+    {
+        let parameter = ty(&mut &*inputs, &vars)?;
+        let (_, params, _) = ctx.functional_signature(&parameter).ok()?;
+        if params.len() != lambda.explicit_types.len() {
+            return None;
+        }
+        let mut values = HashMap::new();
+        for (formal, declared) in params.iter().zip(&lambda.explicit_types) {
+            target_bindings(ctx.classes, formal, declared, &mut values)?;
+        }
+        for (name, _) in &missing {
+            if let Some(inferred) = values.remove(**name) {
+                vars.insert(name, inferred);
+            }
+        }
+    }
     let parameter = ty(&mut &*inputs, &vars)?;
     for (name, marker) in missing {
         if parameter.signature().contains(&marker.signature()) {
@@ -297,6 +340,48 @@ pub(super) fn input_context(
     }
     ty(&mut sig, &vars)
 }
+fn target_bindings(
+    classes: &Classes<'_>,
+    pattern: &Type,
+    target: &Type,
+    values: &mut HashMap<String, Type>,
+) -> Option<()> {
+    if target == &Type::Wildcard || pattern == &Type::Wildcard {
+        return Some(());
+    }
+    if let Type::Super(bound) | Type::Extends(bound) = target {
+        return target_bindings(classes, pattern, bound, values);
+    }
+    if let Type::Super(bound) | Type::Extends(bound) = pattern {
+        return target_bindings(classes, bound, target, values);
+    }
+    if let Type::Variable(name, _) = pattern
+        && let Some(name) = name.strip_prefix('#')
+    {
+        if !target.reference() {
+            return None;
+        }
+        let previous = values.entry(name.into()).or_insert_with(|| target.clone());
+        return (*previous == *target).then_some(());
+    }
+    if let (Type::Array(a), Type::Array(b)) = (pattern, target) {
+        return target_bindings(classes, a, b, values);
+    }
+    if let Type::Parameterized(owner, wanted) = target {
+        let Type::Parameterized(_, projected) = as_super(classes, pattern, owner).ok()?? else {
+            return None;
+        };
+        if projected.len() != wanted.len() {
+            return None;
+        }
+        for (a, b) in projected.iter().zip(wanted) {
+            target_bindings(classes, a, b, values)?;
+        }
+        return Some(());
+    }
+    assignable(classes, pattern, target).ok()?.then_some(())
+}
+
 pub(super) fn from_target(
     ctx: &Context<'_, '_>,
     owner: &Class,
@@ -312,30 +397,24 @@ pub(super) fn from_target(
     for (name, _) in &parameters {
         vars.remove(name);
     }
-    let projected;
-    let pattern = if let Type::Parameterized(wanted, _) = target
-        && let Some(raw) = result
-            .strip_prefix('L')
-            .and_then(|s| s.split(['<', ';']).next())
-        && raw != wanted
-    {
-        let mut symbols = vars.clone();
-        for (name, _) in &parameters {
-            symbols.insert(
-                name,
-                Type::Variable(
-                    (*name).into(),
-                    Box::new(Type::Object("java/lang/Object".into())),
-                ),
-            );
+    let mut symbols = vars.clone();
+    for (name, _) in &parameters {
+        symbols.insert(
+            name,
+            Type::Variable(
+                format!("#{name}"),
+                Box::new(Type::Object("java/lang/Object".into())),
+            ),
+        );
+    }
+    let pattern = ty(&mut &*result, &symbols)?;
+    let mut values = HashMap::new();
+    target_bindings(classes, &pattern, target, &mut values)?;
+    for (name, _) in &parameters {
+        if let Some(value) = values.remove(*name) {
+            vars.insert(name, value);
         }
-        let declared = ty(&mut &*result, &symbols)?;
-        projected = as_super(classes, &declared, wanted).ok()??.signature();
-        projected.as_str()
-    } else {
-        result
-    };
-    bind_result(&mut &*pattern, target, &mut vars)?;
+    }
     for (name, bounds) in &parameters {
         let Some(actual) = vars.get(name).cloned() else {
             continue;
@@ -408,9 +487,7 @@ pub(super) fn from_target(
         params.push(ty(&mut inputs, &vars)?);
     }
     let result = ty(&mut &*result, &vars)?;
-    assignable(classes, &result, target)
-        .ok()?
-        .then_some((params, result))
+    Some((params, result))
 }
 
 fn check_bounds(
@@ -481,6 +558,7 @@ pub(super) fn from_arguments(
 }
 
 pub(super) struct CallbackCall {
+    pub variable: Type,
     pub parameter: Type,
     pub result: Type,
     pub exceptions: Vec<String>,
@@ -511,7 +589,8 @@ pub(super) fn callback_call(
     if !limit.is_empty() {
         return Ok(None);
     }
-    let actual = output.unwrap_or(&bound);
+    let marker = Type::Variable(format!("#{variable}"), Box::new(bound.clone()));
+    let actual = output.unwrap_or(&marker);
     if !assignable(classes, actual, &bound)? {
         return Ok(None);
     }
@@ -540,7 +619,9 @@ pub(super) fn callback_call(
     } else {
         while let Some(tail) = sig.strip_prefix('^') {
             sig = tail;
-            let Some(Type::Object(name)) = ty(&mut sig, &vars) else {
+            let Some(name) =
+                ty(&mut sig, &vars).and_then(|t| t.class_name().map(|n| n.into_owned()))
+            else {
                 return Ok(None);
             };
             exceptions.push(name);
@@ -550,6 +631,7 @@ pub(super) fn callback_call(
         }
     }
     Ok(Some(CallbackCall {
+        variable: marker,
         parameter,
         result,
         exceptions,

@@ -390,6 +390,7 @@ pub enum LambdaBody {
 }
 
 pub struct Lambda {
+    pub explicit_types: Vec<Type>,
     pub params: Vec<String>,
     pub names: HashSet<String>,
     pub body: LambdaBody,
@@ -665,6 +666,7 @@ impl<'a> Source<'a> {
                     package.push('/');
                 }
                 "public" => flags |= PUBLIC,
+                "static" => flags |= STATIC,
                 "{" => {
                     scopes.push(pending.take());
                     flags = 0;
@@ -682,6 +684,9 @@ impl<'a> Source<'a> {
                     {
                         let binary = match scopes.last() {
                             Some(Some((owner, interface))) => {
+                                if word != "class" || *interface {
+                                    flags |= STATIC;
+                                }
                                 if *interface {
                                     flags |= PUBLIC;
                                 }
@@ -871,6 +876,10 @@ impl<'a> Parser<'a> {
         Ok(Some(ty))
     }
     fn type_name(&mut self) -> Result<String> {
+        let name = self.dotted_name()?;
+        self.qualified(&name)
+    }
+    fn dotted_name(&mut self) -> Result<String> {
         let end = self.end_of_name();
         let mut name = self.name()?;
         while self.pos < end {
@@ -878,7 +887,7 @@ impl<'a> Parser<'a> {
             name.push('/');
             name.push_str(&self.name()?);
         }
-        self.qualified(&name)
+        Ok(name)
     }
     fn qualified(&self, name: &str) -> Result<String> {
         self.imports
@@ -1238,7 +1247,7 @@ impl<'a> Parser<'a> {
                 };
                 (ty, self.name()?)
             };
-            if self.peek() == ";" || self.peek() == "=" {
+            if matches!(self.peek(), ";" | "=" | "," | "[" | "@") {
                 if flags & (ABSTRACT | 0x20) != 0
                     || default_method
                     || flags & (FINAL | VOLATILE) == FINAL | VOLATILE
@@ -1247,7 +1256,7 @@ impl<'a> Parser<'a> {
                     return Err("invalid field modifier".into());
                 }
                 if is_interface {
-                    if flags & (PRIVATE | PROTECTED) != 0 || self.peek() != "=" {
+                    if flags & (PRIVATE | PROTECTED) != 0 {
                         return Err("interface fields must be public and initialized".into());
                     }
                     flags |= PUBLIC | STATIC | FINAL;
@@ -1259,33 +1268,47 @@ impl<'a> Parser<'a> {
                 {
                     return Err("expected field with a value type".into());
                 }
-                if flags & (STATIC | FINAL) == FINAL
-                    && self.peek() == "="
-                    && (!ty.reference() || ty == Type::Object("java/lang/String".into()))
-                {
-                    return Err("final constant field initializers are unsupported".into());
-                }
-                let mut initializer = None;
-                if self.take("=") {
-                    let expr = self.initializer(&ty)?;
-                    if flags & STATIC == 0 {
-                        initializer = Some(expr);
-                    } else {
-                        static_init.push(Stmt::InitStatic(name.clone(), expr));
+                let mut name = name;
+                loop {
+                    let mut field_annotations = annotations.clone();
+                    let (dims, _) = self.declared_dimensions(&mut field_annotations, false)?;
+                    let field_type = ty.clone().array_of(dims);
+                    if is_interface && self.peek() != "=" {
+                        return Err("interface fields must be initialized".into());
                     }
+                    if flags & (STATIC | FINAL) == FINAL
+                        && self.peek() == "="
+                        && (!field_type.reference()
+                            || field_type == Type::Object("java/lang/String".into()))
+                    {
+                        return Err("final constant field initializers are unsupported".into());
+                    }
+                    let mut initializer = None;
+                    if self.take("=") {
+                        let expr = self.initializer(&field_type)?;
+                        if flags & STATIC == 0 {
+                            initializer = Some(expr);
+                        } else {
+                            static_init.push(Stmt::InitStatic(name.clone(), expr));
+                        }
+                    }
+                    if !fields.insert(name.clone()) {
+                        return Err(format!("duplicate field '{name}'"));
+                    }
+                    class.fields.push(Field {
+                        initializer,
+                        annotations: field_annotations,
+                        name,
+                        ty: field_type,
+                        flags,
+                        constant: Default::default(),
+                    });
+                    if !self.take(",") {
+                        self.need(";")?;
+                        break;
+                    }
+                    name = self.name()?;
                 }
-                self.need(";")?;
-                if !fields.insert(name.clone()) {
-                    return Err(format!("duplicate field '{name}'"));
-                }
-                class.fields.push(Field {
-                    initializer,
-                    annotations,
-                    name,
-                    ty,
-                    flags,
-                    constant: Default::default(),
-                });
                 continue;
             }
             if flags & (TRANSIENT | VOLATILE) != 0 {
@@ -1792,19 +1815,33 @@ impl<'a> Parser<'a> {
             return (self.peek() == "_" || identifier(self.peek()))
                 && tokens.get(1).is_some_and(|t| t.1 == "->");
         }
-        let end = tokens[1..]
-            .iter()
-            .take_while(|t| identifier(t.1) || matches!(t.1, "," | "_"))
-            .count()
-            + 1;
-        matches!(tokens.get(end..), Some([(_, ")"), (_, "->"), ..]))
+        let mut depth = 1;
+        for (i, (_, token)) in tokens.iter().enumerate().skip(1) {
+            match *token {
+                "(" => depth += 1,
+                ")" => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return tokens.get(i + 1).is_some_and(|t| t.1 == "->");
+                    }
+                }
+                ";" | "{" | "}" => break,
+                _ => {}
+            }
+        }
+        false
     }
 
     fn lambda(&mut self) -> Result<Expr> {
         let mut params = vec![];
+        let mut explicit_types = vec![];
         if self.take("(") {
             if !self.take(")") {
+                let explicit = !matches!(self.words[self.pos + 1].1, "," | ")");
                 loop {
+                    if explicit {
+                        explicit_types.push(self.ty()?);
+                    }
                     params.push(self.binding_name()?);
                     if self.take(")") {
                         break;
@@ -1824,6 +1861,7 @@ impl<'a> Parser<'a> {
         };
         let names = self.lambda_names.pop().unwrap();
         Ok(Expr::Lambda(Lambda {
+            explicit_types,
             params,
             names,
             body,

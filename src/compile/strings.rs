@@ -3,37 +3,7 @@ use super::*;
 const BUILDER: &str = "java/lang/StringBuilder";
 const STRING: &str = "java/lang/String";
 
-pub(super) enum Constant {
-    Long(i64),
-    Int(i32),
-    Bool(bool),
-    Text(String),
-}
-
-impl std::fmt::Display for Constant {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Long(n) => n.fmt(f),
-            Self::Int(n) => n.fmt(f),
-            Self::Bool(b) => b.fmt(f),
-            Self::Text(s) => s.fmt(f),
-        }
-    }
-}
-
-fn long_op(a: i64, b: i64, op: char) -> Option<Constant> {
-    Some(Constant::Long(match op {
-        '&' => a & b,
-        '|' => a | b,
-        '^' => a ^ b,
-        '+' => a.wrapping_add(b),
-        '-' => a.wrapping_sub(b),
-        '*' => a.wrapping_mul(b),
-        '/' if b != 0 => a.wrapping_div(b),
-        '%' if b != 0 => a.wrapping_rem(b),
-        _ => return None,
-    }))
-}
+use crate::constant::{self, Constant};
 
 pub fn resolve_constants(units: &[Class], classes: &Classes<'_>) -> Result<()> {
     let mut pending = vec![];
@@ -90,83 +60,40 @@ pub fn resolve_constants(units: &[Class], classes: &Classes<'_>) -> Result<()> {
 impl Context<'_, '_> {
     pub(super) fn constant(&self, expr: &Expr) -> Result<Option<Constant>> {
         use Constant::*;
-        match expr {
-            Expr::String(s) => Ok(Some(Text(s.clone()))),
-            Expr::Long(n) => Ok(Some(Long(*n))),
-            Expr::Int(n) => Ok(Some(Int(*n))),
-            Expr::Boolean(b) => Ok(Some(Bool(*b))),
-            Expr::Neg(e) => Ok(match self.constant(e)? {
-                Some(Int(n)) => Some(Int(n.wrapping_neg())),
-                Some(Long(n)) => Some(Long(n.wrapping_neg())),
-                _ => None,
-            }),
-            Expr::Binary(left, op, right) => {
-                let (Some(l), Some(r)) = (self.constant(left)?, self.constant(right)?) else {
-                    return Ok(None);
-                };
-                Ok(match (l, r) {
-                    (Int(a), Int(b)) => match op {
-                        '&' => Some(Int(a & b)),
-                        '|' => Some(Int(a | b)),
-                        '^' => Some(Int(a ^ b)),
-                        '+' => Some(Int(a.wrapping_add(b))),
-                        '-' => Some(Int(a.wrapping_sub(b))),
-                        '*' => Some(Int(a.wrapping_mul(b))),
-                        '/' if b != 0 => Some(Int(a.wrapping_div(b))),
-                        '%' if b != 0 => Some(Int(a.wrapping_rem(b))),
-                        _ => None,
+        constant::evaluate(expr, &|expr| {
+            let (owner, name) = match expr {
+                Expr::Name(n) if self.slot(n).is_none() => (
+                    match self.lexical_field(n)? {
+                        Some(found) if found.capture.is_some() => return Ok(None),
+                        Some(found) => found.owner,
+                        None => self.imported_field_owner(n)?.unwrap_or(self.class),
                     },
-                    (Bool(a), Bool(b)) => match op {
-                        '&' => Some(Bool(a & b)),
-                        '|' => Some(Bool(a | b)),
-                        '^' => Some(Bool(a ^ b)),
-                        _ => None,
-                    },
-                    (Long(a), Long(b)) => long_op(a, b, *op),
-                    (Int(a), Long(b)) => long_op(i64::from(a), b, *op),
-                    (Long(a), Int(b)) => long_op(a, i64::from(b), *op),
-                    (l, r) if *op == '+' && (matches!(l, Text(_)) || matches!(r, Text(_))) => {
-                        Some(Text(format!("{l}{r}")))
-                    }
-                    _ => None,
-                })
-            }
-            Expr::Name(_) | Expr::Field(..) => {
-                let (owner, name) = match expr {
-                    Expr::Name(n) if self.slot(n).is_none() => (
-                        match self.lexical_field(n)? {
-                            Some(found) if found.capture.is_some() => return Ok(None),
-                            Some(found) => found.owner,
-                            None => self.imported_field_owner(n)?.unwrap_or(self.class),
-                        },
-                        n,
-                    ),
-                    Expr::Field(receiver, n) => match receiver.as_ref() {
-                        Expr::Name(base) if !self.bound_name(base)? => (self.named_class(base)?, n),
-                        _ => return Ok(None),
-                    },
+                    n,
+                ),
+                Expr::Field(receiver, n) => match receiver.as_ref() {
+                    Expr::Name(base) if !self.bound_name(base)? => (self.named_class(base)?, n),
                     _ => return Ok(None),
-                };
-                if let Some((owner, field)) = self.find_field(owner, name)?
-                    && field.flags & (STATIC | FINAL) == STATIC | FINAL
-                    && let Some(value) = field.constant.get()
-                {
-                    if matches!(expr, Expr::Name(_)) {
-                        self.check_forward_read(field)?;
-                    }
-                    self.access(owner, field.flags, name)?;
-                    Ok(Some(match value {
-                        Literal::Long(n) => Long(*n),
-                        Literal::String(s) => Text(s.clone()),
-                        Literal::Int(n) if field.ty == Type::Boolean => Bool(*n != 0),
-                        Literal::Int(n) => Int(*n),
-                    }))
-                } else {
-                    Ok(None)
+                },
+                _ => return Ok(None),
+            };
+            if let Some((owner, field)) = self.find_field(owner, name)?
+                && field.flags & (STATIC | FINAL) == STATIC | FINAL
+                && let Some(value) = field.constant.get()
+            {
+                if matches!(expr, Expr::Name(_)) {
+                    self.check_forward_read(field)?;
                 }
+                self.access(owner, field.flags, name)?;
+                Ok(Some(match value {
+                    Literal::Long(n) => Long(*n),
+                    Literal::String(s) => Text(s.clone()),
+                    Literal::Int(n) if field.ty == Type::Boolean => Bool(*n != 0),
+                    Literal::Int(n) => Int(*n),
+                }))
+            } else {
+                Ok(None)
             }
-            _ => Ok(None),
-        }
+        })
     }
 
     pub(super) fn add(&mut self, left: &Expr, right: &Expr) -> Result<Type> {

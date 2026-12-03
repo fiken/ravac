@@ -55,17 +55,22 @@ impl Parser<'_> {
         if self.take("false") {
             return Ok(Value::Bool(false));
         }
-        if self.peek().starts_with('"')
+        if self.peek() == "-"
+            || self.peek() == "("
+            || self.peek().starts_with('"')
             || self
                 .peek()
                 .as_bytes()
                 .first()
                 .is_some_and(u8::is_ascii_digit)
         {
-            return match self.expr(0)? {
-                Expr::String(s) => Ok(Value::String(s)),
-                Expr::Int(i) => Ok(Value::Int(i)),
-                _ => Err("unsupported annotation constant".into()),
+            use crate::constant::{Constant, evaluate};
+            return match evaluate(&self.expr(0)?, &|_| Ok(None))? {
+                Some(Constant::Text(s)) => Ok(Value::String(s)),
+                Some(Constant::Int(i)) => Ok(Value::Int(i)),
+                Some(Constant::Long(i)) => Ok(Value::Long(i)),
+                Some(Constant::Bool(b)) => Ok(Value::Bool(b)),
+                None => Err("unsupported annotation constant".into()),
             };
         }
         if let Some(ty) = self.class_literal()? {

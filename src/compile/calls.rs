@@ -119,22 +119,15 @@ impl<'a> Context<'a, '_> {
         let mut code = vec![];
         for (index, arg) in args.iter().enumerate() {
             let ty = if matches!(arg, Expr::MethodReference(..) | Expr::Lambda(_)) {
-                if !actual.is_empty() {
-                    for method in methods.iter_mut() {
-                        if method
-                            .params
-                            .get(index)
-                            .is_some_and(|param| *param == method.method.params[index].1)
-                            && let Some(target) = generics::callback_context(
-                                self,
-                                method,
-                                receiver_type,
-                                &actual,
-                                arg,
-                            )
-                        {
-                            method.params[index] = target;
-                        }
+                for method in methods.iter_mut() {
+                    if method
+                        .params
+                        .get(index)
+                        .is_some_and(|param| *param == method.method.params[index].1)
+                        && let Some(target) =
+                            generics::callback_context(self, method, receiver_type, &actual, arg)
+                    {
+                        method.params[index] = target;
                     }
                 }
                 let mut targets = Vec::new();
@@ -197,7 +190,9 @@ impl<'a> Context<'a, '_> {
         for method in methods.iter_mut() {
             if let Some((params, result)) =
                 generics::from_arguments(self.classes, method.owner, receiver_type, method, &actual)
-                && method.result == method.ret
+                && (method.result == method.ret
+                    || assignable(self.classes, &result, &method.result)?
+                        && self.compatible(&actual, &params, true)?)
             {
                 method.params = params;
                 method.result = result;

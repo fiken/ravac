@@ -36,6 +36,7 @@ pub enum Value {
     String(String),
     Bool(bool),
     Int(i32),
+    Long(i64),
     Member(Option<String>, String),
     Class(String),
     Array(Vec<Value>),

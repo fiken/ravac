@@ -1934,6 +1934,8 @@ fn source_annotation_defaults_match_javac_through_reflection() {
             @Retention(RetentionPolicy.SOURCE) @interface Meta { String value(); }
             String value();
             int max() default Integer.MAX_VALUE;
+            long[] limits() default {1024 * 1024 * 1024, -4L, Integer.MAX_VALUE};
+            String label() default "value " + (2 + 3);
             Mode mode() default Mode.SECOND;
             Meta meta() default @Meta("nested");
             Class<? extends Number>[] types() default { Integer.class };
@@ -1955,6 +1957,8 @@ fn source_annotation_defaults_match_javac_through_reflection() {
         class Client { public static void main(String[] args) throws Exception {
             Tag t = Annotated.class.getField("value").getAnnotation(Tag.class);
             System.out.println(t.value() + " " + t.mode() + " " + t.meta().value() + " " + t.max());
+            if (!java.util.Arrays.equals(t.limits(), new long[]{1073741824L, -4L, 2147483647L}) ||
+                !t.label().equals("value 5")) throw new AssertionError();
             System.out.println(t.types()[0].getName());
             System.out.println(Tag.class.getMethod("types").getGenericReturnType().getTypeName());
         } }"#,
@@ -2204,6 +2208,8 @@ fn guarded_patterns_and_unboxed_method_references_match_javac() {
 #[test]
 fn annotations_on_nested_types_match_javac_reflection() {
     let w = Workspace::new("nested-type-annotations");
+    let external = w.0.join("Outer.java");
+    fs::write(&external, "class Outer { class Inner {} }").unwrap();
     let tag = w.0.join("Tag.java");
     let model = w.0.join("Model.java");
     let probe = w.0.join("Probe.java");
@@ -2220,6 +2226,10 @@ fn annotations_on_nested_types_match_javac_reflection() {
         abstract class Model<@Tag(1) T extends @Tag(2) Runnable>
             extends @Tag(3) Object implements Comparable<@Tag(4) String> {
             byte @Tag(5) [] @Tag(6) [] bytes;
+            java.util.Map.@Tag(17) Entry<String, Integer> entry;
+            java.util.Map.@Tag(17) Entry<String, Integer> entries @Tag(18) [];
+            Outer.@Tag(19) Inner child;
+            java.lang.@Tag(20) String text;
             List<@Tag(7) ? extends @Tag(8) String @Tag(9) []> field;
             abstract <@Tag(10) U extends @Tag(11) Object>
                 List<@Tag(12) U> get(List<@Tag(13) String> a, String @Tag(14) [] b @Tag(15) [])
@@ -2256,6 +2266,8 @@ fn annotations_on_nested_types_match_javac_reflection() {
                 print(m.getAnnotatedReturnType());
                 for (var a : m.getAnnotatedParameterTypes()) print(a);
                 print(m.getAnnotatedExceptionTypes()[0]);
+                for (String field : new String[]{"entry", "entries", "child", "text"})
+                    print(c.getDeclaredField(field).getAnnotatedType());
             }
         }"#,
     )
@@ -2266,7 +2278,16 @@ fn annotations_on_nested_types_match_javac_reflection() {
     ] {
         let out = w.0.join(name);
         fs::create_dir(&out).unwrap();
-        success(compiler.arg("-d").arg(&out).arg(&model).arg(&tag));
+        success(jdk("javac").arg("-d").arg(&out).arg(&external));
+        success(
+            compiler
+                .arg("-cp")
+                .arg(&out)
+                .arg("-d")
+                .arg(&out)
+                .arg(&model)
+                .arg(&tag),
+        );
         success(
             jdk("javac")
                 .arg("-cp")
@@ -2282,7 +2303,7 @@ fn annotations_on_nested_types_match_javac_reflection() {
                 .arg("Probe"),
         );
         assert_eq!(
-            result.stdout, b"1 2 3 4 5 6 7 9 8 10 11 12 13 15 14 16 ",
+            result.stdout, b"1 2 3 4 5 6 7 9 8 10 11 12 13 15 14 16 17 18 17 19 20 ",
             "{name}"
         );
     }
@@ -2723,4 +2744,26 @@ fn inherited_constants_and_branching_varargs_match_javac() {
             }
         }"#;
     assert_eq!(compare_program("inherited-varargs", src), b"keyAB\nkey3\n");
+}
+
+#[test]
+fn stream_flat_map_infers_nested_results_and_typed_parameters() {
+    let src = r#"package demo;
+        import java.util.*;
+        import java.util.stream.*;
+        class Main {
+            int first = 4, second = first + 2;
+            String label;
+            public static void main(String[] args) {
+                Main m = new Main();
+                m.label = m.second + (m.first < m.second ? "x" : "y");
+                List<String> texts = List.of("bbbb", "a");
+                List<Integer> sizes = texts.stream()
+                    .flatMap(s -> List.of(s.length()).stream()).toList();
+                System.out.println(m.label);
+                System.out.println(sizes.get(1).intValue());
+                System.out.println(texts.stream().min(Comparator.comparing((String s) -> s.length())).get());
+            }
+        }"#;
+    assert_eq!(compare_program("flat-map-typed", src), b"6x\n1\na\n");
 }
