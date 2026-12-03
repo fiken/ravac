@@ -833,6 +833,12 @@ pub fn encode(
                     .anonymous
                     .as_ref()
                     .and_then(|a| a.enclosing_method.as_ref())
+                    .or_else(|| {
+                        class
+                            .local
+                            .as_ref()
+                            .and_then(|l| l.enclosing_method.as_ref())
+                    })
                     .map_or(0, |(name, desc)| pool.member(owner, name, desc).1);
                 u2(&mut enclosing, method);
                 attribute(&mut data, pool.utf("EnclosingMethod"), enclosing)?;
@@ -865,6 +871,10 @@ pub fn encode(
             if let Some(simple) = &nested.member_name {
                 u2(&mut entries, pool.class(nested.enclosing.as_ref().unwrap()));
                 u2(&mut entries, pool.utf(simple));
+                u2(&mut entries, nested.flags);
+            } else if let Some(local) = &nested.local {
+                u2(&mut entries, 0);
+                u2(&mut entries, pool.utf(&local.name));
                 u2(&mut entries, nested.flags);
             } else {
                 entries.extend([0; 6]);

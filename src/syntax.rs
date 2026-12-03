@@ -191,7 +191,13 @@ pub struct Capture {
     pub used: std::cell::Cell<bool>,
 }
 
+pub struct LocalClass {
+    pub name: String,
+    pub enclosing_method: Option<(String, String)>,
+}
+
 pub struct Class {
+    pub local: Option<LocalClass>,
     pub sealing: Sealing,
     pub anonymous: Option<Box<Anonymous>>,
     pub components: Option<Vec<RecordComponent>>,
@@ -235,6 +241,7 @@ pub struct Imports {
     static_wildcards: Vec<String>,
     packages: Vec<String>,
     lexical_owners: Vec<String>,
+    local_types: Vec<(String, String)>,
 }
 
 pub fn statically_importable(flags: u16, declaring: &str, package: &str) -> bool {
@@ -266,6 +273,14 @@ impl Imports {
                 return Ok(found);
             }
             return Self::binary_name(name, lookup);
+        }
+        if let Some((_, binary)) = self
+            .local_types
+            .iter()
+            .rev()
+            .find(|(simple, _)| simple == name)
+        {
+            return Ok(binary.clone());
         }
         for owner in self.lexical_owners.iter().rev() {
             if let Some(member) = (lookup.member)(owner, name)? {
@@ -542,6 +557,7 @@ pub enum Expr {
     Long(i64),
     EnumNew(Vec<Expr>),
     ClassLiteral(Type),
+    LocalQualifier(String, String),
     ReferenceCast(Type, Box<Expr>),
     Boolean(bool),
     Int(i32),
@@ -903,7 +919,7 @@ impl<'a> Source<'a> {
             if let Some(owner) = owner {
                 parser.imports.lexical_owners.push(owner.clone());
             }
-            if let Ok(header) = parser.type_header(owner.as_deref(), 0, vec![]) {
+            if let Ok(header) = parser.type_header(owner.as_deref(), None, 0, vec![]) {
                 parents.insert(
                     decl.name.clone(),
                     header.parent.into_iter().chain(header.interfaces).collect(),
@@ -1184,6 +1200,7 @@ impl<'a> Parser<'a> {
                 return Err("invalid package declaration".into());
             }
             return Ok(vec![Class {
+                local: None,
                 sealing: Sealing::Open,
                 anonymous: None,
                 components: None,
@@ -1249,7 +1266,7 @@ impl<'a> Parser<'a> {
         annotations: Vec<Annotation>,
         sealing: Sealing,
     ) -> Result<Class> {
-        let mut class = self.type_header(owner, flags, annotations)?;
+        let mut class = self.type_header(owner, None, flags, annotations)?;
         self.permits_clause(&mut class, sealing)?;
         let simple = class
             .member_name
@@ -1262,6 +1279,7 @@ impl<'a> Parser<'a> {
     fn type_header(
         &mut self,
         owner: Option<&str>,
+        binary: Option<String>,
         mut flags: u16,
         mut annotations: Vec<Annotation>,
     ) -> Result<Class> {
@@ -1294,10 +1312,10 @@ impl<'a> Parser<'a> {
             self.need("class")?;
         }
         let simple = self.name()?;
-        let name = match owner {
+        let name = binary.unwrap_or_else(|| match owner {
             Some(owner) => format!("{owner}${simple}"),
             None => format!("{}{simple}", self.package),
-        };
+        });
         self.imports.lexical_owners.push(name.clone());
         if definition.is_some() && self.peek() == "<" {
             return Err("annotation types cannot be generic".into());
@@ -1348,6 +1366,7 @@ impl<'a> Parser<'a> {
             }
         }
         Ok(Class {
+            local: None,
             sealing: Sealing::Open,
             anonymous: None,
             components,
@@ -1771,12 +1790,69 @@ impl<'a> Parser<'a> {
     }
     fn block(&mut self) -> Result<Vec<Stmt>> {
         self.need("{")?;
+        let scope = self.imports.local_types.len();
         let mut statements = vec![];
         while !self.take("}") {
-            statements.push(self.statement()?);
+            let flags = match self.peek() {
+                "final" => FINAL,
+                "abstract" => ABSTRACT,
+                _ => 0,
+            };
+            if self.words[self.pos + usize::from(flags != 0)].1 == "class" {
+                self.pos += usize::from(flags != 0);
+                self.local_class(flags)?;
+            } else {
+                statements.push(self.statement()?);
+            }
         }
+        self.imports.local_types.truncate(scope);
         Ok(statements)
     }
+    fn local_class(&mut self, flags: u16) -> Result<()> {
+        let simple = self.words[self.pos + 1].1.to_owned();
+        let host = self
+            .imports
+            .lexical_owners
+            .last()
+            .ok_or("missing enclosing class")?
+            .clone();
+        if self
+            .imports
+            .local_types
+            .iter()
+            .any(|(name, _)| name == &simple)
+        {
+            return Err(format!("duplicate local class {simple}"));
+        }
+        let ordinal = 1 + self
+            .generated
+            .iter()
+            .filter(|c| {
+                c.enclosing.as_ref() == Some(&host)
+                    && c.local.as_ref().is_some_and(|l| l.name == simple)
+            })
+            .count();
+        let binary = format!("{host}${ordinal}{simple}");
+        self.imports
+            .local_types
+            .push((simple.clone(), binary.clone()));
+        let imports = self.imports.clone();
+        let variables = self.type_variables.clone();
+        let enclosing_method = self.enclosing_method.take();
+        let mut class = self.type_header(Some(&host), Some(binary), flags, vec![])?;
+        class.member_name = None;
+        class.local = Some(LocalClass {
+            name: simple.clone(),
+            enclosing_method: enclosing_method.clone(),
+        });
+        let class = self.members(class, &simple)?;
+        self.generated.push(class);
+        self.enclosing_method = enclosing_method;
+        self.type_variables = variables;
+        self.imports = imports;
+        Ok(())
+    }
+
     fn arm(&mut self) -> Result<Vec<Stmt>> {
         if self.peek() == "{" {
             return self.block();
@@ -2279,7 +2355,7 @@ impl<'a> Parser<'a> {
                     let ordinal = self
                         .generated
                         .iter()
-                        .filter(|c| c.enclosing.as_ref() == Some(&host) && c.member_name.is_none())
+                        .filter(|c| c.enclosing.as_ref() == Some(&host) && c.anonymous.is_some())
                         .count()
                         + 1;
                     let nested = format!("{host}${ordinal}");
@@ -2290,6 +2366,7 @@ impl<'a> Parser<'a> {
                     };
                     let enclosing_method = self.enclosing_method.take();
                     let class = Class {
+                        local: None,
                         sealing: Sealing::Open,
                         anonymous: Some(Box::new(Anonymous {
                             diamond,
@@ -2353,7 +2430,18 @@ impl<'a> Parser<'a> {
                 Expr::Call(None, name, self.args()?, None)
             } else {
                 self.variable_use(&name);
-                Expr::Name(name)
+                if matches!(self.peek(), "." | "::")
+                    && let Some((_, binary)) = self
+                        .imports
+                        .local_types
+                        .iter()
+                        .rev()
+                        .find(|(simple, _)| simple == &name)
+                {
+                    Expr::LocalQualifier(name, binary.clone())
+                } else {
+                    Expr::Name(name)
+                }
             }
         };
         loop {
@@ -2367,7 +2455,7 @@ impl<'a> Parser<'a> {
                 break;
             }
             if self.take("this") {
-                let Expr::Name(name) = expr else {
+                let (Expr::Name(name) | Expr::LocalQualifier(name, _)) = expr else {
                     return Err("expected an enclosing type name before .this".into());
                 };
                 expr = Expr::EnclosingThis(self.qualified(&name)?);

@@ -704,12 +704,16 @@ impl<'a, 'p> Context<'a, 'p> {
             components.push(name.as_str());
             root = parent;
         }
-        let Expr::Name(first) = root else {
+        let (Expr::Name(first) | Expr::LocalQualifier(first, _)) = root else {
             return Ok(None);
         };
         if self.bound_name(first)? {
             return Ok(None);
         }
+        let first = match root {
+            Expr::LocalQualifier(_, binary) => binary,
+            _ => first,
+        };
         if components.is_empty() {
             return self.named_class(first).map(Some);
         }
@@ -1407,7 +1411,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.load_lexical_this(self.classes.get(name)?)?;
                 Ok(Type::Object(name.clone()))
             }
-            Expr::Name(name) => {
+            Expr::Name(name) | Expr::LocalQualifier(name, _) => {
                 if self.finals.unassigned.contains(name) {
                     return Err(format!("local {name} may be uninitialized"));
                 }

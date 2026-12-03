@@ -3305,6 +3305,36 @@ fn anonymous_constructors_forward_overloads_varargs_and_captures() {
 }
 
 #[test]
+fn local_classes_have_block_scope_and_enclosing_method_metadata() {
+    let src = r#"package demo;
+        import java.util.function.IntFunction;
+        class Main {
+            static class Item { static int number() { return 9; } }
+            static void run() {
+                {
+                    final class Item {
+                        private int n;
+                        Item(int n) { this.n = n; }
+                        static int number() { return 3; }
+                    }
+                    IntFunction<Item> make = Item::new;
+                    System.out.println(make.apply(Item.number()).n);
+                    System.out.println(Item.class.getSimpleName());
+                    System.out.println(Item.class.getEnclosingMethod().getName());
+                    System.out.println(Item.class.isLocalClass());
+                }
+                { class Item { static int number() { return 7; } } System.out.println(Item.number()); }
+                System.out.println(Item.number());
+            }
+            public static void main(String[] args) { run(); }
+        }"#;
+    assert_eq!(
+        compare_program("block-local-classes", src),
+        b"3\nItem\nrun\ntrue\n7\n9\n"
+    );
+}
+
+#[test]
 fn anonymous_supertype_retains_lexical_type_variables() {
     let src = r#"package demo;
         class Main {

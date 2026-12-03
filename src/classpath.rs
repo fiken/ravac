@@ -592,6 +592,7 @@ fn decode(bytes: &[u8], expected: &str) -> Result<Class> {
         .collect::<Result<_>>()?;
     let mut class = Class {
         sealing: crate::syntax::Sealing::Open,
+        local: None,
         anonymous: None,
         components: None,
         member_name: None,
