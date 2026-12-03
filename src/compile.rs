@@ -772,6 +772,61 @@ impl<'a, 'p> Context<'a, 'p> {
     fn call(&mut self, receiver: Option<&Expr>, name: &str, args: &[Expr]) -> Result<Type> {
         self.target_call(receiver, name, args, None, None)
     }
+    fn branch_parameter_types(
+        &self,
+        owner: &'a Class,
+        receiver_type: Option<&Type>,
+        candidates: &mut [calls::Candidate<'a>],
+        args: &[Expr],
+    ) -> Result<Vec<Type>> {
+        if candidates
+            .iter()
+            .all(|m| m.flags & VARARGS == 0 && m.params == candidates[0].params)
+        {
+            Ok(candidates[0].params.clone())
+        } else {
+            let mut pool = Pool::default();
+            let mut probe = self.type_probe(&mut pool);
+            let mut names = vec![];
+            let mut actual = vec![];
+            for arg in args {
+                let ty = probe.expr(arg)?;
+                probe.code = Code::default();
+                let name = format!("<overload:{}>", probe.locals.len());
+                probe.declare(&name, &ty)?;
+                actual.push(ty);
+                names.push(Expr::Name(name));
+            }
+            let (selected, _) = probe.select(owner, receiver_type, candidates, &names)?;
+            let mut params = selected.params.clone();
+            if selected.flags & VARARGS != 0
+                && (params.len() != args.len() || !self.compatible(&actual, &params, true)?)
+            {
+                let Some(Type::Array(element)) = params.pop() else {
+                    return Err("invalid varargs descriptor".into());
+                };
+                params.resize(args.len(), *element);
+            }
+            Ok(params)
+        }
+    }
+
+    fn save_call_arguments(
+        &mut self,
+        args: &[Expr],
+        parameter_types: &[Type],
+    ) -> Result<Vec<Expr>> {
+        let mut names = vec![];
+        for (arg, ty) in args.iter().zip(parameter_types) {
+            self.checked_expr(arg, ty)?;
+            let name = format!("<call-arg:{}>", self.locals.len());
+            let slot = self.declare(&name, ty)?;
+            self.code.store(slot, ty)?;
+            names.push(Expr::Name(name));
+        }
+        Ok(names)
+    }
+
     fn target_call(
         &mut self,
         receiver: Option<&Expr>,
@@ -917,42 +972,9 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         let scope = self.locals.len();
         let saved;
-        let parameter_types = if args.iter().any(Expr::branches) {
-            if candidates
-                .iter()
-                .all(|m| m.flags & VARARGS == 0 && m.params == candidates[0].params)
-            {
-                Some(candidates[0].params.clone())
-            } else {
-                let mut pool = Pool::default();
-                let mut probe = self.type_probe(&mut pool);
-                let mut names = vec![];
-                let mut actual = vec![];
-                for arg in args {
-                    let ty = probe.expr(arg)?;
-                    probe.code = Code::default();
-                    let name = format!("<overload:{}>", probe.locals.len());
-                    probe.declare(&name, &ty)?;
-                    actual.push(ty);
-                    names.push(Expr::Name(name));
-                }
-                let (selected, _) =
-                    probe.select(owner, receiver_type.as_ref(), &mut candidates, &names)?;
-                let mut params = selected.params.clone();
-                if selected.flags & VARARGS != 0
-                    && (params.len() != args.len() || !self.compatible(&actual, &params, true)?)
-                {
-                    let Some(Type::Array(element)) = params.pop() else {
-                        return Err("invalid varargs descriptor".into());
-                    };
-                    params.resize(args.len(), *element);
-                }
-                Some(params)
-            }
-        } else {
-            None
-        };
-        let args = if let Some(parameter_types) = parameter_types {
+        let args = if args.iter().any(Expr::branches) {
+            let parameter_types =
+                self.branch_parameter_types(owner, receiver_type.as_ref(), &mut candidates, args)?;
             let receiver = if is_static {
                 None
             } else {
@@ -963,18 +985,10 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.code.store(slot, &ty)?;
                 Some((slot, ty))
             };
-            let mut names = vec![];
-            for (arg, ty) in args.iter().zip(&parameter_types) {
-                self.checked_expr(arg, ty)?;
-                let name = format!("<call-arg:{}>", self.locals.len());
-                let slot = self.declare(&name, ty)?;
-                self.code.store(slot, ty)?;
-                names.push(Expr::Name(name));
-            }
+            saved = self.save_call_arguments(args, &parameter_types)?;
             if let Some((slot, ty)) = receiver {
                 self.code.load(slot, &ty)?;
             }
-            saved = names;
             saved.as_slice()
         } else {
             args
@@ -1047,9 +1061,25 @@ impl<'a, 'p> Context<'a, 'p> {
             None => None,
         };
         let mut candidates = self.candidates(owner, receiver, "<init>", args.len())?;
+        let scope = self.locals.len();
+        let allocation = self.code.position();
         self.code.indexed(0xbb, self.pool.class(&owner.name), 1);
+        let saved;
+        let args = if args.iter().any(Expr::branches) {
+            let params = self.branch_parameter_types(owner, receiver, &mut candidates, args)?;
+            let ty = Type::Object(owner.name.clone());
+            let slot = self.declare(&format!("<new:{scope}>"), &ty)?;
+            self.code.store(slot, &ty)?;
+            saved = self.save_call_arguments(args, &params)?;
+            self.code.load(slot, &ty)?;
+            self.code.mark_uninitialized_local(scope, allocation);
+            saved.as_slice()
+        } else {
+            args
+        };
         self.code.op(0x59, 1);
         let (method, actual) = self.select(owner, receiver, &mut candidates, args)?;
+        self.locals.truncate(scope);
         let index = self
             .pool
             .method(&owner.name, "<init>", &method.descriptor());

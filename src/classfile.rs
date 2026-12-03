@@ -227,6 +227,7 @@ impl Pool {
 
 struct Frame {
     locals: Vec<Type>,
+    uninitialized: Vec<(usize, usize)>,
     exception: Option<String>,
 }
 
@@ -438,9 +439,15 @@ impl Code {
             })
             .or_insert(Frame {
                 locals,
+                uninitialized: vec![],
                 exception: None,
             });
         pos
+    }
+    pub fn mark_uninitialized_local(&mut self, local: usize, allocation: usize) {
+        for (_, frame) in self.frames.range_mut((allocation + 1)..) {
+            frame.uninitialized.push((local, allocation));
+        }
     }
     pub fn empty_stack(&self) -> bool {
         self.depth == 0
@@ -496,7 +503,15 @@ impl Code {
             let mut table = vec![];
             count(&mut table, self.frames.len())?;
             let mut next = 0;
-            for (offset, Frame { locals, exception }) in self.frames {
+            for (
+                offset,
+                Frame {
+                    locals,
+                    uninitialized,
+                    exception,
+                },
+            ) in self.frames
+            {
                 table.push(255);
                 count(&mut table, offset - next)?;
                 next = offset + 1;
@@ -504,6 +519,13 @@ impl Code {
                 for (index, ty) in locals.into_iter().enumerate() {
                     if index == 0 && offset < self.initialized_this_at {
                         table.push(6);
+                        continue;
+                    }
+                    if let Some((_, allocation)) =
+                        uninitialized.iter().find(|(local, _)| *local == index)
+                    {
+                        table.push(8);
+                        count(&mut table, *allocation)?;
                         continue;
                     }
                     match ty {

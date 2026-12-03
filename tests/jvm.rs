@@ -2914,3 +2914,34 @@ fn nested_varargs_infer_array_elements_before_typing_lambda() {
         }"#;
     assert_eq!(compare_program("generic-array-lambda", src), b"FIRST\n");
 }
+
+#[test]
+fn constructor_branches_preserve_initialization_and_unboxing_order() {
+    let src = r#"package demo;
+        class Main {
+            static class Part {
+                static { System.out.println("part"); }
+                int value;
+                Part(int value) { this.value = value; }
+            }
+            static class Pair {
+                static { System.out.println("pair"); }
+                long sum;
+                Pair(int a, int b) { sum = a + b; }
+            }
+            static int second() { System.out.println("second"); return 3; }
+            static long build(long n, Integer boxed) {
+                return new Pair(new Part(n > 0 ? boxed : 1).value, second()).sum;
+            }
+            public static void main(String[] args) {
+                try { build(1L, null); }
+                catch (NullPointerException e) { System.out.println("null"); }
+                long value = build(0L, null);
+                System.out.println(value);
+            }
+        }"#;
+    assert_eq!(
+        compare_program("constructor-branches", src),
+        b"pair\npart\nnull\nsecond\n4\n"
+    );
+}
