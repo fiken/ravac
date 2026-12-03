@@ -63,9 +63,11 @@ Adapteren sender jtregs kildefiler, kildesøkestier og kompilatorflagg til ravac
 
 Resultatmappen inneholder `report/html/report.html`, `report/text/summary.txt`, en `.jtr` per test i `work/`, adapterens kallogg `calls.jsonl` og `summary.json`. Jtreg returnerer en feilkode når testsuiten har avvik.
 
-Den 3. desember 2026 registrerte jtreg 3 756 tester mot ravac `075e386`. 1 832 bestod, 1 406 fikk `Failed` og 518 fikk `Error`. Alle de 1 766 som bestod med `62efb22`, bestod igjen. Av testene som feilet, hadde 744 avvik fra forventet diagnostikk. De 518 med `Error` fordelte seg på 509 kommandolinjefeil og ni merket `@ignore`. Adapteren registrerte ravac-kall for 3 747 tester. [Maskinlesbart resultat](openjdk-21-javac.json)
+Den 3. desember 2026 registrerte jtreg 3 756 tester mot ravac `fb3207b`. 1 875 bestod, 1 362 fikk `Failed` og 519 fikk `Error`. Alle de 1 832 som bestod med `075e386`, bestod igjen. 742 tester hadde avvik fra forventet diagnostikk. De 519 med `Error` fordelte seg på 510 kommandolinjefeil og ni merket `@ignore`. Adapteren registrerte ravac-kall for 3 747 tester. [Maskinlesbart resultat](openjdk-21-javac.json)
 
-66 flere tester bestod etter rettinger i feltoppslag, metodekall, metodereferanser og konstruktørkall med `super`. Av disse var 36 dokumentasjonstester. Ravac kan nå kompilere den felles hjelpeklassen `DocCommentTester`, som bruker JDK-ens kompilator-API til å lese dokumentasjonskommentarene.
+36 av de 38 testene som før stoppet i `ComboTestHelper`, bestod. Ravac kompilerer hjelpeklassen og testprogrammene. Testene bruker JDK-ens kompilator-API når de selv kompilerer genererte eksempler. `DiamondAndInnerClassTest` stopper fortsatt ved `-Xlint:all`. `TestInvokeDynamic` stopper ved en enumkonstant med egen klassekropp.
+
+I `075e386` bestod 66 flere tester enn i `62efb22` etter rettinger i feltoppslag, metodekall, metodereferanser og konstruktørkall med `super`. Av disse var 36 dokumentasjonstester som bruker hjelpeklassen `DocCommentTester`.
 
 ### Kompileringstid med `62efb22`
 
