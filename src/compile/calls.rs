@@ -201,10 +201,13 @@ impl<'a> Context<'a, '_> {
             } else if let Expr::Call(receiver, name, nested, types) = arg {
                 let context = |m: &Candidate<'a>| {
                     let param = m.params.get(index)?;
-                    if matches!(param, Type::Parameterized(..)) {
+                    if matches!(param, Type::Parameterized(..))
+                        && (m.explicit || *param != m.method.params[index].1)
+                    {
                         return Some(param.clone());
                     }
                     generics::input_context(self.classes, m.owner, receiver_type, m, index)
+                        .or_else(|| Some(param.clone()))
                         .filter(|t| matches!(t, Type::Parameterized(..)))
                 };
                 let expected = context(&methods[0])

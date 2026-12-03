@@ -2896,3 +2896,21 @@ fn conditional_array_index_evaluates_receiver_once_before_index() {
         b"array\n-1\narray\n0\n27\n"
     );
 }
+
+#[test]
+fn nested_varargs_infer_array_elements_before_typing_lambda() {
+    let src = r#"package demo;
+        import java.util.*;
+        import java.util.function.Function;
+        class Main {
+            enum Account { FIRST, SECOND }
+            static <A,B> B first(Iterable<A> items, Function<? super A,? extends B> f) {
+                return f.apply(items.iterator().next());
+            }
+            public static void main(String[] args) {
+                String name = first(Arrays.asList(Account.values()), account -> account.name());
+                System.out.println(name);
+            }
+        }"#;
+    assert_eq!(compare_program("generic-array-lambda", src), b"FIRST\n");
+}
