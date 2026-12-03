@@ -34,6 +34,13 @@ pub(super) fn unboxed(ty: &Type) -> Option<Type> {
 pub(super) fn unchecked_conversion(classes: &Classes<'_>, from: &Type, to: &Type) -> Result<bool> {
     match (from, to) {
         (Type::Array(a), Type::Array(b)) => unchecked_conversion(classes, a, b),
+        (_, Type::Member(_, inner)) if !to.reifiable() => {
+            let name = inner.class_name().ok_or("expected member class")?;
+            Ok(matches!(
+                generics::as_super(classes, from, &name)?,
+                Some(Type::Object(_))
+            ))
+        }
         (_, Type::Parameterized(name, args)) if args.iter().any(|t| *t != Type::Wildcard) => {
             Ok(matches!(
                 generics::as_super(classes, from, name)?,

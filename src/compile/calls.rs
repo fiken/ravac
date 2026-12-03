@@ -542,7 +542,7 @@ impl<'a> Context<'a, '_> {
         }
         Ok(targets)
     }
-    fn argument_evidence(&self, expr: &Expr, types: &mut Vec<Type>) {
+    pub(super) fn argument_evidence(&self, expr: &Expr, types: &mut Vec<Type>) {
         if let Expr::Conditional(_, yes, no, _) = expr {
             self.argument_evidence(yes, types);
             self.argument_evidence(no, types);

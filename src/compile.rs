@@ -149,6 +149,7 @@ fn subtype_check(
                 Some(Type::Member(owner, member)) => {
                     subtype(&owner, outer)? && subtype(&member, inner)?
                 }
+                Some(Type::Object(_)) => wanted.reifiable(),
                 _ => false,
             })
         }
@@ -1049,6 +1050,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 if matches!(ty, Type::Array(_)) && name == "length" {
                     return Ok(Member::ArrayLength);
                 }
+                let ty = generics::capture_conversion(self.classes, ty, expr);
                 let owner = self.object(ty.clone())?;
                 receiver_type = Some(ty);
                 (owner, false, true)
@@ -1657,6 +1659,15 @@ impl<'a, 'p> Context<'a, 'p> {
             _ => Type::Object(binary.clone()),
         };
         let diamond = types == Some(&[]);
+        if types.is_none()
+            && matches!(parent, Some(Type::Parameterized(..) | Type::Member(..)))
+            && inner
+                .signature
+                .as_deref()
+                .is_some_and(|s| s.starts_with('<'))
+        {
+            return Err(format!("missing type arguments for member class {binary}"));
+        }
         let qualified = match parent {
             Some(t @ (Type::Parameterized(..) | Type::Member(..))) => {
                 let leaf = match target {
@@ -1712,6 +1723,12 @@ impl<'a, 'p> Context<'a, 'p> {
                 }) =>
             {
                 target
+            }
+            Type::Member(..)
+                if target.is_none()
+                    && generics::needs_diamond(self.classes.get(&name)?, Some(owner)) =>
+            {
+                None
             }
             Type::Parameterized(..) | Type::Member(..) => {
                 check_type(owner, self.classes)?;

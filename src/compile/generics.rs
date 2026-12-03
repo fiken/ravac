@@ -2,36 +2,48 @@ use super::*;
 
 use crate::signature::{Bindings, formals, ty};
 
-fn formal_bindings<'a>(parameters: &[(&'a str, Vec<&str>)], args: &[Type]) -> Bindings<'a> {
-    parameters
-        .iter()
-        .map(|(name, _)| *name)
-        .zip(args.iter().cloned())
-        .collect()
+fn bind_formals<'a>(vars: &mut Bindings<'a>, parameters: &[(&'a str, Vec<&str>)], args: &[Type]) {
+    vars.extend(
+        parameters
+            .iter()
+            .map(|(name, _)| *name)
+            .zip(args.iter().cloned()),
+    );
 }
 
 pub(super) fn capture_conversion(classes: &Classes<'_>, mut actual: Type, expr: &Expr) -> Type {
-    if let Type::Capture(c) = &mut actual
+    capture_arguments(classes, &mut actual, expr, None);
+    actual
+}
+
+fn capture_arguments(
+    classes: &Classes<'_>,
+    actual: &mut Type,
+    expr: &Expr,
+    enclosing: Option<&Type>,
+) {
+    if let Type::Capture(c) = actual
         && let Type::Parameterized(_, args) = &c.upper
         && args
             .iter()
             .any(|t| matches!(t, Type::Wildcard | Type::Extends(_) | Type::Super(_)))
     {
-        c.upper = capture_conversion(classes, c.upper.clone(), expr);
-        return actual;
+        capture_arguments(classes, &mut c.upper, expr, None);
+        return;
     }
-    if let Type::Member(_, inner) = &mut actual {
-        **inner = capture_conversion(classes, (**inner).clone(), expr);
-        return actual;
+    if let Type::Member(outer, inner) = actual {
+        capture_arguments(classes, outer, expr, None);
+        capture_arguments(classes, inner, expr, Some(outer));
+        return;
     }
-    let Type::Parameterized(name, args) = &mut actual else {
-        return actual;
+    let Type::Parameterized(name, args) = actual else {
+        return;
     };
     if !args
         .iter()
         .any(|t| matches!(t, Type::Wildcard | Type::Extends(_) | Type::Super(_)))
     {
-        return actual;
+        return;
     }
     let parameters = classes
         .get(name)
@@ -40,14 +52,20 @@ pub(super) fn capture_conversion(classes: &Classes<'_>, mut actual: Type, expr: 
         .and_then(formals)
         .map(|(parameters, _)| parameters)
         .unwrap_or_default();
-    let bindings = formal_bindings(&parameters, args);
+    let mut vars = enclosing
+        .and_then(|outer| {
+            let class = classes.get(&outer.class_name()?).ok()?;
+            bindings(classes, class, outer).ok()
+        })
+        .unwrap_or_default();
+    bind_formals(&mut vars, &parameters, args);
     let mut dependent = Vec::new();
     for (index, arg) in args.iter_mut().enumerate() {
         if !matches!(arg, Type::Wildcard | Type::Extends(_) | Type::Super(_)) {
             continue;
         }
         let bounds = parameters.get(index).map_or(&[][..], |p| p.1.as_slice());
-        let upper = capture_upper(classes, arg, bounds, &bindings);
+        let upper = capture_upper(classes, arg, bounds, &vars);
         if bounds.iter().any(|sig| sig.contains('T')) {
             dependent.push((index, bounds));
         }
@@ -60,14 +78,13 @@ pub(super) fn capture_conversion(classes: &Classes<'_>, mut actual: Type, expr: 
         }));
     }
     if !dependent.is_empty() {
-        let captures = formal_bindings(&parameters, args);
+        bind_formals(&mut vars, &parameters, args);
         for (index, bounds) in dependent {
             if let Type::Capture(c) = &mut args[index] {
-                c.upper = capture_upper(classes, &c.wildcard, bounds, &captures);
+                c.upper = capture_upper(classes, &c.wildcard, bounds, &vars);
             }
         }
     }
-    actual
 }
 
 fn capture_upper(
@@ -106,7 +123,7 @@ pub(super) fn bindings<'a>(
     if let Type::Parameterized(_, args) = actual
         && let Some((parameters, _)) = class.signature.as_deref().and_then(formals)
     {
-        vars.extend(formal_bindings(&parameters, args));
+        bind_formals(&mut vars, &parameters, args);
         for ((name, bounds), arg) in parameters.iter().zip(args) {
             if *arg == Type::Wildcard
                 && let Some(bound) = bounds.first().filter(|b| **b != "Ljava/lang/Object;")
@@ -129,7 +146,8 @@ pub(super) fn wildcard_upper(
     let class = classes.get(owner).ok()?;
     let (parameters, _) = formals(class.signature.as_deref()?)?;
     let bounds = &parameters.get(index)?.1;
-    let vars = formal_bindings(&parameters, args);
+    let mut vars = Bindings::new();
+    bind_formals(&mut vars, &parameters, args);
     Some(Type::from_bounds(
         bounds
             .iter()
@@ -1048,6 +1066,19 @@ pub(super) fn argument_context(
                     vars.insert(name, inferred.resolve(ctx.classes)?);
                 }
             }
+        } else if !expanded && args.len() > 1 {
+            let shared: Vec<_> = missing
+                .iter()
+                .filter_map(|(name, marker)| {
+                    params
+                        .iter()
+                        .any(|p| p.signature().contains(&marker.signature()))
+                        .then_some(**name)
+                })
+                .collect();
+            if !shared.is_empty() {
+                bind_later_inputs(ctx, method, prefix.len(), args, inputs, &shared, &mut vars)?;
+            }
         }
     }
     for (name, marker) in missing {
@@ -1069,6 +1100,73 @@ pub(super) fn argument_context(
     check_bounds(ctx.classes, &formals, &vars, true)?;
     let target = ty(&mut inputs, &vars)?;
     Some(if expanded { target.array_of(1) } else { target })
+}
+
+fn bind_later_inputs<'a>(
+    ctx: &Context<'_, '_>,
+    method: &Method,
+    prefix: usize,
+    args: &[Expr],
+    mut tail: &'a str,
+    shared: &[&'a str],
+    vars: &mut Bindings<'a>,
+) -> Option<()> {
+    let mut inferred = vars.clone();
+    for name in shared {
+        inferred.remove(name);
+    }
+    let variables: Vec<_> = shared.iter().map(|name| format!("T{name};")).collect();
+    let fixed = method.params.len() - usize::from(method.flags & VARARGS != 0);
+    ty(&mut tail, vars)?;
+    let mut lower = HashMap::new();
+    for (i, argument) in args.iter().enumerate().skip(1) {
+        let vararg = method.flags & VARARGS != 0 && prefix + i >= fixed;
+        let formal = tail;
+        let mut next = tail;
+        ty(&mut next, vars)?;
+        let parameter = &formal[..formal.len() - next.len()];
+        if !vararg {
+            tail = next;
+        }
+        if !variables.iter().any(|v| parameter.contains(v)) {
+            continue;
+        }
+        let mut evidence = vec![];
+        ctx.argument_evidence(argument, &mut evidence);
+        for actual in evidence {
+            if !vararg
+                || prefix + args.len() == method.params.len() && matches!(actual, Type::Array(_))
+            {
+                let fixed = infer_argument(
+                    ctx.classes,
+                    &mut &*parameter,
+                    &actual,
+                    &mut inferred,
+                    Some(&mut lower),
+                );
+                if !vararg || fixed.is_some() {
+                    continue;
+                }
+            }
+            let mut element = parameter.strip_prefix('[')?;
+            infer_argument(
+                ctx.classes,
+                &mut element,
+                &actual,
+                &mut inferred,
+                Some(&mut lower),
+            );
+        }
+    }
+    for name in shared {
+        if let Some(value) = inferred
+            .remove(name)
+            .or_else(|| common_reference_type(ctx.classes, lower.get(name)?))
+        {
+            vars.insert(name, value);
+        }
+    }
+    Some(())
 }
 
 pub(super) fn input_context(

@@ -334,6 +334,33 @@ fn constructor_references_infer_owner_arguments_from_sam_parameters() {
 }
 
 #[test]
+fn lambda_inputs_use_later_fixed_and_varargs_arguments() {
+    let source = r#"package demo;
+        import java.util.function.*;
+        class Main {
+            static class Builder<X> {
+                X value;
+                Builder(X value) { this.value = value; }
+                <D> void set(BiConsumer<X, D> setter, D... values) {
+                    for (D next : values) setter.accept(value, next);
+                }
+            }
+            int length;
+            static <D> void fixed(Consumer<D> c, D value) { c.accept(value); }
+            public static void main(String[] args) {
+                Main m = new Main();
+                Builder<Main> b = new Builder<>(m);
+                b.set((x, word) -> x.length += word.length(), "a", "bc");
+                b.set((x, word) -> x.length += word.length(), new String[]{"xyz"});
+                b.set((x, array) -> x.length += array.length, new int[]{1, 2});
+                fixed(s -> System.out.println(s.length()), "abcd");
+                System.out.println(m.length);
+            }
+        }"#;
+    assert_eq!(compare_program("later-lambda-input", source), b"4\n8\n");
+}
+
+#[test]
 fn wildcard_receivers_preserve_generic_array_results() {
     compare_program(
         "wildcard-receiver-array",
@@ -342,6 +369,18 @@ fn wildcard_receivers_preserve_generic_array_results() {
         import java.util.stream.*;
         class Main {
             enum Flag { ON, OFF }
+            static class Box<T extends CharSequence> { T[] values; }
+            static class Outer<T extends CharSequence> {
+                class Inner<D extends T> { T[] outerValues; D[] innerValues; }
+            }
+            static void nestedLengths(Outer<?>.Inner<?> inner) {
+                for (CharSequence value : inner.outerValues) System.out.println(value.length());
+                for (CharSequence value : inner.innerValues) System.out.println(value.length());
+            }
+            static void printLengths(Box<?> box) {
+                for (CharSequence value : box.values) System.out.println(value.length());
+            }
+            static void replace(Box<? super String> box) { box.values[0] = "xyz"; }
             interface Path<S extends CharSequence> { S read(); }
             static <S extends CharSequence> S get(Path<S> path) { return path.read(); }
             static void lengths(List<? extends Path<?>> paths) {
@@ -366,22 +405,29 @@ fn wildcard_receivers_preserve_generic_array_results() {
                 System.out.println(clean(List.of("abc")));
                 Path<String> path = () -> "abcd";
                 lengths(List.of(path));
+                Box<String> box = new Box<>();
+                box.values = new String[]{"a", "bb"};
+                replace(box);
+                printLengths(box);
+                Outer<String> outer = new Outer<>();
+                Outer<String>.Inner<String> inner = outer.new Inner<String>();
+                inner.outerValues = box.values;
+                inner.innerValues = new String[]{"nested"};
+                nestedLengths(inner);
             }
         }"#,
     );
     let w = Workspace::new("distinct-receiver-captures");
     let file = w.0.join("Invalid.java");
-    fs::write(&file, "import java.util.*; class Invalid { void copy(List<?> xs, List<?> ys) { xs.add(ys.get(0)); } }").unwrap();
-    for mut cmd in [jdk("javac"), Command::new(env!("CARGO_BIN_EXE_ravac"))] {
-        assert!(
-            !cmd.arg("-d")
-                .arg(&w.0)
-                .arg(&file)
-                .output()
-                .unwrap()
-                .status
-                .success()
-        );
+    for source in [
+        "import java.util.*; class Invalid { void copy(List<?> xs, List<?> ys) { xs.add(ys.get(0)); } }",
+        "class Invalid<T> { T[] xs; void copy(Invalid<?> a, Invalid<?> b) { a.xs[0] = b.xs[0]; } }",
+    ] {
+        fs::write(&file, source).unwrap();
+        for mut compiler in [jdk("javac"), Command::new(env!("CARGO_BIN_EXE_ravac"))] {
+            let result = compiler.arg("-d").arg(&w.0).arg(&file).output().unwrap();
+            assert!(!result.status.success(), "{source}");
+        }
     }
 }
 
@@ -5804,32 +5850,37 @@ fn raw_constructors_use_erased_parameter_types() {
             static class Child extends Box {
                 Child(List<?> values) { super(values); }
             }
+            static class Outer<X> {
+                class Part<T> {
+                    int size;
+                    Part(List<T> values) { size = values.size(); }
+                }
+                Part<String> part(List<?> values) { return new Part(values); }
+            }
             public static void main(String[] args) {
                 List<?> values = List.of("x", "y");
                 System.out.println(new Box(values).kind);
                 System.out.println(new Child(values).kind);
                 System.out.println(new Box(Set.of(1)) {}.kind);
                 System.out.println(new Box<>(List.of(3)).kind);
+                System.out.println(new Outer<Integer>().part(values).size);
             }
         }"#;
     assert_eq!(
         compare_program("raw-constructors", source),
-        b"list2\nlist2\nset1\nlist1\n"
+        b"list2\nlist2\nset1\nlist1\n2\n"
     );
     let w = Workspace::new("parameterized-constructor");
     let file = w.0.join("Bad.java");
-    fs::write(&file, "import java.util.*; class Bad<T> { Bad(List<T> xs) {} static Object fail(List<?> xs) { return new Bad<String>(xs); } }").unwrap();
-    for mut compiler in [jdk("javac"), Command::new(env!("CARGO_BIN_EXE_ravac"))] {
-        assert!(
-            !compiler
-                .arg("-d")
-                .arg(&w.0)
-                .arg(&file)
-                .output()
-                .unwrap()
-                .status
-                .success()
-        );
+    for source in [
+        "import java.util.*; class Bad<T> { Bad(List<T> xs) {} static Object fail(List<?> xs) { return new Bad<String>(xs); } }",
+        "class Bad<T> { class Inner<U> {} Object f(Bad<String> b) { return b.new Inner(); } }",
+    ] {
+        fs::write(&file, source).unwrap();
+        for mut compiler in [jdk("javac"), Command::new(env!("CARGO_BIN_EXE_ravac"))] {
+            let result = compiler.arg("-d").arg(&w.0).arg(&file).output().unwrap();
+            assert!(!result.status.success(), "{source}");
+        }
     }
 }
 
