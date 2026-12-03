@@ -63,7 +63,13 @@ Adapteren sender jtregs kildefiler, kildesøkestier og kompilatorflagg til ravac
 
 Resultatmappen inneholder `report/html/report.html`, `report/text/summary.txt`, en `.jtr` per test i `work/`, adapterens kallogg `calls.jsonl` og `summary.json`. Jtreg returnerer en feilkode når testsuiten har avvik.
 
-Den 3. desember 2026 kjørte jtreg 3 756 tester med ravac `3ba7468`. 2 501 bestod, 934 fikk `Failed` og 321 fikk `Error`. Adapteren registrerte ravac-kall for 3 732 tester, hvorav 2 486 bestod. 548 tester hadde avvik fra forventet diagnostikk, 312 stoppet med kommandolinjefeil og ni var merket `@ignore`. [Maskinlesbart resultat](openjdk-21-javac.json)
+Den 3. desember 2026 kjørte jtreg 3 756 tester med ravac `e09d298`. 2 511 bestod, 924 fikk `Failed` og 321 fikk `Error`. Adapteren registrerte ravac-kall for 3 732 tester, hvorav 2 496 bestod. 541 tester hadde avvik fra forventet diagnostikk, 312 stoppet med kommandolinjefeil og ni var merket `@ignore`. [Maskinlesbart resultat](openjdk-21-javac.json)
+
+Alle de 2 501 som bestod med `3ba7468`, bestod igjen. Tre tidligere avviste programmer kompilerer og kjører, blant dem `UncommonParamNames`. Sju negative tester får forventet diagnostikk for ulovlige tegn, tegnliteraler og tekstblokker.
+
+JVM-refleksjon ga identiske navn for 2 735 Unicode-felt kompilert med ravac og javac 21. En klient kunne også bruke et bibliotek bygget av den andre kompilatoren i begge retninger. For 87 tegnliteraler, strenger og tekstblokker ga 85 samme utfall og 79 identisk diagnostikk eller suksess. Ravac avviser fortsatt uparrede UTF-16-surrogater i strenger og tekstblokker. Ved linjeskift i en uavsluttet streng kan javac rapportere en ekstra syntaksfeil.
+
+Med `3ba7468` bestod 2 501 tester, 934 fikk `Failed` og 321 fikk `Error`.
 
 Fire tester som stoppet på `-encoding`, består nå. `TextBlockLang` og `T6306137` kompilerer og kjører. `TestFilerConstraints` fullfører annotasjonsbehandlingen med ISO-8859-1. `Unmappable` får forventet diagnostikk for en ugyldig ASCII-byte. Alle de 2 497 som bestod med `cdaac02`, bestod igjen.
 
