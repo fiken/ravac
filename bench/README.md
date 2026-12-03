@@ -63,7 +63,13 @@ Adapteren sender jtregs kildefiler, kildesøkestier og kompilatorflagg til ravac
 
 Resultatmappen inneholder `report/html/report.html`, `report/text/summary.txt`, en `.jtr` per test i `work/`, adapterens kallogg `calls.jsonl` og `summary.json`. Jtreg returnerer en feilkode når testsuiten har avvik.
 
-Den 3. desember 2026 kjørte jtreg 3 756 tester med ravac `cb66a1a`. 2 468 bestod, 946 fikk `Failed` og 342 fikk `Error`. Adapteren registrerte ravac-kall for 3 732 tester. 552 tester hadde avvik fra forventet diagnostikk, 333 stoppet med kommandolinjefeil og ni var merket `@ignore`. [Maskinlesbart resultat](openjdk-21-javac.json)
+Den 3. desember 2026 kjørte jtreg 3 756 tester med ravac `ea16871`. 2 487 bestod, 944 fikk `Failed` og 325 fikk `Error`. Adapteren registrerte ravac-kall for 3 733 tester. 552 tester hadde avvik fra forventet diagnostikk, 316 stoppet med kommandolinjefeil og ni var merket `@ignore`. [Maskinlesbart resultat](openjdk-21-javac.json)
+
+Alle de 2 468 som bestod med `cb66a1a`, bestod igjen. 17 tester som stoppet på `-Xlint:serial`, består nå. Det gjelder blant annet alle 13 i `warnings/Serial`. `T6500343b` kompilerer og kjører på JVM-en med betingede konstantuttrykk som `case`-verdier. `CastInCaseLabel` godtar typekonvertering til `String` i en `case`.
+
+Ravac ga samme diagnostikk som javac 21 for 228 varianter av serialiseringsdeklarasjoner. For ytterligere 160 statiske felt viste `javap` samme konstantverdi eller fravær av konstantverdi. En egen JVM-test verifiserte at en klient kompilert med javac kunne bruke ravacs konstant etter at bibliotekklassen ble fjernet. Et gjenstående avvik er at en `double serialVersionUID` initialisert med `1.5 * 3.0` får en ekstra advarsel om manglende konstantverdi.
+
+Med `cb66a1a` bestod 2 468 tester, 946 fikk `Failed` og 342 fikk `Error`.
 
 Alle de 2 451 som bestod med `0e53fbe`, bestod igjen. Seks ugyldige programmer som tidligere kompilerte, får nå forventet avslag. Ti tester får riktig diagnostikk, og ett gyldig program med `finally` kompilerer. Testene dekker blant annet flere unntakstyper i samme `catch`, implisitt ressurslukking og kontrollerte unntak i lambdauttrykk.
 
