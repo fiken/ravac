@@ -63,9 +63,11 @@ Adapteren sender jtregs kildefiler, kildesøkestier og kompilatorflagg til ravac
 
 Resultatmappen inneholder `report/html/report.html`, `report/text/summary.txt`, en `.jtr` per test i `work/`, adapterens kallogg `calls.jsonl` og `summary.json`. Jtreg returnerer en feilkode når testsuiten har avvik.
 
-Den 3. desember 2026 kjørte jtreg 3 756 tester mot ravac `e49a9d4`. 2 021 bestod, 1 216 fikk `Failed` og 519 fikk `Error`. Alle de 2 002 som bestod med `981565d`, bestod igjen. 704 tester hadde avvik fra forventet diagnostikk. De 519 med `Error` fordelte seg på 510 kommandolinjefeil og ni merket `@ignore`. [Maskinlesbart resultat](openjdk-21-javac.json)
+Den 3. desember 2026 kjørte jtreg 3 756 tester med ravac `bb4a110`. 2 033 bestod, 1 217 fikk `Failed` og 506 fikk `Error`. Alle de 2 021 som bestod med `e49a9d4`, bestod igjen. 706 tester hadde avvik fra forventet diagnostikk. Blant de 506 med `Error` var det 497 kommandolinjefeil og ni tester merket `@ignore`. [Maskinlesbart resultat](openjdk-21-javac.json)
 
-Av de 19 nye som bestod, var fem gyldige programmer og 14 negative tester. JVM-en kjørte `Test255` med alle 255 dimensjoner i én `multianewarray`-instruksjon. Testene `ArrayDims1` til `ArrayDims5` fikk forventet resultat. Ravac støtter også dimensjoner etter metodens parameterliste og avviser statiske medlemsklasser valgt gjennom en parameterisert type. `lambda/MethodReference64` har fortsatt avvik i diagnostikken for konstruktørreferanser.
+Ti av de 13 testene med `-Xlint:rawtypes` består. Tre feiler fortsatt ved behandling av funksjonelle grensesnitt eller nøstede klasser. To andre lambdatester, `T8023558a` og `T8023558c`, består nå også.
+
+Med `e49a9d4` bestod 19 flere tester enn med `981565d`, fem gyldige programmer og 14 negative tester. JVM-en kjørte `Test255` med alle 255 dimensjoner i én `multianewarray`-instruksjon. Testene `ArrayDims1` til `ArrayDims5` fikk forventet resultat. Ravac støtter også dimensjoner etter metodens parameterliste og avviser statiske medlemsklasser valgt gjennom en parameterisert type. `lambda/MethodReference64` har fortsatt avvik i diagnostikken for konstruktørreferanser.
 
 Med `981565d` bestod 27 flere tester enn med `d54ecb5`. Tre var gyldige programmer som ravac tidligere avviste. De øvrige 24 fikk forventet diagnostikk for uinitialiserte variabler og ulovlige tildelinger. En egen JVM-test verifiserer tildeling av to `final`-felt når en konstruktør returnerer gjennom nøstede `finally`-blokker. Ravac avviser fortsatt de lovlige løkkene i `T4720379` og `T4720751`, og godtar en lesing av et uinitialisert felt i en anonym klasse i `T4725725`.
 
