@@ -273,7 +273,7 @@ impl<'a> Context<'a, '_> {
         formal: &Type,
         variable: &Type,
     ) -> Option<Type> {
-        let (_, params, result) = self.functional_signature(formal).ok()?;
+        let (sam, params, result) = self.functional_signature(formal).ok()?;
         if !result.signature().contains(&variable.signature())
             || params.iter().any(|t| t.signature().contains('#'))
         {
@@ -283,6 +283,7 @@ impl<'a> Context<'a, '_> {
         let mut probe = self.type_probe(&mut pool);
         let output = match arg {
             Expr::Lambda(lambda) => {
+                probe.catches.clone_from(&sam.exceptions);
                 if lambda.params.len() != params.len() {
                     return None;
                 }

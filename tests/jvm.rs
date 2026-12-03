@@ -1432,6 +1432,26 @@ fn lambdas_use_lexical_fields_and_capture_initialized_locals() {
 }
 
 #[test]
+fn checked_lambda_infers_boxed_result_for_chained_call() {
+    let source = r#"package demo;
+        import java.io.IOException;
+        import java.util.List;
+        interface Reader<T> { T read(int n) throws IOException; }
+        class Main {
+            static long readValue(int n) throws IOException { return n + 2L; }
+            static <T> List<T> query(int n, Reader<T> reader) {
+                try { return List.of(reader.read(n)); }
+                catch (IOException e) { throw new IllegalStateException(e); }
+            }
+            public static void main(String[] args) {
+                long result = query(5, n -> readValue(n)).getFirst();
+                System.out.println(result);
+            }
+        }"#;
+    assert_eq!(compare_program("checked-lambda-result", source), b"7\n");
+}
+
+#[test]
 fn infer_stream_types_across_callbacks_and_specialize_thrown_exceptions() {
     let src = r#"package demo;
         import java.util.function.IntFunction;
