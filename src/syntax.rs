@@ -819,6 +819,26 @@ impl<'a> Parser<'a> {
         }
         end
     }
+    fn class_literal(&mut self) -> Result<Option<Type>> {
+        let mut end = self.end_of_name();
+        while matches!(self.words.get(end..end + 2), Some([(_, "["), (_, "]")])) {
+            end += 2;
+        }
+        if !matches!(self.words.get(end..end + 2), Some([(_, "."), (_, "class")])) {
+            return Ok(None);
+        }
+        let ty = if self.take("void") {
+            Type::Void
+        } else {
+            self.ty()?
+        };
+        if matches!(ty, Type::Variable(..)) {
+            return Err("type variables have no class literal".into());
+        }
+        self.need(".")?;
+        self.need("class")?;
+        Ok(Some(ty))
+    }
     fn type_name(&mut self) -> Result<String> {
         let end = self.end_of_name();
         let mut name = self.name()?;
@@ -1937,14 +1957,7 @@ impl<'a> Parser<'a> {
                     Expr::New(name, args, diamond)
                 }
             }
-        } else if self
-            .words
-            .get(self.pos + 1..self.pos + 3)
-            .is_some_and(|words| words[0].1 == "[" && words[1].1 == "]")
-        {
-            let ty = self.ty()?;
-            self.need(".")?;
-            self.need("class")?;
+        } else if let Some(ty) = self.class_literal()? {
             Expr::ClassLiteral(ty)
         } else if self.take("super") {
             Expr::Super
@@ -1984,13 +1997,6 @@ impl<'a> Parser<'a> {
                     return Err("expected an enclosing type name before .this".into());
                 };
                 expr = Expr::EnclosingThis(self.qualified(&name)?);
-                continue;
-            }
-            if self.take("class") {
-                let Expr::Name(name) = expr else {
-                    return Err("expected type name before .class".into());
-                };
-                expr = Expr::ClassLiteral(Type::Object(self.qualified(&name)?));
                 continue;
             }
             let name = self.name()?;

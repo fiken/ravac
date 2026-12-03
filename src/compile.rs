@@ -1003,15 +1003,25 @@ impl<'a, 'p> Context<'a, 'p> {
                 Ok(ty.clone())
             }
             Expr::ClassLiteral(ty) => {
-                let name = match ty {
-                    Type::Object(name) | Type::Array(name) => name,
-                    _ => return Err("unsupported class literal".into()),
-                };
                 check_type(ty, self.classes)?;
-                self.code.indexed(0x13, self.pool.class(name), 1);
+                let argument = if let Type::Object(name) | Type::Array(name) = ty {
+                    self.code.indexed(0x13, self.pool.class(name), 1);
+                    ty.clone()
+                } else {
+                    let wrapper = if *ty == Type::Void {
+                        "java/lang/Void"
+                    } else {
+                        conversions::wrapper(ty)
+                            .ok_or("unsupported class literal")?
+                            .0
+                    };
+                    let field = self.pool.field(wrapper, "TYPE", "Ljava/lang/Class;");
+                    self.code.indexed(0xb2, field, 1);
+                    Type::Object(wrapper.into())
+                };
                 Ok(Type::Parameterized(
                     "java/lang/Class".into(),
-                    vec![ty.clone()],
+                    vec![argument],
                 ))
             }
             Expr::ReferenceCast(ty, value) if ty.numeric() => {

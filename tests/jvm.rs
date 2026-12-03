@@ -2383,3 +2383,26 @@ fn boxed_operands_preserve_identity_and_unbox_before_the_next_operand() {
         b"false\ntrue\ntrue\n800\n-393\n-400\ntrue\nnull!\n1\n"
     );
 }
+
+#[test]
+fn qualified_and_primitive_class_literals_match_javac() {
+    let src = r#"package demo;
+        import java.lang.annotation.*;
+        class Main {
+            @Retention(RetentionPolicy.RUNTIME) @interface Token { Class<?>[] value(); }
+            @Token({ int.class, void.class, java.util.Map.Entry[][].class })
+            static int field;
+            public static void main(String[] args) throws Exception {
+                Class<Integer> n = int.class;
+                Class<Void> v = void.class;
+                System.out.println(n.getName() + " " + v.getName());
+                System.out.println(java.time.Instant.class.getName());
+                System.out.println(java.util.Map.Entry[][].class.getName());
+                Token annotation = Main.class.getDeclaredField("field").getAnnotation(Token.class);
+                for (Class<?> type : annotation.value()) {
+                    System.out.println(type.getName());
+                }
+            }
+        }"#;
+    assert_eq!(compare_program("class-tokens", src), b"int void\njava.time.Instant\n[[Ljava.util.Map$Entry;\nint\nvoid\n[[Ljava.util.Map$Entry;\n");
+}

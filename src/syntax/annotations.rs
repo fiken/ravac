@@ -68,11 +68,11 @@ impl Parser<'_> {
                 _ => Err("unsupported annotation constant".into()),
             };
         }
+        if let Some(ty) = self.class_literal()? {
+            return Ok(Value::Class(ty.descriptor()));
+        }
         let mut name = self.name()?;
         while self.take(".") {
-            if self.take("class") {
-                return Ok(Value::Class(format!("L{};", self.qualified(&name)?)));
-            }
             let member = self.name()?;
             if self.peek() != "." {
                 return Ok(Value::Member(Some(self.qualified(&name)?), member));
