@@ -1157,23 +1157,45 @@ impl<'a, 'p> Context<'a, 'p> {
             components.push(name.as_str());
             root = parent;
         }
-        let (Expr::Name(first, _) | Expr::LocalQualifier(first, _)) = root else {
+        let (Expr::Name(first, _) | Expr::LocalQualifier(first, ..)) = root else {
             return Ok(None);
         };
         if self.bound_name(first)? {
             return Ok(None);
         }
         let first = match root {
-            Expr::LocalQualifier(_, binary) => binary,
+            Expr::LocalQualifier(_, binary, _) => binary,
             _ => first,
         };
-        if components.is_empty() {
-            return self.named_class(first).map(Some);
+        let owner = if components.is_empty() {
+            Some(self.named_class(first)?)
+        } else {
+            components.push(first);
+            components.reverse();
+            let binary = self.type_name(&components.join("/"))?;
+            self.classes.find(&binary)?
+        };
+        if owner.is_some() {
+            self.mark_qualifier(base);
         }
-        components.push(first);
-        components.reverse();
-        let binary = self.type_name(&components.join("/"))?;
-        self.classes.find(&binary)
+        Ok(owner)
+    }
+    fn mark_qualifier(&self, mut base: &Expr) {
+        if !self.probing_types
+            && let Some(source) = &self.class.source
+            && !source.name_parens.is_empty()
+        {
+            loop {
+                if let Some(group) = base
+                    .member_offset()
+                    .and_then(|p| source.name_parens.get(&p))
+                {
+                    group.used_as_type.set(true);
+                }
+                let Expr::Field(parent, ..) = base else { break };
+                base = parent;
+            }
+        }
     }
     fn field_access(
         &mut self,
@@ -2185,7 +2207,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.load_lexical_this(self.classes.get(name)?)?;
                 Ok(Type::Object(name.clone()))
             }
-            Expr::Name(name, _) | Expr::LocalQualifier(name, _) => {
+            Expr::Name(name, _) | Expr::LocalQualifier(name, ..) => {
                 if self.initializing.as_ref() == Some(name) {
                     return Err(format!("local '{name}' used in its initializer"));
                 }
@@ -3294,24 +3316,11 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.branch_to(BranchTarget::Continue(index), self.finals.clone())?;
                 return Ok(false);
             }
-            Stmt::Eval(expr) => {
-                if !matches!(
-                    expr,
-                    Expr::Call(..)
-                        | Expr::Anonymous(..)
-                        | Expr::New(..)
-                        | Expr::MemberNew(..)
-                        | Expr::Increment(..)
-                        | Expr::Compound(..)
-                ) {
-                    return Err("expected method call, constructor call or assignment".into());
-                }
-                match self.expr(expr)?.width() {
-                    1 => self.code.op(0x57, -1),
-                    2 => self.code.op(0x58, -2),
-                    _ => {}
-                }
-            }
+            Stmt::Eval(expr) => match self.expr(expr)?.width() {
+                1 => self.code.op(0x57, -1),
+                2 => self.code.op(0x58, -2),
+                _ => {}
+            },
             Stmt::Return(value) => {
                 if self.initializer_block_before.is_some() {
                     return Err("return in instance initializer".into());

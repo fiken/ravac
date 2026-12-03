@@ -2345,6 +2345,82 @@ fn checked_lambda_infers_boxed_result_for_chained_call() {
 }
 
 #[test]
+fn statement_expressions_and_grouped_qualifiers_match_javac() {
+    let w = Workspace::new("statement-expressions");
+    let file = w.0.join("C.java");
+    for body in [
+        "(i = 2); ((m()));",
+        "for ((i++); b; (m())) {}",
+        "switch (i) { default -> i+2; }",
+        "Runnable r = () -> { 42; };",
+        "Runnable r = () -> (m());",
+        "(name): ;",
+        "i = b ? i = 1 : i = 2;",
+        "((Integer)).toString(42); (java.lang).System.out.println(i);",
+        "switch(i) { case (Integer).MAX_VALUE: break; }",
+        "(C).m();",
+    ] {
+        fs::write(
+            &file,
+            format!(
+                "class C {{ static int m() {{return 1;}} void f(int i, boolean b) {{\n{body}\n}} }}"
+            ),
+        )
+        .unwrap();
+        let compile = |mut c: Command| {
+            let out = c
+                .current_dir(&w.0)
+                .args(["-g:none", "-XDrawDiagnostics", "C.java"])
+                .output()
+                .unwrap();
+            assert_eq!(out.status.code(), Some(1), "{body}");
+            String::from_utf8(out.stderr).unwrap()
+        };
+        assert_eq!(
+            compile(Command::new(env!("CARGO_BIN_EXE_ravac"))),
+            compile(jdk("javac")),
+            "{body}"
+        );
+    }
+    fs::write(
+        &file,
+        "class C { static final int value = (Integer).MAX_VALUE; }",
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_ravac"))
+        .current_dir(&w.0)
+        .args(["-g:none", "C.java"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert!(!w.0.join("C.class").exists());
+}
+
+#[test]
+fn grouped_values_keep_side_effects_and_lambda_overload_selection() {
+    let src = r#"package demo;
+        class Main {
+            static int count;
+            interface Action { void run(); }
+            interface Value { int run(); }
+            static int apply(Action f) { f.run(); return -1; }
+            static int apply(Value f) { return f.run(); }
+            static Main receiver() { count++; return new Main(); }
+            int next() { return ++count; }
+            public static void main(String[] args) {
+                int i = 0;
+                for ((i) = 0; i < 2; (i)++) { (receiver()).next(); }
+                Main Integer = new Main();
+                System.out.println((Integer).next());
+                System.out.println(apply(() -> ((Integer).next())));
+                System.out.println(true ? i = 7 : (i = 8));
+                System.out.println(i);
+            }
+        }"#;
+    assert_eq!(compare_program("grouped-values", src), b"5\n6\n7\n7\n");
+}
+
+#[test]
 fn serial_lint_matches_javac_for_nested_classes_and_binary_parents() {
     let w = Workspace::new("serial-lint");
     fs::write(

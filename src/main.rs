@@ -348,6 +348,7 @@ fn compile_sources(
     let mut report = |file, offset, msg| diagnostics.push(located(file, offset, msg));
     let index_local = |class: &Class| libraries.index_local_parents(class);
     let mut source_checks = Vec::with_capacity(sources.len());
+    let mut grouped_names = vec![];
     for (i, source) in sources.into_iter().enumerate() {
         source_checks.push(syntax::SourceChecks::default());
         warnings.push(lint::SourceWarnings::new(lint.rawtypes, lint.serial));
@@ -367,8 +368,12 @@ fn compile_sources(
                 Ok(group)
             }) {
             Ok(mut group) => {
-                if binary.debug.source || binary.debug.lines {
+                if binary.debug.source
+                    || binary.debug.lines
+                    || !source_checks[i].name_parens.is_empty()
+                {
                     let source = std::rc::Rc::new(syntax::unicode::SourceInfo {
+                        name_parens: std::mem::take(&mut source_checks[i].name_parens),
                         file: binary.debug.source.then(|| {
                             path.file_name()
                                 .unwrap_or_default()
@@ -381,6 +386,9 @@ fn compile_sources(
                             vec![]
                         },
                     });
+                    if !source.name_parens.is_empty() {
+                        grouped_names.push((i, source.clone()));
+                    }
                     for class in &mut group {
                         class.source = Some(source.clone());
                     }
@@ -510,6 +518,26 @@ fn compile_sources(
     if binary.discovering() {
         return Ok(ExitCode::SUCCESS);
     }
+    let before_parens = diagnostics.len();
+    for (file, source) in grouped_names {
+        if file >= emit_count {
+            continue;
+        }
+        for (&name, group) in &source.name_parens {
+            if group.used_as_type.get() {
+                for &offset in &group.openings {
+                    let (_, _, message) = located(
+                        file,
+                        offset,
+                        crate::diagnostics::DeclarationError::ParenthesizedQualifier
+                            .message(draw_diagnostics),
+                    );
+                    diagnostics.push((file, name, message));
+                }
+            }
+        }
+    }
+    let has_paren_errors = diagnostics.len() != before_parens;
     let report = lint.report(&mut warnings, inputs, texts, &classes, draw_diagnostics);
     let count = report.warnings.len();
     lint.warning_count += count;
@@ -518,7 +546,7 @@ fn compile_sources(
     if count > 0 {
         diagnostics.extend(report.warnings);
     }
-    if count > 0 || has_bound_errors {
+    if count > 0 || has_bound_errors || has_paren_errors {
         diagnostics.sort_by_key(|(file, offset, _)| (*file, *offset));
     }
     for (_, _, message) in diagnostics {

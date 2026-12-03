@@ -85,16 +85,13 @@ impl Parser<'_> {
                     body.push(self.statement()?);
                 } else {
                     let offset = self.words[self.pos].0;
-                    let value = self.expr(0)?;
-                    self.need(";")?;
-                    body.push(
-                        if expression {
-                            Stmt::Yield(value)
-                        } else {
-                            Self::statement_expression(value)
-                        }
-                        .at(offset),
-                    );
+                    let stmt = if expression {
+                        Stmt::Yield(self.expr(0)?)
+                    } else {
+                        self.parse_statement_expression()?
+                    };
+                    self.end_statement();
+                    body.push(stmt.at(offset));
                 }
             } else {
                 self.need(":")?;

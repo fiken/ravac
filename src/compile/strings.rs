@@ -85,7 +85,11 @@ impl Context<'_, '_> {
                     n,
                 ),
                 Expr::Field(receiver, n, _) => match receiver.as_ref() {
-                    Expr::Name(base, _) if !self.bound_name(base)? => (self.named_class(base)?, n),
+                    Expr::Name(base, _) if !self.bound_name(base)? => {
+                        let owner = self.named_class(base)?;
+                        self.mark_qualifier(receiver);
+                        (owner, n)
+                    }
                     _ => return Ok(None),
                 },
                 _ => return Ok(None),

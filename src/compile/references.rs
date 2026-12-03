@@ -209,22 +209,21 @@ impl<'a> Context<'a, '_> {
         match &lambda.body {
             LambdaBody::Value(expr) => {
                 if result == Type::Void {
-                    if !matches!(
-                        expr.as_ref(),
-                        Expr::Call(..)
-                            | Expr::New(..)
-                            | Expr::MemberNew(..)
-                            | Expr::Anonymous(..)
-                            | Expr::Assign(..)
-                            | Expr::Compound(..)
-                            | Expr::Increment(..)
-                    ) {
-                        return Err("void lambda needs a statement expression".into());
-                    }
-                    match inner.expr(expr)?.width() {
-                        1 => inner.code.op(0x57, -1),
-                        2 => inner.code.op(0x58, -2),
-                        _ => {}
+                    if let Some(offset) = lambda.statement_error {
+                        if let Some(errors) = &mut inner.diagnostics {
+                            errors.push(BodyDiagnostic {
+                                offset,
+                                kind: BodyError::LambdaStatementExpected,
+                            });
+                        } else {
+                            return Err("void lambda needs a statement expression".into());
+                        }
+                    } else {
+                        match inner.expr(expr)?.width() {
+                            1 => inner.code.op(0x57, -1),
+                            2 => inner.code.op(0x58, -2),
+                            _ => {}
+                        }
                     }
                 } else {
                     inner.checked_assignment(expr, &result)?;
@@ -429,6 +428,9 @@ impl<'a> Context<'a, '_> {
                 }
                 match &lambda.body {
                     LambdaBody::Value(expr) if result == Type::Void => {
+                        if lambda.statement_error.is_some() {
+                            return None;
+                        }
                         probe.expr(expr).ok()?;
                     }
                     LambdaBody::Value(expr) => probe.checked_assignment(expr, &result).ok()?,

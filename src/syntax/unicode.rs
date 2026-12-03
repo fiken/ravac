@@ -5,7 +5,14 @@ pub(crate) struct Translated {
     original: Option<(String, Vec<(usize, usize)>)>,
 }
 
+#[derive(Default)]
+pub(crate) struct NameParens {
+    pub openings: Vec<usize>,
+    pub used_as_type: std::cell::Cell<bool>,
+}
+
 pub(crate) struct SourceInfo {
+    pub name_parens: std::collections::BTreeMap<usize, NameParens>,
     pub file: Option<String>,
     pub starts: Vec<usize>,
 }

@@ -804,6 +804,7 @@ pub enum LambdaBody {
 }
 
 pub struct Lambda {
+    pub statement_error: Option<usize>,
     pub body_offset: usize,
     pub parameter_annotations: Vec<Vec<Annotation>>,
     pub explicit_types: Vec<Type>,
@@ -908,7 +909,7 @@ pub enum Expr {
     Long(i64),
     EnumNew(AllocationArgs),
     ClassLiteral(Type),
-    LocalQualifier(String, String),
+    LocalQualifier(String, String, usize),
     TypeQualifier(Type),
     ReferenceCast(Type, Box<Expr>, usize, Box<[Annotation]>),
     Boolean(bool),
@@ -934,8 +935,29 @@ pub enum Expr {
 }
 
 impl Expr {
+    fn statement_expression(&self) -> bool {
+        matches!(
+            self,
+            Self::Assign(..)
+                | Self::Compound(..)
+                | Self::Increment(..)
+                | Self::Call(..)
+                | Self::New(..)
+                | Self::Anonymous(..)
+                | Self::MemberNew(..)
+        )
+    }
+
+    fn variable(&self) -> bool {
+        matches!(
+            self,
+            Self::Name(..) | Self::LocalQualifier(..) | Self::Field(..) | Self::Index(..)
+        )
+    }
+
     pub fn member_offset(&self) -> Option<usize> {
         match self {
+            Self::LocalQualifier(_, _, offset) => Some(*offset),
             Self::Name(_, offset) | Self::Field(_, _, offset) => *offset,
             _ => None,
         }
@@ -1153,6 +1175,7 @@ fn tokens(source: &str) -> Result<Vec<(usize, &str)>> {
 
 #[derive(Default)]
 pub struct SourceChecks {
+    pub name_parens: std::collections::BTreeMap<usize, unicode::NameParens>,
     pub duplicate_methods: Vec<(String, usize, usize)>,
     pub intersections: Vec<(usize, Vec<Type>, String)>,
     pub annotations: Vec<crate::annotation::UseSite>,
@@ -1167,6 +1190,7 @@ pub struct AnnotatedVariable {
 }
 
 struct Parser<'a> {
+    last_group: Option<(usize, usize)>,
     warnings: crate::lint::SourceWarnings,
     raw_argument_depth: usize,
     release: u8,
@@ -1286,6 +1310,7 @@ impl<'a> Source<'a> {
 
     fn parser<'b>(&'b self, lookup: &'b Lookup<'b>, index_local: &'b dyn Fn(&Class)) -> Parser<'b> {
         Parser {
+            last_group: None,
             warnings: Default::default(),
             raw_argument_depth: 0,
             release: self.release,
@@ -3059,15 +3084,15 @@ impl<'a> Parser<'a> {
                 return Ok(Stmt::Return(None));
             }
             let expr = self.located_expr()?;
-            self.need(";")?;
+            self.end_statement();
             return Ok(Stmt::Return(Some(expr)));
         }
         let stmt = if let Some(local) = self.local_declaration()? {
             self.local_declarations(local, false)?
         } else {
-            Self::statement_expression(self.expr(0)?)
+            self.parse_statement_expression()?
         };
-        self.need(";")?;
+        self.end_statement();
         Ok(stmt)
     }
     fn local_declaration_start(&self) -> bool {
@@ -3185,18 +3210,35 @@ impl<'a> Parser<'a> {
         let mut exprs = vec![];
         loop {
             let pos = self.words[self.pos].0;
-            exprs.push(Self::statement_expression(self.expr(0)?).at(pos));
+            exprs.push(self.parse_statement_expression()?.at(pos));
             if !self.take(",") {
                 return Ok(exprs);
             }
         }
     }
-    fn statement_expression(expr: Expr) -> Stmt {
-        match expr {
+    fn end_statement(&mut self) {
+        if !self.take(";") {
+            self.expected_after_token(DeclarationError::MissingSemicolon);
+            self.take(":");
+        }
+    }
+
+    fn parse_statement_expression(&mut self) -> Result<Stmt> {
+        let start = self.words[self.pos].0;
+        let mut offset = start;
+        let expr = self.expr_at(0, &mut offset)?;
+        let grouped = self.last_group == Some((start, self.pos));
+        if grouped || !(expr.statement_expression() || matches!(expr, Expr::SuperConstructor(..))) {
+            self.declaration_errors.push((
+                if grouped { start } else { offset },
+                DeclarationError::NotStatement,
+            ));
+        }
+        Ok(match expr {
             Expr::Assign(lhs, rhs) => Stmt::Assign(*lhs, *rhs),
             Expr::SuperConstructor(base, args) => Stmt::Super(Some(*base), args),
             other => Stmt::Eval(other),
-        }
+        })
     }
     fn array_initializer(
         &mut self,
@@ -3291,13 +3333,20 @@ impl<'a> Parser<'a> {
         self.need("->")?;
         self.lambda_names.push(HashSet::new());
         let body_offset = self.words[self.pos].0;
+        let mut statement_error = None;
         let body = if self.peek() == "{" {
             LambdaBody::Block(self.block()?)
         } else {
-            LambdaBody::Value(Box::new(self.expr(0)?))
+            let mut offset = body_offset;
+            let value = self.expr_at(0, &mut offset)?;
+            if !value.statement_expression() || self.last_group == Some((body_offset, self.pos)) {
+                statement_error = Some(offset);
+            }
+            LambdaBody::Value(Box::new(value))
         };
         let names = self.lambda_names.pop().unwrap();
         Ok(Expr::Lambda(Lambda {
+            statement_error,
             body_offset,
             parameter_annotations,
             explicit_types,
@@ -3341,6 +3390,13 @@ impl<'a> Parser<'a> {
         })
     }
 
+    fn require_variable(&mut self, expr: &Expr, offset: usize) {
+        if !expr.variable() {
+            self.declaration_errors
+                .push((offset, DeclarationError::ExpectedVariable));
+        }
+    }
+
     fn expr(&mut self, min: u8) -> Result<Expr> {
         self.expr_at(min, &mut 0)
     }
@@ -3355,8 +3411,12 @@ impl<'a> Parser<'a> {
     }
 
     fn expr_at(&mut self, min: u8, offset: &mut usize) -> Result<Expr> {
+        self.expression(min, offset, true)
+    }
+
+    fn expression(&mut self, min: u8, offset: &mut usize, assignment: bool) -> Result<Expr> {
         let start = self.words[self.pos].0;
-        *offset = self.words[self.pos].0;
+        *offset = start;
         if min == 0 && self.lambda_head() {
             return self.lambda();
         }
@@ -3372,7 +3432,10 @@ impl<'a> Parser<'a> {
             if !up {
                 self.need("--")?;
             }
-            Expr::Increment(Box::new(self.expr(11)?), up, true)
+            let mut operand_site = 0;
+            let operand = self.expr_at(11, &mut operand_site)?;
+            self.require_variable(&operand, operand_site);
+            Expr::Increment(Box::new(operand), up, true)
         } else if self.take("~") {
             Expr::Binary(
                 Box::new(self.expr(11)?),
@@ -3423,6 +3486,22 @@ impl<'a> Parser<'a> {
             } else {
                 let inside = self.expr_at(0, offset)?;
                 self.need(")")?;
+                self.last_group = Some((start, self.pos));
+                if matches!(
+                    inside,
+                    Expr::Name(..) | Expr::LocalQualifier(..) | Expr::Field(..)
+                ) && self.words[self.pos..]
+                    .iter()
+                    .find(|(_, t)| *t != ")")
+                    .is_some_and(|(_, t)| matches!(*t, "." | "::"))
+                {
+                    self.checks
+                        .name_parens
+                        .entry(*offset)
+                        .or_default()
+                        .openings
+                        .push(start);
+                }
                 inside
             }
         } else if self.peek().starts_with(['"', char::from(39)]) {
@@ -3534,7 +3613,7 @@ impl<'a> Parser<'a> {
                         .rev()
                         .find(|(simple, _)| simple == &name)
                 {
-                    Expr::LocalQualifier(name, binary.clone())
+                    Expr::LocalQualifier(name, binary.clone(), self.words[self.pos - 1].0)
                 } else {
                     Expr::Name(name, Some(self.words[self.pos - 1].0))
                 }
@@ -3580,7 +3659,7 @@ impl<'a> Parser<'a> {
                 continue;
             }
             if self.take("this") {
-                let (Expr::Name(name, _) | Expr::LocalQualifier(name, _)) = expr else {
+                let (Expr::Name(name, _) | Expr::LocalQualifier(name, ..)) = expr else {
                     return Err("expected an enclosing type name before .this".into());
                 };
                 self.variable_use("this");
@@ -3611,6 +3690,7 @@ impl<'a> Parser<'a> {
             };
         }
         if self.take("::") {
+            *offset = start;
             let name = if self.take("new") {
                 self.variable_use("this");
                 "<init>".into()
@@ -3620,6 +3700,7 @@ impl<'a> Parser<'a> {
             expr = Expr::MethodReference(Box::new(expr), name);
         }
         if matches!(self.peek(), "++" | "--") {
+            self.require_variable(&expr, *offset);
             *offset = self.words[self.pos].0;
             let up = self.take("++");
             if !up {
@@ -3645,6 +3726,8 @@ impl<'a> Parser<'a> {
             if precedence < min {
                 break;
             }
+            let left_offset = *offset;
+            let left_grouped = self.last_group == Some((start, self.pos));
             *offset = self.words[self.pos].0;
             self.pos += width;
             if op == "instanceof" {
@@ -3672,11 +3755,15 @@ impl<'a> Parser<'a> {
                 expr = Expr::InstanceOf(left, ty, binding, annotations.into_boxed_slice());
                 continue;
             }
+            let right_start = self.words[self.pos].0;
             let right = self.expr(precedence + 1)?;
             if op == "+"
+                && !left_grouped
+                && self.last_group != Some((right_start, self.pos))
                 && let (Expr::String(prefix), Expr::String(suffix)) = (&mut expr, &right)
             {
                 prefix.push_str(suffix);
+                *offset = left_offset;
                 continue;
             }
             let left = Box::new(expr);
@@ -3702,21 +3789,24 @@ impl<'a> Parser<'a> {
             expr = Expr::Conditional(
                 Box::new(expr),
                 Box::new(yes),
-                Box::new(self.expr(0)?),
+                Box::new(self.expression(0, &mut 0, false)?),
                 [start, yes_start, no_start],
             );
         }
         if min == 0
+            && assignment
             && let Some(op) = self
                 .peek()
                 .strip_suffix('=')
                 .and_then(BinaryOp::from_symbol)
         {
+            self.require_variable(&expr, *offset);
             *offset = self.words[self.pos].0;
             self.pos += 1;
             return Ok(Expr::Compound(Box::new(expr), op, Box::new(self.expr(0)?)));
         }
-        if min == 0 && self.take("=") {
+        if min == 0 && assignment && self.take("=") {
+            self.require_variable(&expr, *offset);
             *offset = self.words[self.pos - 1].0;
             if let Expr::Name(name, _) = &expr
                 && let Some((_, written)) =

@@ -39,6 +39,9 @@ impl NumberError {
 pub enum DeclarationError {
     Number(NumberError),
     MissingSemicolon,
+    NotStatement,
+    ParenthesizedQualifier,
+    ExpectedVariable,
     MissingIdentifier,
     MissingExpression,
     ArrayDimensions,
@@ -66,6 +69,18 @@ impl DeclarationError {
     pub fn message(&self, raw: bool) -> String {
         match (self, raw) {
             (Self::Number(e), _) => e.message(raw),
+            (Self::ParenthesizedQualifier, true) => {
+                "compiler.err.illegal.parenthesized.expression".into()
+            }
+            (Self::ParenthesizedQualifier, false) => {
+                "illegal parenthesized type or package name".into()
+            }
+            (Self::NotStatement, true) => "compiler.err.not.stmt".into(),
+            (Self::NotStatement, false) => "not a statement".into(),
+            (Self::ExpectedVariable, true) => {
+                "compiler.err.unexpected.type: kindname.variable, kindname.value".into()
+            }
+            (Self::ExpectedVariable, false) => "expected a variable, found a value".into(),
             (Self::MissingSemicolon, true) => "compiler.err.expected: ';'".into(),
             (Self::MissingSemicolon, false) => "expected ';'".into(),
             (Self::MissingIdentifier, true) => "compiler.err.expected: token.identifier".into(),
@@ -218,6 +233,7 @@ impl AssignmentError {
 }
 
 pub enum BodyError {
+    LambdaStatementExpected,
     Exception(String),
     MethodDeclaration(String),
     AmbiguousCall(String),
@@ -236,6 +252,9 @@ impl BodyDiagnostic {
                 return message.clone();
             }
             BodyError::Assignment(error, name) => return error.message(name, true),
+            BodyError::LambdaStatementExpected => {
+                return "compiler.err.prob.found.req: (compiler.misc.stat.expr.expected)".into();
+            }
             BodyError::EnumStaticReference => return "compiler.err.illegal.enum.static.ref".into(),
             BodyError::SelfReference => return "compiler.err.illegal.self.ref".into(),
             BodyError::TypeMismatch(from, to) => (from, to),
