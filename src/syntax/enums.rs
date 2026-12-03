@@ -136,6 +136,5 @@ pub(super) fn lower(
         own,
         Stmt::EnumValueOf,
     ));
-    class.signature = Some(format!("Ljava/lang/Enum<L{};>;", class.name));
     Ok(())
 }

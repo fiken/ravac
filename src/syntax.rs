@@ -1548,7 +1548,7 @@ impl<'a> Parser<'a> {
         let parent_type = if is_record {
             Type::Object("java/lang/Record".into())
         } else if is_enum {
-            Type::Object("java/lang/Enum".into())
+            Type::Parameterized("java/lang/Enum".into(), vec![Type::Object(name.clone())])
         } else if !is_interface && self.take("extends") {
             self.declared_type(&mut annotations, TypeTarget::Supertype(u16::MAX))?
         } else {

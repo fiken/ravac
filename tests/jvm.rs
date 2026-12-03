@@ -50,6 +50,32 @@ fn execute(classpath: &Path) -> Output {
 }
 
 #[test]
+fn javac_can_use_interfaces_implemented_by_a_ravac_enum() {
+    let w = Workspace::new("enum-interfaces");
+    let lib = w.0.join("Feature.java");
+    fs::write(&lib, "package demo; interface Named<T> { T label(); } interface Flag {} public enum Feature implements Named<String>, Flag { ON; public String label() { return name(); } }").unwrap();
+    let client = w.0.join("Main.java");
+    fs::write(&client, "package demo; class Main { static String label(Named<String> n, Flag f) { return n.label(); } public static void main(String[] args) { System.out.println(label(Feature.ON, Feature.ON)); System.out.println(Feature.class.getGenericInterfaces()[0].getTypeName()); } }").unwrap();
+    for (label, mut compiler) in [
+        ("reference", jdk("javac")),
+        ("ours", Command::new(env!("CARGO_BIN_EXE_ravac"))),
+    ] {
+        let out = w.0.join(label);
+        fs::create_dir(&out).unwrap();
+        success(compiler.arg("-d").arg(&out).arg(&lib));
+        success(
+            jdk("javac")
+                .arg("-cp")
+                .arg(&out)
+                .arg("-d")
+                .arg(&out)
+                .arg(&client),
+        );
+        assert_eq!(execute(&out).stdout, b"ON\ndemo.Named<java.lang.String>\n");
+    }
+}
+
+#[test]
 fn mutual_references_match_javac_on_the_jvm() {
     let workspace = Workspace::new("mutual");
     let ours = workspace.0.join("ravac");
