@@ -140,6 +140,76 @@ fn compare_program(name: &str, source: &str) -> Vec<u8> {
 }
 
 #[test]
+fn constructor_references_infer_owner_arguments_from_sam_parameters() {
+    compare_program(
+        "constructor-reference-owner",
+        r#"package demo;
+        import java.util.*;
+        record Row<T>(Map<T,String> cells) {}
+        class Main {
+            static <T> List<Row<T>> rows(List<Map<T,String>> maps) {
+                return maps.stream().map(Row::new).toList();
+            }
+            public static void main(String[] args) {
+                System.out.println(rows(List.of(Map.of(7, "seven"))).get(0).cells().get(7));
+            }
+        }"#,
+    );
+}
+
+#[test]
+fn wildcard_receivers_preserve_generic_array_results() {
+    compare_program(
+        "wildcard-receiver-array",
+        r#"package demo;
+        import java.util.*;
+        import java.util.stream.*;
+        class Main {
+            enum Flag { ON, OFF }
+            interface Path<S extends CharSequence> { S read(); }
+            static <S extends CharSequence> S get(Path<S> path) { return path.read(); }
+            static void lengths(List<? extends Path<?>> paths) {
+                paths.forEach(p -> { CharSequence s = get(p); System.out.println(s.length()); });
+            }
+            static Object[] all(Class<?> cls) {
+                return Objects.requireNonNull(cls.getEnumConstants());
+            }
+            static boolean has(Class<? extends Enum<?>> cls, String key) {
+                return Stream.of(Objects.requireNonNull(cls.getEnumConstants()))
+                    .anyMatch(e -> e.name().equals(key));
+            }
+            static List<CharSequence> clean(List<? extends CharSequence> values) {
+                return values.stream().flatMap(m -> Stream.ofNullable(m)).toList();
+            }
+            public static void main(String[] args) {
+                System.out.println(Arrays.toString(all(Flag.class)));
+                System.out.println(has(Flag.class, "OFF"));
+                System.out.println(has(Flag.class, "OTHER"));
+                List<?> any = List.of("abc");
+                System.out.println(((String) any.get(0)).length());
+                System.out.println(clean(List.of("abc")));
+                Path<String> path = () -> "abcd";
+                lengths(List.of(path));
+            }
+        }"#,
+    );
+    let w = Workspace::new("distinct-receiver-captures");
+    let file = w.0.join("Invalid.java");
+    fs::write(&file, "import java.util.*; class Invalid { void copy(List<?> xs, List<?> ys) { xs.add(ys.get(0)); } }").unwrap();
+    for mut cmd in [jdk("javac"), Command::new(env!("CARGO_BIN_EXE_ravac"))] {
+        assert!(
+            !cmd.arg("-d")
+                .arg(&w.0)
+                .arg(&file)
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+    }
+}
+
+#[test]
 fn forward_type_bounds_match_javac_across_classfiles() {
     let w = Workspace::new("forward-type-bounds");
     let api = w.0.join("Api.java");

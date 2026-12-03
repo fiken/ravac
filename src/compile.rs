@@ -177,6 +177,9 @@ fn reference_cast(classes: &Classes<'_>, source: &Type, target: &Type) -> Result
     if let Type::Variable(_, upper) = source {
         return reference_cast(classes, &generics::upper_bound(upper, source), target);
     }
+    if let Type::Capture(capture) = source {
+        return reference_cast(classes, &capture.upper, target);
+    }
     if let Type::Variable(_, upper) = target {
         return reference_cast(classes, source, &generics::upper_bound(upper, target));
     }
@@ -1178,6 +1181,7 @@ impl<'a, 'p> Context<'a, 'p> {
             Some(base) if let Some(owner) = self.class_qualifier(base)? => (owner, Some(false)),
             Some(expr) => {
                 let ty = self.invocation_expr(expr, CallContext::Standalone)?;
+                let ty = generics::capture_conversion(self.classes, ty, expr);
                 let owner = if matches!(ty, Type::Array(_)) {
                     if name == "clone" && args.is_empty() {
                         if let Some(types) = types {

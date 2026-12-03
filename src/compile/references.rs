@@ -265,6 +265,28 @@ impl<'a> Context<'a, '_> {
                             method.inferred_exceptions = call.exceptions;
                         }
                     }
+                    if constructor {
+                        method.result = owner_type.clone();
+                        if !args.is_empty()
+                            && matches!(owner_type, Type::Object(_))
+                            && let Some(inferred) = generics::diamond_from_arguments(
+                                self.classes,
+                                owner,
+                                Some(receiver),
+                                &method,
+                                args,
+                            )
+                            && let Some((parameters, _)) = generics::method_types(
+                                self.classes,
+                                owner,
+                                Some(&inferred),
+                                &method,
+                            )?
+                        {
+                            method.params = parameters;
+                            method.result = inferred;
+                        }
+                    }
                     candidates.push((method, args));
                 }
             }
@@ -294,12 +316,9 @@ impl<'a> Context<'a, '_> {
                     return Err(format!("ambiguous method reference {name}"));
                 }
             }
-            let mut method = best
+            let method = best
                 .ok_or_else(|| format!("ambiguous method reference {name}"))?
                 .clone();
-            if constructor {
-                method.result = owner_type.clone();
-            }
             return Ok((method, expand));
         }
         Err(format!("no compatible method reference {name}"))

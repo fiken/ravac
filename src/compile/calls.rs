@@ -621,7 +621,7 @@ impl<'a> Context<'a, '_> {
                         Expr::Lambda(_) | Expr::MethodReference(..) | Expr::ArrayConstructor(_)
                     )
                 {
-                    generics::capture_argument(self.classes, ty, arg)
+                    generics::capture_conversion(self.classes, ty, arg)
                 } else {
                     ty
                 },

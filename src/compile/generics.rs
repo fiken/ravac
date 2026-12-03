@@ -10,7 +10,16 @@ fn formal_bindings<'a>(parameters: &[(&'a str, Vec<&str>)], args: &[Type]) -> Bi
         .collect()
 }
 
-pub(super) fn capture_argument(classes: &Classes<'_>, mut actual: Type, expr: &Expr) -> Type {
+pub(super) fn capture_conversion(classes: &Classes<'_>, mut actual: Type, expr: &Expr) -> Type {
+    if let Type::Capture(c) = &mut actual
+        && let Type::Parameterized(_, args) = &c.upper
+        && args
+            .iter()
+            .any(|t| matches!(t, Type::Wildcard | Type::Extends(_) | Type::Super(_)))
+    {
+        c.upper = capture_conversion(classes, c.upper.clone(), expr);
+        return actual;
+    }
     let Type::Parameterized(name, args) = &mut actual else {
         return actual;
     };
@@ -413,7 +422,7 @@ pub(super) fn diamond_context(
                 .type_probe(&mut Pool::default())
                 .expr(arg)
                 .unwrap_or(Type::Null);
-            capture_argument(ctx.classes, ty, arg)
+            capture_conversion(ctx.classes, ty, arg)
         })
         .collect();
     let mut inferred = None;
@@ -570,7 +579,10 @@ fn infer_argument<'a>(
             lower
                 .entry(name)
                 .or_default()
-                .push(boxed.unwrap_or_else(|| arg.clone()));
+                .push(boxed.unwrap_or_else(|| match arg {
+                    Type::Capture(capture) => capture.upper.clone(),
+                    other => other.clone(),
+                }));
         }
         *sig = tail;
         return Some(());
@@ -1053,7 +1065,7 @@ pub(super) fn from_target(
                 _ => probe.expr(arg),
             };
             if let Ok(actual) = actual {
-                let actual = capture_argument(classes, actual, arg);
+                let actual = capture_conversion(classes, actual, arg);
                 bind_argument(classes, &mut sig, &actual, &mut vars);
             }
         }
