@@ -1576,7 +1576,6 @@ impl<'a, 'p> Context<'a, 'p> {
             return self.for_each_iterable(&array, local, body);
         };
         let ty = local.ty.as_ref().unwrap_or(element);
-        expect(self.classes, element, ty)?;
         let array_slot = self.declare(&format!("<array:{scope}>"), &array)?;
         self.code.local(0x3a, array_slot, -1)?;
         let index_slot = self.declare(&format!("<index:{scope}>"), &Type::Int)?;
@@ -1592,7 +1591,7 @@ impl<'a, 'p> Context<'a, 'p> {
         self.code.local(0x19, array_slot, 1)?;
         self.code.local(0x15, index_slot, 1)?;
         self.code.array_load(element);
-        self.convert_numeric(element, ty);
+        self.convert(element, ty)?;
         self.store_local(local, ty, true)?;
         if self.loop_body(body)? {
             self.code.local(0x15, index_slot, 1)?;
@@ -1622,7 +1621,6 @@ impl<'a, 'p> Context<'a, 'p> {
             _ => return Err("for-each requires an array or Iterable".into()),
         };
         let ty = local.ty.as_ref().unwrap_or(&element);
-        expect(self.classes, &element, ty)?;
         let scope = self.locals.len();
         let iterator = Type::Object("java/util/Iterator".into());
         let slot = self.declare(&format!("<iterator:{scope}>"), &iterator)?;
@@ -1645,8 +1643,14 @@ impl<'a, 'p> Context<'a, 'p> {
             .pool
             .interface_method("java/util/Iterator", "next", "()Ljava/lang/Object;");
         self.code.invoke_interface(next, 0, 0)?;
-        if ty != &Type::Object("java/lang/Object".into()) {
-            self.checkcast(ty)?;
+        if ty.reference() {
+            expect(self.classes, &element, ty)?;
+            if ty != &Type::Object("java/lang/Object".into()) {
+                self.checkcast(ty)?;
+            }
+        } else {
+            self.checkcast(&element)?;
+            self.convert(&element, ty)?;
         }
         self.store_local(local, ty, true)?;
         if self.loop_body(body)? {

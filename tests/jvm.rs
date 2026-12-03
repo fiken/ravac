@@ -459,6 +459,27 @@ fn class_literals_and_array_casts_link_from_javac() {
 }
 
 #[test]
+fn enhanced_for_converts_array_and_iterable_elements() {
+    let src = r#"package demo; import java.util.*;
+        class Main {
+            public static void main(String[] args) {
+                Integer[] boxed = {1, 2};
+                int[] ints = {3};
+                for (long v : boxed) System.out.println(v);
+                for (Integer v : ints) System.out.println(v.intValue());
+                List<Integer> list = Arrays.asList(4, null);
+                try {
+                    for (long v : list) System.out.println(v);
+                } catch (NullPointerException e) { System.out.println("null"); }
+            }
+        }"#;
+    assert_eq!(
+        compare_program("foreach-unboxing", src),
+        b"1\n2\n3\n4\nnull\n"
+    );
+}
+
+#[test]
 fn enhanced_for_checks_empty_and_nonempty_arrays() {
     let s = r#"package demo; public class Main {
         public static void main(String[] args) {
