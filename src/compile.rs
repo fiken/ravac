@@ -182,7 +182,11 @@ pub fn compile(class: &Class, classes: &Classes<'_>) -> Result<Vec<u8>> {
             && method.flags & (PUBLIC | STATIC) == PUBLIC;
         let overrides =
             hierarchy::overrides(class, method, &inherited, classes, &mut pool, &mut bridges)?;
-        if method.overrides && !object_string && !overrides {
+        let requires_override = method.overrides
+            || (class.anonymous.as_ref().is_some_and(|a| a.diamond)
+                && method.flags & PRIVATE == 0
+                && !method.name.starts_with('<'));
+        if requires_override && !object_string && !overrides {
             return Err(format!(
                 "{} does not override a supported superclass method",
                 method.name
@@ -208,7 +212,14 @@ pub fn compile(class: &Class, classes: &Classes<'_>) -> Result<Vec<u8>> {
         methods[index] =
             Context::new(class, classes, ctor, &mut pool).compile_method(&mut delegates)?;
     }
-    hierarchy::check_implementations(class, &supers, &interfaces, &bridges, classes)?;
+    hierarchy::check_implementations(
+        class,
+        &supers,
+        &interfaces,
+        &mut bridges,
+        classes,
+        &mut pool,
+    )?;
     for start in delegates.keys() {
         let mut seen = HashSet::new();
         let mut next = start;
@@ -392,8 +403,10 @@ impl<'a, 'p> Context<'a, 'p> {
                     ("()V".into(), 0)
                 } else {
                     let owner = self.classes.get(owner_name)?;
-                    let mut candidates = self.candidates(owner, None, "<init>", args.len())?;
-                    let target = self.select(owner, None, &mut candidates, args)?;
+                    let receiver = generics::declaration_type(self.class);
+                    let mut candidates =
+                        self.candidates(owner, Some(&receiver), "<init>", args.len())?;
+                    let (target, _) = self.select(owner, Some(&receiver), &mut candidates, args)?;
                     (target.descriptor(), target.parameter_slots())
                 };
                 self.locals.truncate(scope);
@@ -507,19 +520,18 @@ impl<'a, 'p> Context<'a, 'p> {
         if let Expr::Lambda(lambda) = expr {
             return self.lambda(lambda, ty);
         }
+        if let Expr::ArrayConstructor(array) = expr {
+            return self.array_constructor(array, ty);
+        }
         if let Expr::MethodReference(base, name) = expr {
             return self.method_reference(base, name, ty);
         }
-        let actual = if let Expr::Call(receiver, name, args) = expr {
-            self.target_call(receiver.as_deref(), name, args, Some(ty))?
+        let actual = if let Expr::Anonymous(name) = expr {
+            self.new_anonymous(name, Some(ty))?
+        } else if let Expr::Call(receiver, name, args, types) = expr {
+            self.target_call(receiver.as_deref(), name, args, types.as_deref(), Some(ty))?
         } else if let Expr::New(name, args, true) = expr {
-            let Type::Parameterized(_, target_args) = ty else {
-                return Err("diamond requires a parameterized target type".into());
-            };
-            let raw = self.construct(name, args, false)?;
-            let inferred = Type::Parameterized(raw, target_args.clone());
-            check_type(&inferred, self.classes)?;
-            inferred
+            self.construct(name, args, false, Some(ty))?
         } else {
             self.expr(expr)?
         };
@@ -758,16 +770,18 @@ impl<'a, 'p> Context<'a, 'p> {
             || self.imported_field_owner(name)?.is_some())
     }
     fn call(&mut self, receiver: Option<&Expr>, name: &str, args: &[Expr]) -> Result<Type> {
-        self.target_call(receiver, name, args, None)
+        self.target_call(receiver, name, args, None, None)
     }
     fn target_call(
         &mut self,
         receiver: Option<&Expr>,
         name: &str,
         args: &[Expr],
+        types: Option<&InvocationTypes>,
         target: Option<&Type>,
     ) -> Result<Type> {
-        if let Some(Expr::Field(base, field)) = receiver
+        if types.is_none()
+            && let Some(Expr::Field(base, field)) = receiver
             && matches!(base.as_ref(), Expr::Name(n) if n == "System" && !self.bound_name(n)?)
             && field == "out"
             && name == "println"
@@ -843,23 +857,41 @@ impl<'a, 'p> Context<'a, 'p> {
             }
         };
         let mut candidates = self.candidates(owner, receiver_type.as_ref(), name, args.len())?;
-        if let [arg @ (Expr::MethodReference(..) | Expr::Lambda(_))] = args {
-            for candidate in &mut candidates {
-                self.infer_callback(candidate, receiver_type.as_ref(), arg)?;
+        if let Some(types) = types {
+            for arg in &types.args {
+                check_type(arg, self.classes)?;
             }
-        }
-        if let Some(target) = target {
-            for candidate in &mut candidates {
-                if let Some((params, result)) = generics::from_target(
-                    self,
-                    candidate.owner,
-                    receiver_type.as_ref(),
-                    candidate,
-                    target,
-                    args,
-                ) {
-                    candidate.params = params;
-                    candidate.result = result;
+            candidates.retain_mut(|m| {
+                generics::explicit_arguments(self.classes, receiver_type.as_ref(), m, &types.args)
+                    .is_some()
+            });
+            if candidates.is_empty() {
+                return Err(format!(
+                    "no overload of {name} accepts these explicit type arguments"
+                ));
+            }
+        } else {
+            if let [
+                arg @ (Expr::MethodReference(..) | Expr::ArrayConstructor(_) | Expr::Lambda(_)),
+            ] = args
+            {
+                for candidate in &mut candidates {
+                    self.infer_callback(candidate, receiver_type.as_ref(), arg)?;
+                }
+            }
+            if let Some(target) = target {
+                for candidate in &mut candidates {
+                    if let Some((params, result)) = generics::from_target(
+                        self,
+                        candidate.owner,
+                        receiver_type.as_ref(),
+                        candidate,
+                        target,
+                        args,
+                    ) {
+                        candidate.params = params;
+                        candidate.result = result;
+                    }
                 }
             }
         }
@@ -904,7 +936,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     actual.push(ty);
                     names.push(Expr::Name(name));
                 }
-                let selected =
+                let (selected, _) =
                     probe.select(owner, receiver_type.as_ref(), &mut candidates, &names)?;
                 let mut params = selected.params.clone();
                 if selected.flags & VARARGS != 0
@@ -947,7 +979,7 @@ impl<'a, 'p> Context<'a, 'p> {
         } else {
             args
         };
-        let method = self.select(owner, receiver_type.as_ref(), &mut candidates, args)?;
+        let (method, _) = self.select(owner, receiver_type.as_ref(), &mut candidates, args)?;
         self.locals.truncate(scope);
         if super_call && method.flags & ABSTRACT != 0 {
             return Err(format!("cannot call abstract superclass method {name}"));
@@ -959,6 +991,14 @@ impl<'a, 'p> Context<'a, 'p> {
         } else {
             self.pool.method(&owner.name, name, &method.descriptor())
         };
+        if let Some(types) = types {
+            self.code.annotate_invocation(
+                &types.annotations,
+                self.pool,
+                self.class,
+                self.classes,
+            )?;
+        }
         let delta = method.ret.width() - method.parameter_slots() - i32::from(!is_static);
         if interface && !is_static {
             self.code
@@ -987,32 +1027,50 @@ impl<'a, 'p> Context<'a, 'p> {
         self.code.indexed(0xc0, self.pool.class(&name), 0);
         Ok(())
     }
-    fn construct(&mut self, name: &str, args: &[Expr], enum_constant: bool) -> Result<String> {
+    fn construct(
+        &mut self,
+        name: &str,
+        args: &[Expr],
+        enum_constant: bool,
+        target: Option<&Type>,
+    ) -> Result<Type> {
         let owner = self.named_class(name)?;
         if owner.flags & 0x0600 != 0 || (owner.flags & ENUM != 0 && !enum_constant) {
             return Err(format!("cannot instantiate {}", owner.name));
         }
-        let mut candidates = self.candidates(owner, None, "<init>", args.len())?;
+        let inferred = target
+            .map(|t| generics::constructed_type(self.classes, owner, t))
+            .transpose()?;
+        let receiver = match &inferred {
+            Some(t @ Type::Parameterized(..)) => Some(t),
+            Some(_) => Some(&Type::Wildcard),
+            None => None,
+        };
+        let mut candidates = self.candidates(owner, receiver, "<init>", args.len())?;
         self.code.indexed(0xbb, self.pool.class(&owner.name), 1);
         self.code.op(0x59, 1);
-        let method = self.select(owner, None, &mut candidates, args)?;
+        let (method, actual) = self.select(owner, receiver, &mut candidates, args)?;
         let index = self
             .pool
             .method(&owner.name, "<init>", &method.descriptor());
         self.code
             .indexed(0xb7, index, -(method.parameter_slots()) - 1);
-        Ok(owner.name.clone())
+        match inferred {
+            Some(t @ Type::Parameterized(..)) => Ok(t),
+            Some(_) => generics::diamond_from_arguments(self.classes, owner, method, &actual)
+                .ok_or_else(|| format!("cannot infer type arguments for {}", owner.name)),
+            None => Ok(Type::Object(owner.name.clone())),
+        }
     }
     fn expr(&mut self, expr: &Expr) -> Result<Type> {
         match expr {
-            Expr::Anonymous(name) => self.new_anonymous(name),
+            Expr::Anonymous(name) => self.new_anonymous(name, None),
             Expr::TypedNew(ty, args) => {
                 check_type(ty, self.classes)?;
                 let Type::Parameterized(name, _) = ty else {
                     return Err("expected parameterized constructor".into());
                 };
-                self.construct(name, args, false)?;
-                Ok(ty.clone())
+                self.construct(name, args, false, Some(ty))
             }
             Expr::Index(base, index) => {
                 let element = self.array_index(base, index)?;
@@ -1075,7 +1133,10 @@ impl<'a, 'p> Context<'a, 'p> {
             Expr::ReferenceCast(ty, value) => {
                 let name = ty.class_name().ok_or("expected reference cast")?;
                 check_type(ty, self.classes)?;
-                if matches!(value.as_ref(), Expr::MethodReference(..) | Expr::Lambda(_)) {
+                if matches!(
+                    value.as_ref(),
+                    Expr::MethodReference(..) | Expr::ArrayConstructor(_) | Expr::Lambda(_)
+                ) {
                     self.checked_expr(value, ty)?;
                     return Ok(ty.clone());
                 }
@@ -1086,11 +1147,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.code.indexed(0xc0, self.pool.class(&name), 0);
                 Ok(ty.clone())
             }
-            Expr::EnumNew(args) => Ok(Type::Object(self.construct(
-                &self.class.name,
-                args,
-                true,
-            )?)),
+            Expr::EnumNew(args) => self.construct(&self.class.name, args, true, None),
             Expr::Boolean(v) => {
                 self.code.integer(i32::from(*v), self.pool);
                 Ok(Type::Boolean)
@@ -1144,10 +1201,13 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.code.op(0x01, 1);
                 Ok(Type::Null)
             }
-            Expr::New(name, args, false) => Ok(Type::Object(self.construct(name, args, false)?)),
-            Expr::New(_, _, true) => Err("diamond requires a target type".into()),
-            Expr::Call(receiver, name, args) => self.call(receiver.as_deref(), name, args),
-            Expr::Lambda(_) | Expr::MethodReference(..) => {
+            Expr::New(name, args, diamond) => {
+                self.construct(name, args, false, diamond.then_some(&Type::Wildcard))
+            }
+            Expr::Call(receiver, name, args, types) => {
+                self.target_call(receiver.as_deref(), name, args, types.as_deref(), None)
+            }
+            Expr::Lambda(_) | Expr::MethodReference(..) | Expr::ArrayConstructor(_) => {
                 Err("method reference requires a target interface".into())
             }
             Expr::Conditional(c, y, n) => self.conditional_value(c, y, n, None),

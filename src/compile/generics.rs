@@ -75,6 +75,14 @@ pub(super) fn as_super(classes: &Classes<'_>, actual: &Type, target: &str) -> Re
             continue;
         }
         let class = classes.get(name)?;
+        if let Some(parent) = class
+            .anonymous
+            .as_ref()
+            .and_then(|a| a.inferred_parent.get())
+        {
+            pending.push(parent.clone());
+            continue;
+        }
         let vars = bindings(class, &t);
         let mut sig = class.signature.as_deref().unwrap_or("");
         if sig.starts_with('<') {
@@ -205,6 +213,39 @@ pub(super) fn constructed_type(
     Ok(raw)
 }
 
+pub(super) fn diamond_from_arguments(
+    classes: &Classes<'_>,
+    owner: &Class,
+    ctor: &Method,
+    actual: &[Type],
+) -> Option<Type> {
+    let (formals, _) = formals(owner.signature.as_deref()?)?;
+    let mut vars = Bindings::new();
+    if let Some(mut rest) = ctor
+        .binary_signature
+        .as_deref()
+        .and_then(|s| s.strip_prefix('('))
+    {
+        for arg in actual {
+            if bind_argument(classes, &mut rest, arg, &mut vars).is_none() {
+                ty(&mut rest, &vars)?;
+            }
+        }
+    }
+    for (name, bounds) in &formals {
+        if !vars.contains_key(name) {
+            let mut bound = *bounds.first()?;
+            let limit = ty(&mut bound, &vars)?;
+            vars.insert(name, limit);
+        }
+    }
+    check_bounds(classes, &formals, &vars)?;
+    Some(Type::Parameterized(
+        owner.name.clone(),
+        formals.iter().map(|(n, _)| vars[n].clone()).collect(),
+    ))
+}
+
 fn receiver_bindings<'a>(
     classes: &Classes<'_>,
     owner: &'a Class,
@@ -266,7 +307,7 @@ pub(super) fn callback_binding(
     vars.remove(name.as_str())
 }
 
-pub(super) fn callback_context(
+pub(super) fn argument_context(
     ctx: &Context<'_, '_>,
     method: &calls::Candidate<'_>,
     receiver: Option<&Type>,
@@ -506,6 +547,51 @@ fn check_bounds(
             }
         }
     }
+    Some(())
+}
+
+pub(super) fn explicit_arguments(
+    classes: &Classes<'_>,
+    receiver: Option<&Type>,
+    method: &mut calls::Candidate<'_>,
+    args: &[Type],
+) -> Option<()> {
+    let Some(sig) = method
+        .binary_signature
+        .as_deref()
+        .filter(|s| s.starts_with('<'))
+    else {
+        return Some(());
+    };
+    let (formals, signature) = formals(sig)?;
+    if formals.len() != args.len() {
+        return None;
+    }
+    let mut vars = receiver_bindings(classes, method.owner, receiver)?;
+    vars.extend(
+        formals
+            .iter()
+            .map(|(name, _)| *name)
+            .zip(args.iter().cloned()),
+    );
+    check_bounds(classes, &formals, &vars)?;
+    let (mut inputs, mut result) = signature.strip_prefix('(')?.split_once(')')?;
+    let mut params = vec![];
+    while !inputs.is_empty() {
+        params.push(ty(&mut inputs, &vars)?);
+    }
+    let ret = ty(&mut result, &vars)?;
+    if !result.is_empty() {
+        let mut exceptions = vec![];
+        while !result.is_empty() {
+            result = result.strip_prefix('^')?;
+            exceptions.push(ty(&mut result, &vars)?.class_name()?.into_owned());
+        }
+        method.inferred_exceptions = Some(exceptions);
+    }
+    method.params = params;
+    method.result = ret;
+    method.explicit = true;
     Some(())
 }
 

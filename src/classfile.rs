@@ -239,7 +239,7 @@ struct Handler {
 
 #[derive(Default)]
 pub struct Code {
-    local_types: [Vec<Vec<u8>>; 2],
+    type_annotations: [Vec<Vec<u8>>; 2],
     pub initialized_this_at: usize,
     bytes: Vec<u8>,
     depth: i32,
@@ -251,11 +251,25 @@ pub struct Code {
 
 impl Code {
     pub fn append_expression(&mut self, expression: Code) -> Result<()> {
-        if !expression.frames.is_empty()
-            || !expression.handlers.is_empty()
-            || expression.local_types.iter().any(|items| !items.is_empty())
-        {
+        if !expression.frames.is_empty() || !expression.handlers.is_empty() {
             return Err("unsupported control flow inside call argument".into());
+        }
+        let base = self.position();
+        for (attrs, batch) in self
+            .type_annotations
+            .iter_mut()
+            .zip(expression.type_annotations)
+        {
+            for mut annotation in batch {
+                if annotation[0] != 0x49 {
+                    return Err("unsupported local scope inside call argument".into());
+                }
+                let relative = u16::from_be_bytes([annotation[1], annotation[2]]);
+                let offset = u16::try_from(base + usize::from(relative))
+                    .map_err(|_| "invocation exceeds JVM code limit")?;
+                annotation[1..3].copy_from_slice(&offset.to_be_bytes());
+                attrs.push(annotation);
+            }
         }
         self.max_stack = self.max_stack.max(self.depth + expression.max_stack);
         self.depth += expression.depth;
@@ -475,9 +489,9 @@ impl Code {
             count(&mut out, h.entry)?;
             u2(&mut out, pool.class(&h.exception));
         }
-        let (n, local_types) = annotations::local_attributes(self.local_types, pool)?;
+        let (n, type_annotations) = annotations::code_type_attributes(self.type_annotations, pool)?;
         count(&mut out, n + usize::from(!self.frames.is_empty()))?;
-        out.extend(local_types);
+        out.extend(type_annotations);
         if !self.frames.is_empty() {
             let mut table = vec![];
             count(&mut table, self.frames.len())?;
@@ -722,7 +736,18 @@ pub fn encode(
         class,
         classes,
     )?;
-    if let Some(sig) = &class.signature {
+    let anonymous_signature = class
+        .anonymous
+        .as_ref()
+        .and_then(|a| a.inferred_parent.get())
+        .map(|parent| {
+            if class.interfaces.is_empty() {
+                parent.signature()
+            } else {
+                format!("Ljava/lang/Object;{}", parent.signature())
+            }
+        });
+    if let Some(sig) = class.signature.as_ref().or(anonymous_signature.as_ref()) {
         let index = pool.utf(sig);
         attribute(
             &mut data,

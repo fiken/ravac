@@ -2,6 +2,7 @@ use super::*;
 
 pub(super) struct Candidate<'a> {
     method: &'a Method,
+    pub(super) explicit: bool,
     pub(super) inferred_exceptions: Option<Vec<String>>,
     pub(super) owner: &'a Class,
     pub(super) params: Vec<Type>,
@@ -97,6 +98,7 @@ impl<'a> Context<'a, '_> {
                     }
                     methods.push(Candidate {
                         inferred_exceptions: None,
+                        explicit: false,
                         owner: declaring,
                         method,
                         params,
@@ -113,19 +115,23 @@ impl<'a> Context<'a, '_> {
         receiver_type: Option<&Type>,
         methods: &'m mut [Candidate<'a>],
         args: &[Expr],
-    ) -> Result<&'m Candidate<'a>> {
+    ) -> Result<(&'m Candidate<'a>, Vec<Type>)> {
         let outer = std::mem::take(&mut self.code);
         let mut actual = vec![];
         let mut code = vec![];
         for (index, arg) in args.iter().enumerate() {
-            let ty = if matches!(arg, Expr::MethodReference(..) | Expr::Lambda(_)) {
+            let ty = if matches!(
+                arg,
+                Expr::MethodReference(..) | Expr::ArrayConstructor(_) | Expr::Lambda(_)
+            ) {
                 for method in methods.iter_mut() {
-                    if method
-                        .params
-                        .get(index)
-                        .is_some_and(|param| *param == method.method.params[index].1)
+                    if !method.explicit
+                        && method
+                            .params
+                            .get(index)
+                            .is_some_and(|param| *param == method.method.params[index].1)
                         && let Some(target) =
-                            generics::callback_context(self, method, receiver_type, &actual, arg)
+                            generics::argument_context(self, method, receiver_type, &actual, arg)
                     {
                         method.params[index] = target;
                     }
@@ -160,6 +166,30 @@ impl<'a> Context<'a, '_> {
                 };
                 self.checked_expr(arg, param)?;
                 param.clone()
+            } else if let Expr::Anonymous(name) = arg
+                && let class = self.classes.get(name)?
+                && class.anonymous.as_ref().is_some_and(|a| a.diamond)
+            {
+                let mut target = None;
+                for method in methods.iter() {
+                    let param = if !method.explicit && method.result == method.ret {
+                        generics::argument_context(self, method, receiver_type, &actual, arg)
+                    } else {
+                        None
+                    }
+                    .or_else(|| method.params.get(index).cloned());
+                    if let Some(param @ Type::Parameterized(..)) = param
+                        && self
+                            .classes
+                            .is_subtype(class.anonymous_parent(), &param.class_name().unwrap())?
+                    {
+                        if target.as_ref().is_some_and(|t| *t != param) {
+                            return Err("ambiguous target for anonymous diamond".into());
+                        }
+                        target = Some(param);
+                    }
+                }
+                self.new_anonymous(name, target.as_ref())?
             } else if matches!(arg, Expr::New(_, _, true))
                 && let Some(expected @ Type::Parameterized(..)) = methods[0].params.get(index)
                 && methods
@@ -168,7 +198,7 @@ impl<'a> Context<'a, '_> {
             {
                 self.checked_expr(arg, expected)?;
                 expected.clone()
-            } else if let Expr::Call(receiver, name, nested) = arg {
+            } else if let Expr::Call(receiver, name, nested, types) = arg {
                 let context = |m: &Candidate<'a>| {
                     let param = m.params.get(index)?;
                     if matches!(param, Type::Parameterized(..)) {
@@ -179,7 +209,13 @@ impl<'a> Context<'a, '_> {
                 };
                 let expected = context(&methods[0])
                     .filter(|ty| methods[1..].iter().all(|m| context(m).as_ref() == Some(ty)));
-                self.target_call(receiver.as_deref(), name, nested, expected.as_ref())?
+                self.target_call(
+                    receiver.as_deref(),
+                    name,
+                    nested,
+                    types.as_deref(),
+                    expected.as_ref(),
+                )?
             } else {
                 self.expr(arg)?
             };
@@ -188,8 +224,23 @@ impl<'a> Context<'a, '_> {
         }
         self.code = outer;
         for method in methods.iter_mut() {
-            if let Some((params, result)) =
-                generics::from_arguments(self.classes, method.owner, receiver_type, method, &actual)
+            if method.name == "<init>"
+                && matches!(receiver_type, Some(Type::Wildcard))
+                && let Some(inferred) =
+                    generics::diamond_from_arguments(self.classes, owner, method, &actual)
+                && let Some((params, _)) =
+                    generics::method_types(self.classes, owner, Some(&inferred), method)?
+            {
+                method.params = params;
+            }
+            if !method.explicit
+                && let Some((params, result)) = generics::from_arguments(
+                    self.classes,
+                    method.owner,
+                    receiver_type,
+                    method,
+                    &actual,
+                )
                 && (method.result == method.ret
                     || assignable(self.classes, &result, &method.result)?
                         && self.compatible(&actual, &params, true)?)
@@ -252,7 +303,7 @@ impl<'a> Context<'a, '_> {
             }
             self.access(selected.owner, selected.flags, &selected.name)?;
             self.emit_arguments(selected, &actual, code, expand)?;
-            return Ok(selected);
+            return Ok((selected, actual));
         }
         if methods.len() == 1 {
             for (expected, got) in methods[0].params.iter().zip(&actual) {

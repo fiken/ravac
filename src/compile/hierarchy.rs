@@ -44,10 +44,11 @@ pub(super) fn check_implementations(
     class: &Class,
     supers: &[&Class],
     interfaces: &[&Class],
-    bridges: &HashSet<(String, String)>,
+    bridges: &mut HashSet<(String, String)>,
     classes: &Classes<'_>,
+    pool: &mut Pool,
 ) -> Result<()> {
-    if class.flags & ABSTRACT != 0 {
+    if class.flags & INTERFACE != 0 {
         return Ok(());
     }
     for owner in supers.iter().chain(interfaces) {
@@ -72,7 +73,19 @@ pub(super) fn check_implementations(
                     .filter(matches)
                     .any(|m| m.flags & (STATIC | PRIVATE | ABSTRACT) == 0),
             };
-            if !implemented && !inherited_bridge(owner, required, supers, classes)? {
+            if implemented || inherited_bridge(owner, required, supers, classes)? {
+                continue;
+            }
+            if declared.is_none()
+                && owner.flags & INTERFACE != 0
+                && let Some(target) =
+                    inherited_implementation(class, owner, required, supers, classes)?
+            {
+                bridge(class, target, required, true, pool)?;
+                bridges.insert((required.name.clone(), signature));
+                continue;
+            }
+            if class.flags & ABSTRACT == 0 {
                 return Err(format!(
                     "{} must implement {}.{}{}",
                     class.name, owner.name, required.name, signature
@@ -81,6 +94,42 @@ pub(super) fn check_implementations(
         }
     }
     Ok(())
+}
+
+fn inherited_implementation<'a>(
+    class: &Class,
+    interface: &Class,
+    required: &Method,
+    supers: &[&'a Class],
+    classes: &Classes<'_>,
+) -> Result<Option<&'a Method>> {
+    let receiver = generics::declaration_type(class);
+    let types = |owner: &Class, method: &Method| -> Result<(Vec<Type>, Type)> {
+        Ok(
+            generics::method_types(classes, owner, Some(&receiver), method)?.unwrap_or_else(|| {
+                (
+                    method.params.iter().map(|(_, t)| t.clone()).collect(),
+                    method.ret.clone(),
+                )
+            }),
+        )
+    };
+    let (params, result) = types(interface, required)?;
+    for parent in supers {
+        for candidate in parent
+            .methods
+            .iter()
+            .filter(|m| m.name == required.name && m.flags & (STATIC | PRIVATE | 0x0040) == 0)
+        {
+            let (inputs, output) = types(parent, candidate)?;
+            if inputs == params {
+                return Ok((candidate.flags & (PUBLIC | ABSTRACT) == PUBLIC
+                    && assignable(classes, &output, &result)?)
+                .then_some(candidate));
+            }
+        }
+    }
+    Ok(None)
 }
 
 fn inherited_bridge(
@@ -175,14 +224,20 @@ pub(super) fn overrides(
                 {
                     return Err(format!("bridge method clashes with {}", prior.name));
                 }
-                bridge(class, method, prior, pool)?;
+                bridge(class, method, prior, false, pool)?;
             }
         }
     }
     Ok(found)
 }
 
-fn bridge(class: &Class, target: &Method, erased: &Method, pool: &mut Pool) -> Result<()> {
+fn bridge(
+    class: &Class,
+    target: &Method,
+    erased: &Method,
+    inherited: bool,
+    pool: &mut Pool,
+) -> Result<()> {
     let mut code = Code::default();
     code.op(0x2a, 1);
     let mut slot = 1;
@@ -200,8 +255,29 @@ fn bridge(class: &Class, target: &Method, erased: &Method, pool: &mut Pool) -> R
         let member = pool.interface_method(&class.name, &target.name, &target.descriptor());
         code.invoke_interface(member, target.parameter_slots() as usize, delta)?;
     } else {
-        let member = pool.method(&class.name, &target.name, &target.descriptor());
-        code.indexed(0xb6, member, delta);
+        let (owner, opcode) = if inherited {
+            (class.parent.as_deref().unwrap(), 0xb7)
+        } else {
+            (class.name.as_str(), 0xb6)
+        };
+        let member = pool.method(owner, &target.name, &target.descriptor());
+        code.indexed(opcode, member, delta);
+    }
+    if inherited
+        && erased.ret.reference()
+        && erased.ret.descriptor() != target.ret.descriptor()
+        && erased.ret.descriptor() != "Ljava/lang/Object;"
+    {
+        code.indexed(
+            0xc0,
+            pool.class(
+                &erased
+                    .ret
+                    .class_name()
+                    .ok_or("invalid bridge return type")?,
+            ),
+            0,
+        );
     }
     let op = match &erased.ret {
         Type::Void => 0xb1,

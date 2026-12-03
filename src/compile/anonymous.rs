@@ -41,9 +41,26 @@ impl Anonymous {
 }
 
 impl<'a> Context<'a, '_> {
-    pub(super) fn new_anonymous(&mut self, binary: &str) -> Result<Type> {
+    pub(super) fn new_anonymous(&mut self, binary: &str, target: Option<&Type>) -> Result<Type> {
         let class = self.classes.get(binary)?;
         let anon = class.anonymous.as_ref().ok_or("expected anonymous class")?;
+        if anon.diamond {
+            let parent = self.classes.get(class.anonymous_parent())?;
+            let target = target.ok_or("anonymous diamond needs a target type")?;
+            let inferred = generics::constructed_type(self.classes, parent, target)?;
+            let Type::Parameterized(_, args) = &inferred else {
+                return Err("cannot infer anonymous superclass type arguments".into());
+            };
+            if args
+                .iter()
+                .any(|t| matches!(t, Type::Wildcard | Type::Extends(_) | Type::Super(_)))
+            {
+                return Err("anonymous superclass needs concrete type arguments".into());
+            }
+            if anon.inferred_parent.get_or_init(|| inferred.clone()) != &inferred {
+                return Err("inconsistent target types for anonymous class".into());
+            }
+        }
         if anon.bytecode.get().is_none() {
             let bindings = self
                 .locals

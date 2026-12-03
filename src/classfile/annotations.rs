@@ -8,6 +8,7 @@ use crate::syntax::{Class, ENUM, FINAL, Literal, Method, STATIC, Type};
 #[derive(Clone, Copy)]
 pub(super) enum Site<'a> {
     Class,
+    Invocation(u16),
     Local(Option<&'a Type>, [u16; 3]),
     Component(&'a Type),
     Field(&'a Type),
@@ -45,7 +46,9 @@ fn type_location(position: &TypeUse, site: Site<'_>) -> Result<Vec<u8>> {
             Site::Field(_) | Site::Component(_) => vec![0x13],
             Site::Method(_) => vec![0x14],
             Site::Parameter(i, _) => vec![0x16, i],
-            Site::Class => return Err("missing supertype annotation index".into()),
+            Site::Invocation(_) | Site::Class => {
+                return Err("missing supertype annotation index".into());
+            }
         },
         TypeTarget::Supertype(index) | TypeTarget::Throws(index) => {
             let tag = if matches!(position.target, TypeTarget::Throws(_)) {
@@ -55,6 +58,13 @@ fn type_location(position: &TypeUse, site: Site<'_>) -> Result<Vec<u8>> {
             };
             let [hi, lo] = index.to_be_bytes();
             vec![tag, hi, lo]
+        }
+        TypeTarget::Invocation(index) => {
+            let Site::Invocation(offset) = site else {
+                return Err("missing invocation offset".into());
+            };
+            let [hi, lo] = offset.to_be_bytes();
+            vec![0x49, hi, lo, index]
         }
         TypeTarget::Parameter { method, index } => vec![u8::from(method), index],
         TypeTarget::Bound {
@@ -114,6 +124,7 @@ fn collect(
             Retention::Runtime => &mut groups[1],
         };
         let (declaration, ty, mut path) = match site {
+            Site::Invocation(_) => return Err("missing invocation type annotation target".into()),
             Site::Class => {
                 group.declarations.push(bytes);
                 continue;
@@ -183,6 +194,32 @@ fn collect(
 }
 
 impl super::Code {
+    pub fn annotate_invocation(
+        &mut self,
+        annotations: &[Annotation],
+        pool: &mut Pool,
+        caller: &Class,
+        classes: &Classes<'_>,
+    ) -> Result<()> {
+        if annotations.is_empty() {
+            return Ok(());
+        }
+        let offset =
+            u16::try_from(self.position()).map_err(|_| "invocation exceeds JVM code limit")?;
+        let mut groups = [Group::default(), Group::default()];
+        collect(
+            annotations,
+            Site::Invocation(offset),
+            &mut groups,
+            pool,
+            caller,
+            classes,
+        )?;
+        for (attrs, group) in self.type_annotations.iter_mut().zip(groups) {
+            attrs.extend(group.types);
+        }
+        Ok(())
+    }
     pub fn annotate_local(
         &mut self,
         local: &crate::syntax::LocalDecl,
@@ -207,7 +244,7 @@ impl super::Code {
             classes,
         )?;
         if length > 0 {
-            for (attrs, group) in self.local_types.iter_mut().zip(groups) {
+            for (attrs, group) in self.type_annotations.iter_mut().zip(groups) {
                 attrs.extend(group.types);
             }
         }
@@ -215,7 +252,7 @@ impl super::Code {
     }
 }
 
-pub(super) fn local_attributes(
+pub(super) fn code_type_attributes(
     types: [Vec<Vec<u8>>; 2],
     pool: &mut Pool,
 ) -> Result<(usize, Vec<u8>)> {

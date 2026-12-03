@@ -158,6 +158,8 @@ pub struct RecordComponent {
 
 #[derive(Default)]
 pub struct Anonymous {
+    pub diamond: bool,
+    pub inferred_parent: std::cell::OnceCell<Type>,
     pub enclosing_method: Option<(String, String)>,
     pub bindings: std::cell::OnceCell<Vec<Capture>>,
     pub constructor: std::cell::OnceCell<Method>,
@@ -186,6 +188,12 @@ pub struct Class {
     pub imports: Imports,
     pub fields: Vec<Field>,
     pub methods: Vec<Method>,
+}
+
+impl Class {
+    pub fn anonymous_parent(&self) -> &str {
+        self.interfaces.first().or(self.parent.as_ref()).unwrap()
+    }
 }
 
 pub type Lookup<'a> = dyn Fn(&str) -> Result<Option<u16>> + 'a;
@@ -396,6 +404,11 @@ pub struct Lambda {
     pub body: LambdaBody,
 }
 
+pub struct InvocationTypes {
+    pub args: Vec<Type>,
+    pub annotations: Vec<Annotation>,
+}
+
 pub enum Expr {
     Switch(Switch),
     Float(f32),
@@ -409,6 +422,7 @@ pub enum Expr {
     Index(Box<Expr>, Box<Expr>),
     TypedNew(Type, Vec<Expr>),
     MethodReference(Box<Expr>, String),
+    ArrayConstructor(Type),
     Conditional(Box<Expr>, Box<Expr>, Box<Expr>),
     InstanceOf(Box<Expr>, Type, Option<String>),
     Increment(Box<Expr>, bool, bool),
@@ -431,7 +445,12 @@ pub enum Expr {
     Null,
     New(String, Vec<Expr>, bool),
     Field(Box<Expr>, String),
-    Call(Option<Box<Expr>>, String, Vec<Expr>),
+    Call(
+        Option<Box<Expr>>,
+        String,
+        Vec<Expr>,
+        Option<Box<InvocationTypes>>,
+    ),
     Neg(Box<Expr>),
     Binary(Box<Expr>, char, Box<Expr>),
 }
@@ -444,7 +463,7 @@ impl Expr {
             | Self::Compare(..)
             | Self::And(..)
             | Self::Or(..) => true,
-            Self::Call(receiver, _, args) => {
+            Self::Call(receiver, _, args, _) => {
                 receiver.as_deref().is_some_and(Self::branches) || args.iter().any(Self::branches)
             }
             Self::New(_, args, _)
@@ -855,12 +874,17 @@ impl<'a> Parser<'a> {
         }
         end
     }
-    fn class_literal(&mut self) -> Result<Option<Type>> {
-        let mut end = self.end_of_name();
+    fn type_expression(&mut self) -> Result<Option<Expr>> {
+        let name_end = self.end_of_name();
+        let mut end = name_end;
         while matches!(self.words.get(end..end + 2), Some([(_, "["), (_, "]")])) {
             end += 2;
         }
-        if !matches!(self.words.get(end..end + 2), Some([(_, "."), (_, "class")])) {
+        let array_constructor = end != name_end
+            && matches!(self.words.get(end..end + 2), Some([(_, "::"), (_, "new")]));
+        if !array_constructor
+            && !matches!(self.words.get(end..end + 2), Some([(_, "."), (_, "class")]))
+        {
             return Ok(None);
         }
         let ty = if self.take("void") {
@@ -869,11 +893,14 @@ impl<'a> Parser<'a> {
             self.ty()?
         };
         if !ty.reifiable() {
-            return Err("type variables have no class literal".into());
+            return Err("expected a reifiable type".into());
         }
-        self.need(".")?;
-        self.need("class")?;
-        Ok(Some(ty))
+        self.pos += 2;
+        Ok(Some(if array_constructor {
+            Expr::ArrayConstructor(ty)
+        } else {
+            Expr::ClassLiteral(ty)
+        }))
     }
     fn type_name(&mut self) -> Result<String> {
         let name = self.dotted_name()?;
@@ -1984,8 +2011,8 @@ impl<'a> Parser<'a> {
                 };
                 let args = self.args()?;
                 if self.peek() == "{" {
-                    if !args.is_empty() || diamond {
-                        return Err("anonymous classes require a no-argument constructor and explicit type arguments".into());
+                    if !args.is_empty() {
+                        return Err("anonymous constructor arguments are unsupported".into());
                     }
                     let host = self
                         .imports
@@ -2009,6 +2036,7 @@ impl<'a> Parser<'a> {
                     let enclosing_method = self.enclosing_method.take();
                     let class = Class {
                         anonymous: Some(Box::new(Anonymous {
+                            diamond,
                             enclosing_method: enclosing_method.clone(),
                             ..Default::default()
                         })),
@@ -2046,8 +2074,8 @@ impl<'a> Parser<'a> {
                     Expr::New(name, args, diamond)
                 }
             }
-        } else if let Some(ty) = self.class_literal()? {
-            Expr::ClassLiteral(ty)
+        } else if let Some(expr) = self.type_expression()? {
+            expr
         } else if self.take("super") {
             Expr::Super
         } else if self.take("this") {
@@ -2065,7 +2093,7 @@ impl<'a> Parser<'a> {
         } else {
             let name = self.name()?;
             if self.peek() == "(" {
-                Expr::Call(None, name, self.args()?)
+                Expr::Call(None, name, self.args()?, None)
             } else {
                 self.variable_use(&name);
                 Expr::Name(name)
@@ -2088,9 +2116,14 @@ impl<'a> Parser<'a> {
                 expr = Expr::EnclosingThis(self.qualified(&name)?);
                 continue;
             }
+            let types = if self.take("<") {
+                Some(Box::new(self.invocation_types()?))
+            } else {
+                None
+            };
             let name = self.name()?;
-            expr = if self.peek() == "(" {
-                Expr::Call(Some(Box::new(expr)), name, self.args()?)
+            expr = if self.peek() == "(" || types.is_some() {
+                Expr::Call(Some(Box::new(expr)), name, self.args()?, types)
             } else {
                 Expr::Field(Box::new(expr), name)
             };

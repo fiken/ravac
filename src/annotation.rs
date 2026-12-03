@@ -29,6 +29,7 @@ pub enum TypeTarget {
         bound: u8,
     },
     Throws(u16),
+    Invocation(u8),
 }
 
 #[derive(Clone)]

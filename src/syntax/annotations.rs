@@ -73,7 +73,7 @@ impl Parser<'_> {
                 None => Err("unsupported annotation constant".into()),
             };
         }
-        if let Some(ty) = self.class_literal()? {
+        if let Some(Expr::ClassLiteral(ty)) = self.type_expression()? {
             return Ok(Value::Class(ty.descriptor()));
         }
         let mut name = self.name()?;

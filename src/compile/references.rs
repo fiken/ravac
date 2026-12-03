@@ -304,6 +304,11 @@ impl<'a> Context<'a, '_> {
                 };
                 probe.expr(result).ok()?
             }
+            Expr::ArrayConstructor(array)
+                if params.len() == 1 && self.convertible(&params[0], &Type::Int, true).ok()? =>
+            {
+                array.clone()
+            }
             Expr::MethodReference(base, name) => {
                 let qualifier = self.class_qualifier(base).ok()?;
                 let owner = match qualifier {
@@ -348,6 +353,51 @@ impl<'a> Context<'a, '_> {
         Ok(())
     }
 
+    pub(super) fn array_constructor(&mut self, array: &Type, target: &Type) -> Result<()> {
+        let (sam, params, result) = self.functional_signature(target)?;
+        if params.len() != 1
+            || !self.convertible(&params[0], &Type::Int, true)?
+            || result != Type::Void && !assignable(self.classes, array, &result)?
+        {
+            return Err("incompatible array constructor reference".into());
+        }
+        check_type(array, self.classes)?;
+        let method = Method {
+            name: self.pool.lambda_name(self.class),
+            flags: PRIVATE | STATIC | 0x1000,
+            params: vec![("length".into(), Type::Int)],
+            ret: array.clone(),
+            annotations: vec![],
+            parameter_annotations: vec![],
+            final_params: Default::default(),
+            body: vec![],
+            overrides: false,
+            exceptions: vec![],
+            binary_signature: None,
+        };
+        let mut code = Code::default();
+        code.local(0x15, 0, 1)?;
+        code.max_locals = 1;
+        code.new_array(&array.descriptor(), self.pool)?;
+        code.op(0xb0, -1);
+        let member = if self.class.flags & INTERFACE != 0 {
+            self.pool
+                .interface_method(&self.class.name, &method.name, &method.descriptor())
+        } else {
+            self.pool
+                .method(&self.class.name, &method.name, &method.descriptor())
+        };
+        self.pool.add_synthetic(method, code);
+        let index = self.pool.lambda_factory(
+            &sam.name,
+            &descriptor(&[], target),
+            &sam.descriptor(),
+            (6, member),
+            &descriptor(&params, &result),
+        )?;
+        self.code.invoke_dynamic(index, 1);
+        Ok(())
+    }
     pub(super) fn method_reference(
         &mut self,
         base: &Expr,

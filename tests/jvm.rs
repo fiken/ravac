@@ -2768,3 +2768,112 @@ fn stream_flat_map_infers_nested_results_and_typed_parameters() {
         }"#;
     assert_eq!(compare_program("flat-map-typed", src), b"6x\n1\na\n");
 }
+
+#[test]
+fn explicit_method_types_preserve_bounds_and_code_annotations() {
+    let w = Workspace::new("explicit-method-types");
+    let src = w.0.join("Main.java");
+    fs::write(
+        &src,
+        r#"package demo;
+        import java.lang.annotation.*;
+        import java.util.*;
+        import java.util.function.Function;
+        class Main {
+            @Target(ElementType.TYPE_USE) @Retention(RetentionPolicy.RUNTIME) @interface Tag {}
+            static <N extends Number, R> R convert(N n, Function<N, R> f) { return f.apply(n); }
+            static <T> T identity(T t) { return t; }
+            public static void main(String[] args) {
+                List<String> values = Main.<List<@Tag String>>identity(
+                    List.of(Main.<@Tag Integer, String>convert(7, v -> v.toString())));
+                System.out.println(values.get(0));
+            }
+        }"#,
+    )
+    .unwrap();
+    for mut compiler in [jdk("javac"), Command::new(env!("CARGO_BIN_EXE_ravac"))] {
+        success(compiler.arg("-d").arg(&w.0).arg(&src));
+        assert_eq!(execute(&w.0).stdout, b"7\n");
+        let dump = success(
+            jdk("javap")
+                .args(["-v", "-classpath"])
+                .arg(&w.0)
+                .arg("demo.Main"),
+        );
+        let dump = String::from_utf8(dump.stdout).unwrap();
+        assert_eq!(dump.matches("METHOD_INVOCATION_TYPE_ARGUMENT").count(), 2);
+        assert!(dump.contains("location=[TYPE_ARGUMENT(0)]"));
+    }
+    for call in [
+        "Bad.<String>id(1)",
+        "Bad.<Integer, Long>id(1)",
+        "Bad.<Integer>id(1L)",
+    ] {
+        let file = w.0.join("Bad.java");
+        fs::write(&file, format!("class Bad {{ static <T extends Number> T id(T t) {{ return t; }} Object f() {{ return {call}; }} }}")).unwrap();
+        for mut compiler in [jdk("javac"), Command::new(env!("CARGO_BIN_EXE_ravac"))] {
+            assert!(
+                !compiler
+                    .arg("-d")
+                    .arg(&w.0)
+                    .arg(&file)
+                    .output()
+                    .unwrap()
+                    .status
+                    .success(),
+                "{call}"
+            );
+        }
+    }
+}
+
+#[test]
+fn inherited_generic_bridges_dispatch_array_factories() {
+    let src = r#"package demo;
+        import java.util.*;
+        import java.util.function.IntFunction;
+        import java.util.function.Function;
+        class Main {
+            interface Strings { String[] convert(List<String> input); }
+            interface Convert<C,E> { E[] convert(C input); }
+            static class Parent<C extends Collection<E>, E> {
+                final IntFunction<E[]> factory;
+                Parent(IntFunction<E[]> factory) { this.factory = factory; }
+                public E[] convert(C input) { return input.toArray(factory); }
+            }
+            static class Child extends Parent<List<String>, String> implements Convert<List<String>, String>, Strings {
+                Child() { super(String[]::new); }
+            }
+            public static void main(String[] args) {
+                Convert<List<String>, String> c = new Child();
+                Strings strings = new Child();
+                System.out.println(c.convert(List.of("one"))[0]);
+                System.out.println(strings.convert(List.of("two"))[0]);
+                Function<Integer, int[][]> matrix = int[][]::new;
+                System.out.println(matrix.apply(3).length);
+            }
+        }"#;
+    assert_eq!(
+        compare_program("inherited-array-factory", src),
+        b"one\ntwo\n3\n"
+    );
+}
+
+#[test]
+fn diamond_captures_generic_arguments_in_anonymous_and_named_classes() {
+    let src = r#"package demo;
+        import java.util.*;
+        class Main {
+            static abstract class Reader<T> { abstract T read(); }
+            static <T> T get(Class<T> token, Reader<? extends T> reader) { return reader.read(); }
+            static <T> Reader<T> capture(T value) {
+                return new Reader<>() { T read() { return value; } };
+            }
+            public static void main(String[] args) {
+                System.out.println(get(String.class, new Reader<>() { String read() { return "ok"; } }));
+                System.out.println(capture("xyz").read().length());
+                System.out.println(new ArrayList<>(List.of("four")).get(0).length());
+            }
+        }"#;
+    assert_eq!(compare_program("diamond-capture", src), b"ok\n3\n4\n");
+}

@@ -126,6 +126,24 @@ impl Parser<'_> {
         Ok((base, args))
     }
 
+    pub(super) fn invocation_types(&mut self) -> Result<InvocationTypes> {
+        let mut args = vec![];
+        let mut annotations = vec![];
+        loop {
+            let index =
+                u8::try_from(args.len()).map_err(|_| "too many invocation type arguments")?;
+            let ty = self.declared_type(&mut annotations, TypeTarget::Invocation(index))?;
+            if !ty.reference() {
+                return Err("invocation type arguments must be reference types".into());
+            }
+            args.push(ty);
+            if self.take(">") {
+                return Ok(InvocationTypes { args, annotations });
+            }
+            self.need(",")?;
+        }
+    }
+
     pub(super) fn declared_arguments(&mut self, out: &mut Vec<Annotation>) -> Result<Vec<Type>> {
         let mut args = vec![];
         loop {
