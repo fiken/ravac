@@ -140,6 +140,31 @@ fn compare_program(name: &str, source: &str) -> Vec<u8> {
 }
 
 #[test]
+fn identity_infers_nested_wildcard_bounds_in_flat_map() {
+    compare_program(
+        "flat-map-identity",
+        r#"package demo;
+        import java.util.*;
+        import java.util.stream.*;
+        import static java.util.function.Function.identity;
+        class Main {
+            static <T> T unwrap(Optional<Optional<T>> value) {
+                return value.flatMap(identity()).orElse(null);
+            }
+            static Set<String> names(List<String> a, List<String> b) {
+                return Stream.of(a.stream(), b.stream()).flatMap(identity())
+                    .collect(Collectors.toCollection(TreeSet::new));
+            }
+            public static void main(String[] args) {
+                Optional<Optional<String>> nested = Optional.of(Optional.of("abc"));
+                System.out.println(unwrap(nested).length());
+                System.out.println(names(List.of("a", "c"), List.of("a", "b")));
+            }
+        }"#,
+    );
+}
+
+#[test]
 fn constructor_references_infer_owner_arguments_from_sam_parameters() {
     compare_program(
         "constructor-reference-owner",

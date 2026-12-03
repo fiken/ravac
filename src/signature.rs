@@ -8,13 +8,14 @@ pub(crate) fn ty(s: &mut &str, bindings: &Bindings<'_>) -> Option<Type> {
 }
 
 fn read_type(s: &mut &str, resolve: &mut dyn FnMut(&str) -> Option<Type>) -> Option<Type> {
-    if let Some(rest) = s.strip_prefix('+') {
+    if let Some(rest) = s.strip_prefix(['+', '-']) {
+        let extends = s.starts_with('+');
         *s = rest;
-        return Some(Type::Extends(Box::new(read_type(s, resolve)?)));
-    }
-    if let Some(rest) = s.strip_prefix('-') {
-        *s = rest;
-        return Some(Type::Super(Box::new(read_type(s, resolve)?)));
+        return Some(match read_type(s, resolve)? {
+            Type::Wildcard => Type::Wildcard,
+            bound if extends => Type::Extends(Box::new(bound)),
+            bound => Type::Super(Box::new(bound)),
+        });
     }
     if let Some(rest) = s.strip_prefix('*') {
         *s = rest;
