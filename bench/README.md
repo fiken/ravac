@@ -63,9 +63,11 @@ Adapteren sender jtregs kildefiler, kildesøkestier og kompilatorflagg til ravac
 
 Resultatmappen inneholder `report/html/report.html`, `report/text/summary.txt`, en `.jtr` per test i `work/`, adapterens kallogg `calls.jsonl` og `summary.json`. Jtreg returnerer en feilkode når testsuiten har avvik.
 
-Den 3. desember 2026 registrerte jtreg 3 756 tester mot ravac `fb3207b`. 1 875 bestod, 1 362 fikk `Failed` og 519 fikk `Error`. Alle de 1 832 som bestod med `075e386`, bestod igjen. 742 tester hadde avvik fra forventet diagnostikk. De 519 med `Error` fordelte seg på 510 kommandolinjefeil og ni merket `@ignore`. Adapteren registrerte ravac-kall for 3 747 tester. [Maskinlesbart resultat](openjdk-21-javac.json)
+Den 3. desember 2026 registrerte jtreg 3 756 tester mot ravac `a112628`. 1 936 bestod, 1 301 fikk `Failed` og 519 fikk `Error`. Alle de 1 875 som bestod med `fb3207b`, bestod igjen. 738 tester hadde avvik fra forventet diagnostikk. De 519 med `Error` fordelte seg på 510 kommandolinjefeil og ni merket `@ignore`. Adapteren registrerte ravac-kall for 3 747 tester. [Maskinlesbart resultat](openjdk-21-javac.json)
 
-36 av de 38 testene som før stoppet i `ComboTestHelper`, bestod. Ravac kompilerer hjelpeklassen og testprogrammene. Testene bruker JDK-ens kompilator-API når de selv kompilerer genererte eksempler. `DiamondAndInnerClassTest` stopper fortsatt ved `-Xlint:all`. `TestInvokeDynamic` stopper ved en enumkonstant med egen klassekropp.
+Av de 61 nye som bestod, var 28 klassefiltester og 14 enumtester. Ravac kompilerer enumkonstanter med egen klassekropp og konverterer heltall til annotasjonselementets type. Alle seks `TestEnum`-testene i `enum/forwardRef` fikk forventet diagnostikk. Ravac godtar fortsatt enkelte statiske feltreferanser som javac avviser, blant annet i en lambda i en enum-initialisering og ved lesing av en `static final int` initialisert med et metodekall.
+
+Med `fb3207b` bestod 36 av de 38 testene som tidligere stoppet i `ComboTestHelper`. Nå består også `TestInvokeDynamic`. `DiamondAndInnerClassTest` stopper ved `-Xlint:all`. Ravac kompilerer hjelpeklassen og testprogrammene. Testene bruker JDK-ens kompilator-API når de selv kompilerer genererte eksempler.
 
 I `075e386` bestod 66 flere tester enn i `62efb22` etter rettinger i feltoppslag, metodekall, metodereferanser og konstruktørkall med `super`. Av disse var 36 dokumentasjonstester som bruker hjelpeklassen `DocCommentTester`.
 
