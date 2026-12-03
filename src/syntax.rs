@@ -114,6 +114,8 @@ pub const STATIC: u16 = 8;
 pub const FINAL: u16 = 16;
 pub const INTERFACE: u16 = 0x0200;
 pub const ABSTRACT: u16 = 0x0400;
+const VOLATILE: u16 = 0x0040;
+const TRANSIENT: u16 = 0x0080;
 pub const VARARGS: u16 = 0x0080;
 pub const ANNOTATION: u16 = 0x2000;
 pub const ENUM: u16 = 0x4000;
@@ -301,6 +303,7 @@ pub struct SwitchGroup {
 }
 
 pub enum Stmt {
+    Synchronized(Expr, Vec<Stmt>),
     Switch(Switch),
     Yield(Expr),
     Try(Vec<Stmt>, Vec<Catch>),
@@ -1107,6 +1110,8 @@ impl<'a> Parser<'a> {
                     "abstract" => ABSTRACT,
                     "static" => STATIC,
                     "synchronized" => 0x20,
+                    "transient" => TRANSIENT,
+                    "volatile" => VOLATILE,
                     "final" => FINAL,
                     _ => break,
                 };
@@ -1139,6 +1144,9 @@ impl<'a> Parser<'a> {
             if self.annotation_declaration()
                 || matches!(self.peek(), "class" | "interface" | "record" | "enum")
             {
+                if flags & (TRANSIENT | VOLATILE) != 0 {
+                    return Err("field modifier on nested type".into());
+                }
                 if is_interface {
                     flags |= PUBLIC | STATIC;
                 }
@@ -1187,7 +1195,11 @@ impl<'a> Parser<'a> {
                 (ty, self.name()?)
             };
             if self.peek() == ";" || self.peek() == "=" {
-                if flags & (ABSTRACT | 0x20) != 0 || default_method {
+                if flags & (ABSTRACT | 0x20) != 0
+                    || default_method
+                    || flags & (FINAL | VOLATILE) == FINAL | VOLATILE
+                    || is_interface && flags & (TRANSIENT | VOLATILE) != 0
+                {
                     return Err("invalid field modifier".into());
                 }
                 if is_interface {
@@ -1236,6 +1248,9 @@ impl<'a> Parser<'a> {
                     constant: Default::default(),
                 });
                 continue;
+            }
+            if flags & (TRANSIENT | VOLATILE) != 0 {
+                return Err("field modifier on method".into());
             }
             let mut params = if compact {
                 records::parameters(class.components.as_ref().unwrap())
@@ -1446,6 +1461,12 @@ impl<'a> Parser<'a> {
         Ok(vec![stmt])
     }
     fn statement(&mut self) -> Result<Stmt> {
+        if self.take("synchronized") {
+            self.need("(")?;
+            let monitor = self.expr(0)?;
+            self.need(")")?;
+            return Ok(Stmt::Synchronized(monitor, self.block()?));
+        }
         if self.peek() == "{" {
             return Ok(Stmt::Block(self.block()?));
         }

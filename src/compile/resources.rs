@@ -60,7 +60,31 @@ impl Context<'_, '_> {
         Ok(value)
     }
 
-    pub(super) fn try_finally(&mut self, body: &[Stmt], cleanup: &[Stmt]) -> Result<bool> {
+    pub(super) fn synchronized_block(&mut self, monitor: &Expr, body: &[Stmt]) -> Result<bool> {
+        let scope = self.locals.len();
+        let ty = self.expr(monitor)?;
+        if !ty.reference() {
+            return Err("synchronized requires a reference".into());
+        }
+        let object = Type::Object("java/lang/Object".into());
+        let slot = self.declare(&format!("<monitor:{scope}>"), &object)?;
+        self.code.op(0x59, 1);
+        self.code.store(slot, &object)?;
+        self.code.op(0xc2, -1);
+        let falls = self.try_finally(body, |ctx| {
+            ctx.code.load(slot, &object)?;
+            ctx.code.op(0xc3, -1);
+            Ok(true)
+        })?;
+        self.locals.truncate(scope);
+        Ok(falls)
+    }
+
+    pub(super) fn try_finally(
+        &mut self,
+        body: &[Stmt],
+        cleanup: impl FnOnce(&mut Self) -> Result<bool>,
+    ) -> Result<bool> {
         let scope = self.locals.len();
         let value = self.begin_cleanup(None)?;
         let throwable = Type::Object("java/lang/Throwable".into());
@@ -100,7 +124,7 @@ impl Context<'_, '_> {
         let normal_state = self.finals.clone();
         self.finals.merge(before);
         let cleanup_entry = self.finals.clone();
-        let falls = self.block(cleanup)?;
+        let falls = cleanup(self)?;
         if falls {
             if normal || has_return {
                 self.code.load(primary, &throwable)?;

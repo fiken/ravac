@@ -2003,3 +2003,75 @@ fn source_annotation_defaults_match_javac_through_reflection() {
     }
     assert_eq!(outputs[0], outputs[1]);
 }
+
+#[test]
+fn transient_and_volatile_fields_match_javac() {
+    let out = compare_program(
+        "field-modifiers",
+        r#"package demo;
+        import java.lang.reflect.Modifier;
+        public class Main {
+            private final transient Object session = new Object();
+            static volatile long count;
+            public static void main(String[] args) throws Exception {
+                count = 7L;
+                System.out.println(count);
+                System.out.println(Modifier.toString(Main.class.getDeclaredField("count").getModifiers()));
+                System.out.println(Modifier.toString(Main.class.getDeclaredField("session").getModifiers()));
+            }
+        }"#,
+    );
+    assert_eq!(out, b"7\nstatic volatile\nprivate final transient\n");
+    let w = Workspace::new("invalid-field-modifiers");
+    let file = w.0.join("Bad.java");
+    for source in [
+        "class Bad { final volatile int n = 1; }",
+        "class Bad { volatile void f() {} }",
+        "class Bad { transient Bad() {} }",
+        "class Bad { transient static class Nested {} }",
+        "interface Bad { transient int n = 1; }",
+    ] {
+        fs::write(&file, source).unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_ravac"))
+            .args(["-d"])
+            .arg(&w.0)
+            .arg(&file)
+            .output()
+            .unwrap();
+        assert!(!output.status.success(), "{source}");
+    }
+}
+
+#[test]
+fn synchronized_blocks_release_monitors_on_each_exit() {
+    let output = compare_program(
+        "monitors",
+        r#"package demo;
+        public class Main {
+            static int calls;
+            static Object lock(Object lock) { calls++; return lock; }
+            static boolean use(Object a, Object b, int action) {
+                synchronized (lock(a)) {
+                    synchronized (lock(b)) {
+                        if (action == 1) return Thread.holdsLock(a) && Thread.holdsLock(b);
+                        try {
+                            if (action == 2) throw new IllegalStateException();
+                        } catch (IllegalStateException | Error e) { throw e; }
+                    }
+                    System.out.println(Thread.holdsLock(b));
+                }
+                return Thread.holdsLock(a);
+            }
+            public static void main(String[] args) {
+                Object a = new Object();
+                Object b = new Object();
+                System.out.println(use(a,b,0));
+                System.out.println(use(a,b,1));
+                try { use(a,b,2); } catch (IllegalStateException e) { System.out.println(Thread.holdsLock(a)); }
+                try { use(a,null,1); } catch (NullPointerException e) { System.out.println(Thread.holdsLock(a)); }
+                System.out.println(calls);
+            }
+        }"#,
+    );
+    assert_eq!(output, b"false\nfalse\ntrue\nfalse\nfalse\n8\n");
+}

@@ -241,7 +241,7 @@ struct Context<'a, 'p> {
     yields: Vec<switches::YieldTarget>,
     breaks: Vec<BreakTarget>,
     catches: Vec<String>,
-    final_catch_params: HashSet<String>,
+    final_catch_params: HashMap<String, Vec<String>>,
     protected_writes: Vec<HashSet<String>>,
     finals: FinalAssignments,
     captured: HashSet<String>,
@@ -272,7 +272,7 @@ impl<'a, 'p> Context<'a, 'p> {
             yields: vec![],
             breaks: vec![],
             catches: vec![],
-            final_catch_params: HashSet::new(),
+            final_catch_params: HashMap::new(),
             protected_writes: vec![],
             finals: FinalAssignments::default(),
             captured: HashSet::new(),
@@ -1218,7 +1218,7 @@ impl<'a, 'p> Context<'a, 'p> {
             Expr::Name(name) => {
                 if let Some((slot, ty)) = self.slot(name) {
                     if self.method.final_params.contains(name)
-                        || self.final_catch_params.contains(name)
+                        || self.final_catch_params.contains_key(name)
                         || self
                             .resources
                             .iter()
@@ -1639,7 +1639,8 @@ impl<'a, 'p> Context<'a, 'p> {
             );
             let slot = self.declare(&catch.name, &Type::Object(common))?;
             if catch.readonly {
-                self.final_catch_params.insert(catch.name.clone());
+                self.final_catch_params
+                    .insert(catch.name.clone(), catch.alternatives.clone());
             }
             self.code.local(0x3a, slot, -1)?;
             if self.block(&catch.body)? {
@@ -1671,7 +1672,10 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.emit_yield(expr)?;
                 return Ok(false);
             }
-            Stmt::Finally(body, cleanup) => return self.try_finally(body, cleanup),
+            Stmt::Finally(body, cleanup) => {
+                return self.try_finally(body, |ctx| ctx.block(cleanup));
+            }
+            Stmt::Synchronized(monitor, body) => return self.synchronized_block(monitor, body),
             Stmt::Try(body, catches) => return self.try_catch(body, catches),
             Stmt::This(_) => return Err("this(...) must start a non-enum constructor".into()),
             Stmt::Super(_) => return Err("super(...) must start a non-enum constructor".into()),
@@ -1716,7 +1720,15 @@ impl<'a, 'p> Context<'a, 'p> {
                     if !self.classes.is_subtype(name, "java/lang/Throwable")? {
                         return Err(format!("cannot throw {name}"));
                     }
-                    self.check_exception(name)?;
+                    if let Expr::Name(param) = expr
+                        && let Some(alternatives) = self.final_catch_params.get(param)
+                    {
+                        for exception in alternatives {
+                            self.check_exception(exception)?;
+                        }
+                    } else {
+                        self.check_exception(name)?;
+                    }
                 } else if ty != Type::Null {
                     return Err("throw requires a Throwable".into());
                 }
