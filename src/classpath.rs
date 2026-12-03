@@ -565,6 +565,7 @@ fn decode(bytes: &[u8], expected: &str) -> Result<Class> {
         .map(|_| class_name(r.u2()?))
         .collect::<Result<_>>()?;
     let mut class = Class {
+        sealing: crate::syntax::Sealing::Open,
         anonymous: None,
         components: None,
         member_name: None,
@@ -675,6 +676,12 @@ fn decode(bytes: &[u8], expected: &str) -> Result<Class> {
         let data = r.bytes(len)?;
         if name == "Signature" {
             class.signature = Some(text(&pool, Reader(data).u2()?)?.into_owned());
+        } else if name == "PermittedSubclasses" {
+            let mut entries = Reader(data);
+            let names = (0..entries.u2()?)
+                .map(|_| class_name(entries.u2()?))
+                .collect::<Result<_>>()?;
+            class.sealing = crate::syntax::Sealing::Sealed(names);
         } else if name == "InnerClasses" {
             let mut entries = Reader(data);
             for _ in 0..entries.u2()? {

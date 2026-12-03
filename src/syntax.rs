@@ -3,6 +3,8 @@ mod declared_types;
 mod enums;
 mod numbers;
 mod records;
+mod sealed;
+pub use sealed::Sealing;
 mod strings;
 mod switches;
 pub(crate) mod unicode;
@@ -183,6 +185,7 @@ pub struct Capture {
 }
 
 pub struct Class {
+    pub sealing: Sealing,
     pub anonymous: Option<Box<Anonymous>>,
     pub components: Option<Vec<RecordComponent>>,
     pub enclosing: Option<String>,
@@ -1133,6 +1136,7 @@ impl<'a> Parser<'a> {
                 return Err("invalid package declaration".into());
             }
             return Ok(vec![Class {
+                sealing: Sealing::Open,
                 anonymous: None,
                 components: None,
                 member_name: None,
@@ -1163,12 +1167,18 @@ impl<'a> Parser<'a> {
             result.push(class);
             result.append(&mut self.generated);
         }
+        sealed::infer_permits(&mut result)?;
         Ok(result)
     }
     fn top_level_type(&mut self) -> Result<Class> {
-        let annotations = self.annotations()?;
+        let mut annotations = vec![];
         let mut flags = 0;
+        let mut sealing = Sealing::Open;
         loop {
+            annotations.extend(self.annotations()?);
+            if self.sealing_modifier(&mut sealing)? {
+                continue;
+            }
             let flag = match self.peek() {
                 "abstract" => 0x0400,
                 "public" => PUBLIC,
@@ -1181,7 +1191,7 @@ impl<'a> Parser<'a> {
             self.pos += 1;
             flags |= flag;
         }
-        self.type_declaration(None, flags, annotations)
+        self.type_declaration(None, flags, annotations, sealing)
     }
 
     fn type_declaration(
@@ -1189,8 +1199,10 @@ impl<'a> Parser<'a> {
         owner: Option<&str>,
         flags: u16,
         annotations: Vec<Annotation>,
+        sealing: Sealing,
     ) -> Result<Class> {
-        let class = self.type_header(owner, flags, annotations)?;
+        let mut class = self.type_header(owner, flags, annotations)?;
+        self.permits_clause(&mut class, sealing)?;
         let simple = class
             .member_name
             .as_deref()
@@ -1288,6 +1300,7 @@ impl<'a> Parser<'a> {
             }
         }
         Ok(Class {
+            sealing: Sealing::Open,
             anonymous: None,
             components,
             member_name: owner.map(|_| simple.clone()),
@@ -1334,7 +1347,11 @@ impl<'a> Parser<'a> {
             }
             let mut flags = 0;
             let mut default_method = false;
+            let mut sealing = Sealing::Open;
             loop {
+                if self.sealing_modifier(&mut sealing)? {
+                    continue;
+                }
                 if self.take("default") {
                     if !is_interface || default_method {
                         return Err("invalid default modifier".into());
@@ -1368,6 +1385,7 @@ impl<'a> Parser<'a> {
                 && !is_interface
                 && annotations.is_empty()
                 && !override_method
+                && matches!(sealing, Sealing::Open)
             {
                 static_init.push(Stmt::Block(self.block()?));
                 continue;
@@ -1397,10 +1415,14 @@ impl<'a> Parser<'a> {
                 }
                 let imports = self.imports.clone();
                 self.type_variables.clear();
-                let member = self.type_declaration(Some(&class.name), flags, annotations)?;
+                let member =
+                    self.type_declaration(Some(&class.name), flags, annotations, sealing)?;
                 self.generated.push(member);
                 self.imports = imports;
                 continue;
+            }
+            if !matches!(sealing, Sealing::Open) {
+                return Err("sealed modifier requires a class or interface".into());
             }
             if flags & STATIC != 0 {
                 self.type_variables.clear();
@@ -2224,6 +2246,7 @@ impl<'a> Parser<'a> {
                     };
                     let enclosing_method = self.enclosing_method.take();
                     let class = Class {
+                        sealing: Sealing::Open,
                         anonymous: Some(Box::new(Anonymous {
                             diamond,
                             enclosing_method: enclosing_method.clone(),

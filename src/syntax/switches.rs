@@ -21,9 +21,10 @@ impl Parser<'_> {
                         }
                         CaseLabel::Default
                     } else if identifier(self.peek())
-                        && identifier(self.words[self.end_of_name()].1)
+                        && (identifier(self.words[self.end_of_name()].1)
+                            || self.words[self.end_of_name()].1 == "_")
                     {
-                        CaseLabel::Pattern(self.ty()?, self.name()?)
+                        CaseLabel::Pattern(self.ty()?, self.binding_name()?)
                     } else {
                         CaseLabel::Value(self.expr(1)?)
                     };

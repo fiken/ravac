@@ -1,0 +1,76 @@
+use super::*;
+
+pub enum Sealing {
+    Open,
+    NonSealed,
+    Sealed(Vec<String>),
+}
+
+impl Parser<'_> {
+    pub(super) fn sealing_modifier(&mut self, sealing: &mut Sealing) -> Result<bool> {
+        let modifier = if self.take("sealed") {
+            Sealing::Sealed(vec![])
+        } else if matches!(
+            self.words.get(self.pos..self.pos + 3),
+            Some([(i, "non"), (j, "-"), (k, "sealed")]) if *j == i + 3 && *k == j + 1
+        )
+        {
+            self.pos += 3;
+            Sealing::NonSealed
+        } else {
+            return Ok(false);
+        };
+        if !matches!(sealing, Sealing::Open) {
+            return Err("conflicting sealed modifiers".into());
+        }
+        *sealing = modifier;
+        Ok(true)
+    }
+
+    pub(super) fn permits_clause(&mut self, class: &mut Class, mut sealing: Sealing) -> Result<()> {
+        if !matches!(sealing, Sealing::Open) && class.flags & (FINAL | ANNOTATION) != 0 {
+            return Err("sealed modifier on final or annotation type".into());
+        }
+        if self.take("permits") {
+            let Sealing::Sealed(names) = &mut sealing else {
+                return Err("permits clause requires a sealed type".into());
+            };
+            loop {
+                let name = self.type_name()?;
+                if names.contains(&name) {
+                    return Err(format!("duplicate permitted subtype {name}"));
+                }
+                names.push(name);
+                if !self.take(",") {
+                    break;
+                }
+            }
+        }
+        class.sealing = sealing;
+        Ok(())
+    }
+}
+
+impl Class {
+    pub fn directly_extends(&self, parent: &str) -> bool {
+        self.parent.as_deref() == Some(parent) || self.interfaces.iter().any(|n| n == parent)
+    }
+}
+
+pub(super) fn infer_permits(classes: &mut [Class]) -> Result<()> {
+    for i in 0..classes.len() {
+        let parent = &classes[i];
+        if matches!(&parent.sealing, Sealing::Sealed(names) if names.is_empty()) {
+            let names: Vec<_> = classes
+                .iter()
+                .filter(|c| c.anonymous.is_none() && c.directly_extends(&parent.name))
+                .map(|c| c.name.clone())
+                .collect();
+            if names.is_empty() {
+                return Err(format!("no permitted subtypes for {}", parent.name));
+            }
+            classes[i].sealing = Sealing::Sealed(names);
+        }
+    }
+    Ok(())
+}

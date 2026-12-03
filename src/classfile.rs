@@ -786,6 +786,15 @@ pub fn encode(
         )?;
         n += 1;
     }
+    if let crate::syntax::Sealing::Sealed(names) = &class.sealing {
+        let mut permitted = vec![];
+        count(&mut permitted, names.len())?;
+        for name in names {
+            u2(&mut permitted, pool.class(name));
+        }
+        attribute(&mut data, pool.utf("PermittedSubclasses"), permitted)?;
+        n += 1;
+    }
     if let Some(components) = &class.components {
         let mut record = vec![];
         count(&mut record, components.len())?;

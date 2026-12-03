@@ -3969,3 +3969,101 @@ fn do_while_conditions_run_after_the_body_and_continue() {
         }"#;
     assert_eq!(compare_program("do-while", source), b"6\n2\n7\n4\n4\n");
 }
+
+#[test]
+fn sealed_hierarchies_support_separate_compilation_and_exhaustive_switches() {
+    let w = Workspace::new("sealed-hierarchies");
+    let root = w.0.join("Root.java");
+    let leaf = w.0.join("Leaf.java");
+    let main = w.0.join("Main.java");
+    fs::write(
+        &root,
+        r#"package demo;
+        public sealed interface Root permits Root.Group, Leaf {
+            sealed interface Group extends Root {}
+            record Item(int n) implements Group {}
+            non-sealed class Other implements Group {}
+        }"#,
+    )
+    .unwrap();
+    fs::write(
+        &leaf,
+        "package demo; public final class Leaf implements Root {}",
+    )
+    .unwrap();
+    fs::write(&main, r#"package demo;
+        enum Mode { ONE, TWO }
+        class Main {
+            static int value(Root root) {
+                return switch(root) {
+                    case Root.Other o -> 1;
+                    case Root.Item i -> i.n();
+                    case Leaf leaf -> 3;
+                };
+            }
+            static int choose(Mode mode) {
+                switch(mode) {
+                    case null -> { return 0; }
+                    case ONE -> { return 1; }
+                    case TWO -> { return 2; }
+                }
+            }
+            public static void main(String[] args) {
+                System.out.println(Root.class.isSealed());
+                System.out.println(Root.class.getPermittedSubclasses().length);
+                System.out.println(Root.Group.class.getPermittedSubclasses().length);
+                System.out.println(Root.Other.class.isSealed());
+                System.out.println(value(new Root.Other()) + value(new Root.Item(6)) + value(new Leaf()));
+                System.out.println(choose(null));
+                try { System.out.println(choose(Mode.valueOf("THREE"))); }
+                catch (MatchException e) { System.out.println("new constant"); }
+            }
+        }"#).unwrap();
+    let newer = w.0.join("Mode.java");
+    fs::write(&newer, "package demo; enum Mode { ONE, TWO, THREE }").unwrap();
+    for (mut library, mut client, dir) in [
+        (
+            Command::new(env!("CARGO_BIN_EXE_ravac")),
+            jdk("javac"),
+            "our-library",
+        ),
+        (
+            jdk("javac"),
+            Command::new(env!("CARGO_BIN_EXE_ravac")),
+            "our-client",
+        ),
+    ] {
+        let out = w.0.join(dir);
+        fs::create_dir(&out).unwrap();
+        success(library.arg("-d").arg(&out).arg(&leaf).arg(&root));
+        success(
+            client
+                .arg("-classpath")
+                .arg(&out)
+                .arg("-d")
+                .arg(&out)
+                .arg(&main),
+        );
+        success(jdk("javac").arg("-d").arg(&out).arg(&newer));
+        assert_eq!(
+            execute(&out).stdout,
+            b"true\n2\n2\nfalse\n10\n0\nnew constant\n"
+        );
+    }
+    for source in [
+        "sealed class A {}",
+        "non-sealed class A {}",
+        "class A permits B {} final class B extends A {}",
+        "sealed class A permits B {} final class B {}",
+        "sealed class A permits B {} class B extends A {}",
+        "sealed class A permits B {} final class B extends A {} final class C extends A {}",
+        "enum E { A,B } class T { void f(E e) { switch(e) { case null -> {} case A -> {} } } }",
+        "enum E { A,B } class T { int f(E e) { switch(e) { case A -> { return 1; } case B -> { return 2; } } } }",
+    ] {
+        fs::write(&root, source).unwrap();
+        for mut compiler in [jdk("javac"), Command::new(env!("CARGO_BIN_EXE_ravac"))] {
+            let result = compiler.arg("-d").arg(&w.0).arg(&root).output().unwrap();
+            assert!(!result.status.success(), "{source}");
+        }
+    }
+}

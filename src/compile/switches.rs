@@ -23,6 +23,7 @@ struct Dispatch {
     groups: Vec<Vec<usize>>,
     unmatched: Option<usize>,
     exhaustive: bool,
+    enhanced: bool,
 }
 
 fn merge_state(join: &mut Option<FinalAssignments>, state: &FinalAssignments) {
@@ -34,6 +35,34 @@ fn merge_state(join: &mut Option<FinalAssignments>, state: &FinalAssignments) {
 }
 
 impl Context<'_, '_> {
+    fn covered_by_patterns(
+        &self,
+        class: &Class,
+        cases: &HashSet<Key>,
+        path: &mut HashSet<String>,
+    ) -> Result<bool> {
+        for key in cases {
+            if let Key::Pattern(name) = key
+                && self.classes.is_subtype(&class.name, name)?
+            {
+                return Ok(true);
+            }
+        }
+        let Sealing::Sealed(children) = &class.sealing else {
+            return Ok(false);
+        };
+        if !path.insert(class.name.clone()) {
+            return Err("cyclic sealed hierarchy".into());
+        }
+        for child in children {
+            if !self.covered_by_patterns(self.classes.get(child)?, cases, path)? {
+                path.remove(&class.name);
+                return Ok(false);
+            }
+        }
+        path.remove(&class.name);
+        Ok(!children.is_empty())
+    }
     fn case_key(&self, selector: &Type, label: &CaseLabel) -> Result<Key> {
         let value = match label {
             CaseLabel::Default => unreachable!(),
@@ -173,16 +202,30 @@ impl Context<'_, '_> {
             }
             groups.push(jumps);
         }
+        let patterns = seen.iter().any(|k| matches!(k, Key::Pattern(_)));
+        let legacy_selector = match ty {
+            Type::Object(n) => {
+                n == "java/lang/String"
+                    || self.classes.get(n)?.flags & ENUM != 0
+                    || matches!(
+                        conversions::unboxed(ty),
+                        Some(Type::Int | Type::Char | Type::Byte | Type::Short)
+                    )
+            }
+            t => !t.reference(),
+        };
+        let enhanced = handles_null || patterns || !legacy_selector;
         let exhaustive = default.is_some()
             || total_pattern
-            || if let Type::Object(owner) = ty {
+            || if let Type::Object(owner) | Type::Parameterized(owner, _) = ty {
                 let class = self.classes.get(owner)?;
-                class.flags & ENUM != 0
+                (class.flags & ENUM != 0
                     && class
                         .fields
                         .iter()
                         .filter(|f| f.flags & ENUM != 0)
-                        .all(|f| seen.contains(&Key::Enum(f.name.clone())))
+                        .all(|f| seen.contains(&Key::Enum(f.name.clone()))))
+                    || (patterns && self.covered_by_patterns(class, &seen, &mut HashSet::new())?)
             } else {
                 false
             };
@@ -196,6 +239,7 @@ impl Context<'_, '_> {
             groups,
             unmatched,
             exhaustive,
+            enhanced,
         })
     }
 
@@ -264,10 +308,10 @@ impl Context<'_, '_> {
         if !expression {
             self.breaks.push(self.jump_target());
         }
+        if (expression || dispatch.enhanced) && !dispatch.exhaustive {
+            return Err("switch is not exhaustive".into());
+        }
         if expression {
-            if !dispatch.exhaustive {
-                return Err("switch expression is not exhaustive".into());
-            }
             self.yields.push(YieldTarget {
                 slot,
                 expected: expected.cloned(),
@@ -313,7 +357,10 @@ impl Context<'_, '_> {
             merge_state(&mut joined, &self.finals);
         }
         if let Some(edge) = dispatch.unmatched {
-            if expression {
+            if expression || dispatch.enhanced {
+                if falls {
+                    exits.push(self.code.jump(0xa7, 0));
+                }
                 self.land(edge)?;
                 let name = "java/lang/MatchException";
                 self.code.indexed(0xbb, self.pool.class(name), 1);

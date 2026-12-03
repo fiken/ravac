@@ -145,6 +145,7 @@ fn expect(classes: &Classes<'_>, actual: &Type, wanted: &Type) -> Result<()> {
 }
 
 pub fn compile(class: &Class, classes: &Classes<'_>) -> Result<Vec<u8>> {
+    hierarchy::check_sealing(class, classes)?;
     let supers = classes.superclasses(&class.name)?;
     if let Some(parent) = supers.first()
         && parent.flags & (FINAL | 0x0200) != 0

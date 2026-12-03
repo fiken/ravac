@@ -352,3 +352,41 @@ fn bridge(
     pool.add_synthetic(bridge, code);
     Ok(())
 }
+
+pub(super) fn check_sealing(class: &Class, classes: &Classes<'_>) -> Result<()> {
+    let mut sealed_parent = false;
+    for name in class.parent.iter().chain(&class.interfaces) {
+        if name == "java/lang/Object" {
+            continue;
+        }
+        if let Sealing::Sealed(names) = &classes.get(name)?.sealing {
+            sealed_parent = true;
+            if !names.contains(&class.name) {
+                return Err(format!("{} is not permitted by {name}", class.name));
+            }
+        }
+    }
+    match &class.sealing {
+        Sealing::NonSealed if !sealed_parent => {
+            Err("non-sealed type needs a sealed direct supertype".into())
+        }
+        Sealing::Open if sealed_parent && class.flags & FINAL == 0 => {
+            Err("permitted subtype must be final, sealed or non-sealed".into())
+        }
+        Sealing::Sealed(names) => {
+            for name in names {
+                let child = classes.get(name)?;
+                if name == &class.name
+                    || !child.directly_extends(&class.name)
+                    || class.name.rsplit_once('/').map(|p| p.0)
+                        != name.rsplit_once('/').map(|p| p.0)
+                {
+                    return Err(format!("invalid permitted subtype {name}"));
+                }
+                classes.check_access(class, child, child.flags, name)?;
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
