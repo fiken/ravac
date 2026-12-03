@@ -2586,3 +2586,27 @@ fn recursive_and_dependent_type_bounds_preserve_java_types() {
         b"TWO\nvalue\nT\n"
     );
 }
+
+#[test]
+fn wildcard_streams_and_overloaded_calls_with_branches_match_javac() {
+    let src = r#"package demo;
+        import java.util.List;
+        class Main {
+            static class Parent { String label() { return "abc"; } }
+            static class Child extends Parent implements Runnable { public void run() { System.out.println("ran"); } }
+            static int calls;
+            static String next() { calls++; return "!"; }
+            static void show(List<? extends Parent> items) {
+                for (Parent p : items) ((Runnable)p).run();
+                StringBuilder b = new StringBuilder();
+                items.stream().map(Parent::label).map(s -> s.substring(1))
+                    .forEach(s -> b.append(s).append(s.length() > 1 ? next() : "no"));
+                System.out.println(b.toString() + calls);
+            }
+            public static void main(String[] args) { List<Child> children = List.of(new Child()); show(children); }
+        }"#;
+    assert_eq!(
+        compare_program("wildcard-overloaded-branch", src),
+        b"ran\nbc!1\n"
+    );
+}

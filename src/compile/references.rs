@@ -51,7 +51,7 @@ impl<'a> Context<'a, '_> {
                 name.clone(),
                 args.iter()
                     .map(|t| match t {
-                        Type::Extends(bound) | Type::Super(bound) => (**bound).clone(),
+                        Type::Extends(bound) | Type::Super(bound) => (**bound).clone().read_type(),
                         Type::Wildcard => Type::Object("java/lang/Object".into()),
                         other => other.clone(),
                     })
@@ -310,32 +310,9 @@ impl<'a> Context<'a, '_> {
         else {
             return Ok(());
         };
-        let (_, params, _) = self.functional_signature(&initial.parameter)?;
-        let output = match arg {
-            Expr::MethodReference(base, name) => {
-                let qualifier = self.class_qualifier(base)?;
-                let capture = match base.as_ref() {
-                    _ if let Some(owner) = qualifier => Type::Object(owner.name.clone()),
-                    Expr::Name(n) if let Some((_, ty)) = self.slot(n) => ty,
-                    Expr::ClassLiteral(ty) => {
-                        Type::Parameterized("java/lang/Class".into(), vec![ty.clone()])
-                    }
-                    _ => return Ok(()),
-                };
-                let Ok(referenced) =
-                    self.referenced_method(&capture, name, &params, qualifier.is_some())
-                else {
-                    return Ok(());
-                };
-                referenced.result
-            }
-            Expr::Lambda(lambda) => match &lambda.body {
-                LambdaBody::Value(e) if let Expr::New(name, _, false) = e.as_ref() => {
-                    Type::Object(self.named_class(name)?.name.clone())
-                }
-                _ => return Ok(()),
-            },
-            _ => return Ok(()),
+        let (_, params, erased_result) = self.functional_signature(&initial.parameter)?;
+        let Some(output) = self.callback_result(arg, &initial.parameter, &erased_result) else {
+            return Ok(());
         };
         if let Some(call) =
             generics::callback_call(self.classes, method.owner, receiver, method, Some(&output))?

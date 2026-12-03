@@ -79,6 +79,13 @@ impl Type {
             _ => true,
         }
     }
+    pub fn read_type(self) -> Self {
+        match self {
+            Self::Extends(bound) => *bound,
+            Self::Super(_) | Self::Wildcard => Self::Object("java/lang/Object".into()),
+            other => other,
+        }
+    }
     pub fn array_of(self, dimensions: usize) -> Self {
         (0..dimensions).fold(self, |t, _| Self::Array(Box::new(t)))
     }

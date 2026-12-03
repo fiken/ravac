@@ -110,6 +110,28 @@ fn assignable(classes: &Classes<'_>, actual: &Type, wanted: &Type) -> Result<boo
     }
 }
 
+fn reference_cast(classes: &Classes<'_>, source: &Type, target: &Type) -> Result<bool> {
+    if !source.reference() {
+        return Ok(false);
+    }
+    if assignable(classes, source, target)? || assignable(classes, target, source)? {
+        return Ok(true);
+    }
+    if let Type::Variable(_, upper) = source {
+        return reference_cast(classes, &generics::upper_bound(upper, source), target);
+    }
+    if let Type::Variable(_, upper) = target {
+        return reference_cast(classes, source, &generics::upper_bound(upper, target));
+    }
+    if let (Type::Object(left), Type::Object(right)) = (source, target) {
+        let left = classes.get(left)?.flags;
+        let right = classes.get(right)?.flags;
+        return Ok((left & INTERFACE != 0 && right & FINAL == 0)
+            || (right & INTERFACE != 0 && left & FINAL == 0));
+    }
+    Ok(false)
+}
+
 fn expect(classes: &Classes<'_>, actual: &Type, wanted: &Type) -> Result<()> {
     if !assignable(classes, actual, wanted)? {
         return Err(format!(
@@ -857,11 +879,28 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         let scope = self.locals.len();
         let saved;
-        let args = if args.iter().any(Expr::branches)
-            && candidates
-                .iter()
-                .all(|m| m.flags & VARARGS == 0 && m.params == candidates[0].params)
+        let parameter_types = if args.iter().any(Expr::branches)
+            && candidates.iter().all(|m| m.flags & VARARGS == 0)
         {
+            if candidates.iter().all(|m| m.params == candidates[0].params) {
+                Some(candidates[0].params.clone())
+            } else {
+                let mut pool = Pool::default();
+                let mut probe = self.type_probe(&mut pool);
+                let mut names = vec![];
+                for arg in args {
+                    let ty = probe.expr(arg)?;
+                    probe.code = Code::default();
+                    let name = format!("<overload:{}>", probe.locals.len());
+                    probe.declare(&name, &ty)?;
+                    names.push(Expr::Name(name));
+                }
+                Some(probe.select(owner, &mut candidates, &names)?.params.clone())
+            }
+        } else {
+            None
+        };
+        let args = if let Some(parameter_types) = parameter_types {
             let receiver = if is_static {
                 None
             } else {
@@ -873,7 +912,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 Some((slot, ty))
             };
             let mut names = vec![];
-            for (arg, ty) in args.iter().zip(&candidates[0].params) {
+            for (arg, ty) in args.iter().zip(&parameter_types) {
                 self.checked_expr(arg, ty)?;
                 let name = format!("<call-arg:{}>", self.locals.len());
                 let slot = self.declare(&name, ty)?;
@@ -917,14 +956,11 @@ impl<'a, 'p> Context<'a, 'p> {
                 delta,
             );
         }
-        if method.result.descriptor() != method.ret.descriptor() {
-            self.checkcast(&method.result)?;
+        let result = method.result.clone().read_type();
+        if result.descriptor() != method.ret.descriptor() {
+            self.checkcast(&result)?;
         }
-        Ok(if method.result == Type::Wildcard {
-            Type::Object("java/lang/Object".into())
-        } else {
-            method.result.clone()
-        })
+        Ok(result)
     }
     fn checkcast(&mut self, ty: &Type) -> Result<()> {
         let name = ty.class_name().ok_or("expected reference cast")?;
@@ -1024,9 +1060,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     return Ok(ty.clone());
                 }
                 let actual = self.expr(value)?;
-                if !assignable(self.classes, &actual, ty)?
-                    && !assignable(self.classes, ty, &actual)?
-                {
+                if !reference_cast(self.classes, &actual, ty)? {
                     return Err(format!("invalid cast from {actual:?} to {ty:?}"));
                 }
                 self.code.indexed(0xc0, self.pool.class(&name), 0);
@@ -1472,7 +1506,7 @@ impl<'a, 'p> Context<'a, 'p> {
     ) -> Result<()> {
         let element = match generics::as_super(self.classes, collection, "java/lang/Iterable")? {
             Some(Type::Parameterized(_, args)) if args.len() == 1 => {
-                args.into_iter().next().unwrap()
+                args.into_iter().next().unwrap().read_type()
             }
             Some(Type::Object(_)) => Type::Object("java/lang/Object".into()),
             _ => return Err("for-each requires an array or Iterable".into()),
@@ -1596,6 +1630,7 @@ impl<'a, 'p> Context<'a, 'p> {
     fn type_probe<'b>(&'b self, pool: &'b mut Pool) -> Context<'a, 'b> {
         let mut probe = Context::new(self.class, self.classes, self.method, pool);
         probe.locals.clone_from(&self.locals);
+        probe.catches.clone_from(&self.catches);
         probe
     }
 
