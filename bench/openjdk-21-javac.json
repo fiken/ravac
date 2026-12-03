@@ -3,19 +3,19 @@
   "openjdk_revision": "890adb6410dab4606a4f26a942aed02fb2f55387",
   "outcomes": {
     "Error": 342,
-    "Failed": 1048,
-    "Passed": 2366
+    "Failed": 1019,
+    "Passed": 2395
   },
-  "ravac_sha256": "3c3d2bbd15b342af98c11376db6de78ed5a940f346276c5ff795c5740ab8ce01",
+  "ravac_sha256": "59f48ae30f43f5212ee64961d852edb2eddd6217b5e4c273f45a56c35cefc288",
   "reasons": {
     "Compilation failed": 250,
-    "Compilation failed as expected": 306,
-    "Compilation passed unexpectedly": 154,
+    "Compilation failed as expected": 335,
+    "Compilation passed unexpectedly": 133,
     "Compilation successful": 775,
     "Execution failed": 57,
     "Execution failed as expected": 3,
     "Execution successful": 1282,
-    "Output does not match reference file": 587,
+    "Output does not match reference file": 579,
     "Test ignored": 9,
     "command line error (exit code 2)": 333
   },

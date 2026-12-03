@@ -63,7 +63,11 @@ Adapteren sender jtregs kildefiler, kildesøkestier og kompilatorflagg til ravac
 
 Resultatmappen inneholder `report/html/report.html`, `report/text/summary.txt`, en `.jtr` per test i `work/`, adapterens kallogg `calls.jsonl` og `summary.json`. Jtreg returnerer en feilkode når testsuiten har avvik.
 
-Den 3. desember 2026 kjørte jtreg 3 756 tester med ravac `920c4c4`. 2 366 bestod, 1 048 fikk `Failed` og 342 fikk `Error`. Adapteren registrerte ravac-kall for 3 732 tester. 587 tester hadde avvik fra forventet diagnostikk, 333 stoppet med kommandolinjefeil og ni var merket `@ignore`. [Maskinlesbart resultat](openjdk-21-javac.json)
+Den 3. desember 2026 kjørte jtreg 3 756 tester med ravac `95ac721`. 2 395 bestod, 1 019 fikk `Failed` og 342 fikk `Error`. Adapteren registrerte ravac-kall for 3 732 tester. 579 tester hadde avvik fra forventet diagnostikk, 333 stoppet med kommandolinjefeil og ni var merket `@ignore`. [Maskinlesbart resultat](openjdk-21-javac.json)
+
+Alle de 2 366 som bestod med `920c4c4`, bestod igjen. Av de 29 nye var 19 ugyldige programmer som ravac tidligere godtok. De øvrige ti får nå forventet diagnostikk. Alle åtte `T6985719`-testene består. I en separat sammenligning med javac 21 ga 529 signaturpar samme utfall og feilmeldinger ved overstyring og ved arv fra to grensesnitt. Ravac godtar fortsatt grensesnittet i `OverrideChecks/InconsistentReturn`, som arver både `int f()` og `void f()`.
+
+Med `920c4c4` bestod 2 366 tester, 1 048 fikk `Failed` og 342 fikk `Error`.
 
 Alle de 2 357 som bestod med `9b04b39`, bestod igjen. `HexFloatLiterals`, `HexThree` og `UnderscoreLiterals` kjørte på JVM-en. Seks negative tester fikk forventet diagnostikk. En separat sammenligning mot javac 21 ga identiske bitmønstre for 3 072 genererte flyttallsliteraler. For det ugyldige uttrykket `0x.p2` i en feltinitialisering skriver ravac fortsatt én ekstra feilmelding om manglende semikolon.
 
