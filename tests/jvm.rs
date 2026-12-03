@@ -10492,3 +10492,139 @@ public class Check extends AbstractProcessor {
     );
     assert!(w.0.join("out/App.class").exists());
 }
+
+#[test]
+fn unicode_identifiers_link_across_compilers() {
+    let w = Workspace::new("unicode-identifier-linkage");
+    fs::write(
+        w.0.join("Library.java"),
+        r#"
+        pub\u0000lic class Libr\u200dary {
+            // An isolated surrogate in a comment: \udfff
+            public static int €x = 3;
+            public static int Ⅹá = 5;
+            public static int aa\ud834\udd7b = 7;
+            public static char surro\ufeffgate() { return '\ud801'; }
+            public static String text() { return "a\u200db"; }
+        }
+    "#,
+    )
+    .unwrap();
+    fs::write(
+        w.0.join("Main.java"),
+        r#"
+        class Main {
+            public static void main(String[] args) {
+                System.out.println(Library.€\u0000x + Library.Ⅹá + Library.aa\ud834\udd7b);
+                System.out.println((int)Library.surrogate());
+                System.out.println(Library.text().length());
+            }
+        }
+    "#,
+    )
+    .unwrap();
+    for native_library in [true, false] {
+        let compiler = |native| {
+            if native {
+                Command::new(env!("CARGO_BIN_EXE_ravac"))
+            } else {
+                jdk("javac")
+            }
+        };
+        let out = if native_library {
+            "native-lib"
+        } else {
+            "jdk-lib"
+        };
+        success(compiler(native_library).current_dir(&w.0).args([
+            "-encoding",
+            "UTF-8",
+            "-d",
+            out,
+            "Library.java",
+        ]));
+        success(compiler(!native_library).current_dir(&w.0).args([
+            "-encoding",
+            "UTF-8",
+            "-cp",
+            out,
+            "-d",
+            out,
+            "Main.java",
+        ]));
+        assert_eq!(
+            success(
+                jdk("java")
+                    .current_dir(&w.0)
+                    .args(["-Xverify:all", "-cp", out, "Main"])
+            )
+            .stdout,
+            b"15\n55297\n3\n"
+        );
+    }
+}
+
+#[test]
+fn unicode_identifier_errors_use_original_offsets() {
+    let w = Workspace::new("unicode-identifier-diagnostics");
+    fs::write(
+        w.0.join("C.java"),
+        r#"class C {
+        int \ud801\ud801ab\u200dcd;
+        int ab\ud834\udd00;
+        int \ud834\udd7b;
+    }"#,
+    )
+    .unwrap();
+    let diagnostics = |mut cmd: Command| {
+        let out = cmd
+            .current_dir(&w.0)
+            .args(["-XDrawDiagnostics", "C.java"])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1));
+        assert!(!w.0.join("C.class").exists());
+        out.stderr
+    };
+    assert_eq!(
+        diagnostics(Command::new(env!("CARGO_BIN_EXE_ravac"))),
+        diagnostics(jdk("javac"))
+    );
+}
+
+#[test]
+fn escaped_literals_report_lexical_errors_once() {
+    let w = Workspace::new("literal-recovery");
+    fs::create_dir(w.0.join("src")).unwrap();
+    fs::write(w.0.join("src/Dep.java"), "class Dep {}").unwrap();
+    fs::write(
+        w.0.join("C.java"),
+        r#"class C {
+        Dep d;
+        char quote = '\u0027';
+        char bad = '\q';
+        String multi = """
+            \!
+            """;
+    }"#,
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_ravac"))
+        .current_dir(&w.0)
+        .args(["-XDrawDiagnostics", "--source-path", "src", "C.java"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert!(!w.0.join("C.class").exists());
+    assert_eq!(
+        String::from_utf8(output.stderr).unwrap(),
+        concat!(
+            "C.java:3:22: compiler.err.empty.char.lit\n",
+            "C.java:3:29: compiler.err.unclosed.char.lit\n",
+            "C.java:4:22: compiler.err.illegal.esc.char\n",
+            "C.java:4:20: compiler.err.unclosed.char.lit\n",
+            "C.java:4:23: compiler.err.unclosed.char.lit\n",
+            "C.java:6:14: compiler.err.illegal.esc.char\n6 errors\n",
+        )
+    );
+}

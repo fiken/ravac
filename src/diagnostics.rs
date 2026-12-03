@@ -1,6 +1,49 @@
 use crate::classpath::Classes;
 use crate::syntax::{CapturedType, Type};
 
+pub enum LexicalError {
+    IllegalChar(String),
+    IllegalEscape,
+    EmptyChar,
+    UnclosedChar,
+    CharLineEnd,
+    UnclosedString,
+    TextBlockOpen,
+    UnclosedTextBlock,
+}
+
+impl LexicalError {
+    pub fn message(&self, raw: bool) -> String {
+        let (key, label) = match self {
+            Self::IllegalChar(ch) => {
+                return if raw {
+                    format!("compiler.err.illegal.char: {ch}")
+                } else {
+                    format!("illegal character: '{ch}'")
+                };
+            }
+            Self::IllegalEscape => ("illegal.esc.char", "illegal escape character"),
+            Self::EmptyChar => ("empty.char.lit", "empty character literal"),
+            Self::UnclosedChar => ("unclosed.char.lit", "unclosed character literal"),
+            Self::CharLineEnd => (
+                "illegal.line.end.in.char.lit",
+                "illegal line end in character literal",
+            ),
+            Self::UnclosedString => ("unclosed.str.lit", "unclosed string literal"),
+            Self::TextBlockOpen => (
+                "illegal.text.block.open",
+                "illegal text block open delimiter sequence, missing line terminator",
+            ),
+            Self::UnclosedTextBlock => ("unclosed.text.block", "unclosed text block"),
+        };
+        if raw {
+            format!("compiler.err.{key}")
+        } else {
+            label.into()
+        }
+    }
+}
+
 pub enum NumberError {
     Underscore,
     InvalidBinary,

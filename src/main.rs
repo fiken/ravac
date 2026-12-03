@@ -320,14 +320,29 @@ fn compile_sources(
     let mut libraries = classpath::Classes::new(binary);
     libraries.rawtypes = lint.rawtypes;
     let release = binary.release;
+    let names = elsa::sync::FrozenVec::new();
     let (sources, declarations): (Vec<_>, Vec<_>) = map_source_files(inputs.len(), |i| {
-        let source = syntax::Source::new(&texts[i].text, release)
+        let source = syntax::Source::new(&texts[i], release, &names)
             .map_err(|err| format!("{}: {err}", inputs[i].display()))?;
         let declarations = source.declarations();
         Ok((source, declarations))
     })?
     .into_iter()
     .unzip();
+    let located = |file: usize, offset, msg: String| {
+        let path = &inputs[file];
+        let (line, column) = texts[file].position(offset);
+        let path = if draw_diagnostics {
+            Path::new(path.file_name().unwrap_or_default())
+        } else {
+            path
+        };
+        (
+            file,
+            offset,
+            format!("{}:{line}:{column}: {msg}", path.display()),
+        )
+    };
     let flags: std::collections::HashMap<_, _> = declarations
         .iter()
         .flatten()
@@ -365,21 +380,8 @@ fn compile_sources(
     let mut origins = vec![];
     let mut errors = Vec::new();
     let mut diagnostics = Vec::new();
-    let located = |file: usize, offset, msg: String| {
-        let path = &inputs[file];
-        let (line, column) = texts[file].position(offset);
-        let path = if draw_diagnostics {
-            Path::new(path.file_name().unwrap_or_default())
-        } else {
-            path
-        };
-        (
-            file,
-            offset,
-            format!("{}:{line}:{column}: {msg}", path.display()),
-        )
-    };
-    let mut report = |file, offset, msg| diagnostics.push(located(file, offset, msg));
+    let has_lexical_errors = sources.iter().any(|s| !s.lexical_errors.is_empty());
+
     let index_local = |class: &Class| libraries.index_local_parents(class);
     let mut source_checks = Vec::with_capacity(sources.len());
     let mut grouped_names = vec![];
@@ -387,13 +389,19 @@ fn compile_sources(
         source_checks.push(syntax::SourceChecks::default());
         warnings.push(lint::SourceWarnings::new(lint.rawtypes, lint.serial));
         let path = &inputs[i];
+        for (anchor, offset, issue) in &source.lexical_errors {
+            let (_, _, message) = located(i, *offset, issue.message(draw_diagnostics));
+            diagnostics.push((i, *anchor, message));
+        }
         match source
             .parse(
                 &lookup,
                 &index_local,
                 &mut source_checks[i],
                 &mut warnings[i],
-                |offset, issue| report(i, offset, issue.message(draw_diagnostics)),
+                |offset, issue| {
+                    diagnostics.push(located(i, offset, issue.message(draw_diagnostics)))
+                },
             )
             .and_then(|group| {
                 for top in group.iter().filter(|c| c.enclosing.is_none()) {
@@ -433,6 +441,13 @@ fn compile_sources(
             Err(err) => errors.push(format!("{}: {err}", path.display())),
         }
     }
+    if has_lexical_errors {
+        if binary.discovering() {
+            return Ok(ExitCode::SUCCESS);
+        }
+        diagnostics.sort_by_key(|(file, offset, _)| (*file, *offset));
+        return Ok(print_diagnostics(&diagnostics, &[], &[]));
+    }
     if !errors.is_empty() {
         if !diagnostics.is_empty() && !binary.discovering() {
             return Ok(print_diagnostics(&diagnostics, &errors, &[]));
@@ -444,6 +459,7 @@ fn compile_sources(
     if binary.discovering() {
         return Ok(ExitCode::SUCCESS);
     }
+    let mut report = |file, offset, msg| diagnostics.push(located(file, offset, msg));
     let classes = libraries.bind(&units)?;
     for (file, checks) in source_checks.iter().enumerate() {
         for (owner, first, second) in &checks.duplicate_methods {

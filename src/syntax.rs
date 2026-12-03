@@ -1,7 +1,8 @@
-use crate::diagnostics::DeclarationError;
+use crate::diagnostics::{DeclarationError, LexicalError};
 mod annotations;
 mod declared_types;
 mod enums;
+mod identifiers;
 mod numbers;
 mod records;
 mod sealed;
@@ -1030,7 +1031,7 @@ fn identifier(word: &str) -> bool {
     let Some(first) = word.chars().next() else {
         return false;
     };
-    if !(first.is_alphabetic() || matches!(first, '_' | '$')) {
+    if !identifiers::start(first) {
         return false;
     }
     !matches!(
@@ -1099,78 +1100,97 @@ fn type_identifier(word: &str, release: u8) -> bool {
         && (release < 17 || !matches!(word, "sealed" | "permits"))
 }
 
-fn tokens(source: &str) -> Result<Vec<(usize, &str)>> {
-    let mut result = Vec::new();
-    let mut i = 0;
-    while i < source.len() {
-        let tail = &source[i..];
-        let byte = tail.as_bytes()[0];
-        if byte.is_ascii_whitespace() {
-            i += 1;
-            continue;
-        }
-        if tail.starts_with("//") {
-            i += tail.find(['\r', '\n']).unwrap_or(tail.len());
-            continue;
-        }
-        if let Some(comment) = tail.strip_prefix("/*") {
-            i += 4 + comment.find("*/").ok_or("unterminated comment")?;
-            continue;
-        }
-        let len = if tail.starts_with("\"\"\"") {
-            strings::text_block_length(tail).map_err(|e| format!("{e} at byte {i}"))?
-        } else if matches!(byte, b'"' | 39) {
-            let mut content = tail[1..].char_indices();
-            loop {
-                match content.next() {
-                    Some((end, ch)) if ch == char::from(byte) => break end + 2,
-                    Some((_, '\\')) => {
-                        if !matches!(content.next(), Some((_, ch)) if ch != '\r' && ch != '\n') {
-                            return Err(format!("unterminated string at byte {i}"));
-                        }
-                    }
-                    None | Some((_, '\r' | '\n')) => {
-                        return Err(format!("unterminated string at byte {i}"));
-                    }
-                    _ => {}
-                }
+const ILLEGAL_TOKEN: &str = "<illegal character>";
+
+impl<'a> Source<'a> {
+    fn tokenize(&mut self, names: &'a elsa::sync::FrozenVec<Box<str>>) -> Result<()> {
+        let source = self.text;
+        let mut i = 0;
+        while i < source.len() {
+            let tail = &source[i..];
+            let byte = tail.as_bytes()[0];
+            if byte.is_ascii_whitespace() {
+                i += 1;
+                continue;
             }
-        } else if byte.is_ascii_digit()
-            || byte == b'.' && tail.as_bytes().get(1).is_some_and(u8::is_ascii_digit)
-        {
-            numbers::length(tail)
-        } else if byte.is_ascii_alphabetic()
-            || matches!(byte, b'_' | b'$')
-            || !byte.is_ascii() && tail.chars().next().is_some_and(char::is_alphabetic)
-        {
-            tail.char_indices()
-                .find(|(_, c)| !(c.is_alphanumeric() || matches!(c, '_' | '$')))
-                .map_or(tail.len(), |(i, _)| i)
-        } else if tail.starts_with(">>>=") {
-            4
-        } else if ["...", "<<=", ">>="].iter().any(|op| tail.starts_with(op)) {
-            3
-        } else if [
-            "==", "!=", "<=", ">=", "++", "--", "&&", "||", "::", "->", "+=", "-=", "*=", "/=",
-            "%=", "&=", "|=", "^=",
-        ]
-        .iter()
-        .any(|s| tail.starts_with(s))
-        {
-            2
-        } else if b"(){}[];:.,=+-*/%<>@!?|&^~".contains(&byte) {
-            1
-        } else {
-            return Err(format!(
-                "unsupported token at byte {i}: {:?}",
-                tail.chars().next().unwrap()
-            ));
-        };
-        result.push((i, &tail[..len]));
-        i += len;
+            if tail.starts_with("//") {
+                i += tail.find(['\r', '\n']).unwrap_or(tail.len());
+                continue;
+            }
+            if let Some(comment) = tail.strip_prefix("/*") {
+                i += 4 + comment.find("*/").ok_or("unterminated comment")?;
+                continue;
+            }
+            if byte == 0x1a {
+                break;
+            }
+            let len = if matches!(byte, b'"' | 39) {
+                let before = self.lexical_errors.len();
+                let len = strings::length(tail, |offset, error| {
+                    self.lexical_errors.push((i, i + offset, error));
+                });
+                if self.lexical_errors.len() != before {
+                    self.words.push((i, ILLEGAL_TOKEN));
+                    i += len;
+                    continue;
+                }
+                len
+            } else if byte.is_ascii_digit()
+                || byte == b'.' && tail.as_bytes().get(1).is_some_and(u8::is_ascii_digit)
+            {
+                numbers::length(tail)
+            } else if identifiers::start(tail.chars().next().unwrap()) {
+                let (len, word) = identifiers::scan(tail, names);
+                if len != word.len() {
+                    self.token_ends.insert(i, i + len);
+                }
+                self.words.push((i, word));
+                i += len;
+                continue;
+            } else if tail.starts_with(">>>=") {
+                4
+            } else if ["...", "<<=", ">>="].iter().any(|op| tail.starts_with(op)) {
+                3
+            } else if [
+                "==", "!=", "<=", ">=", "++", "--", "&&", "||", "::", "->", "+=", "-=", "*=", "/=",
+                "%=", "&=", "|=", "^=",
+            ]
+            .iter()
+            .any(|s| tail.starts_with(s))
+            {
+                2
+            } else if b"(){}[];:.,=+-*/%<>@!?|&^~".contains(&byte) {
+                1
+            } else {
+                let ch = tail.chars().next().unwrap();
+                let label = if let Some(unit) = self.surrogates.get(&i) {
+                    format!("\\u{unit:04x}")
+                } else if ch.is_ascii_graphic() {
+                    ch.to_string()
+                } else {
+                    ch.encode_utf16(&mut [0; 2])
+                        .iter()
+                        .map(|u| format!("\\u{u:04x}"))
+                        .collect()
+                };
+                self.lexical_errors
+                    .push((i, i, LexicalError::IllegalChar(label)));
+                self.words.push((i, ILLEGAL_TOKEN));
+                i += ch.len_utf8();
+                continue;
+            };
+            if byte == b'"'
+                && !self.surrogates.is_empty()
+                && self.surrogates.range(i..i + len).next().is_some()
+            {
+                return Err("isolated UTF-16 surrogate in a string literal is unsupported".into());
+            }
+            self.words.push((i, &tail[..len]));
+            i += len;
+        }
+        self.words.push((i, ""));
+        Ok(())
     }
-    result.push((source.len(), ""));
-    Ok(result)
 }
 
 #[derive(Default)]
@@ -1190,6 +1210,8 @@ pub struct AnnotatedVariable {
 }
 
 struct Parser<'a> {
+    token_ends: &'a std::collections::BTreeMap<usize, usize>,
+    surrogates: &'a std::collections::BTreeMap<usize, u16>,
     last_group: Option<(usize, usize)>,
     warnings: crate::lint::SourceWarnings,
     raw_argument_depth: usize,
@@ -1215,18 +1237,30 @@ struct Parser<'a> {
 }
 
 pub struct Source<'a> {
+    pub lexical_errors: Vec<(usize, usize, LexicalError)>,
+    token_ends: std::collections::BTreeMap<usize, usize>,
+    surrogates: &'a std::collections::BTreeMap<usize, u16>,
     release: u8,
     text: &'a str,
     words: Vec<(usize, &'a str)>,
 }
 
 impl<'a> Source<'a> {
-    pub fn new(text: &'a str, release: u8) -> Result<Self> {
-        Ok(Self {
+    pub fn new(
+        translated: &'a unicode::Translated,
+        release: u8,
+        names: &'a elsa::sync::FrozenVec<Box<str>>,
+    ) -> Result<Self> {
+        let mut source = Self {
             release,
-            text,
-            words: tokens(text)?,
-        })
+            text: &translated.text,
+            words: Vec::new(),
+            lexical_errors: Vec::new(),
+            token_ends: Default::default(),
+            surrogates: &translated.surrogates,
+        };
+        source.tokenize(names)?;
+        Ok(source)
     }
 
     pub fn declarations(&self) -> Vec<Declaration> {
@@ -1310,6 +1344,8 @@ impl<'a> Source<'a> {
 
     fn parser<'b>(&'b self, lookup: &'b Lookup<'b>, index_local: &'b dyn Fn(&Class)) -> Parser<'b> {
         Parser {
+            token_ends: &self.token_ends,
+            surrogates: self.surrogates,
             last_group: None,
             warnings: Default::default(),
             raw_argument_depth: 0,
@@ -2247,6 +2283,9 @@ impl<'a> Parser<'a> {
                 } else {
                     self.declared_type(&mut annotations, TypeTarget::Declared)?
                 };
+                if self.skip_illegal_tokens() {
+                    continue;
+                }
                 if self.peek() == ";" {
                     self.expected_after_token(DeclarationError::MissingIdentifier);
                     self.pos += 1;
@@ -2255,6 +2294,9 @@ impl<'a> Parser<'a> {
                 (ty, self.name()?)
             };
             let name_offset = self.words[self.pos - 1].0;
+            if self.skip_illegal_tokens() {
+                continue;
+            }
             let field = matches!(self.peek(), ";" | "=" | "," | "[" | "@");
             let explicit_strict = self.release < 17 && flags & STRICTFP != 0;
             if flags & STRICTFP != 0 && !field {
@@ -3376,9 +3418,22 @@ impl<'a> Parser<'a> {
         })
     }
 
+    fn skip_illegal_tokens(&mut self) -> bool {
+        if !self.take(ILLEGAL_TOKEN) {
+            return false;
+        }
+        while self.take(ILLEGAL_TOKEN) {}
+        true
+    }
+
     fn expected_after_token(&mut self, error: DeclarationError) {
         let (start, token) = self.words[self.pos - 1];
-        self.declaration_errors.push((start + token.len(), error));
+        let end = self
+            .token_ends
+            .get(&start)
+            .copied()
+            .unwrap_or(start + token.len());
+        self.declaration_errors.push((end, error));
     }
 
     fn number(&mut self, negative: bool) -> Expr {
@@ -3509,12 +3564,12 @@ impl<'a> Parser<'a> {
             let value = strings::decode(token)?;
             self.pos += 1;
             if token.starts_with(char::from(39)) {
-                let mut units = value.encode_utf16();
-                let ch = units.next().ok_or("empty character literal")?;
-                if units.next().is_some() {
-                    return Err("character literal needs one UTF-16 code unit".into());
-                }
-                Expr::Char(ch)
+                let ch = value
+                    .encode_utf16()
+                    .next()
+                    .ok_or("empty character literal")?;
+                let raw = self.words[self.pos - 1].0 + 1;
+                Expr::Char(self.surrogates.get(&raw).copied().unwrap_or(ch))
             } else {
                 Expr::String(value)
             }

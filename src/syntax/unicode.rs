@@ -2,6 +2,7 @@ use super::Result;
 
 pub(crate) struct Translated {
     pub text: String,
+    pub surrogates: std::collections::BTreeMap<usize, u16>,
     original: Option<(String, Vec<(usize, usize)>)>,
 }
 
@@ -95,6 +96,7 @@ pub(crate) fn translate(source: String) -> Result<Translated> {
         return Ok(Translated {
             text: source,
             original: None,
+            surrogates: Default::default(),
         });
     }
     let mut result = Vec::with_capacity(source.len());
@@ -128,10 +130,20 @@ pub(crate) fn translate(source: String) -> Result<Translated> {
             slashes = if ch == '\\' { slashes + 1 } else { 0 };
         }
     }
-    let text =
-        String::from_utf16(&result).map_err(|_| "isolated UTF-16 surrogate is unsupported")?;
+    let mut text = String::with_capacity(result.len());
+    let mut surrogates = std::collections::BTreeMap::new();
+    for scalar in char::decode_utf16(result) {
+        match scalar {
+            Ok(ch) => text.push(ch),
+            Err(err) => {
+                surrogates.insert(text.len(), err.unpaired_surrogate());
+                text.push(char::REPLACEMENT_CHARACTER);
+            }
+        }
+    }
     Ok(Translated {
         text,
+        surrogates,
         original: Some((source, escapes)),
     })
 }

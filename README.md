@@ -14,6 +14,8 @@ Med `JAVA_HOME` satt velger `--release 16` til `--release 21` klassefilversjon o
 
 Kildekodingen er UTF-8 som standard. `-encoding navn` gjelder også kilder funnet på kildesøkestien og i JAR-er. Ravac støtter UTF-8, UTF-16, UTF-16BE, UTF-16LE, US-ASCII, ISO-8859-1 og Windows-1252.
 
+Java-identifikatorer følger tegntabellen i JDK 21. For eksempel er `€pris` et gyldig feltnavn, og `a\u200db` og `ab` betegner samme variabel. En uparret UTF-16-surrogatkode kan brukes i en `char`-literal. I strengliteraler og tekstblokker gir den fortsatt en kompileringsfeil.
+
 Ravac inkluderer kildefilnavn og linjenumre som standard. Bruk `-g` for lokale variabler og generiske signaturer, `-g:vars,lines,source` for å velge opplysninger, eller `-g:none` for å slå dem av.
 
 Med `-Xlint:unchecked` viser ravac kildeposisjoner for blant annet ukontrollerte typekonverteringer, kall på råtyper og generiske varargs. `@SuppressWarnings("unchecked")` demper dem i deklarasjonen. `-Werror` gjør advarsler til kompileringsfeil.

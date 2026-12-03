@@ -1,17 +1,108 @@
 use super::Result;
+use crate::diagnostics::LexicalError;
 
 const DELIMITER: &str = "\"\"\"";
 
-pub(super) fn text_block_length(tail: &str) -> Result<usize> {
-    let mut chars = tail[3..].char_indices();
-    while let Some((offset, ch)) = chars.next() {
-        if ch == '\\' {
-            chars.next();
-        } else if ch == '"' && tail[offset + 3..].starts_with(DELIMITER) {
-            return Ok(offset + 6);
+pub(super) fn length(tail: &str, mut report: impl FnMut(usize, LexicalError)) -> usize {
+    let bytes = tail.as_bytes();
+    let character = bytes[0] == b'\'';
+    let block = tail.starts_with(DELIMITER);
+    let mut at = if block { 3 } else { 1 };
+    if character {
+        if bytes.get(at) == Some(&b'\'') {
+            report(0, LexicalError::EmptyChar);
+            return at + 1;
+        }
+        let newline = matches!(bytes.get(at), Some(b'\r' | b'\n'));
+        if newline {
+            report(0, LexicalError::CharLineEnd);
+        }
+        at = if bytes.get(at) == Some(&b'\\') {
+            escape_end(bytes, at, false, &mut report)
+        } else {
+            at + tail[at..].chars().next().map_or(0, char::len_utf8)
+        };
+        if bytes.get(at) == Some(&b'\'') {
+            return at + 1;
+        }
+        if !newline {
+            report(0, LexicalError::UnclosedChar);
+        }
+        return at;
+    }
+    if block {
+        while matches!(bytes.get(at), Some(b' ' | b'\t' | 12)) {
+            at += 1;
+        }
+        if !matches!(bytes.get(at), Some(b'\r' | b'\n')) {
+            report(at, LexicalError::TextBlockOpen);
+            return at;
+        }
+        at += if bytes[at..].starts_with(b"\r\n") {
+            2
+        } else {
+            1
+        };
+    }
+    let mut first_line_end = None;
+    while let Some(&b) = bytes.get(at) {
+        match b {
+            b'"' if !block => return at + 1,
+            b'"' if bytes[at..].starts_with(b"\"\"\"") => return at + 3,
+            b'\r' | b'\n' if !block => break,
+            b'\r' | b'\n' => {
+                at += if bytes[at..].starts_with(b"\r\n") {
+                    2
+                } else {
+                    1
+                };
+                first_line_end.get_or_insert(at);
+            }
+            b'\\' => at = escape_end(bytes, at, block, &mut report),
+            _ => at += 1,
         }
     }
-    Err("unterminated text block".into())
+    report(
+        0,
+        if block {
+            LexicalError::UnclosedTextBlock
+        } else {
+            LexicalError::UnclosedString
+        },
+    );
+    first_line_end.unwrap_or(at)
+}
+
+fn escape_end(
+    bytes: &[u8],
+    slash: usize,
+    block: bool,
+    report: &mut impl FnMut(usize, LexicalError),
+) -> usize {
+    let at = slash + 1;
+    match bytes.get(at) {
+        Some(b'0'..=b'7') => {
+            let max = if bytes[at] <= b'3' { 2 } else { 1 };
+            at + 1
+                + bytes[at + 1..]
+                    .iter()
+                    .take(max)
+                    .take_while(|b| matches!(b, b'0'..=b'7'))
+                    .count()
+        }
+        Some(b'b' | b't' | b'n' | b'f' | b'r' | b'\'' | b'"' | b'\\' | b's') => at + 1,
+        Some(b'\r' | b'\n') if block => {
+            at + if bytes[at..].starts_with(b"\r\n") {
+                2
+            } else {
+                1
+            }
+        }
+        _ => {
+            report(at, LexicalError::IllegalEscape);
+            at
+        }
+    }
 }
 
 fn java_whitespace(ch: char) -> bool {
