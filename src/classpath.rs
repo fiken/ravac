@@ -406,6 +406,11 @@ fn annotation_definition(
                     "SOURCE" => Retention::Source,
                     _ => return Err("unknown annotation retention".into()),
                 };
+            } else if name == "Ljava/lang/annotation/Repeatable;" && key == "value" {
+                if r.u1()? != b'c' {
+                    return Err("invalid @Repeatable container".into());
+                }
+                definition.set_container(&text(pool, r.u2()?)?)?;
             } else if name == "Ljava/lang/annotation/Target;" && key == "value" {
                 if r.u1()? != b'[' {
                     return Err("invalid @Target array".into());

@@ -8,13 +8,13 @@ pub struct Annotation {
     pub values: Vec<(String, Value)>,
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct TypeUse {
     pub target: TypeTarget,
     pub path: Vec<[u8; 2]>,
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub enum TypeTarget {
     #[default]
     Declared,
@@ -55,6 +55,7 @@ pub enum Retention {
 #[derive(Default)]
 pub struct Definition {
     pub retention: Retention,
+    pub container: Option<String>,
     pub targets: Option<std::collections::HashSet<String>>,
     pub elements: HashMap<String, Element>,
 }
@@ -78,6 +79,12 @@ impl Definition {
                 continue;
             };
             match a.name.as_str() {
+                "java/lang/annotation/Repeatable" => {
+                    let Value::Class(descriptor) = value else {
+                        return Err("invalid @Repeatable container".into());
+                    };
+                    def.set_container(descriptor)?;
+                }
                 "java/lang/annotation/Retention" => {
                     let Value::Member(_, policy) = value else {
                         return Err("invalid @Retention".into());
@@ -109,5 +116,14 @@ impl Definition {
             }
         }
         Ok(def)
+    }
+
+    pub fn set_container(&mut self, descriptor: &str) -> crate::syntax::Result<()> {
+        let name = descriptor
+            .strip_prefix('L')
+            .and_then(|s| s.strip_suffix(';'))
+            .ok_or("expected annotation type as @Repeatable container")?;
+        self.container = Some(name.into());
+        Ok(())
     }
 }

@@ -86,7 +86,43 @@ fn collect(
     caller: &Class,
     classes: &Classes<'_>,
 ) -> Result<()> {
-    for a in annotations {
+    for (index, item) in annotations.iter().enumerate() {
+        let same = |a: &Annotation| a.name == item.name && a.type_use == item.type_use;
+        if annotations[..index].iter().any(same) {
+            continue;
+        }
+        let container;
+        let a = if annotations[index + 1..].iter().any(same) {
+            let name = classes
+                .get(&item.name)?
+                .definition
+                .as_ref()
+                .and_then(|d| d.container.as_ref())
+                .ok_or_else(|| format!("@{} is not repeatable", item.name))?;
+            if annotations
+                .iter()
+                .any(|a| &a.name == name && a.type_use == item.type_use)
+            {
+                return Err(format!(
+                    "repeated @{} and explicit container @{name} at the same site",
+                    item.name
+                ));
+            }
+            let values = annotations[index..]
+                .iter()
+                .filter(|a| same(a))
+                .map(|a| Value::Annotation(Box::new(a.clone())))
+                .collect();
+            container = Annotation {
+                name: name.clone(),
+                values: vec![("value".into(), Value::Array(values))],
+                type_use: item.type_use.clone(),
+                from_component: item.from_component,
+            };
+            &container
+        } else {
+            item
+        };
         let mut bytes = vec![];
         let mut scratch = Pool::default();
         let def = classes

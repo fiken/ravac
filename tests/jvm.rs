@@ -574,6 +574,55 @@ fn instance_constants_keep_java_client_and_receiver_semantics() {
 }
 
 #[test]
+fn repeatable_annotations_round_trip_across_source_and_classpath() {
+    let w = Workspace::new("repeatable-annotations");
+    let tags = w.0.join("Tag.java");
+    fs::write(
+        &tags,
+        r#"package demo;
+        import java.lang.annotation.*;
+        @Target({ElementType.TYPE, ElementType.TYPE_USE}) @Retention(RetentionPolicy.RUNTIME)
+        @Repeatable(Tags.class) @interface Tag { String value(); }
+        @Target({ElementType.TYPE, ElementType.TYPE_USE}) @Retention(RetentionPolicy.RUNTIME)
+        @interface Tags { Tag[] value(); }"#,
+    )
+    .unwrap();
+    let main = w.0.join("Main.java");
+    fs::write(&main, r#"package demo;
+        import java.util.*;
+        import java.lang.reflect.*;
+        @Tag("first") @Tag("second") class Main {
+            Map<@Tag("key") String, @Tag("a") @Tag("b") String> map;
+            public static void main(String[] args) throws Exception {
+                for (Tag t : Main.class.getAnnotationsByType(Tag.class)) System.out.println(t.value());
+                AnnotatedParameterizedType map = (AnnotatedParameterizedType) Main.class.getDeclaredField("map").getAnnotatedType();
+                for (AnnotatedType type : map.getAnnotatedActualTypeArguments()) {
+                    for (Tag t : type.getAnnotationsByType(Tag.class)) System.out.println(t.value());
+                }
+            }
+        }"#).unwrap();
+    let expected = b"first\nsecond\nkey\na\nb\n";
+    for (mode, label) in [(0, "javac"), (1, "source"), (2, "classpath")] {
+        let out = w.0.join(label);
+        if mode == 2 {
+            success(jdk("javac").arg("-d").arg(&out).arg(&tags));
+        }
+        let mut compiler = if mode == 0 {
+            jdk("javac")
+        } else {
+            Command::new(env!("CARGO_BIN_EXE_ravac"))
+        };
+        if mode == 2 {
+            compiler.arg("-cp").arg(&out);
+        } else {
+            compiler.arg(&tags);
+        }
+        success(compiler.arg("-d").arg(&out).arg(&main));
+        assert_eq!(execute(&out).stdout, expected);
+    }
+}
+
+#[test]
 fn enhanced_for_checks_empty_and_nonempty_arrays() {
     let s = r#"package demo; public class Main {
         public static void main(String[] args) {
