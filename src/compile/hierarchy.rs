@@ -9,6 +9,38 @@ pub(super) fn method_in_scope(method: &Method, declaring: &Class, receiver: &Cla
                     == receiver.name.rsplit_once('/').map(|p| p.0)))
 }
 
+pub(super) fn may_share_subtype<'a>(
+    classes: &'a Classes<'_>,
+    left: &'a Class,
+    right: &'a Class,
+) -> Result<bool> {
+    let mut pending = vec![(left, right)];
+    let mut seen = HashSet::new();
+    while let Some((a, b)) = pending.pop() {
+        if !seen.insert((&a.name, &b.name)) {
+            continue;
+        }
+        if classes.is_subtype(&a.name, &b.name)? || classes.is_subtype(&b.name, &a.name)? {
+            return Ok(true);
+        }
+        if a.flags & FINAL != 0 || b.flags & FINAL != 0 || (a.flags | b.flags) & INTERFACE == 0 {
+            continue;
+        }
+        if let Sealing::Sealed(children) = &a.sealing {
+            for child in children {
+                pending.push((classes.get(child)?, b));
+            }
+        } else if let Sealing::Sealed(children) = &b.sealing {
+            for child in children {
+                pending.push((a, classes.get(child)?));
+            }
+        } else {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 pub(super) fn interfaces<'a>(
     class: &'a Class,
     supers: &[&'a Class],

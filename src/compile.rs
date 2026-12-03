@@ -180,11 +180,15 @@ fn reference_cast(classes: &Classes<'_>, source: &Type, target: &Type) -> Result
     if let Type::Variable(_, upper) = target {
         return reference_cast(classes, source, &generics::upper_bound(upper, target));
     }
-    if let (Type::Object(left), Type::Object(right)) = (source, target) {
-        let left = classes.get(left)?.flags;
-        let right = classes.get(right)?.flags;
-        return Ok((left & INTERFACE != 0 && right & FINAL == 0)
-            || (right & INTERFACE != 0 && left & FINAL == 0));
+    if let (
+        Type::Object(left) | Type::Parameterized(left, _),
+        Type::Object(right) | Type::Parameterized(right, _),
+    ) = (source, target)
+    {
+        if !hierarchy::may_share_subtype(classes, classes.get(left)?, classes.get(right)?)? {
+            return Ok(false);
+        }
+        return generics::compatible_cast_arguments(classes, source, target);
     }
     Ok(false)
 }

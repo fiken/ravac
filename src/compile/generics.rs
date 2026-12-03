@@ -99,20 +99,30 @@ pub(super) fn instance_type(classes: &Classes<'_>, class: &Class) -> Result<Type
 }
 
 pub(super) fn upper_bound(bound: &Type, variable: &Type) -> Type {
+    if let Type::Variable(name, _) = variable {
+        return replace_variable(bound, name, variable);
+    }
+    bound.clone()
+}
+
+fn replace_variable(bound: &Type, name: &str, replacement: &Type) -> Type {
     match bound {
-        Type::Variable(n, _) if matches!(variable, Type::Variable(name, _) if n == name) => {
-            variable.clone()
-        }
+        Type::Variable(n, _) if n == name => replacement.clone(),
         Type::Parameterized(n, args) => Type::Parameterized(
             n.clone(),
-            args.iter().map(|t| upper_bound(t, variable)).collect(),
+            args.iter()
+                .map(|t| replace_variable(t, name, replacement))
+                .collect(),
         ),
-        Type::Intersection(bounds) => {
-            Type::Intersection(bounds.iter().map(|t| upper_bound(t, variable)).collect())
-        }
-        Type::Array(t) => upper_bound(t, variable).array_of(1),
-        Type::Extends(t) => Type::Extends(Box::new(upper_bound(t, variable))),
-        Type::Super(t) => Type::Super(Box::new(upper_bound(t, variable))),
+        Type::Intersection(bounds) => Type::Intersection(
+            bounds
+                .iter()
+                .map(|t| replace_variable(t, name, replacement))
+                .collect(),
+        ),
+        Type::Array(t) => replace_variable(t, name, replacement).array_of(1),
+        Type::Extends(t) => Type::Extends(Box::new(replace_variable(t, name, replacement))),
+        Type::Super(t) => Type::Super(Box::new(replace_variable(t, name, replacement))),
         _ => bound.clone(),
     }
 }
@@ -1136,6 +1146,90 @@ pub(super) fn explicit_arguments(
     method.result = ret;
     method.explicit = true;
     Some(())
+}
+
+fn cast_argument_bounds(ty: &Type) -> (Option<&Type>, Option<&Type>) {
+    match ty {
+        Type::Extends(t) | Type::Variable(_, t) => (None, Some(t)),
+        Type::Super(t) => (Some(t), None),
+        Type::Wildcard => (None, None),
+        Type::Capture(c) => (
+            match &c.wildcard {
+                Type::Super(t) => Some(t.as_ref()),
+                _ => None,
+            },
+            Some(&c.upper),
+        ),
+        _ => (Some(ty), Some(ty)),
+    }
+}
+
+fn within_cast_bound(
+    classes: &Classes<'_>,
+    lower: &Type,
+    upper: &Type,
+    argument: &Type,
+) -> Result<bool> {
+    if assignable(classes, lower, upper)? {
+        return Ok(true);
+    }
+    if let Type::Variable(name, _) = argument {
+        return assignable(classes, lower, &replace_variable(upper, name, lower));
+    }
+    Ok(false)
+}
+
+fn cast_arguments_overlap(classes: &Classes<'_>, a: &Type, b: &Type) -> Result<bool> {
+    if a == b {
+        return Ok(true);
+    }
+    let (a_min, a_max) = cast_argument_bounds(a);
+    let (b_min, b_max) = cast_argument_bounds(b);
+    if a_min == Some(a) && b_min == Some(b) {
+        return Ok(false);
+    }
+    if let (Some(lower), Some(upper)) = (a_min, b_max)
+        && !within_cast_bound(classes, lower, upper, b)?
+    {
+        return Ok(false);
+    }
+    if let (Some(lower), Some(upper)) = (b_min, a_max)
+        && !within_cast_bound(classes, lower, upper, a)?
+    {
+        return Ok(false);
+    }
+    if let (None, Some(a), None, Some(b)) = (a_min, a_max, b_min, b_max) {
+        return reference_cast(classes, a, b);
+    }
+    Ok(true)
+}
+
+pub(super) fn compatible_cast_arguments(
+    classes: &Classes<'_>,
+    source: &Type,
+    target: &Type,
+) -> Result<bool> {
+    let owner = classes.get(&source.class_name().ok_or("expected a class type")?)?;
+    let supers = classes.superclasses(&owner.name)?;
+    let interfaces = hierarchy::interfaces(owner, &supers, classes)?;
+    for class in std::iter::once(owner).chain(supers).chain(interfaces) {
+        if !class.signature.as_ref().is_some_and(|s| s.starts_with('<')) {
+            continue;
+        }
+        if let Some(Type::Parameterized(_, a)) = as_super(classes, source, &class.name)?
+            && let Some(Type::Parameterized(_, b)) = as_super(classes, target, &class.name)?
+        {
+            if a.len() != b.len() {
+                return Ok(false);
+            }
+            for (a, b) in a.iter().zip(&b) {
+                if !cast_arguments_overlap(classes, a, b)? {
+                    return Ok(false);
+                }
+            }
+        }
+    }
+    Ok(true)
 }
 
 pub(super) fn common_reference_type(classes: &Classes<'_>, inputs: &[Type]) -> Option<Type> {

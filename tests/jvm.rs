@@ -1624,6 +1624,62 @@ fn character_and_numeric_casts_match_javac() {
 }
 
 #[test]
+fn casts_between_generic_hierarchies_check_shared_type_arguments() {
+    let src = r#"package demo;
+        import java.util.*;
+        interface Store<T> {}
+        interface Index { String key(); }
+        class TextStore implements Store<String>, Index { public String key() { return "id"; } }
+        class GenericStore<T> implements Store<T> {}
+        class Main {
+            static Index index(Store<?> value) { return (Index)value; }
+            static <S extends CharSequence> TextStore text(Store<S> value) { return (TextStore)value; }
+            static <T extends Comparable<T>> List<String> strings(List<T> values) { return (List<String>)values; }
+            static GenericStore raw(Store<Integer> value) { return (GenericStore)value; }
+            public static void main(String[] args) {
+                System.out.println(index(new TextStore()).key());
+                System.out.println(text(new TextStore()).key());
+                System.out.println(strings(List.of("ok")).get(0));
+                System.out.println(raw(new GenericStore<Integer>()) != null);
+                try { index(new GenericStore<Integer>()); }
+                catch (ClassCastException e) { System.out.println("wrong class"); }
+            }
+        }"#;
+    assert_eq!(
+        compare_program("generic-casts", src),
+        b"id\nid\nok\ntrue\nwrong class\n"
+    );
+    let w = Workspace::new("incompatible-generic-casts");
+    let file = w.0.join("Bad.java");
+    for (from, to) in [
+        ("Store<Integer>", "TextStore"),
+        ("Store<String>", "Store<Integer>"),
+        ("Left", "Right"),
+        ("Store<? super Integer>", "Store<String>"),
+        ("Store<? extends Number>", "Store<String>"),
+        ("Closed<?>", "Index"),
+        ("Store<List<T>>", "Store<List<String>>"),
+    ] {
+        fs::write(&file, format!("import java.util.*; interface Store<T> {{}} interface Index {{}}
+            class TextStore implements Store<String> {{}} interface Left extends Store<String> {{}}
+            interface Right extends Store<Integer> {{}} sealed interface Closed<T> permits Only {{}}
+            final class Only implements Closed<Integer> {{}} class Bad {{ <T> Object f({from} x) {{ return ({to})x; }} }}")).unwrap();
+        for mut cmd in [jdk("javac"), Command::new(env!("CARGO_BIN_EXE_ravac"))] {
+            assert!(
+                !cmd.arg("-d")
+                    .arg(&w.0)
+                    .arg(&file)
+                    .output()
+                    .unwrap()
+                    .status
+                    .success(),
+                "{cmd:?} accepted {from} to {to}"
+            );
+        }
+    }
+}
+
+#[test]
 fn primitive_casts_unbox_references_and_check_widening() {
     let src = r#"package demo; class Main {
         static <T extends Integer> long widen(T value) { return (long) value; }
