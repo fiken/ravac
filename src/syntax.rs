@@ -320,6 +320,12 @@ pub struct SwitchGroup {
     pub arrow: bool,
 }
 
+pub struct LocalDecl {
+    pub name: String,
+    pub ty: Option<Type>,
+    pub readonly: bool,
+}
+
 pub enum Stmt {
     Synchronized(Expr, Vec<Stmt>),
     Switch(Switch),
@@ -333,11 +339,10 @@ pub enum Stmt {
     EnumValues(String),
     EnumValueOf,
     RecordObjectMethod,
-    ForEach(Option<Type>, String, Expr, Vec<Stmt>),
+    ForEach(LocalDecl, Expr, Vec<Stmt>),
     Throw(Expr),
-    InferredLocal(String, Expr),
     Break,
-    Local(Type, String, Option<Expr>),
+    Local(LocalDecl, Option<Expr>),
     Continue,
     Assign(Expr, Expr),
     Eval(Expr),
@@ -1435,10 +1440,7 @@ impl<'a> Parser<'a> {
             return self.block();
         }
         let stmt = self.statement()?;
-        if matches!(
-            stmt,
-            Stmt::Local(..) | Stmt::InferredLocal(..) | Stmt::Locals(..)
-        ) {
+        if matches!(stmt, Stmt::Local(..) | Stmt::Locals(..)) {
             return Err("local declaration requires a block".into());
         }
         Ok(vec![stmt])
@@ -1529,22 +1531,13 @@ impl<'a> Parser<'a> {
         if self.take("for") {
             self.need("(")?;
             let mut scoped = vec![];
-            if self.peek() == "var" || self.local_declaration_start() {
-                let ty = if self.take("var") {
-                    None
-                } else {
-                    Some(self.ty()?)
-                };
-                let name = self.name()?;
+            if let Some(local) = self.local_declaration()? {
                 if self.take(":") {
                     let iterable = self.expr(0)?;
                     self.need(")")?;
-                    return Ok(Stmt::ForEach(ty, name, iterable, self.arm()?));
+                    return Ok(Stmt::ForEach(local, iterable, self.arm()?));
                 }
-                scoped.push(match ty {
-                    Some(ty) => self.local_declarations(ty, name)?,
-                    None => self.inferred_local(name)?,
-                });
+                scoped.push(self.local_declarations(local)?);
             } else if self.peek() != ";" {
                 scoped.extend(self.statement_expressions()?);
             }
@@ -1597,13 +1590,8 @@ impl<'a> Parser<'a> {
             self.need(";")?;
             return Ok(Stmt::Return(Some(expr)));
         }
-        let stmt = if self.take("var") {
-            let name = self.name()?;
-            self.inferred_local(name)?
-        } else if self.local_declaration_start() {
-            let ty = self.ty()?;
-            let name = self.name()?;
-            self.local_declarations(ty, name)?
+        let stmt = if let Some(local) = self.local_declaration()? {
+            self.local_declarations(local)?
         } else {
             Self::statement_expression(self.expr(0)?)
         };
@@ -1619,25 +1607,49 @@ impl<'a> Parser<'a> {
             && (matches!(after, [(_, "["), (_, "]"), ..] | [(_, "<"), ..])
                 || identifier(after[0].1))
     }
-    fn inferred_local(&mut self, name: String) -> Result<Stmt> {
-        self.need("=")?;
-        Ok(Stmt::InferredLocal(name, self.expr(0)?))
+    fn local_declaration(&mut self) -> Result<Option<LocalDecl>> {
+        let readonly = self.take("final");
+        let ty = if self.take("var") {
+            None
+        } else if readonly || self.local_declaration_start() {
+            Some(self.ty()?)
+        } else {
+            return Ok(None);
+        };
+        Ok(Some(LocalDecl {
+            name: self.name()?,
+            ty,
+            readonly,
+        }))
     }
-    fn local_declarations(&mut self, ty: Type, mut name: String) -> Result<Stmt> {
+    fn local_declarations(&mut self, mut local: LocalDecl) -> Result<Stmt> {
         let mut locals = vec![];
         loop {
-            let init = if self.take("=") {
-                Some(self.initializer(&ty)?)
+            let init = if let Some(ty) = &local.ty {
+                if self.take("=") {
+                    Some(self.initializer(ty)?)
+                } else {
+                    None
+                }
+            } else {
+                self.need("=")?;
+                return Ok(Stmt::Local(local, Some(self.expr(0)?)));
+            };
+            let next = if self.take(",") {
+                Some(LocalDecl {
+                    name: self.name()?,
+                    ty: local.ty.clone(),
+                    readonly: local.readonly,
+                })
             } else {
                 None
             };
-            locals.push(Stmt::Local(ty.clone(), name, init));
-            if !self.take(",") {
-                break;
-            }
-            name = self.name()?;
+            locals.push(Stmt::Local(local, init));
+            let Some(decl) = next else {
+                return Ok(Stmt::Locals(locals));
+            };
+            local = decl;
         }
-        Ok(Stmt::Locals(locals))
     }
     fn initializer(&mut self, ty: &Type) -> Result<Expr> {
         if self.peek() == "{" {

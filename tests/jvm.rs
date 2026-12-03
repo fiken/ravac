@@ -2283,3 +2283,39 @@ fn annotations_on_nested_types_match_javac_reflection() {
         );
     }
 }
+
+#[test]
+fn final_locals_follow_assignment_and_scope_rules() {
+    let source = r#"package demo; class Main {
+        static int choose(boolean b) {
+            final int n;
+            if (b) n = 1; else n = 2;
+            final var numbers = new int[]{n,3};
+            int sum = 0;
+            for (final int i : numbers) { final int value; value = i; sum += value; }
+            { final int value = 4; sum += value; }
+            { int value = 5; value++; sum += value; }
+            return sum;
+        }
+        public static void main(String[] a) { System.out.println(choose(false)); }
+    }"#;
+    assert_eq!(compare_program("final-locals", source), b"15\n");
+    let w = Workspace::new("invalid-final-local");
+    let file = w.0.join("Bad.java");
+    for body in [
+        "final var x = 1; x++;",
+        "final int x; if (b) x = 1; x = 2;",
+        "final int x; try { x = 1; } catch (RuntimeException e) { x = 2; }",
+        "for (final int x : new int[]{3}) { x += 1; }",
+    ] {
+        fs::write(
+            &file,
+            format!("class Bad {{ void f(boolean b) {{ {body} }} }}"),
+        )
+        .unwrap();
+        for mut compiler in [jdk("javac"), Command::new(env!("CARGO_BIN_EXE_ravac"))] {
+            let r = compiler.arg("-d").arg(&w.0).arg(&file).output().unwrap();
+            assert!(!r.status.success(), "{body}");
+        }
+    }
+}

@@ -211,6 +211,7 @@ pub fn compile(class: &Class, classes: &Classes<'_>) -> Result<Vec<u8>> {
 
 #[derive(Clone, Default)]
 struct FinalAssignments {
+    local_writes: HashSet<String>,
     definite: HashSet<String>,
     unassigned: HashSet<String>,
     possible: HashSet<String>,
@@ -224,6 +225,7 @@ impl FinalAssignments {
     fn merge(&mut self, other: Self) {
         self.definite.retain(|f| other.definite.contains(f));
         self.possible.extend(other.possible);
+        self.local_writes.extend(other.local_writes);
         self.unassigned.extend(other.unassigned);
     }
 }
@@ -263,7 +265,8 @@ struct Context<'a, 'p> {
     breaks: Vec<BreakTarget>,
     catches: Vec<String>,
     final_catch_params: HashMap<String, Vec<String>>,
-    protected_writes: Vec<HashSet<String>>,
+    protected_writes: Vec<FinalAssignments>,
+    final_local_depth: HashMap<String, usize>,
     finals: FinalAssignments,
     captured: HashSet<String>,
     reassigned: HashSet<String>,
@@ -295,6 +298,7 @@ impl<'a, 'p> Context<'a, 'p> {
             catches: vec![],
             final_catch_params: HashMap::new(),
             protected_writes: vec![],
+            final_local_depth: HashMap::new(),
             finals: FinalAssignments::default(),
             captured: HashSet::new(),
             reassigned: HashSet::new(),
@@ -457,6 +461,8 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         self.reassigned.remove(name);
         self.captured.remove(name);
+        self.final_local_depth.remove(name);
+        self.finals.local_writes.remove(name);
         let slot = self.local_slots();
         self.locals.push((name.into(), ty.clone()));
         self.code.max_locals = self.code.max_locals.max(slot + ty.width() as usize);
@@ -531,7 +537,7 @@ impl<'a, 'p> Context<'a, 'p> {
         let scope = self.locals.len();
         let slot = self.local_slots();
         let otherwise = self.condition_with_binding(condition)?;
-        let before = self.finals.unassigned.clone();
+        let before = self.finals.clone();
         let ty = if let Some(target) = target {
             self.checked_expr(yes, target)?;
             target.clone()
@@ -543,7 +549,7 @@ impl<'a, 'p> Context<'a, 'p> {
             ty
         };
         self.locals.truncate(scope);
-        let yes_state = std::mem::replace(&mut self.finals.unassigned, before);
+        let yes_state = std::mem::replace(&mut self.finals, before);
         self.code.store(slot, &ty)?;
         let end = self.code.jump(0xa7, 0);
         self.land_all(otherwise)?;
@@ -557,7 +563,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 );
             }
         }
-        self.finals.unassigned.extend(yes_state);
+        self.finals.merge(yes_state);
         self.code.store(slot, &ty)?;
         self.declare(&format!("<conditional:{slot}>"), &ty)?;
         self.land(end)?;
@@ -1235,7 +1241,26 @@ impl<'a, 'p> Context<'a, 'p> {
         self.code.op(opcode + ty.numeric_kind(), -ty.width());
         Ok(ty)
     }
+    fn declare_local(&mut self, local: &LocalDecl, ty: &Type, initialized: bool) -> Result<usize> {
+        let slot = self.declare(&local.name, ty)?;
+        if local.readonly {
+            self.final_local_depth
+                .insert(local.name.clone(), self.loops.len());
+            if initialized {
+                self.finals.local_writes.insert(local.name.clone());
+            }
+        }
+        Ok(slot)
+    }
     fn record_write(&mut self, name: &str) -> Result<()> {
+        if let Some(depth) = self.final_local_depth.get(name) {
+            if *depth < self.loops.len() || !self.finals.local_writes.insert(name.to_owned()) {
+                return Err(format!("cannot reassign final local {name}"));
+            }
+            for writes in &mut self.protected_writes {
+                writes.local_writes.insert(name.to_owned());
+            }
+        }
         if self.captured.contains(name) {
             return Err(format!("captured local {name} must be effectively final"));
         }
@@ -1331,7 +1356,7 @@ impl<'a, 'p> Context<'a, 'p> {
         if field.flags & FINAL != 0 {
             self.finals.record(name);
             for writes in &mut self.protected_writes {
-                writes.insert(name.clone());
+                writes.possible.insert(name.clone());
             }
         }
         if keep {
@@ -1403,21 +1428,15 @@ impl<'a, 'p> Context<'a, 'p> {
         self.land_all(jumps)?;
         Ok(continues)
     }
-    fn for_each(
-        &mut self,
-        declared: Option<&Type>,
-        name: &str,
-        iterable: &Expr,
-        body: &[Stmt],
-    ) -> Result<()> {
+    fn for_each(&mut self, local: &LocalDecl, iterable: &Expr, body: &[Stmt]) -> Result<()> {
         let scope = self.locals.len();
         let array = self.expr(iterable)?;
         let Type::Array(descriptor) = &array else {
-            return self.for_each_iterable(&array, declared, name, body);
+            return self.for_each_iterable(&array, local, body);
         };
         let element = crate::classpath::value_type(&mut &descriptor[1..])
             .ok_or("unsupported array element type")?;
-        let ty = declared.unwrap_or(&element);
+        let ty = local.ty.as_ref().unwrap_or(&element);
         expect(self.classes, &element, ty)?;
         let array_slot = self.declare(&format!("<array:{scope}>"), &array)?;
         self.code.local(0x3a, array_slot, -1)?;
@@ -1435,7 +1454,7 @@ impl<'a, 'p> Context<'a, 'p> {
         self.code.local(0x15, index_slot, 1)?;
         self.code.array_load(&element);
         self.convert_numeric(&element, ty);
-        let item = self.declare(name, ty)?;
+        let item = self.declare_local(local, ty, true)?;
         self.code.store(item, ty)?;
         if self.loop_body(body)? {
             self.code.local(0x15, index_slot, 1)?;
@@ -1453,8 +1472,7 @@ impl<'a, 'p> Context<'a, 'p> {
     fn for_each_iterable(
         &mut self,
         collection: &Type,
-        declared: Option<&Type>,
-        name: &str,
+        local: &LocalDecl,
         body: &[Stmt],
     ) -> Result<()> {
         let element = match generics::as_super(self.classes, collection, "java/lang/Iterable")? {
@@ -1464,7 +1482,7 @@ impl<'a, 'p> Context<'a, 'p> {
             Some(Type::Object(_)) => Type::Object("java/lang/Object".into()),
             _ => return Err("for-each requires an array or Iterable".into()),
         };
-        let ty = declared.unwrap_or(&element);
+        let ty = local.ty.as_ref().unwrap_or(&element);
         expect(self.classes, &element, ty)?;
         let scope = self.locals.len();
         let iterator = Type::Object("java/util/Iterator".into());
@@ -1491,7 +1509,7 @@ impl<'a, 'p> Context<'a, 'p> {
         if ty != &Type::Object("java/lang/Object".into()) {
             self.checkcast(ty)?;
         }
-        let item = self.declare(name, ty)?;
+        let item = self.declare_local(local, ty, true)?;
         self.code.store(item, ty)?;
         if self.loop_body(body)? {
             let back = self.code.jump(0xa7, 0);
@@ -1669,7 +1687,7 @@ impl<'a, 'p> Context<'a, 'p> {
         let before = self.conditional;
         let initial = self.finals.clone();
         let start = self.code.position();
-        self.protected_writes.push(HashSet::new());
+        self.protected_writes.push(Default::default());
         let normal = self.block(body)?;
         let writes = self.protected_writes.pop().unwrap();
         if self.code.position() == start {
@@ -1685,7 +1703,10 @@ impl<'a, 'p> Context<'a, 'p> {
         self.conditional = true;
         for (i, (catch, common)) in catches.iter().zip(common_types).enumerate() {
             self.finals = initial.clone();
-            self.finals.possible.extend(writes.iter().cloned());
+            self.finals.possible.extend(writes.possible.iter().cloned());
+            self.finals
+                .local_writes
+                .extend(writes.local_writes.iter().cloned());
             self.code.handlers(
                 start,
                 end,
@@ -1765,9 +1786,9 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.return_enum_value_of();
                 return Ok(false);
             }
-            Stmt::ForEach(ty, name, iterable, body) => {
+            Stmt::ForEach(local, iterable, body) => {
                 let before = std::mem::replace(&mut self.conditional, true);
-                self.for_each(ty.as_ref(), name, iterable, body)?;
+                self.for_each(local, iterable, body)?;
                 self.conditional = before;
             }
             Stmt::Throw(expr) => {
@@ -1796,16 +1817,6 @@ impl<'a, 'p> Context<'a, 'p> {
                     self.statement(local)?;
                 }
             }
-            Stmt::InferredLocal(name, expr) => {
-                self.initializing = Some(name.clone());
-                let ty = self.expr(expr)?;
-                self.initializing = None;
-                if matches!(ty, Type::Null | Type::Void) {
-                    return Err("var requires a concrete value type".into());
-                }
-                let slot = self.declare(name, &ty)?;
-                self.code.store(slot, &ty)?;
-            }
             Stmt::Break => {
                 let target = self
                     .breaks
@@ -1822,23 +1833,38 @@ impl<'a, 'p> Context<'a, 'p> {
                 target.exits.push(self.code.jump(0xa7, 0));
                 return Ok(false);
             }
-            Stmt::Local(ty, name, init) => {
-                if let Some(init) = init {
-                    self.initializing = Some(name.clone());
-                    self.checked_expr(init, ty)?;
-                    self.initializing = None;
-                } else {
-                    self.finals.unassigned.insert(name.clone());
-                    match ty {
-                        Type::Float => self.code.op(0x0b, 1),
-                        Type::Double => self.code.op(0x0e, 2),
-                        Type::Long => self.code.long(0, self.pool),
-                        t if t.reference() => self.code.op(0x01, 1),
-                        _ => self.code.integer(0, self.pool),
+            Stmt::Local(local, init) => {
+                let ty = match (&local.ty, init) {
+                    (declared, Some(expr)) => {
+                        self.initializing = Some(local.name.clone());
+                        let ty = if let Some(ty) = declared {
+                            self.checked_expr(expr, ty)?;
+                            ty.clone()
+                        } else {
+                            let ty = self.expr(expr)?;
+                            if matches!(ty, Type::Null | Type::Void) {
+                                return Err("var requires a concrete value type".into());
+                            }
+                            ty
+                        };
+                        self.initializing = None;
+                        ty
                     }
-                }
-                let slot = self.declare(name, ty)?;
-                self.code.store(slot, ty)?;
+                    (Some(ty), None) => {
+                        self.finals.unassigned.insert(local.name.clone());
+                        match ty {
+                            Type::Float => self.code.op(0x0b, 1),
+                            Type::Double => self.code.op(0x0e, 2),
+                            Type::Long => self.code.long(0, self.pool),
+                            t if t.reference() => self.code.op(0x01, 1),
+                            _ => self.code.integer(0, self.pool),
+                        }
+                        ty.clone()
+                    }
+                    (None, None) => return Err("var requires an initializer".into()),
+                };
+                let slot = self.declare_local(local, &ty, init.is_some())?;
+                self.code.store(slot, &ty)?;
             }
             Stmt::InitStatic(name, expr) => {
                 let (index, field, _) = self.field_access(None, name)?.writable()?;
