@@ -63,8 +63,8 @@ Adapteren sender jtregs kildefiler, kildesøkestier og kompilatorflagg til ravac
 
 Resultatmappen inneholder `report/html/report.html`, `report/text/summary.txt`, en `.jtr` per test i `work/`, adapterens kallogg `calls.jsonl` og `summary.json`. Jtreg returnerer en feilkode når testsuiten har avvik.
 
-Den 3. desember 2026 registrerte jtreg 3 756 tester mot ravac `65c9b1e`. 1 681 bestod, 1 440 fikk `Failed` og 635 fikk `Error`. Adapteren registrerte ravac-kall for 3 747 tester. De øvrige ni var merket `@ignore`.
+Den 3. desember 2026 registrerte jtreg 3 756 tester mot ravac `4445d70`. 1 722 bestod, 1 438 fikk `Failed` og 596 fikk `Error`. Adapteren registrerte ravac-kall for 3 747 tester. De øvrige ni var merket `@ignore`.
 
-Fire flere tester bestod enn ved `bea62a2`. Disse var `EnumTypeChangesNonPreview`, `NonExportedSuperTypes`, `ExhaustiveEnumSwitch` og `SwitchNullDisabled`. De dekker enumverdier lagt til etter kompilering, plattformtyper fra Java 17 og versjonsavhengige switch-regler. Alle 1 677 tidligere beståtte tester bestod igjen.
+Sammenlignet med `65c9b1e` bestod 41 flere tester. Alle 1 681 tidligere beståtte tester bestod igjen. Nye beståtte tester dekker blant annet kildefilnavn for indre og anonyme klasser, linjenumre i betingede uttrykk og lokale variabler i lambdametoder. `ConstDebugTest` bekrefter at konstante felt alene kan kompileres med `-g` uten å generere en statisk initialiseringsmetode.
 
-Tre tester gikk fra `Error` til `Failed` etter at ravac godtok `--release`. Totalt hadde 726 tester avvik fra forventet diagnostikk, 623 hadde kommandolinjefeil og tre traff tidsgrensen. [Maskinlesbart resultat](openjdk-21-javac.json)
+726 tester hadde avvik fra forventet diagnostikk, 584 hadde kommandolinjefeil og tre traff tidsgrensen. [Maskinlesbart resultat](openjdk-21-javac.json)
