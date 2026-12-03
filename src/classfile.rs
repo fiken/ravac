@@ -590,6 +590,7 @@ pub fn encode(
             &field.annotations,
             annotations::Site::Field(&field.ty),
             &mut pool,
+            class,
             classes,
         )?;
         let n = n + signature(
@@ -640,6 +641,7 @@ pub fn encode(
             &method.annotations,
             annotations::Site::Method(method),
             &mut pool,
+            class,
             classes,
         )?;
         let mut n = n;
@@ -650,7 +652,14 @@ pub fn encode(
             && let crate::annotation::ElementDefault::Source(value) = &element.default
         {
             let mut bytes = vec![];
-            annotations::encode_value(value, &element.descriptor, &mut pool, classes, &mut bytes)?;
+            annotations::encode_value(
+                value,
+                &element.descriptor,
+                &mut pool,
+                class,
+                classes,
+                &mut bytes,
+            )?;
             attribute(&mut data, pool.utf("AnnotationDefault"), bytes)?;
             n += 1;
         }
@@ -700,6 +709,7 @@ pub fn encode(
         &class.annotations,
         annotations::Site::Class,
         &mut pool,
+        class,
         classes,
     )?;
     if let Some(sig) = &class.signature {
@@ -722,6 +732,7 @@ pub fn encode(
                 &component.annotations,
                 annotations::Site::Component(ty),
                 &mut pool,
+                class,
                 classes,
             )?;
             let size = n + signature(&mut attributes, &mut pool, ty.signature(), &ty.descriptor())?;

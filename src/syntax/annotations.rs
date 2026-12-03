@@ -75,15 +75,15 @@ impl Parser<'_> {
             }
             let member = self.name()?;
             if self.peek() != "." {
-                return Ok(Value::Enum(self.qualified(&name)?, member));
+                return Ok(Value::Member(Some(self.qualified(&name)?), member));
             }
             name.push('/');
             name.push_str(&member);
         }
-        if let Some(owner) = self.imports.static_members.get(&name) {
-            return Ok(Value::Enum(owner.clone(), name));
-        }
-        Err(format!("unsupported annotation value {name}"))
+        Ok(Value::Member(
+            self.imports.static_members.get(&name).cloned(),
+            name,
+        ))
     }
     pub(super) fn annotations(&mut self) -> Result<Vec<Annotation>> {
         let mut annotations = vec![];

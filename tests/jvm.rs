@@ -1933,6 +1933,7 @@ fn source_annotation_defaults_match_javac_through_reflection() {
             enum Mode { FIRST, SECOND }
             @Retention(RetentionPolicy.SOURCE) @interface Meta { String value(); }
             String value();
+            int max() default Integer.MAX_VALUE;
             Mode mode() default Mode.SECOND;
             Meta meta() default @Meta("nested");
             Class<? extends Number>[] types() default { Integer.class };
@@ -1942,7 +1943,10 @@ fn source_annotation_defaults_match_javac_through_reflection() {
     fs::write(
         &annotated,
         r#"package api;
-        public class Annotated { @Tag("field") public int value; }"#,
+        public class Annotated {
+            private static final String LABEL = "field";
+            @Tag(LABEL) public int value;
+        }"#,
     )
     .unwrap();
     fs::write(
@@ -1950,7 +1954,7 @@ fn source_annotation_defaults_match_javac_through_reflection() {
         r#"import api.*;
         class Client { public static void main(String[] args) throws Exception {
             Tag t = Annotated.class.getField("value").getAnnotation(Tag.class);
-            System.out.println(t.value() + " " + t.mode() + " " + t.meta().value());
+            System.out.println(t.value() + " " + t.mode() + " " + t.meta().value() + " " + t.max());
             System.out.println(t.types()[0].getName());
             System.out.println(Tag.class.getMethod("types").getGenericReturnType().getTypeName());
         } }"#,

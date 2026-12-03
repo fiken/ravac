@@ -36,7 +36,7 @@ pub enum Value {
     String(String),
     Bool(bool),
     Int(i32),
-    Enum(String, String),
+    Member(Option<String>, String),
     Class(String),
     Array(Vec<Value>),
     Annotation(Box<Annotation>),
@@ -77,7 +77,7 @@ impl Definition {
             };
             match a.name.as_str() {
                 "java/lang/annotation/Retention" => {
-                    let Value::Enum(_, policy) = value else {
+                    let Value::Member(_, policy) = value else {
                         return Err("invalid @Retention".into());
                     };
                     def.retention = match policy.as_str() {
@@ -94,7 +94,7 @@ impl Definition {
                     };
                     let mut targets = std::collections::HashSet::new();
                     for target in values {
-                        let Value::Enum(_, kind) = target else {
+                        let Value::Member(_, kind) = target else {
                             return Err("invalid @Target".into());
                         };
                         if !targets.insert(kind.clone()) {

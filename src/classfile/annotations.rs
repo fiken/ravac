@@ -3,7 +3,7 @@ use crate::annotation::{Annotation, ElementDefault, Retention, TypeTarget, TypeU
 use crate::classpath::Classes;
 use crate::syntax::Result;
 
-use crate::syntax::{Method, Type};
+use crate::syntax::{Class, ENUM, FINAL, Literal, Method, STATIC, Type};
 
 #[derive(Clone, Copy)]
 pub(super) enum Site<'a> {
@@ -63,6 +63,7 @@ fn collect(
     site: Site<'_>,
     groups: &mut [Group; 2],
     pool: &mut Pool,
+    caller: &Class,
     classes: &Classes<'_>,
 ) -> Result<()> {
     for a in annotations {
@@ -79,7 +80,7 @@ fn collect(
         } else {
             &mut *pool
         };
-        encode_one(a, value_pool, classes, &mut bytes)?;
+        encode_one(a, value_pool, caller, classes, &mut bytes)?;
         let targets = def.targets.as_ref();
         if let Some(position) = &a.type_use {
             let parameter = matches!(position.target, TypeTarget::Parameter { .. });
@@ -167,10 +168,11 @@ pub(super) fn encode(
     annotations: &[Annotation],
     site: Site<'_>,
     pool: &mut Pool,
+    caller: &Class,
     classes: &Classes<'_>,
 ) -> Result<(u16, Vec<u8>)> {
     let mut groups = [Group::default(), Group::default()];
-    collect(annotations, site, &mut groups, pool, classes)?;
+    collect(annotations, site, &mut groups, pool, caller, classes)?;
     let mut parameter_count = 0;
     if let Site::Method(method) = site {
         parameter_count = method.parameter_annotations.len();
@@ -183,6 +185,7 @@ pub(super) fn encode(
                 Site::Parameter(i, &method.params[offset + index].1),
                 &mut groups,
                 pool,
+                caller,
                 classes,
             )?;
         }
@@ -229,6 +232,7 @@ pub(super) fn encode(
 fn encode_one(
     annotation: &Annotation,
     pool: &mut Pool,
+    caller: &Class,
     classes: &Classes<'_>,
     out: &mut Vec<u8>,
 ) -> Result<()> {
@@ -252,7 +256,7 @@ fn encode_one(
             .get(name)
             .ok_or_else(|| format!("unknown @{} element {name}", annotation.name))?;
         u2(out, pool.utf(name));
-        encode_value(value, &element.descriptor, pool, classes, out)?;
+        encode_value(value, &element.descriptor, pool, caller, classes, out)?;
     }
     Ok(())
 }
@@ -261,6 +265,7 @@ pub(super) fn encode_value(
     value: &Value,
     ty: &str,
     pool: &mut Pool,
+    caller: &Class,
     classes: &Classes<'_>,
     out: &mut Vec<u8>,
 ) -> Result<()> {
@@ -273,7 +278,7 @@ pub(super) fn encode_value(
         };
         count(out, elements.len())?;
         for item in elements {
-            encode_value(item, component, pool, classes, out)?;
+            encode_value(item, component, pool, caller, classes, out)?;
         }
         return Ok(());
     }
@@ -301,22 +306,58 @@ pub(super) fn encode_value(
             out.push(b'c');
             u2(out, pool.utf(desc));
         }
-        Value::Enum(class, name) if ty == format!("L{class};") => {
-            if !classes
-                .get(class)?
-                .fields
-                .iter()
-                .any(|f| f.name == *name && f.flags & 0x4000 != 0)
-            {
-                return Err(format!("unknown enum constant {class}.{name}"));
+        Value::Member(qualifier, name) => {
+            let mut scope = match qualifier {
+                Some(class) => classes.get(class)?,
+                None => caller,
+            };
+            let (owner, field) = loop {
+                if let Some(found) = classes.find_field(scope, name)? {
+                    break found;
+                }
+                if qualifier.is_none()
+                    && let Some(outer) = &scope.enclosing
+                {
+                    scope = classes.get(outer)?;
+                } else {
+                    return Err(format!("unknown annotation constant {}.{name}", scope.name));
+                }
+            };
+            classes.check_access(caller, owner, field.flags, name)?;
+            if field.flags & ENUM != 0 && ty == field.ty.descriptor() {
+                out.push(b'e');
+                u2(out, pool.utf(ty));
+                u2(out, pool.utf(name));
+            } else {
+                if field.flags & (STATIC | FINAL) != STATIC | FINAL {
+                    return Err(format!("{}.{name} is not a static constant", owner.name));
+                }
+                let index = match (field.constant.get(), &field.ty, ty) {
+                    (Some(Literal::String(v)), _, "Ljava/lang/String;") => {
+                        out.push(b's');
+                        pool.utf(v)
+                    }
+                    (Some(Literal::Int(v)), t, desc) if desc == t.descriptor() => {
+                        out.push(desc.as_bytes()[0]);
+                        pool.int(*v)
+                    }
+                    (Some(Literal::Long(v)), Type::Long, "J") => {
+                        out.push(b'J');
+                        pool.add(super::Constant::Long(*v))
+                    }
+                    _ => {
+                        return Err(format!(
+                            "{}.{name} is not a constant of type {ty}",
+                            owner.name
+                        ));
+                    }
+                };
+                u2(out, index);
             }
-            out.push(b'e');
-            u2(out, pool.utf(ty));
-            u2(out, pool.utf(name));
         }
         Value::Annotation(a) if ty == format!("L{};", a.name) => {
             out.push(b'@');
-            encode_one(a, pool, classes, out)?;
+            encode_one(a, pool, caller, classes, out)?;
         }
         _ => return Err(format!("annotation value does not match {ty}")),
     }

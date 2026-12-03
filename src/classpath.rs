@@ -10,7 +10,7 @@ use zip::ZipArchive;
 use zip::result::ZipError;
 
 use crate::annotation::{Definition, Element, ElementDefault, Retention};
-use crate::syntax::{Class, Field, Literal, Method, Result, Type};
+use crate::syntax::{Class, Field, Literal, Method, PRIVATE, PROTECTED, PUBLIC, Result, Type};
 
 struct Entry {
     path: PathBuf,
@@ -107,6 +107,46 @@ impl<'a> Classes<'a> {
         Ok(class)
     }
 
+    pub fn check_access(
+        &self,
+        caller: &Class,
+        owner: &Class,
+        flags: u16,
+        name: &str,
+    ) -> Result<()> {
+        if flags & PRIVATE != 0 && self.nest_host(owner)?.name != self.nest_host(caller)?.name {
+            return Err(format!("'{}.{name}' is private", owner.name));
+        }
+        if flags & PROTECTED != 0 && self.is_subtype(&caller.name, &owner.name)? {
+            return Ok(());
+        }
+        if flags & PUBLIC == 0
+            && owner.name.rsplit_once('/').map(|p| p.0) != caller.name.rsplit_once('/').map(|p| p.0)
+        {
+            return Err(format!("'{}.{name}' is inaccessible", owner.name));
+        }
+        Ok(())
+    }
+
+    pub fn find_field<'b>(
+        &'b self,
+        owner: &'b Class,
+        name: &str,
+    ) -> Result<Option<(&'b Class, &'b Field)>> {
+        if let Some(field) = owner.fields.iter().find(|f| f.name == name) {
+            return Ok(Some((owner, field)));
+        }
+        Ok(self
+            .superclasses(&owner.name)?
+            .into_iter()
+            .find_map(|parent| {
+                parent
+                    .fields
+                    .iter()
+                    .find(|f| f.name == name)
+                    .map(|f| (parent, f))
+            }))
+    }
     pub fn superclasses(&self, name: &str) -> Result<Vec<&Class>> {
         let mut result = vec![];
         let mut seen = HashSet::from([name]);

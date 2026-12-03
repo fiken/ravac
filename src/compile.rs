@@ -705,21 +705,7 @@ impl<'a, 'p> Context<'a, 'p> {
         Ok(field.ty.clone())
     }
     fn access(&self, owner: &Class, flags: u16, name: &str) -> Result<()> {
-        if flags & PRIVATE != 0
-            && self.classes.nest_host(owner)?.name != self.classes.nest_host(self.class)?.name
-        {
-            return Err(format!("'{}.{name}' is private", owner.name));
-        }
-        if flags & PROTECTED != 0 && self.classes.is_subtype(&self.class.name, &owner.name)? {
-            return Ok(());
-        }
-        if flags & PUBLIC == 0
-            && owner.name.rsplit_once('/').map(|p| p.0)
-                != self.class.name.rsplit_once('/').map(|p| p.0)
-        {
-            return Err(format!("'{}.{name}' is inaccessible", owner.name));
-        }
-        Ok(())
+        self.classes.check_access(self.class, owner, flags, name)
     }
     fn check_exception(&self, exception: &str) -> Result<()> {
         for allowed in self
@@ -737,20 +723,7 @@ impl<'a, 'p> Context<'a, 'p> {
         Err(format!("unhandled checked exception {exception}"))
     }
     fn find_field(&self, owner: &'a Class, name: &str) -> Result<Option<(&'a Class, &'a Field)>> {
-        if let Some(field) = owner.fields.iter().find(|f| f.name == name) {
-            return Ok(Some((owner, field)));
-        }
-        Ok(self
-            .classes
-            .superclasses(&owner.name)?
-            .into_iter()
-            .find_map(|parent| {
-                parent
-                    .fields
-                    .iter()
-                    .find(|f| f.name == name)
-                    .map(|f| (parent, f))
-            }))
+        self.classes.find_field(owner, name)
     }
     fn imported_field_owner(&self, name: &str) -> Result<Option<&'a Class>> {
         if let Some(owner) = self.class.imports.static_members.get(name)
