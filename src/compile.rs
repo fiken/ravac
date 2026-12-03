@@ -725,6 +725,7 @@ impl<'a, 'p> Context<'a, 'p> {
         self.captured.remove(name);
         self.final_local_depth.remove(name);
         self.finals.local_writes.remove(name);
+        self.finals.unassigned.remove(name);
         let slot = self.local_slots();
         self.locals.push((name.into(), ty.clone()));
         self.code.max_locals = self.code.max_locals.max(slot + ty.width() as usize);
@@ -1765,13 +1766,13 @@ impl<'a, 'p> Context<'a, 'p> {
                 Ok(Type::Object(name.clone()))
             }
             Expr::Name(name) | Expr::LocalQualifier(name, _) => {
-                if self.finals.unassigned.contains(name) {
-                    return Err(format!("local {name} may be uninitialized"));
-                }
                 if self.initializing.as_ref() == Some(name) {
                     return Err(format!("local '{name}' used in its initializer"));
                 }
                 if let Some((slot, ty)) = self.slot(name) {
+                    if self.finals.unassigned.contains(name) {
+                        return Err(format!("local {name} may be uninitialized"));
+                    }
                     self.code.load(slot, &ty)?;
                     return Ok(ty);
                 }
@@ -1950,6 +1951,9 @@ impl<'a, 'p> Context<'a, 'p> {
     }
     fn declare_local(&mut self, local: &LocalDecl, ty: &Type, initialized: bool) -> Result<usize> {
         let slot = self.declare(&local.name, ty)?;
+        if !initialized {
+            self.finals.unassigned.insert(local.name.clone());
+        }
         if local.readonly {
             self.final_local_depth
                 .insert(local.name.clone(), self.loops.len());
@@ -2144,8 +2148,7 @@ impl<'a, 'p> Context<'a, 'p> {
         self.emit_field(index, field, true);
         Ok(value_type.read_type())
     }
-    fn block(&mut self, statements: &[Stmt]) -> Result<bool> {
-        let scope = self.locals.len();
+    fn statements(&mut self, statements: &[Stmt]) -> Result<bool> {
         let mut falls_through = true;
         for statement in statements {
             if !falls_through {
@@ -2153,6 +2156,11 @@ impl<'a, 'p> Context<'a, 'p> {
             }
             falls_through = self.statement(statement)?;
         }
+        Ok(falls_through)
+    }
+    fn block(&mut self, statements: &[Stmt]) -> Result<bool> {
+        let scope = self.locals.len();
+        let falls_through = self.statements(statements)?;
         self.close_local_annotations(scope)?;
         for (n, _) in self.locals.drain(scope..) {
             self.finals.unassigned.remove(&n);
@@ -2803,14 +2811,7 @@ impl<'a, 'p> Context<'a, 'p> {
                         ty
                     }
                     (Some(ty), None) => {
-                        self.finals.unassigned.insert(local.name.clone());
-                        match ty {
-                            Type::Float => self.code.op(0x0b, 1),
-                            Type::Double => self.code.op(0x0e, 2),
-                            Type::Long => self.code.long(0, self.pool),
-                            t if t.reference() => self.code.op(0x01, 1),
-                            _ => self.code.integer(0, self.pool),
-                        }
+                        self.code.default_value(ty);
                         ty.clone()
                     }
                     (None, None) => return Err("var requires an initializer".into()),

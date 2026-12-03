@@ -385,6 +385,15 @@ impl Code {
             _ => self.indexed(0x14, pool.add(Constant::Long(value)), 2),
         }
     }
+    pub fn default_value(&mut self, ty: &Type) {
+        match ty {
+            Type::Float => self.op(0x0b, 1),
+            Type::Double => self.op(0x0e, 2),
+            Type::Long => self.op(0x09, 2),
+            t if t.reference() => self.op(0x01, 1),
+            _ => self.op(0x03, 1),
+        }
+    }
     pub fn load(&mut self, slot: usize, ty: &Type) -> Result<()> {
         let op = match ty {
             Type::Float => 0x17,

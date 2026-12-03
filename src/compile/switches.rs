@@ -446,6 +446,53 @@ impl Context<'_, '_> {
             .0
             .ok_or_else(|| "switch expression has no result".into())
     }
+    fn enter_case(&mut self, base: usize, arm: Arm, falls: bool) -> Result<()> {
+        if falls && !arm.bindings.is_empty() {
+            return Err("cannot fall through to a pattern binding".into());
+        }
+        let shared = self.locals.split_off(base);
+        let first_slot = self.local_slots();
+        let fallthrough = (falls && !shared.is_empty()).then(|| self.code.jump(0xa7, 0));
+        self.locals
+            .extend(arm.bindings.iter().map(|(n, t, _)| (n.clone(), t.clone())));
+        self.land_all(arm.jumps)?;
+        self.locals.truncate(base);
+        if !shared.is_empty() {
+            // Dispatch placed pattern bindings immediately after the selector.
+            let width: usize = shared.iter().map(|(_, t)| t.width() as usize).sum();
+            let mut end = first_slot
+                + arm
+                    .bindings
+                    .iter()
+                    .map(|(_, t, _)| t.width() as usize)
+                    .sum::<usize>();
+            for (_, ty, _) in arm.bindings.iter().rev() {
+                end -= ty.width() as usize;
+                self.code.load(end, ty)?;
+                self.code.store(end + width, ty)?;
+            }
+            let mut slot = first_slot;
+            for (_, ty) in &shared {
+                self.code.default_value(ty);
+                self.code.store(slot, ty)?;
+                slot += ty.width() as usize;
+            }
+            self.locals.extend(shared);
+        }
+        for (name, ty, readonly) in arm.bindings {
+            self.declare(&name, &ty)?;
+            if readonly {
+                self.final_local_depth
+                    .insert(name.clone(), self.loops.len());
+                self.finals.local_writes.insert(name);
+            }
+        }
+        if let Some(jump) = fallthrough {
+            self.land(jump)?;
+        }
+        Ok(())
+    }
+
     fn switch_body(
         &mut self,
         switch: &Switch,
@@ -481,29 +528,46 @@ impl Context<'_, '_> {
         }
         let before = std::mem::replace(&mut self.conditional, true);
         let initial = self.finals.clone();
+        let mut direct = initial.clone();
         let mut exits = vec![];
         let mut joined = None;
         let mut falls = false;
         for (group, arm) in switch.groups.iter().zip(dispatch.groups) {
             if falls {
-                self.finals.merge(initial.clone());
+                self.finals.merge(direct.clone());
             } else {
-                self.finals = initial.clone();
+                self.finals = direct.clone();
             }
-            if falls && !arm.bindings.is_empty() {
-                return Err("cannot fall through to a pattern binding".into());
-            }
-            for (name, ty, readonly) in arm.bindings {
-                self.declare(&name, &ty)?;
-                if readonly {
-                    self.final_local_depth
-                        .insert(name.clone(), self.loops.len());
-                    self.finals.local_writes.insert(name);
+            let previous = self.locals.len();
+            self.enter_case(scope + 1, arm, falls)?;
+            if group.arrow {
+                falls = self.block(&group.body)?;
+                self.locals.truncate(previous);
+            } else {
+                falls = self.statements(&group.body)?;
+                let mut keep = previous;
+                for stmt in group.body.iter().flat_map(|stmt| match stmt {
+                    Stmt::Locals(items) => items.as_slice(),
+                    other => std::slice::from_ref(other),
+                }) {
+                    if let Stmt::Local(local, init) = stmt {
+                        direct.unassigned.insert(local.name.clone());
+                        if init.is_some() {
+                            direct.local_writes.insert(local.name.clone());
+                        }
+                        let index = self.locals[keep..]
+                            .iter()
+                            .position(|(n, _)| n == &local.name)
+                            .ok_or("missing case local")?
+                            + keep;
+                        for (i, (name, _)) in self.locals[keep..index].iter_mut().enumerate() {
+                            *name = format!("<case-slot:{}>", keep + i);
+                        }
+                        keep = index + 1;
+                    }
                 }
+                self.locals.truncate(keep);
             }
-            self.land_all(arm.jumps)?;
-            falls = self.block(&group.body)?;
-            self.locals.truncate(scope + 1);
             if falls && group.arrow {
                 if expression {
                     return Err("switch arm can finish without yielding a value".into());
@@ -519,6 +583,8 @@ impl Context<'_, '_> {
             }
             merge_state(&mut joined, &self.finals);
         }
+        self.close_local_annotations(scope + 1)?;
+        self.locals.truncate(scope + 1);
         if let Some(edge) = dispatch.unmatched {
             if expression || dispatch.enhanced {
                 if falls {

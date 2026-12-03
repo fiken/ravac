@@ -1472,6 +1472,80 @@ fn boolean_conditions_short_circuit_left_to_right() {
 }
 
 #[test]
+fn colon_cases_share_local_declarations_and_check_every_entry() {
+    compare_program(
+        "case-locals",
+        r#"package demo;
+        record Pair(long whole, double fraction) {}
+        class Main {
+            static int calls, word = 91;
+            static String next() { calls++; return "abc"; }
+            static int run(int key) {
+                int result = 0;
+                switch (key) {
+                    case 0: var word = next();
+                            long a = 3, b = 4;
+                            result = word.length() + (int)(a + b);
+                    case 1: word = "case"; a = 8; b = 9;
+                            result += word.length() + (int)(a + b); break;
+                    case 2: word = "end"; result = word.length();
+                }
+                return result + word;
+            }
+            static long matched(Object v) {
+                switch (v) {
+                    case String text: long shared = text.length(); return shared;
+                    case Pair(long size, double frac): shared = size + (long)frac;
+                                var copy = shared; return copy;
+                    default: shared = 100; copy = 22; return shared + copy;
+                }
+            }
+            static int choose(int n) {
+                return switch (n) {
+                    case 0: final int value; value = 9; yield value;
+                    case 1: value = 13; yield value;
+                    default: yield -1;
+                };
+            }
+            public static void main(String[] args) {
+                System.out.println(run(0)); System.out.println(run(1));
+                System.out.println(run(2)); System.out.println(run(3)); System.out.println(calls);
+                System.out.println(matched("str")); System.out.println(matched(new Pair(5, 1.5)));
+                System.out.println(matched(new Object())); System.out.println(choose(0) + choose(1));
+            }
+        }"#,
+    );
+    let w = Workspace::new("bad-case-locals");
+    let file = w.0.join("Bad.java");
+    for cases in [
+        "case 0: int v=1; case 1: return v;",
+        "case 0: int v=1; break; case 1: int v=2; return v;",
+        "case 0: final int v=1; break; case 1: v=2; return v;",
+        "case 0: final int v; v=1; case 1: v=2; return v;",
+        "case 0: { int v=1; } case 1: v=3; return v;",
+    ] {
+        fs::write(
+            &file,
+            format!("class Bad {{ int f(int k) {{ switch(k) {{ {cases} }} return 0; }} }}"),
+        )
+        .unwrap();
+        for mut compiler in [jdk("javac"), Command::new(env!("CARGO_BIN_EXE_ravac"))] {
+            assert!(
+                !compiler
+                    .arg("-d")
+                    .arg(&w.0)
+                    .arg(&file)
+                    .output()
+                    .unwrap()
+                    .status
+                    .success(),
+                "{cases}"
+            );
+        }
+    }
+}
+
+#[test]
 fn enum_switch_preserves_fallthrough_break_and_null_behavior() {
     let w = Workspace::new("enum-switch");
     let colors = w.0.join("Color.java");
