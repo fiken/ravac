@@ -439,7 +439,14 @@ impl<'a> Context<'a, '_> {
                         if returns.is_empty() {
                             Type::Null
                         } else {
-                            generics::common_reference_type(self.classes, &returns)?
+                            let bounds: Vec<_> = returns
+                                .iter()
+                                .filter_map(|t| {
+                                    generics::callback_binding(self.classes, &result, t, variable)
+                                        .map(Type::read_type)
+                                })
+                                .collect();
+                            return generics::common_reference_type(self.classes, &bounds);
                         }
                     }
                 }

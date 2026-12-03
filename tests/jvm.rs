@@ -5590,3 +5590,30 @@ fn constant_true_loops_only_fall_through_on_break() {
         }
     }
 }
+
+#[test]
+fn flat_map_infers_elements_across_lambda_return_paths() {
+    let src = r#"package demo;
+        import java.util.*;
+        import java.util.stream.*;
+        class Main {
+            static List<String> names(List<String> values) {
+                return values.stream().flatMap(s -> {
+                    if (s.isEmpty()) return Stream.empty();
+                    return Stream.ofNullable(s.trim());
+                }).filter(s -> !s.isEmpty()).toList();
+            }
+            static List<Number> numbers(List<String> values) {
+                return values.stream().<Number>flatMap(s -> {
+                    if (s.isEmpty()) return Stream.of(3L);
+                    return Stream.of(4);
+                }).toList();
+            }
+            public static void main(String[] args) {
+                var values = List.of("", " test ");
+                System.out.println(names(values).get(0));
+                System.out.println(numbers(values).get(0).longValue());
+            }
+        }"#;
+    assert_eq!(compare_program("flat-map-returns", src), b"test\n3\n");
+}
