@@ -3379,3 +3379,26 @@ fn inherited_fields_and_implicit_calls_use_receiver_type_arguments() {
         );
     }
 }
+
+#[test]
+fn mixed_static_and_instance_overloads_evaluate_the_qualifier_once() {
+    let output = compare_program(
+        "mixed-static",
+        r#"package demo;
+        class Main {
+            static int order;
+            static int choose(int n) { return n + 1; }
+            int choose(String s) { return s.length(); }
+            static Main receiver() { order = order * 10 + 2; return null; }
+            static int argument() { order = order * 10 + 3; return order; }
+            int instanceCall() { return choose("abc"); }
+            public static void main(String[] args) {
+                System.out.println(receiver().choose(order == 2 ? argument() : 0));
+                System.out.println(order);
+                System.out.println(new Main().instanceCall());
+                System.out.println(choose(4));
+            }
+        }"#,
+    );
+    assert_eq!(output, b"24\n23\n3\n5\n");
+}

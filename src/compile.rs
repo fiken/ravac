@@ -413,8 +413,10 @@ impl<'a, 'p> Context<'a, 'p> {
                         args
                     };
                     self.code.op(0x2a, 1);
-                    let (target, _) = self.select(owner, Some(&receiver), &mut candidates, args)?;
-                    (target.descriptor(), target.parameter_slots())
+                    let call = self.select(owner, Some(&receiver), &mut candidates, args)?;
+                    let method = call.method;
+                    call.emit_arguments(&mut self)?;
+                    (method.descriptor(), method.parameter_slots())
                 };
                 self.locals.truncate(scope);
                 self.before_super = false;
@@ -827,7 +829,9 @@ impl<'a, 'p> Context<'a, 'p> {
                 actual.push(ty);
                 names.push(Expr::Name(name));
             }
-            let (selected, _) = probe.select(owner, receiver_type, candidates, &names)?;
+            let selected = probe
+                .select(owner, receiver_type, candidates, &names)?
+                .method;
             let mut params = selected.params.clone();
             if selected.flags & VARARGS != 0
                 && (params.len() != args.len() || !self.compatible(&actual, &params, true)?)
@@ -1000,39 +1004,20 @@ impl<'a, 'p> Context<'a, 'p> {
                 }
             }
         }
-        let is_static = candidates[0].flags & STATIC != 0;
-        if candidates
-            .iter()
-            .any(|m| (m.flags & STATIC != 0) != is_static)
-        {
-            return Err(format!(
-                "mixed static and instance overloads of '{name}' are unsupported"
-            ));
-        }
-        match (has_instance, is_static) {
-            (Some(false), false) => return Err(format!("'{name}' needs an instance")),
-            (Some(true), true) => {
-                return Err("calling static methods through objects is unsupported".into());
-            }
-            (None, false) => {
-                self.load_lexical_this(owner)?;
-            }
-            _ => {}
-        }
         let scope = self.locals.len();
         let saved;
         let args = if args.iter().any(Expr::branches) {
             let parameter_types =
                 self.branch_parameter_types(owner, receiver_type.as_ref(), &mut candidates, args)?;
-            let receiver = if is_static {
-                None
-            } else {
+            let receiver = if has_instance == Some(true) {
                 let ty = receiver_type
                     .clone()
                     .unwrap_or_else(|| Type::Object(self.class.name.clone()));
                 let slot = self.declare(&format!("<call-receiver:{scope}>"), &ty)?;
                 self.code.store(slot, &ty)?;
                 Some((slot, ty))
+            } else {
+                None
             };
             saved = self.save_call_arguments(args, &parameter_types)?;
             if let Some((slot, ty)) = receiver {
@@ -1042,7 +1027,21 @@ impl<'a, 'p> Context<'a, 'p> {
         } else {
             args
         };
-        let (method, _) = self.select(owner, receiver_type.as_ref(), &mut candidates, args)?;
+        let call = self.select(owner, receiver_type.as_ref(), &mut candidates, args)?;
+        let method = call.method;
+        let is_static = method.flags & STATIC != 0;
+        match (has_instance, is_static) {
+            (Some(false), false) => return Err(format!("'{name}' needs an instance")),
+            (Some(true), true) if owner.flags & INTERFACE != 0 => {
+                return Err(format!(
+                    "static interface method '{name}' requires a type qualifier"
+                ));
+            }
+            (Some(true), true) => self.code.op(0x57, -1),
+            (None, false) => self.load_lexical_this(owner)?,
+            _ => {}
+        }
+        call.emit_arguments(self)?;
         self.locals.truncate(scope);
         if super_call && method.flags & ABSTRACT != 0 {
             return Err(format!("cannot call abstract superclass method {name}"));
@@ -1158,7 +1157,9 @@ impl<'a, 'p> Context<'a, 'p> {
             args
         };
         self.code.op(0x59, 1);
-        let (method, actual) = self.select(owner, receiver, &mut candidates, args)?;
+        let call = self.select(owner, receiver, &mut candidates, args)?;
+        let method = call.method;
+        let actual = call.emit_arguments(self)?;
         self.locals.truncate(scope);
         let index = self
             .pool

@@ -9,6 +9,20 @@ pub(super) struct Candidate<'a> {
     pub(super) result: Type,
 }
 
+pub(super) struct SelectedCall<'m, 'a> {
+    pub(super) method: &'m Candidate<'a>,
+    actual: Vec<Type>,
+    code: Vec<Code>,
+    expand: bool,
+}
+
+impl SelectedCall<'_, '_> {
+    pub(super) fn emit_arguments(self, ctx: &mut Context<'_, '_>) -> Result<Vec<Type>> {
+        ctx.emit_arguments(self.method, &self.actual, self.code, self.expand)?;
+        Ok(self.actual)
+    }
+}
+
 impl<'a> std::ops::Deref for Candidate<'a> {
     type Target = Method;
     fn deref(&self) -> &Method {
@@ -115,7 +129,7 @@ impl<'a> Context<'a, '_> {
         receiver_type: Option<&Type>,
         methods: &'m mut [Candidate<'a>],
         args: &[Expr],
-    ) -> Result<(&'m Candidate<'a>, Vec<Type>)> {
+    ) -> Result<SelectedCall<'m, 'a>> {
         let outer = std::mem::take(&mut self.code);
         let mut actual = vec![];
         let mut code = vec![];
@@ -315,8 +329,12 @@ impl<'a> Context<'a, '_> {
                 self.check_exception(exception)?;
             }
             self.access(selected.owner, selected.flags, &selected.name)?;
-            self.emit_arguments(selected, &actual, code, expand)?;
-            return Ok((selected, actual));
+            return Ok(SelectedCall {
+                method: selected,
+                actual,
+                code,
+                expand,
+            });
         }
         if methods.len() == 1 {
             for (expected, got) in methods[0].params.iter().zip(&actual) {
