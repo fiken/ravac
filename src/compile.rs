@@ -1171,6 +1171,7 @@ impl<'a, 'p> Context<'a, 'p> {
             }
             Expr::Neg(value) => {
                 let ty = self.expr(value)?;
+                let ty = self.unbox_operand(&ty)?;
                 if !ty.numeric() {
                     return Err("negation requires a number".into());
                 }
@@ -1183,8 +1184,9 @@ impl<'a, 'p> Context<'a, 'p> {
             }
             Expr::Binary(lhs, '+', rhs) => self.add(lhs, rhs),
             Expr::Binary(lhs, op, rhs) => {
-                let left = self.expr(lhs)?;
-                let right = self.expr(rhs)?;
+                let (left, right) =
+                    self.binary_operands(lhs, rhs, |ctx, left, _| ctx.unbox_operand(left))?;
+                let right = self.unbox_operand(&right)?;
                 let opcode = match op {
                     '&' | '|' | '^' => {
                         let opcode = match op {
@@ -1608,6 +1610,51 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         Ok(())
     }
+    fn type_probe<'b>(&'b self, pool: &'b mut Pool) -> Context<'a, 'b> {
+        let mut probe = Context::new(self.class, self.classes, self.method, pool);
+        probe.locals.clone_from(&self.locals);
+        probe
+    }
+
+    fn binary_operands(
+        &mut self,
+        lhs: &Expr,
+        rhs: &Expr,
+        prepare_left: impl FnOnce(&mut Self, &Type, &Type) -> Result<Type>,
+    ) -> Result<(Type, Type)> {
+        let left = self.expr(lhs)?;
+        if !rhs.branches() {
+            let outer = std::mem::take(&mut self.code);
+            let right = self.expr(rhs)?;
+            let code = std::mem::replace(&mut self.code, outer);
+            let left = prepare_left(self, &left, &right)?;
+            self.code.append_expression(code)?;
+            return Ok((left, right));
+        }
+        let right = self.type_probe(&mut Pool::default()).expr(rhs)?;
+        let left = prepare_left(self, &left, &right)?;
+        let slot = self.local_slots();
+        self.code.store(slot, &left)?;
+        self.locals
+            .push((format!("<operand:{slot}>"), left.clone()));
+        let right = self.expr(rhs)?;
+        let scratch = self.scratch_slot();
+        self.code.store(scratch, &right)?;
+        self.code.load(slot, &left)?;
+        self.code.load(scratch, &right)?;
+        self.locals.pop();
+        Ok((left, right))
+    }
+
+    fn unbox_operand(&mut self, operand: &Type) -> Result<Type> {
+        if let Some(primitive) = conversions::unboxed(operand) {
+            self.convert(operand, &primitive)?;
+            Ok(primitive)
+        } else {
+            Ok(operand.clone())
+        }
+    }
+
     fn comparison_jump(
         &mut self,
         lhs: &Expr,
@@ -1615,8 +1662,17 @@ impl<'a, 'p> Context<'a, 'p> {
         rhs: &Expr,
         nan_high: bool,
     ) -> Result<usize> {
-        let left = self.expr(lhs)?;
-        let right = self.expr(rhs)?;
+        let equality = matches!(op, Compare::Eq | Compare::Ne);
+        let (left, mut right) = self.binary_operands(lhs, rhs, |ctx, left, right| {
+            if equality && right.reference() {
+                Ok(left.clone())
+            } else {
+                ctx.unbox_operand(left)
+            }
+        })?;
+        if !equality || !left.reference() {
+            right = self.unbox_operand(&right)?;
+        }
         if left.numeric_kind() != 0 || right.numeric_kind() != 0 {
             let t = self.promote(&left, &right)?;
             let opcode = match t {

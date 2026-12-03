@@ -2348,3 +2348,34 @@ fn nested_collectors_and_comparators_infer_callback_types() {
         b"3\n2\nfirst\nfirst\n4\n"
     );
 }
+
+#[test]
+fn boxed_operands_preserve_identity_and_unbox_before_the_next_operand() {
+    let source = r#"package demo;
+        class Main {
+            static int calls;
+            static long next() { calls++; return 7L; }
+            public static void main(String[] args) {
+                Long a = new Long(400);
+                Long b = new Long(400);
+                boolean yes = true;
+                System.out.println(a == b);
+                System.out.println(a == (yes ? 400L : 3L));
+                System.out.println((a >= b) && (b > next()));
+                System.out.println(a + b);
+                System.out.println(7L - b);
+                System.out.println(-b);
+                Boolean flag = Boolean.FALSE;
+                System.out.println(flag == false);
+                Long missing = null;
+                System.out.println(missing + "!");
+                try { long n = missing + next(); } catch (NullPointerException ignored) {}
+                try { boolean ok = missing == next(); } catch (NullPointerException ignored) {}
+                System.out.println(calls);
+            }
+        }"#;
+    assert_eq!(
+        compare_program("boxed-operands", source),
+        b"false\ntrue\ntrue\n800\n-393\n-400\ntrue\nnull!\n1\n"
+    );
+}

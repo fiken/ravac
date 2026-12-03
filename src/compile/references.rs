@@ -239,8 +239,7 @@ impl<'a> Context<'a, '_> {
             return None;
         }
         let mut pool = Pool::default();
-        let mut probe = Context::new(self.class, self.classes, self.method, &mut pool);
-        probe.locals.clone_from(&self.locals);
+        let mut probe = self.type_probe(&mut pool);
         let output = match arg {
             Expr::Lambda(lambda) if let LambdaBody::Value(body) = &lambda.body => {
                 if lambda.params.len() != params.len() {

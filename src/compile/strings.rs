@@ -178,28 +178,26 @@ impl Context<'_, '_> {
                 .indexed(0x13, self.pool.string(&format!("{l}{r}")), 1);
             return Ok(string);
         }
-        let lhs = self.expr(left)?;
-        if lhs.reference() {
-            self.start_string(&lhs)?;
-            let rhs = self.expr(right)?;
-            if lhs != string && rhs != string {
-                return Err("expected a String operand for concatenation".into());
+        let (lhs, rhs) = self.binary_operands(left, right, |ctx, lhs, rhs| {
+            if *lhs == Type::Void || *rhs == Type::Void {
+                return Err("void operand in addition".into());
             }
-            self.append_string(&rhs)?;
-        } else {
-            let rhs = self.expr(right)?;
-            if lhs.numeric() && rhs.numeric() {
-                return self.arithmetic(&lhs, &rhs, 0x60);
+            if *lhs == string || *rhs == string {
+                ctx.start_string(lhs)?;
+                Ok(Type::Object(BUILDER.into()))
+            } else {
+                let numeric = ctx.unbox_operand(lhs)?;
+                if !numeric.numeric() {
+                    return Err("expected numbers or a String operand for +".into());
+                }
+                Ok(numeric)
             }
-            if rhs != string || lhs == Type::Void {
-                return Err("expected integers or a String operand for +".into());
-            }
-            let slot = self.scratch_slot();
-            self.code.local(0x3a, slot, -1)?;
-            self.start_string(&lhs)?;
-            self.code.local(0x19, slot, 1)?;
-            self.append_string(&rhs)?;
+        })?;
+        if lhs.numeric() {
+            let rhs = self.unbox_operand(&rhs)?;
+            return self.arithmetic(&lhs, &rhs, 0x60);
         }
+        self.append_string(&rhs)?;
         let end = self
             .pool
             .method(BUILDER, "toString", "()Ljava/lang/String;");

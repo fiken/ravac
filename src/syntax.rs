@@ -416,12 +416,22 @@ impl Expr {
             Self::Call(receiver, _, args) => {
                 receiver.as_deref().is_some_and(Self::branches) || args.iter().any(Self::branches)
             }
-            Self::New(_, args, _) | Self::TypedNew(_, args) => args.iter().any(Self::branches),
+            Self::New(_, args, _)
+            | Self::TypedNew(_, args)
+            | Self::ArrayInit(_, args)
+            | Self::EnumNew(args) => args.iter().any(Self::branches),
             Self::ReferenceCast(_, value)
             | Self::Field(value, _)
             | Self::Neg(value)
+            | Self::Compound(_, _, value)
+            | Self::Increment(value, _, _)
+            | Self::MethodReference(value, _)
+            | Self::InstanceOf(value, _, _)
+            | Self::NewArray(_, value)
             | Self::Not(value) => value.branches(),
-            Self::Binary(lhs, _, rhs) | Self::Index(lhs, rhs) => lhs.branches() || rhs.branches(),
+            Self::Binary(lhs, _, rhs) | Self::Assign(lhs, rhs) | Self::Index(lhs, rhs) => {
+                lhs.branches() || rhs.branches()
+            }
             _ => false,
         }
     }

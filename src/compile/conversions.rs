@@ -14,7 +14,7 @@ pub(super) fn wrapper(ty: &Type) -> Option<(&'static str, &'static str)> {
     }
 }
 
-fn unboxed(ty: &Type) -> Option<Type> {
+pub(super) fn unboxed(ty: &Type) -> Option<Type> {
     let Type::Object(name) = ty else {
         return None;
     };
