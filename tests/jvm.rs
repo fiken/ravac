@@ -140,6 +140,52 @@ fn compare_program(name: &str, source: &str) -> Vec<u8> {
 }
 
 #[test]
+fn nested_call_uses_the_bound_of_its_target_parameter() {
+    compare_program(
+        "nested-call-bound",
+        r#"package demo;
+        import java.util.*;
+        import java.util.function.Function;
+        class Main {
+            static class Token<T> {}
+            static <T> T convert(Object value, Token<T> token) {
+                System.out.println(token.getClass().getGenericSuperclass().getTypeName());
+                return null;
+            }
+            static <R,V extends R> R wash(V value, Function<String,String> fn) { return value; }
+            public static void main(String[] args) {
+                Map<String, ?> map = wash(convert("a", new Token<>() {}), s -> s);
+                System.out.println(map);
+            }
+        }"#,
+    );
+}
+
+#[test]
+fn nested_factories_infer_types_from_the_stream_element() {
+    compare_program(
+        "nested-factories",
+        r#"package demo;
+        import java.util.*;
+        import static java.util.function.Function.identity;
+        import static java.util.stream.Collectors.*;
+        class Main {
+            static Set<String> repeated(List<String> values) {
+                return values.stream().collect(groupingBy(identity(), counting()))
+                    .entrySet().stream().filter(e -> e.getValue() > 1)
+                    .map(Map.Entry::getKey).collect(toSet());
+            }
+            public static void main(String[] args) {
+                System.out.println(repeated(List.of("a", "b", "a")));
+                var byLength = List.of("abc", "xyz").stream()
+                    .collect(groupingBy(String::length, mapping(identity(), toList())));
+                System.out.println(byLength.get(3).get(1).length());
+            }
+        }"#,
+    );
+}
+
+#[test]
 fn standalone_switch_infers_and_converts_each_result() {
     compare_program(
         "standalone-switch",

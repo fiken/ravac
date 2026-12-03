@@ -901,7 +901,10 @@ fn target_bindings(
     target: &Type,
     values: &mut HashMap<String, TargetBounds>,
 ) -> Option<()> {
-    if target == &Type::Wildcard || pattern == &Type::Wildcard {
+    if target == &Type::Wildcard
+        || matches!(target, Type::Extends(t) | Type::Super(t) if **t == Type::Wildcard)
+        || pattern == &Type::Wildcard
+    {
         return Some(());
     }
     if let Type::Super(bound) | Type::Extends(bound) = pattern {
@@ -989,31 +992,31 @@ pub(super) fn from_target(
         for arg in args {
             let mut sig = rest;
             ty(&mut rest, &symbols)?;
-            if matches!(
-                arg,
-                Expr::Lambda(_) | Expr::MethodReference(..) | Expr::ArrayConstructor(_)
-            ) || (!callback
-                && matches!(
-                    arg,
-                    Expr::Call(..)
-                        | Expr::New(_, _, true, _)
-                        | Expr::Conditional(..)
-                        | Expr::Switch(_)
-                ))
-            {
-                continue;
-            }
             let formal = &sig[..sig.len() - rest.len()];
-            if parameters
+            if !parameters
                 .iter()
                 .any(|(name, _)| !vars.contains_key(name) && formal.contains(&format!("T{name};")))
             {
-                let mut pool = Pool::default();
-                let mut probe = ctx.type_probe(&mut pool);
-                let actual = if matches!(arg, Expr::Call(..))
-                    && vars
+                continue;
+            }
+            let input_bound = formal
+                .strip_prefix('T')
+                .and_then(|s| s.strip_suffix(';'))
+                .and_then(|n| parameters.iter().find(|(name, _)| *name == n))
+                .and_then(|(_, bounds)| match bounds.as_slice() {
+                    [bound] => ty(&mut &**bound, &vars),
+                    _ => None,
+                })
+                .filter(|t| !matches!(t, Type::Object(n) if n == "java/lang/Object"));
+            let mut pool = Pool::default();
+            let mut probe = ctx.type_probe(&mut pool);
+            let actual = match arg {
+                Expr::Lambda(_) | Expr::MethodReference(..) | Expr::ArrayConstructor(_) => continue,
+                _ if let Some(bound) = input_bound => probe.target_expr(arg, &bound),
+                Expr::Call(..)
+                    if vars
                         .keys()
-                        .any(|name| formal.contains(&format!("T{name};")))
+                        .any(|name| formal.contains(&format!("T{name};"))) =>
                 {
                     let mut partial = vars.clone();
                     for (name, _) in &parameters {
@@ -1023,12 +1026,18 @@ pub(super) fn from_target(
                         Some(t @ Type::Parameterized(..)) => probe.target_expr(arg, &t),
                         _ => probe.expr(arg),
                     }
-                } else {
-                    probe.expr(arg)
-                };
-                let Ok(actual) = actual else {
+                }
+                Expr::Call(..)
+                | Expr::New(_, _, true, _)
+                | Expr::Conditional(..)
+                | Expr::Switch(_)
+                    if !callback =>
+                {
                     continue;
-                };
+                }
+                _ => probe.expr(arg),
+            };
+            if let Ok(actual) = actual {
                 let actual = capture_argument(classes, actual, arg);
                 bind_argument(classes, &mut sig, &actual, &mut vars);
             }
