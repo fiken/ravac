@@ -4466,13 +4466,25 @@ fn diamond_captures_generic_arguments_in_anonymous_and_named_classes() {
             static <T> Reader<T> capture(T value) {
                 return new Reader<>() { T read() { return value; } };
             }
+            static <A,B> List<B> map(Iterable<A> rows, java.util.function.Function<? super A,? extends B> fn) {
+                var result = new ArrayList<B>();
+                for (A row : rows) result.add(fn.apply(row));
+                return result;
+            }
+            static List<String> rows() { return List.of("hello"); }
+            static List<Long> scores() {
+                return map(rows(), new java.util.function.Function<>() {
+                    public Long apply(String s) { return (long)s.length(); }
+                });
+            }
             public static void main(String[] args) {
                 System.out.println(get(String.class, new Reader<>() { String read() { return "ok"; } }));
                 System.out.println(capture("xyz").read().length());
                 System.out.println(new ArrayList<>(List.of("four")).get(0).length());
+                System.out.println(scores());
             }
         }"#;
-    assert_eq!(compare_program("diamond-capture", src), b"ok\n3\n4\n");
+    assert_eq!(compare_program("diamond-capture", src), b"ok\n3\n4\n[5]\n");
 }
 
 #[test]

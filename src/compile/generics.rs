@@ -1051,17 +1051,23 @@ pub(super) fn from_target(
     }
     infer_from_bounds(classes, &parameters, &mut vars);
     if parameters.iter().any(|(name, _)| !vars.contains_key(name)) {
-        let callback = args
-            .iter()
-            .any(|a| matches!(a, Expr::Lambda(_) | Expr::MethodReference(..)));
+        let needs_target = |arg: &Expr| match arg {
+            Expr::Lambda(_) | Expr::MethodReference(..) | Expr::ArrayConstructor(_) => true,
+            Expr::Anonymous(name, _) => classes
+                .get(name)
+                .is_ok_and(|c| c.anonymous.as_ref().is_some_and(|a| a.diamond)),
+            _ => false,
+        };
+        let needs_argument_context = args.iter().any(needs_target);
         let mut rest = inputs;
         for arg in args {
             let mut sig = rest;
             ty(&mut rest, &symbols)?;
             let formal = &sig[..sig.len() - rest.len()];
-            if !parameters
-                .iter()
-                .any(|(name, _)| !vars.contains_key(name) && formal.contains(&format!("T{name};")))
+            if needs_target(arg)
+                || !parameters.iter().any(|(name, _)| {
+                    !vars.contains_key(name) && formal.contains(&format!("T{name};"))
+                })
             {
                 continue;
             }
@@ -1077,7 +1083,6 @@ pub(super) fn from_target(
             let mut pool = Pool::default();
             let mut probe = ctx.type_probe(&mut pool);
             let actual = match arg {
-                Expr::Lambda(_) | Expr::MethodReference(..) | Expr::ArrayConstructor(_) => continue,
                 _ if let Some(bound) = input_bound => probe.target_expr(arg, &bound),
                 Expr::Call(..)
                     if vars
@@ -1097,7 +1102,7 @@ pub(super) fn from_target(
                 | Expr::New(_, _, true, _)
                 | Expr::Conditional(..)
                 | Expr::Switch(_)
-                    if !callback =>
+                    if !needs_argument_context =>
                 {
                     continue;
                 }
