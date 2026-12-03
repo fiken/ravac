@@ -140,6 +140,37 @@ fn compare_program(name: &str, source: &str) -> Vec<u8> {
 }
 
 #[test]
+fn standalone_switch_infers_and_converts_each_result() {
+    compare_program(
+        "standalone-switch",
+        r#"package demo;
+        class Main {
+            static String kind(byte n) { return "byte"; }
+            static String kind(int n) { return "int"; }
+            static String kind(long n) { return "long"; }
+            static void check(int i) {
+                var small = switch (i) { case 0 -> (byte)1; default -> 2; };
+                System.out.println(kind(small));
+                var wide = switch (i) { case 0 -> Integer.valueOf(3); default -> 4L; };
+                System.out.println(kind(wide));
+                System.out.println(wide);
+                var boxed = switch (i) { case 0 -> 5; default -> null; };
+                System.out.println(boxed);
+                var truth = switch (i) { case 0 -> Boolean.TRUE; default -> false; };
+                System.out.println(truth);
+                try {
+                    throw switch (i) {
+                        case 0 -> new IllegalArgumentException("first");
+                        default -> new IllegalStateException("second");
+                    };
+                } catch (RuntimeException e) { System.out.println(e.getMessage()); }
+            }
+            public static void main(String[] args) { check(0); check(1); }
+        }"#,
+    );
+}
+
+#[test]
 fn string_literals_use_jvm_modified_utf8() {
     let source = r#"package demo;
         class Main {

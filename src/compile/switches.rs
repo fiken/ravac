@@ -4,10 +4,65 @@ use crate::constant::Constant;
 pub(super) struct YieldTarget {
     slot: usize,
     expected: Option<Type>,
-    result: Option<Type>,
-    exits: Vec<usize>,
+    exits: Vec<YieldExit>,
     state: Option<FinalAssignments>,
     resources: usize,
+}
+
+struct YieldExit {
+    jump: usize,
+    ty: Type,
+    int_constant: Option<i32>,
+}
+
+fn switch_result(classes: &Classes<'_>, exits: &[YieldExit]) -> Result<Type> {
+    let first = &exits
+        .first()
+        .ok_or("switch expression has no yielding arm")?
+        .ty;
+    if exits.iter().all(|exit| exit.ty == *first) {
+        return Ok(first.clone());
+    }
+    let primitives: Vec<_> = exits
+        .iter()
+        .map(|e| conversions::unboxed(&e.ty).unwrap_or_else(|| e.ty.clone()))
+        .collect();
+    if primitives.iter().all(|t| *t == Type::Boolean) {
+        return Ok(Type::Boolean);
+    }
+    if primitives.iter().all(Type::numeric) {
+        for ty in [Type::Double, Type::Float, Type::Long] {
+            if primitives.contains(&ty) {
+                return Ok(ty);
+            }
+        }
+        for ty in [Type::Char, Type::Short, Type::Byte] {
+            if primitives.contains(&ty)
+                && primitives.iter().zip(exits).all(|(t, e)| {
+                    t == &ty
+                        || *t == Type::Byte && ty == Type::Short
+                        || e.int_constant.is_some_and(|n| match ty {
+                            Type::Char => u16::try_from(n).is_ok(),
+                            Type::Short => i16::try_from(n).is_ok(),
+                            _ => i8::try_from(n).is_ok(),
+                        })
+                })
+            {
+                return Ok(ty);
+            }
+        }
+        return Ok(Type::Int);
+    }
+    let boxed: Vec<_> = exits
+        .iter()
+        .filter(|e| e.ty != Type::Null)
+        .map(|e| {
+            conversions::wrapper(&e.ty)
+                .map_or_else(|| e.ty.clone(), |(n, _)| Type::Object(n.into()))
+        })
+        .collect();
+    generics::common_reference_type(classes, &boxed)
+        .ok_or_else(|| "cannot determine switch result type".into())
 }
 
 #[derive(Hash, Eq, PartialEq)]
@@ -349,6 +404,7 @@ impl Context<'_, '_> {
             return Err("yield across a cleanup scope is unsupported".into());
         }
         let slot = entry.slot;
+        let standalone = entry.expected.is_none();
         let ty = if let Some(expected) = entry.expected.clone() {
             self.checked_assignment(expr, &expected)?;
             expected
@@ -358,16 +414,21 @@ impl Context<'_, '_> {
         if ty == Type::Void {
             return Err("switch expression arm must produce a value".into());
         }
-        let entry = self.yields.last_mut().unwrap();
-        let common = match entry.result.as_ref() {
-            Some(old) if old == &ty || ty == Type::Null && old.reference() => old.clone(),
-            None => ty.clone(),
-            Some(Type::Null) if ty.reference() => ty.clone(),
-            Some(_) => return Err("switch arms with differing types require a target type".into()),
+        let int_constant = if ty == Type::Int && standalone {
+            match self.constant(expr)? {
+                Some(Constant::Int(n)) => Some(n),
+                _ => None,
+            }
+        } else {
+            None
         };
-        entry.result = Some(common);
+        let entry = self.yields.last_mut().unwrap();
         self.code.store(slot, &ty)?;
-        entry.exits.push(self.code.jump(0xa7, 0));
+        entry.exits.push(YieldExit {
+            jump: self.code.jump(0xa7, 0),
+            ty,
+            int_constant,
+        });
         merge_state(&mut entry.state, &self.finals);
         Ok(())
     }
@@ -413,7 +474,6 @@ impl Context<'_, '_> {
             self.yields.push(YieldTarget {
                 slot,
                 expected: expected.cloned(),
-                result: None,
                 exits: vec![],
                 state: None,
                 resources: self.resources.len(),
@@ -486,12 +546,32 @@ impl Context<'_, '_> {
         self.locals.truncate(scope);
         if expression {
             let target = self.yields.pop().unwrap();
-            let result = target
-                .result
-                .ok_or("switch expression has no yielding arm")?;
+            let result = switch_result(self.classes, &target.exits)?;
+            let mut done = vec![];
+            for exit in target.exits {
+                if exit.ty == result
+                    || exit.ty.reference()
+                        && result.reference()
+                        && assignable(self.classes, &exit.ty.erased(), &result.erased())?
+                    || exit.ty.numeric()
+                        && result.numeric()
+                        && exit.ty.numeric_kind() == result.numeric_kind()
+                {
+                    done.push(exit.jump);
+                    continue;
+                }
+                self.locals
+                    .push((format!("<yield:{scope}>"), exit.ty.clone()));
+                self.land(exit.jump)?;
+                self.code.load(slot, &exit.ty)?;
+                self.convert(&exit.ty, &result)?;
+                self.code.store(slot, &result)?;
+                self.locals.pop();
+                done.push(self.code.jump(0xa7, 0));
+            }
             self.locals
                 .push((format!("<switch-result:{scope}>"), result.clone()));
-            self.land_all(target.exits)?;
+            self.land_all(done)?;
             self.code.load(slot, &result)?;
             self.locals.pop();
             self.finals = target.state.unwrap();
