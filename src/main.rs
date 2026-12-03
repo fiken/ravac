@@ -19,7 +19,7 @@ use std::{
 };
 use syntax::{Class, Result};
 
-const USAGE: &str = "usage: ravac [-g|-g:none|-g:lines,vars,source] [-Werror] [-Xmaxerrs number] [-Xlint:unchecked] [-Xlint:rawtypes] [-Xlint:serial] [-Xlint:overrides] [-Xlint:cast] [-Xlint:-strictfp] [-parameters] [-encoding charset] [-processor names] [--processor-path path] [-proc:none|only|full] [-s directory] [-XDrawDiagnostics] [-d directory] [-cp classpath] [--source-path path] [-implicit:none|class] [--add-modules modules] [--add-exports module/package=targets] [--system jdk-home | --release 16..21] Class.java [Other.java ...]";
+const USAGE: &str = "usage: ravac [-g|-g:none|-g:lines,vars,source] [-Werror] [-nowarn|-Xlint:none] [-Xmaxerrs number] [-Xmaxwarns number] [-Xlint:unchecked] [-Xlint:rawtypes] [-Xlint:serial] [-Xlint:overrides] [-Xlint:cast] [-Xlint:-strictfp] [-parameters] [-encoding charset] [-processor names] [--processor-path path] [-proc:none|only|full] [-s directory] [-XDrawDiagnostics] [-d directory] [-cp classpath] [--source-path path] [-implicit:none|class] [--add-modules modules] [--add-exports module/package=targets] [--system jdk-home | --release 16..21] Class.java [Other.java ...]";
 
 fn check_filename(path: &Path, class: &Class) -> Result<()> {
     if class.flags & syntax::PUBLIC != 0 || class.name.ends_with("/package-info") {
@@ -90,13 +90,21 @@ fn run() -> Result<ExitCode> {
         let start = arguments.len() - args.len() - 1;
         if arg == "-d" {
             dest = args.next().ok_or(USAGE)?.into();
-        } else if arg == "-Xmaxerrs" {
-            lint.error_limit =
-                diagnostics::ErrorLimit::parse(args.next().ok_or(USAGE)?.to_str().ok_or(USAGE)?);
+        } else if arg == "-Xmaxerrs" || arg == "-Xmaxwarns" {
+            let limit = diagnostics::DiagnosticLimit::parse(
+                args.next().ok_or(USAGE)?.to_str().ok_or(USAGE)?,
+            );
+            if arg == "-Xmaxerrs" {
+                lint.error_limit = limit;
+            } else {
+                lint.warning_limit = limit;
+            }
         } else if arg == "-encoding" {
             encoding_name = args.next().ok_or(USAGE)?.to_str().ok_or(USAGE)?;
         } else if arg == "-O" {
             continue;
+        } else if arg == "-nowarn" {
+            lint.quiet = true;
         } else if arg == "-Werror" {
             lint.werror = true;
         } else if arg == "-XDrawDiagnostics" {
@@ -189,7 +197,8 @@ fn run() -> Result<ExitCode> {
                 eprintln!("error: unsupported encoding: {encoding_name}");
             }
         }
-        error_limit.report_count(sources.len());
+        lint.error_count = sources.len();
+        lint.print_counts();
         return Ok(ExitCode::FAILURE);
     };
     let scratch;
@@ -220,14 +229,20 @@ fn run() -> Result<ExitCode> {
         draw_diagnostics,
         (emit_parameters, debug),
     )?;
-    let module_warnings = libraries.module_warnings().count();
-    for message in libraries.module_warnings() {
-        eprintln!("{message}");
+    let mut module_warnings = 0;
+    if !lint.quiet {
+        for message in libraries.module_warnings() {
+            if module_warnings < lint.warning_limit.0 {
+                eprintln!("{message}");
+            }
+            module_warnings += 1;
+        }
     }
     if module_warnings != 0 && lint.werror {
-        lint::warnings_error(draw_diagnostics);
-        eprintln!("1 error");
-        lint::count_warnings(module_warnings);
+        eprintln!("{}", lint::warnings_error(draw_diagnostics));
+        lint.error_count = 1;
+        lint.warning_count = module_warnings;
+        lint.print_counts();
         return Ok(ExitCode::FAILURE);
     }
     let load = |path: &Path, bytes| -> Result<_> {
@@ -261,11 +276,13 @@ fn run() -> Result<ExitCode> {
     };
     let mut known_paths = None;
     loop {
+        lint.error_count = 0;
+        lint.warning_count = module_warnings;
         if malformed > 0 {
-            error_limit.report_count(malformed);
+            lint.error_count = malformed;
+            lint.print_counts();
             return Ok(ExitCode::FAILURE);
         }
-        lint.warning_count = module_warnings;
         let result = compile_sources(
             &inputs,
             &texts,
@@ -277,7 +294,7 @@ fn run() -> Result<ExitCode> {
         );
         let pending = libraries.take_sources();
         if pending.is_empty() {
-            lint::count_warnings(lint.warning_count);
+            lint.print_counts();
             return result;
         }
         let identity = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_owned());
@@ -300,21 +317,20 @@ fn print_diagnostics(
     diagnostics: &[lint::Located],
     errors: &[String],
     warnings: &[lint::Located],
-    limit: diagnostics::ErrorLimit,
+    lint: &mut lint::Lint,
 ) -> ExitCode {
     for message in diagnostics
         .iter()
         .map(|(_, _, text)| text)
         .chain(errors)
-        .take(limit.0)
+        .take(lint.error_limit.0)
     {
         eprintln!("{message}");
     }
     for (_, _, message) in warnings {
         eprintln!("{message}");
     }
-    let count = diagnostics.len() + errors.len();
-    limit.report_count(count);
+    lint.error_count = diagnostics.len() + errors.len();
     ExitCode::FAILURE
 }
 
@@ -458,21 +474,16 @@ fn compile_sources(
             return Ok(ExitCode::SUCCESS);
         }
         diagnostics.sort_by_key(|(file, offset, _)| (*file, *offset));
-        return Ok(print_diagnostics(&diagnostics, &[], &[], lint.error_limit));
+        return Ok(print_diagnostics(&diagnostics, &[], &[], lint));
     }
     let missing_types =
         diagnostics.is_empty() && source_checks.iter().any(|c| !c.missing_types.is_empty());
     if !errors.is_empty() && !missing_types {
         if !diagnostics.is_empty() && !binary.discovering() {
-            return Ok(print_diagnostics(
-                &diagnostics,
-                &errors,
-                &[],
-                lint.error_limit,
-            ));
+            return Ok(print_diagnostics(&diagnostics, &errors, &[], lint));
         }
         if errors.len() > lint.error_limit.0 {
-            return Ok(print_diagnostics(&[], &errors, &[], lint.error_limit));
+            return Ok(print_diagnostics(&[], &errors, &[], lint));
         }
         return Err(errors.join("\n"));
     }
@@ -523,7 +534,7 @@ fn compile_sources(
         if binary.discovering() {
             return Ok(ExitCode::SUCCESS);
         }
-        return Ok(print_diagnostics(&diagnostics, &[], &[], lint.error_limit));
+        return Ok(print_diagnostics(&diagnostics, &[], &[], lint));
     }
     let mut bound_errors = vec![];
     let sites = annotation::declaration_sites(&units, &origins, &source_checks);
@@ -575,12 +586,11 @@ fn compile_sources(
     }
     if !diagnostics.is_empty() {
         let report = lint.report(&mut warnings, inputs, texts, &classes, draw_diagnostics);
-        lint.warning_count += report.warnings.len();
         return Ok(print_diagnostics(
             &diagnostics,
             &errors,
             &report.warnings,
-            lint.error_limit,
+            lint,
         ));
     }
     let has_bound_errors = !bound_errors.is_empty();
@@ -649,7 +659,27 @@ fn compile_sources(
     let has_paren_errors = diagnostics.len() != before_parens;
     let report = lint.report(&mut warnings, inputs, texts, &classes, draw_diagnostics);
     let count = report.warnings.len();
-    lint.warning_count += count;
+    if lint.werror
+        && errors.is_empty()
+        && let Some((file, pos, _)) = report.warnings.first()
+    {
+        let end = units
+            .iter()
+            .zip(&origins)
+            .filter(|(c, f)| c.enclosing.is_none() && *f == file)
+            .filter_map(|(c, _)| c.hierarchy_sites.as_ref())
+            .filter(|site| site.end >= *pos)
+            .map(|site| site.end)
+            .min()
+            .unwrap_or(*pos);
+        if !diagnostics.iter().any(|(f, p, _)| (*f, *p) <= (*file, end)) {
+            diagnostics.push((
+                *file,
+                end.saturating_add(1),
+                lint::warnings_error(draw_diagnostics).into(),
+            ));
+        }
+    }
     let error_count = diagnostics.len() + errors.len();
     let has_located_errors = !diagnostics.is_empty();
     if error_count > lint.error_limit.0 {
@@ -675,21 +705,13 @@ fn compile_sources(
     } else if !errors.is_empty() {
         eprintln!("ravac: {}", errors.join("\n"));
     }
-    let warnings_error = error_count == 0 && count > 0 && lint.werror;
-    if warnings_error {
-        lint::warnings_error(draw_diagnostics);
-    }
     for note in report.notes {
         eprintln!("{note}");
     }
     if error_count > 0 {
         if has_located_errors || error_count > lint.error_limit.0 {
-            lint.error_limit.report_count(error_count);
+            lint.error_count = error_count;
         }
-        return Ok(ExitCode::FAILURE);
-    }
-    if warnings_error {
-        eprintln!("1 error");
         return Ok(ExitCode::FAILURE);
     }
     for (class, file) in units.into_iter().zip(origins) {

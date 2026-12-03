@@ -53,7 +53,7 @@ impl<'a> Context<'a, '_> {
     pub(super) fn new_anonymous(
         &mut self,
         binary: &str,
-        args: &AllocationArgs,
+        args: &InvocationArgs,
         target: Option<&Type>,
     ) -> Result<Type> {
         let class = self.classes.get(binary)?;

@@ -793,7 +793,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.code.indexed(0xb7, index, -slot);
             } else {
                 let constructor_site = body.first().and_then(|s| s.offset);
-                let (owner_name, qualifier, args) = match body {
+                let (owner_name, qualifier, args, last_arg) = match body {
                     [
                         Statement {
                             kind: Stmt::Super(qualifier, args),
@@ -802,7 +802,12 @@ impl<'a, 'p> Context<'a, 'p> {
                         rest @ ..,
                     ] => {
                         body = rest;
-                        (parent, qualifier.as_ref(), args.as_slice())
+                        (
+                            parent,
+                            qualifier.as_ref(),
+                            args.values.as_slice(),
+                            Some(args.last),
+                        )
                     }
                     [
                         Statement {
@@ -812,9 +817,14 @@ impl<'a, 'p> Context<'a, 'p> {
                         rest @ ..,
                     ] => {
                         body = rest;
-                        (self.class.name.as_str(), None, args.as_slice())
+                        (
+                            self.class.name.as_str(),
+                            None,
+                            args.values.as_slice(),
+                            Some(args.last),
+                        )
                     }
-                    _ => (parent, None, &[][..]),
+                    _ => (parent, None, &[][..], None),
                 };
                 let scope = self.locals.len();
                 self.before_super = true;
@@ -859,6 +869,7 @@ impl<'a, 'p> Context<'a, 'p> {
                                 &mut candidates,
                                 args,
                                 constructor_site,
+                                last_arg,
                             )?;
                             saved = self.save_call_arguments(args, &params)?;
                             saved.as_slice()
@@ -882,7 +893,7 @@ impl<'a, 'p> Context<'a, 'p> {
                         let method = call.method;
                         let offset = constructor_site
                             .or_else(|| self.class.hierarchy_sites.as_ref().map(|s| s.declaration));
-                        call.emit_arguments(&mut self, offset)?;
+                        call.emit_arguments(&mut self, offset, last_arg)?;
                         (
                             owner.binary_descriptor(method),
                             method.parameter_slots() + i32::from(owner.outer_instance().is_some()),
@@ -1448,6 +1459,7 @@ impl<'a, 'p> Context<'a, 'p> {
         candidates: &mut [calls::Candidate<'a>],
         args: &[Expr],
         offset: Option<usize>,
+        last: Option<usize>,
     ) -> Result<Vec<Type>> {
         if candidates.iter().all(|m| {
             m.flags & VARARGS == 0
@@ -1475,6 +1487,12 @@ impl<'a, 'p> Context<'a, 'p> {
             CallContext::Infer,
             offset,
         )?;
+        if self.pool.emitting
+            && let Some(last) = last
+            && !matches!(args.last(), Some(Expr::Conditional(..) | Expr::Switch(_)))
+        {
+            call.warn_inexact(self.classes, last)?;
+        }
         if let Some(errors) = &mut self.diagnostics {
             errors.extend(diagnostics);
         }
@@ -1726,6 +1744,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 &mut candidates,
                 args,
                 site.map(|s| s.selector),
+                site.map(|s| s.last),
             )?;
             let receiver = if has_instance == Some(true) {
                 let ty = super_target
@@ -1794,7 +1813,7 @@ impl<'a, 'p> Context<'a, 'p> {
             (None, false) => self.load_lexical_this(owner)?,
             _ => {}
         }
-        call.emit_arguments(self, site.map(|s| s.arguments))?;
+        call.emit_arguments(self, site.map(|s| s.arguments), site.map(|s| s.last))?;
         self.truncate_locals(scope);
         if let Some(target) = super_target {
             self.check_super_method(target, method, args.len())?;
@@ -1856,7 +1875,7 @@ impl<'a, 'p> Context<'a, 'p> {
         owner: &'a Class,
         receiver: Option<&Type>,
         candidates: &'m mut [calls::Candidate<'a>],
-        allocation_args: &AllocationArgs,
+        allocation_args: &InvocationArgs,
         outer_slot: Option<usize>,
     ) -> Result<(&'m calls::Candidate<'a>, Vec<Type>)> {
         let args = allocation_args.values.as_slice();
@@ -1865,7 +1884,14 @@ impl<'a, 'p> Context<'a, 'p> {
         self.code.indexed(0xbb, self.pool.class(binary), 1);
         let saved;
         let args = if args.iter().any(Expr::branches) {
-            let params = self.branch_parameter_types(owner, receiver, candidates, args, None)?;
+            let params = self.branch_parameter_types(
+                owner,
+                receiver,
+                candidates,
+                args,
+                Some(allocation_args.offset),
+                Some(allocation_args.last),
+            )?;
             let ty = Type::Object(binary.into());
             let slot = self.declare(&format!("<new:{scope}>"), &ty)?;
             self.code.store(slot, &ty)?;
@@ -1882,9 +1908,20 @@ impl<'a, 'p> Context<'a, 'p> {
         } else if let Some(outer) = owner.outer_instance() {
             self.load_enclosing_instance(outer)?;
         }
-        let call = self.select(owner, receiver, candidates, args, CallContext::Infer, None)?;
+        let call = self.select(
+            owner,
+            receiver,
+            candidates,
+            args,
+            CallContext::Infer,
+            Some(allocation_args.offset),
+        )?;
         let method = call.method;
-        let actual = call.emit_arguments(self, Some(allocation_args.offset))?;
+        let actual = call.emit_arguments(
+            self,
+            Some(allocation_args.offset),
+            Some(allocation_args.last),
+        )?;
         self.truncate_locals(scope);
         Ok((method, actual))
     }
@@ -1905,7 +1942,7 @@ impl<'a, 'p> Context<'a, 'p> {
         base: &Expr,
         member: &str,
         types: Option<&[Type]>,
-        args: &AllocationArgs,
+        args: &InvocationArgs,
         target: Option<&Type>,
     ) -> Result<Type> {
         let receiver = self.expr(base)?;
@@ -1962,7 +1999,7 @@ impl<'a, 'p> Context<'a, 'p> {
     fn new_object(
         &mut self,
         owner: &Type,
-        args: &AllocationArgs,
+        args: &InvocationArgs,
         target: Option<&Type>,
         annotations: &[Annotation],
     ) -> Result<Type> {
@@ -2016,7 +2053,7 @@ impl<'a, 'p> Context<'a, 'p> {
     fn construct(
         &mut self,
         name: &str,
-        args: &AllocationArgs,
+        args: &InvocationArgs,
         enum_constant: bool,
         target: Option<&Type>,
         outer_slot: Option<usize>,

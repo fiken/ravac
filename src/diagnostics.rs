@@ -2,15 +2,15 @@ use crate::classpath::Classes;
 use crate::syntax::{CapturedType, Type};
 
 #[derive(Clone, Copy)]
-pub struct ErrorLimit(pub usize);
+pub struct DiagnosticLimit(pub usize);
 
-impl Default for ErrorLimit {
+impl Default for DiagnosticLimit {
     fn default() -> Self {
         Self(100)
     }
 }
 
-impl ErrorLimit {
+impl DiagnosticLimit {
     pub fn parse(value: &str) -> Self {
         match value.parse::<i32>() {
             Ok(n) if n <= 0 => Self(usize::MAX),
@@ -19,12 +19,18 @@ impl ErrorLimit {
         }
     }
 
-    pub fn report_count(self, total: usize) {
+    pub fn report_count(self, total: usize, label: &str) {
         let shown = total.min(self.0);
-        eprintln!("{shown} error{}", if shown == 1 { "" } else { "s" });
+        if shown > 0 {
+            eprintln!("{shown} {label}{}", if shown == 1 { "" } else { "s" });
+        }
+    }
+
+    pub fn report_truncation(self, total: usize, label: &str, option: &str) {
+        let shown = total.min(self.0);
         if shown < total {
             eprintln!(
-                "only showing the first {shown} errors, of {total} total; use -Xmaxerrs if you would like to see more"
+                "only showing the first {shown} {label}s, of {total} total; use {option} if you would like to see more"
             );
         }
     }
@@ -111,6 +117,12 @@ impl NumberError {
 pub enum DeclarationError {
     Number(NumberError),
     MissingSemicolon,
+    MissingBracket,
+    ParameterDelimiter,
+    MissingType,
+    VarargsNotLast,
+    VarargsOldArray,
+    RecordOldArray,
     NotStatement,
     ParenthesizedQualifier,
     ExpectedVariable,
@@ -153,6 +165,20 @@ impl DeclarationError {
                 "compiler.err.unexpected.type: kindname.variable, kindname.value".into()
             }
             (Self::ExpectedVariable, false) => "expected a variable, found a value".into(),
+            (Self::MissingBracket, true) => "compiler.err.expected: ']'".into(),
+            (Self::MissingBracket, false) => "expected ']'".into(),
+            (Self::ParameterDelimiter, true) => "compiler.err.expected3: ',', ')', '['".into(),
+            (Self::ParameterDelimiter, false) => "expected ',', ')' or '['".into(),
+            (Self::MissingType, true) => "compiler.err.illegal.start.of.type".into(),
+            (Self::MissingType, false) => "illegal start of type".into(),
+            (Self::VarargsNotLast, true) => "compiler.err.varargs.must.be.last".into(),
+            (Self::VarargsNotLast, false) => "varargs parameter must be last".into(),
+            (Self::VarargsOldArray, true) => "compiler.err.varargs.and.old.array.syntax".into(),
+            (Self::VarargsOldArray, false) => "array brackets after varargs parameter".into(),
+            (Self::RecordOldArray, true) => {
+                "compiler.err.record.component.and.old.array.syntax".into()
+            }
+            (Self::RecordOldArray, false) => "array brackets after record component".into(),
             (Self::MissingSemicolon, true) => "compiler.err.expected: ';'".into(),
             (Self::MissingSemicolon, false) => "expected ';'".into(),
             (Self::MissingIdentifier, true) => "compiler.err.expected: token.identifier".into(),

@@ -43,11 +43,36 @@ impl SelectedCall<'_, '_> {
         }
     }
 
+    pub(super) fn warn_inexact(&self, classes: &Classes<'_>, offset: usize) -> Result<()> {
+        if self.expand || self.method.flags & VARARGS == 0 {
+            return Ok(());
+        }
+        if let (Some(array @ Type::Array(element)), Some(actual)) =
+            (self.method.params.last(), self.actual.last())
+            && actual != array
+            && actual.erased() != array.erased()
+            && (assignable(classes, actual, element)?
+                || conversions::unchecked_conversion(classes, actual, element)?)
+        {
+            classes.warnings.borrow_mut().push(crate::lint::Warning {
+                offset,
+                kind: crate::lint::WarningKind::InexactVarargs((**element).clone()),
+            });
+        }
+        Ok(())
+    }
+
     pub(super) fn emit_arguments(
         self,
         ctx: &mut Context<'_, '_>,
         offset: Option<usize>,
+        last: Option<usize>,
     ) -> Result<Vec<Type>> {
+        if ctx.pool.emitting
+            && let Some(last) = last
+        {
+            self.warn_inexact(ctx.classes, last)?;
+        }
         let exceptions = if self.unchecked_inference {
             &self.method.exceptions
         } else {

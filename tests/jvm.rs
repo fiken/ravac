@@ -1679,6 +1679,116 @@ fn wildcard_imports_resolve_source_and_platform_types() {
 }
 
 #[test]
+fn inexact_varargs_calls_and_warning_limits_match_javac() {
+    let w = Workspace::new("inexact-varargs");
+    fs::write(
+        w.0.join("Main.java"),
+        r#"class Base { Base(Object... xs) {} }
+class Main extends Base {
+    Main(String[] xs) { super(xs); }
+    Main() { this(new String[1]); }
+    static Object[] collect(int n, Object... xs) { return xs; }
+    static <T> T[] generic(T... xs) { return xs; }
+    static <N extends Number> N[] numbers(N... xs) { return xs; }
+    static Object[] bounded() { return numbers(null); }
+    static Integer[] narrowed() { return numbers(null); }
+    public static void main(String[] xs) {
+        System.out.println(collect(xs.length == 0 ? 1 : 0, (xs)) == xs);
+        System.out.println(collect(0, new int[2]).length);
+        System.out.println(collect(0, xs.length == 0 ? xs : null) == xs);
+        System.out.println(generic(null) == null);
+        new Main();
+    }
+}"#,
+    )
+    .unwrap();
+    fs::write(
+        w.0.join("Other.java"),
+        "class Other { void m(java.util.List raw) { raw.add(1); Main.collect(0, null); } }",
+    )
+    .unwrap();
+    for flags in [
+        &[][..],
+        &["-Werror"],
+        &["-Werror", "-nowarn"],
+        &["-nowarn", "-Xlint:unchecked", "-Xmaxwarns", "1"],
+        &["-Xlint:unchecked", "-Xmaxwarns", "2"],
+    ] {
+        let mut reference = None;
+        for (out, mut compiler) in [
+            ("javac", jdk("javac")),
+            ("ravac", Command::new(env!("CARGO_BIN_EXE_ravac"))),
+        ] {
+            fs::create_dir_all(w.0.join(out)).unwrap();
+            let result = compiler
+                .current_dir(&w.0)
+                .args(["-d", out, "-XDrawDiagnostics"])
+                .args(flags)
+                .args(["Main.java", "Other.java"])
+                .output()
+                .unwrap();
+            let diagnostics = (
+                result.status.code(),
+                String::from_utf8(result.stderr).unwrap(),
+            );
+            if let Some(expected) = &reference {
+                assert_eq!(&diagnostics, expected, "{flags:?}");
+            } else {
+                reference = Some(diagnostics);
+            }
+            if flags.is_empty() {
+                assert!(result.status.success());
+                let run = success(jdk("java").current_dir(&w.0).args([
+                    "-Xverify:all",
+                    "-cp",
+                    out,
+                    "Main",
+                ]));
+                assert_eq!(run.stdout, b"true\n1\ntrue\ntrue\n");
+            }
+        }
+    }
+}
+
+#[test]
+fn varargs_errors_and_warning_counts_match_javac() {
+    let w = Workspace::new("varargs-errors");
+    for (source, flags) in [
+        (
+            "class C { void m(int... x[], int y) {} void n(long a,) {} }",
+            &[][..],
+        ),
+        ("record C(int... a, int b[]) {}", &[]),
+        (
+            "class C { C(Object... xs) {} C(String s, String... xs) {} C(Integer i, Integer... xs) {} void f() { new C(null, null); } }",
+            &[],
+        ),
+        (
+            r#"class C { void f(Object... args) {} void g() { f(null); f(null); int x = ""; int y = ""; } }"#,
+            &["-Xmaxerrs", "1", "-Xmaxwarns", "1"],
+        ),
+    ] {
+        fs::write(w.0.join("C.java"), source).unwrap();
+        let diagnostics = |mut cmd: Command| {
+            let result = cmd
+                .current_dir(&w.0)
+                .arg("-XDrawDiagnostics")
+                .args(flags)
+                .arg("C.java")
+                .output()
+                .unwrap();
+            assert!(!result.status.success(), "{source}");
+            String::from_utf8(result.stderr).unwrap()
+        };
+        assert_eq!(
+            diagnostics(Command::new(env!("CARGO_BIN_EXE_ravac"))),
+            diagnostics(jdk("javac")),
+            "{source}"
+        );
+    }
+}
+
+#[test]
 fn varargs_preserve_overload_order_and_array_arguments() {
     let source = r#"package demo; public class Main {
         static int counter;

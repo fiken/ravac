@@ -1992,11 +1992,12 @@ pub(super) fn from_arguments(
         }
     }
     let mut expanded = false;
+    let null_array = varargs && matches!(actual.get(fixed..), Some([Type::Null]));
     if varargs {
         let tail = &actual[fixed..];
         let fixed_array = matches!(tail, [Type::Array(_)])
             && infer_argument(classes, &mut rest, &tail[0], &mut vars, Some(&mut lower)).is_some();
-        if !fixed_array {
+        if !fixed_array && !null_array {
             expanded = true;
             let component = rest.strip_prefix('[')?;
             for arg in tail {
@@ -2061,21 +2062,23 @@ pub(super) fn from_arguments(
         vars = crate::signature::resolve_parameters(&formals, vars, "#", &|_| None)?;
     }
     let standalone = matches!(context, CallContext::Standalone);
-    let empty_tail = expanded && actual.len() == fixed;
-    if standalone || empty_tail && !matches!(context, CallContext::Evidence) {
+    let unconstrained_tail = null_array || expanded && actual.len() == fixed;
+    if standalone || unconstrained_tail && !matches!(context, CallContext::Evidence) {
         let unconstrained = formals
             .iter()
             .filter(|(name, _)| {
                 let variable = format!("T{name};");
                 !vars.contains_key(name)
-                    && (standalone && !parameters.contains(&variable)
-                        || empty_tail && !result.split('^').next().unwrap().contains(&variable))
+                    && (null_array
+                        || standalone && !parameters.contains(&variable)
+                        || unconstrained_tail
+                            && !result.split('^').next().unwrap().contains(&variable))
             })
             .map(|(name, bounds)| (*name, bounds.as_slice()))
             .collect();
         default_bounds(unconstrained, result, &mut vars);
     }
-    if expanded {
+    if expanded || null_array {
         ty(&mut rest, &vars)?;
     }
     if !rest.is_empty() {

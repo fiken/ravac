@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use crate::diagnostics::ErrorLimit;
+use crate::diagnostics::DiagnosticLimit;
 
 #[derive(Clone, Copy)]
 enum Charset {
@@ -22,11 +22,11 @@ pub struct Malformed {
     text: String,
     positions: Vec<(usize, String)>,
     total: usize,
-    limit: ErrorLimit,
+    limit: DiagnosticLimit,
 }
 
 impl Malformed {
-    fn new(capacity: usize, limit: ErrorLimit) -> Self {
+    fn new(capacity: usize, limit: DiagnosticLimit) -> Self {
         Self {
             text: String::with_capacity(capacity),
             positions: Vec::new(),
@@ -74,7 +74,7 @@ impl<'a> Encoding<'a> {
         Some(Self { name, charset })
     }
 
-    pub fn decode(&self, bytes: Vec<u8>, limit: ErrorLimit) -> Result<String, Malformed> {
+    pub fn decode(&self, bytes: Vec<u8>, limit: DiagnosticLimit) -> Result<String, Malformed> {
         match self.charset {
             Charset::Utf8 => String::from_utf8(bytes).map_err(|e| malformed_utf8(e, limit)),
             Charset::Utf16 | Charset::Utf16Be | Charset::Utf16Le => {
@@ -135,7 +135,7 @@ impl<'a> Encoding<'a> {
     }
 }
 
-fn malformed_utf8(err: std::string::FromUtf8Error, limit: ErrorLimit) -> Malformed {
+fn malformed_utf8(err: std::string::FromUtf8Error, limit: DiagnosticLimit) -> Malformed {
     let mut error = err.utf8_error();
     let mut rest = err.as_bytes();
     let mut decoded = Malformed::new(rest.len(), limit);
@@ -163,7 +163,11 @@ fn malformed_utf8(err: std::string::FromUtf8Error, limit: ErrorLimit) -> Malform
     }
 }
 
-fn decode_utf16(bytes: &[u8], charset: Charset, limit: ErrorLimit) -> Result<String, Malformed> {
+fn decode_utf16(
+    bytes: &[u8],
+    charset: Charset,
+    limit: DiagnosticLimit,
+) -> Result<String, Malformed> {
     let mut out = Malformed::new(bytes.len(), limit);
     let mut rest = bytes;
     let mut little = matches!(charset, Charset::Utf16Le);
@@ -214,7 +218,7 @@ fn decode_utf16(bytes: &[u8], charset: Charset, limit: ErrorLimit) -> Result<Str
 fn decode_single_byte(
     bytes: &[u8],
     charset: Charset,
-    limit: ErrorLimit,
+    limit: DiagnosticLimit,
 ) -> Result<String, Malformed> {
     let mut out = Malformed::new(bytes.len(), limit);
     const CP1252: &[char; 32] = &[

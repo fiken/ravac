@@ -3,7 +3,7 @@ use super::*;
 pub(super) struct Constant {
     name: String,
     annotations: Vec<Annotation>,
-    args: AllocationArgs,
+    args: InvocationArgs,
     subclass: Option<String>,
 }
 
@@ -22,9 +22,13 @@ impl Parser<'_> {
                 return Err(format!("duplicate enum constant {name}"));
             }
             let args = if self.peek() == "(" {
-                self.args()?
+                self.args(offset)?
             } else {
-                vec![]
+                InvocationArgs {
+                    offset,
+                    last: offset,
+                    values: vec![],
+                }
             };
             let subclass = if self.peek() == "{" {
                 Some(self.anonymous_class(
@@ -39,10 +43,7 @@ impl Parser<'_> {
             constants.push(Constant {
                 name,
                 annotations,
-                args: AllocationArgs {
-                    offset,
-                    values: args,
-                },
+                args,
                 subclass,
             });
             if !self.take(",") {
@@ -112,7 +113,7 @@ pub(super) fn lower(
                 .map(|s| &mut s.kind)
                 .find(|s| matches!(s, Stmt::This(_)))
             {
-                args.splice(
+                args.values.splice(
                     0..0,
                     [
                         Expr::Name("<name>".into(), None),
@@ -141,8 +142,9 @@ pub(super) fn lower(
     for (i, c) in constants.into_iter().enumerate() {
         let mut args = vec![Expr::String(c.name.clone()), Expr::Int(i as i32)];
         args.extend(c.args.values);
-        let args = AllocationArgs {
+        let args = InvocationArgs {
             offset: c.args.offset,
+            last: c.args.last,
             values: args,
         };
         fields.push(Field {

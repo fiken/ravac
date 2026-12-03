@@ -52,12 +52,14 @@ impl Parser<'_> {
                 let mut positioned = vec![];
                 let leaf = self.declared_prefix(&mut positioned)?;
                 let (dims, varargs) = self.declared_dimensions(&mut positioned, true)?;
-                let ty = leaf.with_dimensions(dims)?;
+                let site = self.words[self.pos].0;
+                let name = self.name()?;
+                let after_name = self.parameter_dimensions(&mut positioned, varargs, true)?;
+                let ty = leaf.with_dimensions(dims + after_name)?;
                 annotations.extend(positioned);
                 for a in &mut annotations {
                     a.from_component = true;
                 }
-                let name = self.name()?;
                 if !names.insert(name.clone()) {
                     return Err(format!("duplicate record component {name}"));
                 }
@@ -71,7 +73,8 @@ impl Parser<'_> {
                     break;
                 }
                 if varargs {
-                    return Err("varargs record component must be last".into());
+                    self.declaration_errors
+                        .push((site, DeclarationError::VarargsNotLast));
                 }
                 self.need(",")?;
             }

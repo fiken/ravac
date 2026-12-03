@@ -781,8 +781,8 @@ pub enum Stmt {
     Try(Vec<Statement>, Vec<Catch>),
     Finally(Vec<Statement>, Vec<Statement>),
     Resource(Option<LocalDecl>, Expr, Vec<Statement>, usize),
-    Super(Option<Expr>, Vec<Expr>),
-    This(Vec<Expr>),
+    Super(Option<Expr>, InvocationArgs),
+    This(InvocationArgs),
     EnumArray(String, Vec<String>),
     EnumValues(String),
     EnumValueOf,
@@ -819,7 +819,8 @@ pub struct Lambda {
     pub body: LambdaBody,
 }
 
-pub struct AllocationArgs {
+pub struct InvocationArgs {
+    pub last: usize,
     pub offset: usize,
     pub values: Vec<Expr>,
 }
@@ -828,6 +829,7 @@ pub struct AllocationArgs {
 pub struct CallSite {
     pub selector: usize,
     pub arguments: usize,
+    pub last: usize,
 }
 
 pub struct InvocationTypes {
@@ -896,10 +898,10 @@ pub enum Expr {
     Lambda(Lambda),
     ArrayInit(Type, Vec<Expr>, Vec<Annotation>),
     NewArray(Type, Vec<LocatedExpr>, Vec<Annotation>),
-    Anonymous(String, AllocationArgs),
+    Anonymous(String, InvocationArgs),
     EnclosingThis(String),
     Index(Box<Expr>, Box<Expr>),
-    MemberNew(Box<Expr>, String, Option<Vec<Type>>, AllocationArgs),
+    MemberNew(Box<Expr>, String, Option<Vec<Type>>, InvocationArgs),
     MethodReference(Box<Expr>, String),
     ArrayConstructor(Type),
     Conditional(Box<Expr>, Box<Expr>, Box<Expr>, [usize; 3]),
@@ -913,7 +915,7 @@ pub enum Expr {
     Or(Box<Expr>, Box<Expr>),
     Compare(Box<Expr>, Compare, Box<Expr>),
     Long(i64),
-    EnumNew(AllocationArgs),
+    EnumNew(InvocationArgs),
     ClassLiteral(Type),
     LocalQualifier(String, String, usize),
     TypeQualifier(Type),
@@ -924,9 +926,9 @@ pub enum Expr {
     Name(String, Option<usize>),
     This,
     Super(Option<String>),
-    SuperConstructor(Box<Expr>, Vec<Expr>),
+    SuperConstructor(Box<Expr>, InvocationArgs),
     Null,
-    New(Type, AllocationArgs, bool, Vec<Annotation>),
+    New(Type, InvocationArgs, bool, Vec<Annotation>),
     Field(Box<Expr>, String, Option<usize>),
     Call(
         Option<Box<Expr>>,
@@ -2538,28 +2540,40 @@ impl<'a> Parser<'a> {
                     if is_final {
                         final_params.insert(name.clone());
                     }
-                    let (after_name, _) = self.declared_dimensions(&mut positioned, false)?;
+                    let after_name = self.parameter_dimensions(&mut positioned, varargs, false)?;
                     modifiers.extend(positioned);
                     self.warnings
                         .scope(&modifiers, parameter_start..self.words[self.pos].0);
                     parameter_annotations.push(modifiers);
-                    if varargs && after_name != 0 {
-                        return Err("array brackets after varargs parameter".into());
-                    }
                     params.push((
                         name,
                         self.array_type(parameter, dims + after_name, param_site),
                     ));
                     if varargs {
-                        flags |= VARARGS;
-                        vararg_site = Some(param_site);
-                        self.need(")")?;
-                        break;
+                        if self.peek() == "," {
+                            self.declaration_errors
+                                .push((param_site, DeclarationError::VarargsNotLast));
+                        } else {
+                            flags |= VARARGS;
+                            vararg_site = Some(param_site);
+                        }
+                    }
+                    if !matches!(self.peek(), "," | ")")
+                        && self.words.get(self.pos + 1).is_some_and(|w| w.1 == ")")
+                    {
+                        self.expected_after_token(DeclarationError::ParameterDelimiter);
+                        self.pos += 1;
                     }
                     if self.take(")") {
                         break;
                     }
                     self.need(",")?;
+                    if self.peek() == ")" {
+                        self.declaration_errors
+                            .push((self.words[self.pos].0, DeclarationError::MissingType));
+                        self.pos += 1;
+                        break;
+                    }
                 }
             }
             self.checks.missing_types[return_missing_start..].rotate_left(return_missing);
@@ -2982,7 +2996,7 @@ impl<'a> Parser<'a> {
         if matches!(self.peek(), "super" | "this") && self.words[self.pos + 1].1 == "(" {
             let own = self.peek() == "this";
             self.pos += 1;
-            let args = self.args()?;
+            let args = self.args(self.words[self.pos - 1].0)?;
             self.need(";")?;
             return Ok(if own {
                 Stmt::This(args)
@@ -3351,19 +3365,28 @@ impl<'a> Parser<'a> {
         }
         Ok(Expr::ArrayInit(ty, values, annotations))
     }
-    fn args(&mut self) -> Result<Vec<Expr>> {
+    fn args(&mut self, offset: usize) -> Result<InvocationArgs> {
         self.need("(")?;
         let mut args = vec![];
+        let mut last = offset;
         if !self.take(")") {
             loop {
-                args.push(self.expr(0)?);
+                let start = self.words[self.pos].0;
+                args.push(self.expr_at(0, &mut last)?);
+                if self.last_group == Some((start, self.pos)) {
+                    last = start;
+                }
                 if self.take(")") {
                     break;
                 }
                 self.need(",")?;
             }
         }
-        Ok(args)
+        Ok(InvocationArgs {
+            values: args,
+            offset,
+            last,
+        })
     }
     fn lambda_head(&self) -> bool {
         let tokens = &self.words[self.pos..];
@@ -3662,10 +3685,7 @@ impl<'a> Parser<'a> {
                 ) {
                     return Err("expected a class to instantiate".into());
                 }
-                let args = AllocationArgs {
-                    offset: start,
-                    values: self.args()?,
-                };
+                let args = self.args(start)?;
                 if self.peek() == "{" {
                     if !annotations.is_empty() {
                         return Err("annotated anonymous superclass is unsupported".into());
@@ -3697,11 +3717,14 @@ impl<'a> Parser<'a> {
             if self.peek() == "(" {
                 *offset = self.words[self.pos].0;
                 self.variable_use("this");
+                let selector = self.words[self.pos - 1].0;
+                let args = self.args(*offset)?;
                 let site = CallSite {
-                    selector: self.words[self.pos - 1].0,
+                    selector,
+                    last: args.last,
                     arguments: *offset,
                 };
-                Expr::Call(None, name, self.args()?, None, Some(site))
+                Expr::Call(None, name, args.values, None, Some(site))
             } else {
                 self.variable_use(&name);
                 if matches!(self.peek(), "." | "::")
@@ -3731,7 +3754,7 @@ impl<'a> Parser<'a> {
             }
             *offset = self.words[self.pos - 1].0;
             if self.take("super") {
-                expr = Expr::SuperConstructor(Box::new(expr), self.args()?);
+                expr = Expr::SuperConstructor(Box::new(expr), self.args(*offset)?);
                 continue;
             }
             if self.take("new") {
@@ -3746,15 +3769,7 @@ impl<'a> Parser<'a> {
                 } else {
                     None
                 };
-                expr = Expr::MemberNew(
-                    Box::new(expr),
-                    member,
-                    types,
-                    AllocationArgs {
-                        offset: *offset,
-                        values: self.args()?,
-                    },
-                );
+                expr = Expr::MemberNew(Box::new(expr), member, types, self.args(*offset)?);
                 continue;
             }
             if self.take("this") {
@@ -3774,12 +3789,14 @@ impl<'a> Parser<'a> {
             expr = if self.peek() == "(" || types.is_some() {
                 let selector = *offset;
                 *offset = self.words[self.pos].0;
+                let args = self.args(*offset)?;
                 Expr::Call(
                     Some(Box::new(expr)),
                     name,
-                    self.args()?,
+                    args.values,
                     types,
                     Some(CallSite {
+                        last: args.last,
                         selector,
                         arguments: *offset,
                     }),

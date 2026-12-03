@@ -11,8 +11,10 @@ use std::path::PathBuf;
 
 #[derive(Default)]
 pub(crate) struct Lint {
-    pub error_limit: crate::diagnostics::ErrorLimit,
+    pub warning_limit: crate::diagnostics::DiagnosticLimit,
+    pub error_limit: crate::diagnostics::DiagnosticLimit,
     pub unchecked: bool,
+    pub quiet: bool,
     pub overrides: bool,
     pub cast: bool,
     pub serial: bool,
@@ -20,6 +22,7 @@ pub(crate) struct Lint {
     pub strictfp: Option<bool>,
     pub werror: bool,
     pub warning_count: usize,
+    pub error_count: usize,
 }
 
 pub(crate) struct Warning {
@@ -46,6 +49,7 @@ impl Warning {
 pub(crate) enum WarningKind {
     Serial(serial::Diagnostic),
     UnreachableCatch(Vec<Type>),
+    InexactVarargs(Type),
     EqualsWithoutHash {
         owner: String,
         anonymous: bool,
@@ -160,6 +164,7 @@ enum Category {
     Overrides,
     Serial,
     UnreachableCatch,
+    InexactVarargs,
     RestrictedType,
     Rawtypes,
     Unchecked,
@@ -275,6 +280,16 @@ impl WarningKind {
                     "warning: [strictfp] as of release 17, all floating-point expressions are evaluated strictly and 'strictfp' is not required".into()
                 });
             }
+            Self::InexactVarargs(ty) => {
+                let ty = printer.print(ty);
+                return Some(if raw {
+                    format!("compiler.warn.inexact.non-varargs.call: {ty}, {ty}[]")
+                } else {
+                    format!(
+                        "warning: non-varargs call of varargs method with inexact argument type for last parameter (cast to {ty} for a varargs call or to {ty}[] for a non-varargs call)"
+                    )
+                });
+            }
             Self::Array(ty) => {
                 let ty = printer.print(ty);
                 return Some(if raw {
@@ -337,6 +352,16 @@ pub(crate) struct Report {
 }
 
 impl Lint {
+    pub fn print_counts(&self) {
+        self.error_limit.report_count(self.error_count, "error");
+        self.warning_limit
+            .report_count(self.warning_count, "warning");
+        self.error_limit
+            .report_truncation(self.error_count, "error", "-Xmaxerrs");
+        self.warning_limit
+            .report_truncation(self.warning_count, "warning", "-Xmaxwarns");
+    }
+
     pub fn categories(&mut self, arg: &str) -> bool {
         let Some(names) = arg.strip_prefix("-Xlint:") else {
             return false;
@@ -345,6 +370,7 @@ impl Lint {
             let name = option.strip_prefix('-').unwrap_or(option);
             let enabled = name == option;
             match name {
+                "none" if enabled => self.quiet = true,
                 "serial" => self.serial |= enabled,
                 "overrides" => self.overrides |= enabled,
                 "cast" => self.cast |= enabled,
@@ -358,7 +384,7 @@ impl Lint {
     }
 
     pub fn report(
-        &self,
+        &mut self,
         sources: &mut [SourceWarnings],
         paths: &[PathBuf],
         texts: &[Translated],
@@ -366,12 +392,14 @@ impl Lint {
         raw: bool,
     ) -> Report {
         let mut result = Report::default();
-        let mut files = BTreeSet::new();
+        let mut deferred = BTreeSet::new();
+        let mut reported = HashSet::new();
         let mut seen = HashSet::new();
         for (i, source) in sources.iter_mut().enumerate() {
             source.events.sort_by_key(Warning::order);
             for event in &source.events {
                 let category = match event.kind {
+                    WarningKind::InexactVarargs(_) => Category::InexactVarargs,
                     WarningKind::UnreachableCatch(_) => Category::UnreachableCatch,
                     WarningKind::RestrictedType(_) => Category::RestrictedType,
                     WarningKind::Strictfp => Category::Strictfp,
@@ -394,11 +422,17 @@ impl Lint {
                 {
                     continue;
                 }
-                if category == Category::Unchecked {
-                    files.insert(i);
+                if self.quiet && category != Category::Unchecked {
+                    continue;
+                }
+                if category == Category::Unchecked && !self.unchecked {
+                    deferred.insert(i);
+                    continue;
                 }
                 if match category {
-                    Category::UnreachableCatch | Category::RestrictedType => true,
+                    Category::UnreachableCatch
+                    | Category::RestrictedType
+                    | Category::InexactVarargs => true,
                     Category::Serial => self.serial,
                     Category::Cast => self.cast,
                     Category::Overrides => self.overrides,
@@ -412,11 +446,23 @@ impl Lint {
                     } else {
                         path.as_os_str()
                     };
-                    let (line, col) = texts[i].position(event.offset);
                     let Some(message) = event.kind.message(classes, raw) else {
                         continue;
                     };
                     if seen.insert((i, event.offset, message.clone())) {
+                        let visible = self.warning_count < self.warning_limit.0;
+                        if category == Category::Unchecked {
+                            if !visible {
+                                deferred.insert(i);
+                                continue;
+                            }
+                            reported.insert(i);
+                        }
+                        self.warning_count += 1;
+                        if !visible {
+                            continue;
+                        }
+                        let (line, col) = texts[i].position(event.offset);
                         result.warnings.push((
                             i,
                             event.order().0,
@@ -426,46 +472,56 @@ impl Lint {
                 }
             }
         }
-        if !self.unchecked && !files.is_empty() {
-            let note = match (files.len(), raw) {
-                (1, true) => format!(
-                    "- compiler.note.unchecked.filename: {}",
-                    paths[*files.first().unwrap()]
-                        .file_name()
-                        .unwrap_or_default()
-                        .to_string_lossy()
-                ),
-                (1, false) => format!(
-                    "Note: {} uses unchecked or unsafe operations.",
-                    paths[*files.first().unwrap()].display()
-                ),
-                (_, true) => "- compiler.note.unchecked.plural".into(),
-                (_, false) => "Note: Some input files use unchecked or unsafe operations.".into(),
+        if let Some(&first) = deferred.first() {
+            let multiple = deferred.len() > 1;
+            let additional = self.unchecked && (multiple || reported.contains(&first));
+            let note = if raw {
+                let suffix = if additional { ".additional" } else { "" };
+                if multiple {
+                    format!("- compiler.note.unchecked.plural{suffix}")
+                } else {
+                    format!(
+                        "- compiler.note.unchecked.filename{suffix}: {}",
+                        paths[first]
+                            .file_name()
+                            .unwrap_or_default()
+                            .to_string_lossy()
+                    )
+                }
+            } else if multiple {
+                let verb = if additional {
+                    "additionally use"
+                } else {
+                    "use"
+                };
+                format!("Note: Some input files {verb} unchecked or unsafe operations.")
+            } else {
+                let verb = if additional { "has additional" } else { "uses" };
+                format!(
+                    "Note: {} {verb} unchecked or unsafe operations.",
+                    paths[first].display()
+                )
             };
             result.notes.push(note);
-            result.notes.push(
-                if raw {
-                    "- compiler.note.unchecked.recompile"
-                } else {
-                    "Note: Recompile with -Xlint:unchecked for details."
-                }
-                .into(),
-            );
+            if !self.unchecked {
+                result.notes.push(
+                    if raw {
+                        "- compiler.note.unchecked.recompile"
+                    } else {
+                        "Note: Recompile with -Xlint:unchecked for details."
+                    }
+                    .into(),
+                );
+            }
         }
         result
     }
 }
 
-pub(crate) fn count_warnings(count: usize) {
-    if count > 0 {
-        eprintln!("{count} warning{}", if count == 1 { "" } else { "s" });
-    }
-}
-
-pub(crate) fn warnings_error(raw: bool) {
+pub(crate) fn warnings_error(raw: bool) -> &'static str {
     if raw {
-        eprintln!("- compiler.err.warnings.and.werror");
+        "- compiler.err.warnings.and.werror"
     } else {
-        eprintln!("error: warnings found and -Werror specified");
+        "error: warnings found and -Werror specified"
     }
 }

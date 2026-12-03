@@ -667,6 +667,27 @@ impl Parser<'_> {
         }
     }
 
+    pub(super) fn parameter_dimensions(
+        &mut self,
+        annotations: &mut Vec<Annotation>,
+        varargs: bool,
+        record: bool,
+    ) -> Result<usize> {
+        if self.peek() == "[" {
+            let error = if varargs {
+                Some(DeclarationError::VarargsOldArray)
+            } else {
+                record.then_some(DeclarationError::RecordOldArray)
+            };
+            if let Some(error) = error {
+                self.declaration_errors
+                    .push((self.words[self.pos].0, error));
+            }
+        }
+        self.declared_dimensions(annotations, false)
+            .map(|(depth, _)| depth)
+    }
+
     pub(super) fn declared_dimensions(
         &mut self,
         leaf: &mut Vec<Annotation>,
@@ -680,7 +701,11 @@ impl Parser<'_> {
             varargs = allow_varargs && self.take("...");
             if !varargs {
                 self.need("[")?;
-                self.need("]")?;
+                if matches!(self.peek(), ")" | ",") {
+                    self.expected_after_token(DeclarationError::MissingBracket);
+                } else {
+                    self.need("]")?;
+                }
             }
             prepend(&mut level, [0, 0], depth);
             dimensions.extend(level);
