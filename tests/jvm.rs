@@ -4204,6 +4204,34 @@ fn functional_varargs_infer_element_types_and_prefer_fixed_arity() {
 }
 
 #[test]
+fn generic_calls_infer_types_before_storing_conditional_arguments() {
+    let src = r#"package demo;
+        import java.util.*;
+        import java.util.function.*;
+        import java.util.stream.*;
+        class Main {
+            static int order;
+            static String mark(int n) { order = order * 10 + n; return "x"; }
+            static <T,R> R apply(T value, Function<T,R> f) { return f.apply(value); }
+            static String apply(int n, IntFunction<String> f) { return f.apply(n); }
+            static Map<String,?> map(boolean b) {
+                return Map.of(mark(1), b ? mark(2) : mark(9), "other", mark(3));
+            }
+            public static void main(String[] args) {
+                System.out.println(map(true).get("other") + "/" + order);
+                System.out.println(apply(order == 123 ? " text " : "no", String::trim));
+                Set<String> values = Stream.of("first").flatMap(s -> Stream.ofNullable(s != null ? s : null))
+                    .collect(Collectors.toSet());
+                System.out.println(values);
+            }
+        }"#;
+    assert_eq!(
+        compare_program("conditional-inference", src),
+        b"x/123\ntext\n[first]\n"
+    );
+}
+
+#[test]
 fn wildcard_factory_targets_preserve_the_other_type_arguments() {
     let src = r#"package demo;
         import java.util.*;

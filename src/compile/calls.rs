@@ -19,7 +19,7 @@ pub(super) struct SelectedCall<'m, 'a> {
     pub(super) unchecked_inference: bool,
     actual: Vec<Type>,
     code: Vec<Code>,
-    expand: bool,
+    pub(super) expand: bool,
 }
 
 impl SelectedCall<'_, '_> {

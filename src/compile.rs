@@ -1020,48 +1020,23 @@ impl<'a, 'p> Context<'a, 'p> {
         args: &[Expr],
     ) -> Result<Vec<Type>> {
         if candidates.iter().all(|m| {
-            m.flags & VARARGS == 0 && m.params == candidates[0].params && m.boxed_target.is_none()
+            m.flags & VARARGS == 0
+                && m.params == candidates[0].params
+                && m.boxed_target.is_none()
+                && (m.explicit
+                    || !m
+                        .binary_signature
+                        .as_ref()
+                        .is_some_and(|s| s.starts_with('<')))
         }) {
-            Ok(candidates[0].params.clone())
-        } else {
-            let mut pool = Pool::default();
-            let mut probe = self.type_probe(&mut pool);
-            let mut names = vec![];
-            let mut actual = vec![];
-            for (index, arg) in args.iter().enumerate() {
-                let ty = if matches!(
-                    arg,
-                    Expr::Lambda(_) | Expr::MethodReference(..) | Expr::ArrayConstructor(_)
-                ) && let Some((params, _)) = &candidates[0].boxed_target
-                    && let Some(param) = params.get(index)
-                    && candidates.iter().all(|m| {
-                        m.boxed_target.as_ref().and_then(|(p, _)| p.get(index)) == Some(param)
-                    }) {
-                    probe.checked_expr(arg, param)?;
-                    param.clone()
-                } else {
-                    probe.expr(arg)?
-                };
-                probe.code = Code::default();
-                let name = format!("<overload:{}>", probe.locals.len());
-                probe.declare(&name, &ty)?;
-                actual.push(ty);
-                names.push(Expr::Name(name));
-            }
-            let selected = probe
-                .select(owner, receiver_type, candidates, &names, CallContext::Infer)?
-                .method;
-            let mut params = selected.params.clone();
-            if selected.flags & VARARGS != 0
-                && (params.len() != args.len() || !self.compatible(&actual, &params, true)?)
-            {
-                let Some(Type::Array(element)) = params.pop() else {
-                    return Err("invalid varargs descriptor".into());
-                };
-                params.resize(args.len(), *element);
-            }
-            Ok(params)
+            return Ok(candidates[0].params.clone());
         }
+        let mut pool = Pool::default();
+        let mut probe = self.type_probe(&mut pool);
+        let call = probe.select(owner, receiver_type, candidates, args, CallContext::Infer)?;
+        call.method
+            .parameters_for(args.len(), call.expand)?
+            .ok_or_else(|| "inconsistent invocation arity".into())
     }
 
     fn save_call_arguments(
