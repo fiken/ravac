@@ -65,7 +65,7 @@ pub(super) fn as_super(classes: &Classes<'_>, actual: &Type, target: &str) -> Re
         if let Some(parent) = class
             .anonymous
             .as_ref()
-            .and_then(|a| a.inferred_parent.get())
+            .and_then(|a| a.generic_parent.get())
         {
             pending.push(parent.clone());
             continue;

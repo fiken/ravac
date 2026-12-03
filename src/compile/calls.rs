@@ -1,5 +1,6 @@
 use super::*;
 
+#[derive(Clone)]
 pub(super) struct Candidate<'a> {
     method: &'a Method,
     pub(super) explicit: bool,
@@ -202,6 +203,24 @@ impl<'a> Context<'a, '_> {
                         self.type_probe(&mut Pool::default())
                             .checked_expr(arg, ty)
                             .is_ok()
+                    });
+                }
+                if targets.len() > 1 && args.len() > 1 {
+                    targets.retain(|ty| {
+                        methods
+                            .iter()
+                            .filter(|m| m.params.get(index) == Some(*ty))
+                            .any(|m| {
+                                let mut candidate = m.clone();
+                                self.type_probe(&mut Pool::default())
+                                    .select(
+                                        owner,
+                                        receiver_type,
+                                        std::slice::from_mut(&mut candidate),
+                                        args,
+                                    )
+                                    .is_ok()
+                            })
                     });
                 }
                 let param = match targets.as_slice() {

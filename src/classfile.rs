@@ -769,7 +769,7 @@ pub fn encode(
     let anonymous_signature = class
         .anonymous
         .as_ref()
-        .and_then(|a| a.inferred_parent.get())
+        .and_then(|a| a.generic_parent.get())
         .map(|parent| {
             if class.interfaces.is_empty() {
                 parent.signature()

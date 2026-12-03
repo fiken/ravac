@@ -57,7 +57,7 @@ impl<'a> Context<'a, '_> {
             {
                 return Err("anonymous superclass needs concrete type arguments".into());
             }
-            if anon.inferred_parent.get_or_init(|| inferred.clone()) != &inferred {
+            if anon.generic_parent.get_or_init(|| inferred.clone()) != &inferred {
                 return Err("inconsistent target types for anonymous class".into());
             }
         }

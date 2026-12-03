@@ -171,7 +171,7 @@ pub struct RecordComponent {
 #[derive(Default)]
 pub struct Anonymous {
     pub diamond: bool,
-    pub inferred_parent: std::cell::OnceCell<Type>,
+    pub generic_parent: std::cell::OnceCell<Type>,
     pub enclosing_method: Option<(String, String)>,
     pub bindings: std::cell::OnceCell<Vec<Capture>>,
     pub constructor: std::cell::OnceCell<Method>,
@@ -2274,16 +2274,16 @@ impl<'a> Parser<'a> {
                         + 1;
                     let nested = format!("{host}${ordinal}");
                     let interface = (self.lookup.flags)(&name)?.is_some_and(|f| f & INTERFACE != 0);
-                    let signature = if interface {
-                        format!("Ljava/lang/Object;{}", ty.signature())
-                    } else {
-                        ty.signature()
+                    let generic_parent = match ty {
+                        Type::Parameterized(..) => ty.into(),
+                        _ => Default::default(),
                     };
                     let enclosing_method = self.enclosing_method.take();
                     let class = Class {
                         sealing: Sealing::Open,
                         anonymous: Some(Box::new(Anonymous {
                             diamond,
+                            generic_parent,
                             enclosing_method: enclosing_method.clone(),
                             ..Default::default()
                         })),
@@ -2298,7 +2298,7 @@ impl<'a> Parser<'a> {
                             name.clone()
                         }),
                         interfaces: if interface { vec![name] } else { vec![] },
-                        signature: matches!(ty, Type::Parameterized(..)).then_some(signature),
+                        signature: None,
                         flags: 0,
                         imports: self.imports.clone(),
                         annotations: vec![],

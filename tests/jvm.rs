@@ -3149,6 +3149,48 @@ fn inherited_generic_bridges_dispatch_array_factories() {
 }
 
 #[test]
+fn anonymous_supertype_retains_lexical_type_variables() {
+    let src = r#"package demo;
+        class Main {
+            interface Factory<A> { Class<A> type(); }
+            static <B> Factory<B> factory(Class<B> type) {
+                return new Factory<B>() { public Class<B> type() { return type; } };
+            }
+            public static void main(String[] args) {
+                System.out.println(factory(String.class).type().getName());
+            }
+        }"#;
+    assert_eq!(
+        compare_program("anonymous-generic-supertype", src),
+        b"java.lang.String\n"
+    );
+}
+
+#[test]
+fn other_arguments_disambiguate_overloaded_method_references() {
+    let src = r#"package demo;
+        import java.util.function.Function;
+        import java.util.function.Supplier;
+        class Main {
+            static String build(Function<String, String> f, String value) { return f.apply(value); }
+            static int build(Function<Integer, Integer> f, Supplier<Integer> value) {
+                return f.apply(value.get());
+            }
+            static String render(String s) { return s.trim(); }
+            static Integer render(Integer i) { return i + 3; }
+            static Supplier<Integer> number() { System.out.println("number"); return () -> 5; }
+            public static void main(String[] args) {
+                System.out.println(build(Main::render, number()));
+                System.out.println(build(Main::render, " text "));
+            }
+        }"#;
+    assert_eq!(
+        compare_program("overload-functional-siblings", src),
+        b"number\n8\ntext\n"
+    );
+}
+
+#[test]
 fn diamond_captures_generic_arguments_in_anonymous_and_named_classes() {
     let src = r#"package demo;
         import java.util.*;
