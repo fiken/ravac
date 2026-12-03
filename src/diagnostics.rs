@@ -1,7 +1,46 @@
 use crate::classpath::Classes;
 use crate::syntax::{CapturedType, Type};
 
+pub enum NumberError {
+    Underscore,
+    InvalidBinary,
+    InvalidHex,
+    MalformedFloat,
+    FloatOverflow,
+    FloatUnderflow,
+    IntegerRange(String),
+}
+
+impl NumberError {
+    fn message(&self, raw: bool) -> String {
+        let (key, description) = match self {
+            Self::Underscore => ("illegal.underscore", "illegal underscore"),
+            Self::InvalidBinary => ("invalid.binary.number", "invalid binary number"),
+            Self::InvalidHex => ("invalid.hex.number", "invalid hexadecimal number"),
+            Self::MalformedFloat => ("malformed.fp.lit", "malformed floating-point literal"),
+            Self::FloatOverflow => ("fp.number.too.large", "floating-point number too large"),
+            Self::FloatUnderflow => ("fp.number.too.small", "floating-point number too small"),
+            Self::IntegerRange(value) => {
+                return if raw {
+                    format!("compiler.err.int.number.too.large: {value}")
+                } else {
+                    format!("integer number too large: {value}")
+                };
+            }
+        };
+        if raw {
+            format!("compiler.err.{key}")
+        } else {
+            description.to_owned()
+        }
+    }
+}
+
 pub enum DeclarationError {
+    Number(NumberError),
+    MissingSemicolon,
+    MissingIdentifier,
+    MissingExpression,
     ArrayDimensions,
     GenericArray,
     StaticMemberOfParameterizedType,
@@ -26,6 +65,13 @@ pub enum DeclarationError {
 impl DeclarationError {
     pub fn message(&self, raw: bool) -> String {
         match (self, raw) {
+            (Self::Number(e), _) => e.message(raw),
+            (Self::MissingSemicolon, true) => "compiler.err.expected: ';'".into(),
+            (Self::MissingSemicolon, false) => "expected ';'".into(),
+            (Self::MissingIdentifier, true) => "compiler.err.expected: token.identifier".into(),
+            (Self::MissingIdentifier, false) => "expected an identifier".into(),
+            (Self::MissingExpression, true) => "compiler.err.illegal.start.of.expr".into(),
+            (Self::MissingExpression, false) => "expected an expression".into(),
             (Self::RepeatedAnnotationTarget, true) => {
                 "compiler.err.repeated.annotation.target".into()
             }

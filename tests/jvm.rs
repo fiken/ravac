@@ -2608,6 +2608,64 @@ fn generic_methods_preserve_annotation_targets_for_java_clients() {
 }
 
 #[test]
+fn hex_literals_round_once_to_their_declared_precision() {
+    let source = r#"package demo;
+        class Main {
+            static int bits(float f) { return Float.floatToRawIntBits(f); }
+            static long bits(double d) { return Double.doubleToRawLongBits(d); }
+            public static void main(String[] args) {
+                System.out.println(bits(0x1.000001p0f));
+                System.out.println(bits(0x1.00000100000000000000001p0f));
+                System.out.println(bits(0x1.00000000000008p0));
+                System.out.println(bits(0x1.00000000000008000000001p0));
+                System.out.println(bits(0x.8000_0000_0000_0000_0001p-149f));
+                System.out.println(bits(0x1.fffffep-127f));
+                System.out.println(bits(-0x0p9999999999999999999999));
+                System.out.println(-9_223_372_036_854_775_808L);
+            }
+        }"#;
+    assert_eq!(
+        compare_program("hex-rounding", source),
+        b"1065353216\n1065353217\n4607182418800017408\n4607182418800017409\n1\n8388608\n-9223372036854775808\n-9223372036854775808\n"
+    );
+}
+
+#[test]
+fn numeric_literal_errors_match_javac() {
+    let w = Workspace::new("literal-diagnostics");
+    fs::write(
+        w.0.join("C.java"),
+        r#"class C {
+        double big = 0x1.ffff_ffff_ffff_f8p1023;
+        float small = 0x1p-150f;
+        int overflow = -2_147_483_649;
+        double exponent = 0x1p+;
+        int prefix = 0bL;
+        double underscores = 0x_1_.0_p0_;
+        double decimal = 1e9999;
+        float tiny = 1e-9999f;
+        double emptyHex = 0x.;
+    }"#,
+    )
+    .unwrap();
+    let diagnostics = |mut compiler: Command| {
+        let result = compiler
+            .current_dir(&w.0)
+            .args(["-XDrawDiagnostics", "C.java"])
+            .output()
+            .unwrap();
+        assert!(!result.status.success());
+        String::from_utf8(result.stderr).unwrap()
+    };
+    let expected = diagnostics(jdk("javac"));
+    assert_eq!(
+        diagnostics(Command::new(env!("CARGO_BIN_EXE_ravac"))),
+        expected
+    );
+    assert!(!w.0.join("C.class").exists());
+}
+
+#[test]
 fn floating_point_promotions_and_nan_branches_match_javac() {
     let src = r#"package demo; public class Main {
         static double mixed(int n, float f) { return .5 + n * f + 1e-1D; }

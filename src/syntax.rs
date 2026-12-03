@@ -2188,6 +2188,11 @@ impl<'a> Parser<'a> {
                 } else {
                     self.declared_type(&mut annotations, TypeTarget::Declared)?
                 };
+                if self.peek() == ";" {
+                    self.expected_after_token(DeclarationError::MissingIdentifier);
+                    self.pos += 1;
+                    continue;
+                }
                 (ty, self.name()?)
             };
             let name_offset = self.words[self.pos - 1].0;
@@ -2288,7 +2293,12 @@ impl<'a> Parser<'a> {
                         constant: Default::default(),
                     });
                     if !self.take(",") {
-                        self.need(";")?;
+                        if !self.take(";") {
+                            self.expected_after_token(DeclarationError::MissingSemicolon);
+                            while numbers::is_literal(self.peek()) {
+                                self.pos += 1;
+                            }
+                        }
                         break;
                     }
                     name_offset = self.words[self.pos].0;
@@ -3238,6 +3248,20 @@ impl<'a> Parser<'a> {
         })
     }
 
+    fn expected_after_token(&mut self, error: DeclarationError) {
+        let (start, token) = self.words[self.pos - 1];
+        self.declaration_errors.push((start + token.len(), error));
+    }
+
+    fn number(&mut self, negative: bool) -> Expr {
+        let (start, text) = self.words[self.pos];
+        self.pos += 1;
+        numbers::literal(text, negative, |offset, err| {
+            self.declaration_errors
+                .push((start + offset, DeclarationError::Number(err)));
+        })
+    }
+
     fn expr(&mut self, min: u8) -> Result<Expr> {
         self.expr_at(min, &mut 0)
     }
@@ -3256,6 +3280,11 @@ impl<'a> Parser<'a> {
         *offset = self.words[self.pos].0;
         if min == 0 && self.lambda_head() {
             return self.lambda();
+        }
+        if self.peek() == ";" {
+            self.declaration_errors
+                .push((start, DeclarationError::MissingExpression));
+            return Ok(Expr::Int(0));
         }
         let mut expr = if self.take("switch") {
             Expr::Switch(self.switch(true)?)
@@ -3276,10 +3305,8 @@ impl<'a> Parser<'a> {
         } else if self.take("+") {
             Expr::Plus(Box::new(self.expr(11)?))
         } else if self.take("-") {
-            if self.take("9223372036854775808L") || self.take("9223372036854775808l") {
-                Expr::Long(i64::MIN)
-            } else if self.take("2147483648") {
-                Expr::Int(i32::MIN)
+            if numbers::decimal_integer(self.peek()) {
+                self.number(true)
             } else {
                 Expr::Neg(Box::new(self.expr(11)?))
             }
@@ -3404,9 +3431,7 @@ impl<'a> Parser<'a> {
             self.variable_use("this");
             Expr::This
         } else if numbers::is_literal(self.peek()) {
-            let text = self.peek();
-            self.pos += 1;
-            numbers::literal(text)?
+            self.number(false)
         } else {
             let name = self.name()?;
             if self.peek() == "(" {
