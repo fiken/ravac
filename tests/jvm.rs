@@ -6467,6 +6467,27 @@ fn record_patterns_match_javac_for_source_and_binary_records() {
 }
 
 #[test]
+fn branching_arguments_preserve_the_collectors_wildcard_capture() {
+    let src = r#"package demo; import java.util.*; import java.util.stream.*;
+        class Main {
+            static int calls;
+            static String prefix(boolean flag) { calls++; return flag ? "[" : "("; }
+            static String join(List<String> xs, boolean flag) {
+                return String.format("%s", xs.stream().collect(Collectors.joining(",", flag ? prefix(true) : prefix(false), "]")));
+            }
+            public static void main(String[] args) {
+                System.out.println(join(List.of("a","b"), true));
+                System.out.println(join(List.of("c"), false));
+                System.out.println(calls);
+            }
+        }"#;
+    assert_eq!(
+        compare_program("branching-collector-capture", src),
+        b"[a,b]\n(c]\n2\n"
+    );
+}
+
+#[test]
 fn generic_invocations_capture_each_wildcard_argument() {
     let src = r#"package demo;
         import java.util.*;

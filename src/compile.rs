@@ -1083,7 +1083,13 @@ impl<'a, 'p> Context<'a, 'p> {
     ) -> Result<Vec<Expr>> {
         let mut names = vec![];
         for (arg, ty) in args.iter().zip(parameter_types) {
-            self.checked_expr(arg, ty)?;
+            let actual = self.target_expr(arg, ty)?;
+            let actual = if ty.captures_from(arg) {
+                generics::capture_conversion(self.classes, actual, arg)
+            } else {
+                actual
+            };
+            self.convert(&actual, ty)?;
             let name = format!("<call-arg:{}>", self.locals.len());
             let slot = self.declare(&name, ty)?;
             self.code.store(slot, ty)?;
