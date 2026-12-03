@@ -63,7 +63,11 @@ Adapteren sender jtregs kildefiler, kildesøkestier og kompilatorflagg til ravac
 
 Resultatmappen inneholder `report/html/report.html`, `report/text/summary.txt`, en `.jtr` per test i `work/`, adapterens kallogg `calls.jsonl` og `summary.json`. Jtreg returnerer en feilkode når testsuiten har avvik.
 
-Den 3. desember 2026 kjørte jtreg 3 756 tester med ravac `9b04b39`. 2 357 bestod, 1 057 fikk `Failed` og 342 fikk `Error`. Adapteren registrerte ravac-kall for 3 732 tester. 593 tester hadde avvik fra forventet diagnostikk, 333 stoppet med kommandolinjefeil og ni var merket `@ignore`. [Maskinlesbart resultat](openjdk-21-javac.json)
+Den 3. desember 2026 kjørte jtreg 3 756 tester med ravac `920c4c4`. 2 366 bestod, 1 048 fikk `Failed` og 342 fikk `Error`. Adapteren registrerte ravac-kall for 3 732 tester. 587 tester hadde avvik fra forventet diagnostikk, 333 stoppet med kommandolinjefeil og ni var merket `@ignore`. [Maskinlesbart resultat](openjdk-21-javac.json)
+
+Alle de 2 357 som bestod med `9b04b39`, bestod igjen. `HexFloatLiterals`, `HexThree` og `UnderscoreLiterals` kjørte på JVM-en. Seks negative tester fikk forventet diagnostikk. En separat sammenligning mot javac 21 ga identiske bitmønstre for 3 072 genererte flyttallsliteraler. For det ugyldige uttrykket `0x.p2` i en feltinitialisering skriver ravac fortsatt én ekstra feilmelding om manglende semikolon.
+
+Med `9b04b39` bestod 2 357 tester, 1 057 fikk `Failed` og 342 fikk `Error`.
 
 Alle de 2 320 som bestod med `6c331fe`, bestod igjen. Av de 37 nye fikk 31 forventet avslag og seks kjørte på JVM-en. I gruppen `lambda/MostSpecific` bestod 25 av 32, opp fra én. De sju gjenværende omfatter generisk typeinferens og flagget `--should-stop=ifError=ATTR`.
 
