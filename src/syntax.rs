@@ -2438,15 +2438,20 @@ impl<'a> Parser<'a> {
             let is_cast = generic_cast
                 || matches!(
                     self.peek(),
-                    "long" | "int" | "byte" | "short" | "char" | "float" | "double"
+                    "long" | "int" | "byte" | "short" | "char" | "float" | "double" | "boolean"
                 )
                 || matches!(tail, [(_, "["), (_, "]"), ..])
                 || matches!(tail, [(_, ")"), (_, next), ..]
-                    if identifier(self.peek()) && (identifier(next) || matches!(*next, "(" | "new" | "this" | "null") || next.starts_with('"')));
+                    if identifier(self.peek()) && (identifier(next) || matches!(*next, "(" | "new" | "this" | "super" | "null") || next.starts_with('"')));
             if is_cast {
                 let ty = self.ty()?;
                 self.need(")")?;
-                Expr::ReferenceCast(ty, Box::new(self.expr(11)?))
+                let value = if ty.reference() && self.lambda_head() {
+                    self.lambda()?
+                } else {
+                    self.expr(11)?
+                };
+                Expr::ReferenceCast(ty, Box::new(value))
             } else {
                 let inside = self.expr(0)?;
                 self.need(")")?;

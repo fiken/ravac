@@ -1476,6 +1476,19 @@ impl<'a, 'p> Context<'a, 'p> {
                     vec![argument],
                 ))
             }
+            Expr::ReferenceCast(Type::Boolean, value) => {
+                let from = self.expr(value)?;
+                let boxed = Type::Object("java/lang/Boolean".into());
+                if from == Type::Boolean || from == boxed {
+                    self.convert(&from, &Type::Boolean)?;
+                } else if from != Type::Null && reference_cast(self.classes, &from, &boxed)? {
+                    self.checkcast(&boxed)?;
+                    self.convert(&boxed, &Type::Boolean)?;
+                } else {
+                    return Err(format!("invalid cast from {from:?} to boolean"));
+                }
+                Ok(Type::Boolean)
+            }
             Expr::ReferenceCast(ty, value) if ty.numeric() => {
                 let from = self.expr(value)?;
                 if !from.numeric() {

@@ -3450,6 +3450,34 @@ fn contextual_keywords_can_name_variables_and_methods() {
 }
 
 #[test]
+fn casts_target_lambdas_and_unbox_boolean_results() {
+    let src = r#"package demo;
+        import java.util.function.*;
+        class Parent { Object flag() { return Boolean.TRUE; } }
+        class Main extends Parent {
+            boolean test() { return (boolean) (Boolean) super.flag(); }
+            static <T> T same(T x) { return x; }
+            public static void main(String[] args) {
+                System.out.println(same((BiFunction<Integer, Integer, Integer>)
+                    (x, y) -> x + y).apply(3, 4));
+                System.out.println(same((IntSupplier) () -> 8).getAsInt());
+                System.out.println(same((IntUnaryOperator) x -> x + 1).applyAsInt(8));
+                Object value = Boolean.FALSE;
+                System.out.println((boolean) value);
+                System.out.println(new Main().test());
+                try { value = "x"; System.out.println((boolean) value); }
+                catch (ClassCastException e) { System.out.println("cast"); }
+                try { value = null; System.out.println((boolean) value); }
+                catch (NullPointerException e) { System.out.println("null"); }
+            }
+        }"#;
+    assert_eq!(
+        compare_program("cast-operands", src),
+        b"7\n8\n9\nfalse\ntrue\ncast\nnull\n"
+    );
+}
+
+#[test]
 fn anonymous_supertype_retains_lexical_type_variables() {
     let src = r#"package demo;
         class Main {
