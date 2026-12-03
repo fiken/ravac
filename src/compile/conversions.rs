@@ -72,7 +72,15 @@ impl Context<'_, '_> {
         }
         let x = unboxed(a).unwrap_or_else(|| a.clone());
         let y = unboxed(b).unwrap_or_else(|| b.clone());
-        if let ConditionalContext::Assignment(target) = context
+        if let ConditionalContext::Argument(target) = context
+            && a == b
+            && a.reference()
+            && assignable(self.classes, a, target)?
+        {
+            return Ok(a.clone());
+        }
+        if let ConditionalContext::Assignment(target) | ConditionalContext::Argument(target) =
+            context
             && !(x.numeric() && y.numeric() || x == Type::Boolean && y == Type::Boolean)
         {
             return Ok(target.clone());

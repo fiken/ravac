@@ -151,6 +151,12 @@ fn conditional_stream_arguments_infer_from_siblings_and_evaluated_arms() {
             static Stream<Long> numbers() { calls++; return Stream.of(3L); }
             static long inc(long x) { return x + 1; }
             static <T> Stream<T> copy(Stream<T> values) { return values; }
+            static java.util.function.Function<String, Long> length(long extra) {
+                return s -> s.length() + extra;
+            }
+            static List<Long> lengths(boolean a, boolean b) {
+                return List.of("abc").stream().map(a ? (b ? length(1) : length(2)) : length(3)).toList();
+            }
             static List<Long> run(boolean empty, boolean nested) {
                 return Stream.concat(Stream.of(5L), empty ? Stream.empty() :
                     (nested ? numbers() : Stream.of(9L))).map(v -> inc(v)).toList();
@@ -160,6 +166,8 @@ fn conditional_stream_arguments_infer_from_siblings_and_evaluated_arms() {
                 System.out.println(run(false, true));
                 System.out.println(run(false, false));
                 System.out.println(copy(calls == 1 ? numbers() : Stream.empty()).map(v -> inc(v)).toList());
+                System.out.println(lengths(true, false));
+                System.out.println(lengths(false, false));
                 System.out.println(calls);
             }
         }"#,

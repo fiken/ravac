@@ -626,7 +626,7 @@ impl<'a> Context<'a, '_> {
                         .flatten()
                 };
                 if let Some(target) = expected.as_ref() {
-                    self.target_expr(arg, target)?
+                    self.conditional_arm(arg, ConditionalContext::Argument(target))?
                 } else {
                     self.invocation_expr(arg, CallContext::Infer)?
                 }

@@ -345,6 +345,7 @@ impl FinalAssignments {
 enum ConditionalContext<'a> {
     Standalone,
     Assignment(&'a Type),
+    Argument(&'a Type),
     StringOperand,
 }
 
@@ -775,6 +776,17 @@ impl<'a, 'p> Context<'a, 'p> {
             _ => self.expr(expr),
         }
     }
+    fn conditional_arm(&mut self, expr: &Expr, context: ConditionalContext<'_>) -> Result<Type> {
+        match (context, expr) {
+            (ConditionalContext::Argument(_), Expr::Conditional(condition, yes, no)) => {
+                self.conditional_value(condition, yes, no, context)
+            }
+            (ConditionalContext::Argument(target) | ConditionalContext::Assignment(target), _) => {
+                self.target_expr(expr, target)
+            }
+            _ => self.expr(expr),
+        }
+    }
     fn conditional_value(
         &mut self,
         condition: &Expr,
@@ -791,11 +803,7 @@ impl<'a, 'p> Context<'a, 'p> {
         let (yes, no) = if reverse { (no, yes) } else { (yes, no) };
         let otherwise = self.condition_jumps(condition, reverse)?;
         let before = self.finals.clone();
-        let left = if let ConditionalContext::Assignment(target) = context {
-            self.target_expr(yes, target)?
-        } else {
-            self.expr(yes)?
-        };
+        let left = self.conditional_arm(yes, context)?;
         if left == Type::Void {
             return Err("conditional arm has no value".into());
         }
@@ -804,11 +812,7 @@ impl<'a, 'p> Context<'a, 'p> {
         self.code.store(slot, &left)?;
         let mut end = self.code.jump(0xa7, 0);
         self.land_all(otherwise)?;
-        let right = if let ConditionalContext::Assignment(target) = context {
-            self.target_expr(no, target)?
-        } else {
-            self.expr(no)?
-        };
+        let right = self.conditional_arm(no, context)?;
         let ty = self.conditional_type(&left, yes, &right, no, context)?;
         self.convert_assignment(&right, &ty, no)?;
         self.finals.merge(yes_state);
