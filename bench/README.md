@@ -63,7 +63,13 @@ Adapteren sender jtregs kildefiler, kildesøkestier og kompilatorflagg til ravac
 
 Resultatmappen inneholder `report/html/report.html`, `report/text/summary.txt`, en `.jtr` per test i `work/`, adapterens kallogg `calls.jsonl` og `summary.json`. Jtreg returnerer en feilkode når testsuiten har avvik.
 
-Den 3. desember 2026 kjørte jtreg 3 756 tester med ravac `0e53fbe`. 2 451 bestod, 963 fikk `Failed` og 342 fikk `Error`. Adapteren registrerte ravac-kall for 3 732 tester. 562 tester hadde avvik fra forventet diagnostikk, 333 stoppet med kommandolinjefeil og ni var merket `@ignore`. [Maskinlesbart resultat](openjdk-21-javac.json)
+Den 3. desember 2026 kjørte jtreg 3 756 tester med ravac `cb66a1a`. 2 468 bestod, 946 fikk `Failed` og 342 fikk `Error`. Adapteren registrerte ravac-kall for 3 732 tester. 552 tester hadde avvik fra forventet diagnostikk, 333 stoppet med kommandolinjefeil og ni var merket `@ignore`. [Maskinlesbart resultat](openjdk-21-javac.json)
+
+Alle de 2 451 som bestod med `0e53fbe`, bestod igjen. Seks ugyldige programmer som tidligere kompilerte, får nå forventet avslag. Ti tester får riktig diagnostikk, og ett gyldig program med `finally` kompilerer. Testene dekker blant annet flere unntakstyper i samme `catch`, implisitt ressurslukking og kontrollerte unntak i lambdauttrykk.
+
+En separat sammenligning med javac 21 ga samme diagnostikk for 123 kombinasjoner av `throw`, `catch`, `finally` og `throws`. For ytterligere 25 tilfeller var utfallet likt i alle, med ekstra feilmeldinger i to. Ravac rapporterte en følgefeil i en ugyldig `catch`-blokk og én ekstra unntakstype ved `throw e` etter en flertype-catch.
+
+Med `0e53fbe` bestod 2 451 tester, 963 fikk `Failed` og 342 fikk `Error`.
 
 Alle de 2 424 som bestod med `40eb137`, bestod igjen. Av de 27 nye hadde 16 tidligere kompilert uten forventet avslag, ti hadde avvik i diagnostikken og én hadde fått et feilaktig avslag. Endringene dekker blant annet tilgang ved overstyring, `static`, `final`, kontrollerte unntak og advarsler for generiske returtyper og unntak.
 
