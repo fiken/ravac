@@ -7068,6 +7068,33 @@ fn flat_map_infers_elements_across_lambda_return_paths() {
 }
 
 #[test]
+fn diamond_uses_function_results_before_chained_calls() {
+    let src = r#"package demo;
+        import java.util.function.*;
+        class Main {
+            record Lazy<T>(Supplier<T> source) { Lazy<T> self() { return this; } }
+            record Convert<R,A>(Function<A,R> fn, Supplier<A> source) {
+                R run() { return fn.apply(source.get()); }
+            }
+            static class Combined<T> {
+                Supplier<T> selected;
+                Combined(boolean left, Supplier<T> a, Supplier<T> b) { selected = left ? a : b; }
+                T value() { return selected.get(); }
+            }
+            static String name() { return "value"; }
+            public static void main(String[] args) {
+                System.out.println(new Lazy<>(() -> " text ").self().source().get().trim());
+                System.out.println(new Convert<>(s -> s.length(), Main::name).run().intValue());
+                System.out.println(new Combined<>(false, () -> 4, () -> 9L).value().longValue());
+            }
+        }"#;
+    assert_eq!(
+        compare_program("diamond-functional-arguments", src),
+        b"text\n5\n9\n"
+    );
+}
+
+#[test]
 fn diamond_infers_concrete_arguments_under_wildcard_targets() {
     let source = r#"package demo;
         import java.util.*;

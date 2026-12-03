@@ -447,7 +447,7 @@ pub(super) fn diamond_context(
         if !applicable {
             continue;
         }
-        let ty = diamond_from_arguments(ctx.classes, owner, None, ctor, &actual)?;
+        let ty = infer_diamond(ctx.classes, owner, None, ctor, &actual, Some((ctx, args)))?;
         if inferred.as_ref().is_some_and(|t| t != &ty) {
             return None;
         }
@@ -465,6 +465,17 @@ pub(super) fn diamond_from_arguments(
     ctor: &Method,
     actual: &[Type],
 ) -> Option<Type> {
+    infer_diamond(classes, owner, receiver, ctor, actual, None)
+}
+
+fn infer_diamond(
+    classes: &Classes<'_>,
+    owner: &Class,
+    receiver: Option<&Type>,
+    ctor: &Method,
+    actual: &[Type],
+    source: Option<(&Context<'_, '_>, &[Expr])>,
+) -> Option<Type> {
     let (formals, _) = formals(owner.signature.as_deref()?)?;
     let mut vars = match receiver {
         Some(t @ Type::Member(..)) => bindings(classes, owner, t).ok()?,
@@ -473,7 +484,7 @@ pub(super) fn diamond_from_arguments(
     for (name, _) in &formals {
         vars.remove(name);
     }
-    if let Some(mut rest) = ctor
+    if let Some(inputs) = ctor
         .binary_signature
         .as_deref()
         .and_then(|s| s.strip_prefix('('))
@@ -482,12 +493,16 @@ pub(super) fn diamond_from_arguments(
         for (name, bounds) in &formals {
             symbols.insert(name, inference_variable(name, bounds, &symbols));
         }
+        let mut rest = inputs;
         for arg in actual {
             let mut formal = rest;
             ty(&mut rest, &symbols)?;
             if *arg != Type::Null {
                 bind_argument(classes, &mut formal, arg, &mut vars);
             }
+        }
+        if let Some((ctx, args)) = source {
+            infer_constructor_callbacks(ctx, ctor, args, inputs, symbols, &mut vars)?;
         }
     }
     for (name, bounds) in &formals {
@@ -506,6 +521,51 @@ pub(super) fn diamond_from_arguments(
         Some(Type::Member(outer, _)) => Type::Member(outer.clone(), Box::new(inner)),
         _ => inner,
     })
+}
+
+fn infer_constructor_callbacks<'a>(
+    ctx: &Context<'_, '_>,
+    ctor: &Method,
+    args: &[Expr],
+    inputs: &str,
+    mut symbols: Bindings<'a>,
+    vars: &mut Bindings<'a>,
+) -> Option<()> {
+    let functional = |arg: &Expr| {
+        matches!(
+            arg,
+            Expr::Lambda(_) | Expr::MethodReference(..) | Expr::ArrayConstructor(_)
+        )
+    };
+    if !args.iter().any(functional) {
+        return Some(());
+    }
+    while vars.len() < symbols.len() {
+        symbols.extend(vars.clone());
+        let before = vars.len();
+        for (&name, marker) in &symbols {
+            if vars.contains_key(name) {
+                continue;
+            }
+            let mut rest = inputs;
+            let mut outputs = vec![];
+            for arg in args {
+                let formal = ty(&mut rest, &symbols)?;
+                if functional(arg)
+                    && let Some(output) = ctx.callback_result(ctor, arg, &formal, marker)
+                {
+                    outputs.push(output);
+                }
+            }
+            if let Some(output) = common_reference_type(ctx.classes, &outputs) {
+                vars.insert(name, output);
+            }
+        }
+        if vars.len() == before {
+            break;
+        }
+    }
+    Some(())
 }
 
 fn receiver_bindings<'a>(
