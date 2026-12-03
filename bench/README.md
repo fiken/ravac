@@ -63,7 +63,11 @@ Adapteren sender jtregs kildefiler, kildesøkestier og kompilatorflagg til ravac
 
 Resultatmappen inneholder `report/html/report.html`, `report/text/summary.txt`, en `.jtr` per test i `work/`, adapterens kallogg `calls.jsonl` og `summary.json`. Jtreg returnerer en feilkode når testsuiten har avvik.
 
-Den 3. desember 2026 kjørte jtreg 3 756 tester med ravac `0c32370`. 2 078 bestod, 1 178 fikk `Failed` og 500 fikk `Error`. Alle de 2 055 som bestod med `3ecc932`, bestod igjen. Adapteren registrerte ravac-kall for 3 732 tester. 703 tester hadde avvik fra forventet diagnostikk. 491 stoppet med kommandolinjefeil og ni var merket `@ignore`. [Maskinlesbart resultat](openjdk-21-javac.json)
+Den 3. desember 2026 kjørte jtreg 3 756 tester med ravac `8c54f26`. 2 125 bestod, 1 131 fikk `Failed` og 500 fikk `Error`. Adapteren registrerte ravac-kall for 3 732 tester. 657 tester hadde avvik fra forventet diagnostikk, 491 stoppet med kommandolinjefeil og ni var merket `@ignore`. [Maskinlesbart resultat](openjdk-21-javac.json)
+
+Alle de 2 078 som bestod med `0c32370`, bestod igjen. 47 flere negative tester bestod. Ravac avviser nå `hashCode()` som annotasjonselement. De øvrige 46 fikk forventet diagnostikk, blant annet alle 15 meldingene i `T6881115` om manglende og dupliserte verdier i nøstede annotasjoner. `DocumentedContainerAnno` og `InheritedContainerAnno` blir fortsatt godtatt selv om containerannotasjonen mangler henholdsvis `@Documented` og `@Inherited`.
+
+Med `0c32370` bestod 2 078 tester, 1 178 fikk `Failed` og 500 fikk `Error`. Alle de 2 055 som bestod med `3ecc932`, bestod igjen.
 
 De 23 nye som bestod, omfatter typeannotasjoner på cast, mottakere, ressurser og alternativer i `catch`. `TestNewCastArray` kjørte klassefilsjekken. `classfile/TypeCasts` fant fortsatt en ekstra annotasjon fordi ravac genererer bytekode for en gren med `if (false)`. To tester gikk fra `Failed` til `Error` da de kom videre til flaggene `-processor` og `-XDaccessInternalAPI`.
 
