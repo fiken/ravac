@@ -3839,6 +3839,53 @@ fn conditional_array_index_evaluates_receiver_once_before_index() {
 }
 
 #[test]
+fn covariant_arguments_contribute_lower_bounds_across_the_whole_call() {
+    let src = r#"package demo;
+        import java.util.*;
+        import java.util.stream.*;
+        class Main {
+            interface Item { String name(); }
+            record A(String name) implements Item {}
+            record B(String name) implements Item {}
+            static <T> T pick(Iterable<? extends T> first, Iterable<? extends T>... more) {
+                return more[more.length - 1].iterator().next();
+            }
+            static <T> void copy(List<T> into, List<? extends T> from) { into.addAll(from); }
+            static List<String> names(List<A> as, List<B> bs) {
+                return Stream.concat(as.stream(), bs.stream()).map(Item::name).toList();
+            }
+            public static void main(String[] args) {
+                A a = new A("a"); B b = new B("b");
+                System.out.println(names(List.of(a), List.of(b)));
+                System.out.println(Stream.concat(Stream.of(b), Stream.of(a)).map(Item::name).toList());
+                System.out.println(pick(List.of(a), List.of(b), List.of(a)).name());
+                List<Item> items = new ArrayList<>();
+                copy(items, List.of(b));
+                System.out.println(items.get(0).name());
+            }
+        }"#;
+    assert_eq!(
+        compare_program("covariant-arguments", src),
+        b"[a, b]\n[b, a]\na\nb\n"
+    );
+    let w = Workspace::new("invariant-destination");
+    let file = w.0.join("Main.java");
+    fs::write(&file, src.replace("List<Item> items", "List<A> items")).unwrap();
+    for mut cmd in [jdk("javac"), Command::new(env!("CARGO_BIN_EXE_ravac"))] {
+        assert!(
+            !cmd.arg("-d")
+                .arg(&w.0)
+                .arg(&file)
+                .output()
+                .unwrap()
+                .status
+                .success(),
+            "{cmd:?}"
+        );
+    }
+}
+
+#[test]
 fn standalone_generic_calls_resolve_unused_parameters_from_upper_bounds() {
     let src = r#"package demo;
         import java.util.*;

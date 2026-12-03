@@ -254,7 +254,16 @@ fn bind_result<'a>(
     target: &Type,
     vars: &mut Bindings<'a>,
     argument_classes: Option<&Classes<'_>>,
+    mut lower_bounds: Option<&mut Vec<(&'a str, Type)>>,
 ) -> Option<()> {
+    if let Some(bounds) = lower_bounds.as_mut()
+        && let Some((name, tail)) = sig.strip_prefix("+T").and_then(|s| s.split_once(';'))
+        && !vars.contains_key(name)
+    {
+        bounds.push((name, target.clone().read_type()));
+        *sig = tail;
+        return Some(());
+    }
     if let Some(classes) = argument_classes
         && sig.starts_with(['+', '-'])
     {
@@ -293,7 +302,7 @@ fn bind_result<'a>(
     };
     if let (Some(rest), Type::Array(element)) = (sig.strip_prefix('['), target) {
         *sig = rest;
-        return bind_result(sig, element, vars, argument_classes);
+        return bind_result(sig, element, vars, argument_classes, lower_bounds);
     }
     if let Some(rest) = sig.strip_prefix('T') {
         let (name, tail) = rest.split_once(';')?;
@@ -316,7 +325,13 @@ fn bind_result<'a>(
             .strip_prefix(name)?
             .strip_prefix('<')?;
         for arg in args {
-            bind_result(sig, arg, vars, argument_classes)?;
+            bind_result(
+                sig,
+                arg,
+                vars,
+                argument_classes,
+                lower_bounds.as_deref_mut(),
+            )?;
         }
         *sig = sig.strip_prefix(">;")?;
     } else {
@@ -348,7 +363,7 @@ pub(super) fn constructed_type(
     };
     let signature = projected.signature();
     let mut vars = Bindings::new();
-    if bind_result(&mut signature.as_str(), target, &mut vars, None).is_some()
+    if bind_result(&mut signature.as_str(), target, &mut vars, None, None).is_some()
         && let Some(inferred) = ty(&mut declared.signature().as_str(), &vars)
     {
         check_type(&inferred, classes)?;
@@ -502,6 +517,16 @@ fn bind_argument<'a>(
     arg: &Type,
     vars: &mut Bindings<'a>,
 ) -> Option<()> {
+    infer_argument(classes, sig, arg, vars, None)
+}
+
+fn infer_argument<'a>(
+    classes: &Classes<'_>,
+    sig: &mut &'a str,
+    arg: &Type,
+    vars: &mut Bindings<'a>,
+    lower: Option<&mut HashMap<&'a str, Vec<Type>>>,
+) -> Option<()> {
     let mut next = *sig;
     let projection = if let Some(formal) = next.strip_prefix('L')
         && let Some((owner, _)) = formal.split_once('<')
@@ -518,12 +543,19 @@ fn bind_argument<'a>(
         None
     };
     let mut inferred = vars.clone();
+    let mut bounds = Vec::new();
     bind_result(
         &mut next,
         projection.as_ref().or(boxed.as_ref()).unwrap_or(arg),
         &mut inferred,
         Some(classes),
+        lower.as_ref().map(|_| &mut bounds),
     )?;
+    if let Some(lower) = lower {
+        for (name, bound) in bounds {
+            lower.entry(name).or_default().push(bound);
+        }
+    }
     *sig = next;
     *vars = inferred;
     Some(())
@@ -745,13 +777,29 @@ pub(super) fn input_context(
         vars.remove(name);
         unresolved.insert(name, Type::Wildcard);
     }
+    let mut lower = HashMap::new();
     for input in prefix.get(hidden_parameters(owner, method)..)? {
-        if bind_argument(classes, &mut sig, input, &mut vars).is_none() {
+        if infer_argument(classes, &mut sig, input, &mut vars, Some(&mut lower)).is_none() {
             ty(&mut sig, &unresolved)?;
         }
     }
-    for (name, _) in parameters {
-        vars.entry(name).or_insert(Type::Wildcard);
+    let mut tail = sig;
+    ty(&mut tail, &unresolved)?;
+    let parameter = &sig[..sig.len() - tail.len()];
+    for (name, bounds) in parameters {
+        if vars.contains_key(name) {
+            continue;
+        }
+        let provisional = if let Some(types) = lower.get(name) {
+            if parameter.contains(&format!("+T{name};")) {
+                bounds.first().and_then(|s| ty(&mut &**s, &vars))
+            } else {
+                common_reference_type(classes, types)
+            }
+        } else {
+            None
+        };
+        vars.insert(name, provisional.unwrap_or(Type::Wildcard));
     }
     ty(&mut sig, &vars)
 }
@@ -874,7 +922,7 @@ pub(super) fn from_target(
                 && let Some(projected) = as_super(classes, &actual, supertype).ok()?
             {
                 let mut inferred = vars.clone();
-                if bind_result(&mut &**bound, &projected, &mut inferred, None).is_some() {
+                if bind_result(&mut &**bound, &projected, &mut inferred, None, None).is_some() {
                     vars = inferred;
                 }
             }
@@ -1160,8 +1208,39 @@ pub(super) fn from_arguments(
                 lower.entry(name).or_default().push(boxed);
             }
             rest = tail;
-        } else if bind_argument(classes, &mut rest, arg, &mut vars).is_none() {
+        } else if infer_argument(classes, &mut rest, arg, &mut vars, Some(&mut lower)).is_none() {
             ty(&mut rest, &vars)?;
+        }
+    }
+    let mut expanded = false;
+    if varargs {
+        let tail = &actual[fixed..];
+        let fixed_array = matches!(tail, [Type::Array(_)])
+            && infer_argument(classes, &mut rest, &tail[0], &mut vars, Some(&mut lower)).is_some();
+        if !fixed_array {
+            expanded = true;
+            let component = rest.strip_prefix('[')?;
+            if let Some(variable) = component
+                .strip_prefix('T')
+                .and_then(|s| s.strip_suffix(';'))
+                && formals.iter().any(|(name, _)| *name == variable)
+            {
+                for arg in tail.iter().filter(|t| **t != Type::Null) {
+                    lower.entry(variable).or_default().push(
+                        conversions::wrapper(arg)
+                            .map_or_else(|| arg.clone(), |(name, _)| Type::Object(name.into())),
+                    );
+                }
+            } else {
+                for arg in tail {
+                    let mut param = component;
+                    if infer_argument(classes, &mut param, arg, &mut vars, Some(&mut lower))
+                        .is_none()
+                    {
+                        ty(&mut param, &vars)?;
+                    }
+                }
+            }
         }
     }
     for (name, types) in lower {
@@ -1169,37 +1248,8 @@ pub(super) fn from_arguments(
             vars.insert(name, common_reference_type(classes, &types)?);
         }
     }
-    if varargs {
-        let tail = &actual[fixed..];
-        let fixed_array = matches!(tail, [Type::Array(_)])
-            && bind_argument(classes, &mut rest, &tail[0], &mut vars).is_some();
-        if !fixed_array {
-            let component = rest.strip_prefix('[')?;
-            if let Some(variable) = component
-                .strip_prefix('T')
-                .and_then(|s| s.strip_suffix(';'))
-                && formals.iter().any(|(name, _)| *name == variable)
-            {
-                let mut inputs: Vec<_> = vars.get(variable).into_iter().cloned().collect();
-                for arg in tail.iter().filter(|t| **t != Type::Null) {
-                    inputs.push(
-                        conversions::wrapper(arg)
-                            .map_or_else(|| arg.clone(), |(name, _)| Type::Object(name.into())),
-                    );
-                }
-                if !inputs.is_empty() {
-                    vars.insert(variable, common_reference_type(classes, &inputs)?);
-                }
-            } else {
-                for arg in tail {
-                    let mut param = component;
-                    if bind_argument(classes, &mut param, arg, &mut vars).is_none() {
-                        ty(&mut param, &vars)?;
-                    }
-                }
-            }
-            ty(&mut rest, &vars)?;
-        }
+    if expanded {
+        ty(&mut rest, &vars)?;
     }
     if !rest.is_empty() {
         return None;
