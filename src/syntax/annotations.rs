@@ -1,7 +1,34 @@
 use super::*;
 
 impl Parser<'_> {
-    fn annotation(&mut self, preceding: &[Annotation]) -> Result<Annotation> {
+    pub(super) fn variable_annotations(
+        &mut self,
+        items: &[Annotation],
+        name: &str,
+        kind: &'static str,
+        typed: bool,
+    ) {
+        self.checks
+            .variables
+            .extend(
+                items
+                    .iter()
+                    .filter(|a| a.type_use.is_none())
+                    .filter_map(|a| {
+                        Some(AnnotatedVariable {
+                            offset: a.offset?,
+                            name: name.into(),
+                            kind,
+                            typed,
+                        })
+                    }),
+            );
+    }
+    fn annotation(
+        &mut self,
+        preceding: &[Annotation],
+        target: Option<TypeTarget>,
+    ) -> Result<Annotation> {
         use crate::annotation::{ArgumentSite, UseSite};
         let offset = self.words[self.pos - 1].0;
         let mut name = self.name()?;
@@ -24,7 +51,9 @@ impl Parser<'_> {
                     None
                 };
                 let mut value_offset = self.words[self.pos].0;
-                let value = self.annotation_value_at(&mut value_offset)?;
+                let target_list = name == "java/lang/annotation/Target"
+                    && key.as_deref().is_none_or(|k| k == "value");
+                let value = self.annotation_value_at(&mut value_offset, target_list)?;
                 if !named {
                     offset = value_offset;
                 }
@@ -45,26 +74,43 @@ impl Parser<'_> {
         }
         self.checks.annotations.push(UseSite {
             offset,
+            group: preceding.first().and_then(|a| a.offset).unwrap_or(offset),
+            type_position: target.is_some(),
             repeated: preceding.iter().any(|a| a.name == name),
             name: name.clone(),
             arguments,
         });
         Ok(Annotation {
-            type_use: None,
+            offset: Some(offset),
+            type_use: target.map(|target| TypeUse {
+                target,
+                path: vec![],
+            }),
             from_component: false,
             name,
             values,
         })
     }
     fn annotation_value(&mut self) -> Result<Value> {
-        self.annotation_value_at(&mut 0)
+        self.annotation_value_at(&mut 0, false)
     }
-    fn annotation_value_at(&mut self, offset: &mut usize) -> Result<Value> {
+    fn annotation_value_at(&mut self, offset: &mut usize, target_list: bool) -> Result<Value> {
         *offset = self.words[self.pos].0;
         if self.take("{") {
             let mut values = vec![];
             while !self.take("}") {
-                values.push(self.annotation_value()?);
+                let mut site = 0;
+                let value = self.annotation_value_at(&mut site, false)?;
+                if target_list
+                    && let Value::Member(_, name) = &value
+                    && values
+                        .iter()
+                        .any(|other| matches!(other, Value::Member(_, n) if n == name))
+                {
+                    self.declaration_errors
+                        .push((site, DeclarationError::RepeatedAnnotationTarget));
+                }
+                values.push(value);
                 if self.take("}") {
                     break;
                 }
@@ -73,7 +119,7 @@ impl Parser<'_> {
             return Ok(Value::Array(values));
         }
         if self.take("@") {
-            return Ok(Value::Annotation(Box::new(self.annotation(&[])?)));
+            return Ok(Value::Annotation(Box::new(self.annotation(&[], None)?)));
         }
         let expr = self.expr_at(0, offset)?;
         if let Expr::Char(value) = expr {
@@ -97,9 +143,16 @@ impl Parser<'_> {
         Ok(annotations)
     }
     pub(super) fn extend_annotations(&mut self, annotations: &mut Vec<Annotation>) -> Result<()> {
+        self.read_annotations(annotations, None)
+    }
+    pub(super) fn read_annotations(
+        &mut self,
+        annotations: &mut Vec<Annotation>,
+        target: Option<TypeTarget>,
+    ) -> Result<()> {
         while self.peek() == "@" && !self.annotation_declaration() {
             self.pos += 1;
-            annotations.push(self.annotation(annotations)?);
+            annotations.push(self.annotation(annotations, target)?);
         }
         Ok(())
     }

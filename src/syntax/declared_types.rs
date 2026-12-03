@@ -180,13 +180,8 @@ impl Parser<'_> {
     }
 
     pub(super) fn type_annotations(&mut self, target: TypeTarget) -> Result<Vec<Annotation>> {
-        let mut items = self.annotations()?;
-        for a in &mut items {
-            a.type_use = Some(TypeUse {
-                target,
-                path: vec![],
-            });
-        }
+        let mut items = vec![];
+        self.read_annotations(&mut items, Some(target))?;
         Ok(items)
     }
 

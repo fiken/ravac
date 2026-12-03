@@ -378,9 +378,11 @@ fn compile_sources(
     }
     let classes = libraries.bind(&units)?;
     compile::check_inheritance(&units, &origins, &classes, draw_diagnostics, &mut report)?;
+    let sites = annotation::declaration_sites(&units, &origins, &source_checks);
     for (file, checks) in source_checks.iter().enumerate() {
         annotation::check_uses(
             &checks.annotations,
+            &sites[file],
             &classes,
             draw_diagnostics,
             |offset, msg| report(file, offset, msg),
@@ -391,7 +393,12 @@ fn compile_sources(
             })?;
         }
     }
+    drop(sites);
+    drop(source_checks);
     if !binary.discovering() {
+        annotation::check_containers(&units, &classes, draw_diagnostics, |unit, offset, msg| {
+            report(origins[unit], offset, msg)
+        })?;
         annotation::check_element_clashes(
             &units,
             &classes,

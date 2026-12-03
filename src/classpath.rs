@@ -887,6 +887,11 @@ fn annotation_definition(
 
     for _ in 0..r.u2()? {
         let name = text(pool, r.u2()?)?;
+        match name.as_ref() {
+            "Ljava/lang/annotation/Documented;" => definition.documented = true,
+            "Ljava/lang/annotation/Inherited;" => definition.inherited = true,
+            _ => {}
+        }
         for _ in 0..r.u2()? {
             let key = text(pool, r.u2()?)?;
             if name == "Ljava/lang/annotation/Retention;" && key == "value" {
@@ -1007,6 +1012,7 @@ fn decode(bytes: &[u8], expected: &str) -> Result<Class> {
                     for _ in 0..r.u2()? {
                         if text(&pool, r.u2()?)? == "Ljava/lang/SafeVarargs;" {
                             annotations.push(crate::annotation::Annotation {
+                                offset: None,
                                 name: "java/lang/SafeVarargs".into(),
                                 values: vec![],
                                 type_use: None,

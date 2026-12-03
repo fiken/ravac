@@ -1256,6 +1256,103 @@ fn annotation_arguments_are_checked_against_source_and_binary_declarations() {
 }
 
 #[test]
+fn repeated_annotations_with_default_targets_survive_on_type_parameters() {
+    let output = compare_program(
+        "repeatable-type-parameters",
+        r#"package demo;
+        import java.lang.annotation.*;
+        @Retention(RetentionPolicy.RUNTIME) @Repeatable(Tags.class)
+        @interface Tag { int value(); }
+        @Retention(RetentionPolicy.RUNTIME) @interface Tags { Tag[] value(); }
+        class Main<@Tag(1) @Tag(2) T> {
+            static <@Tag(3) U> void test() {}
+            public static void main(String[] args) throws Exception {
+                Tag[] tags = Main.class.getTypeParameters()[0].getAnnotationsByType(Tag.class);
+                System.out.println(tags[0].value() + tags[1].value());
+                System.out.println(Main.class.getDeclaredMethod("test").getTypeParameters()[0].getAnnotation(Tag.class).value());
+            }
+        }"#,
+    );
+    assert_eq!(output, b"3\n3\n");
+}
+
+#[test]
+fn repeatable_containers_from_classpath_match_javac() {
+    let w = Workspace::new("repeatable-container-metadata");
+    let tag = w.0.join("Tag.java");
+    let container = w.0.join("Tags.java");
+    let library = w.0.join("lib");
+    fs::create_dir(&library).unwrap();
+    let imports =
+        "import java.lang.annotation.*; import static java.lang.annotation.ElementType.*;";
+    for (valid, metadata, elements) in [
+        (
+            true,
+            "@Inherited @Documented @Retention(RetentionPolicy.RUNTIME) @Target(TYPE)",
+            "Tag[] value();",
+        ),
+        (
+            false,
+            "@Documented @Retention(RetentionPolicy.RUNTIME) @Target(TYPE)",
+            "Tag[] value();",
+        ),
+        (
+            false,
+            "@Inherited @Retention(RetentionPolicy.RUNTIME) @Target(TYPE)",
+            "Tag[] value();",
+        ),
+        (
+            false,
+            "@Inherited @Documented @Target(TYPE)",
+            "Tag[] value();",
+        ),
+        (
+            false,
+            "@Inherited @Documented @Retention(RetentionPolicy.RUNTIME) @Target(FIELD)",
+            "Tag[] value();",
+        ),
+        (false, "", "int[] value();"),
+    ] {
+        fs::write(&tag, "@interface Tag {}").unwrap();
+        fs::write(
+            &container,
+            format!("{imports}\n{metadata} @interface Tags {{ {elements} }}"),
+        )
+        .unwrap();
+        success(
+            jdk("javac")
+                .args(["--release", "21", "-d"])
+                .arg(&library)
+                .arg(&tag)
+                .arg(&container),
+        );
+        fs::write(&tag, format!("{imports}\n@Documented @Inherited @Retention(RetentionPolicy.RUNTIME) @Target(TYPE_USE)\n@Repeatable(Tags.class) @interface Tag {{}}")).unwrap();
+        let mut results = Vec::new();
+        for (name, mut compiler) in [
+            ("jdk", jdk("javac")),
+            ("ravac", Command::new(env!("CARGO_BIN_EXE_ravac"))),
+        ] {
+            let out = w.0.join(name);
+            fs::create_dir_all(&out).unwrap();
+            let result = compiler
+                .args(["--release", "21", "-XDrawDiagnostics", "-cp"])
+                .arg(&library)
+                .arg("-d")
+                .arg(out)
+                .arg(&tag)
+                .output()
+                .unwrap();
+            results.push((
+                result.status.success(),
+                String::from_utf8(result.stderr).unwrap(),
+            ));
+        }
+        assert_eq!(results[0].0, valid);
+        assert_eq!(results[0], results[1], "{metadata} {elements}");
+    }
+}
+
+#[test]
 fn repeatable_annotations_round_trip_across_source_and_classpath() {
     let w = Workspace::new("repeatable-annotations");
     let tags = w.0.join("Tag.java");

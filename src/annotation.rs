@@ -1,7 +1,12 @@
 use std::collections::HashMap;
+mod repeatable;
+mod targets;
+pub use repeatable::check_containers;
+pub use targets::declaration_sites;
 
 #[derive(Clone)]
 pub struct Annotation {
+    pub offset: Option<usize>,
     pub type_use: Option<TypeUse>,
     pub from_component: bool,
     pub name: String,
@@ -10,6 +15,8 @@ pub struct Annotation {
 
 pub struct UseSite {
     pub offset: usize,
+    pub group: usize,
+    pub type_position: bool,
     pub name: String,
     pub repeated: bool,
     pub arguments: Vec<ArgumentSite>,
@@ -30,11 +37,18 @@ impl UseSite {
 
 pub fn check_uses(
     uses: &[UseSite],
+    sites: &HashMap<usize, targets::Site<'_>>,
     classes: &crate::classpath::Classes<'_>,
     raw: bool,
     mut report: impl FnMut(usize, String),
 ) -> crate::syntax::Result<()> {
     let mut validation = Vec::new();
+    let mut reported = std::collections::HashSet::new();
+    let mut emit = |offset, message| {
+        if reported.insert(offset) {
+            report(offset, message);
+        }
+    };
     for site in uses {
         let Some(class) = classes.find(&site.name)? else {
             continue;
@@ -45,7 +59,7 @@ pub fn check_uses(
         let name = || classes.qualified_name(&site.name);
         for (i, arg) in site.arguments.iter().enumerate() {
             let Some(key) = site.key(arg) else {
-                report(
+                emit(
                     arg.offset,
                     if raw {
                         "compiler.err.annotation.value.must.be.name.value"
@@ -58,7 +72,7 @@ pub fn check_uses(
             };
             if !def.elements.contains_key(key) {
                 let name = name();
-                report(
+                emit(
                     arg.offset,
                     if raw {
                         format!(
@@ -80,16 +94,10 @@ pub fn check_uses(
                 ));
             }
         }
-        if site.repeated && def.container.is_none() {
-            let name = name();
-            report(
-                site.offset,
-                if raw {
-                    format!("compiler.err.duplicate.annotation.missing.container: {name}")
-                } else {
-                    format!("@{name} is not repeatable")
-                },
-            );
+        if let Some(placement) = targets::placement(site, sites)
+            && let Some(error) = placement.check(def, &site.name, false, raw, classes)
+        {
+            validation.push((site.offset, error));
         }
         let missing: Vec<_> = class
             .methods
@@ -116,8 +124,9 @@ pub fn check_uses(
             ));
         }
     }
+    repeatable::check_groups(uses, sites, classes, raw, &mut emit)?;
     for (offset, message) in validation {
-        report(offset, message);
+        emit(offset, message);
     }
     Ok(())
 }
@@ -175,7 +184,7 @@ impl From<crate::constant::Constant> for Value {
     }
 }
 
-#[derive(Default, PartialEq, Eq, Clone, Copy)]
+#[derive(Default, PartialEq, Eq, PartialOrd, Ord, Clone, Copy)]
 pub enum Retention {
     Source,
     #[default]
@@ -185,6 +194,9 @@ pub enum Retention {
 
 #[derive(Default)]
 pub struct Definition {
+    pub repeatable_offset: Option<usize>,
+    pub documented: bool,
+    pub inherited: bool,
     pub retention: Retention,
     pub container: Option<String>,
     pub targets: Option<std::collections::HashSet<String>>,
@@ -207,6 +219,12 @@ impl Definition {
     pub fn from_annotations(items: &[Annotation]) -> crate::syntax::Result<Self> {
         let mut def = Self::default();
         for a in items {
+            match a.name.as_str() {
+                "java/lang/annotation/Repeatable" => def.repeatable_offset = a.offset,
+                "java/lang/annotation/Documented" => def.documented = true,
+                "java/lang/annotation/Inherited" => def.inherited = true,
+                _ => {}
+            }
             let Some((_, value)) = a.values.iter().find(|(name, _)| name == "value") else {
                 continue;
             };
@@ -238,9 +256,7 @@ impl Definition {
                         let Value::Member(_, kind) = target else {
                             return Err("invalid @Target".into());
                         };
-                        if !targets.insert(kind.clone()) {
-                            return Err(format!("duplicate @Target {kind}"));
-                        }
+                        targets.insert(kind.clone());
                     }
                     def.targets = Some(targets);
                 }

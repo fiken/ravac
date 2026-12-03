@@ -161,6 +161,7 @@ fn collect(
                 .map(|a| Value::Annotation(Box::new(a.clone())))
                 .collect();
             container = Annotation {
+                offset: item.offset,
                 name: name.clone(),
                 values: vec![("value".into(), Value::Array(values))],
                 type_use: item.type_use.clone(),
@@ -187,7 +188,7 @@ fn collect(
         let targets = def.targets.as_ref();
         if let Some(position) = &a.type_use {
             let parameter = matches!(position.target, TypeTarget::Parameter { .. });
-            if !targets.is_some_and(|set| {
+            if !targets.map_or(parameter && classes.release >= 14, |set| {
                 set.contains("TYPE_USE") || (parameter && set.contains("TYPE_PARAMETER"))
             }) {
                 return Err(format!("@{} does not apply at this type position", a.name));

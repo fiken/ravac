@@ -13,6 +13,7 @@ pub enum DeclarationError {
     AnnotationParameters,
     AnnotationTypeParameters,
     AnnotationThrows,
+    RepeatedAnnotationTarget,
     Java21(&'static str, u8),
     CyclicBound(String),
     RepeatedInterface,
@@ -24,6 +25,10 @@ pub enum DeclarationError {
 impl DeclarationError {
     pub fn message(&self, raw: bool) -> String {
         match (self, raw) {
+            (Self::RepeatedAnnotationTarget, true) => {
+                "compiler.err.repeated.annotation.target".into()
+            }
+            (Self::RepeatedAnnotationTarget, false) => "duplicate annotation target".into(),
             (Self::AnnotationMemberType, true) => {
                 "compiler.err.invalid.annotation.member.type".into()
             }

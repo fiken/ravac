@@ -1116,6 +1116,14 @@ fn tokens(source: &str) -> Result<Vec<(usize, &str)>> {
 pub struct SourceChecks {
     pub intersections: Vec<(usize, Vec<Type>)>,
     pub annotations: Vec<crate::annotation::UseSite>,
+    pub variables: Vec<AnnotatedVariable>,
+}
+
+pub struct AnnotatedVariable {
+    pub offset: usize,
+    pub name: String,
+    pub kind: &'static str,
+    pub typed: bool,
 }
 
 struct Parser<'a> {
@@ -2775,6 +2783,7 @@ impl<'a> Parser<'a> {
                 }
                 let readonly = explicit_final || alternatives.len() > 1;
                 let name = self.binding_name()?;
+                self.variable_annotations(&alternatives[0].annotations, &name, "PARAMETER", true);
                 self.need(")")?;
                 self.catch_writes.push((name.clone(), false));
                 let body = self.block()?;
@@ -2929,9 +2938,11 @@ impl<'a> Parser<'a> {
         };
         self.warnings
             .scope(&annotations, type_start..self.words[self.pos].0);
+        let name = self.binding_name()?;
+        self.variable_annotations(&annotations, &name, "LOCAL_VARIABLE", ty.is_some());
         Ok(Some(LocalDecl {
             annotations,
-            name: self.binding_name()?,
+            name,
             ty,
             readonly,
         }))
