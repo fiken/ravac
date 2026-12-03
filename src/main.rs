@@ -106,8 +106,9 @@ fn run() -> Result<()> {
     let mut units = vec![];
     let mut origins = vec![];
     let mut errors = Vec::new();
+    let index_local = |class: &Class| libraries.index_local_parents(class);
     for (source, path) in sources.into_iter().zip(&inputs) {
-        match source.parse(&lookup).and_then(|group| {
+        match source.parse(&lookup, &index_local).and_then(|group| {
             for top in group.iter().filter(|c| c.enclosing.is_none()) {
                 check_filename(path, top)?;
             }

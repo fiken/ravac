@@ -5029,6 +5029,10 @@ fn inherited_member_types_keep_the_declaring_binary_name() {
         r#"package api;
         public class Base { protected static class Entry {
             public static class Key { public static int value() { return 42; } }
+        }
+        public interface Handler {
+            class Result { public static Result make() { return new Result(); } }
+            Result read();
         } }"#,
     )
     .unwrap();
@@ -5039,11 +5043,25 @@ fn inherited_member_types_keep_the_declaring_binary_name() {
         interface Root { class Marker {} }
         interface Left extends Root {} interface Right extends Root {}
         class Main extends Middle implements Left, Right {
+            static class Result {}
+            static api.Base.Handler anonymous() {
+                return new api.Base.Handler() {
+                    @Override public Result read() { return Result.make(); }
+                };
+            }
+            static api.Base.Handler local() {
+                class Local implements api.Base.Handler {
+                    public Result read() { return new Result(); }
+                }
+                return new Local();
+            }
             static Entry.Key key() { return new Entry.Key(); }
             public static void main(String[] args) {
                 System.out.println(Middle.Entry.Key.value());
                 System.out.println(key().getClass().getName());
                 System.out.println(Marker.class.getName());
+                System.out.println(anonymous().read().getClass().getName());
+                System.out.println(local().read().getClass().getName());
             }
         }"#,
     )
@@ -5070,7 +5088,7 @@ fn inherited_member_types_keep_the_declaring_binary_name() {
         success(&mut cmd);
         assert_eq!(
             execute(&out).stdout,
-            b"42\napi.Base$Entry$Key\ndemo.Root$Marker\n"
+            b"42\napi.Base$Entry$Key\ndemo.Root$Marker\napi.Base$Handler$Result\napi.Base$Handler$Result\n"
         );
     }
 }

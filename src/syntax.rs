@@ -965,6 +965,7 @@ struct Parser<'a> {
     lambda_names: Vec<HashSet<String>>,
     catch_writes: Vec<(String, bool)>,
     lookup: &'a Lookup<'a>,
+    index_local: &'a dyn Fn(&Class),
     words: &'a [(usize, &'a str)],
     pos: usize,
     package: String,
@@ -1063,7 +1064,7 @@ impl<'a> Source<'a> {
         declarations
     }
 
-    fn parser<'b>(&'b self, lookup: &'b Lookup<'b>) -> Parser<'b> {
+    fn parser<'b>(&'b self, lookup: &'b Lookup<'b>, index_local: &'b dyn Fn(&Class)) -> Parser<'b> {
         Parser {
             generic_owners: vec![],
             has_assertion: false,
@@ -1072,6 +1073,7 @@ impl<'a> Source<'a> {
             type_variables: HashMap::new(),
             lambda_names: vec![],
             catch_writes: vec![],
+            index_local,
             words: &self.words,
             lookup,
             pos: 0,
@@ -1086,7 +1088,7 @@ impl<'a> Source<'a> {
         lookup: &Lookup<'_>,
         headers: &mut HashMap<String, Class>,
     ) {
-        let mut parser = self.parser(lookup);
+        let mut parser = self.parser(lookup, &|_| {});
         if parser.import_declarations().is_err() {
             return;
         }
@@ -1105,9 +1107,9 @@ impl<'a> Source<'a> {
         }
     }
 
-    pub fn parse(&self, lookup: &Lookup<'_>) -> Result<Vec<Class>> {
+    pub fn parse(&self, lookup: &Lookup<'_>, index_local: &dyn Fn(&Class)) -> Result<Vec<Class>> {
         let source = self.text;
-        let mut parser = self.parser(lookup);
+        let mut parser = self.parser(lookup, index_local);
         parser.compilation_unit().map_err(|msg| {
             let offset = parser.words[parser.pos].0;
             let line = source[..offset].bytes().filter(|&b| b == b'\n').count() + 1;
@@ -1596,6 +1598,9 @@ impl<'a> Parser<'a> {
     }
 
     fn members(&mut self, mut class: Class, simple: &str) -> Result<Class> {
+        if class.local.is_some() || class.anonymous.is_some() {
+            (self.index_local)(&class);
+        }
         let mut declared = class.declaration_type();
         if let Some(outer) = class.outer_instance()
             && let Some(parent) = self.generic_owners.last()
@@ -2672,6 +2677,9 @@ impl<'a> Parser<'a> {
                         _ => Default::default(),
                     };
                     let enclosing_method = self.enclosing_method.take();
+                    let variables = self.type_variables.clone();
+                    let imports = self.imports.clone();
+                    self.imports.lexical_owners.push(nested.clone());
                     let class = Class {
                         initializer_blocks: vec![],
                         protected_calls: Default::default(),
@@ -2702,9 +2710,6 @@ impl<'a> Parser<'a> {
                         fields: vec![],
                         methods: vec![],
                     };
-                    let variables = self.type_variables.clone();
-                    let imports = self.imports.clone();
-                    self.imports.lexical_owners.push(nested.clone());
                     let class = self.members(class, "<anonymous>")?;
                     self.imports = imports;
                     self.type_variables = variables;

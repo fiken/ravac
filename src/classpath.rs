@@ -59,6 +59,7 @@ struct SourceHeader {
 
 pub struct Classes<'a> {
     headers: HashMap<String, SourceHeader>,
+    local_parents: FrozenMap<String, Box<[String]>>,
     source: HashMap<&'a str, &'a Class>,
     missing: RefCell<HashSet<String>>,
     loaded: FrozenMap<String, Box<Class>>,
@@ -76,6 +77,7 @@ impl<'a> Classes<'a> {
             .collect();
         Self {
             headers: HashMap::new(),
+            local_parents: FrozenMap::new(),
             source: HashMap::new(),
             missing: RefCell::new(HashSet::new()),
             loaded: FrozenMap::new(),
@@ -99,6 +101,16 @@ impl<'a> Classes<'a> {
                     .insert(simple.into(), (decl.name.clone(), decl.flags));
             }
         }
+    }
+
+    pub fn index_local_parents(&self, class: &Class) {
+        let parents = class
+            .parent
+            .iter()
+            .chain(&class.interfaces)
+            .cloned()
+            .collect();
+        self.local_parents.insert(class.name.clone(), parents);
     }
 
     pub fn member_type(&self, owner: &str, name: &str) -> Result<Option<String>> {
@@ -132,6 +144,9 @@ impl<'a> Classes<'a> {
                 .map(String::as_str)
                 .collect();
             header.members.get(name).map(|(n, f)| (n.as_str(), *f))
+        } else if let Some(local) = self.local_parents.get(owner) {
+            parents = local.iter().map(String::as_str).collect();
+            None
         } else if let Some(class) = self.find(owner)? {
             parents = class
                 .parent
@@ -195,6 +210,7 @@ impl<'a> Classes<'a> {
         for h in self.headers.values_mut() {
             h.class.take();
         }
+        self.local_parents = FrozenMap::new();
         self.source = source;
         Ok(self)
     }
