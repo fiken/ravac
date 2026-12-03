@@ -30,6 +30,16 @@ impl SelectedCall<'_, '_> {
 }
 
 impl Candidate<'_> {
+    fn functional_parameter(&self, index: usize) -> Option<&Type> {
+        if let Some((Type::Array(element), fixed)) = self.params.split_last()
+            && self.flags & VARARGS != 0
+            && index >= fixed.len()
+        {
+            return Some(element);
+        }
+        self.params.get(index)
+    }
+
     pub(super) fn parameters_for(&self, arity: usize, expand: bool) -> Result<Option<Vec<Type>>> {
         if !expand {
             return Ok((self.params.len() == arity).then(|| self.params.clone()));
@@ -279,11 +289,12 @@ impl<'a> Context<'a, '_> {
                 Expr::MethodReference(..) | Expr::ArrayConstructor(_) | Expr::Lambda(_)
             ) {
                 for method in methods.iter_mut() {
+                    let param_index = index.min(method.params.len().saturating_sub(1));
                     if !method.explicit
                         && method
                             .params
-                            .get(index)
-                            .is_some_and(|param| *param == method.method.params[index].1)
+                            .get(param_index)
+                            .is_some_and(|param| *param == method.method.params[param_index].1)
                         && let Some(target) = generics::argument_context(
                             self,
                             method,
@@ -292,11 +303,11 @@ impl<'a> Context<'a, '_> {
                             &args[index..],
                         )
                     {
-                        method.params[index] = target;
+                        method.params[param_index] = target;
                     }
                 }
                 let mut targets = Vec::new();
-                for param in methods.iter().filter_map(|m| m.params.get(index)) {
+                for param in methods.iter().filter_map(|m| m.functional_parameter(index)) {
                     let Ok(interface) = self.object(param.clone()) else {
                         continue;
                     };
@@ -320,10 +331,13 @@ impl<'a> Context<'a, '_> {
                 }
                 if targets.len() > 1 {
                     let mut applicable = Vec::new();
-                    for m in methods
-                        .iter()
-                        .filter(|m| m.params.get(index).is_some_and(|p| targets.contains(&p)))
-                    {
+                    for m in methods.iter() {
+                        let Some(target) = m
+                            .functional_parameter(index)
+                            .filter(|p| targets.contains(p))
+                        else {
+                            continue;
+                        };
                         let mut candidate = m.clone();
                         let mut pool = Pool::default();
                         let mut probe = self.type_probe(&mut pool);
@@ -340,7 +354,7 @@ impl<'a> Context<'a, '_> {
                             } else {
                                 u8::from(!self.compatible(&call.actual, &params, false)?)
                             };
-                            applicable.push((&m.params[index], params, phase));
+                            applicable.push((target, params, phase));
                         }
                     }
                     if let Some(first) = applicable.iter().map(|(_, _, phase)| *phase).min() {

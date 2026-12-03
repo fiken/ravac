@@ -637,9 +637,32 @@ pub(super) fn argument_context(
     for (name, _) in &formals {
         vars.remove(name);
     }
-    for input in prefix.get(hidden_parameters(method.owner, method)..)? {
+    let fixed = method.params.len() - usize::from(method.flags & VARARGS != 0);
+    let expanded = method.flags & VARARGS != 0
+        && prefix.len() >= fixed
+        && matches!(
+            arg,
+            Expr::Lambda(_) | Expr::MethodReference(..) | Expr::ArrayConstructor(_)
+        );
+    let fixed_prefix = if expanded { &prefix[..fixed] } else { prefix };
+    for input in fixed_prefix.get(hidden_parameters(method.owner, method)..)? {
         if bind_argument(ctx.classes, &mut inputs, input, &mut vars).is_none() {
             ty(&mut inputs, &vars)?;
+        }
+    }
+    if expanded {
+        inputs = inputs.strip_prefix('[')?;
+        for input in &prefix[fixed..] {
+            bind_argument(ctx.classes, &mut &*inputs, input, &mut vars)?;
+        }
+        for argument in &args[1..] {
+            if !matches!(
+                argument,
+                Expr::Lambda(_) | Expr::MethodReference(..) | Expr::ArrayConstructor(_)
+            ) && let Ok(input) = ctx.type_probe(&mut Pool::default()).expr(argument)
+            {
+                bind_argument(ctx.classes, &mut &*inputs, &input, &mut vars);
+            }
         }
     }
     let mut missing = vec![];
@@ -690,13 +713,21 @@ pub(super) fn argument_context(
     for (name, marker) in missing {
         let parameter = ty(&mut &*inputs, &vars)?;
         if parameter.signature().contains(&marker.signature()) {
-            let inferred = ctx
-                .callback_result(method, arg, &parameter, &marker)
-                .or_else(|| callback_exception_bound(ctx, inputs, args, &vars, &marker))?;
+            let inferred = if expanded {
+                let outputs: Vec<_> = args
+                    .iter()
+                    .filter_map(|a| ctx.callback_result(method, a, &parameter, &marker))
+                    .collect();
+                common_reference_type(ctx.classes, &outputs)
+            } else {
+                ctx.callback_result(method, arg, &parameter, &marker)
+            }
+            .or_else(|| callback_exception_bound(ctx, inputs, args, &vars, &marker))?;
             vars.insert(name, inferred);
         }
     }
-    ty(&mut inputs, &vars)
+    let target = ty(&mut inputs, &vars)?;
+    Some(if expanded { target.array_of(1) } else { target })
 }
 
 pub(super) fn input_context(

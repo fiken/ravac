@@ -3839,6 +3839,36 @@ fn conditional_array_index_evaluates_receiver_once_before_index() {
 }
 
 #[test]
+fn functional_varargs_infer_element_types_and_prefer_fixed_arity() {
+    let src = r#"package demo;
+        import java.util.function.*;
+        class Main {
+            static <T> int count(T item, Predicate<? super T>... tests) {
+                int count = 0;
+                for (Predicate<? super T> test : tests) if (test.test(item)) count++;
+                return count;
+            }
+            static <T> T first(Supplier<T>... suppliers) { return suppliers[0].get(); }
+            static String pick(Runnable r) { return "fixed"; }
+            static String pick(Supplier<String>... ss) { return "varargs"; }
+            static String text() { return "ok"; }
+            public static void main(String[] args) {
+                System.out.println(count("test", String::isEmpty, s -> s.length() > 3));
+                System.out.println(pick(() -> text()));
+                System.out.println(pick(Main::text, Main::text));
+                System.out.println(first(() -> "abc", Main::text).length());
+                System.out.println(first(() -> Integer.valueOf(2), () -> Long.valueOf(3)).longValue());
+                Supplier<CharSequence> chars = () -> "abc";
+                System.out.println(first(chars, () -> "x").length() + first(() -> "y", chars).length());
+            }
+        }"#;
+    assert_eq!(
+        compare_program("functional-varargs", src),
+        b"1\nfixed\nvarargs\n3\n2\n4\n"
+    );
+}
+
+#[test]
 fn nested_varargs_infer_array_elements_before_typing_lambda() {
     let src = r#"package demo;
         import java.util.*;
