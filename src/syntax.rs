@@ -523,6 +523,20 @@ pub enum Expr {
 }
 
 impl Expr {
+    pub fn any_binding(&self, outcome: bool, matches: &impl Fn(&str) -> bool) -> bool {
+        match self {
+            Self::InstanceOf(_, _, Some(name)) => outcome && matches(name),
+            Self::Not(value) => value.any_binding(!outcome, matches),
+            Self::And(a, b) if outcome => {
+                a.any_binding(true, matches) || b.any_binding(true, matches)
+            }
+            Self::Or(a, b) if !outcome => {
+                a.any_binding(false, matches) || b.any_binding(false, matches)
+            }
+            _ => false,
+        }
+    }
+
     pub fn branches(&self) -> bool {
         match self {
             Self::Switch(_)

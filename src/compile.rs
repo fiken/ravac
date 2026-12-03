@@ -564,7 +564,9 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         let scope = self.locals.len();
         let slot = self.local_slots();
-        let otherwise = self.condition_with_binding(condition)?;
+        let reverse = condition.any_binding(false, &|_| true);
+        let (yes, no) = if reverse { (no, yes) } else { (yes, no) };
+        let otherwise = self.condition_jumps(condition, reverse)?;
         let before = self.finals.clone();
         let left = if let Some(target) = target {
             self.target_expr(yes, target)?
@@ -1354,10 +1356,12 @@ impl<'a, 'p> Context<'a, 'p> {
             Expr::Compound(place, op, rhs) => self.compound(place, *op, rhs),
             Expr::Increment(place, up, prefix) => self.increment(place, *up, *prefix),
             Expr::Assign(lhs, rhs) => self.assignment(lhs, rhs, true),
-            Expr::InstanceOf(_, _, Some(_)) => {
-                Err("pattern binding requires an if or conditional expression".into())
-            }
-            Expr::InstanceOf(value, ty, None) => {
+            Expr::InstanceOf(value, ty, binding) => {
+                if let Some(name) = binding
+                    && (self.slot(name).is_some() || self.forbidden_locals.contains(name))
+                {
+                    return Err(format!("duplicate local '{name}'"));
+                }
                 if !self.expr(value)?.reference() {
                     return Err("instanceof requires a reference".into());
                 }
@@ -1802,15 +1806,7 @@ impl<'a, 'p> Context<'a, 'p> {
         self.finish_break_target(true)?;
         Ok(())
     }
-    fn condition_with_binding(&mut self, condition: &Expr) -> Result<Vec<usize>> {
-        if let Expr::And(left, right) = condition {
-            let mut exits = self.condition_with_binding(left)?;
-            exits.extend(self.condition_with_binding(right)?);
-            return Ok(exits);
-        }
-        let Expr::InstanceOf(value, ty, Some(name)) = condition else {
-            return self.condition_jumps(condition, false);
-        };
+    fn pattern_jump(&mut self, value: &Expr, ty: &Type, name: &str) -> Result<usize> {
         let Some(class) = ty.class_name().filter(|_| ty.reifiable()) else {
             return Err("pattern requires a reifiable reference type".into());
         };
@@ -1827,21 +1823,31 @@ impl<'a, 'p> Context<'a, 'p> {
         self.checkcast(ty)?;
         self.declare(name, ty)?;
         self.code.store(slot, ty)?;
-        Ok(vec![no])
+        Ok(no)
     }
     fn condition_jumps(&mut self, expr: &Expr, when_true: bool) -> Result<Vec<usize>> {
         match expr {
+            Expr::InstanceOf(value, ty, Some(name)) if !when_true => {
+                Ok(vec![self.pattern_jump(value, ty, name)?])
+            }
             Expr::Not(value) => self.condition_jumps(value, !when_true),
             Expr::And(a, b) | Expr::Or(a, b) => {
+                let scope = self.locals.len();
                 let short_value = matches!(expr, Expr::Or(..));
+                if a.any_binding(short_value, &|name| {
+                    b.any_binding(short_value, &|other| name == other)
+                }) {
+                    return Err("duplicate pattern binding on short-circuit paths".into());
+                }
                 let mut first = self.condition_jumps(a, short_value)?;
                 let unassigned = self.finals.unassigned.clone();
                 let second = self.condition_jumps(b, when_true)?;
-                self.finals.unassigned = unassigned;
                 if short_value == when_true {
                     first.extend(second);
                     Ok(first)
                 } else {
+                    self.finals.unassigned = unassigned;
+                    self.locals.truncate(scope);
                     self.land_all(first)?;
                     Ok(second)
                 }
@@ -2308,6 +2314,7 @@ impl<'a, 'p> Context<'a, 'p> {
             }
             Stmt::Block(body) => return self.block(body),
             Stmt::Loop(condition, body, updates) => {
+                let scope = self.locals.len();
                 let head = self
                     .code
                     .mark(self.locals.iter().map(|(_, t)| t.clone()).collect());
@@ -2322,16 +2329,15 @@ impl<'a, 'p> Context<'a, 'p> {
                     self.code.patch_jump(back, head)?;
                 }
                 self.conditional = before;
+                self.locals.truncate(scope);
                 self.land_all(end)?;
                 return self.finish_break_target(condition.is_some());
             }
             Stmt::If(condition, yes, no) => {
                 let scope = self.locals.len();
-                let (condition, yes, no) = match condition {
-                    Expr::Not(inner) => (inner.as_ref(), no, yes),
-                    other => (other, yes, no),
-                };
-                let otherwise = self.condition_with_binding(condition)?;
+                let reverse = condition.any_binding(false, &|_| true);
+                let (yes, no) = if reverse { (no, yes) } else { (yes, no) };
+                let otherwise = self.condition_jumps(condition, reverse)?;
                 let before = self.finals.clone();
                 let yes_continues = self.block(yes)?;
                 let bindings = self.locals.split_off(scope);

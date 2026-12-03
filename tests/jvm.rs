@@ -3768,3 +3768,62 @@ fn primitive_targets_infer_boxed_results_after_argument_constraints() {
         b"7.0\n4\n12\nmissing\nnull\n"
     );
 }
+
+#[test]
+fn short_circuit_patterns_follow_the_evaluated_branch() {
+    let source = r#"package demo;
+        class Main {
+            static int calls;
+            static Object next(Object x) { calls++; return x; }
+            static boolean matches(Object x, boolean skip) {
+                return skip || (next(x) instanceof String s && s.length() > 1 && s.startsWith("a"));
+            }
+            static int guarded(Object x) {
+                if (!(next(x) instanceof String s) || s.isEmpty()) return 0;
+                return s.length();
+            }
+            static int last(Object x) {
+                return !(x instanceof String s) || s.isEmpty() ? -1 : s.length();
+            }
+            static int loop(Object x) {
+                int n = 0;
+                while (x instanceof String s && !s.isEmpty()) {
+                    n++; x = s.substring(1);
+                }
+                return n;
+            }
+            public static void main(String[] args) {
+                System.out.println(matches(null, true));
+                System.out.println(matches("ab", false));
+                System.out.println(matches(7, false));
+                System.out.println(guarded("abc") + guarded(null));
+                System.out.println(last("12") + last(null));
+                System.out.println(loop("four"));
+                System.out.println(calls);
+            }
+        }"#;
+    assert_eq!(
+        compare_program("short-circuit-patterns", source),
+        b"true\ntrue\nfalse\n3\n1\n4\n4\n"
+    );
+
+    let workspace = Workspace::new("pattern-scope-error");
+    let file = workspace.0.join("Invalid.java");
+    for stmt in [
+        "return x instanceof String s || s.isEmpty();",
+        "return x instanceof String s || x instanceof String s;",
+        "return !(x instanceof String s) && !(x instanceof String s);",
+        "boolean b = x instanceof String s; return s.isEmpty();",
+        "while (x instanceof String s) { x = null; } return s.isEmpty();",
+    ] {
+        fs::write(
+            &file,
+            format!("class Invalid {{ boolean f(Object x) {{ {stmt} }} }}"),
+        )
+        .unwrap();
+        for mut cmd in [jdk("javac"), Command::new(env!("CARGO_BIN_EXE_ravac"))] {
+            let out = cmd.arg("-d").arg(&workspace.0).arg(&file).output().unwrap();
+            assert!(!out.status.success(), "{stmt}");
+        }
+    }
+}
