@@ -828,12 +828,12 @@ fn identifier(word: &str) -> bool {
             | "false"
             | "null"
             | "_"
-            | "var"
-            | "record"
-            | "sealed"
-            | "permits"
             | "yield"
     )
+}
+
+fn type_identifier(word: &str) -> bool {
+    identifier(word) && !matches!(word, "var" | "record" | "sealed" | "permits")
 }
 
 fn tokens(source: &str) -> Result<Vec<(usize, &str)>> {
@@ -971,7 +971,7 @@ impl<'a> Source<'a> {
                     if scopes.last().is_none_or(Option::is_some) =>
                 {
                     if let Some(&(_, simple)) = self.words.get(i + 1)
-                        && identifier(simple)
+                        && type_identifier(simple)
                     {
                         let binary = match scopes.last() {
                             Some(Some((owner, interface))) => {
@@ -1124,6 +1124,12 @@ impl<'a> Parser<'a> {
         } else {
             self.name()
         }
+    }
+    fn type_identifier(&mut self) -> Result<String> {
+        if !type_identifier(self.peek()) {
+            return Err(format!("expected type identifier, found '{}'", self.peek()));
+        }
+        self.name()
     }
     fn type_base(&mut self) -> Result<String> {
         let primitive = match self.peek() {
@@ -1442,7 +1448,7 @@ impl<'a> Parser<'a> {
         } else {
             self.need("class")?;
         }
-        let simple = self.name()?;
+        let simple = self.type_identifier()?;
         let name = binary.unwrap_or_else(|| match owner {
             Some(owner) => format!("{owner}${simple}"),
             None => format!("{}{simple}", self.package),
@@ -1935,7 +1941,10 @@ impl<'a> Parser<'a> {
                 "abstract" => ABSTRACT,
                 _ => 0,
             };
-            if self.words[self.pos + usize::from(flags != 0)].1 == "class" {
+            let start = self.pos + usize::from(flags != 0);
+            let local_record = matches!(self.words.get(start..start + 3),
+                Some([(_, "record"), (_, name), (_, "(" | "<")]) if type_identifier(name));
+            if self.words[start].1 == "class" || local_record {
                 self.pos += usize::from(flags != 0);
                 self.local_class(flags)?;
             } else {
@@ -1945,7 +1954,7 @@ impl<'a> Parser<'a> {
         self.imports.local_types.truncate(scope);
         Ok(statements)
     }
-    fn local_class(&mut self, flags: u16) -> Result<()> {
+    fn local_class(&mut self, mut flags: u16) -> Result<()> {
         let simple = self.words[self.pos + 1].1.to_owned();
         let host = self
             .imports
@@ -1975,6 +1984,10 @@ impl<'a> Parser<'a> {
             .push((simple.clone(), binary.clone()));
         let imports = self.imports.clone();
         let variables = self.type_variables.clone();
+        if self.peek() == "record" {
+            flags |= STATIC;
+            self.type_variables.clear();
+        }
         let enclosing_method = self.enclosing_method.take();
         let mut class = self.type_header(Some(&host), Some(binary), flags, vec![])?;
         class.member_name = None;
@@ -2188,7 +2201,13 @@ impl<'a> Parser<'a> {
         if readonly {
             annotations.extend(self.annotations()?);
         }
-        let ty = if self.take("var") {
+        let ty = if self.peek() == "var"
+            && self
+                .words
+                .get(self.pos + 1)
+                .is_some_and(|t| identifier(t.1) || t.1 == "_")
+        {
+            self.pos += 1;
             None
         } else if !annotations.is_empty() || readonly || self.local_declaration_start() {
             Some(self.declared_type(&mut annotations, TypeTarget::Declared)?)

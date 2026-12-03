@@ -3403,6 +3403,53 @@ fn local_classes_have_block_scope_and_enclosing_method_metadata() {
 }
 
 #[test]
+fn local_records_have_static_scope_and_record_metadata() {
+    let src = r#"package demo;
+        import java.lang.reflect.Modifier;
+        class Main {
+            void run() {
+                {
+                    record Item<T>(T value, int count) {
+                        Item { count = count + 1; }
+                    }
+                    Item<String> item = new Item<>("ok", 4);
+                    System.out.println(item);
+                    System.out.println(item.value());
+                    System.out.println(Item.class.isRecord());
+                    System.out.println(Modifier.isStatic(Item.class.getModifiers()));
+                    System.out.println(Item.class.getEnclosingMethod().getName());
+                }
+                { record Item(int x) {} System.out.println(new Item(7).x()); }
+            }
+            public static void main(String[] args) { new Main().run(); }
+        }"#;
+    assert_eq!(
+        compare_program("local-records", src),
+        b"Item[value=ok, count=5]\nok\ntrue\ntrue\nrun\n7\n"
+    );
+}
+
+#[test]
+fn contextual_keywords_can_name_variables_and_methods() {
+    let src = r#"package demo;
+        import java.util.function.IntUnaryOperator;
+        record Result(int var) {}
+        class Main {
+            static Result record(int sealed, int permits) {
+                IntUnaryOperator plus = record -> record + permits;
+                var var = plus.applyAsInt(sealed);
+                var = var + 1;
+                return new Result(var);
+            }
+            public static void main(String[] args) {
+                Result record = Main.record(3, 4);
+                System.out.println(record.var());
+            }
+        }"#;
+    assert_eq!(compare_program("contextual-names", src), b"8\n");
+}
+
+#[test]
 fn anonymous_supertype_retains_lexical_type_variables() {
     let src = r#"package demo;
         class Main {

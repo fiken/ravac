@@ -14,7 +14,7 @@ impl Parser<'_> {
         loop {
             let index = u8::try_from(names.len()).map_err(|_| "too many type parameters")?;
             annotations.extend(self.type_annotations(TypeTarget::Parameter { method, index })?);
-            let name = self.name()?;
+            let name = self.type_identifier()?;
             if !names.insert(name.clone()) {
                 return Err(format!("duplicate type variable {name}"));
             }
