@@ -28,7 +28,7 @@ impl Parser<'_> {
             };
             let interface = match &bound {
                 Type::Object(raw) | Type::Parameterized(raw, _) => {
-                    (self.lookup)(raw)?.is_some_and(|f| f & INTERFACE != 0)
+                    (self.lookup.flags)(raw)?.is_some_and(|f| f & INTERFACE != 0)
                 }
                 Type::Variable(parent, _) if *parent != name => false,
                 _ => return Err("invalid type variable bound".into()),
@@ -104,7 +104,7 @@ impl Parser<'_> {
                     let mut inner = binary.as_str();
                     let mut depth = 0;
                     while let Some((owner, _)) = inner.rsplit_once('$') {
-                        if (self.lookup)(inner)?.is_none_or(|flags| flags & STATIC != 0) {
+                        if (self.lookup.flags)(inner)?.is_none_or(|flags| flags & STATIC != 0) {
                             break;
                         }
                         depth += 1;

@@ -3211,3 +3211,79 @@ fn constructor_branches_preserve_initialization_and_unboxing_order() {
         b"pair\npart\nnull\nsecond\n4\n"
     );
 }
+
+#[test]
+fn inherited_member_types_keep_the_declaring_binary_name() {
+    let w = Workspace::new("inherited-member-types");
+    let base = w.0.join("Base.java");
+    let middle = w.0.join("Middle.java");
+    let main = w.0.join("Main.java");
+    fs::write(
+        &base,
+        r#"package api;
+        public class Base { protected static class Entry {
+            public static class Key { public static int value() { return 42; } }
+        } }"#,
+    )
+    .unwrap();
+    fs::write(&middle, "package api; public class Middle extends Base {}").unwrap();
+    fs::write(
+        &main,
+        r#"package demo; import api.Middle;
+        interface Root { class Marker {} }
+        interface Left extends Root {} interface Right extends Root {}
+        class Main extends Middle implements Left, Right {
+            static Entry.Key key() { return new Entry.Key(); }
+            public static void main(String[] args) {
+                System.out.println(Middle.Entry.Key.value());
+                System.out.println(key().getClass().getName());
+                System.out.println(Marker.class.getName());
+            }
+        }"#,
+    )
+    .unwrap();
+    for (dir, binary, javac) in [
+        ("ref", false, true),
+        ("sources", false, false),
+        ("binary", true, false),
+    ] {
+        let out = w.0.join(dir);
+        fs::create_dir(&out).unwrap();
+        let mut cmd = if javac {
+            jdk("javac")
+        } else {
+            Command::new(env!("CARGO_BIN_EXE_ravac"))
+        };
+        cmd.arg("-d").arg(&out).arg(&main);
+        if binary {
+            success(jdk("javac").arg("-d").arg(&out).arg(&middle).arg(&base));
+            cmd.arg("-cp").arg(&out);
+        } else {
+            cmd.arg(&middle).arg(&base);
+        }
+        success(&mut cmd);
+        assert_eq!(
+            execute(&out).stdout,
+            b"42\napi.Base$Entry$Key\ndemo.Root$Marker\n"
+        );
+    }
+}
+
+#[test]
+fn distinct_inherited_member_types_are_ambiguous() {
+    let w = Workspace::new("ambiguous-member-type");
+    let file = w.0.join("Child.java");
+    fs::write(
+        &file,
+        r#"interface Left { class Entry {} }
+        interface Right { class Entry {} }
+        class Parent implements Left {}
+        class Child extends Parent implements Right { Entry entry; }"#,
+    )
+    .unwrap();
+    for mut compiler in [jdk("javac"), Command::new(env!("CARGO_BIN_EXE_ravac"))] {
+        let result = compiler.arg("-d").arg(&w.0).arg(&file).output().unwrap();
+        assert!(!result.status.success());
+        assert!(String::from_utf8_lossy(&result.stderr).contains("Entry"));
+    }
+}

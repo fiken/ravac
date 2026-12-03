@@ -613,9 +613,9 @@ impl<'a, 'p> Context<'a, 'p> {
     }
     fn named_class(&self, name: &str) -> Result<&'a Class> {
         let package = self.class.name.rsplit_once('/').map_or("", |p| p.0);
-        let binary = self.class.imports.resolve(package, name, &|n| {
-            Ok(self.classes.find(n)?.map(|c| c.flags))
-        })?;
+        let binary = self
+            .classes
+            .resolve_type(&self.class.imports, package, name)?;
         self.classes.get(&binary)
     }
     fn class_qualifier(&self, base: &Expr) -> Result<Option<&'a Class>> {
@@ -637,12 +637,9 @@ impl<'a, 'p> Context<'a, 'p> {
         components.push(first);
         components.reverse();
         let package = self.class.name.rsplit_once('/').map_or("", |p| p.0);
-        let binary = self
-            .class
-            .imports
-            .resolve(package, &components.join("/"), &|n| {
-                Ok(self.classes.find(n)?.map(|c| c.flags))
-            })?;
+        let binary =
+            self.classes
+                .resolve_type(&self.class.imports, package, &components.join("/"))?;
         self.classes.find(&binary)
     }
     fn field_access(&mut self, receiver: Option<&Expr>, name: &str) -> Result<Member<'a>> {

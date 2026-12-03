@@ -205,14 +205,23 @@ impl Class {
     }
 }
 
-pub type Lookup<'a> = dyn Fn(&str) -> Result<Option<u16>> + 'a;
+pub struct Declaration {
+    pub name: String,
+    pub flags: u16,
+    pos: usize,
+    pub owner: Option<String>,
+}
+
+pub struct Lookup<'a> {
+    pub flags: &'a dyn Fn(&str) -> Result<Option<u16>>,
+    pub member: &'a dyn Fn(&str, &str) -> Result<Option<String>>,
+}
 
 #[derive(Clone, Default)]
 pub struct Imports {
     pub singles: HashMap<String, String>,
     pub static_members: HashMap<String, String>,
     packages: Vec<String>,
-    member_owners: Vec<String>,
     lexical_owners: Vec<String>,
 }
 
@@ -220,30 +229,15 @@ impl Imports {
     pub fn resolve(&self, package: &str, name: &str, lookup: &Lookup<'_>) -> Result<String> {
         if let Some((first, rest)) = name.split_once('/') {
             let owner = self.resolve(package, first, lookup)?;
-            let member = format!("{owner}${}", rest.replace('/', "$"));
-            if lookup(&member)?.is_some() {
-                return Ok(member);
+            if let Some(found) = Self::member_path(owner, rest, lookup)? {
+                return Ok(found);
             }
             return Self::binary_name(name, lookup);
         }
         for owner in self.lexical_owners.iter().rev() {
-            let member = format!("{owner}${name}");
-            if lookup(&member)?.is_some() {
+            if let Some(member) = (lookup.member)(owner, name)? {
                 return Ok(member);
             }
-        }
-        let mut inherited = None;
-        for owner in &self.member_owners {
-            let member = format!("{owner}${name}");
-            if lookup(&member)?.is_some_and(|flags| flags & PUBLIC != 0) {
-                if inherited.as_ref().is_some_and(|prior| prior != &member) {
-                    return Err(format!("ambiguous inherited member type {name}"));
-                }
-                inherited = Some(member);
-            }
-        }
-        if let Some(member) = inherited {
-            return Ok(member);
         }
         if let Some(binary) = self.singles.get(name) {
             return Ok(binary.clone());
@@ -269,14 +263,14 @@ impl Imports {
                 | "RuntimeException"
                 | "Throwable"
         );
-        if lookup(&local)?.is_some() {
+        if (lookup.flags)(&local)?.is_some() {
             return Ok(local);
         }
         let mut found = None;
         for prefix in std::iter::once("java/lang").chain(self.packages.iter().map(String::as_str)) {
             let binary = format!("{prefix}/{name}");
             if (prefix == "java/lang" && builtin)
-                || lookup(&binary)?.is_some_and(|flags| flags & PUBLIC != 0)
+                || (lookup.flags)(&binary)?.is_some_and(|flags| flags & PUBLIC != 0)
             {
                 if found.as_ref().is_some_and(|prev| prev != &binary) {
                     return Err(format!("ambiguous imported type {name}"));
@@ -286,17 +280,31 @@ impl Imports {
         }
         Ok(found.unwrap_or(local))
     }
-    fn binary_name(name: &str, lookup: &Lookup<'_>) -> Result<String> {
-        let mut candidate = name.to_owned();
-        loop {
-            if lookup(&candidate)?.is_some() {
-                return Ok(candidate);
-            }
-            let Some(pos) = candidate.rfind('/') else {
-                return Ok(name.to_owned());
+    fn member_path(mut owner: String, rest: &str, lookup: &Lookup<'_>) -> Result<Option<String>> {
+        for part in rest.split('/') {
+            let Some(member) = (lookup.member)(&owner, part)? else {
+                return Ok(None);
             };
-            candidate.replace_range(pos..=pos, "$");
+            owner = member;
         }
+        Ok(Some(owner))
+    }
+
+    fn binary_name(name: &str, lookup: &Lookup<'_>) -> Result<String> {
+        if (lookup.flags)(name)?.is_none() {
+            for (pos, _) in name.rmatch_indices('/') {
+                let owner = &name[..pos];
+                if (lookup.flags)(owner)?.is_some() {
+                    if let Some(found) =
+                        Self::member_path(owner.to_owned(), &name[pos + 1..], lookup)?
+                    {
+                        return Ok(found);
+                    }
+                    break;
+                }
+            }
+        }
+        Ok(name.to_owned())
     }
 }
 
@@ -656,7 +664,7 @@ struct Parser<'a> {
     lambda_names: Vec<HashSet<String>>,
     catch_writes: Vec<(String, bool)>,
     lookup: &'a Lookup<'a>,
-    words: Vec<(usize, &'a str)>,
+    words: &'a [(usize, &'a str)],
     pos: usize,
     package: String,
     imports: Imports,
@@ -675,7 +683,7 @@ impl<'a> Source<'a> {
         })
     }
 
-    pub fn declarations(&self) -> Vec<(String, u16)> {
+    pub fn declarations(&self) -> Vec<Declaration> {
         let mut declarations = Vec::new();
         let mut scopes: Vec<Option<(String, bool)>> = Vec::new();
         let mut pending = None;
@@ -695,6 +703,8 @@ impl<'a> Source<'a> {
                 }
                 "public" => flags |= PUBLIC,
                 "static" => flags |= STATIC,
+                "private" => flags |= PRIVATE,
+                "protected" => flags |= PROTECTED,
                 "{" => {
                     scopes.push(pending.take());
                     flags = 0;
@@ -722,9 +732,9 @@ impl<'a> Source<'a> {
                             }
                             _ => format!("{package}{simple}"),
                         };
-                        declarations.push((
-                            binary.clone(),
-                            flags
+                        declarations.push(Declaration {
+                            name: binary.clone(),
+                            flags: flags
                                 | match word {
                                     "interface" if i > 0 && self.words[i - 1].1 == "@" => {
                                         INTERFACE | ANNOTATION
@@ -733,7 +743,16 @@ impl<'a> Source<'a> {
                                     "enum" => ENUM,
                                     _ => 0,
                                 },
-                        ));
+                            pos: if i > 0 && self.words[i - 1].1 == "@" {
+                                i - 1
+                            } else {
+                                i
+                            },
+                            owner: scopes
+                                .last()
+                                .and_then(|s| s.as_ref())
+                                .map(|(n, _)| n.clone()),
+                        });
                         pending = Some((binary, word == "interface"));
                     }
                 }
@@ -743,20 +762,52 @@ impl<'a> Source<'a> {
         declarations
     }
 
-    pub fn parse(self, lookup: &Lookup<'_>) -> Result<Vec<Class>> {
-        let source = self.text;
-        let mut parser = Parser {
+    fn parser<'b>(&'b self, lookup: &'b Lookup<'b>) -> Parser<'b> {
+        Parser {
             generated: vec![],
             enclosing_method: None,
             type_variables: HashMap::new(),
             lambda_names: vec![],
             catch_writes: vec![],
-            words: self.words,
+            words: &self.words,
             lookup,
             pos: 0,
             package: String::new(),
             imports: Imports::default(),
-        };
+        }
+    }
+
+    pub fn hierarchy(
+        &self,
+        decls: &[Declaration],
+        lookup: &Lookup<'_>,
+        parents: &mut HashMap<String, Vec<String>>,
+    ) {
+        let mut parser = self.parser(lookup);
+        if parser.import_declarations().is_err() {
+            return;
+        }
+        let imports = parser.imports.clone();
+        for decl in decls {
+            let owner = &decl.owner;
+            parser.pos = decl.pos;
+            parser.type_variables.clear();
+            parser.imports.clone_from(&imports);
+            if let Some(owner) = owner {
+                parser.imports.lexical_owners.push(owner.clone());
+            }
+            if let Ok(header) = parser.type_header(owner.as_deref(), 0, vec![]) {
+                parents.insert(
+                    decl.name.clone(),
+                    header.parent.into_iter().chain(header.interfaces).collect(),
+                );
+            }
+        }
+    }
+
+    pub fn parse(&self, lookup: &Lookup<'_>) -> Result<Vec<Class>> {
+        let source = self.text;
+        let mut parser = self.parser(lookup);
         parser.compilation_unit().map_err(|msg| {
             let offset = parser.words[parser.pos].0;
             let line = source[..offset].bytes().filter(|&b| b == b'\n').count() + 1;
@@ -933,7 +984,7 @@ impl<'a> Parser<'a> {
         self.imports
             .resolve(self.package.trim_end_matches('/'), name, self.lookup)
     }
-    fn compilation_unit(&mut self) -> Result<Vec<Class>> {
+    fn import_declarations(&mut self) -> Result<Option<usize>> {
         let annotated_package = if self.peek() == "@" {
             self.words.iter().position(|(_, word)| *word == "package")
         } else {
@@ -996,7 +1047,10 @@ impl<'a> Parser<'a> {
                 return Err(format!("conflicting imports for {simple}"));
             }
         }
-        if let Some(start) = annotated_package {
+        Ok(annotated_package)
+    }
+    fn compilation_unit(&mut self) -> Result<Vec<Class>> {
+        if let Some(start) = self.import_declarations()? {
             if !self.peek().is_empty() {
                 return Err("expected only an annotated package declaration and imports".into());
             }
@@ -1058,6 +1112,21 @@ impl<'a> Parser<'a> {
     }
 
     fn type_declaration(
+        &mut self,
+        owner: Option<&str>,
+        flags: u16,
+        annotations: Vec<Annotation>,
+    ) -> Result<Class> {
+        let class = self.type_header(owner, flags, annotations)?;
+        let simple = class
+            .member_name
+            .as_deref()
+            .unwrap_or_else(|| class.name.rsplit('/').next().unwrap())
+            .to_owned();
+        self.members(class, &simple)
+    }
+
+    fn type_header(
         &mut self,
         owner: Option<&str>,
         mut flags: u16,
@@ -1148,11 +1217,7 @@ impl<'a> Parser<'a> {
                 }
             }
         }
-        self.imports.member_owners.push(parent.clone());
-        self.imports
-            .member_owners
-            .extend(interfaces.iter().cloned());
-        let class = Class {
+        Ok(Class {
             anonymous: None,
             components,
             member_name: owner.map(|_| simple.clone()),
@@ -1168,8 +1233,7 @@ impl<'a> Parser<'a> {
             imports: self.imports.clone(),
             fields: vec![],
             methods: vec![],
-        };
-        self.members(class, &simple)
+        })
     }
 
     fn members(&mut self, mut class: Class, simple: &str) -> Result<Class> {
@@ -2045,7 +2109,7 @@ impl<'a> Parser<'a> {
                         .count()
                         + 1;
                     let nested = format!("{host}${ordinal}");
-                    let interface = (self.lookup)(&name)?.is_some_and(|f| f & INTERFACE != 0);
+                    let interface = (self.lookup.flags)(&name)?.is_some_and(|f| f & INTERFACE != 0);
                     let signature = if interface {
                         format!("Ljava/lang/Object;{}", ty.signature())
                     } else {

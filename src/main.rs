@@ -57,7 +57,7 @@ fn run() -> Result<()> {
     if let Some(home) = platform {
         paths.extend(classpath::platform_paths(&home)?);
     }
-    let libraries = classpath::Classes::new(paths);
+    let mut libraries = classpath::Classes::new(paths);
     let texts = inputs
         .iter()
         .map(|p| {
@@ -72,16 +72,34 @@ fn run() -> Result<()> {
         .zip(&inputs)
         .map(|(text, p)| syntax::Source::new(text).map_err(|err| format!("{}: {err}", p.display())))
         .collect::<Result<Vec<_>>>()?;
-    let declarations: std::collections::HashMap<_, _> = sources
+    let declarations: Vec<_> = sources.iter().map(syntax::Source::declarations).collect();
+    let flags: std::collections::HashMap<_, _> = declarations
         .iter()
-        .flat_map(syntax::Source::declarations)
+        .flatten()
+        .map(|d| (d.name.as_str(), d.flags))
         .collect();
-    let lookup = |name: &str| {
-        if let Some(&flags) = declarations.get(name) {
-            Ok(Some(flags))
+    let type_flags = |classes: &classpath::Classes, name: &str| {
+        if let Some(&value) = flags.get(name) {
+            Ok(Some(value))
         } else {
-            Ok(libraries.find(name)?.map(|c| c.flags))
+            Ok(classes.find(name)?.map(|c| c.flags))
         }
+    };
+    let direct = syntax::Lookup {
+        flags: &|name| type_flags(&libraries, name),
+        member: &|owner, name| {
+            let binary = format!("{owner}${name}");
+            Ok(type_flags(&libraries, &binary)?.map(|_| binary))
+        },
+    };
+    let mut parents = std::collections::HashMap::new();
+    for (source, decls) in sources.iter().zip(&declarations) {
+        source.hierarchy(decls, &direct, &mut parents);
+    }
+    libraries.index_sources(&declarations, parents);
+    let lookup = syntax::Lookup {
+        flags: &|name| type_flags(&libraries, name),
+        member: &|o, n| libraries.member_type(o, n),
     };
     let mut units = vec![];
     let mut origins = vec![];

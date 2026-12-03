@@ -121,7 +121,7 @@ impl Parser<'_> {
         let scalar = descriptor.strip_prefix('[').unwrap_or(&descriptor);
         if let Some(binary) = scalar.strip_prefix('L').and_then(|s| s.strip_suffix(';'))
             && !matches!(binary, "java/lang/Class" | "java/lang/String")
-            && (self.lookup)(binary)?.is_none_or(|f| f & (ANNOTATION | ENUM) == 0)
+            && (self.lookup.flags)(binary)?.is_none_or(|f| f & (ANNOTATION | ENUM) == 0)
         {
             return Err(format!("invalid annotation element type {binary}"));
         }

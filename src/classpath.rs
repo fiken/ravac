@@ -11,7 +11,8 @@ use zip::result::ZipError;
 
 use crate::annotation::{Definition, Element, ElementDefault, Retention};
 use crate::syntax::{
-    Class, Field, Literal, Method, PRIVATE, PROTECTED, PUBLIC, Result, STATIC, Type,
+    Class, Declaration, Field, Imports, Literal, Lookup, Method, PRIVATE, PROTECTED, PUBLIC,
+    Result, STATIC, Type,
 };
 
 struct Entry {
@@ -50,7 +51,14 @@ impl Entry {
     }
 }
 
+#[derive(Default)]
+struct SourceHeader {
+    members: HashMap<String, (String, u16)>,
+    parents: Vec<String>,
+}
+
 pub struct Classes<'a> {
+    headers: HashMap<String, SourceHeader>,
     source: HashMap<&'a str, &'a Class>,
     missing: RefCell<HashSet<String>>,
     loaded: FrozenMap<String, Box<Class>>,
@@ -67,11 +75,106 @@ impl<'a> Classes<'a> {
             })
             .collect();
         Self {
+            headers: HashMap::new(),
             source: HashMap::new(),
             missing: RefCell::new(HashSet::new()),
             loaded: FrozenMap::new(),
             entries: RefCell::new(entries),
         }
+    }
+
+    pub fn index_sources(
+        &mut self,
+        declarations: &[Vec<Declaration>],
+        mut parents: HashMap<String, Vec<String>>,
+    ) {
+        for decl in declarations.iter().flatten() {
+            self.headers.entry(decl.name.clone()).or_default().parents =
+                parents.remove(&decl.name).unwrap_or_default();
+            if let Some(owner) = &decl.owner {
+                let simple = &decl.name[owner.len() + 1..];
+                self.headers
+                    .entry(owner.clone())
+                    .or_default()
+                    .members
+                    .insert(simple.into(), (decl.name.clone(), decl.flags));
+            }
+        }
+    }
+
+    pub fn member_type(&self, owner: &str, name: &str) -> Result<Option<String>> {
+        let mut matches = Vec::new();
+        self.collect_members(owner, name, &mut HashSet::new(), &mut matches)?;
+        if matches.len() > 1 {
+            return Err(format!("ambiguous inherited member type {name}"));
+        }
+        Ok(matches.pop().map(|(binary, _)| binary.to_owned()))
+    }
+
+    fn collect_members<'b>(
+        &'b self,
+        owner: &'b str,
+        name: &str,
+        visiting: &mut HashSet<&'b str>,
+        matches: &mut Vec<(&'b str, u16)>,
+    ) -> Result<()> {
+        if !visiting.insert(owner) {
+            return Ok(());
+        }
+        let parents: Vec<&str>;
+        let direct = if let Some(header) = self.headers.get(owner) {
+            parents = header.parents.iter().map(String::as_str).collect();
+            header.members.get(name).map(|(n, f)| (n.as_str(), *f))
+        } else if let Some(class) = self.find(owner)? {
+            parents = class
+                .parent
+                .iter()
+                .chain(&class.interfaces)
+                .map(String::as_str)
+                .collect();
+            let candidate = class
+                .nested
+                .iter()
+                .find(|n| n.get(owner.len() + 1..) == Some(name));
+            if let Some(binary) = candidate {
+                self.find(binary)?.map(|c| (c.name.as_str(), c.flags))
+            } else {
+                None
+            }
+        } else {
+            visiting.remove(owner);
+            return Ok(());
+        };
+        if let Some(member) = direct {
+            matches.push(member);
+        } else {
+            for parent in parents {
+                let mut inherited = Vec::new();
+                self.collect_members(parent, name, visiting, &mut inherited)?;
+                for (binary, flags) in inherited {
+                    let visible = flags & PRIVATE == 0
+                        && (flags & (PUBLIC | PROTECTED) != 0
+                            || binary.rsplit_once('/').map(|p| p.0)
+                                == owner.rsplit_once('/').map(|p| p.0));
+                    if visible && !matches.iter().any(|m| m.0 == binary) {
+                        matches.push((binary, flags));
+                    }
+                }
+            }
+        }
+        visiting.remove(owner);
+        Ok(())
+    }
+
+    pub fn resolve_type(&self, imports: &Imports, package: &str, name: &str) -> Result<String> {
+        imports.resolve(
+            package,
+            name,
+            &Lookup {
+                flags: &|n| Ok(self.find(n)?.map(|c| c.flags)),
+                member: &|o, n| self.member_type(o, n),
+            },
+        )
     }
 
     pub fn bind(mut self, units: &'a [Class]) -> Result<Self> {
@@ -579,10 +682,14 @@ fn decode(bytes: &[u8], expected: &str) -> Result<Class> {
             let mut entries = Reader(data);
             for _ in 0..entries.u2()? {
                 let inner = entries.u2()?;
-                entries.bytes(4)?;
+                let outer = entries.u2()?;
+                let simple = entries.u2()?;
                 let flags = entries.u2()?;
                 if inner == this_index {
-                    class.flags |= flags & STATIC;
+                    let mask = PUBLIC | PRIVATE | PROTECTED | STATIC;
+                    class.flags = (class.flags & !mask) | (flags & mask);
+                } else if outer == this_index && simple != 0 {
+                    class.nested.push(class_name(inner)?);
                 }
             }
         } else if name == "RuntimeVisibleAnnotations"
