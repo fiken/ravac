@@ -386,10 +386,28 @@ pub fn compile(
 
 #[derive(Clone, Default, PartialEq, Eq)]
 struct FinalAssignments {
+    first_repeating_loop: usize,
     local_writes: HashSet<String>,
     definite: HashSet<String>,
     unassigned: HashSet<String>,
     possible: HashSet<String>,
+}
+
+struct LoopWrites {
+    id: usize,
+    first_site: usize,
+}
+
+struct FinalWriteSite {
+    name: String,
+    offset: Option<usize>,
+    first_repeating_loop: usize,
+}
+
+struct ConditionBranch {
+    jumps: Vec<usize>,
+    taken: FinalAssignments,
+    primitive_boolean: bool,
 }
 
 impl FinalAssignments {
@@ -404,6 +422,7 @@ impl FinalAssignments {
         self.possible.insert(name.into());
     }
     fn merge(&mut self, other: Self) {
+        self.first_repeating_loop = self.first_repeating_loop.min(other.first_repeating_loop);
         self.definite.retain(|f| other.definite.contains(f));
         self.possible.extend(other.possible);
         self.local_writes.extend(other.local_writes);
@@ -505,7 +524,8 @@ struct Context<'a, 'p> {
     final_locals: HashMap<String, (usize, AssignmentError)>,
     probing_types: bool,
     missing_return_fields: Vec<(String, Option<usize>)>,
-    final_write_sites: Vec<(String, Option<usize>)>,
+    next_loop: usize,
+    final_write_sites: Vec<FinalWriteSite>,
     finals: FinalAssignments,
     captured: HashSet<String>,
     reassigned: HashSet<String>,
@@ -547,6 +567,7 @@ impl<'a, 'p> Context<'a, 'p> {
             final_locals: HashMap::new(),
             probing_types: false,
             missing_return_fields: vec![],
+            next_loop: 0,
             final_write_sites: vec![],
             finals: FinalAssignments::default(),
             captured: HashSet::new(),
@@ -978,6 +999,8 @@ impl<'a, 'p> Context<'a, 'p> {
             } else {
                 &mut other
             };
+            // Only loops entered after this impossible edge can repeat a subsequent assignment.
+            unreachable.first_repeating_loop = self.next_loop;
             unreachable.unassigned.clear();
             unreachable.possible.clear();
             unreachable.local_writes.clear();
@@ -1003,7 +1026,7 @@ impl<'a, 'p> Context<'a, 'p> {
         let (yes, no) = if reverse { (no, yes) } else { (yes, no) };
         self.source_line(offsets.map(|o| o[0]));
         let otherwise = self.condition_jumps(condition, reverse)?;
-        let before = self.enter_condition_arm(condition, reverse)?;
+        let before = otherwise.taken;
         self.source_line(offsets.map(|o| o[if reverse { 2 } else { 1 }]));
         let left = self.conditional_arm(yes, context)?;
         if left == Type::Void {
@@ -1013,7 +1036,7 @@ impl<'a, 'p> Context<'a, 'p> {
         let yes_state = std::mem::replace(&mut self.finals, before);
         self.code.store(slot, &left)?;
         let mut end = self.code.jump(0xa7, 0);
-        self.land_all(otherwise)?;
+        self.land_all(otherwise.jumps)?;
         self.source_line(offsets.map(|o| o[if reverse { 1 } else { 2 }]));
         let right = self.conditional_arm(no, context)?;
         let ty = self.conditional_type(&left, yes, &right, no, context)?;
@@ -2332,7 +2355,11 @@ impl<'a, 'p> Context<'a, 'p> {
         let first = (self.finals.unassigned.contains(name) || blank_final)
             && self.finals.local_writes.insert(name.to_owned());
         if blank_final && first {
-            self.final_write_sites.push((name.into(), offset));
+            self.final_write_sites.push(FinalWriteSite {
+                name: name.into(),
+                offset,
+                first_repeating_loop: self.finals.first_repeating_loop,
+            });
         }
         if first {
             for writes in &mut self.protected_writes {
@@ -2545,7 +2572,15 @@ impl<'a, 'p> Context<'a, 'p> {
             Ok(falls)
         }
     }
-    fn check_loop_backedge(&mut self, before: &HashSet<String>, first_site: usize) -> Result<()> {
+    fn begin_loop_writes(&mut self) -> LoopWrites {
+        let id = self.next_loop;
+        self.next_loop += 1;
+        LoopWrites {
+            id,
+            first_site: self.final_write_sites.len(),
+        }
+    }
+    fn check_loop_backedge(&mut self, before: &HashSet<String>, writes: &LoopWrites) -> Result<()> {
         for name in self.finals.local_writes.difference(before) {
             if self.slot(name).is_none() {
                 continue;
@@ -2558,9 +2593,11 @@ impl<'a, 'p> Context<'a, 'p> {
             }
             self.reassigned.insert(name.clone());
         }
-        for i in first_site..self.final_write_sites.len() {
-            let (name, offset) = &self.final_write_sites[i];
-            if !before.contains(name)
+        for i in writes.first_site..self.final_write_sites.len() {
+            let site = &self.final_write_sites[i];
+            let name = &site.name;
+            if writes.id >= site.first_repeating_loop
+                && !before.contains(name)
                 && self.finals.local_writes.contains(name)
                 && self.slot(name).is_some()
                 && self
@@ -2569,7 +2606,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     .is_some_and(|(depth, _)| *depth <= self.loops.len())
             {
                 let name = name.clone();
-                self.assignment_error(AssignmentError::AssignedInLoop, &name, *offset)?;
+                self.assignment_error(AssignmentError::AssignedInLoop, &name, site.offset)?;
             }
         }
         Ok(())
@@ -2606,9 +2643,9 @@ impl<'a, 'p> Context<'a, 'p> {
         self.convert(element, ty)?;
         self.store_local(local, ty, true)?;
         let initial = self.finals.clone();
-        let first_site = self.final_write_sites.len();
+        let writes = self.begin_loop_writes();
         if self.loop_body(body)? {
-            self.check_loop_backedge(&initial.local_writes, first_site)?;
+            self.check_loop_backedge(&initial.local_writes, &writes)?;
             self.code.local(0x15, index_slot, 1)?;
             self.code.integer(1, self.pool);
             self.code.op(0x60, -1);
@@ -2619,7 +2656,7 @@ impl<'a, 'p> Context<'a, 'p> {
         self.close_local_annotations(scope)?;
         self.truncate_locals(scope);
         self.land(end)?;
-        self.finals.merge(initial);
+        self.finals = initial;
         self.finish_break_target(true)?;
         Ok(())
     }
@@ -2670,16 +2707,16 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         self.store_local(local, ty, true)?;
         let initial = self.finals.clone();
-        let first_site = self.final_write_sites.len();
+        let writes = self.begin_loop_writes();
         if self.loop_body(body)? {
-            self.check_loop_backedge(&initial.local_writes, first_site)?;
+            self.check_loop_backedge(&initial.local_writes, &writes)?;
             let back = self.code.jump(0xa7, 0);
             self.code.patch_jump(back, head)?;
         }
         self.close_local_annotations(scope)?;
         self.truncate_locals(scope);
         self.land(end)?;
-        self.finals.merge(initial);
+        self.finals = initial;
         self.finish_break_target(true)?;
         Ok(())
     }
@@ -2709,15 +2746,19 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         Ok(no)
     }
-    fn condition_jumps(&mut self, expr: &Expr, when_true: bool) -> Result<Vec<usize>> {
-        match expr {
+    fn condition_jumps(&mut self, expr: &Expr, when_true: bool) -> Result<ConditionBranch> {
+        let (jumps, primitive_boolean) = match expr {
             Expr::RecordPattern(value, ty, children) => {
-                self.record_jumps(value, ty, children, when_true)
+                (self.record_jumps(value, ty, children, when_true)?, true)
             }
             Expr::InstanceOf(value, ty, Some(name)) if !when_true => {
-                Ok(vec![self.pattern_jump(value, ty, name)?])
+                (vec![self.pattern_jump(value, ty, name)?], true)
             }
-            Expr::Not(value) => self.condition_jumps(value, !when_true),
+            Expr::Not(value) => {
+                let mut branch = self.condition_jumps(value, !when_true)?;
+                branch.primitive_boolean = true;
+                return Ok(branch);
+            }
             Expr::And(a, b) | Expr::Or(a, b) => {
                 let scope = self.locals.len();
                 let short_value = matches!(expr, Expr::Or(..));
@@ -2726,18 +2767,46 @@ impl<'a, 'p> Context<'a, 'p> {
                 }) {
                     return Err("duplicate pattern binding on short-circuit paths".into());
                 }
-                let mut first = self.condition_jumps(a, short_value)?;
-                let unassigned = self.finals.unassigned.clone();
-                let second = self.condition_jumps(b, when_true)?;
+                let first = self.condition_jumps(a, short_value)?;
+                let mut second = self.condition_jumps(b, when_true)?;
+                second.primitive_boolean = true;
                 if short_value == when_true {
-                    first.extend(second);
-                    Ok(first)
+                    second.jumps.extend(first.jumps);
+                    second.taken.merge(first.taken);
                 } else {
-                    self.finals.unassigned = unassigned;
                     self.truncate_locals(scope);
-                    self.land_all(first)?;
-                    Ok(second)
+                    self.land_all(first.jumps)?;
+                    self.finals.merge(first.taken);
                 }
+                return Ok(second);
+            }
+            Expr::Conditional(condition, yes, no, offsets)
+                if !matches!(**yes, Expr::Null) && !matches!(**no, Expr::Null) =>
+            {
+                let scope = self.locals.len();
+                let reverse = condition.any_binding(false, &|_| true);
+                let (yes, no) = if reverse { (no, yes) } else { (yes, no) };
+                self.source_line(Some(offsets[0]));
+                let otherwise = self.condition_jumps(condition, reverse)?;
+                self.source_line(Some(offsets[if reverse { 2 } else { 1 }]));
+                let yes_branch = self.condition_jumps(yes, when_true)?;
+                self.truncate_locals(scope);
+                let yes_falls = std::mem::replace(&mut self.finals, otherwise.taken);
+                let end = self.code.jump(0xa7, 0);
+                self.land_all(otherwise.jumps)?;
+                self.source_line(Some(offsets[if reverse { 1 } else { 2 }]));
+                let mut result = self.condition_jumps(no, when_true)?;
+                self.truncate_locals(scope);
+                self.land(end)?;
+                self.finals.merge(yes_falls);
+                result.jumps.extend(yes_branch.jumps);
+                result.taken.merge(yes_branch.taken);
+                if !yes_branch.primitive_boolean || !result.primitive_boolean {
+                    self.finals.merge(result.taken);
+                    result.taken = self.finals.clone();
+                    result.primitive_boolean |= yes_branch.primitive_boolean;
+                }
+                return Ok(result);
             }
             Expr::Compare(a, op, b) => {
                 let test = if when_true {
@@ -2752,20 +2821,30 @@ impl<'a, 'p> Context<'a, 'p> {
                 } else {
                     *op
                 };
-                Ok(vec![self.comparison_jump(
-                    a,
-                    &test,
-                    b,
-                    matches!(op, Compare::Lt | Compare::Le),
-                )?])
+                (
+                    vec![self.comparison_jump(
+                        a,
+                        &test,
+                        b,
+                        matches!(op, Compare::Lt | Compare::Le),
+                    )?],
+                    true,
+                )
             }
             value => {
-                self.checked_expr(value, &Type::Boolean)?;
-                Ok(vec![
-                    self.code.jump(if when_true { 0x9a } else { 0x99 }, -1),
-                ])
+                let ty = self.target_expr(value, &Type::Boolean)?;
+                self.convert(&ty, &Type::Boolean)?;
+                (
+                    vec![self.code.jump(if when_true { 0x9a } else { 0x99 }, -1)],
+                    ty == Type::Boolean,
+                )
             }
-        }
+        };
+        Ok(ConditionBranch {
+            jumps,
+            taken: self.enter_condition_arm(expr, when_true)?,
+            primitive_boolean,
+        })
     }
     fn land_all(&mut self, jumps: Vec<usize>) -> Result<()> {
         for jump in jumps {
@@ -3027,7 +3106,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 let flag = self.pool.field(&self.class.name, ASSERTIONS_DISABLED, "Z");
                 self.code.indexed(0xb2, flag, 1);
                 let disabled = self.code.jump(0x9a, -1);
-                let mut success = self.condition_jumps(condition, true)?;
+                let success = self.condition_jumps(condition, true)?;
                 self.truncate_locals(scope);
                 let arg = if let Some(detail) = detail {
                     let ty = self.expr(detail)?;
@@ -3060,8 +3139,10 @@ impl<'a, 'p> Context<'a, 'p> {
                     -1 - arg.as_ref().map_or(0, Type::width),
                 );
                 self.code.op(0xbf, -1);
-                success.push(disabled);
-                self.land_all(success)?;
+                let mut exits = success.jumps;
+                exits.push(disabled);
+                self.land_all(exits)?;
+                self.finals = success.taken;
                 self.finals.merge(before);
             }
             Stmt::Resource(local, init, body) => {
@@ -3292,14 +3373,14 @@ impl<'a, 'p> Context<'a, 'p> {
                     .code
                     .mark(self.locals.iter().map(|(_, t)| t.clone()).collect());
                 let before = std::mem::replace(&mut self.conditional, true);
-                let first_site = self.final_write_sites.len();
+                let writes = self.begin_loop_writes();
                 let writes_before = self.finals.local_writes.clone();
                 let reaches_test = self.loop_body(body)?;
                 let mut falls = reaches_test;
                 if reaches_test {
                     match self.constant(condition)? {
                         Some(crate::constant::Constant::Bool(true)) => {
-                            self.check_loop_backedge(&writes_before, first_site)?;
+                            self.check_loop_backedge(&writes_before, &writes)?;
                             let edge = self.code.jump(0xa7, 0);
                             self.code.patch_jump(edge, head)?;
                             falls = false;
@@ -3307,8 +3388,10 @@ impl<'a, 'p> Context<'a, 'p> {
                         Some(crate::constant::Constant::Bool(false)) => {}
                         _ => {
                             let edges = self.condition_jumps(condition, true)?;
-                            self.check_loop_backedge(&writes_before, first_site)?;
-                            for edge in edges {
+                            let exit = std::mem::replace(&mut self.finals, edges.taken);
+                            self.check_loop_backedge(&writes_before, &writes)?;
+                            self.finals = exit;
+                            for edge in edges.jumps {
                                 self.code.patch_jump(edge, head)?;
                             }
                         }
@@ -3328,7 +3411,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 let head = self
                     .code
                     .mark(self.locals.iter().map(|(_, t)| t.clone()).collect());
-                let first_site = self.final_write_sites.len();
+                let writes = self.begin_loop_writes();
                 let writes_before = self.finals.local_writes.clone();
                 let end = match condition {
                     Some(test)
@@ -3337,25 +3420,24 @@ impl<'a, 'p> Context<'a, 'p> {
                             Some(crate::constant::Constant::Bool(true))
                         ) =>
                     {
-                        vec![]
+                        None
                     }
-                    Some(condition) => self.condition_jumps(condition, false)?,
-                    None => vec![],
+                    Some(condition) => Some(self.condition_jumps(condition, false)?),
+                    None => None,
                 };
                 let before = std::mem::replace(&mut self.conditional, true);
-                let initial = self.finals.clone();
                 if self.loop_body(body)? {
                     self.block(updates)?;
-                    self.check_loop_backedge(&writes_before, first_site)?;
+                    self.check_loop_backedge(&writes_before, &writes)?;
                     let back = self.code.jump(0xa7, 0);
                     self.code.patch_jump(back, head)?;
                 }
                 self.conditional = before;
                 self.truncate_locals(scope);
-                let falls = !end.is_empty();
-                self.land_all(end)?;
-                if falls {
-                    self.finals.merge(initial);
+                let falls = end.is_some();
+                if let Some(exit) = end {
+                    self.land_all(exit.jumps)?;
+                    self.finals = exit.taken;
                 }
                 return self.finish_break_target(falls);
             }
@@ -3364,13 +3446,13 @@ impl<'a, 'p> Context<'a, 'p> {
                 let reverse = condition.any_binding(false, &|_| true);
                 let (yes, no) = if reverse { (no, yes) } else { (yes, no) };
                 let otherwise = self.condition_jumps(condition, reverse)?;
-                let before = self.enter_condition_arm(condition, reverse)?;
+                let before = otherwise.taken;
                 let yes_continues = self.block(yes)?;
                 self.code.close_locals(scope);
                 let bindings = self.locals.split_off(scope);
                 let yes_finals = std::mem::replace(&mut self.finals, before);
                 let end = (yes_continues && !no.is_empty()).then(|| self.code.jump(0xa7, 0));
-                self.land_all(otherwise)?;
+                self.land_all(otherwise.jumps)?;
                 let no_continues = self.block(no)?;
                 if yes_continues && !no_continues {
                     let mut slot = self.local_slots();

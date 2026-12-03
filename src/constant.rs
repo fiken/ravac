@@ -1,4 +1,4 @@
-use crate::syntax::{BinaryOp, Expr, Result, Shift};
+use crate::syntax::{BinaryOp, Compare, Expr, Result, Shift};
 
 pub enum Constant {
     Long(i64),
@@ -32,6 +32,27 @@ fn long_op(a: i64, b: i64, op: BinaryOp) -> Option<Constant> {
     }))
 }
 
+fn comparison(a: Constant, op: Compare, b: Constant) -> Option<bool> {
+    use Constant::*;
+    let order = match (a, b) {
+        (Bool(a), Bool(b)) if matches!(op, Compare::Eq | Compare::Ne) => a.cmp(&b),
+        (Text(a), Text(b)) if matches!(op, Compare::Eq | Compare::Ne) => a.cmp(&b),
+        (Int(a), Int(b)) => a.cmp(&b),
+        (Long(a), Long(b)) => a.cmp(&b),
+        (Int(a), Long(b)) => i64::from(a).cmp(&b),
+        (Long(a), Int(b)) => a.cmp(&i64::from(b)),
+        _ => return None,
+    };
+    Some(match op {
+        Compare::Eq => order.is_eq(),
+        Compare::Ne => order.is_ne(),
+        Compare::Lt => order.is_lt(),
+        Compare::Le => order.is_le(),
+        Compare::Gt => order.is_gt(),
+        Compare::Ge => order.is_ge(),
+    })
+}
+
 pub fn member(expr: &Expr) -> Option<(Option<String>, &str)> {
     match expr {
         Expr::Name(name, _) => Some((None, name)),
@@ -56,6 +77,22 @@ pub fn evaluate(
         Expr::Long(n) => Ok(Some(Long(*n))),
         Expr::Int(n) => Ok(Some(Int(*n))),
         Expr::Boolean(b) => Ok(Some(Bool(*b))),
+        Expr::Not(e) => Ok(match evaluate(e, field)? {
+            Some(Bool(value)) => Some(Bool(!value)),
+            _ => None,
+        }),
+        Expr::And(a, b) | Expr::Or(a, b) => Ok(match (evaluate(a, field)?, evaluate(b, field)?) {
+            (Some(Bool(a)), Some(Bool(b))) => Some(Bool(if matches!(expr, Expr::And(..)) {
+                a && b
+            } else {
+                a || b
+            })),
+            _ => None,
+        }),
+        Expr::Compare(a, op, b) => Ok(match (evaluate(a, field)?, evaluate(b, field)?) {
+            (Some(a), Some(b)) => comparison(a, *op, b).map(Bool),
+            _ => None,
+        }),
         Expr::Plus(e) => Ok(evaluate(e, field)?.filter(|v| matches!(v, Int(_) | Long(_)))),
         Expr::Neg(e) => Ok(match evaluate(e, field)? {
             Some(Int(n)) => Some(Int(n.wrapping_neg())),

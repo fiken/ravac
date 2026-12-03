@@ -310,7 +310,7 @@ impl Context<'_, '_> {
                     if let Some(guard) = &group.guard {
                         if label_index + 1 == group.labels.len() {
                             self.land_all(std::mem::take(&mut arm.jumps))?;
-                            misses.extend(self.condition_jumps(guard, false)?);
+                            misses.extend(self.condition_jumps(guard, false)?.jumps);
                         }
                         unconditional = match self.constant(guard)? {
                             Some(Constant::Bool(false)) => return Err("false switch guard".into()),

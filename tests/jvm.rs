@@ -8847,6 +8847,11 @@ fn assignment_errors_match_javac_at_each_source_position() {
         "class C { void f(boolean b) { final int i; while (b) { if (b) i=1; else i=2; } } }",
         "class C { void f() { int i; System.out.println(i); int j=i; final int k; int l=k; k=1; } }",
         "class C { void f(final int i) { i++; } }",
+        "class C { void f(boolean p) { final int x; while(p) { if(false)x=1; else x=2; } } }",
+        "class C { void f(boolean p) { final int x; while(p) { if(false) { while(p) x=1; } } } }",
+        "class C { boolean f(boolean p) { boolean x; return (p && (x=p)) == (p || (x=p)) && x; } }",
+        "class C { int f(boolean p, Boolean b) { int x; if(p ? b : p && (x=1)>0) return x; return 0; } }",
+        "class C { void f(boolean p) { final int x; assert (x=1)>0; x=2; } }",
     ] {
         fs::write(w.0.join("C.java"), code).unwrap();
         let run = |mut compiler: Command| {
@@ -9011,4 +9016,43 @@ public class Main {
         }
         assert_eq!(outputs[0], outputs[1]);
     }
+}
+
+#[test]
+fn boolean_branches_preserve_assignment_and_short_circuit_effects() {
+    let output = compare_program(
+        "boolean-flow",
+        r#"package demo;
+        class Main {
+            static int calls;
+            static boolean flag(boolean p) { calls++; return p; }
+            static int run(boolean p) {
+                int x;
+                if (flag(p) ? flag(p) && (x=3)>0 : false) return x;
+                while (flag(p) || (x=4)<0) {}
+                return x;
+            }
+            static int loop(boolean p) {
+                final int x;
+                final int skipped;
+                for (int n=0; n<2; n++) if (true == false) skipped=0;
+                if (!(1L < 2 && "a" != "b")) return skipped;
+                while (p) { x=5; return x; }
+                x=6;
+                return x;
+            }
+            static int assertion(boolean p) {
+                final int x;
+                assert p : (x=9);
+                x=7;
+                return x;
+            }
+            public static void main(String[] args) {
+                System.out.println(run(true) + run(false));
+                System.out.println(calls);
+                System.out.println(loop(true) + loop(false) + assertion(true));
+            }
+        }"#,
+    );
+    assert_eq!(output, b"7\n4\n18\n");
 }
