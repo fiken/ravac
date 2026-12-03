@@ -4083,6 +4083,65 @@ fn functional_varargs_infer_element_types_and_prefer_fixed_arity() {
 }
 
 #[test]
+fn nested_generic_results_use_the_selected_invocation_parameter() {
+    let src = r#"package demo;
+        import java.util.*;
+        class Main {
+            record Source(Object value) {
+                <T> T get(String key) { return (T)value; }
+            }
+            static String wrap(String value) { return value.trim(); }
+            static int length(String[] values) { return values.length; }
+            static String pick(String value) { return "string"; }
+            static String pick(Object value) { return "object"; }
+            interface First {}
+            interface Reader { <T> T read(); }
+            static class Input implements First, Reader { public <T> T read() { return null; } }
+            static <S extends First & Reader> String read(S s) { return pick(s.read()); }
+            static <T> T id(T value) { return value; }
+            static long plus(long n) { return n + 2; }
+            static boolean check(boolean b) { return b; }
+            static List<String> names(List<Source> inputs) {
+                return inputs.stream().map(s -> { String text = wrap(s.get("name")); return text; }).toList();
+            }
+            public static void main(String[] args) {
+                System.out.println(names(List.of(new Source(" abc "))));
+                System.out.println(pick(new Source("x").get("key")));
+                System.out.println(pick(id(null)));
+                System.out.println(read(new Input()));
+                System.out.println(plus(new Source(6L).get("n")));
+                System.out.println(check(new Source(true).get("b")));
+                System.out.println(length(new Source(new String[]{"a","b"}).get("array")));
+                try { wrap(new Source(123).get("name")); }
+                catch (ClassCastException e) { System.out.println("wrong type"); }
+            }
+        }"#;
+    assert_eq!(
+        compare_program("nested-parameter-target", src),
+        b"[abc]\nstring\nstring\nstring\n8\ntrue\n2\nwrong type\n"
+    );
+    let w = Workspace::new("ambiguous-nested-return");
+    let file = w.0.join("Main.java");
+    fs::write(
+        &file,
+        src.replace("static String pick(Object", "static String pick(Integer"),
+    )
+    .unwrap();
+    for mut cmd in [jdk("javac"), Command::new(env!("CARGO_BIN_EXE_ravac"))] {
+        assert!(
+            !cmd.arg("-d")
+                .arg(&w.0)
+                .arg(&file)
+                .output()
+                .unwrap()
+                .status
+                .success(),
+            "{cmd:?}"
+        );
+    }
+}
+
+#[test]
 fn nested_varargs_infer_array_elements_before_typing_lambda() {
     let src = r#"package demo;
         import java.util.*;

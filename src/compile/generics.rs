@@ -1468,7 +1468,7 @@ pub(super) fn from_arguments(
     }
     if matches!(context, CallContext::Evidence) {
         for (name, bounds) in &formals {
-            if !vars.contains_key(name) && !parameters.contains(&format!("T{name};")) {
+            if !vars.contains_key(name) {
                 vars.insert(name, inference_variable(name, bounds, &vars));
             }
         }

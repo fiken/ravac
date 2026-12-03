@@ -267,6 +267,84 @@ impl<'a> Context<'a, '_> {
         }
         Ok(true)
     }
+    fn may_need_target(&self, receiver: Option<&Expr>, name: &str, arity: usize) -> Result<bool> {
+        let (owner, receiver_type) = match receiver {
+            Some(base) => match self.class_qualifier(base)? {
+                Some(owner) => (Some(owner), None),
+                None => match base {
+                    Expr::Name(n) if let Some((_, ty)) = self.slot(n) => {
+                        (self.object(ty.clone()).ok(), Some(ty))
+                    }
+                    _ => return Ok(true),
+                },
+            },
+            None => (self.lexical_method_owner(name)?, None),
+        };
+        let candidates = match owner {
+            Some(owner) => self.lookup_candidates(owner, receiver_type.as_ref(), name, arity)?,
+            None if receiver.is_none() => self.imported_methods(name, arity)?,
+            None => return Ok(true),
+        };
+        Ok(candidates.iter().any(|m| {
+            m.binary_signature
+                .as_ref()
+                .is_some_and(|s| s.starts_with('<'))
+        }))
+    }
+    fn most_specific_targets<'m, T: Clone + PartialEq>(
+        &self,
+        owner: &'a Class,
+        receiver: Option<&Type>,
+        candidates: impl Iterator<Item = (&'m Candidate<'a>, T)>,
+        args: &[Expr],
+        context: CallContext,
+    ) -> Result<Vec<T>>
+    where
+        'a: 'm,
+    {
+        let mut applicable = Vec::new();
+        for (method, target) in candidates {
+            let mut candidate = method.clone();
+            let mut pool = Pool::default();
+            let mut probe = self.type_probe(&mut pool);
+            if let Ok(call) = probe.select(
+                owner,
+                receiver,
+                std::slice::from_mut(&mut candidate),
+                args,
+                context,
+            ) && let Some(params) = call.method.parameters_for(args.len(), call.expand)?
+            {
+                let phase = if call.expand {
+                    2
+                } else {
+                    u8::from(!self.compatible(&call.actual, &params, false)?)
+                };
+                applicable.push((target, params, phase));
+            }
+        }
+        let Some(first) = applicable.iter().map(|(_, _, phase)| *phase).min() else {
+            return Ok(vec![]);
+        };
+        applicable.retain(|(_, _, phase)| *phase == first);
+        let mut targets = vec![];
+        for (target, params, _) in &applicable {
+            let mut specific = true;
+            for (_, other, _) in &applicable {
+                if !self.more_specific_for_args(params, other, args)? {
+                    specific = false;
+                    break;
+                }
+            }
+            if specific && !targets.contains(target) {
+                targets.push(target.clone());
+            }
+        }
+        if targets.is_empty() {
+            return Err(format!("ambiguous overload in {}", owner.name));
+        }
+        Ok(targets)
+    }
     pub(super) fn select<'m>(
         &mut self,
         owner: &'a Class,
@@ -332,53 +410,19 @@ impl<'a> Context<'a, '_> {
                     });
                 }
                 if targets.len() > 1 {
-                    let mut applicable = Vec::new();
-                    for m in methods.iter() {
-                        let Some(target) = m
+                    let candidates = methods.iter().filter_map(|m| {
+                        let target = m
                             .functional_parameter(index)
-                            .filter(|p| targets.contains(p))
-                        else {
-                            continue;
-                        };
-                        let mut candidate = m.clone();
-                        let mut pool = Pool::default();
-                        let mut probe = self.type_probe(&mut pool);
-                        if let Ok(call) = probe.select(
-                            owner,
-                            receiver_type,
-                            std::slice::from_mut(&mut candidate),
-                            args,
-                            context,
-                        ) && let Some(params) =
-                            call.method.parameters_for(args.len(), call.expand)?
-                        {
-                            let phase = if call.expand {
-                                2
-                            } else {
-                                u8::from(!self.compatible(&call.actual, &params, false)?)
-                            };
-                            applicable.push((target, params, phase));
-                        }
-                    }
-                    if let Some(first) = applicable.iter().map(|(_, _, phase)| *phase).min() {
-                        applicable.retain(|(_, _, phase)| *phase == first);
-                    }
-                    targets.clear();
-                    for (target, params, _) in &applicable {
-                        let mut best = true;
-                        for (_, other, _) in &applicable {
-                            if !self.more_specific_for_args(params, other, args)? {
-                                best = false;
-                                break;
-                            }
-                        }
-                        if best && !targets.contains(target) {
-                            targets.push(target);
-                        }
-                    }
-                    if targets.is_empty() && !applicable.is_empty() {
-                        return Err("ambiguous functional argument".into());
-                    }
+                            .filter(|p| targets.contains(p))?;
+                        Some((m, target))
+                    });
+                    targets = self.most_specific_targets(
+                        owner,
+                        receiver_type,
+                        candidates,
+                        args,
+                        context,
+                    )?;
                 }
                 let param = match targets.as_slice() {
                     [ty] => *ty,
@@ -426,7 +470,7 @@ impl<'a> Context<'a, '_> {
                 self.checked_expr(arg, expected)?;
                 expected.clone()
             } else if let Expr::Call(receiver, name, nested, types) = arg {
-                let mut context = |m: &Candidate<'a>| {
+                let mut argument_target = |m: &Candidate<'a>| {
                     let param = m.params.get(index)?;
                     if param.captures_from(arg) {
                         let Type::Parameterized(owner, args) = param else {
@@ -460,14 +504,55 @@ impl<'a> Context<'a, '_> {
                             .clone()
                     })
                     .or_else(|| Some(param.clone()))
-                    .filter(|t| matches!(t, Type::Parameterized(..)))
+                    .filter(|t| {
+                        matches!(t, Type::Parameterized(..))
+                            || matches!(t, Type::Object(name) if name != "java/lang/Object")
+                            || matches!(t, Type::Array(_) if m.flags & VARARGS == 0 || index + 1 < m.params.len())
+                            || t.numeric()
+                            || *t == Type::Boolean
+                    })
                 };
-                let first = context(&methods[0]);
-                let expected = if methods[1..].iter().all(|m| context(m) == first) {
+                let first = argument_target(&methods[0]);
+                let expected = if methods[1..].iter().all(|m| argument_target(m) == first) {
                     first
+                } else if types.is_none()
+                    && self.may_need_target(receiver.as_deref(), name, nested.len())?
+                    && self
+                        .type_probe(&mut Pool::default())
+                        .invocation_expr(arg, CallContext::Evidence)
+                        .is_ok_and(|t| t.signature().contains("T#"))
+                {
+                    let candidates = methods.iter().map(|m| (m, argument_target(m)));
+                    let targets = self.most_specific_targets(
+                        owner,
+                        receiver_type,
+                        candidates,
+                        args,
+                        context,
+                    )?;
+                    match targets.as_slice() {
+                        [target] => target.clone(),
+                        [] => {
+                            return Err(format!(
+                                "no applicable overload of '{}.{}'",
+                                owner.name, methods[0].name
+                            ));
+                        }
+                        _ => {
+                            return Err(format!(
+                                "ambiguous overload of '{}.{}'",
+                                owner.name, methods[0].name
+                            ));
+                        }
+                    }
+                } else if methods
+                    .iter()
+                    .all(|m| !matches!(m.params.get(index), Some(Type::Parameterized(..))))
+                {
+                    None
                 } else {
                     let mut viable = methods.iter().filter_map(|m| {
-                        let target = context(m);
+                        let target = argument_target(m);
                         let param = target.as_ref().or_else(|| m.params.get(index))?;
                         self.type_probe(&mut Pool::default())
                             .checked_expr(arg, param)
