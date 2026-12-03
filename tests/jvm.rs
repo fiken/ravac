@@ -2345,6 +2345,148 @@ fn checked_lambda_infers_boxed_result_for_chained_call() {
 }
 
 #[test]
+fn serial_lint_matches_javac_for_nested_classes_and_binary_parents() {
+    let w = Workspace::new("serial-lint");
+    fs::write(
+        w.0.join("Parent.java"),
+        "package lib; public class Parent { private Parent() {} protected Parent(int x) {} }",
+    )
+    .unwrap();
+    success(
+        jdk("javac")
+            .current_dir(&w.0)
+            .args(["--release", "21", "-d", ".", "Parent.java"]),
+    );
+    fs::write(
+        w.0.join("Cases.java"),
+        r#"import java.io.*;
+class Cases extends lib.Parent implements Serializable {
+    Cases() { super(1); }
+    @SuppressWarnings("serial") Object quiet;
+    Object[][] fields;
+    void readObjectNoData(int first) throws IOException {}
+    static class Nested implements Serializable {
+        static final ObjectStreamField[] serialPersistentFields = null;
+        static final float serialVersionUID = -1.5f;
+    }
+    @SuppressWarnings("serial") static class Quiet implements Serializable {
+        static class Child implements Serializable {}
+    }
+}"#,
+    )
+    .unwrap();
+    for options in [
+        vec![],
+        vec!["-Xlint:-serial"],
+        vec!["-Xlint:serial,rawtypes"],
+        vec!["-Xlint:serial", "-Werror"],
+    ] {
+        let run = |mut cmd: Command| {
+            let out = cmd
+                .current_dir(&w.0)
+                .args(["--release", "21", "-XDrawDiagnostics", "-cp", "."])
+                .args(&options)
+                .arg("Cases.java")
+                .output()
+                .unwrap();
+            (out.status.code(), String::from_utf8(out.stderr).unwrap())
+        };
+        let reference = run(jdk("javac"));
+        if options.iter().any(|s| s.starts_with("-Xlint:serial")) {
+            assert!(
+                reference
+                    .1
+                    .contains("compiler.warn.serializable.missing.access.no.arg.ctor: lib.Parent")
+            );
+            assert!(reference.1.contains("compiler.warn.SPF.null.init"));
+        } else {
+            assert_eq!(reference, (Some(0), String::new()));
+        }
+        assert_eq!(run(Command::new(env!("CARGO_BIN_EXE_ravac"))), reference);
+    }
+}
+
+#[test]
+fn conditional_serial_version_is_a_binary_constant() {
+    let w = Workspace::new("serial-constant");
+    fs::write(
+        w.0.join("V.java"),
+        r#"package demo;
+        public class V implements java.io.Serializable {
+            public static final long serialVersionUID = true ? (long)(byte)255 : 2;
+        }"#,
+    )
+    .unwrap();
+    fs::write(
+        w.0.join("Main.java"),
+        r#"package demo;
+        class Main {
+            public static void main(String[] args) {
+                System.out.println(V.serialVersionUID);
+            }
+        }"#,
+    )
+    .unwrap();
+    for (mut compiler, dir) in [
+        (jdk("javac"), "reference"),
+        (Command::new(env!("CARGO_BIN_EXE_ravac")), "ours"),
+    ] {
+        let out = w.0.join(dir);
+        fs::create_dir(&out).unwrap();
+        success(
+            compiler
+                .current_dir(&w.0)
+                .args(["-Xlint:serial", "-Werror", "-d", dir, "V.java"]),
+        );
+        success(
+            jdk("javac")
+                .current_dir(&w.0)
+                .args(["-cp", dir, "-d", dir, "Main.java"]),
+        );
+        fs::remove_file(out.join("demo/V.class")).unwrap();
+        assert_eq!(execute(&out).stdout, b"-1\n");
+    }
+}
+
+#[test]
+fn serialization_hooks_run_on_the_jvm_with_serial_lint_enabled() {
+    let w = Workspace::new("serial-hooks");
+    fs::write(w.0.join("Main.java"), r#"package demo;
+import java.io.*;
+class Main implements Serializable {
+    private static final long serialVersionUID = 7L;
+    private transient int value;
+    Main(int value) { this.value = value; }
+    private void writeObject(ObjectOutputStream stream) throws IOException { stream.writeInt(value + 1); }
+    private void readObject(ObjectInputStream stream) throws IOException { value = stream.readInt() + 1; }
+    public static void main(String[] args) throws Exception {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        try (ObjectOutputStream out = new ObjectOutputStream(bytes)) { out.writeObject(new Main(40)); }
+        try (ObjectInputStream in = new ObjectInputStream(new ByteArrayInputStream(bytes.toByteArray()))) {
+            System.out.println(((Main)in.readObject()).value);
+        }
+    }
+}"#).unwrap();
+    for (mut cmd, dir) in [
+        (jdk("javac"), "reference"),
+        (Command::new(env!("CARGO_BIN_EXE_ravac")), "ours"),
+    ] {
+        let out = w.0.join(dir);
+        fs::create_dir(&out).unwrap();
+        success(cmd.current_dir(&w.0).args([
+            "--release",
+            "21",
+            "-Xlint:serial",
+            "-Werror",
+            "-d",
+            dir,
+            "Main.java",
+        ]));
+        assert_eq!(execute(&out).stdout, b"42\n");
+    }
+}
+
+#[test]
 fn finally_controls_which_checked_exceptions_escape() {
     let src = r#"package demo;
         import java.io.*;

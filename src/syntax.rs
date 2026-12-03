@@ -264,7 +264,7 @@ pub const NATIVE: u16 = 0x0100;
 pub const ABSTRACT: u16 = 0x0400;
 pub const STRICTFP: u16 = 0x0800;
 const VOLATILE: u16 = 0x0040;
-const TRANSIENT: u16 = 0x0080;
+pub const TRANSIENT: u16 = 0x0080;
 pub const VARARGS: u16 = 0x0080;
 pub const ANNOTATION: u16 = 0x2000;
 pub const ENUM: u16 = 0x4000;
@@ -327,6 +327,7 @@ pub struct HierarchySites {
     pub parameterized: bool,
     strict_context: bool,
     pub declaration: usize,
+    pub end: usize,
     pub parent: Option<SupertypeSite>,
     pub interfaces: Vec<SupertypeSite>,
 }
@@ -657,6 +658,7 @@ pub struct Field {
 
 #[derive(Clone, Copy)]
 pub struct MethodSpan {
+    pub first_parameter: Option<usize>,
     pub name: usize,
     pub body: usize,
     pub end: usize,
@@ -1344,6 +1346,7 @@ impl<'a> Source<'a> {
         let source = self.text;
         let mut parser = self.parser(lookup, index_local);
         parser.warnings.rawtypes = warnings.rawtypes;
+        parser.warnings.serial = warnings.serial;
         let result = parser.compilation_unit();
         *checks = parser.checks;
         *warnings = parser.warnings;
@@ -2299,7 +2302,20 @@ impl<'a> Parser<'a> {
                     }
                     let mut initializer = None;
                     if self.take("=") {
+                        let first = self.peek();
                         let expr = self.located_initializer(&field_type)?;
+                        if self.warnings.serial
+                            && name == "serialPersistentFields"
+                            && first == "null"
+                            && matches!(expr.expr, Expr::Null)
+                        {
+                            self.warnings
+                                .serial_fields
+                                .push(crate::lint::serial::FieldSite {
+                                    field: name_offset,
+                                    null: expr.offset.unwrap(),
+                                });
+                        }
                         if flags & STATIC == 0 {
                             initializer = Some(expr);
                         } else {
@@ -2359,6 +2375,7 @@ impl<'a> Parser<'a> {
             };
             let mut receiver_annotations = None;
             let mut annotation_param_site = None;
+            let mut first_parameter = None;
             if !compact && !self.take(")") {
                 loop {
                     let parameter_start = self.words[self.pos].0;
@@ -2410,6 +2427,7 @@ impl<'a> Parser<'a> {
                         self.need(",")?;
                         continue;
                     }
+                    first_parameter.get_or_insert(param_site);
                     let name = self.name()?;
                     if is_final {
                         final_params.insert(name.clone());
@@ -2604,6 +2622,7 @@ impl<'a> Parser<'a> {
             }
             class.methods.push(Method {
                 source_span: Some(MethodSpan {
+                    first_parameter,
                     name: name_offset,
                     body: body_start,
                     end: self.words[self.pos - 1].0,
@@ -2708,6 +2727,9 @@ impl<'a> Parser<'a> {
         }
         self.strict_context = enclosing_strict;
         self.parameterized_context = enclosing_context;
+        if let Some(sites) = &mut class.hierarchy_sites {
+            sites.end = self.words[self.pos - 1].0;
+        }
         self.warnings
             .scope(&class.annotations, class_start..self.words[self.pos].0);
         self.generic_owners.pop();

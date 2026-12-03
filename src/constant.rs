@@ -1,4 +1,4 @@
-use crate::syntax::{BinaryOp, Compare, Expr, Result, Shift};
+use crate::syntax::{BinaryOp, Compare, Expr, Result, Shift, Type};
 
 pub enum Constant {
     Long(i64),
@@ -77,6 +77,44 @@ pub fn evaluate(
         Expr::Long(n) => Ok(Some(Long(*n))),
         Expr::Int(n) => Ok(Some(Int(*n))),
         Expr::Boolean(b) => Ok(Some(Bool(*b))),
+        Expr::ReferenceCast(ty, operand, ..) => {
+            let Some(value) = evaluate(operand, field)? else {
+                return Ok(None);
+            };
+            let integer = match value {
+                Int(n) => i64::from(n),
+                Long(n) => n,
+                Bool(_) if *ty == Type::Boolean => return Ok(Some(value)),
+                Text(_) if matches!(ty, Type::Object(n) if n == "java/lang/String") => {
+                    return Ok(Some(value));
+                }
+                _ => return Ok(None),
+            };
+            Ok(match ty {
+                Type::Byte => Some(Int(i32::from(integer as i8))),
+                Type::Short => Some(Int(i32::from(integer as i16))),
+                Type::Int => Some(Int(integer as i32)),
+                Type::Long => Some(Long(integer)),
+                _ => None,
+            })
+        }
+        Expr::Conditional(condition, yes, no, _) => {
+            let Some(Bool(take_yes)) = evaluate(condition, field)? else {
+                return Ok(None);
+            };
+            let (Some(yes), Some(no)) = (evaluate(yes, field)?, evaluate(no, field)?) else {
+                return Ok(None);
+            };
+            Ok(match (yes, no) {
+                (Int(a), Long(b)) => Some(Long(if take_yes { a.into() } else { b })),
+                (Long(a), Int(b)) => Some(Long(if take_yes { a } else { b.into() })),
+                (a @ Int(_), b @ Int(_))
+                | (a @ Long(_), b @ Long(_))
+                | (a @ Bool(_), b @ Bool(_))
+                | (a @ Text(_), b @ Text(_)) => Some(if take_yes { a } else { b }),
+                _ => None,
+            })
+        }
         Expr::Not(e) => Ok(match evaluate(e, field)? {
             Some(Bool(value)) => Some(Bool(!value)),
             _ => None,

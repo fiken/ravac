@@ -18,7 +18,7 @@ use std::{
 };
 use syntax::{Class, Result};
 
-const USAGE: &str = "usage: ravac [-g|-g:none|-g:lines,vars,source] [-Werror] [-Xlint:unchecked] [-Xlint:rawtypes] [-Xlint:-strictfp] [-parameters] [-processor names] [--processor-path path] [-proc:none|only|full] [-s directory] [-XDrawDiagnostics] [-d directory] [-cp classpath] [--source-path path] [-implicit:none|class] [--add-modules modules] [--add-exports module/package=targets] [--system jdk-home | --release 16..21] Class.java [Other.java ...]";
+const USAGE: &str = "usage: ravac [-g|-g:none|-g:lines,vars,source] [-Werror] [-Xlint:unchecked] [-Xlint:rawtypes] [-Xlint:serial] [-Xlint:-strictfp] [-parameters] [-processor names] [--processor-path path] [-proc:none|only|full] [-s directory] [-XDrawDiagnostics] [-d directory] [-cp classpath] [--source-path path] [-implicit:none|class] [--add-modules modules] [--add-exports module/package=targets] [--system jdk-home | --release 16..21] Class.java [Other.java ...]";
 
 fn check_filename(path: &Path, class: &Class) -> Result<()> {
     if class.flags & syntax::PUBLIC != 0 || class.name.ends_with("/package-info") {
@@ -92,12 +92,6 @@ fn run() -> Result<ExitCode> {
             continue;
         } else if arg == "-Werror" {
             lint.werror = true;
-        } else if arg == "-Xlint:strictfp" || arg == "-Xlint:-strictfp" {
-            lint.strictfp = Some(lint.strictfp == Some(true) || arg == "-Xlint:strictfp");
-        } else if arg == "-Xlint:rawtypes" || arg == "-Xlint:-rawtypes" {
-            lint.rawtypes |= arg == "-Xlint:rawtypes";
-        } else if arg == "-Xlint:unchecked" || arg == "-Xlint:-unchecked" {
-            lint.unchecked |= arg == "-Xlint:unchecked";
         } else if arg == "-XDrawDiagnostics" {
             draw_diagnostics = true;
         } else if arg == "-sourcepath" || arg == "--source-path" {
@@ -147,6 +141,9 @@ fn run() -> Result<ExitCode> {
         } else if arg == "--help" || arg == "-h" {
             println!("{USAGE}");
             return Ok(ExitCode::SUCCESS);
+        } else if arg.to_str().is_some_and(|arg| lint.categories(arg)) {
+            processing.options.push(arg);
+            continue;
         } else if processing.option(arg, &mut args)? {
             continue;
         } else if arg.to_string_lossy().starts_with('-') {
@@ -353,7 +350,7 @@ fn compile_sources(
     let mut source_checks = Vec::with_capacity(sources.len());
     for (i, source) in sources.into_iter().enumerate() {
         source_checks.push(syntax::SourceChecks::default());
-        warnings.push(lint::SourceWarnings::new(lint.rawtypes));
+        warnings.push(lint::SourceWarnings::new(lint.rawtypes, lint.serial));
         let path = &inputs[i];
         match source
             .parse(
@@ -481,6 +478,9 @@ fn compile_sources(
     for (class, &file) in units.iter().zip(&origins) {
         if file >= emit_count {
             continue;
+        }
+        if lint.serial {
+            lint::serial::check(class, &classes, &mut warnings[file])?;
         }
         let path = &inputs[file];
         if class.anonymous.is_some() {

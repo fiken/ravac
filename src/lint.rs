@@ -1,3 +1,5 @@
+pub(crate) mod serial;
+
 use crate::annotation::{Annotation, Value};
 use crate::classpath::Classes;
 use crate::diagnostics::TypePrinter;
@@ -10,6 +12,7 @@ use std::path::PathBuf;
 #[derive(Default)]
 pub(crate) struct Lint {
     pub unchecked: bool,
+    pub serial: bool,
     pub rawtypes: bool,
     pub strictfp: Option<bool>,
     pub werror: bool,
@@ -21,7 +24,17 @@ pub(crate) struct Warning {
     pub kind: WarningKind,
 }
 
+impl Warning {
+    fn order(&self) -> (usize, usize) {
+        match &self.kind {
+            WarningKind::Serial(w) => (w.class_end, w.member),
+            _ => (self.offset, self.offset),
+        }
+    }
+}
+
 pub(crate) enum WarningKind {
+    Serial(serial::Diagnostic),
     UnreachableCatch(Vec<Type>),
     Override {
         scope: usize,
@@ -45,14 +58,17 @@ pub(crate) enum WarningKind {
 
 #[derive(Default)]
 pub(crate) struct SourceWarnings {
+    pub serial: bool,
+    pub serial_fields: Vec<serial::FieldSite>,
     pub rawtypes: bool,
     pub events: Vec<Warning>,
     suppressed: Vec<(Range<usize>, Category)>,
 }
 
 impl SourceWarnings {
-    pub fn new(rawtypes: bool) -> Self {
+    pub fn new(rawtypes: bool, serial: bool) -> Self {
         Self {
+            serial,
             rawtypes,
             ..Self::default()
         }
@@ -76,6 +92,7 @@ impl SourceWarnings {
                     "unchecked" => Category::Unchecked,
                     "strictfp" => Category::Strictfp,
                     "rawtypes" => Category::Rawtypes,
+                    "serial" => Category::Serial,
                     _ => return,
                 };
                 self.suppressed.push((span.clone(), category));
@@ -92,6 +109,7 @@ impl SourceWarnings {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Category {
+    Serial,
     UnreachableCatch,
     RestrictedType,
     Rawtypes,
@@ -103,6 +121,7 @@ impl WarningKind {
     fn message(&self, classes: &Classes<'_>, raw: bool) -> Option<String> {
         let mut printer = TypePrinter::new(classes);
         let (source, target, key, label) = match self {
+            Self::Serial(warning) => return Some(warning.message(raw)),
             Self::UnreachableCatch(types) => {
                 let names = crate::diagnostics::print_types(classes, types);
                 let suffix = if types.len() > 1 { ".1" } else { "" };
@@ -241,6 +260,24 @@ pub(crate) struct Report {
 }
 
 impl Lint {
+    pub fn categories(&mut self, arg: &str) -> bool {
+        let Some(names) = arg.strip_prefix("-Xlint:") else {
+            return false;
+        };
+        for option in names.split(',') {
+            let name = option.strip_prefix('-').unwrap_or(option);
+            let enabled = name == option;
+            match name {
+                "serial" => self.serial |= enabled,
+                "strictfp" => self.strictfp = Some(self.strictfp.unwrap_or(false) || enabled),
+                "rawtypes" => self.rawtypes |= enabled,
+                "unchecked" => self.unchecked |= enabled,
+                _ => return false,
+            }
+        }
+        true
+    }
+
     pub fn report(
         &self,
         sources: &mut [SourceWarnings],
@@ -253,17 +290,19 @@ impl Lint {
         let mut files = BTreeSet::new();
         let mut seen = HashSet::new();
         for (i, source) in sources.iter_mut().enumerate() {
-            source.events.sort_by_key(|e| e.offset);
+            source.events.sort_by_key(Warning::order);
             for event in &source.events {
                 let category = match event.kind {
                     WarningKind::UnreachableCatch(_) => Category::UnreachableCatch,
                     WarningKind::RestrictedType(_) => Category::RestrictedType,
                     WarningKind::Strictfp => Category::Strictfp,
+                    WarningKind::Serial(_) => Category::Serial,
                     WarningKind::RawType(_) => Category::Rawtypes,
                     _ => Category::Unchecked,
                 };
-                let scope_offset = match event.kind {
-                    WarningKind::Override { scope, .. } => scope,
+                let scope_offset = match &event.kind {
+                    WarningKind::Serial(w) => w.member,
+                    WarningKind::Override { scope, .. } => *scope,
                     _ => event.offset,
                 };
                 if source
@@ -278,6 +317,7 @@ impl Lint {
                 }
                 if match category {
                     Category::UnreachableCatch | Category::RestrictedType => true,
+                    Category::Serial => self.serial,
                     Category::Rawtypes => self.rawtypes,
                     Category::Unchecked => self.unchecked,
                     Category::Strictfp => self.strictfp.unwrap_or(true),
@@ -295,7 +335,7 @@ impl Lint {
                     if seen.insert((i, event.offset, message.clone())) {
                         result.warnings.push((
                             i,
-                            event.offset,
+                            event.order().0,
                             format!("{}:{line}:{col}: {message}", name.to_string_lossy()),
                         ));
                     }

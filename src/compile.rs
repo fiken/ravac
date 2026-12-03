@@ -80,7 +80,7 @@ fn check_type(ty: &Type, classes: &Classes<'_>) -> Result<()> {
     Ok(())
 }
 
-fn assignable(classes: &Classes<'_>, actual: &Type, wanted: &Type) -> Result<bool> {
+pub(crate) fn assignable(classes: &Classes<'_>, actual: &Type, wanted: &Type) -> Result<bool> {
     subtype_check(classes, actual, wanted, None)
 }
 
