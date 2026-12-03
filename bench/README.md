@@ -63,7 +63,13 @@ Adapteren sender jtregs kildefiler, kildesøkestier og kompilatorflagg til ravac
 
 Resultatmappen inneholder `report/html/report.html`, `report/text/summary.txt`, en `.jtr` per test i `work/`, adapterens kallogg `calls.jsonl` og `summary.json`. Feltet `with_ravac_call` teller tester med minst ett registrert ravac-kall per utfall. Jtreg returnerer en feilkode når testsuiten har avvik. Bruk `--run-ignored` for å kjøre tester merket `@ignore`.
 
-Den 3. desember 2026 kjørte jtreg 3 756 tester med ravac `e7914e2`. 2 532 bestod, 904 fikk `Failed` og 320 fikk `Error`. Av 3 732 tester med registrert ravac-kall bestod 2 517. 527 tester hadde avvik fra forventet diagnostikk, 311 stoppet med kommandolinjefeil og ni var merket `@ignore`. [Maskinlesbart resultat](openjdk-21-javac.json)
+Den 3. desember 2026 kjørte jtreg 3 756 tester med ravac `a60537c`. 2 542 bestod, 902 fikk `Failed` og 312 fikk `Error`. Alle 2 532 som bestod med `e7914e2`, bestod igjen. Av 3 733 tester med registrert ravac-kall bestod 2 528. 527 tester hadde avvik fra forventet diagnostikk, 303 stoppet med kommandolinjefeil og ni var merket `@ignore`. Ved separat kjøring av de ni ignorerte testene bestod én, sju fikk `Failed` og én fikk `Error`. [Maskinlesbart resultat](openjdk-21-javac.json)
+
+Med `a60537c` gir ravac og javac 21 samme diagnostikk i 43 sammenligninger av overflødige casts. Dette dekker blant annet annoterte typer, jokertegn, nestede casts og konstante felt. I 22 eksempler med `MethodHandle` og `VarHandle` fikk kallene identiske JVM-metodesignaturer. Et program med primitiv returverdi, referanseretur, `void` og betingede argumenter ga samme utskrift med JVM-verifisering.
+
+`TestCP` kontrollerer signaturene i de genererte klassefilene. `MultiReleaseJarAwareSJFM` bruker et metodehåndtak ved kjøring. `meth/VarargsWarn` mangler fortsatt varselet for et vanlig kall til `invokeWithArguments` med `Integer[]`.
+
+Med `e7914e2` bestod 2 532 tester, 904 fikk `Failed` og 320 fikk `Error`.
 
 Alle de 2 511 som bestod med `e09d298`, bestod igjen. 21 nye tester består, blant dem `ExtendsScope`, `LambdaConv18` og `MaxDiagsRecompile`. Ravac rapporterer manglende typer med kildeposisjon og avgrenser utskriften med `-Xmaxerrs`. Av 102 direkte sammenligninger av ugyldige programmer ga 93 identisk diagnostikk med javac 21. Blant avvikene var ukjent returtype for et annotasjonselement og feilrekkefølge når et felt har både ukjent type og ukjent annotasjon.
 
