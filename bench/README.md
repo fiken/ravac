@@ -63,13 +63,17 @@ Adapteren sender jtregs kildefiler, kildesøkestier og kompilatorflagg til ravac
 
 Resultatmappen inneholder `report/html/report.html`, `report/text/summary.txt`, en `.jtr` per test i `work/`, adapterens kallogg `calls.jsonl` og `summary.json`. Jtreg returnerer en feilkode når testsuiten har avvik.
 
-Den 3. desember 2026 kjørte jtreg 3 756 tester med ravac `bb4a110`. 2 033 bestod, 1 217 fikk `Failed` og 506 fikk `Error`. Alle de 2 021 som bestod med `e49a9d4`, bestod igjen. 706 tester hadde avvik fra forventet diagnostikk. Blant de 506 med `Error` var det 497 kommandolinjefeil og ni tester merket `@ignore`. [Maskinlesbart resultat](openjdk-21-javac.json)
+Den 3. desember 2026 kjørte jtreg 3 756 tester med ravac `3ecc932`. 2 055 bestod, 1 203 fikk `Failed` og 498 fikk `Error`. Alle de 2 033 som bestod med `bb4a110`, bestod igjen. 705 tester hadde avvik fra forventet diagnostikk. Blant de 498 med `Error` var det 489 kommandolinjefeil og ni tester merket `@ignore`. [Maskinlesbart resultat](openjdk-21-javac.json)
 
-Ti av de 13 testene med `-Xlint:rawtypes` består. Tre feiler fortsatt ved behandling av funksjonelle grensesnitt eller nøstede klasser. To andre lambdatester, `T8023558a` og `T8023558c`, består nå også.
+Av de 22 nye som bestod, dekker 14 tildeling av variabler ved boolske uttrykk, løkker og `assert`. Åtte bruker javacs historiske flagg `-O`. En separat sammenligning av 490 metoder med boolske uttrykk ga samme diagnostikk som javac 21.
+
+`DeepStringConcat` har 32 001 strengliteraler. Kompileringstiden gikk fra 36,6 ms med `bb4a110` til 16,9 ms med `3ecc932` da parseren begynte å slå dem sammen fortløpende. Median av elleve rene bygg etter én oppvarming, med vekslende kjørerekkefølge og JDK 21. Programmets egen lengdesjekk bestod med `java -Xverify:all`.
+
+Med `bb4a110` bestod 12 flere tester enn med `e49a9d4`. Ti av de 13 testene med `-Xlint:rawtypes` består. Tre feiler fortsatt ved behandling av funksjonelle grensesnitt eller nøstede klasser. To andre lambdatester, `T8023558a` og `T8023558c`, består nå også.
 
 Med `e49a9d4` bestod 19 flere tester enn med `981565d`, fem gyldige programmer og 14 negative tester. JVM-en kjørte `Test255` med alle 255 dimensjoner i én `multianewarray`-instruksjon. Testene `ArrayDims1` til `ArrayDims5` fikk forventet resultat. Ravac støtter også dimensjoner etter metodens parameterliste og avviser statiske medlemsklasser valgt gjennom en parameterisert type. `lambda/MethodReference64` har fortsatt avvik i diagnostikken for konstruktørreferanser.
 
-Med `981565d` bestod 27 flere tester enn med `d54ecb5`. Tre var gyldige programmer som ravac tidligere avviste. De øvrige 24 fikk forventet diagnostikk for uinitialiserte variabler og ulovlige tildelinger. En egen JVM-test verifiserer tildeling av to `final`-felt når en konstruktør returnerer gjennom nøstede `finally`-blokker. Ravac avviser fortsatt de lovlige løkkene i `T4720379` og `T4720751`, og godtar en lesing av et uinitialisert felt i en anonym klasse i `T4725725`.
+Med `981565d` bestod 27 flere tester enn med `d54ecb5`. Tre var gyldige programmer som ravac tidligere avviste. De øvrige 24 fikk forventet diagnostikk for uinitialiserte variabler og ulovlige tildelinger. En egen JVM-test verifiserer tildeling av to `final`-felt når en konstruktør returnerer gjennom nøstede `finally`-blokker. I denne revisjonen avviste ravac løkkene i `T4720379` og `T4720751` og godtok lesing av et uinitialisert felt i en anonym klasse i `T4725725`.
 
 Med `d54ecb5` bestod 39 flere tester enn med `a112628`, deriblant alle 19 i `lambdaShapes`. Ravac kompilerer metodene med `strictfp`, typekonverteringen fra `char` til `Character` og `switch` med `static final byte` som etikett. TestNG kjørte 34 tilfeller i `DefaultMethodsTest` og 2 586 i `FDTest`. De øvrige 17 oppføringene i gruppen hadde ingen aktive TestNG-tilfeller. Testkode som bruker `ToolProvider.getSystemJavaCompiler()` kompilerer eksemplene med JDK-ens javac.
 
