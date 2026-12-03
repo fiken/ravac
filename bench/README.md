@@ -63,8 +63,8 @@ Adapteren sender jtregs kildefiler, kildesøkestier og kompilatorflagg til ravac
 
 Resultatmappen inneholder `report/html/report.html`, `report/text/summary.txt`, en `.jtr` per test i `work/`, adapterens kallogg `calls.jsonl` og `summary.json`. Jtreg returnerer en feilkode når testsuiten har avvik.
 
-Den 3. desember 2026 registrerte jtreg 3 756 tester mot ravac `1a8de9a`. 1 287 bestod, 1 844 fikk `Failed` og 625 fikk `Error`. Ravac ble kalt for 3 747 tester. Ni var merket `@ignore`.
+Den 3. desember 2026 registrerte jtreg 3 756 tester mot ravac `7edce3d`. 1 594 bestod, 1 523 fikk `Failed` og 639 fikk `Error`. Ravac ble kalt for 3 747 tester. Ni var merket `@ignore`.
 
-Sammenlignet med `2fa36c5` gikk 379 tester fra `Error` til `Passed` og 539 fra `Error` til `Failed`. Alle 908 tidligere beståtte tester bestod igjen. Av de øvrige 625 `Error` skyldtes 611 kommandolinjefeil, fire tidsavbrudd, én stakkoverflyt og ni ignorerte tester.
+Siden `1a8de9a` gikk 302 tester fra `Failed` til `Passed` og fem fra `Error` til `Passed`. Alle 1 287 tidligere beståtte tester bestod igjen. Kildesøkestien lot ravac kompilere jtregs hjelpekilder. Feilen om manglende `toolbox/AbstractTask` gikk fra 231 tester til null.
 
-231 tester rapporterte at `toolbox/AbstractTask` manglet. Klassen finnes blant jtregs hjelpekilder. Ravac trenger støtte for å finne og kompilere slike avhengigheter via `-sourcepath`. [Maskinlesbart resultat](openjdk-21-javac.json)
+Av de 639 med `Error` hadde 625 kommandolinjefeil, fire traff tidsgrensen, én fikk stakkoverflyt og ni var ignorert. Blant testene med `Failed` hadde 773 avvik fra forventet diagnostikk. [Maskinlesbart resultat](openjdk-21-javac.json)
