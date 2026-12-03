@@ -17,29 +17,50 @@ use crate::syntax::{
 
 struct Entry {
     path: PathBuf,
+    kind: EntryKind,
     archive: Option<ZipArchive<File>>,
 }
 
+enum EntryKind {
+    Directory,
+    Jar,
+    Jmod,
+}
+
 impl Entry {
-    fn read(&mut self, name: &str) -> Result<Option<Vec<u8>>> {
-        if self.path.is_dir() {
-            return match fs::read(self.path.join(format!("{name}.class"))) {
-                Ok(data) => Ok(Some(data)),
-                Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
-                Err(e) => Err(e.to_string()),
-            };
+    fn new(path: PathBuf) -> Self {
+        let kind = if path.is_dir() {
+            EntryKind::Directory
+        } else if path.extension().is_some_and(|s| s == "jmod") {
+            EntryKind::Jmod
+        } else {
+            EntryKind::Jar
+        };
+        Self {
+            path,
+            kind,
+            archive: None,
         }
+    }
+
+    fn read(&mut self, class_file: &str, jmod_file: &str) -> Result<Option<Vec<u8>>> {
+        let member = match self.kind {
+            EntryKind::Jar => class_file,
+            EntryKind::Jmod => jmod_file,
+            EntryKind::Directory => {
+                return match fs::read(self.path.join(class_file)) {
+                    Ok(data) => Ok(Some(data)),
+                    Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+                    Err(e) => Err(e.to_string()),
+                };
+            }
+        };
         if self.archive.is_none() {
             let file = File::open(&self.path).map_err(|e| e.to_string())?;
             self.archive = Some(ZipArchive::new(file).map_err(|e| e.to_string())?);
         }
-        let prefix = if self.path.extension().is_some_and(|s| s == "jmod") {
-            "classes/"
-        } else {
-            ""
-        };
         let archive = self.archive.as_mut().unwrap();
-        match archive.by_name(&format!("{prefix}{name}.class")) {
+        match archive.by_name(member) {
             Ok(mut file) => {
                 let mut bytes = vec![];
                 file.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
@@ -69,13 +90,7 @@ pub struct Classes<'a> {
 
 impl<'a> Classes<'a> {
     pub fn new(paths: Vec<PathBuf>, emit_parameters: bool) -> Self {
-        let entries = paths
-            .into_iter()
-            .map(|path| Entry {
-                path,
-                archive: None,
-            })
-            .collect();
+        let entries = paths.into_iter().map(Entry::new).collect();
         Self {
             emit_parameters,
             headers: HashMap::new(),
@@ -368,9 +383,11 @@ impl<'a> Classes<'a> {
         {
             return Err(format!("invalid binary class name '{name}'"));
         }
+        let jmod_file = format!("classes/{name}.class");
+        let class_file = &jmod_file["classes/".len()..];
         for entry in self.entries.borrow_mut().iter_mut() {
             let data = entry
-                .read(name)
+                .read(class_file, &jmod_file)
                 .map_err(|err| format!("{}: {err}", entry.path.display()))?;
             if let Some(data) = data {
                 let class = decode(&data, name)
