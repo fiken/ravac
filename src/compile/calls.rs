@@ -222,6 +222,39 @@ impl<'a> Context<'a, '_> {
         }
         Ok(methods)
     }
+    fn more_specific_for_args(
+        &self,
+        params: &[Type],
+        other: &[Type],
+        args: &[Expr],
+    ) -> Result<bool> {
+        for (i, (left, right)) in params.iter().zip(other).enumerate() {
+            if assignable(self.classes, left, right)? {
+                continue;
+            }
+            if assignable(self.classes, right, left)?
+                || !matches!(args.get(i), Some(Expr::Lambda(l)) if l.params.is_empty() || !l.explicit_types.is_empty())
+            {
+                return Ok(false);
+            }
+            let (Ok((_, left_inputs, result)), Ok((_, right_inputs, wanted))) = (
+                self.functional_signature(left),
+                self.functional_signature(right),
+            ) else {
+                return Ok(false);
+            };
+            if left_inputs != right_inputs
+                || result == Type::Void
+                || !(wanted == Type::Void
+                    || result.reference()
+                        && wanted.reference()
+                        && assignable(self.classes, &result, &wanted)?)
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
     pub(super) fn select<'m>(
         &mut self,
         owner: &'a Class,
@@ -283,23 +316,50 @@ impl<'a> Context<'a, '_> {
                             .is_ok()
                     });
                 }
-                if targets.len() > 1 && args.len() > 1 {
-                    targets.retain(|ty| {
-                        methods
-                            .iter()
-                            .filter(|m| m.params.get(index) == Some(*ty))
-                            .any(|m| {
-                                let mut candidate = m.clone();
-                                self.type_probe(&mut Pool::default())
-                                    .select(
-                                        owner,
-                                        receiver_type,
-                                        std::slice::from_mut(&mut candidate),
-                                        args,
-                                    )
-                                    .is_ok()
-                            })
-                    });
+                if targets.len() > 1 {
+                    let mut applicable = Vec::new();
+                    for m in methods
+                        .iter()
+                        .filter(|m| m.params.get(index).is_some_and(|p| targets.contains(&p)))
+                    {
+                        let mut candidate = m.clone();
+                        let mut pool = Pool::default();
+                        let mut probe = self.type_probe(&mut pool);
+                        if let Ok(call) = probe.select(
+                            owner,
+                            receiver_type,
+                            std::slice::from_mut(&mut candidate),
+                            args,
+                        ) && let Some(params) =
+                            call.method.parameters_for(args.len(), call.expand)?
+                        {
+                            let phase = if call.expand {
+                                2
+                            } else {
+                                u8::from(!self.compatible(&call.actual, &params, false)?)
+                            };
+                            applicable.push((&m.params[index], params, phase));
+                        }
+                    }
+                    if let Some(first) = applicable.iter().map(|(_, _, phase)| *phase).min() {
+                        applicable.retain(|(_, _, phase)| *phase == first);
+                    }
+                    targets.clear();
+                    for (target, params, _) in &applicable {
+                        let mut best = true;
+                        for (_, other, _) in &applicable {
+                            if !self.more_specific_for_args(params, other, args)? {
+                                best = false;
+                                break;
+                            }
+                        }
+                        if best && !targets.contains(target) {
+                            targets.push(target);
+                        }
+                    }
+                    if targets.is_empty() && !applicable.is_empty() {
+                        return Err("ambiguous functional argument".into());
+                    }
                 }
                 let param = match targets.as_slice() {
                     [ty] => *ty,

@@ -5459,3 +5459,44 @@ fn array_clone_copies_the_array_and_preserves_its_type() {
         b"6\ny\nfalse\n[[Ljava.lang.String;\n[Ljava.lang.String;\nnull\n"
     );
 }
+
+#[test]
+fn overloads_prefer_a_value_lambda_when_its_inputs_match() {
+    let src = r#"package demo;
+        import java.util.function.*;
+        class Main {
+            static String use(Runnable f) { f.run(); return "void"; }
+            static <T> String use(Supplier<T> f) { return "value:" + f.get(); }
+            static String take(Consumer<String> f, int i) { return "consume"; }
+            static String take(Function<String,String> f, int i) { return f.apply(" text "); }
+            static void mixed(Runnable f, String s) {}
+            static void mixed(Supplier<String> f, Object o) {}
+            interface TextSource extends Supplier<String> {}
+            static String source(TextSource s) { return "specific"; }
+            static String source(Supplier<String> s) { return "general"; }
+            static String text() { return "ok"; }
+            public static void main(String[] args) {
+                System.out.println(use(() -> text()));
+                System.out.println(use(() -> { text(); }));
+                System.out.println(take((String s) -> s.trim(), 1));
+                System.out.println(source(() -> text()));
+            }
+        }"#;
+    assert_eq!(
+        compare_program("lambda-overload", src),
+        b"value:ok\nvoid\ntext\nspecific\n"
+    );
+    let w = Workspace::new("ambiguous-lambda-overload");
+    let file = w.0.join("Main.java");
+    for stmt in ["take(s -> s.trim(), 1);", r#"mixed(() -> text(), "s");"#] {
+        fs::write(
+            &file,
+            src.replace("System.out.println(use(() -> text()));", stmt),
+        )
+        .unwrap();
+        for mut cmd in [jdk("javac"), Command::new(env!("CARGO_BIN_EXE_ravac"))] {
+            let result = cmd.arg("-d").arg(&w.0).arg(&file).output().unwrap();
+            assert!(!result.status.success(), "{cmd:?} accepted {stmt}");
+        }
+    }
+}
