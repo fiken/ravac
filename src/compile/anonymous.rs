@@ -53,7 +53,7 @@ impl<'a> Context<'a, '_> {
     pub(super) fn new_anonymous(
         &mut self,
         binary: &str,
-        args: &[Expr],
+        args: &AllocationArgs,
         target: Option<&Type>,
     ) -> Result<Type> {
         let class = self.classes.get(binary)?;
@@ -66,8 +66,10 @@ impl<'a> Context<'a, '_> {
         } else {
             None
         };
-        if !class.interfaces.is_empty() || parent.name == "java/lang/Object" && args.is_empty() {
-            if !args.is_empty() {
+        if !class.interfaces.is_empty()
+            || parent.name == "java/lang/Object" && args.values.is_empty()
+        {
+            if !args.values.is_empty() {
                 return Err(
                     "anonymous interface implementation cannot take constructor arguments".into(),
                 );
@@ -81,7 +83,7 @@ impl<'a> Context<'a, '_> {
                 .or_else(|| anon.generic_parent.get())
                 .or(anon.diamond.then_some(&Type::Wildcard));
             let mut candidates = Context::new(class, self.classes, self.method, self.pool)
-                .candidates(parent, receiver, "<init>", args.len())?;
+                .candidates(parent, receiver, "<init>", args.values.len())?;
             let (method, actual) =
                 self.allocation_arguments(binary, parent, receiver, &mut candidates, args, None)?;
             let super_init = anon.super_constructor.get_or_init(|| SuperConstructor {

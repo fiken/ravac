@@ -4,6 +4,8 @@ mod clashes;
 pub(crate) use clashes::{bound_conflict, duplicate as duplicate_method};
 mod conversions;
 mod enums;
+mod exceptions;
+use exceptions::Thrown;
 mod generics;
 pub(crate) use generics::as_super;
 mod hierarchy;
@@ -580,9 +582,9 @@ struct Context<'a, 'p> {
     breaks: Vec<JumpTarget>,
     labels: Vec<Label>,
     catches: Vec<String>,
-    thrown: Option<HashSet<String>>,
+    thrown: Option<Vec<Thrown>>,
     inferred_returns: Option<Vec<Type>>,
-    rethrow_types: HashMap<String, Vec<String>>,
+    rethrow_types: HashMap<String, Vec<Type>>,
     protected_writes: Vec<FinalAssignments>,
     final_locals: HashMap<String, (usize, AssignmentError)>,
     probing_types: bool,
@@ -826,7 +828,9 @@ impl<'a, 'p> Context<'a, 'p> {
                             constructor_site,
                         )?;
                         let method = call.method;
-                        call.emit_arguments(&mut self)?;
+                        let offset = constructor_site
+                            .or_else(|| self.class.hierarchy_sites.as_ref().map(|s| s.declaration));
+                        call.emit_arguments(&mut self, offset)?;
                         (
                             owner.binary_descriptor(method),
                             method.parameter_slots() + i32::from(owner.outer_instance().is_some()),
@@ -1346,24 +1350,6 @@ impl<'a, 'p> Context<'a, 'p> {
     fn access(&self, owner: &Class, flags: u16, name: &str) -> Result<()> {
         self.classes.check_access(self.class, owner, flags, name)
     }
-    fn check_exception(&mut self, exception: &str) -> Result<()> {
-        if let Some(thrown) = &mut self.thrown {
-            thrown.insert(exception.to_owned());
-        }
-        for allowed in self
-            .method
-            .exceptions
-            .iter()
-            .chain(&self.catches)
-            .map(String::as_str)
-            .chain(["java/lang/RuntimeException", "java/lang/Error"])
-        {
-            if self.classes.is_subtype(exception, allowed)? {
-                return Ok(());
-            }
-        }
-        Err(format!("unhandled checked exception {exception}"))
-    }
     fn find_field(&self, owner: &'a Class, name: &str) -> Result<Option<(&'a Class, &'a Field)>> {
         self.classes.find_field(owner, name)
     }
@@ -1629,10 +1615,13 @@ impl<'a, 'p> Context<'a, 'p> {
                             args,
                         )
                     };
-                    if let Some((params, result)) = infer(target) {
+                    if let Some(call) = infer(target) {
                         candidate.inference_target = Some(target.clone());
-                        candidate.params = params;
-                        candidate.result = result;
+                        candidate.params = call.params;
+                        candidate.result = call.result;
+                        if call.exceptions.is_some() {
+                            candidate.inferred_exceptions = call.exceptions;
+                        }
                     } else if let Some(boxed) = &boxed {
                         candidate.boxed_target = infer(boxed);
                     }
@@ -1716,7 +1705,7 @@ impl<'a, 'p> Context<'a, 'p> {
             (None, false) => self.load_lexical_this(owner)?,
             _ => {}
         }
-        call.emit_arguments(self)?;
+        call.emit_arguments(self, site.map(|s| s.arguments))?;
         self.truncate_locals(scope);
         if let Some(target) = super_target {
             self.check_super_method(target, method, args.len())?;
@@ -1778,9 +1767,10 @@ impl<'a, 'p> Context<'a, 'p> {
         owner: &'a Class,
         receiver: Option<&Type>,
         candidates: &'m mut [calls::Candidate<'a>],
-        args: &[Expr],
+        allocation_args: &AllocationArgs,
         outer_slot: Option<usize>,
     ) -> Result<(&'m calls::Candidate<'a>, Vec<Type>)> {
+        let args = allocation_args.values.as_slice();
         let scope = self.locals.len();
         let allocation = self.code.position();
         self.code.indexed(0xbb, self.pool.class(binary), 1);
@@ -1805,7 +1795,7 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         let call = self.select(owner, receiver, candidates, args, CallContext::Infer, None)?;
         let method = call.method;
-        let actual = call.emit_arguments(self)?;
+        let actual = call.emit_arguments(self, Some(allocation_args.offset))?;
         self.truncate_locals(scope);
         Ok((method, actual))
     }
@@ -1826,7 +1816,7 @@ impl<'a, 'p> Context<'a, 'p> {
         base: &Expr,
         member: &str,
         types: Option<&[Type]>,
-        args: &[Expr],
+        args: &AllocationArgs,
         target: Option<&Type>,
     ) -> Result<Type> {
         let receiver = self.expr(base)?;
@@ -1883,7 +1873,7 @@ impl<'a, 'p> Context<'a, 'p> {
     fn new_object(
         &mut self,
         owner: &Type,
-        args: &[Expr],
+        args: &AllocationArgs,
         target: Option<&Type>,
         annotations: &[Annotation],
     ) -> Result<Type> {
@@ -1902,7 +1892,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     _ => &Type::Wildcard,
                 });
                 inferred = target.and_then(|t| {
-                    generics::diamond_context(self, self.classes.get(&name).ok()?, t, args)
+                    generics::diamond_context(self, self.classes.get(&name).ok()?, t, &args.values)
                 });
                 inferred.as_ref().or(target)
             }
@@ -1937,7 +1927,7 @@ impl<'a, 'p> Context<'a, 'p> {
     fn construct(
         &mut self,
         name: &str,
-        args: &[Expr],
+        args: &AllocationArgs,
         enum_constant: bool,
         target: Option<&Type>,
         outer_slot: Option<usize>,
@@ -1954,7 +1944,7 @@ impl<'a, 'p> Context<'a, 'p> {
             Some(_) => Some(&Type::Wildcard),
             None => None,
         };
-        let mut candidates = self.candidates(owner, receiver, "<init>", args.len())?;
+        let mut candidates = self.candidates(owner, receiver, "<init>", args.values.len())?;
         let (method, actual) = self.allocation_arguments(
             &owner.name,
             owner,
@@ -3081,132 +3071,6 @@ impl<'a, 'p> Context<'a, 'p> {
         };
         Ok(self.code.jump(inverse, -2))
     }
-    fn try_catch(&mut self, body: &[Statement], catches: &[Catch]) -> Result<bool> {
-        let outer = self.catches.len();
-        let mut common_types = vec![];
-        for catch in catches {
-            let group = self.catches.len();
-            let mut common = catch.alternatives[0].name.as_str();
-            for alternative in &catch.alternatives {
-                let exception = &alternative.name;
-                if !self.classes.is_subtype(exception, "java/lang/Throwable")? {
-                    return Err(format!("{exception} is not throwable"));
-                }
-                for (index, previous) in self.catches[outer..].iter().enumerate() {
-                    if self.classes.is_subtype(exception, previous)?
-                        || (index + outer >= group
-                            && self.classes.is_subtype(previous, exception)?)
-                    {
-                        return Err(format!("overlapping or unreachable catch for {exception}"));
-                    }
-                }
-                while !self.classes.is_subtype(exception, common)? {
-                    common = self
-                        .classes
-                        .get(common)?
-                        .parent
-                        .as_deref()
-                        .ok_or("invalid exception hierarchy")?;
-                }
-                self.catches.push(exception.clone());
-            }
-            common_types.push(common.to_owned());
-        }
-        let before = self.conditional;
-        let initial = self.finals.clone();
-        let start = self.code.position();
-        self.protected_writes.push(Default::default());
-        let enclosing = self.thrown.replace(HashSet::new());
-        let normal = self.block(body)?;
-        let mut thrown = std::mem::replace(&mut self.thrown, enclosing).unwrap();
-        let writes = self.protected_writes.pop().unwrap();
-        if self.code.position() == start {
-            self.code.op(0x00, 0);
-        }
-        let end = self.code.position();
-        self.catches.truncate(outer);
-        let mut exits = vec![];
-        if normal {
-            exits.push(self.code.jump(0xa7, 0));
-        }
-        let mut joined = normal.then(|| self.finals.clone());
-        self.conditional = true;
-        for (i, (catch, common)) in catches.iter().zip(common_types).enumerate() {
-            self.finals = initial.clone();
-            self.finals.possible.extend(writes.possible.iter().cloned());
-            self.finals
-                .local_writes
-                .extend(writes.local_writes.iter().cloned());
-            self.code.annotate_catch(
-                &catch.alternatives,
-                self.pool,
-                AnnotationScope::new(self.class, self.method.flags),
-                self.classes,
-            )?;
-            self.code.handlers(
-                catch
-                    .alternatives
-                    .iter()
-                    .map(|alternative| (start, end, alternative.name.as_str())),
-                &common,
-                self.locals.iter().map(|(_, t)| t.clone()).collect(),
-            );
-            let ty = Type::Object(common);
-            let slot = self.declare(&catch.name, &ty)?;
-            let mut caught = vec![];
-            for alternative in &catch.alternatives {
-                let alternative = &alternative.name;
-                for exception in thrown.clone() {
-                    if self.classes.is_subtype(&exception, alternative)? {
-                        thrown.remove(&exception);
-                        caught.push(exception);
-                    } else if self.classes.is_subtype(alternative, &exception)? {
-                        caught.push(alternative.clone());
-                    }
-                }
-            }
-            if catch.effectively_final || catch.readonly {
-                self.rethrow_types.insert(catch.name.clone(), caught);
-            }
-            if catch.readonly {
-                let error = if catch.alternatives.len() > 1 {
-                    AssignmentError::MultiCatch
-                } else {
-                    AssignmentError::FinalParameter
-                };
-                self.final_locals
-                    .insert(catch.name.clone(), (self.loops.len(), error));
-                self.finals.local_writes.insert(catch.name.clone());
-            }
-            self.code.local(0x3a, slot, -1)?;
-            let start = self.code.position();
-            if self.block(&catch.body)? {
-                if let Some(state) = &mut joined {
-                    state.merge(self.finals.clone());
-                } else {
-                    joined = Some(self.finals.clone());
-                }
-                if i + 1 < catches.len() {
-                    exits.push(self.code.jump(0xa7, 0));
-                }
-            }
-            self.locals.pop();
-            if self.classes.debug.vars && !catch.name.starts_with('<') {
-                self.code.local_range(start, slot, &catch.name, &ty);
-            }
-            self.rethrow_types.remove(&catch.name);
-        }
-        if let Some(enclosing) = &mut self.thrown {
-            enclosing.extend(thrown);
-        }
-        self.conditional = before;
-        let continues = joined.is_some();
-        self.finals = joined.unwrap_or(initial);
-        for exit in exits {
-            self.land(exit)?;
-        }
-        Ok(continues)
-    }
     fn source_line(&mut self, offset: Option<usize>) {
         let line = offset.and_then(|pos| self.class.source.as_ref()?.line(pos));
         self.code.mark_line(line);
@@ -3259,8 +3123,8 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.finals = success.taken;
                 self.finals.merge(before);
             }
-            Stmt::Resource(local, init, body) => {
-                return self.resource(local.as_ref(), init, body);
+            Stmt::Resource(local, init, body, offset) => {
+                return self.resource(local.as_ref(), init, body, *offset);
             }
             Stmt::Switch(s) => return self.switch_statement(s),
             Stmt::Yield(expr) => {
@@ -3320,10 +3184,10 @@ impl<'a, 'p> Context<'a, 'p> {
                         && let Some(alternatives) = self.rethrow_types.get(param).cloned()
                     {
                         for exception in alternatives {
-                            self.check_exception(&exception)?;
+                            self.escape(Thrown::new(exception, stmt.offset))?;
                         }
                     } else {
-                        self.check_exception(&name)?;
+                        self.escape(Thrown::new(ty, stmt.offset))?;
                     }
                 } else if ty != Type::Null {
                     return Err("throw requires a Throwable".into());

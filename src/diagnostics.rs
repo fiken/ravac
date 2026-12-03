@@ -218,6 +218,7 @@ impl AssignmentError {
 }
 
 pub enum BodyError {
+    Exception(String),
     MethodDeclaration(String),
     AmbiguousCall(String),
     Assignment(AssignmentError, String),
@@ -229,7 +230,9 @@ pub enum BodyError {
 impl BodyDiagnostic {
     pub fn raw_message(&self, classes: &Classes<'_>) -> String {
         let (from, to) = match &self.kind {
-            BodyError::MethodDeclaration(message) | BodyError::AmbiguousCall(message) => {
+            BodyError::MethodDeclaration(message)
+            | BodyError::AmbiguousCall(message)
+            | BodyError::Exception(message) => {
                 return message.clone();
             }
             BodyError::Assignment(error, name) => return error.message(name, true),

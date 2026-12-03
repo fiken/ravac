@@ -2345,6 +2345,84 @@ fn checked_lambda_infers_boxed_result_for_chained_call() {
 }
 
 #[test]
+fn finally_controls_which_checked_exceptions_escape() {
+    let src = r#"package demo;
+        import java.io.*;
+        class Main {
+            static void fail() throws IOException { throw new IOException("io"); }
+            static String value(boolean override) throws IOException {
+                try { fail(); }
+                catch (Exception e) { throw e; }
+                finally { if (override) return "override"; }
+                return "normal";
+            }
+            static String handled() {
+                try { return value(false); } finally { return "handled"; }
+            }
+            public static void main(String[] args) throws IOException {
+                System.out.println(value(true));
+                try { value(false); } catch (IOException e) { System.out.println(e.getMessage()); }
+                System.out.println(handled());
+            }
+        }"#;
+    assert_eq!(
+        compare_program("finally-throws", src),
+        b"override\nio\nhandled\n"
+    );
+}
+
+#[test]
+fn checked_exception_diagnostics_match_javac() {
+    let w = Workspace::new("catch-diagnostics");
+    let declarations = r#"import java.io.*;
+import java.sql.SQLException;
+class Cases {
+    static void read() throws EOFException {}
+    static void db() throws SQLException {}
+    static class R implements Closeable {
+        R() throws IOException {}
+        public void close() throws IOException {}
+    }
+    static <E extends Exception> E make() throws E { return null; }
+    void test(R existing) {
+"#;
+    for body in [
+        "try { read(); } catch (EOFException e) {} catch (IOException e) {}",
+        "try { read(); } catch (SQLException e) { db(); }",
+        "try { } catch (IOException | EOFException e) {}",
+        "try { try { read(); } finally { return; } } catch (IOException e) {}",
+        "try (R first = existing; R second = existing) { db(); }",
+        "try (existing) { }",
+        "Runnable r = () -> new R();",
+        "IOException e = make();",
+    ] {
+        fs::write(
+            w.0.join("Cases.java"),
+            format!("{declarations}{body}\n}}\n}}"),
+        )
+        .unwrap();
+        let run = |mut compiler: Command| {
+            let result = compiler
+                .current_dir(&w.0)
+                .args(["--release", "21", "-XDrawDiagnostics", "Cases.java"])
+                .output()
+                .unwrap();
+            (
+                result.status.code(),
+                String::from_utf8(result.stderr).unwrap(),
+            )
+        };
+        let reference = run(jdk("javac"));
+        assert!(!reference.1.is_empty(), "{body}");
+        assert_eq!(
+            run(Command::new(env!("CARGO_BIN_EXE_ravac"))),
+            reference,
+            "{body}"
+        );
+    }
+}
+
+#[test]
 fn checked_exceptions_follow_the_callback_body_and_receiver_type() {
     let src = r#"package demo;
         import java.io.IOException;

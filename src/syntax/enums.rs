@@ -3,7 +3,7 @@ use super::*;
 pub(super) struct Constant {
     name: String,
     annotations: Vec<Annotation>,
-    args: Vec<Expr>,
+    args: AllocationArgs,
     subclass: Option<String>,
 }
 
@@ -16,6 +16,7 @@ impl Parser<'_> {
         let mut constants = vec![];
         while !matches!(self.peek(), ";" | "}") {
             let annotations = self.annotations()?;
+            let offset = self.words[self.pos].0;
             let name = self.name()?;
             if !names.insert(name.clone()) {
                 return Err(format!("duplicate enum constant {name}"));
@@ -38,7 +39,10 @@ impl Parser<'_> {
             constants.push(Constant {
                 name,
                 annotations,
-                args,
+                args: AllocationArgs {
+                    offset,
+                    values: args,
+                },
                 subclass,
             });
             if !self.take(",") {
@@ -136,7 +140,11 @@ pub(super) fn lower(
     let mut names = vec![];
     for (i, c) in constants.into_iter().enumerate() {
         let mut args = vec![Expr::String(c.name.clone()), Expr::Int(i as i32)];
-        args.extend(c.args);
+        args.extend(c.args.values);
+        let args = AllocationArgs {
+            offset: c.args.offset,
+            values: args,
+        };
         fields.push(Field {
             offset: None,
             binary_signature: None,

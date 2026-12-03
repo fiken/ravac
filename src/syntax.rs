@@ -694,11 +694,13 @@ impl Method {
 }
 
 pub struct CatchType {
+    pub offset: usize,
     pub name: String,
     pub annotations: Vec<Annotation>,
 }
 
 pub struct Catch {
+    pub offset: usize,
     pub effectively_final: bool,
     pub alternatives: Vec<CatchType>,
     pub readonly: bool,
@@ -770,7 +772,7 @@ pub enum Stmt {
     Yield(Expr),
     Try(Vec<Statement>, Vec<Catch>),
     Finally(Vec<Statement>, Vec<Statement>),
-    Resource(Option<LocalDecl>, Expr, Vec<Statement>),
+    Resource(Option<LocalDecl>, Expr, Vec<Statement>, usize),
     Super(Option<Expr>, Vec<Expr>),
     This(Vec<Expr>),
     EnumArray(String, Vec<String>),
@@ -806,6 +808,11 @@ pub struct Lambda {
     pub params: Vec<String>,
     pub names: HashSet<String>,
     pub body: LambdaBody,
+}
+
+pub struct AllocationArgs {
+    pub offset: usize,
+    pub values: Vec<Expr>,
 }
 
 #[derive(Clone, Copy)]
@@ -880,10 +887,10 @@ pub enum Expr {
     Lambda(Lambda),
     ArrayInit(Type, Vec<Expr>, Vec<Annotation>),
     NewArray(Type, Vec<LocatedExpr>, Vec<Annotation>),
-    Anonymous(String, Vec<Expr>),
+    Anonymous(String, AllocationArgs),
     EnclosingThis(String),
     Index(Box<Expr>, Box<Expr>),
-    MemberNew(Box<Expr>, String, Option<Vec<Type>>, Vec<Expr>),
+    MemberNew(Box<Expr>, String, Option<Vec<Type>>, AllocationArgs),
     MethodReference(Box<Expr>, String),
     ArrayConstructor(Type),
     Conditional(Box<Expr>, Box<Expr>, Box<Expr>, [usize; 3]),
@@ -897,7 +904,7 @@ pub enum Expr {
     Or(Box<Expr>, Box<Expr>),
     Compare(Box<Expr>, Compare, Box<Expr>),
     Long(i64),
-    EnumNew(Vec<Expr>),
+    EnumNew(AllocationArgs),
     ClassLiteral(Type),
     LocalQualifier(String, String),
     TypeQualifier(Type),
@@ -910,7 +917,7 @@ pub enum Expr {
     Super(Option<String>),
     SuperConstructor(Box<Expr>, Vec<Expr>),
     Null,
-    New(Type, Vec<Expr>, bool, Vec<Annotation>),
+    New(Type, AllocationArgs, bool, Vec<Annotation>),
     Field(Box<Expr>, String, Option<usize>),
     Call(
         Option<Box<Expr>>,
@@ -960,11 +967,13 @@ impl Expr {
             Self::Call(receiver, _, args, ..) => {
                 receiver.as_deref().is_some_and(Self::branches) || args.iter().any(Self::branches)
             }
-            Self::MemberNew(base, _, _, args) => base.branches() || args.iter().any(Self::branches),
-            Self::New(_, args, _, _)
-            | Self::Anonymous(_, args)
-            | Self::ArrayInit(_, args, _)
-            | Self::EnumNew(args) => args.iter().any(Self::branches),
+            Self::MemberNew(base, _, _, args) => {
+                base.branches() || args.values.iter().any(Self::branches)
+            }
+            Self::New(_, args, _, _) | Self::Anonymous(_, args) | Self::EnumNew(args) => {
+                args.values.iter().any(Self::branches)
+            }
+            Self::ArrayInit(_, args, _) => args.iter().any(Self::branches),
             Self::ReferenceCast(_, value, ..)
             | Self::Field(value, _, _)
             | Self::Neg(value)
@@ -2865,17 +2874,28 @@ impl<'a> Parser<'a> {
             if self.take("(") {
                 loop {
                     let local = self.local_declaration()?;
+                    let resource_offset = if local.is_some() {
+                        self.words[self.pos - 1].0
+                    } else {
+                        self.words[self.pos].0
+                    };
                     if local.is_some() {
                         self.need("=")?;
                     }
-                    let init = self.expr(0)?;
+                    let mut expression_offset = resource_offset;
+                    let init = self.expr_at(0, &mut expression_offset)?;
+                    let resource_offset = if local.is_some() {
+                        resource_offset
+                    } else {
+                        expression_offset
+                    };
                     if local.is_none()
                         && !(matches!(init, Expr::Name(_, _) | Expr::Field(..))
                             && identifier(self.words[self.pos - 1].1))
                     {
                         return Err("expected a resource variable".into());
                     }
-                    resources.push((local, init));
+                    resources.push((local, init, resource_offset));
                     if !self.take(";") || self.peek() == ")" {
                         break;
                     }
@@ -2884,22 +2904,28 @@ impl<'a> Parser<'a> {
             }
             let has_resource = !resources.is_empty();
             let mut body = self.block()?;
-            for (local, init) in resources.into_iter().rev() {
-                body = vec![Stmt::Resource(local, init, body).into()];
+            for (local, init, offset) in resources.into_iter().rev() {
+                body = vec![Stmt::Resource(local, init, body, offset).into()];
             }
             let mut catches = vec![];
             while self.take("catch") {
+                let catch_offset = self.words[self.pos - 1].0;
                 self.need("(")?;
                 let mut annotations = self.annotations()?;
                 let explicit_final = self.take("final");
                 self.extend_annotations(&mut annotations)?;
                 let mut alternatives = vec![];
                 loop {
-                    let ty = self.declared_prefix(&mut annotations)?;
+                    let mut site = SupertypeSite::default();
+                    let ty = self.declared_prefix_at(&mut annotations, Some(&mut site), true)?;
                     let Type::Object(name) = ty else {
                         return Err("expected exception class".into());
                     };
-                    alternatives.push(CatchType { name, annotations });
+                    alternatives.push(CatchType {
+                        name,
+                        annotations,
+                        offset: site.offset,
+                    });
                     if !self.take("|") {
                         break;
                     }
@@ -2913,6 +2939,7 @@ impl<'a> Parser<'a> {
                 let body = self.block()?;
                 let (_, reassigned) = self.catch_writes.pop().unwrap();
                 catches.push(Catch {
+                    offset: catch_offset,
                     alternatives,
                     readonly,
                     name,
@@ -3435,7 +3462,10 @@ impl<'a> Parser<'a> {
                 ) {
                     return Err("expected a class to instantiate".into());
                 }
-                let args = self.args()?;
+                let args = AllocationArgs {
+                    offset: start,
+                    values: self.args()?,
+                };
                 if self.peek() == "{" {
                     if !annotations.is_empty() {
                         return Err("annotated anonymous superclass is unsupported".into());
@@ -3516,7 +3546,15 @@ impl<'a> Parser<'a> {
                 } else {
                     None
                 };
-                expr = Expr::MemberNew(Box::new(expr), member, types, self.args()?);
+                expr = Expr::MemberNew(
+                    Box::new(expr),
+                    member,
+                    types,
+                    AllocationArgs {
+                        offset: *offset,
+                        values: self.args()?,
+                    },
+                );
                 continue;
             }
             if self.take("this") {

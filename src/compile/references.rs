@@ -189,6 +189,7 @@ impl<'a> Context<'a, '_> {
         }
         let mut inner = Context::new(self.class, self.classes, &method, self.pool);
         inner.probes = self.probes.clone();
+        inner.diagnostics = self.diagnostics.as_deref_mut();
         if !is_static {
             inner.declare("this", &Type::Object(self.class.name.clone()))?;
         }
@@ -422,7 +423,7 @@ impl<'a> Context<'a, '_> {
                 probe.method = &method;
                 probe.before_super = false;
                 probe.catches = vec!["java/lang/Throwable".into()];
-                probe.thrown = Some(HashSet::new());
+                probe.thrown = Some(vec![]);
                 for (name, ty) in lambda.params.iter().zip(&params) {
                     probe.declare(name, ty).ok()?;
                 }
@@ -435,7 +436,12 @@ impl<'a> Context<'a, '_> {
                         probe.block(body).ok()?;
                     }
                 }
-                probe.thrown.take()?
+                probe
+                    .thrown
+                    .take()?
+                    .into_iter()
+                    .filter_map(|event| event.ty.class_name().map(|n| n.into_owned()))
+                    .collect::<HashSet<_>>()
             }
             Expr::MethodReference(base, name) => {
                 let (owner, qualified, super_target) = probe.reference_receiver(base, None).ok()?;

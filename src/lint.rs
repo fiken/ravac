@@ -22,6 +22,7 @@ pub(crate) struct Warning {
 }
 
 pub(crate) enum WarningKind {
+    UnreachableCatch(Vec<Type>),
     Override {
         scope: usize,
         diagnostic: String,
@@ -91,6 +92,7 @@ impl SourceWarnings {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Category {
+    UnreachableCatch,
     RestrictedType,
     Rawtypes,
     Unchecked,
@@ -101,6 +103,15 @@ impl WarningKind {
     fn message(&self, classes: &Classes<'_>, raw: bool) -> Option<String> {
         let mut printer = TypePrinter::new(classes);
         let (source, target, key, label) = match self {
+            Self::UnreachableCatch(types) => {
+                let names = crate::diagnostics::print_types(classes, types);
+                let suffix = if types.len() > 1 { ".1" } else { "" };
+                return Some(if raw {
+                    format!("compiler.warn.unreachable.catch{suffix}: {names}")
+                } else {
+                    format!("warning: preceding catch blocks already handle {names}")
+                });
+            }
             Self::Override {
                 diagnostic,
                 description,
@@ -245,6 +256,7 @@ impl Lint {
             source.events.sort_by_key(|e| e.offset);
             for event in &source.events {
                 let category = match event.kind {
+                    WarningKind::UnreachableCatch(_) => Category::UnreachableCatch,
                     WarningKind::RestrictedType(_) => Category::RestrictedType,
                     WarningKind::Strictfp => Category::Strictfp,
                     WarningKind::RawType(_) => Category::Rawtypes,
@@ -265,7 +277,7 @@ impl Lint {
                     files.insert(i);
                 }
                 if match category {
-                    Category::RestrictedType => true,
+                    Category::UnreachableCatch | Category::RestrictedType => true,
                     Category::Rawtypes => self.rawtypes,
                     Category::Unchecked => self.unchecked,
                     Category::Strictfp => self.strictfp.unwrap_or(true),

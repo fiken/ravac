@@ -11,7 +11,7 @@ pub(super) struct Candidate<'a> {
     pub(super) qualifier: &'a Class,
     pub(super) params: Vec<Type>,
     pub(super) result: Type,
-    pub(super) boxed_target: Option<(Vec<Type>, Type)>,
+    pub(super) boxed_target: Option<generics::InferredCall>,
     pub(super) inference_target: Option<Type>,
 }
 
@@ -43,7 +43,22 @@ impl SelectedCall<'_, '_> {
         }
     }
 
-    pub(super) fn emit_arguments(self, ctx: &mut Context<'_, '_>) -> Result<Vec<Type>> {
+    pub(super) fn emit_arguments(
+        self,
+        ctx: &mut Context<'_, '_>,
+        offset: Option<usize>,
+    ) -> Result<Vec<Type>> {
+        let exceptions = if self.unchecked_inference {
+            &self.method.exceptions
+        } else {
+            self.method
+                .inferred_exceptions
+                .as_ref()
+                .unwrap_or(&self.method.exceptions)
+        };
+        for name in exceptions {
+            ctx.escape(Thrown::new(Type::Object(name.clone()), offset))?;
+        }
         ctx.emit_arguments(self.method, &self.actual, self.code, self.expand)?;
         Ok(self.actual)
     }
@@ -817,7 +832,7 @@ impl<'a> Context<'a, '_> {
                         let Some(argument) = args.get(i) else {
                             return vec![];
                         };
-                        if matches!(argument, Expr::New(_, inputs, true, _) if i == index || inputs.is_empty())
+                        if matches!(argument, Expr::New(_, inputs, true, _) if i == index || inputs.values.is_empty())
                         {
                             return vec![];
                         }
@@ -971,10 +986,13 @@ impl<'a> Context<'a, '_> {
                 }
             }
             if conversions::unboxed(&method.result).is_none()
-                && let Some((params, result)) = &method.boxed_target
+                && let Some(call) = &method.boxed_target
             {
-                method.params.clone_from(params);
-                method.result.clone_from(result);
+                method.params.clone_from(&call.params);
+                method.result.clone_from(&call.result);
+                if call.exceptions.is_some() {
+                    method.inferred_exceptions.clone_from(&call.exceptions);
+                }
             }
         }
         for (loose, expand) in [(false, false), (true, false), (true, true)] {
@@ -1015,17 +1033,6 @@ impl<'a> Context<'a, '_> {
                         break;
                     }
                 }
-            }
-            let exceptions = if unchecked_inference {
-                &selected.exceptions
-            } else {
-                selected
-                    .inferred_exceptions
-                    .as_ref()
-                    .unwrap_or(&selected.exceptions)
-            };
-            for exception in exceptions {
-                self.check_exception(exception)?;
             }
             return Ok(SelectedCall {
                 method: selected,

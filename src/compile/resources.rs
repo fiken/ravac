@@ -74,11 +74,14 @@ impl Context<'_, '_> {
         Ok(())
     }
 
-    fn close_resource(&mut self, slot: usize, name: &str) -> Result<()> {
+    fn close_resource(&mut self, slot: usize, name: &str) -> Result<Vec<Thrown>> {
         self.code.local(0x19, slot, 1)?;
         let skip = self.code.jump(0xc6, -1);
+        let outer = self.thrown.replace(vec![]);
         self.call(Some(&Expr::Name(name.into(), None)), "close", &[])?;
-        self.land(skip)
+        let exceptions = std::mem::replace(&mut self.thrown, outer).unwrap();
+        self.land(skip)?;
+        Ok(exceptions)
     }
 
     fn begin_cleanup(&mut self, name: Option<&str>) -> Result<Option<usize>> {
@@ -149,7 +152,9 @@ impl Context<'_, '_> {
         let before = self.finals.clone();
         let start = self.code.position();
         self.protected_writes.push(Default::default());
+        let outer = self.thrown.replace(vec![]);
         let normal = self.block(body)?;
+        let body_exceptions = std::mem::replace(&mut self.thrown, outer).unwrap();
         let writes = self.protected_writes.pop().unwrap();
         let protected = self.resources.pop().unwrap();
         if start == self.code.position() {
@@ -191,6 +196,9 @@ impl Context<'_, '_> {
         let cleanup_entry = self.finals.clone();
         let falls = cleanup(self)?;
         if falls {
+            for event in body_exceptions {
+                self.escape(event)?;
+            }
             if normal || has_return || !protected.branches.is_empty() {
                 self.code.load(primary, &throwable)?;
                 let success = self.code.jump(0xc6, -1);
@@ -271,6 +279,7 @@ impl Context<'_, '_> {
         local: Option<&LocalDecl>,
         init: &Expr,
         body: &[Statement],
+        offset: usize,
     ) -> Result<bool> {
         let scope = self.locals.len();
         let temporary = format!("<resource:{scope}>");
@@ -305,7 +314,9 @@ impl Context<'_, '_> {
         let value = self.begin_cleanup(Some(name))?;
         let ret = &self.method.ret;
         let start = self.code.position();
+        let outer = self.thrown.replace(vec![]);
         let normal = self.block(body)?;
+        let body_exceptions = std::mem::replace(&mut self.thrown, outer).unwrap();
         let resource = self.resources.pop().unwrap();
         if self.code.position() == start {
             self.code.op(0x00, 0);
@@ -349,7 +360,12 @@ impl Context<'_, '_> {
         )?;
         self.code.local(0x3a, primary, -1)?;
         let close_start = self.code.position();
-        self.close_resource(slot, name)?;
+        for event in self.close_resource(slot, name)? {
+            self.escape(event.at_close(local.map(|decl| decl.name.as_str()), offset))?;
+        }
+        for event in body_exceptions {
+            self.escape(event)?;
+        }
         let close_end = self.code.position();
         let rethrow = self.code.jump(0xa7, 0);
         self.code.handler(

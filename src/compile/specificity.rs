@@ -198,7 +198,7 @@ fn return_expressions<'a>(statements: &'a [Statement], out: &mut Vec<&'a Expr>) 
             | Stmt::Labeled(_, _, body)
             | Stmt::ForEach(_, _, body)
             | Stmt::DoWhile(body, _)
-            | Stmt::Resource(_, _, body) => return_expressions(body, out),
+            | Stmt::Resource(_, _, body, _) => return_expressions(body, out),
             _ => {}
         }
     }

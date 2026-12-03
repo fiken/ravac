@@ -1398,7 +1398,7 @@ pub(super) fn from_target(
     method: &Method,
     target: &Type,
     args: &[Expr],
-) -> Option<(Vec<Type>, Type)> {
+) -> Option<InferredCall> {
     let (parameters, signature) = formals(method.binary_signature.as_deref()?)?;
     let (mut inputs, result) = signature.strip_prefix('(')?.split_once(')')?;
     let classes = ctx.classes;
@@ -1602,8 +1602,11 @@ pub(super) fn from_target(
     while !inputs.is_empty() {
         params.push(ty(&mut inputs, &vars)?);
     }
-    let result = ty(&mut &*result, &vars)?;
-    Some((params, result))
+    Some(InferredCall {
+        params,
+        result: ty(&mut &*result, &vars)?,
+        exceptions: throws_types(result, &vars).and_then(|ts| exception_names(&ts)),
+    })
 }
 
 fn default_bounds<'a>(mut pending: Vec<(&'a str, &[&str])>, result: &str, vars: &mut Bindings<'a>) {
@@ -1957,6 +1960,7 @@ fn common_type(
     Some(Type::from_bounds(minimal))
 }
 
+#[derive(Clone)]
 pub(super) struct InferredCall {
     pub params: Vec<Type>,
     pub result: Type,
