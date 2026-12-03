@@ -3577,3 +3577,76 @@ fn generic_varargs_infer_from_all_elements_and_concrete_supertypes() {
         b"2\n3\ndemo.Parent\ndemo.Parent\njava.lang.Integer\n"
     );
 }
+
+#[test]
+fn wildcard_array_creation_preserves_component_type_and_new_annotations() {
+    let w = Workspace::new("annotated-array-new");
+    let file = w.0.join("Main.java");
+    fs::write(
+        &file,
+        r#"package demo;
+        import java.lang.annotation.*;
+        class Main {
+            @Target(ElementType.TYPE_USE) @Retention(RetentionPolicy.RUNTIME) @interface Tag {}
+            static int count(int x, Object[] values) { return x + values.length; }
+            public static void main(String[] args) {
+                Class<?>[] types = new Class<?>[]{String.class};
+                System.out.println(types[0].getName());
+                System.out.println(count(3, new @Tag String[]{ "x", "y" }));
+                System.out.println(count(7, new Class<?> @Tag [2]));
+            }
+        }"#,
+    )
+    .unwrap();
+    for (dir, mut compiler) in [
+        ("reference", jdk("javac")),
+        ("ours", Command::new(env!("CARGO_BIN_EXE_ravac"))),
+    ] {
+        let out = w.0.join(dir);
+        fs::create_dir(&out).unwrap();
+        success(compiler.arg("-d").arg(&out).arg(&file));
+        assert_eq!(execute(&out).stdout, b"java.lang.String\n5\n9\n");
+        let dump = success(
+            jdk("javap")
+                .args(["-v", "-classpath"])
+                .arg(&out)
+                .arg("demo.Main"),
+        );
+        let dump = String::from_utf8(dump.stdout).unwrap();
+        let offsets: Vec<_> = dump
+            .lines()
+            .filter_map(|line| line.split_once("NEW, offset=").map(|(_, v)| v))
+            .collect();
+        assert_eq!(offsets.len(), 2, "{dump}");
+        assert!(offsets[0].ends_with("location=[ARRAY]"), "{dump}");
+        for offset in offsets {
+            let pc = offset.split(',').next().unwrap();
+            assert!(dump.contains(&format!("{pc}: iconst_2")), "{dump}");
+        }
+    }
+    let bad = w.0.join("Bad.java");
+    for expr in [
+        "new java.util.List<String>[2]",
+        "new T[1]",
+        "new java.util.List<>[2]",
+    ] {
+        fs::write(
+            &bad,
+            format!("class Bad<T> {{ Object a() {{ return {expr}; }} }}"),
+        )
+        .unwrap();
+        for mut compiler in [jdk("javac"), Command::new(env!("CARGO_BIN_EXE_ravac"))] {
+            assert!(
+                !compiler
+                    .arg("-d")
+                    .arg(&w.0)
+                    .arg(&bad)
+                    .output()
+                    .unwrap()
+                    .status
+                    .success(),
+                "{expr}"
+            );
+        }
+    }
+}

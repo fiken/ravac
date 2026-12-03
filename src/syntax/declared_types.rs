@@ -57,7 +57,7 @@ impl Parser<'_> {
         Ok(signature)
     }
 
-    fn type_annotations(&mut self, target: TypeTarget) -> Result<Vec<Annotation>> {
+    pub(super) fn type_annotations(&mut self, target: TypeTarget) -> Result<Vec<Annotation>> {
         let mut items = self.annotations()?;
         for a in &mut items {
             a.type_use = Some(TypeUse {
@@ -92,8 +92,18 @@ impl Parser<'_> {
         &mut self,
         annotations: &mut Vec<Annotation>,
     ) -> Result<(String, Vec<Type>)> {
+        let base = self.annotated_base(annotations)?;
+        let args = if self.take("<") {
+            self.declared_arguments(annotations)?
+        } else {
+            vec![]
+        };
+        Ok((base, args))
+    }
+
+    pub(super) fn annotated_base(&mut self, annotations: &mut Vec<Annotation>) -> Result<String> {
         let end = self.end_of_name();
-        let base = if matches!(self.words.get(end..end + 2), Some([(_, "."), (_, "@")])) {
+        if matches!(self.words.get(end..end + 2), Some([(_, "."), (_, "@")])) {
             let mut name = self.dotted_name()?;
             while self.take(".") {
                 let mut level = self.type_annotations(TypeTarget::Declared)?;
@@ -114,16 +124,44 @@ impl Parser<'_> {
                     annotations.extend(level);
                 }
             }
-            format!("L{};", self.qualified(&name)?)
+            Ok(format!("L{};", self.qualified(&name)?))
         } else {
-            self.type_base()?
-        };
-        let args = if self.take("<") {
-            self.declared_arguments(annotations)?
+            self.type_base()
+        }
+    }
+
+    pub(super) fn new_array(
+        &mut self,
+        base: String,
+        args: Vec<Type>,
+        mut annotations: Vec<Annotation>,
+    ) -> Result<Expr> {
+        let mut outer = self.type_annotations(TypeTarget::New)?;
+        self.need("[")?;
+        let length = if self.take("]") {
+            None
         } else {
-            vec![]
+            let length = self.expr(0)?;
+            self.need("]")?;
+            Some(length)
         };
-        Ok((base, args))
+        let mut dimensions = vec![];
+        let (trailing, _) = self.declared_dimensions(&mut dimensions, false)?;
+        prepend(&mut annotations, [0, 0], 1 + trailing);
+        prepend(&mut dimensions, [0, 0], 1);
+        annotations.append(&mut outer);
+        annotations.extend(dimensions);
+        for annotation in &mut annotations {
+            annotation.type_use.as_mut().unwrap().target = TypeTarget::New;
+        }
+        let ty = finish_type(base, args, 1 + trailing, &self.type_variables)?;
+        if !ty.reifiable() {
+            return Err("generic array creation".into());
+        }
+        match length {
+            Some(length) => Ok(Expr::NewArray(ty, Box::new(length), annotations)),
+            None => self.array_initializer(ty, annotations),
+        }
     }
 
     pub(super) fn invocation_types(&mut self) -> Result<InvocationTypes> {

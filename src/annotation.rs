@@ -30,6 +30,7 @@ pub enum TypeTarget {
     },
     Throws(u16),
     Invocation(u8),
+    New,
 }
 
 #[derive(Clone)]

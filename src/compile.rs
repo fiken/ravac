@@ -1089,7 +1089,7 @@ impl<'a, 'p> Context<'a, 'p> {
             self.pool.method(&owner.name, name, &method.descriptor())
         };
         if let Some(types) = types {
-            self.code.annotate_invocation(
+            self.code.annotate_instruction(
                 &types.annotations,
                 self.pool,
                 self.class,
@@ -1192,14 +1192,18 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.code.array_load(&element);
                 Ok(element)
             }
-            Expr::NewArray(ty, length) => {
+            Expr::NewArray(ty, length, annotations) => {
+                self.code
+                    .annotate_instruction(annotations, self.pool, self.class, self.classes)?;
                 check_type(ty, self.classes)?;
                 self.checked_expr(length, &Type::Int)?;
                 self.code.new_array(&ty.descriptor(), self.pool)?;
                 Ok(ty.clone())
             }
             Expr::Switch(s) => self.switch_value(s, None),
-            Expr::ArrayInit(ty, values) => {
+            Expr::ArrayInit(ty, values, annotations) => {
+                self.code
+                    .annotate_instruction(annotations, self.pool, self.class, self.classes)?;
                 let Type::Array(element) = ty else {
                     return Err("expected an array".into());
                 };

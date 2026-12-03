@@ -8,7 +8,7 @@ use crate::syntax::{Class, ENUM, FINAL, Literal, Method, STATIC, Type};
 #[derive(Clone, Copy)]
 pub(super) enum Site<'a> {
     Class,
-    Invocation(u16),
+    Instruction(u16),
     Local(Option<&'a Type>, [u16; 3]),
     Component(&'a Type),
     Field(&'a Type),
@@ -46,7 +46,7 @@ fn type_location(position: &TypeUse, site: Site<'_>) -> Result<Vec<u8>> {
             Site::Field(_) | Site::Component(_) => vec![0x13],
             Site::Method(_) => vec![0x14],
             Site::Parameter(i, _) => vec![0x16, i],
-            Site::Invocation(_) | Site::Class => {
+            Site::Instruction(_) | Site::Class => {
                 return Err("missing supertype annotation index".into());
             }
         },
@@ -59,8 +59,15 @@ fn type_location(position: &TypeUse, site: Site<'_>) -> Result<Vec<u8>> {
             let [hi, lo] = index.to_be_bytes();
             vec![tag, hi, lo]
         }
+        TypeTarget::New => {
+            let Site::Instruction(offset) = site else {
+                return Err("missing allocation offset".into());
+            };
+            let [hi, lo] = offset.to_be_bytes();
+            vec![0x44, hi, lo]
+        }
         TypeTarget::Invocation(index) => {
-            let Site::Invocation(offset) = site else {
+            let Site::Instruction(offset) = site else {
                 return Err("missing invocation offset".into());
             };
             let [hi, lo] = offset.to_be_bytes();
@@ -160,7 +167,7 @@ fn collect(
             Retention::Runtime => &mut groups[1],
         };
         let (declaration, ty, mut path) = match site {
-            Site::Invocation(_) => return Err("missing invocation type annotation target".into()),
+            Site::Instruction(_) => return Err("missing instruction type annotation target".into()),
             Site::Class => {
                 group.declarations.push(bytes);
                 continue;
@@ -230,7 +237,7 @@ fn collect(
 }
 
 impl super::Code {
-    pub fn annotate_invocation(
+    pub fn annotate_instruction(
         &mut self,
         annotations: &[Annotation],
         pool: &mut Pool,
@@ -241,11 +248,11 @@ impl super::Code {
             return Ok(());
         }
         let offset =
-            u16::try_from(self.position()).map_err(|_| "invocation exceeds JVM code limit")?;
+            u16::try_from(self.position()).map_err(|_| "instruction exceeds JVM code limit")?;
         let mut groups = [Group::default(), Group::default()];
         collect(
             annotations,
-            Site::Invocation(offset),
+            Site::Instruction(offset),
             &mut groups,
             pool,
             caller,

@@ -262,12 +262,12 @@ impl Code {
             .zip(expression.type_annotations)
         {
             for mut annotation in batch {
-                if annotation[0] != 0x49 {
+                if !matches!(annotation[0], 0x44 | 0x49) {
                     return Err("unsupported local scope inside call argument".into());
                 }
                 let relative = u16::from_be_bytes([annotation[1], annotation[2]]);
                 let offset = u16::try_from(base + usize::from(relative))
-                    .map_err(|_| "invocation exceeds JVM code limit")?;
+                    .map_err(|_| "instruction exceeds JVM code limit")?;
                 annotation[1..3].copy_from_slice(&offset.to_be_bytes());
                 attrs.push(annotation);
             }

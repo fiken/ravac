@@ -481,8 +481,8 @@ pub enum Expr {
     Double(f64),
     Char(u16),
     Lambda(Lambda),
-    ArrayInit(Type, Vec<Expr>),
-    NewArray(Type, Box<Expr>),
+    ArrayInit(Type, Vec<Expr>, Vec<Annotation>),
+    NewArray(Type, Box<Expr>, Vec<Annotation>),
     Anonymous(String),
     EnclosingThis(String),
     Index(Box<Expr>, Box<Expr>),
@@ -534,7 +534,7 @@ impl Expr {
             }
             Self::New(_, args, _)
             | Self::TypedNew(_, args)
-            | Self::ArrayInit(_, args)
+            | Self::ArrayInit(_, args, _)
             | Self::EnumNew(args) => args.iter().any(Self::branches),
             Self::ReferenceCast(_, value)
             | Self::Field(value, _)
@@ -542,7 +542,7 @@ impl Expr {
             | Self::Increment(value, _, _)
             | Self::MethodReference(value, _)
             | Self::InstanceOf(value, _, _)
-            | Self::NewArray(_, value)
+            | Self::NewArray(_, value, _)
             | Self::Not(value) => value.branches(),
             Self::Binary(lhs, _, rhs)
             | Self::Compound(lhs, _, rhs)
@@ -1915,7 +1915,7 @@ impl<'a> Parser<'a> {
     }
     fn initializer(&mut self, ty: &Type) -> Result<Expr> {
         if self.peek() == "{" {
-            self.array_initializer(ty.clone())
+            self.array_initializer(ty.clone(), vec![])
         } else {
             self.expr(0)
         }
@@ -1935,7 +1935,7 @@ impl<'a> Parser<'a> {
             other => Stmt::Eval(other),
         }
     }
-    fn array_initializer(&mut self, ty: Type) -> Result<Expr> {
+    fn array_initializer(&mut self, ty: Type, annotations: Vec<Annotation>) -> Result<Expr> {
         let Type::Array(element) = &ty else {
             return Err("expected an array type".into());
         };
@@ -1946,7 +1946,7 @@ impl<'a> Parser<'a> {
         let mut values = vec![];
         while !self.take("}") {
             let value = if self.peek() == "{" {
-                self.array_initializer((**element).clone())?
+                self.array_initializer((**element).clone(), vec![])?
             } else {
                 self.expr(0)?
             };
@@ -1956,7 +1956,7 @@ impl<'a> Parser<'a> {
             }
             self.need(",")?;
         }
-        Ok(Expr::ArrayInit(ty, values))
+        Ok(Expr::ArrayInit(ty, values, annotations))
     }
     fn args(&mut self) -> Result<Vec<Expr>> {
         self.need("(")?;
@@ -2135,35 +2135,33 @@ impl<'a> Parser<'a> {
         } else if self.take("null") {
             Expr::Null
         } else if self.take("new") {
-            if self.words[self.end_of_name()].1 == "[" {
-                let (base, args) = self.type_prefix()?;
-                self.need("[")?;
-                let length = if self.take("]") {
-                    None
-                } else {
-                    let value = self.expr(0)?;
-                    self.need("]")?;
-                    Some(value)
-                };
-                let dimensions = 1 + self.dimensions()?;
-                let ty = finish_type(base, args, dimensions, &self.type_variables)?;
-                if !ty.reifiable() {
-                    return Err("generic array creation".into());
-                }
-                if let Some(length) = length {
-                    Expr::NewArray(ty, Box::new(length))
-                } else {
-                    self.array_initializer(ty)?
-                }
+            let mut annotations = self.type_annotations(TypeTarget::New)?;
+            let base = self.annotated_base(&mut annotations)?;
+            let angle = self.take("<");
+            if angle && !base.starts_with('L') {
+                return Err("type arguments require a class or interface".into());
+            }
+            let diamond = angle && self.take(">");
+            let arguments = if angle && !diamond {
+                self.declared_arguments(&mut annotations)?
             } else {
-                let name = self.type_name()?;
-                let angle = self.take("<");
-                let diamond = angle && self.take(">");
-                let ty = if angle && !diamond {
-                    Type::Parameterized(name.clone(), self.type_arguments()?)
-                } else {
-                    Type::Object(name.clone())
-                };
+                vec![]
+            };
+            if matches!(self.peek(), "[" | "@") {
+                if diamond {
+                    return Err("array creation cannot use diamond".into());
+                }
+                self.new_array(base, arguments, annotations)?
+            } else {
+                if !annotations.is_empty() {
+                    return Err("annotated object allocation is unsupported".into());
+                }
+                let name = base
+                    .strip_prefix('L')
+                    .and_then(|s| s.strip_suffix(';'))
+                    .ok_or("expected a class to instantiate")?
+                    .to_owned();
+                let ty = finish_type(base, arguments, 0, &self.type_variables)?;
                 let args = self.args()?;
                 if self.peek() == "{" {
                     if !args.is_empty() {
