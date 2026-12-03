@@ -414,6 +414,27 @@ impl<'a> Context<'a, '_> {
         Some(lower)
     }
 
+    pub(super) fn probe_return(&mut self, expr: &Expr) -> Result<Type> {
+        let value = if let Expr::Conditional(condition, yes, no) = expr {
+            let start = self.inferred_returns.as_ref().unwrap().len();
+            let ty =
+                self.conditional_value(condition, yes, no, ConditionalContext::ReturnEvidence)?;
+            if ty.reference() && conversions::unboxed(&ty).is_none() {
+                return Ok(ty);
+            }
+            self.inferred_returns.as_mut().unwrap().truncate(start);
+            ty
+        } else {
+            self.invocation_expr(expr, CallContext::Evidence)?
+        };
+        if value != Type::Null {
+            let boxed = conversions::wrapper(&value)
+                .map_or_else(|| value.clone(), |(n, _)| Type::Object(n.into()));
+            self.inferred_returns.as_mut().unwrap().push(boxed);
+        }
+        Ok(value)
+    }
+
     pub(super) fn callback_result(
         &self,
         method: &Method,
@@ -439,8 +460,11 @@ impl<'a> Context<'a, '_> {
                 for (name, input) in lambda.params.iter().zip(params) {
                     probe.declare(name, &input).ok()?;
                 }
+                probe.inferred_returns = Some(vec![]);
                 match &lambda.body {
-                    LambdaBody::Value(body) => probe.expr(body).ok()?,
+                    LambdaBody::Value(body) => {
+                        probe.probe_return(body).ok()?;
+                    }
                     LambdaBody::Block(statements) => {
                         block_method = lambda_method(
                             "<lambda>".into(),
@@ -450,25 +474,21 @@ impl<'a> Context<'a, '_> {
                         );
                         probe.method = &block_method;
                         probe.before_super = false;
-                        probe.inferred_returns = Some(vec![]);
                         if probe.block(statements).ok()? {
                             return None;
                         }
-                        let returns = probe.inferred_returns?;
-                        if returns.is_empty() {
-                            Type::Null
-                        } else {
-                            let bounds: Vec<_> = returns
-                                .iter()
-                                .filter_map(|t| {
-                                    generics::callback_binding(self.classes, &result, t, variable)
-                                        .map(Type::read_type)
-                                })
-                                .collect();
-                            return generics::common_reference_type(self.classes, &bounds);
-                        }
                     }
                 }
+                let returns = probe.inferred_returns?;
+                if returns.is_empty() {
+                    return generics::callback_default(method, variable);
+                }
+                let bounds: Vec<_> = returns
+                    .iter()
+                    .filter_map(|t| generics::callback_binding(self.classes, &result, t, variable))
+                    .map(Type::read_type)
+                    .collect();
+                return generics::callback_return_type(self.classes, bounds);
             }
             Expr::ArrayConstructor(array)
                 if params.len() == 1 && self.convertible(&params[0], &Type::Int, true).ok()? =>

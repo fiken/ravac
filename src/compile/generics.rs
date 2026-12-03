@@ -115,26 +115,30 @@ pub(super) fn upper_bound(bound: &Type, variable: &Type) -> Type {
 }
 
 fn replace_variable(bound: &Type, name: &str, replacement: &Type) -> Type {
-    match bound {
-        Type::Variable(n, _) if n == name => replacement.clone(),
+    map_variables(bound, &|n, _| (n == name).then(|| replacement.clone()))
+}
+
+fn map_variables(t: &Type, replace: &impl Fn(&str, &Type) -> Option<Type>) -> Type {
+    match t {
+        Type::Variable(n, bound) => replace(n, bound).unwrap_or_else(|| t.clone()),
         Type::Parameterized(n, args) => Type::Parameterized(
             n.clone(),
-            args.iter()
-                .map(|t| replace_variable(t, name, replacement))
-                .collect(),
+            args.iter().map(|t| map_variables(t, replace)).collect(),
         ),
-        Type::Intersection(bounds) => Type::Intersection(
-            bounds
-                .iter()
-                .map(|t| replace_variable(t, name, replacement))
-                .collect(),
+        Type::Intersection(bounds) => {
+            Type::Intersection(bounds.iter().map(|t| map_variables(t, replace)).collect())
+        }
+        Type::Member(outer, inner) => Type::Member(
+            Box::new(map_variables(outer, replace)),
+            Box::new(map_variables(inner, replace)),
         ),
-        Type::Array(t) => replace_variable(t, name, replacement).array_of(1),
-        Type::Extends(t) => Type::Extends(Box::new(replace_variable(t, name, replacement))),
-        Type::Super(t) => Type::Super(Box::new(replace_variable(t, name, replacement))),
-        _ => bound.clone(),
+        Type::Array(t) => map_variables(t, replace).array_of(1),
+        Type::Extends(t) => Type::Extends(Box::new(map_variables(t, replace))),
+        Type::Super(t) => Type::Super(Box::new(map_variables(t, replace))),
+        _ => t.clone(),
     }
 }
+
 pub(crate) fn as_super(classes: &Classes<'_>, actual: &Type, target: &str) -> Result<Option<Type>> {
     let mut pending = vec![actual.clone()];
     let mut seen = HashSet::new();
@@ -627,6 +631,40 @@ pub(super) fn callback_binding(
     vars.remove(name.as_str())
 }
 
+pub(super) fn callback_return_type(classes: &Classes<'_>, mut bounds: Vec<Type>) -> Option<Type> {
+    if bounds.iter().any(|t| t.signature().contains("T#")) {
+        let fixed: Vec<_> = bounds
+            .iter()
+            .filter(|t| !t.signature().contains("T#"))
+            .cloned()
+            .collect();
+        let target = common_reference_type(classes, &fixed);
+        for input in &mut bounds {
+            if !input.signature().contains("T#") {
+                continue;
+            }
+            let mut values = HashMap::new();
+            if let Some(target) = &target
+                && target_bindings(classes, input, target, &mut values).is_none()
+            {
+                values.clear();
+            }
+            *input = map_variables(input, &|name, upper| {
+                let key = name.strip_prefix('#')?;
+                Some(
+                    values
+                        .get(key)
+                        .cloned()
+                        .and_then(|b| b.resolve(classes))
+                        .filter(|t| assignable(classes, t, upper).unwrap_or(false))
+                        .unwrap_or_else(|| upper.clone()),
+                )
+            });
+        }
+    }
+    common_reference_type(classes, &bounds)
+}
+
 fn hidden_parameters(owner: &Class, method: &Method) -> usize {
     if owner.flags & ENUM != 0 && method.name == "<init>" {
         2
@@ -869,7 +907,7 @@ pub(super) fn input_context(
     }
     ty(&mut sig, &vars)
 }
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct TargetBounds {
     exact: Option<Type>,
     lower: Vec<Type>,

@@ -344,6 +344,7 @@ impl FinalAssignments {
 #[derive(Clone, Copy)]
 enum ConditionalContext<'a> {
     Standalone,
+    ReturnEvidence,
     Assignment(&'a Type),
     Argument(&'a Type),
     StringOperand,
@@ -785,6 +786,7 @@ impl<'a, 'p> Context<'a, 'p> {
             (ConditionalContext::Argument(target) | ConditionalContext::Assignment(target), _) => {
                 self.target_expr(expr, target)
             }
+            (ConditionalContext::ReturnEvidence, _) => self.probe_return(expr),
             _ => self.expr(expr),
         }
     }
@@ -2896,13 +2898,8 @@ impl<'a, 'p> Context<'a, 'p> {
                     }
                     (_, None) => return Err("missing return value".into()),
                     (_, Some(expr)) if self.inferred_returns.is_some() => {
-                        let actual = self.expr(expr)?;
+                        let actual = self.probe_return(expr)?;
                         self.convert(&actual, ty)?;
-                        if actual != Type::Null {
-                            let boxed = conversions::wrapper(&actual)
-                                .map_or(actual, |(n, _)| Type::Object(n.into()));
-                            self.inferred_returns.as_mut().unwrap().push(boxed);
-                        }
                     }
                     (_, Some(expr)) => {
                         self.checked_assignment(expr, ty)?;

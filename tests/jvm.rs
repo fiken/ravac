@@ -7017,13 +7017,31 @@ fn flat_map_infers_elements_across_lambda_return_paths() {
                     return Stream.of(4);
                 }).toList();
             }
+            static List<Long> entries(List<String> values) {
+                return values.stream().flatMap(s -> s.isEmpty() ? Stream.empty() : Stream.of(Map.entry(s, 7L)))
+                    .map(e -> e.getValue()).toList();
+            }
+            static Map<String,Long> collect(List<String> values) {
+                return values.stream().flatMap(s -> {
+                    String key = s.trim();
+                    return key.isEmpty() ? Stream.empty() : Stream.of(Map.entry(key, 7L));
+                }).collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue));
+            }
             public static void main(String[] args) {
                 var values = List.of("", " test ");
                 System.out.println(names(values).get(0));
                 System.out.println(numbers(values).get(0).longValue());
+                System.out.println(entries(values));
+                System.out.println(collect(values).get("test"));
+                System.out.println(values.stream().map(v -> Optional.empty()).toList().get(0).isEmpty());
+                System.out.println(values.stream().map(v -> v.isEmpty() ? 1 : 2L).toList().get(0).getClass().getName());
+
             }
         }"#;
-    assert_eq!(compare_program("flat-map-returns", src), b"test\n3\n");
+    assert_eq!(
+        compare_program("flat-map-returns", src),
+        b"test\n3\n[7]\n7\ntrue\njava.lang.Long\n"
+    );
 }
 
 #[test]
