@@ -424,6 +424,16 @@ pub(super) fn diamond_context(
         if ctor.params.len() != args.len() {
             continue;
         }
+        let mut applicable = true;
+        for (arg, (_, param)) in actual.iter().zip(&ctor.params) {
+            if !ctx.convertible(arg, &param.erased(), true).ok()? {
+                applicable = false;
+                break;
+            }
+        }
+        if !applicable {
+            continue;
+        }
         let ty = diamond_from_arguments(ctx.classes, owner, None, ctor, &actual)?;
         if inferred.as_ref().is_some_and(|t| t != &ty) {
             return None;
@@ -816,7 +826,7 @@ pub(super) fn input_context(
         .filter_map(|(name, _)| {
             let variable = format!("T{name};");
             let covariant = format!("+{variable}");
-            ((parameter == variable || parameter.contains(&covariant))
+            (parameter.contains(&variable)
                 && (lower.contains_key(name) || later.contains(&variable)))
             .then_some((variable, covariant))
         })

@@ -4204,6 +4204,78 @@ fn functional_varargs_infer_element_types_and_prefer_fixed_arity() {
 }
 
 #[test]
+fn generic_calls_target_diamond_arguments_using_source_and_binary_signatures() {
+    let w = Workspace::new("diamond-invocation-target");
+    let api = w.0.join("Api.java");
+    let main = w.0.join("Main.java");
+    fs::write(
+        &api,
+        r#"package demo; import java.util.*;
+        class Api {
+            static <T> T invoke(Map<String,String> headers, Map<Integer,T> values, T value) {
+                values.put(1, value); return values.get(1);
+            }
+            static <T> T first(Map<Integer,T> values, List<? extends T> source) {
+                values.put(1, source.get(0)); return values.get(1);
+            }
+            static String pick(Object x) { return "object"; }
+            static String pick(List<String> x) { return "list"; }
+            static String pick(Set<Integer> x) { return "set"; }
+            static void run(Runnable r) { r.run(); }
+        }"#,
+    )
+    .unwrap();
+    fs::write(
+        &main,
+        r#"package demo; import java.util.*;
+        class Main {
+            record Show<T extends Number>(Class<T> type) implements Runnable {
+                public void run() { System.out.println(type.getSimpleName()); }
+            }
+            record Box<T extends Comparable<T>>(int number) {}
+            public static void main(String[] args) {
+                System.out.println(Api.invoke(new HashMap<>(), new TreeMap<>(), 4).intValue());
+                System.out.println(Api.pick(new ArrayList<>()));
+                System.out.println(Api.pick(new HashSet<>()));
+                System.out.println(Api.first(new HashMap<>(), new ArrayList<>(List.of("letters"))).length());
+                Collection<Long> values = List.of(5L);
+                System.out.println(List.copyOf(new HashSet<>(values)).get(0).longValue());
+                Class<? extends Number> type = Double.class;
+                Api.run(new Show<>(type));
+                Map<?,?> copy = new TreeMap<>(Map.of("x","copied"));
+                Box<?> box = new Box<>(3);
+                System.out.println(copy.get("x") + "/" + box.number());
+            }
+        }"#,
+    )
+    .unwrap();
+    for (dir, javac, binary) in [
+        ("ref", true, false),
+        ("source", false, false),
+        ("binary", false, true),
+    ] {
+        let out = w.0.join(dir);
+        fs::create_dir(&out).unwrap();
+        let mut compiler = if javac {
+            jdk("javac")
+        } else {
+            Command::new(env!("CARGO_BIN_EXE_ravac"))
+        };
+        if binary {
+            success(jdk("javac").arg("-d").arg(&out).arg(&api));
+            compiler.arg("-cp").arg(&out);
+        } else {
+            compiler.arg(&api);
+        }
+        success(compiler.arg("-d").arg(&out).arg(&main));
+        assert_eq!(
+            execute(&out).stdout,
+            b"4\nlist\nset\n7\n5\nDouble\ncopied/3\n"
+        );
+    }
+}
+
+#[test]
 fn nested_generic_results_use_the_selected_invocation_parameter() {
     let src = r#"package demo;
         import java.util.*;

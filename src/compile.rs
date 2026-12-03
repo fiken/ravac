@@ -1518,6 +1518,14 @@ impl<'a, 'p> Context<'a, 'p> {
         let inferred;
         let expected = match owner {
             Type::Object(_) => {
+                let target = target.map(|t| match t {
+                    Type::Member(..) => t,
+                    Type::Parameterized(_, args) if args.iter().all(|arg| {
+                        matches!(arg, Type::Extends(bound) | Type::Super(bound) if **bound == Type::Wildcard)
+                    }) => &Type::Wildcard,
+                    Type::Parameterized(..) => t,
+                    _ => &Type::Wildcard,
+                });
                 inferred = target.and_then(|t| {
                     generics::diamond_context(self, self.classes.get(&name).ok()?, t, args)
                 });
