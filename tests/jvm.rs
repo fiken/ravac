@@ -7144,6 +7144,35 @@ fn standalone_conditionals_keep_common_supertypes() {
 }
 
 #[test]
+fn target_inference_checks_sibling_arguments_and_defaults_null_inputs() {
+    let src = r#"package demo;
+        import java.time.ZonedDateTime;
+        class Main {
+            interface Expr<T> {}
+            interface Path<T> extends Expr<T> {}
+            static <T> Path<T> path(String key) { return null; }
+            static <T> Expr<T> coalesce(Expr<? extends T> a, Expr<? extends T> b) { return a == null ? null : path("a"); }
+            static <T> Expr<T> coalesce(Expr<? extends T> a, T b) { throw new AssertionError(); }
+            static <T extends Comparable<? super T>> boolean compare(Expr<? extends T> a, T b) { return true; }
+            static <T extends Comparable<? super T>> boolean compare(Expr<? extends T> a, Expr<? extends T> b) { return false; }
+            static boolean later(ZonedDateTime t) {
+                return compare(coalesce(path("a"), path("b")), t.plusDays(1));
+            }
+            record Response<T>(Class<T> type) {}
+            static <T,R> Response<T> send(R body, Class<T> type, Object... options) { return new Response<>(type); }
+            static Response<String> response() { return send(null, String.class, "option"); }
+            public static void main(String[] args) {
+                System.out.println(later(ZonedDateTime.parse("2020-01-01T00:00:00Z")));
+                System.out.println(response().type().getName());
+            }
+        }"#;
+    assert_eq!(
+        compare_program("target-inference-siblings", src),
+        b"true\njava.lang.String\n"
+    );
+}
+
+#[test]
 fn wildcard_targets_allow_different_values_for_repeated_type_parameters() {
     let src = r#"package demo; import java.util.*;
         class Main {

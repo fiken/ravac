@@ -620,10 +620,25 @@ impl<'a> Context<'a, '_> {
                             .ok()?;
                         Some(target)
                     });
-                    viable
-                        .next()
-                        .filter(|t| viable.all(|other| *t == other))
-                        .flatten()
+                    match viable.next() {
+                        Some(first) if viable.all(|t| t == first) => first,
+                        Some(_) => {
+                            let candidates = methods.iter().map(|m| (m, argument_target(m)));
+                            let targets = self.most_specific_targets(
+                                owner,
+                                receiver_type,
+                                candidates,
+                                args,
+                                context,
+                            )?;
+                            if let [target] = targets.as_slice() {
+                                target.clone()
+                            } else {
+                                None
+                            }
+                        }
+                        None => None,
+                    }
                 };
                 if let Some(target) = expected.as_ref() {
                     self.conditional_arm(arg, ConditionalContext::Argument(target))?

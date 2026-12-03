@@ -1140,7 +1140,7 @@ pub(super) fn from_target(
         let mut inferred = None;
         for arg in args {
             let formal = ty(&mut rest, &vars)?;
-            if !formal.signature().contains(&marker.signature()) {
+            if matches!(arg, Expr::Null) || !formal.signature().contains(&marker.signature()) {
                 continue;
             }
             if let Some(output) = ctx
