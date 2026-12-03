@@ -24,7 +24,8 @@ impl<'a> AnnotationScope<'a> {
 pub(super) enum Site<'a> {
     Class,
     Instruction(u16),
-    Local(Option<&'a Type>, [u16; 3]),
+    Catch(u16),
+    Local(Option<&'a Type>, [u16; 3], LocalTarget),
     Component(&'a Type),
     Field(&'a Type),
     Method(&'a Method),
@@ -46,18 +47,31 @@ fn list(out: &mut Vec<u8>, entries: Vec<Vec<u8>>) -> Result<()> {
     Ok(())
 }
 
-fn local_location(range: [u16; 3]) -> Vec<u8> {
-    let mut bytes = vec![0x40, 0, 1];
+#[derive(Clone, Copy)]
+pub(crate) enum LocalTarget {
+    Variable = 0x40,
+    Resource = 0x41,
+}
+
+fn local_location(range: [u16; 3], target: LocalTarget) -> Vec<u8> {
+    let mut bytes = vec![target as u8, 0, 1];
     for n in range {
         u2(&mut bytes, n);
     }
     bytes
 }
 
+fn catch_location(index: u16) -> Vec<u8> {
+    let [hi, lo] = index.to_be_bytes();
+    vec![0x42, hi, lo]
+}
+
 fn type_location(position: &TypeUse, site: Site<'_>) -> Result<Vec<u8>> {
     let mut out = match position.target {
+        TypeTarget::Receiver => vec![0x15],
         TypeTarget::Declared => match site {
-            Site::Local(_, range) => local_location(range),
+            Site::Local(_, range, target) => local_location(range, target),
+            Site::Catch(index) => catch_location(index),
             Site::Field(_) | Site::Component(_) => vec![0x13],
             Site::Method(_) => vec![0x14],
             Site::Parameter(i, _) => vec![0x16, i],
@@ -74,19 +88,30 @@ fn type_location(position: &TypeUse, site: Site<'_>) -> Result<Vec<u8>> {
             let [hi, lo] = index.to_be_bytes();
             vec![tag, hi, lo]
         }
-        TypeTarget::New => {
+        TypeTarget::New | TypeTarget::InstanceOf => {
             let Site::Instruction(offset) = site else {
-                return Err("missing allocation offset".into());
+                return Err("missing instruction offset".into());
             };
             let [hi, lo] = offset.to_be_bytes();
-            vec![0x44, hi, lo]
+            vec![
+                if position.target == TypeTarget::New {
+                    0x44
+                } else {
+                    0x43
+                },
+                hi,
+                lo,
+            ]
         }
-        TypeTarget::Invocation(index) => {
+        TypeTarget::Invocation(_) | TypeTarget::Cast => {
             let Site::Instruction(offset) = site else {
-                return Err("missing invocation offset".into());
+                return Err("missing instruction offset".into());
             };
             let [hi, lo] = offset.to_be_bytes();
-            vec![0x49, hi, lo, index]
+            match position.target {
+                TypeTarget::Invocation(index) => vec![0x49, hi, lo, index],
+                _ => vec![0x47, hi, lo, 0],
+            }
         }
         TypeTarget::Parameter { method, index } => vec![u8::from(method), index],
         TypeTarget::Bound {
@@ -176,13 +201,33 @@ fn collect(
             }
             continue;
         }
+        if let Site::Catch(index) = site {
+            if targets.is_some_and(|set| set.contains("TYPE_USE")) {
+                if retention != Retention::Source {
+                    let mut entry = catch_location(index);
+                    entry.push(0);
+                    entry.extend(bytes);
+                    groups[usize::from(retention == Retention::Runtime)]
+                        .types
+                        .push(entry);
+                }
+            } else if targets.is_some_and(|set| !set.contains("PARAMETER")) {
+                return Err(format!(
+                    "@{} does not apply to an exception parameter",
+                    a.name
+                ));
+            }
+            continue;
+        }
         let group = match retention {
             Retention::Source => continue,
             Retention::Class => &mut groups[0],
             Retention::Runtime => &mut groups[1],
         };
         let (declaration, ty, mut path) = match site {
-            Site::Instruction(_) => return Err("missing instruction type annotation target".into()),
+            Site::Instruction(_) | Site::Catch(_) => {
+                return Err("missing type annotation target".into());
+            }
             Site::Class => {
                 group.declarations.push(bytes);
                 continue;
@@ -203,10 +248,10 @@ fn collect(
                 }
                 ("RECORD_COMPONENT", t, vec![0x13])
             }
-            Site::Local(ty, range) => (
+            Site::Local(ty, range, target) => (
                 "LOCAL_VARIABLE",
                 ty.unwrap_or(&Type::Void),
-                local_location(range),
+                local_location(range, target),
             ),
             Site::Field(t) => ("FIELD", t, vec![0x13]),
             Site::Method(m) => (
@@ -264,25 +309,37 @@ impl super::Code {
         }
         let offset =
             u16::try_from(self.position()).map_err(|_| "instruction exceeds JVM code limit")?;
-        let mut groups = [Group::default(), Group::default()];
-        collect(
-            annotations,
-            Site::Instruction(offset),
-            &mut groups,
-            pool,
-            scope,
-            classes,
-        )?;
-        for (attrs, group) in self.type_annotations.iter_mut().zip(groups) {
-            attrs.extend(group.types);
+        self.annotate_code(annotations, Site::Instruction(offset), pool, scope, classes)
+    }
+    pub fn annotate_catch(
+        &mut self,
+        alternatives: &[crate::syntax::CatchType],
+        pool: &mut Pool,
+        scope: AnnotationScope<'_>,
+        classes: &Classes<'_>,
+    ) -> Result<()> {
+        for (i, alternative) in alternatives.iter().enumerate() {
+            if alternative.annotations.is_empty() {
+                continue;
+            }
+            let index = u16::try_from(self.handlers.len() + i)
+                .map_err(|_| "too many exception handlers")?;
+            self.annotate_code(
+                &alternative.annotations,
+                Site::Catch(index),
+                pool,
+                scope,
+                classes,
+            )?;
         }
         Ok(())
     }
+
     pub fn annotate_local(
         &mut self,
         local: &crate::syntax::LocalDecl,
-        start: usize,
-        slot: usize,
+        (start, slot): (usize, usize),
+        target: LocalTarget,
         pool: &mut Pool,
         scope: AnnotationScope<'_>,
         classes: &Classes<'_>,
@@ -292,16 +349,26 @@ impl super::Code {
         let [Ok(start), Ok(length), Ok(slot)] = range else {
             return Err("local variable range exceeds JVM limit".into());
         };
-        let mut groups = [Group::default(), Group::default()];
-        collect(
+        self.annotate_code(
             &local.annotations,
-            Site::Local(local.ty.as_ref(), [start, length, slot]),
-            &mut groups,
+            Site::Local(local.ty.as_ref(), [start, length, slot], target),
             pool,
             scope,
             classes,
-        )?;
-        if length > 0 {
+        )
+    }
+
+    fn annotate_code(
+        &mut self,
+        annotations: &[Annotation],
+        site: Site<'_>,
+        pool: &mut Pool,
+        scope: AnnotationScope<'_>,
+        classes: &Classes<'_>,
+    ) -> Result<()> {
+        let mut groups = [Group::default(), Group::default()];
+        collect(annotations, site, &mut groups, pool, scope, classes)?;
+        if !matches!(site, Site::Local(_, [_, 0, _], _)) {
             for (attrs, group) in self.type_annotations.iter_mut().zip(groups) {
                 attrs.extend(group.types);
             }

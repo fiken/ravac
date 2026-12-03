@@ -298,6 +298,7 @@ impl Context<'_, '_> {
         )?;
         let slot = self.declare(name, &ty)?;
         self.code.store(slot, &ty)?;
+        let scope_start = self.code.position();
         if self.classes.debug.vars && local.is_some() {
             self.code.start_local(self.locals.len(), slot, name, &ty);
         }
@@ -366,6 +367,18 @@ impl Context<'_, '_> {
         self.land(rethrow)?;
         self.code.local(0x19, primary, 1)?;
         self.code.op(0xbf, -1);
+        if let Some(local) = local
+            && !local.annotations.is_empty()
+        {
+            self.code.annotate_local(
+                local,
+                (scope_start, slot),
+                classfile::LocalTarget::Resource,
+                self.pool,
+                AnnotationScope::new(self.class, self.method.flags),
+                self.classes,
+            )?;
+        }
         self.truncate_locals(scope);
         if let Some(exit) = normal_exit {
             self.land(exit)?;

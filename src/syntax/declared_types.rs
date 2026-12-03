@@ -190,13 +190,59 @@ impl Parser<'_> {
         Ok(items)
     }
 
+    pub(super) fn check_receiver(
+        &mut self,
+        class: &Class,
+        constructor: bool,
+        qualified: bool,
+        ty: &Type,
+        formals: &str,
+    ) -> Result<()> {
+        let expected = if constructor {
+            let outer = class
+                .outer_instance()
+                .ok_or("constructor has no enclosing receiver")?;
+            if !qualified || self.qualified(self.peek())? != outer {
+                return Err("expected enclosing instance receiver".into());
+            }
+            self.pos += 2;
+            self.generic_owners
+                .iter()
+                .rev()
+                .find(|t| t.class_name().as_deref() == Some(outer))
+        } else {
+            if qualified {
+                return Err("method receiver must be named this".into());
+            }
+            self.generic_owners.last()
+        };
+        if expected != Some(ty)
+            || crate::signature::formals(formals).is_some_and(|(vars, _)| {
+                vars.iter()
+                    .any(|(name, _)| receiver_uses_parameter(ty, name))
+            })
+        {
+            return Err("receiver type does not match enclosing declaration".into());
+        }
+        self.need("this")
+    }
+
     pub(super) fn declared_type(
         &mut self,
         out: &mut Vec<Annotation>,
         target: TypeTarget,
     ) -> Result<Type> {
+        self.positioned_type(out, target, true)
+    }
+
+    pub(super) fn positioned_type(
+        &mut self,
+        out: &mut Vec<Annotation>,
+        target: TypeTarget,
+        check_raw: bool,
+    ) -> Result<Type> {
         let mut annotations = self.type_annotations(target)?;
-        let ty = self.declared_value_type(&mut annotations, true)?;
+        let ty = self.declared_value_type(&mut annotations, check_raw)?;
         for a in &mut annotations {
             a.type_use.as_mut().unwrap().target = target;
         }
@@ -253,7 +299,9 @@ impl Parser<'_> {
     ) -> Result<Type> {
         let start = self.pos;
         let end = self.end_of_name();
+        let leading = annotations.len();
         let base = self.annotated_base_at(annotations, site.as_deref_mut())?;
+        let args_start = annotations.len();
         let args = if self.take("<") {
             if let Some(site) = site.as_deref_mut() {
                 site.application = Some(self.words[self.pos - 1].0);
@@ -263,6 +311,30 @@ impl Parser<'_> {
             vec![]
         };
         let mut value = finish_type(base, args, 0, &self.type_variables)?;
+        if (leading != 0 || annotations.len() > args_start)
+            && let Type::Object(name) | Type::Parameterized(name, _) = &value
+        {
+            if leading != 0 {
+                let first = self.words[start].1;
+                let depth = if self.words.get(start + 1).is_some_and(|t| t.1 == ".") {
+                    self.qualified(first)
+                        .ok()
+                        .map(|n| self.inner_type_depth(&n))
+                        .transpose()?
+                        .unwrap_or(0)
+                } else {
+                    self.inner_type_depth(name)?
+                };
+                prepend(&mut annotations[..leading], [1, 0], depth);
+            }
+            if annotations.len() > args_start {
+                prepend(
+                    &mut annotations[args_start..],
+                    [1, 0],
+                    self.inner_type_depth(name)?,
+                );
+            }
+        }
         if end == start + 1 {
             value = self.lexical_member(value)?;
         } else if let Some(binary) = value.class_name()
@@ -309,6 +381,18 @@ impl Parser<'_> {
         });
     }
 
+    pub(super) fn inner_type_depth(&self, mut name: &str) -> Result<usize> {
+        let mut depth = 0;
+        while let Some((owner, _)) = name.rsplit_once('$') {
+            if (self.lookup.flags)(name)?.is_none_or(|flags| flags & STATIC != 0) {
+                break;
+            }
+            depth += 1;
+            name = owner;
+        }
+        Ok(depth)
+    }
+
     pub(super) fn member_type_suffix(
         &mut self,
         mut value: Type,
@@ -319,7 +403,7 @@ impl Parser<'_> {
             && self
                 .words
                 .get(self.pos + 1)
-                .is_some_and(|(_, n)| type_identifier(n))
+                .is_some_and(|(_, n)| *n == "@" || type_identifier(n))
         {
             let owner = value.class_name().ok_or("expected enclosing class")?;
             if let Some(site) = site.as_deref_mut() {
@@ -327,17 +411,18 @@ impl Parser<'_> {
                 site.qualifiers.push(owner.to_string());
                 site.application = None;
             }
+            let dot = self.words[self.pos].0;
             self.pos += 1;
+            let before = annotations.len();
+            annotations.extend(self.type_annotations(TypeTarget::Declared)?);
             let name = self.type_identifier()?;
             let binary = (self.lookup.member)(&owner, &name)?
                 .ok_or_else(|| format!("unknown member type {owner}.{name}"))?;
             if matches!(value, Type::Parameterized(..) | Type::Member(..))
                 && (self.lookup.flags)(&binary)?.is_some_and(|f| f & STATIC != 0)
             {
-                self.declaration_errors.push((
-                    self.words[self.pos - 2].0,
-                    DeclarationError::StaticMemberOfParameterizedType,
-                ));
+                self.declaration_errors
+                    .push((dot, DeclarationError::StaticMemberOfParameterizedType));
             }
             let member = if self.take("<") {
                 if let Some(site) = site.as_deref_mut() {
@@ -347,6 +432,10 @@ impl Parser<'_> {
             } else {
                 Type::Object(binary)
             };
+            if before < annotations.len() {
+                let depth = self.inner_type_depth(&member.class_name().unwrap())?;
+                prepend(&mut annotations[before..], [1, 0], depth);
+            }
             value = self.member_of(&value, member)?;
         }
         Ok(value)
@@ -417,16 +506,7 @@ impl Parser<'_> {
                 name.push_str(&self.name()?);
                 if !level.is_empty() {
                     let binary = self.qualified(&name)?;
-                    let mut inner = binary.as_str();
-                    let mut depth = 0;
-                    while let Some((owner, _)) = inner.rsplit_once('$') {
-                        if (self.lookup.flags)(inner)?.is_none_or(|flags| flags & STATIC != 0) {
-                            break;
-                        }
-                        depth += 1;
-                        inner = owner;
-                    }
-                    prepend(&mut level, [1, 0], depth);
+                    prepend(&mut level, [1, 0], self.inner_type_depth(&binary)?);
                     annotations.extend(level);
                 }
             }
@@ -598,6 +678,17 @@ impl Parser<'_> {
         prepend(leaf, [0, 0], depth);
         leaf.extend(dimensions);
         Ok((depth, varargs))
+    }
+}
+
+fn receiver_uses_parameter(ty: &Type, name: &str) -> bool {
+    match ty {
+        Type::Variable(n, _) => n == name,
+        Type::Parameterized(_, args) => args.iter().any(|arg| receiver_uses_parameter(arg, name)),
+        Type::Member(outer, inner) => {
+            receiver_uses_parameter(outer, name) || receiver_uses_parameter(inner, name)
+        }
+        _ => false,
     }
 }
 

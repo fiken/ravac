@@ -30,6 +30,9 @@ pub enum TypeTarget {
     },
     Throws(u16),
     Invocation(u8),
+    Receiver,
+    Cast,
+    InstanceOf,
     New,
 }
 

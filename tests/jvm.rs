@@ -9072,3 +9072,165 @@ fn boolean_branches_preserve_assignment_and_short_circuit_effects() {
     );
     assert_eq!(output, b"7\n4\n18\n");
 }
+
+#[test]
+fn annotated_casts_receivers_and_handlers_match_javac_on_the_jvm() {
+    let w = Workspace::new("cast-annotations");
+    let file = w.0.join("Main.java");
+    fs::write(&file, r#"package demo;
+import java.lang.annotation.*;
+import java.io.*;
+import java.util.*;
+@Target(ElementType.TYPE_USE) @Retention(RetentionPolicy.RUNTIME) @interface A {}
+@Target(ElementType.TYPE_USE) @interface B {}
+@Target(ElementType.PARAMETER) @interface Param {}
+class Host {
+    class E extends Exception {}
+    void fail() throws @A Host.@A E {}
+}
+class Main<T> {
+    class Inner {
+        Inner(@A Main<T> Main.this) {}
+        void test(Main<T>.@B Inner this) {}
+    }
+    static int size(int bias, List<?> list) { return list.size() + bias; }
+    int cast(@A Main<@B T> this, Object o) {
+        return size(2, (@A List<@B ?>)o);
+    }
+    static boolean array(Object o) { return o instanceof @A String @B []; }
+    static int number(double d) { return (@A int)d; }
+    static int read() throws IOException {
+        try (@A ByteArrayInputStream in = new ByteArrayInputStream(new byte[2])) {
+            return in.read();
+        } catch (@Param @A IllegalArgumentException | java.lang.@B IllegalStateException e) {
+            return -1;
+        }
+    }
+    public static void main(String[] args) throws Exception {
+        System.out.println(new Main<String>().cast(List.of("a")));
+        System.out.println(array(args));
+        System.out.println(number(4.9) + read());
+        System.out.println(Main.class.getDeclaredMethod("cast",Object.class).getAnnotatedReceiverType().isAnnotationPresent(A.class));
+    }
+}"#).unwrap();
+    for (name, mut compiler) in [
+        ("javac", jdk("javac")),
+        ("ravac", Command::new(env!("CARGO_BIN_EXE_ravac"))),
+    ] {
+        let out = w.0.join(name);
+        fs::create_dir(&out).unwrap();
+        success(
+            compiler
+                .args(["--release", "21", "-g", "-d"])
+                .arg(&out)
+                .arg(&file),
+        );
+        assert_eq!(execute(&out).stdout, b"3\ntrue\n4\ntrue\n");
+        let dump = |class| {
+            String::from_utf8(
+                success(
+                    jdk("javap")
+                        .args(["-p", "-v", "-classpath"])
+                        .arg(&out)
+                        .arg(class),
+                )
+                .stdout,
+            )
+            .unwrap()
+        };
+        let main = dump("demo.Main");
+        for target in [
+            "METHOD_RECEIVER, location=[TYPE_ARGUMENT(0)]",
+            "RESOURCE_VARIABLE, {start_pc=",
+        ] {
+            assert!(main.contains(target), "{name}: {target}");
+        }
+        let read = main
+            .split("\n\n")
+            .find(|s| s.contains("int read()"))
+            .unwrap();
+        let handlers: Vec<_> = read
+            .lines()
+            .filter_map(|l| l.split_once("Class java/lang/"))
+            .map(|(_, exception)| exception.trim())
+            .collect();
+        let mut caught = Vec::new();
+        let mut lines = read.lines();
+        while let Some(line) = lines.next() {
+            if let Some((_, index)) = line.split_once("EXCEPTION_PARAMETER, exception_index=") {
+                caught.push((
+                    lines.next().unwrap().trim(),
+                    handlers[index.parse::<usize>().unwrap()],
+                ));
+            }
+        }
+        caught.sort_unstable();
+        assert_eq!(
+            caught,
+            [
+                ("demo.A", "IllegalArgumentException"),
+                ("demo.B", "IllegalStateException")
+            ]
+        );
+        for (method, op, target, suffix) in [
+            (
+                "int cast(",
+                "checkcast",
+                "CAST",
+                ", type_index=0, location=[TYPE_ARGUMENT(0)]",
+            ),
+            (
+                "boolean array(",
+                "instanceof",
+                "INSTANCEOF",
+                ", location=[ARRAY]",
+            ),
+            ("int number(", "ireturn", "CAST", ", type_index=0"),
+        ] {
+            let section = main
+                .split("\n\n")
+                .find(|section| section.contains(method))
+                .unwrap();
+            assert!(
+                section
+                    .lines()
+                    .filter_map(|s| s.trim().split_once(": "))
+                    .any(|(offset, line)| {
+                        offset.parse::<usize>().is_ok()
+                            && line.trim_start().starts_with(op)
+                            && section.contains(&format!("{target}, offset={offset}{suffix}"))
+                    }),
+                "{name}: {target} on {op}"
+            );
+        }
+        let inner = dump("demo.Main$Inner");
+        assert_eq!(inner.matches("METHOD_RECEIVER").count(), 2);
+        assert!(inner.contains("METHOD_RECEIVER, location=[INNER_TYPE]"));
+        let host = dump("demo.Host");
+        assert_eq!(host.matches("THROWS, type_index=0").count(), 2);
+        assert!(host.contains("THROWS, type_index=0, location=[INNER_TYPE]"));
+        assert!(host.contains("THROWS, type_index=0\n"));
+    }
+}
+
+#[test]
+fn invalid_receiver_parameters_are_rejected_by_both_compilers() {
+    let w = Workspace::new("bad-receivers");
+    let file = w.0.join("R.java");
+    for member in [
+        "void f(R<String> this) {}",
+        "<T> void f(R<T> this) {}",
+        "void f(final R<T> this) {}",
+        "static void f(R<?> this) {}",
+        "void f(int n, R<T> this) {}",
+        "R(R<T> this) {}",
+        "void f(R<T> this, R<T> this) {}",
+    ] {
+        fs::write(&file, format!("class R<T> {{ {member} }}")).unwrap();
+        for mut compiler in [jdk("javac"), Command::new(env!("CARGO_BIN_EXE_ravac"))] {
+            let result = compiler.arg("-d").arg(&w.0).arg(&file).output().unwrap();
+            assert!(!result.status.success(), "{member}");
+            assert!(!w.0.join("R.class").exists());
+        }
+    }
+}

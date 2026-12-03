@@ -1896,6 +1896,18 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         Ok(inferred.unwrap_or_else(|| Type::Object(owner.name.clone())))
     }
+    fn instruction_annotations(
+        &mut self,
+        annotations: &[crate::annotation::Annotation],
+    ) -> Result<()> {
+        self.code.annotate_instruction(
+            annotations,
+            self.pool,
+            AnnotationScope::new(self.class, self.method.flags),
+            self.classes,
+        )
+    }
+
     fn expr(&mut self, expr: &Expr) -> Result<Type> {
         match expr {
             Expr::Anonymous(name, args) => self.new_anonymous(name, args, None),
@@ -1994,7 +2006,9 @@ impl<'a, 'p> Context<'a, 'p> {
                     vec![argument],
                 ))
             }
-            Expr::ReferenceCast(ty, value, offset) if ty.numeric() || *ty == Type::Boolean => {
+            Expr::ReferenceCast(ty, value, offset, annotations)
+                if ty.numeric() || *ty == Type::Boolean =>
+            {
                 let from = self.expr(value)?;
                 if from.numeric() && ty.numeric() {
                     self.convert_numeric(&from, ty);
@@ -2013,9 +2027,10 @@ impl<'a, 'p> Context<'a, 'p> {
                     self.checkcast(&boxed)?;
                     self.convert(&boxed, ty)?;
                 }
+                self.instruction_annotations(annotations)?;
                 Ok(ty.clone())
             }
-            Expr::ReferenceCast(ty, value, offset) => {
+            Expr::ReferenceCast(ty, value, offset, annotations) => {
                 let name = ty.class_name().ok_or("expected reference cast")?;
                 check_type(ty, self.classes)?;
                 if matches!(
@@ -2023,11 +2038,13 @@ impl<'a, 'p> Context<'a, 'p> {
                     Expr::MethodReference(..) | Expr::ArrayConstructor(_) | Expr::Lambda(_)
                 ) {
                     self.checked_expr(value, ty)?;
+                    self.instruction_annotations(annotations)?;
                     return Ok(ty.clone());
                 }
                 let actual = self.expr(value)?;
                 if conversions::wrapper(&actual).is_some() && self.convertible(&actual, ty, true)? {
                     self.convert(&actual, ty)?;
+                    self.instruction_annotations(annotations)?;
                     return Ok(ty.clone());
                 }
                 if !reference_cast(self.classes, &actual, ty)? {
@@ -2048,6 +2065,7 @@ impl<'a, 'p> Context<'a, 'p> {
                             kind: crate::lint::WarningKind::Cast(from, ty.clone()),
                         });
                 }
+                self.instruction_annotations(annotations)?;
                 self.code.indexed(0xc0, self.pool.class(&name), 0);
                 Ok(ty.clone())
             }
@@ -2133,7 +2151,7 @@ impl<'a, 'p> Context<'a, 'p> {
             Expr::Compound(place, op, rhs) => self.compound(place, *op, rhs),
             Expr::Increment(place, up, prefix) => self.increment(place, *up, *prefix),
             Expr::Assign(lhs, rhs) => self.assignment(lhs, rhs, true),
-            Expr::InstanceOf(value, ty, binding) => {
+            Expr::InstanceOf(value, ty, binding, annotations) => {
                 if let Some(name) = binding
                     && (self.slot(name).is_some() || self.forbidden_locals.contains(name))
                 {
@@ -2146,6 +2164,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     return Err("unsupported instanceof type".into());
                 };
                 check_type(ty, self.classes)?;
+                self.instruction_annotations(annotations)?;
                 self.code.indexed(0xc1, self.pool.class(&name), 0);
                 Ok(Type::Boolean)
             }
@@ -2325,8 +2344,8 @@ impl<'a, 'p> Context<'a, 'p> {
             let (_, start, slot, local) = self.annotated_locals.pop().unwrap();
             self.code.annotate_local(
                 &local,
-                start,
-                slot,
+                (start, slot),
+                classfile::LocalTarget::Variable,
                 self.pool,
                 AnnotationScope::new(self.class, self.method.flags),
                 self.classes,
@@ -2751,7 +2770,7 @@ impl<'a, 'p> Context<'a, 'p> {
             Expr::RecordPattern(value, ty, children) => {
                 (self.record_jumps(value, ty, children, when_true)?, true)
             }
-            Expr::InstanceOf(value, ty, Some(name)) if !when_true => {
+            Expr::InstanceOf(value, ty, Some(name), _) if !when_true => {
                 (vec![self.pattern_jump(value, ty, name)?], true)
             }
             Expr::Not(value) => {
@@ -2980,8 +2999,9 @@ impl<'a, 'p> Context<'a, 'p> {
         let mut common_types = vec![];
         for catch in catches {
             let group = self.catches.len();
-            let mut common = catch.alternatives[0].as_str();
-            for exception in &catch.alternatives {
+            let mut common = catch.alternatives[0].name.as_str();
+            for alternative in &catch.alternatives {
+                let exception = &alternative.name;
                 if !self.classes.is_subtype(exception, "java/lang/Throwable")? {
                     return Err(format!("{exception} is not throwable"));
                 }
@@ -3030,11 +3050,17 @@ impl<'a, 'p> Context<'a, 'p> {
             self.finals
                 .local_writes
                 .extend(writes.local_writes.iter().cloned());
+            self.code.annotate_catch(
+                &catch.alternatives,
+                self.pool,
+                AnnotationScope::new(self.class, self.method.flags),
+                self.classes,
+            )?;
             self.code.handlers(
                 catch
                     .alternatives
                     .iter()
-                    .map(|name| (start, end, name.as_str())),
+                    .map(|alternative| (start, end, alternative.name.as_str())),
                 &common,
                 self.locals.iter().map(|(_, t)| t.clone()).collect(),
             );
@@ -3042,6 +3068,7 @@ impl<'a, 'p> Context<'a, 'p> {
             let slot = self.declare(&catch.name, &ty)?;
             let mut caught = vec![];
             for alternative in &catch.alternatives {
+                let alternative = &alternative.name;
                 for exception in thrown.clone() {
                     if self.classes.is_subtype(&exception, alternative)? {
                         thrown.remove(&exception);

@@ -8,6 +8,7 @@ pub enum DeclarationError {
     SizedArrayInitializer,
     AbstractStrictfp,
     StrictfpNotAllowed,
+    StaticReceiver,
     Java21(&'static str, u8),
     CyclicBound(String),
     RepeatedInterface,
@@ -39,6 +40,10 @@ impl DeclarationError {
                 "compiler.err.illegal.combination.of.modifiers: abstract, strictfp".into()
             }
             (Self::AbstractStrictfp, false) => "abstract and strictfp cannot be combined".into(),
+            (Self::StaticReceiver, true) => {
+                "compiler.err.non-static.cant.be.ref: kindname.variable, this".into()
+            }
+            (Self::StaticReceiver, false) => "static methods cannot declare a receiver".into(),
             (Self::StrictfpNotAllowed, true) => {
                 "compiler.err.mod.not.allowed.here: strictfp".into()
             }

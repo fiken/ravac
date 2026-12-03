@@ -673,9 +673,14 @@ impl Method {
     }
 }
 
+pub struct CatchType {
+    pub name: String,
+    pub annotations: Vec<Annotation>,
+}
+
 pub struct Catch {
     pub effectively_final: bool,
-    pub alternatives: Vec<String>,
+    pub alternatives: Vec<CatchType>,
     pub readonly: bool,
     pub name: String,
     pub body: Vec<Statement>,
@@ -856,7 +861,7 @@ pub enum Expr {
     MethodReference(Box<Expr>, String),
     ArrayConstructor(Type),
     Conditional(Box<Expr>, Box<Expr>, Box<Expr>, [usize; 3]),
-    InstanceOf(Box<Expr>, Type, Option<String>),
+    InstanceOf(Box<Expr>, Type, Option<String>, Box<[Annotation]>),
     RecordPattern(Box<Expr>, Type, Vec<ComponentPattern>),
     Increment(Box<Expr>, bool, bool),
     Compound(Box<Expr>, BinaryOp, Box<Expr>),
@@ -870,7 +875,7 @@ pub enum Expr {
     ClassLiteral(Type),
     LocalQualifier(String, String),
     TypeQualifier(Type),
-    ReferenceCast(Type, Box<Expr>, usize),
+    ReferenceCast(Type, Box<Expr>, usize, Box<[Annotation]>),
     Boolean(bool),
     Int(i32),
     String(String),
@@ -903,7 +908,7 @@ impl Expr {
 
     pub fn any_binding(&self, outcome: bool, matches: &impl Fn(&str) -> bool) -> bool {
         match self {
-            Self::InstanceOf(_, _, Some(name)) => outcome && matches(name),
+            Self::InstanceOf(_, _, Some(name), _) => outcome && matches(name),
             Self::RecordPattern(_, _, children) => {
                 outcome && children.iter().any(|p| p.any_binding(matches))
             }
@@ -934,13 +939,13 @@ impl Expr {
             | Self::Anonymous(_, args)
             | Self::ArrayInit(_, args, _)
             | Self::EnumNew(args) => args.iter().any(Self::branches),
-            Self::ReferenceCast(_, value, _)
+            Self::ReferenceCast(_, value, ..)
             | Self::Field(value, _, _)
             | Self::Neg(value)
             | Self::Plus(value)
             | Self::Increment(value, _, _)
             | Self::MethodReference(value, _)
-            | Self::InstanceOf(value, _, _)
+            | Self::InstanceOf(value, ..)
             | Self::Not(value) => value.branches(),
             Self::NewArray(_, lengths, _) => lengths.iter().any(|n| n.expr.branches()),
             Self::Assign(lhs, rhs) => lhs.branches() || rhs.expr.branches(),
@@ -2236,6 +2241,7 @@ impl<'a> Parser<'a> {
             } else {
                 vec![]
             };
+            let mut receiver_annotations = None;
             if !compact && !self.take(")") {
                 loop {
                     let parameter_start = self.words[self.pos].0;
@@ -2243,9 +2249,47 @@ impl<'a> Parser<'a> {
                     let is_final = self.take("final");
                     modifiers.extend(self.annotations()?);
                     let mut positioned = vec![];
+                    let type_start = self.pos;
                     let parameter = self.declared_prefix(&mut positioned)?;
                     let (dims, varargs) = self.declared_dimensions(&mut positioned, true)?;
                     let param_site = self.words[self.pos].0;
+                    let qualified = matches!(self.words.get(self.pos..self.pos+3),
+                        Some([(_, n), (_, "."), (_, "this")]) if identifier(n));
+                    if qualified || self.peek() == "this" {
+                        if !params.is_empty()
+                            || receiver_annotations.is_some()
+                            || is_final
+                            || dims != 0
+                        {
+                            return Err("invalid receiver parameter".into());
+                        }
+                        if flags & STATIC != 0 {
+                            self.declaration_errors
+                                .push((param_site, DeclarationError::StaticReceiver));
+                        }
+                        self.check_receiver(&class, constructor, qualified, &parameter, &formals)?;
+                        if !modifiers.is_empty() {
+                            let first = self.words[type_start].1;
+                            let binary = self.qualified(first)?;
+                            let depth = self.inner_type_depth(&binary)?;
+                            for annotation in &mut modifiers {
+                                annotation.type_use = Some(TypeUse {
+                                    target: TypeTarget::Receiver,
+                                    path: vec![[1, 0]; depth],
+                                });
+                            }
+                        }
+                        for a in &mut positioned {
+                            a.type_use.as_mut().unwrap().target = TypeTarget::Receiver;
+                        }
+                        modifiers.extend(positioned);
+                        receiver_annotations = Some(modifiers);
+                        if self.take(")") {
+                            break;
+                        }
+                        self.need(",")?;
+                        continue;
+                    }
                     let name = self.name()?;
                     if is_final {
                         final_params.insert(name.clone());
@@ -2282,6 +2326,9 @@ impl<'a> Parser<'a> {
             } else {
                 ty
             };
+            if let Some(receiver) = receiver_annotations {
+                annotations.extend(receiver);
+            }
             let mut exceptions = vec![];
             let mut thrown_signature = String::new();
             let mut generic_throws = false;
@@ -2664,10 +2711,7 @@ impl<'a> Parser<'a> {
             if self.take("(") {
                 loop {
                     let local = self.local_declaration()?;
-                    if let Some(decl) = &local {
-                        if !decl.annotations.is_empty() {
-                            return Err("resource annotations are unsupported".into());
-                        }
+                    if local.is_some() {
                         self.need("=")?;
                     }
                     let init = self.expr(0)?;
@@ -2692,10 +2736,20 @@ impl<'a> Parser<'a> {
             let mut catches = vec![];
             while self.take("catch") {
                 self.need("(")?;
+                let mut annotations = self.annotations()?;
                 let explicit_final = self.take("final");
-                let mut alternatives = vec![self.type_name()?];
-                while self.take("|") {
-                    alternatives.push(self.type_name()?);
+                annotations.extend(self.annotations()?);
+                let mut alternatives = vec![];
+                loop {
+                    let ty = self.declared_prefix(&mut annotations)?;
+                    let Type::Object(name) = ty else {
+                        return Err("expected exception class".into());
+                    };
+                    alternatives.push(CatchType { name, annotations });
+                    if !self.take("|") {
+                        break;
+                    }
+                    annotations = self.type_annotations(TypeTarget::Declared)?;
                 }
                 let readonly = explicit_final || alternatives.len() > 1;
                 let name = self.binding_name()?;
@@ -2820,7 +2874,7 @@ impl<'a> Parser<'a> {
         ) || identifier(self.peek())
             && (matches!(
                 after,
-                [(_, "["), (_, "]"), ..] | [(_, "."), (_, "@"), ..] | [(_, "<"), ..]
+                [(_, "["), (_, "]"), ..] | [(_, "."), (_, "@"), ..] | [(_, "<" | "@"), ..]
             ) || after[0].1 == "_"
                 || identifier(after[0].1))
     }
@@ -3115,7 +3169,9 @@ impl<'a> Parser<'a> {
         } else if self.take("(") {
             let end = self.end_of_name();
             let tail = self.words.get(end..).unwrap_or_default();
-            let is_cast = self.after_type_arguments(end) == Some(")")
+            let is_cast = self.peek() == "@"
+                || matches!(self.after_type_arguments(end), Some(")" | "[" | "@"))
+                || matches!(tail, [(_, "."), (_, "@"), ..] | [(_, "@"), ..])
                 || matches!(
                     self.peek(),
                     "long" | "int" | "byte" | "short" | "char" | "float" | "double" | "boolean"
@@ -3126,7 +3182,8 @@ impl<'a> Parser<'a> {
                         || matches!(*next, "(" | "new" | "this" | "super" | "null" | "true" | "false" | "!" | "~")
                         || next.starts_with(['"', char::from(39)]) || numbers::is_literal(next)));
             if is_cast {
-                let ty = self.ty()?;
+                let mut annotations = vec![];
+                let ty = self.positioned_type(&mut annotations, TypeTarget::Cast, false)?;
                 self.need(")")?;
                 let mut operand_offset = self.words[self.pos].0;
                 let value = if ty.reference() && self.lambda_head() {
@@ -3134,7 +3191,12 @@ impl<'a> Parser<'a> {
                 } else {
                     self.expr_at(11, &mut operand_offset)?
                 };
-                Expr::ReferenceCast(ty, Box::new(value), operand_offset)
+                Expr::ReferenceCast(
+                    ty,
+                    Box::new(value),
+                    operand_offset,
+                    annotations.into_boxed_slice(),
+                )
             } else {
                 let inside = self.expr_at(0, offset)?;
                 self.need(")")?;
@@ -3348,19 +3410,26 @@ impl<'a> Parser<'a> {
             if op == "instanceof" {
                 let left = Box::new(expr);
                 let type_start = self.pos;
-                let ty = self.ty()?;
+                let mut annotations = vec![];
+                let ty = self.positioned_type(&mut annotations, TypeTarget::InstanceOf, false)?;
                 if self.take("(") {
+                    if !annotations.is_empty() {
+                        return Err("annotations on a record pattern are unsupported".into());
+                    }
                     self.require_java21("deconstruction.patterns", self.pos - 1);
                     expr = Expr::RecordPattern(left, ty, self.component_patterns()?);
                     continue;
                 }
                 let binding = if identifier(self.peek()) {
+                    if !annotations.is_empty() {
+                        return Err("annotations on a pattern binding are unsupported".into());
+                    }
                     self.raw_type_use(type_start, &ty);
                     Some(self.name()?)
                 } else {
                     None
                 };
-                expr = Expr::InstanceOf(left, ty, binding);
+                expr = Expr::InstanceOf(left, ty, binding, annotations.into_boxed_slice());
                 continue;
             }
             let right = self.expr(precedence + 1)?;

@@ -2,7 +2,7 @@ mod debug;
 pub(crate) use debug::DebugOptions;
 mod annotations;
 use crate::classpath::Classes;
-pub(crate) use annotations::AnnotationScope;
+pub(crate) use annotations::{AnnotationScope, LocalTarget};
 use std::collections::{BTreeMap, HashMap};
 
 use crate::syntax::{Class, Literal, Result, Type};
@@ -273,7 +273,7 @@ impl Code {
             .zip(expression.type_annotations)
         {
             for mut annotation in batch {
-                if !matches!(annotation[0], 0x44 | 0x49) {
+                if !matches!(annotation[0], 0x43 | 0x44 | 0x47 | 0x49) {
                     return Err("unsupported local scope inside call argument".into());
                 }
                 let relative = u16::from_be_bytes([annotation[1], annotation[2]]);
