@@ -259,6 +259,7 @@ impl Imports {
         let builtin = matches!(
             name,
             "String"
+                | "System"
                 | "Object"
                 | "Class"
                 | "Override"
@@ -1217,9 +1218,6 @@ impl<'a> Parser<'a> {
             self.need("class")?;
         }
         let simple = self.name()?;
-        if matches!(simple.as_str(), "System" | "String" | "Object") {
-            return Err(format!("unsupported class name '{simple}'"));
-        }
         let name = match owner {
             Some(owner) => format!("{owner}${simple}"),
             None => format!("{}{simple}", self.package),

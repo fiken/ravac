@@ -617,12 +617,13 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         Err(format!("expected object, found {}", ty.descriptor()))
     }
-    fn named_class(&self, name: &str) -> Result<&'a Class> {
+    fn type_name(&self, name: &str) -> Result<String> {
         let package = self.class.name.rsplit_once('/').map_or("", |p| p.0);
-        let binary = self
-            .classes
-            .resolve_type(&self.class.imports, package, name)?;
-        self.classes.get(&binary)
+        self.classes
+            .resolve_type(&self.class.imports, package, name)
+    }
+    fn named_class(&self, name: &str) -> Result<&'a Class> {
+        self.classes.get(&self.type_name(name)?)
     }
     fn class_qualifier(&self, base: &Expr) -> Result<Option<&'a Class>> {
         let mut components = vec![];
@@ -642,10 +643,7 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         components.push(first);
         components.reverse();
-        let package = self.class.name.rsplit_once('/').map_or("", |p| p.0);
-        let binary =
-            self.classes
-                .resolve_type(&self.class.imports, package, &components.join("/"))?;
+        let binary = self.type_name(&components.join("/"))?;
         self.classes.find(&binary)
     }
     fn field_access(&mut self, receiver: Option<&Expr>, name: &str) -> Result<Member<'a>> {
@@ -878,6 +876,8 @@ impl<'a, 'p> Context<'a, 'p> {
             && matches!(base.as_ref(), Expr::Name(n) if n == "System" && !self.bound_name(n)?)
             && field == "out"
             && name == "println"
+            && self.classes.find("java/lang/System")?.is_none()
+            && self.type_name("System")? == "java/lang/System"
         {
             let [arg] = args else {
                 return Err("println expects one argument".into());

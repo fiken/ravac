@@ -3523,3 +3523,26 @@ fn compound_updates_preserve_addresses_values_and_shift_widths() {
         b"35:35:99\n24\nnull4\n-16383\n2147483647\n20\ntrue\n3\n"
     );
 }
+
+#[test]
+fn source_types_can_shadow_implicit_java_lang_imports() {
+    let output = compare_program(
+        "shadow-lang",
+        r#"package demo;
+        class Main {
+            static class Object { int value() { return 7; } }
+            static class String extends Object {}
+            static class System {
+                static final Printer out = new Printer();
+            }
+            static class Printer {
+                int println(Object value) { return value.value(); }
+            }
+            public static void main(java.lang.String[] args) {
+                java.lang.System.out.println(System.out.println(new String()));
+                java.lang.System.out.println(new String().getClass().getName());
+            }
+        }"#,
+    );
+    assert_eq!(output, b"7\ndemo.Main$String\n");
+}
