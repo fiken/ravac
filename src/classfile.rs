@@ -239,6 +239,7 @@ struct Handler {
 
 #[derive(Default)]
 pub struct Code {
+    local_types: [Vec<Vec<u8>>; 2],
     pub initialized_this_at: usize,
     bytes: Vec<u8>,
     depth: i32,
@@ -250,7 +251,10 @@ pub struct Code {
 
 impl Code {
     pub fn append_expression(&mut self, expression: Code) -> Result<()> {
-        if !expression.frames.is_empty() || !expression.handlers.is_empty() {
+        if !expression.frames.is_empty()
+            || !expression.handlers.is_empty()
+            || expression.local_types.iter().any(|items| !items.is_empty())
+        {
             return Err("unsupported control flow inside call argument".into());
         }
         self.max_stack = self.max_stack.max(self.depth + expression.max_stack);
@@ -471,7 +475,9 @@ impl Code {
             count(&mut out, h.entry)?;
             u2(&mut out, pool.class(&h.exception));
         }
-        u2(&mut out, u16::from(!self.frames.is_empty()));
+        let (n, local_types) = annotations::local_attributes(self.local_types, pool)?;
+        count(&mut out, n + usize::from(!self.frames.is_empty()))?;
+        out.extend(local_types);
         if !self.frames.is_empty() {
             let mut table = vec![];
             count(&mut table, self.frames.len())?;

@@ -2502,3 +2502,63 @@ fn unnamed_lambda_and_catch_parameters_match_javac() {
         assert_eq!(result.stdout, b"unused\n");
     }
 }
+
+#[test]
+fn local_type_annotations_follow_scope_and_type_paths() {
+    let w = Workspace::new("local-type-annotations");
+    let source = w.0.join("Main.java");
+    fs::write(
+        &source,
+        r#"package demo;
+        import java.lang.annotation.*;
+        import java.util.List;
+        class Main {
+            @Retention(RetentionPolicy.RUNTIME) @Target(ElementType.TYPE_USE)
+            @interface Visible { String value(); }
+            @Target(ElementType.TYPE_USE) @interface Invisible {}
+            @Target(ElementType.LOCAL_VARIABLE) @interface Declaration {}
+            public static void main(String[] args) {
+                @Declaration final @Visible("entry") String[] words = args;
+                List<@Invisible String> items = List.of("abc");
+                for (@Visible("loop") String s : items) {
+                    @Visible("inner") String x = s;
+                    System.out.println(x + words.length);
+                }
+            }
+        }"#,
+    )
+    .unwrap();
+    for reference in [true, false] {
+        let out = w.0.join(if reference { "javac" } else { "ravac" });
+        fs::create_dir(&out).unwrap();
+        let mut compiler = if reference {
+            jdk("javac")
+        } else {
+            Command::new(env!("CARGO_BIN_EXE_ravac"))
+        };
+        success(compiler.arg("-d").arg(&out).arg(&source));
+        assert_eq!(execute(&out).stdout, b"abc0\n");
+        let metadata = success(
+            jdk("javap")
+                .args(["-v", "-p", "-cp"])
+                .arg(&out)
+                .arg("demo.Main"),
+        );
+        let text = String::from_utf8(metadata.stdout).unwrap();
+        let ranges: Vec<_> = text
+            .lines()
+            .filter(|line| line.contains("LOCAL_VARIABLE, {start_pc="))
+            .collect();
+        assert_eq!(ranges.len(), 4, "{text}");
+        assert!(ranges.iter().any(|line| line.contains("location=[ARRAY]")));
+        assert!(
+            ranges
+                .iter()
+                .any(|line| line.contains("location=[TYPE_ARGUMENT(0)]"))
+        );
+        assert!(
+            text.contains("RuntimeInvisibleTypeAnnotations:")
+                && text.contains("RuntimeVisibleTypeAnnotations:")
+        );
+    }
+}

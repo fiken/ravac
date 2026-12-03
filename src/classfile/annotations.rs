@@ -8,6 +8,7 @@ use crate::syntax::{Class, ENUM, FINAL, Literal, Method, STATIC, Type};
 #[derive(Clone, Copy)]
 pub(super) enum Site<'a> {
     Class,
+    Local(Option<&'a Type>, [u16; 3]),
     Component(&'a Type),
     Field(&'a Type),
     Method(&'a Method),
@@ -29,9 +30,18 @@ fn list(out: &mut Vec<u8>, entries: Vec<Vec<u8>>) -> Result<()> {
     Ok(())
 }
 
+fn local_location(range: [u16; 3]) -> Vec<u8> {
+    let mut bytes = vec![0x40, 0, 1];
+    for n in range {
+        u2(&mut bytes, n);
+    }
+    bytes
+}
+
 fn type_location(position: &TypeUse, site: Site<'_>) -> Result<Vec<u8>> {
     let mut out = match position.target {
         TypeTarget::Declared => match site {
+            Site::Local(_, range) => local_location(range),
             Site::Field(_) | Site::Component(_) => vec![0x13],
             Site::Method(_) => vec![0x14],
             Site::Parameter(i, _) => vec![0x16, i],
@@ -124,6 +134,11 @@ fn collect(
                 }
                 ("RECORD_COMPONENT", t, vec![0x13])
             }
+            Site::Local(ty, range) => (
+                "LOCAL_VARIABLE",
+                ty.unwrap_or(&Type::Void),
+                local_location(range),
+            ),
             Site::Field(t) => ("FIELD", t, vec![0x13]),
             Site::Method(m) => (
                 if m.name == "<init>" {
@@ -149,6 +164,9 @@ fn collect(
             group.types.push(path);
         }
         if targets.is_none_or(|set| set.contains(declaration)) {
+            if matches!(site, Site::Local(..)) {
+                continue;
+            }
             if let Site::Parameter(index, _) = site {
                 group
                     .parameters
@@ -162,6 +180,62 @@ fn collect(
         }
     }
     Ok(())
+}
+
+impl super::Code {
+    pub fn annotate_local(
+        &mut self,
+        local: &crate::syntax::LocalDecl,
+        start: usize,
+        slot: usize,
+        pool: &mut Pool,
+        caller: &Class,
+        classes: &Classes<'_>,
+    ) -> Result<()> {
+        let length = self.position() - start;
+        let range = [start, length, slot].map(u16::try_from);
+        let [Ok(start), Ok(length), Ok(slot)] = range else {
+            return Err("local variable range exceeds JVM limit".into());
+        };
+        let mut groups = [Group::default(), Group::default()];
+        collect(
+            &local.annotations,
+            Site::Local(local.ty.as_ref(), [start, length, slot]),
+            &mut groups,
+            pool,
+            caller,
+            classes,
+        )?;
+        if length > 0 {
+            for (attrs, group) in self.local_types.iter_mut().zip(groups) {
+                attrs.extend(group.types);
+            }
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn local_attributes(
+    types: [Vec<Vec<u8>>; 2],
+    pool: &mut Pool,
+) -> Result<(usize, Vec<u8>)> {
+    let mut data = vec![];
+    let mut count = 0;
+    for (name, entries) in [
+        "RuntimeInvisibleTypeAnnotations",
+        "RuntimeVisibleTypeAnnotations",
+    ]
+    .into_iter()
+    .zip(types)
+    {
+        if !entries.is_empty() {
+            let mut body = vec![];
+            list(&mut body, entries)?;
+            attribute(&mut data, pool.utf(name), body)?;
+            count += 1;
+        }
+    }
+    Ok((count, data))
 }
 
 pub(super) fn encode(

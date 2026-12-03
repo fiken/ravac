@@ -244,6 +244,7 @@ struct Context<'a, 'p> {
     classes: &'a Classes<'a>,
     method: &'p Method,
     locals: Vec<(String, Type)>,
+    annotated_locals: Vec<(usize, usize, usize, LocalDecl)>,
     initializing: Option<String>,
     initializing_field: Option<&'a Field>,
     before_super: bool,
@@ -276,6 +277,7 @@ impl<'a, 'p> Context<'a, 'p> {
             classes,
             method,
             locals: vec![],
+            annotated_locals: vec![],
             initializing: None,
             initializing_field: None,
             before_super: false,
@@ -1221,6 +1223,31 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         Ok(slot)
     }
+    fn store_local(&mut self, local: &LocalDecl, ty: &Type, initialized: bool) -> Result<()> {
+        let slot = self.declare_local(local, ty, initialized)?;
+        self.code.store(slot, ty)?;
+        if !local.annotations.is_empty() {
+            self.annotated_locals.push((
+                self.locals.len(),
+                self.code.position(),
+                slot,
+                local.clone(),
+            ));
+        }
+        Ok(())
+    }
+    fn close_local_annotations(&mut self, scope: usize) -> Result<()> {
+        while self
+            .annotated_locals
+            .last()
+            .is_some_and(|entry| entry.0 > scope)
+        {
+            let (_, start, slot, local) = self.annotated_locals.pop().unwrap();
+            self.code
+                .annotate_local(&local, start, slot, self.pool, self.class, self.classes)?;
+        }
+        Ok(())
+    }
     fn record_write(&mut self, name: &str) -> Result<()> {
         if let Some(depth) = self.final_local_depth.get(name) {
             if *depth < self.loops.len() || !self.finals.local_writes.insert(name.to_owned()) {
@@ -1352,6 +1379,7 @@ impl<'a, 'p> Context<'a, 'p> {
             }
             falls_through = self.statement(statement)?;
         }
+        self.close_local_annotations(scope)?;
         for (n, _) in self.locals.drain(scope..) {
             self.finals.unassigned.remove(&n);
         }
@@ -1420,8 +1448,7 @@ impl<'a, 'p> Context<'a, 'p> {
         self.code.local(0x15, index_slot, 1)?;
         self.code.array_load(element);
         self.convert_numeric(element, ty);
-        let item = self.declare_local(local, ty, true)?;
-        self.code.store(item, ty)?;
+        self.store_local(local, ty, true)?;
         if self.loop_body(body)? {
             self.code.local(0x15, index_slot, 1)?;
             self.code.integer(1, self.pool);
@@ -1430,6 +1457,7 @@ impl<'a, 'p> Context<'a, 'p> {
             let back = self.code.jump(0xa7, 0);
             self.code.patch_jump(back, head)?;
         }
+        self.close_local_annotations(scope)?;
         self.locals.truncate(scope);
         self.land(end)?;
         self.finish_break_target(true)?;
@@ -1475,12 +1503,12 @@ impl<'a, 'p> Context<'a, 'p> {
         if ty != &Type::Object("java/lang/Object".into()) {
             self.checkcast(ty)?;
         }
-        let item = self.declare_local(local, ty, true)?;
-        self.code.store(item, ty)?;
+        self.store_local(local, ty, true)?;
         if self.loop_body(body)? {
             let back = self.code.jump(0xa7, 0);
             self.code.patch_jump(back, head)?;
         }
+        self.close_local_annotations(scope)?;
         self.locals.truncate(scope);
         self.land(end)?;
         self.finish_break_target(true)?;
@@ -1883,8 +1911,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     }
                     (None, None) => return Err("var requires an initializer".into()),
                 };
-                let slot = self.declare_local(local, &ty, init.is_some())?;
-                self.code.store(slot, &ty)?;
+                self.store_local(local, &ty, init.is_some())?;
             }
             Stmt::InitStatic(name, expr) => {
                 let (index, field, _) = self.field_access(None, name)?.writable()?;

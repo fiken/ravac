@@ -341,7 +341,9 @@ pub struct SwitchGroup {
     pub arrow: bool,
 }
 
+#[derive(Clone)]
 pub struct LocalDecl {
+    pub annotations: Vec<Annotation>,
     pub name: String,
     pub ty: Option<Type>,
     pub readonly: bool,
@@ -1658,15 +1660,20 @@ impl<'a> Parser<'a> {
                 || identifier(after[0].1))
     }
     fn local_declaration(&mut self) -> Result<Option<LocalDecl>> {
+        let mut annotations = self.annotations()?;
         let readonly = self.take("final");
+        if readonly {
+            annotations.extend(self.annotations()?);
+        }
         let ty = if self.take("var") {
             None
-        } else if readonly || self.local_declaration_start() {
-            Some(self.ty()?)
+        } else if !annotations.is_empty() || readonly || self.local_declaration_start() {
+            Some(self.declared_type(&mut annotations, TypeTarget::Declared)?)
         } else {
             return Ok(None);
         };
         Ok(Some(LocalDecl {
+            annotations,
             name: self.name()?,
             ty,
             readonly,
@@ -1687,6 +1694,7 @@ impl<'a> Parser<'a> {
             };
             let next = if self.take(",") {
                 Some(LocalDecl {
+                    annotations: local.annotations.clone(),
                     name: self.name()?,
                     ty: local.ty.clone(),
                     readonly: local.readonly,
