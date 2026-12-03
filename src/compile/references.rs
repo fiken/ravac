@@ -234,8 +234,18 @@ impl<'a> Context<'a, '_> {
             } else {
                 self.lookup_candidates(owner, Some(receiver), name, args.len())?
             };
-            for method in methods {
+            for mut method in methods {
                 if (method.flags & STATIC != 0) == is_static {
+                    if let Some((params, result)) = generics::from_arguments(
+                        self.classes,
+                        method.owner,
+                        Some(receiver),
+                        &method,
+                        args,
+                    ) {
+                        method.params = params;
+                        method.result = result;
+                    }
                     candidates.push((method, args));
                 }
             }

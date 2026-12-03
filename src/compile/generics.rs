@@ -393,6 +393,14 @@ pub(super) fn callback_binding(
     vars.remove(name.as_str())
 }
 
+fn hidden_parameters(owner: &Class, method: &Method) -> usize {
+    if owner.flags & ENUM != 0 && method.name == "<init>" {
+        2
+    } else {
+        0
+    }
+}
+
 pub(super) fn argument_context(
     ctx: &Context<'_, '_>,
     method: &calls::Candidate<'_>,
@@ -406,7 +414,7 @@ pub(super) fn argument_context(
     for (name, _) in &formals {
         vars.remove(name);
     }
-    for input in prefix {
+    for input in prefix.get(hidden_parameters(method.owner, method)..)? {
         if bind_argument(ctx.classes, &mut inputs, input, &mut vars).is_none() {
             ty(&mut inputs, &vars)?;
         }
@@ -473,16 +481,23 @@ pub(super) fn input_context(
     owner: &Class,
     receiver: Option<&Type>,
     method: &Method,
-    index: usize,
+    prefix: &[Type],
 ) -> Option<Type> {
     let (parameters, sig) = formals(method.binary_signature.as_deref()?)?;
-    let mut vars = receiver_bindings(classes, owner, receiver)?;
-    for (name, _) in parameters {
-        vars.insert(name, Type::Wildcard);
-    }
     let mut sig = sig.strip_prefix('(')?;
-    for _ in 0..index {
-        ty(&mut sig, &vars)?;
+    let mut vars = receiver_bindings(classes, owner, receiver)?;
+    let mut unresolved = vars.clone();
+    for (name, _) in &parameters {
+        vars.remove(name);
+        unresolved.insert(name, Type::Wildcard);
+    }
+    for input in prefix.get(hidden_parameters(owner, method)..)? {
+        if bind_argument(classes, &mut sig, input, &mut vars).is_none() {
+            ty(&mut sig, &unresolved)?;
+        }
+    }
+    for (name, _) in parameters {
+        vars.entry(name).or_insert(Type::Wildcard);
     }
     ty(&mut sig, &vars)
 }
@@ -843,7 +858,8 @@ pub(super) fn from_arguments(
     let varargs = method.flags & VARARGS != 0;
     let fixed = method.params.len() - usize::from(varargs);
     let mut lower = HashMap::<&str, Vec<Type>>::new();
-    for arg in actual.get(..fixed)? {
+    let hidden = hidden_parameters(owner, method);
+    for arg in actual.get(hidden..fixed)? {
         if let Some((name, tail)) = rest.strip_prefix('T').and_then(|s| s.split_once(';'))
             && formals.iter().any(|(n, _)| *n == name)
         {
@@ -908,7 +924,12 @@ pub(super) fn from_arguments(
     }
     check_bounds(classes, &formals, &vars)?;
     let mut rest = parameters;
-    let mut params = vec![];
+    let mut params: Vec<_> = method
+        .params
+        .get(..hidden)?
+        .iter()
+        .map(|(_, t)| t.clone())
+        .collect();
     while !rest.is_empty() {
         params.push(ty(&mut rest, &vars)?);
     }

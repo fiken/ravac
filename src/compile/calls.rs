@@ -340,7 +340,7 @@ impl<'a> Context<'a, '_> {
                     {
                         return Some(param.clone());
                     }
-                    generics::input_context(self.classes, m.owner, receiver_type, m, index)
+                    generics::input_context(self.classes, m.owner, receiver_type, m, &actual)
                         .or_else(|| Some(param.clone()))
                         .filter(|t| matches!(t, Type::Parameterized(..)))
                 };

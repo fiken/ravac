@@ -4661,3 +4661,34 @@ fn generic_invocations_capture_each_wildcard_argument() {
         }
     }
 }
+
+#[test]
+fn generic_enum_constructors_infer_nested_calls_from_preceding_arguments() {
+    let src = r#"package demo;
+        import java.util.Map;
+        import java.util.function.ToIntFunction;
+        class Main {
+            static <T> int nameLength(Class<T> type) { return type.getSimpleName().length(); }
+            enum Size {
+                TEXT(String.class, Map.of("name", Main::nameLength)),
+                NUMBER(Integer.class, Map.of("name", c -> c.getSimpleName().length() + 1)),
+                EMPTY(Object.class);
+                final int size;
+                <T> Size(Class<T> type, Map<String, ToIntFunction<Class<T>>> functions) {
+                    var f = functions.get("name");
+                    size = f == null ? 0 : f.applyAsInt(type);
+                }
+                Size(Class<?> c) { this(c, Map.of()); }
+            }
+            public static void main(String[] args) throws Exception {
+                for (Size s : Size.values()) System.out.println(s.size);
+                var c = Size.class.getDeclaredConstructor(String.class, int.class, Class.class, Map.class);
+                System.out.println(c.getParameterCount());
+                System.out.println(c.getGenericParameterTypes().length);
+            }
+        }"#;
+    assert_eq!(
+        compare_program("generic-enum-ctor", src),
+        b"6\n8\n0\n4\n2\n"
+    );
+}
