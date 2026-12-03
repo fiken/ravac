@@ -63,9 +63,15 @@ Adapteren sender jtregs kildefiler, kildesøkestier og kompilatorflagg til ravac
 
 Resultatmappen inneholder `report/html/report.html`, `report/text/summary.txt`, en `.jtr` per test i `work/`, adapterens kallogg `calls.jsonl` og `summary.json`. Jtreg returnerer en feilkode når testsuiten har avvik.
 
-Den 3. desember 2026 kjørte jtreg 3 756 tester med ravac `8c54f26`. 2 125 bestod, 1 131 fikk `Failed` og 500 fikk `Error`. Adapteren registrerte ravac-kall for 3 732 tester. 657 tester hadde avvik fra forventet diagnostikk, 491 stoppet med kommandolinjefeil og ni var merket `@ignore`. [Maskinlesbart resultat](openjdk-21-javac.json)
+Den 3. desember 2026 kjørte jtreg 3 756 tester med ravac `fe4ddbb`. 2 165 bestod, 1 091 fikk `Failed` og 500 fikk `Error`. Adapteren registrerte ravac-kall for 3 732 tester. 624 tester hadde avvik fra forventet diagnostikk, 491 stoppet med kommandolinjefeil og ni var merket `@ignore`. [Maskinlesbart resultat](openjdk-21-javac.json)
 
-Alle de 2 078 som bestod med `0c32370`, bestod igjen. 47 flere negative tester bestod. Ravac avviser nå `hashCode()` som annotasjonselement. De øvrige 46 fikk forventet diagnostikk, blant annet alle 15 meldingene i `T6881115` om manglende og dupliserte verdier i nøstede annotasjoner. `DocumentedContainerAnno` og `InheritedContainerAnno` blir fortsatt godtatt selv om containerannotasjonen mangler henholdsvis `@Documented` og `@Inherited`.
+Alle de 2 125 som bestod med `8c54f26`, bestod igjen. 40 flere negative tester bestod. Ravac avviste sju programmer som tidligere ble godtatt, og ga forventet diagnostikk i de øvrige 33. I `annotations/repeatingAnnotations` bestod 47 av 49. De to gjenværende krever `--release 8` og `-processor`.
+
+En separat sammenligning med javac 21 dekket 512 kombinasjoner av annotasjon og container. Begge ga samme diagnostikk for de 359 ugyldige kombinasjonene. Begge bygde alle 153 gyldige, og JVM-en verifiserte de 460 klassefilene fra hvert bygg.
+
+Med `8c54f26` bestod 2 125 tester, 1 131 fikk `Failed` og 500 fikk `Error`.
+
+Alle de 2 078 som bestod med `0c32370`, bestod igjen. 47 flere negative tester bestod. Ravac avviste `hashCode()` som annotasjonselement. De øvrige 46 fikk forventet diagnostikk, blant annet alle 15 meldingene i `T6881115` om manglende og dupliserte verdier i nøstede annotasjoner.
 
 Med `0c32370` bestod 2 078 tester, 1 178 fikk `Failed` og 500 fikk `Error`. Alle de 2 055 som bestod med `3ecc932`, bestod igjen.
 
