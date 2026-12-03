@@ -63,8 +63,13 @@ Adapteren sender jtregs kildefiler, kildesøkestier og kompilatorflagg til ravac
 
 Resultatmappen inneholder `report/html/report.html`, `report/text/summary.txt`, en `.jtr` per test i `work/`, adapterens kallogg `calls.jsonl` og `summary.json`. Jtreg returnerer en feilkode når testsuiten har avvik.
 
-Den 3. desember 2026 registrerte jtreg 3 756 tester mot ravac `62e63cf`. 1 763 bestod, 1 472 fikk `Failed` og 521 fikk `Error`. Adapteren registrerte ravac-kall for 3 747 tester. De øvrige ni var merket `@ignore`.
+Den 3. desember 2026 registrerte jtreg 3 756 tester mot ravac `62efb22`. 1 766 bestod, 1 472 fikk `Failed` og 518 fikk `Error`. Adapteren registrerte ravac-kall for 3 747 tester. De øvrige ni var merket `@ignore`. 746 tester hadde avvik fra forventet diagnostikk og 509 hadde kommandolinjefeil. [Maskinlesbart resultat](openjdk-21-javac.json)
 
-Alle de 1 722 testene som bestod med `4445d70`, bestod igjen. 41 flere bestod med støtte for blant annet `-Werror` og `-Xlint:unchecked`. `T6557182` sjekker kildeposisjon og rekkefølge når samme fil gir både feil og advarsel. `T6730476a` sjekker at et generisk varargs-kall uten ekstra argumenter kan kompileres med `-Werror`.
+Alle de 1 763 testene som bestod med `62e63cf`, bestod igjen. De tre som tidligere traff tidsgrensen, bestod også. Tabellen viser kompileringstid i en ny prosess med tom utmappe, én oppvarming og median av sju kjøringer per test med JDK 21. For de to lambdatestene bekreftet `javap` at alle 31 kall valgte samme overlast som javac.
 
-745 tester hadde avvik fra forventet diagnostikk, 509 hadde kommandolinjefeil og tre traff tidsgrensen. [Maskinlesbart resultat](openjdk-21-javac.json)
+| OpenJDK-test | ravac | javac |
+| --- | ---: | ---: |
+| `DeeplyChainedNonPolyExpressionTest` | 15 ms | 218 ms |
+| `NestedLambdaNoGenerics` | 15 ms | 224 ms |
+| `NestedLambdaGenerics` | 400 ms | 487 ms |
+
