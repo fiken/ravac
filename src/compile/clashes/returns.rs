@@ -1,3 +1,4 @@
+use super::overrides::{OverrideProblem, override_problem, record_warnings, symbol};
 use super::*;
 
 fn return_subtype(classes: &Classes<'_>, from: &Type, to: &Type) -> bool {
@@ -22,83 +23,7 @@ pub(super) fn can_return(
             && return_subtype(classes, &implementation.result, &target.result.erased()))
 }
 
-fn symbol(classes: &Classes<'_>, method: &Method) -> String {
-    let (prefix, params) = method
-        .binary_signature
-        .as_deref()
-        .and_then(crate::signature::warning_parameters)
-        .unwrap_or_else(|| {
-            (
-                String::new(),
-                method.params.iter().map(|(_, t)| t.clone()).collect(),
-            )
-        });
-    let mut params = print_types(classes, &params);
-    if method.flags & VARARGS != 0 && params.ends_with("[]") {
-        params.truncate(params.len() - 2);
-        params.push_str("...");
-    }
-    format!("{prefix}{}({params})", method.name)
-}
-
-pub(super) fn override_error(
-    classes: &Classes<'_>,
-    receiver: &Type,
-    implementation: &Member<'_>,
-    target: &Member<'_>,
-    raw: bool,
-) -> String {
-    let a = implementation.signature(classes, receiver).unwrap();
-    let b = target.signature(classes, receiver).unwrap();
-    let actual = a.types_text(classes, std::slice::from_ref(&a.result));
-    let target_names = if a.names.len() == b.names.len() { a } else { b };
-    let expected = target_names.types_text(classes, std::slice::from_ref(&b.result));
-    let owner = classes.qualified_name(&implementation.owner.name);
-    let other = classes.qualified_name(&target.owner.name);
-    let name = symbol(classes, implementation.method);
-    if !raw {
-        return format!("{owner}.{name} returns {actual}, incompatible with {expected} in {other}");
-    }
-    let key = if implementation.method.flags & STATIC != 0 {
-        "cant.hide"
-    } else if implementation.owner.flags & INTERFACE != 0 && target.owner.flags & INTERFACE != 0 {
-        "clashes.with"
-    } else if target.owner.flags & INTERFACE != 0 {
-        "cant.implement"
-    } else {
-        "cant.override"
-    };
-    format!(
-        "compiler.err.override.incompatible.ret: (compiler.misc.{key}: {name}, {owner}, {}, {other}), {actual}, {expected}",
-        symbol(classes, target.method)
-    )
-}
-
-pub(super) fn declared_return<'a>(
-    classes: &Classes<'_>,
-    receiver: &Type,
-    m: &Member<'_>,
-    ancestors: &'a [Member<'a>],
-) -> Option<&'a Member<'a>> {
-    ancestors
-        .iter()
-        .filter(|p| p.owner.flags & INTERFACE != 0)
-        .chain(ancestors.iter().filter(|p| p.owner.flags & INTERFACE == 0))
-        .find(|p| {
-            if (m.method.flags ^ p.method.flags) & STATIC != 0 || trivial_result(m, p) {
-                return false;
-            }
-            let (Some(sig), Some(prior)) = (
-                m.signature(classes, receiver),
-                p.signature(classes, receiver),
-            ) else {
-                return false;
-            };
-            sig.subsignature(prior) && !can_return(classes, sig, prior)
-        })
-}
-
-fn trivial_result(a: &Member<'_>, b: &Member<'_>) -> bool {
+pub(super) fn trivial_result(a: &Member<'_>, b: &Member<'_>) -> bool {
     a.method.ret == b.method.ret
         && (matches!(a.method.ret, Type::Void)
             || a.method.binary_signature.is_none() && b.method.binary_signature.is_none())
@@ -108,6 +33,7 @@ pub(super) struct Inheritance<'a> {
     pub(super) classes: &'a Classes<'a>,
     pub(super) receiver: &'a Type,
     pub(super) roots: &'a [String],
+    pub(super) site: Option<usize>,
     pub(super) class: Option<&'a Class>,
     pub(super) raw: bool,
 }
@@ -119,26 +45,27 @@ impl Inheritance<'_> {
                 && self.classes.is_subtype(p, &b.name).unwrap_or(false)
         })
     }
-    fn shadowed(&self, member: &Member<'_>, group: &[Member<'_>]) -> bool {
+    fn shadowed(&self, member: &Member<'_>, group: &[Member<'_>], interfaces_only: bool) -> bool {
         group.iter().any(|m| {
             if m.owner.name == member.owner.name || m.method.flags & (STATIC | PRIVATE) != 0 {
                 return false;
             }
-            if !(m.owner.flags & INTERFACE == 0 && member.owner.flags & INTERFACE != 0
-                || self
+            let interface = m.owner.flags & INTERFACE != 0;
+            let prior_interface = member.owner.flags & INTERFACE != 0;
+            if interfaces_only && !interface || interface && !prior_interface {
+                return false;
+            }
+            if interface == prior_interface
+                && !self
                     .classes
                     .is_subtype(&m.owner.name, &member.owner.name)
-                    .unwrap_or(false))
+                    .unwrap_or(false)
             {
                 return false;
             }
-            match (
-                m.signature(self.classes, self.receiver),
-                member.signature(self.classes, self.receiver),
-            ) {
-                (Some(a), Some(b)) => a.subsignature(b),
-                _ => false,
-            }
+            m.signature(self.classes, self.receiver)
+                .zip(member.signature(self.classes, self.receiver))
+                .is_some_and(|(a, b)| a.subsignature(b))
         })
     }
     pub(super) fn returns(&self, group: &[Member<'_>], n: usize) -> Option<String> {
@@ -146,6 +73,45 @@ impl Inheritance<'_> {
         let receiver = self.receiver;
         for (i, second) in group[n..].iter().enumerate() {
             for first in &group[n..n + i] {
+                let pair = if first.owner.flags & INTERFACE == 0
+                    && second.owner.flags & INTERFACE != 0
+                {
+                    Some((first, second))
+                } else if second.owner.flags & INTERFACE == 0 && first.owner.flags & INTERFACE != 0
+                {
+                    Some((second, first))
+                } else {
+                    None
+                };
+                if let Some((m, p)) = pair
+                    && m.method.flags & ABSTRACT == 0
+                {
+                    let mut warnings = vec![];
+                    let problem = override_problem(classes, receiver, m, p, &mut warnings);
+                    if (problem.is_some() || !warnings.is_empty())
+                        && (!self.shares_branch(m.owner, p.owner)
+                            || m.owner.name == "java/lang/Object"
+                                && self.class.is_some_and(|c| c.flags & INTERFACE == 0))
+                        && !self.shadowed(m, group, false)
+                        && !self.shadowed(p, group, true)
+                    {
+                        if let Some(site) = self.site {
+                            record_warnings(classes, receiver, m, p, site, site, warnings)
+                        }
+                        let Some(problem) = problem else { continue };
+                        if matches!(problem, OverrideProblem::Return)
+                            && let Some(class) = self.class
+                            && class.flags & ABSTRACT == 0
+                            && p.method.flags & ABSTRACT != 0
+                        {
+                            return Some(missing_method(
+                                classes, class, p.owner, p.method, self.raw,
+                            ));
+                        }
+                        return Some(problem.message(classes, receiver, m, p, self.raw));
+                    }
+                    continue;
+                }
                 if (first.method.flags | second.method.flags) & STATIC != 0
                     || trivial_result(first, second)
                 {
@@ -173,31 +139,6 @@ impl Inheritance<'_> {
                     }
                 } else if self.shares_branch(first.owner, second.owner) {
                     continue;
-                }
-                let impl_pair = [(first, second, a, b), (second, first, b, a)]
-                    .into_iter()
-                    .find(|(m, t, _, _)| {
-                        m.owner.flags & INTERFACE == 0
-                            && m.method.flags & ABSTRACT == 0
-                            && t.owner.flags & INTERFACE != 0
-                    });
-                if let Some((m, target, own, required)) = impl_pair {
-                    if self.shadowed(m, group) || can_return(classes, own, required) {
-                        continue;
-                    }
-                    if let Some(class) = self.class
-                        && class.flags & ABSTRACT == 0
-                        && target.method.flags & ABSTRACT != 0
-                    {
-                        return Some(missing_method(
-                            classes,
-                            class,
-                            target.owner,
-                            target.method,
-                            self.raw,
-                        ));
-                    }
-                    return Some(override_error(classes, receiver, m, target, self.raw));
                 }
                 if return_subtype(classes, &a.result, &b.result)
                     || return_subtype(classes, &b.result, &a.result)
@@ -275,8 +216,8 @@ impl Inheritance<'_> {
                 };
                 if !(l.subsignature(r) || r.subsignature(l))
                     || self.shares_branch(a.owner, b.owner)
-                    || self.shadowed(a, group)
-                    || self.shadowed(b, group)
+                    || self.shadowed(a, group, false)
+                    || self.shadowed(b, group, false)
                 {
                     continue;
                 }

@@ -19,7 +19,7 @@ fn lambda_method(name: String, is_static: bool, ret: Type, sam: &Method) -> Meth
         final_params: HashSet::new(),
         parameter_annotations: vec![],
         body: vec![],
-        overrides: false,
+        override_site: None,
         binary_signature: None,
         annotations: vec![],
     }
@@ -718,7 +718,7 @@ impl<'a> Context<'a, '_> {
             parameter_annotations: vec![],
             final_params: Default::default(),
             body: vec![],
-            overrides: false,
+            override_site: None,
             exceptions: vec![],
             binary_signature: None,
         };

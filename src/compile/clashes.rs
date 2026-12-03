@@ -1,12 +1,15 @@
+mod overrides;
 mod returns;
 use super::*;
 use crate::diagnostics::print_types;
 use crate::signature::{formals, ty};
+use overrides::declared_problem;
+use returns::Inheritance;
 pub(super) use returns::missing_method;
-use returns::{Inheritance, declared_return, override_error};
 use std::cell::OnceCell;
 
 struct Signature {
+    throws: Vec<Type>,
     result: Type,
     params: Vec<Type>,
     bounds: Vec<Vec<Type>>,
@@ -87,6 +90,39 @@ fn same_type(a: &Type, b: &Type) -> bool {
     }
 }
 
+fn lexical_parameters<'a>(
+    classes: &'a Classes<'_>,
+    owner: &'a Class,
+) -> Option<crate::signature::Bindings<'a>> {
+    let mut scopes = vec![];
+    let mut current = owner;
+    while current.hierarchy_sites.is_some() {
+        let Some(name) = current.enclosing.as_deref() else {
+            break;
+        };
+        let outer = classes.find(name).ok()??;
+        if let Some((name, descriptor)) = current.enclosing_method()
+            && let Some(method) = outer
+                .methods
+                .iter()
+                .find(|m| m.name == *name && outer.binary_descriptor(m) == *descriptor)
+        {
+            scopes.extend(method.binary_signature.as_deref());
+        }
+        scopes.extend(outer.signature.as_deref());
+        current = outer;
+    }
+    let mut vars = crate::signature::Bindings::new();
+    for sig in scopes.into_iter().rev() {
+        if let Some(parameters) =
+            crate::signature::scoped_parameters(sig, &|name| vars.get(name).cloned())
+        {
+            vars.extend(parameters);
+        }
+    }
+    Some(vars)
+}
+
 struct Member<'a> {
     owner: &'a Class,
     method: &'a Method,
@@ -127,7 +163,16 @@ impl<'a> Member<'a> {
             .as_ref()
     }
     fn adapt(&self, classes: &Classes<'_>, receiver: &Type) -> Option<Signature> {
+        let exceptions = || {
+            self.method
+                .exceptions
+                .iter()
+                .cloned()
+                .map(Type::Object)
+                .collect()
+        };
         let plain = |erase: bool| Signature {
+            throws: exceptions(),
             result: if erase {
                 self.method.ret.erased()
             } else {
@@ -157,6 +202,11 @@ impl<'a> Member<'a> {
             return Some(plain(true));
         }
         let mut vars = generics::bindings(classes, self.owner, &projected).ok()?;
+        if self.owner.enclosing.is_some() && self.owner.hierarchy_sites.is_some() {
+            for (name, t) in lexical_parameters(classes, self.owner)? {
+                vars.entry(name).or_insert(t);
+            }
+        }
         let (parameters, rest) = formals(sig).unwrap_or_else(|| (vec![], sig));
         let mut names = vec![];
         for (name, _) in &parameters {
@@ -192,8 +242,21 @@ impl<'a> Member<'a> {
         if params.len() != self.method.params.len() {
             return None;
         }
+        let mut rest = &rest[1..];
+        let result = ty(&mut rest, &vars)?;
+        let throws = if rest.starts_with('^') {
+            let mut types = vec![];
+            while let Some(next) = rest.strip_prefix('^') {
+                rest = next;
+                types.push(ty(&mut rest, &vars)?);
+            }
+            types
+        } else {
+            exceptions()
+        };
         Some(Signature {
-            result: ty(&mut &rest[1..], &vars)?,
+            throws,
+            result,
             params,
             bounds,
             names,
@@ -437,6 +500,7 @@ impl<'a> Groups<'a> {
 }
 
 pub(crate) fn bound_conflict(
+    offset: usize,
     classes: &Classes<'_>,
     bounds: &[Type],
     package: &str,
@@ -494,6 +558,7 @@ pub(crate) fn bound_conflict(
         classes,
         receiver: &receiver,
         roots: &roots,
+        site: Some(offset),
         class: None,
         raw,
     };
@@ -522,6 +587,7 @@ pub(super) fn check(
         .collect();
     let multiple_parents = branches.len() > 1;
     let compare_inherited = multiple_parents
+        || class.flags & INTERFACE == 0 && !class.interfaces.is_empty()
         || inherited.iter().any(|owner| {
             owner
                 .signature
@@ -543,6 +609,9 @@ pub(super) fn check(
                     method.source_span.is_none()
                 } else {
                     method.name.starts_with('<')
+                        || class.flags & INTERFACE != 0
+                            && owner.name == "java/lang/Object"
+                            && method.flags & PUBLIC == 0
                         || !hierarchy::method_in_scope(method, owner, class)
                 }
             {
@@ -558,10 +627,12 @@ pub(super) fn check(
                         .iter()
                         .take_while(|m| m.owner.name == class.name)
                     {
-                        if let Some(prior) = declared_return(classes, &receiver, m, &ancestor) {
+                        if let Some((prior, problem)) =
+                            declared_problem(classes, &receiver, m, &ancestor)
+                        {
                             errors.push((
                                 m.method.source_span.unwrap().name,
-                                override_error(classes, &receiver, m, prior, raw),
+                                problem.message(classes, &receiver, m, prior, raw),
                             ));
                         }
                     }
@@ -575,6 +646,7 @@ pub(super) fn check(
         classes,
         receiver: &receiver,
         roots: &branches,
+        site: class.hierarchy_sites.as_ref().map(|s| s.declaration),
         class: Some(class),
         raw,
     };
@@ -589,9 +661,14 @@ pub(super) fn check(
             if let Some(message) = declared_clash(classes, &receiver, m, &group[n..], raw) {
                 errors.push((site, message));
                 name_clash = true;
-            } else if let Some(prior) = declared_return(classes, &receiver, m, &group[n..]) {
+            } else if let Some((prior, problem)) =
+                declared_problem(classes, &receiver, m, &group[n..])
+            {
                 if class.flags & (ABSTRACT | INTERFACE) == 0
                     && prior.method.flags & ABSTRACT != 0
+                    && m.signature(classes, &receiver)
+                        .zip(prior.signature(classes, &receiver))
+                        .is_some_and(|(a, b)| !returns::can_return(classes, a, b))
                     && let Some(sites) = &class.hierarchy_sites
                     && !errors.iter().any(|(pos, _)| *pos == sites.declaration)
                 {
@@ -600,7 +677,7 @@ pub(super) fn check(
                         missing_method(classes, class, prior.owner, prior.method, raw),
                     ));
                 }
-                errors.push((site, override_error(classes, &receiver, m, prior, raw)));
+                errors.push((site, problem.message(classes, &receiver, m, prior, raw)));
             }
         }
         if !name_clash

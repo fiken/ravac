@@ -122,7 +122,7 @@ fn add_method<'a>(
         annotations: vec![],
         parameter_annotations: vec![],
         binary_signature: None,
-        overrides: false,
+        override_site: None,
         exceptions: vec![],
         final_params: Default::default(),
     };

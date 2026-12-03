@@ -2812,6 +2812,83 @@ abstract class Missing implements First, Second {}"#,
 }
 
 #[test]
+fn override_access_and_exceptions_match_javac_for_binary_and_source_parents() {
+    let w = Workspace::new("override-contracts");
+    fs::write(
+        w.0.join("Parent.java"),
+        r#"package lib;
+public interface Parent<E extends Exception> {
+    default void run() throws E {}
+    default java.util.List<String> values() { return null; }
+}"#,
+    )
+    .unwrap();
+    fs::write(w.0.join("Cases.java"), r#"import java.io.IOException;
+import lib.Parent;
+class Base { public void run() throws Exception {} }
+class Inherited extends Base implements Parent<IOException> {}
+class Hidden implements Parent<IOException> { protected void run() {} }
+class Static implements Parent<IOException> { public static void run() {} }
+class Narrow implements Parent<IOException> { public void run() throws java.io.FileNotFoundException {} }
+class Unchecked<E extends Exception> implements Parent<E> {
+    @SuppressWarnings("unchecked") public void run() throws Exception {}
+}
+class RawResult implements Parent<IOException> {
+    public java.util.List values() { return null; }
+}
+@SuppressWarnings("unchecked") class Suppressed<E extends Exception> implements Parent<E> {
+    public void run() throws Exception {}
+}
+"#).unwrap();
+    fs::create_dir(w.0.join("lib")).unwrap();
+    success(
+        jdk("javac")
+            .current_dir(&w.0)
+            .args(["--release", "21", "-d", "lib", "Parent.java"]),
+    );
+    for inputs in [
+        vec!["Cases.java", "Parent.java"],
+        vec!["-cp", "lib", "Cases.java"],
+    ] {
+        let run = |mut compiler: Command| {
+            let result = compiler
+                .current_dir(&w.0)
+                .args(["-XDrawDiagnostics", "-Xlint:unchecked", "-d", "."])
+                .args(&inputs)
+                .output()
+                .unwrap();
+            assert_eq!(result.status.code(), Some(1));
+            String::from_utf8(result.stderr).unwrap()
+        };
+        let reference = run(jdk("javac"));
+        assert!(reference.ends_with("3 errors\n2 warnings\n"), "{reference}");
+        assert_eq!(run(Command::new(env!("CARGO_BIN_EXE_ravac"))), reference);
+    }
+}
+
+#[test]
+fn anonymous_override_keeps_the_enclosing_methods_exception_type() {
+    let source = r#"package demo;
+        class Main {
+            interface Task<E extends Exception> { void run() throws E; }
+            static <X extends Exception> Task<X> fail(X exception) {
+                return new Task<X>() {
+                    public void run() throws X { throw exception; }
+                };
+            }
+            public static void main(String[] args) {
+                Task<java.io.IOException> task = fail(new java.io.IOException("checked"));
+                try { task.run(); }
+                catch (java.io.IOException expected) { System.out.println(expected.getMessage()); }
+            }
+        }"#;
+    assert_eq!(
+        compare_program("anonymous-generic-throws", source),
+        b"checked\n"
+    );
+}
+
+#[test]
 fn covariant_returns_and_overridden_defaults_dispatch_on_jvm() {
     let source = r#"package demo;
         interface A { CharSequence get(); }

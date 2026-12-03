@@ -41,7 +41,7 @@ impl Anonymous {
             body: vec![],
             parameter_annotations: vec![],
             annotations: vec![],
-            overrides: false,
+            override_site: None,
             binary_signature: None,
             exceptions: super_init.map(|m| m.exceptions.clone()).unwrap_or_default(),
             final_params: HashSet::new(),

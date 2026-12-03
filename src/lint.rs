@@ -22,6 +22,11 @@ pub(crate) struct Warning {
 }
 
 pub(crate) enum WarningKind {
+    Override {
+        scope: usize,
+        diagnostic: String,
+        description: String,
+    },
     RestrictedType(String),
     Strictfp,
     RawType(String),
@@ -96,6 +101,11 @@ impl WarningKind {
     fn message(&self, classes: &Classes<'_>, raw: bool) -> Option<String> {
         let mut printer = TypePrinter::new(classes);
         let (source, target, key, label) = match self {
+            Self::Override {
+                diagnostic,
+                description,
+                ..
+            } => return Some(if raw { diagnostic } else { description }.clone()),
             Self::RawType(name) => {
                 let mut class = classes.find(name).ok()??;
                 let mut parts = Vec::new();
@@ -240,10 +250,14 @@ impl Lint {
                     WarningKind::RawType(_) => Category::Rawtypes,
                     _ => Category::Unchecked,
                 };
+                let scope_offset = match event.kind {
+                    WarningKind::Override { scope, .. } => scope,
+                    _ => event.offset,
+                };
                 if source
                     .suppressed
                     .iter()
-                    .any(|(span, kind)| *kind == category && span.contains(&event.offset))
+                    .any(|(span, kind)| *kind == category && span.contains(&scope_offset))
                 {
                     continue;
                 }

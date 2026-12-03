@@ -340,7 +340,7 @@ pub fn compile(
             && method.flags & (PUBLIC | STATIC) == PUBLIC;
         let overrides =
             hierarchy::overrides(class, method, &inherited, classes, &mut pool, &mut bridges)?;
-        let requires_override = method.overrides
+        let requires_override = method.override_site.is_some()
             || (class.anonymous.as_ref().is_some_and(|a| a.diamond)
                 && method.flags & PRIVATE == 0
                 && !method.name.starts_with('<'));
@@ -361,10 +361,25 @@ pub fn compile(
             return Err(format!("invalid record accessor {}", method.name));
         }
         if requires_override && !object_string && !overrides && component.is_none() {
-            return Err(format!(
-                "{} does not override a supported superclass method",
-                method.name
-            ));
+            if let (Some(errors), Some(span)) = (diagnostics.as_deref_mut(), method.source_span) {
+                let (offset, message) = if let Some(offset) = method.override_site {
+                    (offset, "compiler.err.method.does.not.override.superclass")
+                } else {
+                    (
+                        span.name,
+                        "compiler.err.anonymous.diamond.method.does.not.override.superclass: (compiler.misc.diamond.anonymous.methods.implicitly.override)",
+                    )
+                };
+                errors.push(BodyDiagnostic {
+                    offset,
+                    kind: BodyError::MethodDeclaration(message.into()),
+                });
+            } else {
+                return Err(format!(
+                    "{} does not override a supported superclass method",
+                    method.name
+                ));
+            }
         }
         let method_start = diagnostics.as_ref().map_or(0, |errors| errors.len());
         let mut context = Context::new(class, classes, method, &mut pool);

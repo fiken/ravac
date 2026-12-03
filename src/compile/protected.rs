@@ -156,7 +156,7 @@ impl<'a> Context<'a, '_> {
                     exceptions: vec![],
                     annotations: vec![],
                     parameter_annotations: vec![],
-                    overrides: false,
+                    override_site: None,
                 };
                 bridges.push(ProtectedCall {
                     owner: owner.into(),

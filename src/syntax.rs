@@ -356,6 +356,17 @@ pub struct Class {
 }
 
 impl Class {
+    pub fn enclosing_method(&self) -> Option<&(String, String)> {
+        self.anonymous
+            .as_ref()
+            .and_then(|a| a.enclosing_method.as_ref())
+            .or_else(|| {
+                self.local
+                    .as_ref()
+                    .and_then(|l| l.enclosing_method.as_ref())
+            })
+    }
+
     pub fn classfile_flags(&self) -> u16 {
         if self
             .hierarchy_sites
@@ -655,7 +666,7 @@ pub struct Method {
     pub source_span: Option<MethodSpan>,
     pub parameter_annotations: Vec<Vec<Annotation>>,
     pub annotations: Vec<Annotation>,
-    pub overrides: bool,
+    pub override_site: Option<usize>,
     pub binary_signature: Option<String>,
     pub exceptions: Vec<String>,
     pub name: String,
@@ -2095,8 +2106,11 @@ impl<'a> Parser<'a> {
                 flags |= flag;
                 self.pos += 1;
             }
-            let override_method = annotations.iter().any(|a| a.name == "java/lang/Override");
-            if override_method {
+            let override_site = annotations
+                .iter()
+                .find(|a| a.name == "java/lang/Override")
+                .and_then(|a| a.offset);
+            if override_site.is_some() {
                 annotations.retain(|a| a.name != "java/lang/Override");
             }
             self.parameterized_context = parameterized && flags & STATIC == 0;
@@ -2104,7 +2118,7 @@ impl<'a> Parser<'a> {
                 && matches!(flags, 0 | STATIC)
                 && !is_interface
                 && annotations.is_empty()
-                && !override_method
+                && override_site.is_none()
                 && matches!(sealing, Sealing::Open)
             {
                 if flags == STATIC {
@@ -2262,7 +2276,7 @@ impl<'a> Parser<'a> {
                     flags |= PUBLIC | STATIC | FINAL;
                     self.parameterized_context = false;
                 }
-                if !formals.is_empty() || ty == Type::Void || override_method {
+                if !formals.is_empty() || ty == Type::Void || override_site.is_some() {
                     return Err("expected field with a value type".into());
                 }
                 let mut name = name;
@@ -2588,7 +2602,7 @@ impl<'a> Parser<'a> {
                 parameter_annotations,
                 annotations,
                 binary_signature,
-                overrides: override_method,
+                override_site,
                 exceptions,
                 name,
                 flags,
@@ -2606,7 +2620,7 @@ impl<'a> Parser<'a> {
                 parameter_annotations: vec![],
                 annotations: vec![],
                 binary_signature: None,
-                overrides: false,
+                override_site: None,
                 exceptions: vec![],
                 name: "<init>".into(),
                 flags: if is_enum {
@@ -2666,7 +2680,7 @@ impl<'a> Parser<'a> {
                 parameter_annotations: vec![],
                 annotations: vec![],
                 binary_signature: None,
-                overrides: false,
+                override_site: None,
                 exceptions: vec![],
                 name: "<clinit>".into(),
                 flags: STATIC,

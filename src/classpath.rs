@@ -1062,7 +1062,7 @@ fn decode(bytes: &[u8], expected: &str) -> Result<Class> {
                         parameter_annotations: vec![],
                         annotations,
                         binary_signature,
-                        overrides: false,
+                        override_site: None,
                         exceptions,
                         name: name.into_owned(),
                         flags,

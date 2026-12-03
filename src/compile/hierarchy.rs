@@ -379,6 +379,7 @@ pub(super) fn check_implementations<'a>(
         return Ok(Implementations::Complete(flags));
     }
     let object = classes.find("java/lang/Object")?;
+    let receiver = generics::instance_type(classes, class)?;
     for owner in supers.iter().chain(interfaces) {
         for required in owner.methods.iter().filter(|m| m.flags & ABSTRACT != 0) {
             let signature = required.descriptor();
@@ -395,9 +396,14 @@ pub(super) fn check_implementations<'a>(
                         .map(|m| (c, m))
                 });
             let implemented = match declared {
-                Some((_, m)) => {
+                Some((declaring, m)) => {
                     m.flags & (STATIC | PRIVATE | ABSTRACT) == 0
                         && (required.flags & PUBLIC == 0 || m.flags & PUBLIC != 0)
+                        && (m.flags & 0x0040 != 0
+                            || m.binary_signature.is_none() && required.binary_signature.is_none()
+                            || clashes::adapted_return(
+                                classes, &receiver, declaring, m, owner, required,
+                            ))
                 }
                 None => inherited_default(owner, required, interfaces, classes)?,
             };
@@ -566,7 +572,10 @@ pub(super) fn overrides(
     let receiver = generics::instance_type(classes, class)?;
     for owner in inherited {
         for prior in owner.methods.iter().filter(|m| {
-            m.name == method.name
+            !(class.flags & INTERFACE != 0
+                && owner.name == "java/lang/Object"
+                && m.flags & PUBLIC == 0)
+                && m.name == method.name
                 && m.params.len() == method.params.len()
                 && m.flags & (PRIVATE | STATIC | 0x0040) == 0
         }) {
@@ -692,7 +701,7 @@ fn bridge(
         body: vec![],
         binary_signature: None,
         final_params: Default::default(),
-        overrides: false,
+        override_site: None,
     };
     pool.add_synthetic(bridge, code);
     Ok(())

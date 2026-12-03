@@ -430,10 +430,14 @@ fn compile_sources(
             |offset, msg| report(file, offset, msg),
         )?;
         for (offset, bounds, package) in &checks.intersections {
-            if let Some(msg) = compile::bound_conflict(&classes, bounds, package, draw_diagnostics)?
+            if let Some(msg) =
+                compile::bound_conflict(*offset, &classes, bounds, package, draw_diagnostics)?
             {
                 bound_errors.push(located(file, *offset, msg));
             }
+            warnings[file]
+                .events
+                .append(&mut classes.warnings.borrow_mut());
             compile::check_interface_bounds(&classes, bounds, draw_diagnostics, |msg| {
                 report(file, *offset, msg)
             })?;

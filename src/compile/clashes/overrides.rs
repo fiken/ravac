@@ -1,0 +1,309 @@
+use super::returns::{can_return, trivial_result};
+use super::*;
+
+pub(super) fn symbol(classes: &Classes<'_>, method: &Method) -> String {
+    let (prefix, params) = method
+        .binary_signature
+        .as_deref()
+        .and_then(crate::signature::warning_parameters)
+        .unwrap_or_else(|| {
+            (
+                String::new(),
+                method.params.iter().map(|(_, t)| t.clone()).collect(),
+            )
+        });
+    let mut params = print_types(classes, &params);
+    if method.flags & VARARGS != 0 && params.ends_with("[]") {
+        params.truncate(params.len() - 2);
+        params.push_str("...");
+    }
+    format!("{prefix}{}({params})", method.name)
+}
+
+pub(super) enum OverrideProblem {
+    Static,
+    Forbidden(u16),
+    Access(&'static str),
+    Return,
+    Throws(String),
+    UncheckedReturn,
+    UncheckedThrows(String),
+    DefaultObject,
+}
+
+fn access(flags: u16) -> (u8, &'static str) {
+    if flags & PUBLIC != 0 {
+        (3, "public")
+    } else if flags & PROTECTED != 0 {
+        (2, "protected")
+    } else if flags & PRIVATE != 0 {
+        (0, "private")
+    } else {
+        (1, "package")
+    }
+}
+
+impl OverrideProblem {
+    pub(super) fn message(
+        &self,
+        classes: &Classes<'_>,
+        receiver: &Type,
+        m: &Member<'_>,
+        p: &Member<'_>,
+        raw: bool,
+    ) -> String {
+        let owner = if raw && m.owner.anonymous.is_some() {
+            format!(
+                "compiler.misc.anonymous.class: {}",
+                m.owner.name.replace('/', ".")
+            )
+        } else {
+            classes.qualified_name(&m.owner.name)
+        };
+        let other = classes.qualified_name(&p.owner.name);
+        let name = symbol(classes, m.method);
+        if matches!(self, Self::DefaultObject) {
+            return if raw {
+                format!(
+                    "compiler.err.default.overrides.object.member: {}, kindname.interface, {owner}",
+                    m.method.name
+                )
+            } else {
+                format!("default method {owner}.{name} overrides a method in Object")
+            };
+        }
+        let unchecked = matches!(self, Self::UncheckedReturn);
+        let key = if matches!(self, Self::Return) && m.method.flags & STATIC != 0 {
+            "cant.hide"
+        } else if m.owner.flags & INTERFACE != 0 && p.owner.flags & INTERFACE != 0 {
+            if unchecked {
+                "unchecked.clash.with"
+            } else {
+                "clashes.with"
+            }
+        } else if p.owner.flags & INTERFACE != 0 {
+            if unchecked {
+                "unchecked.implement"
+            } else {
+                "cant.implement"
+            }
+        } else {
+            if unchecked {
+                "unchecked.override"
+            } else {
+                "cant.override"
+            }
+        };
+        let relation = format!(
+            "(compiler.misc.{key}: {name}, {owner}, {}, {other})",
+            symbol(classes, p.method)
+        );
+        let detail = match self {
+            Self::DefaultObject => unreachable!(),
+            Self::Static if raw => return format!("compiler.err.override.static: {relation}"),
+            Self::Static => "is static".into(),
+            Self::Forbidden(flags) => {
+                let modifiers = match flags & (FINAL | STATIC) {
+                    FINAL => "final",
+                    STATIC => "static",
+                    _ => "static,final",
+                };
+                if raw {
+                    return format!("compiler.err.override.meth: {relation}, {modifiers}");
+                }
+                format!("overrides a {modifiers} method")
+            }
+            Self::Access(level) => {
+                if raw {
+                    return format!("compiler.err.override.weaker.access: {relation}, {level}");
+                }
+                format!("has weaker access than {level}")
+            }
+            Self::Return | Self::UncheckedReturn => {
+                let a = m.signature(classes, receiver).unwrap();
+                let b = p.signature(classes, receiver).unwrap();
+                let actual = a.types_text(classes, std::slice::from_ref(&a.result));
+                let names = if a.names.len() == b.names.len() { a } else { b };
+                let expected = names.types_text(classes, std::slice::from_ref(&b.result));
+                if unchecked {
+                    if raw {
+                        return format!(
+                            "compiler.warn.override.unchecked.ret: {relation}, {actual}, {expected}"
+                        );
+                    }
+                    return format!(
+                        "warning: {owner}.{name} requires unchecked return conversion from {actual} to {expected}"
+                    );
+                }
+                if raw {
+                    return format!(
+                        "compiler.err.override.incompatible.ret: {relation}, {actual}, {expected}"
+                    );
+                }
+                format!("returns {actual}, incompatible with {expected}")
+            }
+            Self::UncheckedThrows(exception) => {
+                return if raw {
+                    format!("compiler.warn.override.unchecked.thrown: {relation}, {exception}")
+                } else {
+                    format!(
+                        "warning: {owner}.{name} declares unchecked override of throws clause in {other} with {exception}"
+                    )
+                };
+            }
+            Self::Throws(exception) => {
+                if raw {
+                    return format!(
+                        "compiler.err.override.meth.doesnt.throw: {relation}, {exception}"
+                    );
+                }
+                format!("declares incompatible checked exception {exception}")
+            }
+        };
+        format!(
+            "{owner}.{name} {detail} in override of {other}.{}",
+            p.method.name
+        )
+    }
+}
+
+pub(super) fn override_problem(
+    classes: &Classes<'_>,
+    receiver: &Type,
+    m: &Member<'_>,
+    p: &Member<'_>,
+    warnings: &mut Vec<OverrideProblem>,
+) -> Option<OverrideProblem> {
+    let (flags, prior) = (m.method.flags, p.method.flags);
+    let default_object = m.owner.flags & INTERFACE != 0
+        && flags & (ABSTRACT | STATIC | PRIVATE) == 0
+        && p.owner.name == "java/lang/Object"
+        && prior & PUBLIC != 0;
+    if (flags ^ prior) & STATIC == 0
+        && prior & FINAL == 0
+        && access(flags).0 >= access(prior).0
+        && !default_object
+        && trivial_result(m, p)
+        && m.method.exceptions.is_empty()
+    {
+        return None;
+    }
+    let a = m.signature(classes, receiver)?;
+    let b = p.signature(classes, receiver)?;
+    if !a.subsignature(b) {
+        return None;
+    }
+    if flags & STATIC != 0 && prior & STATIC == 0 {
+        return Some(OverrideProblem::Static);
+    }
+    if prior & FINAL != 0 || prior & STATIC != 0 && flags & STATIC == 0 {
+        return Some(OverrideProblem::Forbidden(prior));
+    }
+    if access(flags).0 < access(prior).0 {
+        return Some(OverrideProblem::Access(access(prior).1));
+    }
+    if !same_type(&a.result, &b.result) {
+        let actual = generics::capture_at(
+            classes,
+            a.result.clone(),
+            std::ptr::from_ref(&a.result) as usize,
+        );
+        if !a.result.reference() || !b.result.reference() {
+            return Some(OverrideProblem::Return);
+        }
+        if !assignable(classes, &actual, &b.result).unwrap_or(false) {
+            if !can_return(classes, a, b) {
+                return Some(OverrideProblem::Return);
+            }
+            warnings.push(OverrideProblem::UncheckedReturn);
+        }
+    }
+    let mut unchecked = None;
+    for t in a.throws.iter().rev() {
+        if b.throws.iter().any(|allowed| {
+            same_type(t, allowed) || assignable(classes, t, allowed).unwrap_or(false)
+        }) {
+            continue;
+        }
+        let Some(name) = t.class_name() else { continue };
+        if classes
+            .is_subtype(&name, "java/lang/RuntimeException")
+            .unwrap_or(false)
+            || classes
+                .is_subtype(&name, "java/lang/Error")
+                .unwrap_or(false)
+        {
+            continue;
+        }
+        if !b
+            .throws
+            .iter()
+            .any(|allowed| assignable(classes, t, &allowed.erased()).unwrap_or(false))
+        {
+            return Some(OverrideProblem::Throws(
+                a.types_text(classes, std::slice::from_ref(t)),
+            ));
+        }
+        unchecked.get_or_insert(t);
+    }
+    if let Some(t) = unchecked {
+        warnings.push(OverrideProblem::UncheckedThrows(
+            a.types_text(classes, std::slice::from_ref(t)),
+        ));
+    }
+    default_object.then_some(OverrideProblem::DefaultObject)
+}
+
+pub(super) fn record_warnings(
+    classes: &Classes<'_>,
+    receiver: &Type,
+    m: &Member<'_>,
+    p: &Member<'_>,
+    offset: usize,
+    scope: usize,
+    warnings: Vec<OverrideProblem>,
+) {
+    for warning in warnings {
+        classes.warnings.borrow_mut().push(crate::lint::Warning {
+            offset,
+            kind: crate::lint::WarningKind::Override {
+                scope,
+                diagnostic: warning.message(classes, receiver, m, p, true),
+                description: warning.message(classes, receiver, m, p, false),
+            },
+        });
+    }
+}
+
+pub(super) fn declared_problem<'a>(
+    classes: &Classes<'_>,
+    receiver: &Type,
+    m: &Member<'_>,
+    ancestors: &'a [Member<'a>],
+) -> Option<(&'a Member<'a>, OverrideProblem)> {
+    ancestors
+        .iter()
+        .filter(|p| p.owner.flags & INTERFACE != 0)
+        .chain(ancestors.iter().filter(|p| p.owner.flags & INTERFACE == 0))
+        .find_map(|p| {
+            let mut warnings = vec![];
+            let issue = override_problem(classes, receiver, m, p, &mut warnings);
+            record_warnings(
+                classes,
+                receiver,
+                m,
+                p,
+                m.method.source_span.unwrap().name,
+                if p.owner.flags & INTERFACE != 0 {
+                    m.owner
+                        .hierarchy_sites
+                        .as_ref()
+                        .map_or(m.method.source_span.unwrap().name, |s| s.declaration)
+                } else {
+                    m.method.source_span.unwrap().name
+                },
+                warnings,
+            );
+            issue.map(|problem| (p, problem))
+        })
+}

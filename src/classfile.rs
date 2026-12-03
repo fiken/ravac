@@ -944,15 +944,7 @@ pub fn encode(
             if class.member_name.is_none() {
                 let mut enclosing = pool.class(owner).to_be_bytes().to_vec();
                 let method = class
-                    .anonymous
-                    .as_ref()
-                    .and_then(|a| a.enclosing_method.as_ref())
-                    .or_else(|| {
-                        class
-                            .local
-                            .as_ref()
-                            .and_then(|l| l.enclosing_method.as_ref())
-                    })
+                    .enclosing_method()
                     .map_or(0, |(name, desc)| pool.member(owner, name, desc).1);
                 u2(&mut enclosing, method);
                 attribute(&mut data, pool.utf("EnclosingMethod"), enclosing)?;
