@@ -2877,6 +2877,29 @@ fn generic_returns_combine_argument_and_target_bounds() {
 }
 
 #[test]
+fn nested_collector_preserves_concrete_map_and_element_types() {
+    let src = r#"package demo;
+        import java.util.*;
+        import static java.util.stream.Collectors.*;
+        class Main {
+            record Info(String name, int count) {}
+            static List<Info> summarize(List<String> items) {
+                return items.stream().collect(groupingBy(String::trim, LinkedHashMap::new, toList()))
+                    .entrySet().stream().map(e -> new Info(e.getKey(), e.getValue().size())).toList();
+            }
+            public static void main(String[] args) {
+                for (Info info : summarize(List.of(" two", "one", "two "))) {
+                    System.out.println(info.name() + "=" + info.count());
+                }
+            }
+        }"#;
+    assert_eq!(
+        compare_program("grouping-map-factory", src),
+        b"two=2\none=1\n"
+    );
+}
+
+#[test]
 fn nested_collectors_and_comparators_infer_callback_types() {
     let src = r#"package demo;
         import java.util.Map;

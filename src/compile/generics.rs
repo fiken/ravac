@@ -847,8 +847,24 @@ pub(super) fn from_target(
             if parameters
                 .iter()
                 .any(|(name, _)| !vars.contains_key(name) && formal.contains(&format!("T{name};")))
-                && let Ok(actual) = ctx.type_probe(&mut Pool::default()).expr(arg)
             {
+                let mut pool = Pool::default();
+                let mut probe = ctx.type_probe(&mut pool);
+                let actual = if matches!(arg, Expr::Call(..)) {
+                    let mut partial = vars.clone();
+                    for (name, _) in &parameters {
+                        partial.entry(name).or_insert(Type::Wildcard);
+                    }
+                    match ty(&mut &*formal, &partial) {
+                        Some(t @ Type::Parameterized(..)) => probe.target_expr(arg, &t),
+                        _ => probe.expr(arg),
+                    }
+                } else {
+                    probe.expr(arg)
+                };
+                let Ok(actual) = actual else {
+                    continue;
+                };
                 let actual = capture_argument(classes, actual, arg);
                 bind_argument(classes, &mut sig, &actual, &mut vars);
             }

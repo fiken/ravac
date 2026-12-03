@@ -412,7 +412,19 @@ impl<'a> Context<'a, '_> {
                 let context = |m: &Candidate<'a>| {
                     let param = m.params.get(index)?;
                     if param.captures_from(arg) {
-                        return None;
+                        let Type::Parameterized(owner, args) = param else {
+                            return None;
+                        };
+                        let mut projected = args.clone();
+                        for ty in &mut projected {
+                            if ty.captures_from(arg) {
+                                let Type::Capture(capture) = ty else {
+                                    return None;
+                                };
+                                *ty = capture.wildcard.clone();
+                            }
+                        }
+                        return Some(Type::Parameterized(owner.clone(), projected));
                     }
                     if matches!(param, Type::Parameterized(..))
                         && (m.explicit || *param != m.method.params[index].1)
