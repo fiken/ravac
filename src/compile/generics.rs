@@ -249,7 +249,31 @@ pub(super) fn method_types(
         .map(|r| (params, r)))
 }
 
-fn bind_result<'a>(sig: &mut &'a str, target: &Type, vars: &mut Bindings<'a>) -> Option<()> {
+fn bind_result<'a>(
+    sig: &mut &'a str,
+    target: &Type,
+    vars: &mut Bindings<'a>,
+    argument_classes: Option<&Classes<'_>>,
+) -> Option<()> {
+    if let Some(classes) = argument_classes
+        && sig.starts_with(['+', '-'])
+    {
+        let mut rest = *sig;
+        if let Some(bound) = ty(&mut rest, vars) {
+            let compatible = match bound {
+                Type::Super(lower) => match target {
+                    Type::Super(actual) => assignable(classes, &lower, actual),
+                    _ => assignable(classes, &lower, target),
+                },
+                Type::Extends(upper) => assignable(classes, target, &upper),
+                _ => unreachable!(),
+            };
+            if compatible.ok()? {
+                *sig = rest;
+                return Some(());
+            }
+        }
+    }
     let lower = sig.starts_with('-');
     *sig = sig.strip_prefix(['+', '-']).unwrap_or(sig);
     if *target == Type::Wildcard {
@@ -269,7 +293,7 @@ fn bind_result<'a>(sig: &mut &'a str, target: &Type, vars: &mut Bindings<'a>) ->
     };
     if let (Some(rest), Type::Array(element)) = (sig.strip_prefix('['), target) {
         *sig = rest;
-        return bind_result(sig, element, vars);
+        return bind_result(sig, element, vars, argument_classes);
     }
     if let Some(rest) = sig.strip_prefix('T') {
         let (name, tail) = rest.split_once(';')?;
@@ -292,7 +316,7 @@ fn bind_result<'a>(sig: &mut &'a str, target: &Type, vars: &mut Bindings<'a>) ->
             .strip_prefix(name)?
             .strip_prefix('<')?;
         for arg in args {
-            bind_result(sig, arg, vars)?;
+            bind_result(sig, arg, vars, argument_classes)?;
         }
         *sig = sig.strip_prefix(">;")?;
     } else {
@@ -324,7 +348,7 @@ pub(super) fn constructed_type(
     };
     let signature = projected.signature();
     let mut vars = Bindings::new();
-    if bind_result(&mut signature.as_str(), target, &mut vars).is_some()
+    if bind_result(&mut signature.as_str(), target, &mut vars, None).is_some()
         && let Some(inferred) = ty(&mut declared.signature().as_str(), &vars)
     {
         check_type(&inferred, classes)?;
@@ -498,6 +522,7 @@ fn bind_argument<'a>(
         &mut next,
         projection.as_ref().or(boxed.as_ref()).unwrap_or(arg),
         &mut inferred,
+        Some(classes),
     )?;
     *sig = next;
     *vars = inferred;
@@ -815,7 +840,7 @@ pub(super) fn from_target(
                 && let Some(projected) = as_super(classes, &actual, supertype).ok()?
             {
                 let mut inferred = vars.clone();
-                if bind_result(&mut &**bound, &projected, &mut inferred).is_some() {
+                if bind_result(&mut &**bound, &projected, &mut inferred, None).is_some() {
                     vars = inferred;
                 }
             }
@@ -850,7 +875,11 @@ pub(super) fn from_target(
             {
                 let mut pool = Pool::default();
                 let mut probe = ctx.type_probe(&mut pool);
-                let actual = if matches!(arg, Expr::Call(..)) {
+                let actual = if matches!(arg, Expr::Call(..))
+                    && vars
+                        .keys()
+                        .any(|name| formal.contains(&format!("T{name};")))
+                {
                     let mut partial = vars.clone();
                     for (name, _) in &parameters {
                         partial.entry(name).or_insert(Type::Wildcard);

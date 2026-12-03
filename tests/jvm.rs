@@ -2877,6 +2877,34 @@ fn generic_returns_combine_argument_and_target_bounds() {
 }
 
 #[test]
+fn nested_calls_use_known_bounds_and_preserve_standalone_argument_types() {
+    let src = r#"package demo;
+        import java.util.*;
+        import java.util.function.Function;
+        import static java.util.stream.Collectors.joining;
+        class Main {
+            static <A,B> List<B> map(Iterable<A> items, Function<? super A,? extends B> fn) {
+                List<B> out = new ArrayList<>();
+                for (A item : items) out.add(fn.apply(item));
+                return out;
+            }
+            static void print(List<Integer> lengths) { System.out.println(lengths); }
+            static void lengths(Collection<String> words) {
+                print(map(Objects.requireNonNullElse(words, List.of()), String::length));
+            }
+            public static void main(String[] args) {
+                lengths(List.of("abc", "de"));
+                lengths(null);
+                System.out.println(List.of("a", "b").stream().collect(joining(" / ")).trim());
+            }
+        }"#;
+    assert_eq!(
+        compare_program("nested-argument-bounds", src),
+        b"[3, 2]\n[]\na / b\n"
+    );
+}
+
+#[test]
 fn nested_collector_preserves_concrete_map_and_element_types() {
     let src = r#"package demo;
         import java.util.*;
