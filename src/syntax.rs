@@ -280,6 +280,7 @@ pub struct ProtectedCall {
 }
 
 pub struct Class {
+    pub initializer_blocks: Vec<(usize, Vec<Stmt>)>,
     pub protected_calls: std::cell::RefCell<Vec<ProtectedCall>>,
     pub local: Option<LocalClass>,
     pub sealing: Sealing,
@@ -301,6 +302,9 @@ pub struct Class {
 }
 
 impl Class {
+    pub fn has_instance_initializers(&self) -> bool {
+        !self.initializer_blocks.is_empty() || self.fields.iter().any(|f| f.initializer.is_some())
+    }
     pub fn outer_instance(&self) -> Option<&str> {
         if self.member_name.is_some() && self.flags & STATIC == 0 {
             self.enclosing.as_deref()
@@ -1365,6 +1369,7 @@ impl<'a> Parser<'a> {
                 return Err("invalid package declaration".into());
             }
             return Ok(vec![Class {
+                initializer_blocks: vec![],
                 protected_calls: Default::default(),
                 local: None,
                 sealing: Sealing::Open,
@@ -1532,6 +1537,7 @@ impl<'a> Parser<'a> {
             }
         }
         Ok(Class {
+            initializer_blocks: vec![],
             protected_calls: Default::default(),
             local: None,
             sealing: Sealing::Open,
@@ -1616,13 +1622,21 @@ impl<'a> Parser<'a> {
                 self.pos += 1;
             }
             if self.peek() == "{"
-                && flags == STATIC
+                && matches!(flags, 0 | STATIC)
                 && !is_interface
                 && annotations.is_empty()
                 && !override_method
                 && matches!(sealing, Sealing::Open)
             {
-                static_init.push(Stmt::Block(self.block()?));
+                if flags == STATIC {
+                    static_init.push(Stmt::Block(self.block()?));
+                } else if class.components.is_some() {
+                    return Err("record cannot declare an instance initializer".into());
+                } else {
+                    class
+                        .initializer_blocks
+                        .push((class.fields.len(), self.block()?));
+                }
                 continue;
             }
             annotations.extend(self.annotations()?);
@@ -2599,6 +2613,7 @@ impl<'a> Parser<'a> {
                     };
                     let enclosing_method = self.enclosing_method.take();
                     let class = Class {
+                        initializer_blocks: vec![],
                         protected_calls: Default::default(),
                         local: None,
                         sealing: Sealing::Open,

@@ -237,7 +237,7 @@ pub fn compile(class: &Class, classes: &Classes<'_>) -> Result<Vec<u8>> {
     }
     if let Some(index) = anonymous_init {
         let anonymous = class.anonymous.as_ref().unwrap();
-        if class.fields.iter().any(|f| f.initializer.is_some()) {
+        if class.has_instance_initializers() {
             let mut probe = Pool::default();
             Context::new(class, classes, &anonymous.make_constructor(), &mut probe)
                 .compile_method(&mut HashMap::new())?;
@@ -338,6 +338,7 @@ struct Context<'a, 'p> {
     annotated_locals: Vec<(usize, usize, usize, LocalDecl)>,
     initializing: Option<String>,
     initializing_field: Option<&'a Field>,
+    initializer_block_before: Option<usize>,
     before_super: bool,
     resources: Vec<resources::Cleanup>,
     loops: Vec<JumpTarget>,
@@ -373,6 +374,7 @@ impl<'a, 'p> Context<'a, 'p> {
             annotated_locals: vec![],
             initializing: None,
             initializing_field: None,
+            initializer_block_before: None,
             before_super: false,
             resources: vec![],
             loops: vec![],
@@ -548,12 +550,23 @@ impl<'a, 'p> Context<'a, 'p> {
                         self.finals.record(&f.name);
                     }
                 }
-            } else if self.class.fields.iter().any(|f| f.initializer.is_some()) {
+            } else if self.class.has_instance_initializers() {
                 let names: Vec<_> = self.locals[1..]
                     .iter_mut()
                     .map(|(name, _)| std::mem::replace(name, "<constructor local>".into()))
                     .collect();
-                for field in &self.class.fields {
+                let mut blocks = self.class.initializer_blocks.iter().peekable();
+                for index in 0..=self.class.fields.len() {
+                    while let Some((_, block)) = blocks.next_if(|(before, _)| *before == index) {
+                        self.initializer_block_before = Some(index);
+                        if !self.block(block)? {
+                            return Err("instance initializer must complete normally".into());
+                        }
+                        self.initializer_block_before = None;
+                    }
+                    let Some(field) = self.class.fields.get(index) else {
+                        break;
+                    };
                     if let Some(init) = &field.initializer {
                         self.initializing_field = Some(field);
                         self.checked_assignment(init, &field.ty)?;
@@ -836,6 +849,14 @@ impl<'a, 'p> Context<'a, 'p> {
         Ok(Member::Field(index, field, owner, ty))
     }
     fn check_forward_read(&self, field: &Field) -> Result<()> {
+        if let Some(before) = self.initializer_block_before
+            && field.flags & STATIC == 0
+            && self.class.fields[before..]
+                .iter()
+                .any(|f| std::ptr::eq(f, field))
+        {
+            return Err(format!("illegal forward reference to {}", field.name));
+        }
         if let Some(initializer) = self.initializing_field
             && initializer.flags & STATIC == field.flags & STATIC
             && self
@@ -2610,6 +2631,9 @@ impl<'a, 'p> Context<'a, 'p> {
                 }
             }
             Stmt::Return(value) => {
+                if self.initializer_block_before.is_some() {
+                    return Err("return in instance initializer".into());
+                }
                 if self.before_super {
                     return Err("return before constructor invocation".into());
                 }

@@ -4399,6 +4399,33 @@ fn local_array_declarators_and_unary_promotion_match_javac() {
 }
 
 #[test]
+fn instance_initializer_blocks_preserve_order_and_constructor_delegation() {
+    let source = r#"package demo;
+        import java.util.*;
+        class Main {
+            static int log(int n) { System.out.println(n); return n; }
+            final int a = log(1);
+            { int n = log(2); total = n + a; }
+            final int total;
+            int b = log(3);
+            { log(total + b); }
+            Main() { this(7); log(8); }
+            Main(int n) { log(n); }
+            static List<String> names(String name) {
+                return new ArrayList<>() {{ add(name); add("b"); }};
+            }
+            public static void main(String[] args) {
+                new Main();
+                System.out.println(names("a"));
+            }
+        }"#;
+    assert_eq!(
+        compare_program("instance-block-order", source),
+        b"1\n2\n3\n6\n7\n8\n[a, b]\n"
+    );
+}
+
+#[test]
 fn new_and_lambda_annotations_keep_type_argument_paths() {
     let w = Workspace::new("new-lambda-annotations");
     let file = w.0.join("Main.java");

@@ -109,6 +109,9 @@ pub(super) fn lower(
         init.push(Stmt::InitStatic(c.name.clone(), Expr::EnumNew(args)));
         names.push(c.name);
     }
+    for (before, _) in &mut class.initializer_blocks {
+        *before += fields.len();
+    }
     fields.append(&mut class.fields);
     fields.push(Field {
         name: backing.clone(),
