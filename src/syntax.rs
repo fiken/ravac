@@ -12,6 +12,7 @@ use crate::annotation::{
     Annotation, Definition, Element, ElementDefault, TypeTarget, TypeUse, Value,
 };
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 pub type Result<T> = std::result::Result<T, String>;
 
@@ -395,12 +396,17 @@ pub struct Lookup<'a> {
 
 #[derive(Clone, Default)]
 pub struct Imports {
-    pub singles: HashMap<String, String>,
+    file: Rc<FileImports>,
+    lexical_owners: Vec<String>,
+    local_types: Vec<(String, String)>,
+}
+
+#[derive(Default)]
+struct FileImports {
+    singles: HashMap<String, String>,
     static_members: HashMap<String, Vec<String>>,
     static_wildcards: Vec<String>,
     packages: Vec<String>,
-    lexical_owners: Vec<String>,
-    local_types: Vec<(String, String)>,
 }
 
 pub fn statically_importable(flags: u16, declaring: &str, package: &str) -> bool {
@@ -409,13 +415,7 @@ pub fn statically_importable(flags: u16, declaring: &str, package: &str) -> bool
         && (flags & PUBLIC != 0 || declaring.rsplit_once('/').map_or("", |p| p.0) == package)
 }
 
-impl Imports {
-    pub fn static_sources(&self, name: &str) -> [&[String]; 2] {
-        [
-            self.static_members.get(name).map_or(&[], Vec::as_slice),
-            &self.static_wildcards,
-        ]
-    }
+impl FileImports {
     fn import_type(&mut self, name: &str, binary: String) -> Result<()> {
         if let Some(previous) = self.singles.insert(name.to_owned(), binary.clone())
             && previous != binary
@@ -423,6 +423,18 @@ impl Imports {
             return Err(format!("conflicting imports for {name}"));
         }
         Ok(())
+    }
+}
+
+impl Imports {
+    pub fn static_sources(&self, name: &str) -> [&[String]; 2] {
+        [
+            self.file
+                .static_members
+                .get(name)
+                .map_or(&[], Vec::as_slice),
+            &self.file.static_wildcards,
+        ]
     }
 
     pub fn resolve(&self, package: &str, name: &str, lookup: &Lookup<'_>) -> Result<String> {
@@ -446,7 +458,7 @@ impl Imports {
                 return Ok(member);
             }
         }
-        if let Some(binary) = self.singles.get(name) {
+        if let Some(binary) = self.file.singles.get(name) {
             return Ok(binary.clone());
         }
         let local = if package.is_empty() {
@@ -475,7 +487,9 @@ impl Imports {
             return Ok(local);
         }
         let mut found = None;
-        for prefix in std::iter::once("java/lang").chain(self.packages.iter().map(String::as_str)) {
+        for prefix in
+            std::iter::once("java/lang").chain(self.file.packages.iter().map(String::as_str))
+        {
             let binary = format!("{prefix}/{name}");
             if (prefix == "java/lang" && builtin)
                 || (lookup.flags)(&binary)?.is_some_and(|flags| flags & PUBLIC != 0)
@@ -486,7 +500,7 @@ impl Imports {
                 found = Some(binary);
             }
         }
-        for owner in &self.static_wildcards {
+        for owner in &self.file.static_wildcards {
             if let Some(binary) = (lookup.member)(owner, name)?
                 && (lookup.flags)(&binary)?
                     .is_some_and(|flags| statically_importable(flags, &binary, package))
@@ -1355,6 +1369,7 @@ impl<'a> Parser<'a> {
             }
             self.need(";")?;
         }
+        let mut file = FileImports::default();
         while self.take("import") {
             let is_static = self.take("static");
             let mut name = self.name()?;
@@ -1371,8 +1386,8 @@ impl<'a> Parser<'a> {
             if is_static {
                 if wildcard {
                     let owner = self.static_import_type(&name)?;
-                    if !self.imports.static_wildcards.contains(&owner) {
-                        self.imports.static_wildcards.push(owner);
+                    if !file.static_wildcards.contains(&owner) {
+                        file.static_wildcards.push(owner);
                     }
                     continue;
                 }
@@ -1382,28 +1397,25 @@ impl<'a> Parser<'a> {
                     && let Some(flags) = (self.lookup.flags)(&binary)?
                     && statically_importable(flags, &binary, self.package.trim_end_matches('/'))
                 {
-                    self.imports.import_type(member, binary)?;
+                    file.import_type(member, binary)?;
                 }
-                let owners = self
-                    .imports
-                    .static_members
-                    .entry(member.into())
-                    .or_default();
+                let owners = file.static_members.entry(member.into()).or_default();
                 if !owners.contains(&owner) {
                     owners.push(owner);
                 }
                 continue;
             }
             if wildcard {
-                if !self.imports.packages.contains(&name) {
-                    self.imports.packages.push(name);
+                if !file.packages.contains(&name) {
+                    file.packages.push(name);
                 }
                 continue;
             }
             let simple = name.rsplit('/').next().unwrap().to_owned();
             let name = Imports::binary_name(&name, self.lookup)?;
-            self.imports.import_type(&simple, name)?;
+            file.import_type(&simple, name)?;
         }
+        self.imports.file = Rc::new(file);
         Ok(annotated_package)
     }
     fn compilation_unit(&mut self) -> Result<Vec<Class>> {
