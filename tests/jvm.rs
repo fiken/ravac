@@ -4399,6 +4399,44 @@ fn local_array_declarators_and_unary_promotion_match_javac() {
 }
 
 #[test]
+fn record_switch_arms_keep_bindings_and_evaluate_guards_in_order() {
+    let source = r#"package demo;
+        import java.util.List;
+        sealed interface Result permits Pair, Empty {}
+        record Pair(String key, int count) implements Result {
+            public int count() { System.out.println("read"); return count; }
+        }
+        record Empty() implements Result {}
+        class Main {
+            static int run(Result r) {
+                return switch (r) {
+                    case Pair(String k, int n) when n > 0 && k != null -> k.length() + n;
+                    case Pair(String k, int n) -> n;
+                    case Empty() -> 0;
+                };
+            }
+            static int size(Object value) {
+                return switch (value) {
+                    case List<?> xs when xs.size() > 1 -> xs.size();
+                    case Object x when x instanceof String s -> s.length();
+                    default -> 0;
+                };
+            }
+            public static void main(String[] args) {
+                System.out.println(run(new Pair("ab", 3)));
+                System.out.println(run(new Pair(null, -2)));
+                System.out.println(run(new Empty()));
+                System.out.println(size(List.of(1, 2)));
+                System.out.println(size("abc"));
+            }
+        }"#;
+    assert_eq!(
+        compare_program("record-switch-guards", source),
+        b"read\n5\nread\nread\n-2\n0\n2\n3\n"
+    );
+}
+
+#[test]
 fn existing_resources_are_evaluated_once_and_must_be_effectively_final() {
     let source = r#"package demo;
         class Main {

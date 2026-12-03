@@ -4,6 +4,7 @@ use super::*;
 struct RecordMatch {
     misses: Vec<usize>,
     accessors: Vec<(usize, usize)>,
+    partial: bool,
 }
 
 impl Context<'_, '_> {
@@ -14,6 +15,24 @@ impl Context<'_, '_> {
         patterns: &[ComponentPattern],
         when_true: bool,
     ) -> Result<Vec<usize>> {
+        let scope = self.locals.len();
+        let (misses, _) = self.record_case(value, ty, patterns)?;
+        if when_true {
+            let yes = self.code.jump(0xa7, 0);
+            self.locals.truncate(scope);
+            self.land_all(misses)?;
+            Ok(vec![yes])
+        } else {
+            Ok(misses)
+        }
+    }
+
+    pub(super) fn record_case(
+        &mut self,
+        value: &Expr,
+        ty: &Type,
+        patterns: &[ComponentPattern],
+    ) -> Result<(Vec<usize>, bool)> {
         let scope = self.locals.len();
         let source = self.expr(value)?;
         let mut pattern = RecordMatch::default();
@@ -58,14 +77,7 @@ impl Context<'_, '_> {
             self.code.op(0xbf, -1);
             self.land(matched)?;
         }
-        if when_true {
-            let yes = self.code.jump(0xa7, 0);
-            self.locals.truncate(scope);
-            self.land_all(pattern.misses)?;
-            Ok(vec![yes])
-        } else {
-            Ok(pattern.misses)
-        }
+        Ok((pattern.misses, !pattern.partial))
     }
 
     fn narrow_pattern(
@@ -140,6 +152,7 @@ impl Context<'_, '_> {
             }
             match child {
                 ComponentPattern::Record(record, children) => {
+                    pattern.partial |= !assignable(self.classes, &ty, record)?;
                     self.deconstruct(&ty, record, children, pattern)?
                 }
                 ComponentPattern::Bind(local) => {
@@ -151,6 +164,7 @@ impl Context<'_, '_> {
                             return Err("unchecked component pattern".into());
                         }
                         self.narrow_pattern(&ty, target, pattern)?;
+                        pattern.partial = true;
                     }
                     if local.name == "_" {
                         self.code.op(

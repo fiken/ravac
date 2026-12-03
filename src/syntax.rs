@@ -533,7 +533,7 @@ pub struct Catch {
 pub enum CaseLabel {
     Default,
     Value(Expr),
-    Pattern(Type, String),
+    Pattern(ComponentPattern, Option<Box<Expr>>),
 }
 
 pub struct Switch {

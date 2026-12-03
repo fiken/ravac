@@ -22,9 +22,25 @@ impl Parser<'_> {
                         CaseLabel::Default
                     } else if identifier(self.peek())
                         && (identifier(self.words[self.end_of_name()].1)
-                            || self.words[self.end_of_name()].1 == "_")
+                            || matches!(self.words[self.end_of_name()].1, "_" | "<" | "("))
                     {
-                        CaseLabel::Pattern(self.ty()?, self.binding_name()?)
+                        let ty = self.ty()?;
+                        let pattern = if self.take("(") {
+                            ComponentPattern::Record(ty, self.component_patterns()?)
+                        } else {
+                            ComponentPattern::Bind(LocalDecl {
+                                name: self.binding_name()?,
+                                ty: Some(ty),
+                                readonly: false,
+                                annotations: vec![],
+                            })
+                        };
+                        let guard = if self.take("when") {
+                            Some(Box::new(self.expr(1)?))
+                        } else {
+                            None
+                        };
+                        CaseLabel::Pattern(pattern, guard)
                     } else {
                         CaseLabel::Value(self.expr(1)?)
                     };

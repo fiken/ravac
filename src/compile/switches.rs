@@ -16,11 +16,16 @@ enum Key {
     Integer(i32),
     Text(String),
     Enum(String),
-    Pattern(String),
+}
+
+#[derive(Default)]
+struct Arm {
+    jumps: Vec<usize>,
+    bindings: Vec<(String, Type, bool)>,
 }
 
 struct Dispatch {
-    groups: Vec<Vec<usize>>,
+    groups: Vec<Arm>,
     unmatched: Option<usize>,
     exhaustive: bool,
     enhanced: bool,
@@ -38,13 +43,11 @@ impl Context<'_, '_> {
     fn covered_by_patterns(
         &self,
         class: &Class,
-        cases: &HashSet<Key>,
+        cases: &HashSet<String>,
         path: &mut HashSet<String>,
     ) -> Result<bool> {
-        for key in cases {
-            if let Key::Pattern(name) = key
-                && self.classes.is_subtype(&class.name, name)?
-            {
+        for name in cases {
+            if self.classes.is_subtype(&class.name, name)? {
                 return Ok(true);
             }
         }
@@ -65,16 +68,7 @@ impl Context<'_, '_> {
     }
     fn case_key(&self, selector: &Type, label: &CaseLabel) -> Result<Key> {
         let value = match label {
-            CaseLabel::Default => unreachable!(),
-            CaseLabel::Pattern(ty, _) => {
-                let owner = self.object(ty.clone())?;
-                if !selector.reference() || matches!(ty, Type::Parameterized(..)) {
-                    return Err(
-                        "type pattern requires a reference selector and a reifiable type".into(),
-                    );
-                }
-                return Ok(Key::Pattern(owner.name.clone()));
-            }
+            CaseLabel::Default | CaseLabel::Pattern(..) => unreachable!(),
             CaseLabel::Value(Expr::Null) if selector.reference() => return Ok(Key::Null),
             CaseLabel::Value(value) => value,
         };
@@ -152,18 +146,22 @@ impl Context<'_, '_> {
                 self.code.indexed(0xb2, field, 1);
                 self.code.jump(0xa5, -2)
             }
-            Key::Pattern(name) => {
-                self.code.indexed(0xc1, self.pool.class(name), 0);
-                self.code.jump(0x9a, -1)
-            }
         })
     }
 
-    fn switch_dispatch(&mut self, switch: &Switch, slot: usize, ty: &Type) -> Result<Dispatch> {
+    fn switch_dispatch(
+        &mut self,
+        switch: &Switch,
+        selector: &Expr,
+        slot: usize,
+        ty: &Type,
+    ) -> Result<Dispatch> {
         let mut seen = HashSet::new();
         let mut default = None;
         let mut groups = vec![];
         let mut total_pattern = false;
+        let mut coverage = HashSet::new();
+        let mut unguarded_types = Vec::new();
         let handles_null = switch
             .groups
             .iter()
@@ -180,7 +178,7 @@ impl Context<'_, '_> {
             self.code.op(0x57, -1);
         }
         for (index, group) in switch.groups.iter().enumerate() {
-            let mut jumps = vec![];
+            let mut arm = Arm::default();
             for label in &group.labels {
                 if matches!(label, CaseLabel::Default) {
                     if default.replace(index).is_some() {
@@ -188,21 +186,81 @@ impl Context<'_, '_> {
                     }
                     continue;
                 }
-                let key = self.case_key(ty, label)?;
-                if let CaseLabel::Pattern(pattern, _) = label {
+                if let CaseLabel::Pattern(pattern, guard) = label {
                     if group.labels.len() != 1 {
                         return Err("pattern requires its own switch label".into());
                     }
-                    total_pattern |= assignable(self.classes, ty, pattern)?;
+                    let scope = self.locals.len();
+                    let (pattern_type, mut misses, covers_type) = match pattern {
+                        ComponentPattern::Bind(local) => {
+                            let target = local.ty.as_ref().ok_or("expected a type pattern")?;
+                            if !reference_cast(self.classes, ty, target)? {
+                                return Err("incompatible switch pattern".into());
+                            }
+                            (
+                                target,
+                                vec![self.pattern_jump(selector, target, &local.name)?],
+                                true,
+                            )
+                        }
+                        ComponentPattern::Record(target, components) => {
+                            let (misses, covers) =
+                                self.record_case(selector, target, components)?;
+                            (target, misses, covers)
+                        }
+                    };
+                    for prior in &unguarded_types {
+                        if assignable(self.classes, pattern_type, prior)? {
+                            return Err("dominated switch pattern".into());
+                        }
+                    }
+                    let unconditional = if let Some(guard) = guard {
+                        let constant = self.constant(guard)?;
+                        misses.extend(self.condition_jumps(guard, false)?);
+                        match constant {
+                            Some(Constant::Bool(false)) => return Err("false switch guard".into()),
+                            Some(Constant::Bool(true)) => true,
+                            _ => false,
+                        }
+                    } else {
+                        true
+                    };
+                    if unconditional && covers_type {
+                        total_pattern |= assignable(self.classes, ty, pattern_type)?;
+                        coverage.insert(
+                            pattern_type
+                                .class_name()
+                                .ok_or("expected reference pattern")?
+                                .into_owned(),
+                        );
+                        if matches!(pattern, ComponentPattern::Bind(_)) {
+                            unguarded_types.push(pattern_type.clone());
+                        }
+                    }
+                    arm.jumps.push(self.code.jump(0xa7, 0));
+                    arm.bindings = self
+                        .locals
+                        .drain(scope..)
+                        .map(|(name, ty)| {
+                            let readonly = self.final_local_depth.contains_key(&name);
+                            (name, ty, readonly)
+                        })
+                        .collect();
+                    self.land_all(misses)?;
+                    continue;
                 }
-                jumps.push(self.case_jump(&key, slot, ty)?);
+                let key = self.case_key(ty, label)?;
+                arm.jumps.push(self.case_jump(&key, slot, ty)?);
                 if !seen.insert(key) {
                     return Err("duplicate switch label".into());
                 }
             }
-            groups.push(jumps);
+            groups.push(arm);
         }
-        let patterns = seen.iter().any(|k| matches!(k, Key::Pattern(_)));
+        let patterns = switch
+            .groups
+            .iter()
+            .any(|g| matches!(g.labels.as_slice(), [CaseLabel::Pattern(..)]));
         let legacy_selector = match ty {
             Type::Object(n) => {
                 n == "java/lang/String"
@@ -225,12 +283,13 @@ impl Context<'_, '_> {
                         .iter()
                         .filter(|f| f.flags & ENUM != 0)
                         .all(|f| seen.contains(&Key::Enum(f.name.clone()))))
-                    || (patterns && self.covered_by_patterns(class, &seen, &mut HashSet::new())?)
+                    || (patterns
+                        && self.covered_by_patterns(class, &coverage, &mut HashSet::new())?)
             } else {
                 false
             };
         let unmatched = if let Some(index) = default {
-            groups[index].push(self.code.jump(0xa7, 0));
+            groups[index].jumps.push(self.code.jump(0xa7, 0));
             None
         } else {
             Some(self.code.jump(0xa7, 0))
@@ -302,9 +361,10 @@ impl Context<'_, '_> {
         if !ty.reference() && !matches!(ty, Type::Int | Type::Short | Type::Byte | Type::Char) {
             return Err("invalid switch selector".into());
         }
-        let slot = self.declare(&format!("<switch:{scope}>"), &ty)?;
+        let selector_name = format!("<switch:{scope}>");
+        let slot = self.declare(&selector_name, &ty)?;
         self.code.store(slot, &ty)?;
-        let dispatch = self.switch_dispatch(switch, slot, &ty)?;
+        let dispatch = self.switch_dispatch(switch, &Expr::Name(selector_name), slot, &ty)?;
         if !expression {
             self.breaks.push(self.jump_target());
         }
@@ -326,19 +386,24 @@ impl Context<'_, '_> {
         let mut exits = vec![];
         let mut joined = None;
         let mut falls = false;
-        for (group, jumps) in switch.groups.iter().zip(dispatch.groups) {
+        for (group, arm) in switch.groups.iter().zip(dispatch.groups) {
             if falls {
                 self.finals.merge(initial.clone());
             } else {
                 self.finals = initial.clone();
             }
-            self.land_all(jumps)?;
-            if let [CaseLabel::Pattern(pattern, name)] = group.labels.as_slice() {
-                self.code.load(slot, &ty)?;
-                self.checkcast(pattern)?;
-                let local = self.declare(name, pattern)?;
-                self.code.store(local, pattern)?;
+            if falls && !arm.bindings.is_empty() {
+                return Err("cannot fall through to a pattern binding".into());
             }
+            for (name, ty, readonly) in arm.bindings {
+                self.declare(&name, &ty)?;
+                if readonly {
+                    self.final_local_depth
+                        .insert(name.clone(), self.loops.len());
+                    self.finals.local_writes.insert(name);
+                }
+            }
+            self.land_all(arm.jumps)?;
             falls = self.block(&group.body)?;
             self.locals.truncate(scope + 1);
             if falls && group.arrow {
