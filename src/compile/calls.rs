@@ -11,6 +11,7 @@ pub(super) struct Candidate<'a> {
     pub(super) params: Vec<Type>,
     pub(super) result: Type,
     pub(super) boxed_target: Option<(Vec<Type>, Type)>,
+    pub(super) inference_target: Option<Type>,
 }
 
 pub(super) struct SelectedCall<'m, 'a> {
@@ -202,6 +203,7 @@ impl<'a> Context<'a, '_> {
                     }
                     methods.push(Candidate {
                         boxed_target: None,
+                        inference_target: None,
                         inferred_exceptions: generics::receiver_throws(
                             self.classes,
                             declaring,
@@ -490,8 +492,11 @@ impl<'a> Context<'a, '_> {
                     &actual,
                 )
                 && (method.result == method.ret
-                    || self.convertible(&call.result, &method.result, false)?
-                        && self.compatible(&actual, &call.params, true)?)
+                    || self.convertible(
+                        &call.result,
+                        method.inference_target.as_ref().unwrap_or(&method.result),
+                        false,
+                    )? && self.compatible(&actual, &call.params, true)?)
             {
                 method.params = call.params;
                 method.result = call.result;

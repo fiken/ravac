@@ -1230,6 +1230,7 @@ impl<'a, 'p> Context<'a, 'p> {
                         )
                     };
                     if let Some((params, result)) = infer(target) {
+                        candidate.inference_target = Some(target.clone());
                         candidate.params = params;
                         candidate.result = result;
                     } else if let Some(boxed) = &boxed {

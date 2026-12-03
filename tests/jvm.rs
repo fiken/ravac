@@ -5693,3 +5693,32 @@ fn standalone_conditionals_keep_common_supertypes() {
         b"left\nright\narray\n"
     );
 }
+
+#[test]
+fn wildcard_targets_allow_different_values_for_repeated_type_parameters() {
+    let src = r#"package demo; import java.util.*;
+        class Main {
+            static <K,V> Map<K,V> pair(K a, V x, K b, V y) { return Map.of(a, x, b, y); }
+            static Map<String,?> data() { return pair("ok", true, "msg", "text"); }
+            static Map<String,Number> numbers() { return pair("one", 1, "two", 2L); }
+            public static void main(String[] args) {
+                System.out.println(data().get("ok").toString());
+                System.out.println(numbers().get("two").longValue());
+            }
+        }"#;
+    assert_eq!(compare_program("map-value-inference", src), b"true\n2\n");
+    let w = Workspace::new("invalid-map-value");
+    let file = w.0.join("Main.java");
+    fs::write(
+        &file,
+        src.replace("Map<String,?> data()", "Map<String,String> data()"),
+    )
+    .unwrap();
+    for mut cmd in [jdk("javac"), Command::new(env!("CARGO_BIN_EXE_ravac"))] {
+        let result = cmd.arg("-d").arg(&w.0).arg(&file).output().unwrap();
+        assert!(
+            !result.status.success(),
+            "{cmd:?} accepted non-string value"
+        );
+    }
+}
