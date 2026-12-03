@@ -277,26 +277,14 @@ impl Parser<'_> {
         let start = self.pos;
         let end = self.end_of_name();
         if let Some(site) = site.as_deref_mut() {
-            site.offset = self.words[start].0;
-            let mut prefix = self.peek().to_owned();
-            for dot in (start + 1..end).step_by(2) {
-                let owner = self.qualified(&prefix)?;
-                if (self.lookup.flags)(&owner)?.is_some() {
-                    site.qualifiers.push(owner);
-                }
-                site.offset = self.words[dot].0;
-                prefix.push('/');
-                prefix.push_str(self.words[dot + 1].1);
-            }
+            site.offset = self.words[if end > start + 1 { end - 2 } else { start }].0;
         }
-        if matches!(self.words.get(end..end + 2), Some([(_, "."), (_, "@")])) {
+        if matches!(self.words.get(end..end + 2), Some([(_, "."), (_, "@")]))
+            || (site.is_some() && end > start + 1)
+        {
             let mut name = self.dotted_name()?;
             while self.take(".") {
                 if let Some(site) = site.as_deref_mut() {
-                    let owner = self.qualified(&name)?;
-                    if (self.lookup.flags)(&owner)?.is_some() {
-                        site.qualifiers.push(owner);
-                    }
                     site.offset = self.words[self.pos - 1].0;
                 }
                 let mut level = self.type_annotations(TypeTarget::Declared)?;
@@ -317,7 +305,13 @@ impl Parser<'_> {
                     annotations.extend(level);
                 }
             }
-            Ok(format!("L{};", self.qualified(&name)?))
+            let binary = self.imports.resolve_qualified(
+                self.package.trim_end_matches('/'),
+                &name,
+                self.lookup,
+                site.map(|s| &mut s.qualifiers),
+            )?;
+            Ok(format!("L{binary};"))
         } else {
             self.type_base()
         }

@@ -8036,6 +8036,10 @@ fn recursive_bounds_and_conversion_diagnostics_match_javac() {
 
 #[test]
 fn inheritance_checks_follow_qualifiers_and_binary_parents() {
+    let hiding = r#"package demo; class A { public class demo {} }
+class B extends demo.A { private class demo {} }
+class Main extends demo.B { public static void main(String[] args) { System.out.println(1); } }"#;
+    assert_eq!(compare_program("package-qualifier", hiding), b"1\n");
     let w = Workspace::new("inheritance");
     let source = w.0.join("Hierarchy.java");
     fs::write(

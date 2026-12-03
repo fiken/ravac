@@ -453,12 +453,23 @@ impl Imports {
     }
 
     pub fn resolve(&self, package: &str, name: &str, lookup: &Lookup<'_>) -> Result<String> {
+        self.resolve_qualified(package, name, lookup, None)
+    }
+
+    fn resolve_qualified(
+        &self,
+        package: &str,
+        name: &str,
+        lookup: &Lookup<'_>,
+        mut qualifiers: Option<&mut Vec<String>>,
+    ) -> Result<String> {
         if let Some((first, rest)) = name.split_once('/') {
             let owner = self.resolve(package, first, lookup)?;
-            if let Some(found) = Self::member_path(owner, rest, lookup)? {
+            if let Some(found) = Self::member_path(owner, rest, lookup, qualifiers.as_deref_mut())?
+            {
                 return Ok(found);
             }
-            return Self::binary_name(name, lookup);
+            return Self::binary_name(name, lookup, qualifiers);
         }
         if let Some((_, binary)) = self
             .local_types
@@ -528,17 +539,33 @@ impl Imports {
         }
         Ok(found.unwrap_or(local))
     }
-    fn member_path(mut owner: String, rest: &str, lookup: &Lookup<'_>) -> Result<Option<String>> {
+    fn member_path(
+        mut owner: String,
+        rest: &str,
+        lookup: &Lookup<'_>,
+        mut qualifiers: Option<&mut Vec<String>>,
+    ) -> Result<Option<String>> {
+        let start = qualifiers.as_ref().map_or(0, |q| q.len());
         for part in rest.split('/') {
             let Some(member) = (lookup.member)(&owner, part)? else {
+                if let Some(qualifiers) = qualifiers {
+                    qualifiers.truncate(start);
+                }
                 return Ok(None);
             };
+            if let Some(qualifiers) = qualifiers.as_deref_mut() {
+                qualifiers.push(owner);
+            }
             owner = member;
         }
         Ok(Some(owner))
     }
 
-    fn binary_name(name: &str, lookup: &Lookup<'_>) -> Result<String> {
+    fn binary_name(
+        name: &str,
+        lookup: &Lookup<'_>,
+        qualifiers: Option<&mut Vec<String>>,
+    ) -> Result<String> {
         if (lookup.flags)(name)?.is_some() {
             (lookup.check_package)(name.rsplit_once('/').map_or("", |p| p.0))?;
         } else {
@@ -547,7 +574,7 @@ impl Imports {
                 if (lookup.flags)(owner)?.is_some() {
                     (lookup.check_package)(owner.rsplit_once('/').map_or("", |p| p.0))?;
                     if let Some(found) =
-                        Self::member_path(owner.to_owned(), &name[pos + 1..], lookup)?
+                        Self::member_path(owner.to_owned(), &name[pos + 1..], lookup, qualifiers)?
                     {
                         return Ok(found);
                     }
@@ -1368,7 +1395,7 @@ impl<'a> Parser<'a> {
             .resolve(self.package.trim_end_matches('/'), name, self.lookup)
     }
     fn static_import_type(&self, name: &str) -> Result<String> {
-        let owner = Imports::binary_name(name, self.lookup)?;
+        let owner = Imports::binary_name(name, self.lookup, None)?;
         let package = self.package.trim_end_matches('/');
         if let Some(flags) = (self.lookup.flags)(&owner)?
             && (flags & PRIVATE != 0
@@ -1442,7 +1469,7 @@ impl<'a> Parser<'a> {
                 continue;
             }
             let simple = name.rsplit('/').next().unwrap().to_owned();
-            let name = Imports::binary_name(&name, self.lookup)?;
+            let name = Imports::binary_name(&name, self.lookup, None)?;
             file.import_type(&simple, name)?;
         }
         self.imports.file = Rc::new(file);
