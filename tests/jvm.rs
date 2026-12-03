@@ -3839,6 +3839,72 @@ fn conditional_array_index_evaluates_receiver_once_before_index() {
 }
 
 #[test]
+fn common_generic_supertypes_preserve_shared_bounds_through_nested_calls() {
+    let src = r#"package demo;
+        import java.util.*;
+        import java.util.stream.*;
+        class Main {
+            interface Item { String name(); }
+            record A(String name) implements Item {}
+            record B(String name) implements Item {}
+            record C(String name) implements Item {}
+            static <T> T choose(T first, T second) { return second; }
+            static List<String> collect(List<A> as, List<B> bs) {
+                return Stream.of(as.stream(), bs.stream()).flatMap(s -> s).map(Item::name).toList();
+            }
+            static void consume(List<? super Number> a, List<? super Integer> b) {
+                List<List<? super Number>> x = List.of(a);
+                List<List<? super Integer>> y = List.of(b);
+                choose(x, y).get(0).add(7);
+            }
+            public static void main(String[] args) {
+                var as = List.of(new A("a"));
+                var bs = List.of(new B("b"));
+                System.out.println(collect(as, bs));
+                var more = Stream.concat(Stream.concat(as.stream(), bs.stream()), Stream.of(new C("c")));
+                System.out.println(more.map(Item::name).toList());
+                var nested = choose(List.of(as), List.of(bs));
+                System.out.println(nested.get(0).get(0).name());
+                System.out.println(choose(1L, 2).longValue());
+                List<Number> dest = new ArrayList<>();
+                consume(new ArrayList<Object>(), dest);
+                System.out.println(dest);
+            }
+        }"#;
+    assert_eq!(
+        compare_program("nested-common-types", src),
+        b"[a, b]\n[a, b, c]\nb\n2\n[7]\n"
+    );
+    let w = Workspace::new("nested-common-type-write");
+    let file = w.0.join("Main.java");
+    for (valid, invalid) in [
+        (
+            "System.out.println(nested.get(0).get(0).name());",
+            r#"nested.get(0).add(new A("x"));"#,
+        ),
+        (
+            "System.out.println(nested.get(0).get(0).name());",
+            "nested.get(0).get(0).missing();",
+        ),
+        ("choose(x, y).get(0).add(7);", "choose(a, b).add(7);"),
+    ] {
+        fs::write(&file, src.replace(valid, invalid)).unwrap();
+        for mut cmd in [jdk("javac"), Command::new(env!("CARGO_BIN_EXE_ravac"))] {
+            assert!(
+                !cmd.arg("-d")
+                    .arg(&w.0)
+                    .arg(&file)
+                    .output()
+                    .unwrap()
+                    .status
+                    .success(),
+                "{cmd:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn covariant_arguments_contribute_lower_bounds_across_the_whole_call() {
     let src = r#"package demo;
         import java.util.*;

@@ -542,6 +542,19 @@ fn infer_argument<'a>(
     } else {
         None
     };
+    if let Some((name, tail)) = next.strip_prefix('T').and_then(|s| s.split_once(';'))
+        && !vars.contains_key(name)
+        && let Some(lower) = lower
+    {
+        if *arg != Type::Null {
+            lower
+                .entry(name)
+                .or_default()
+                .push(boxed.unwrap_or_else(|| arg.clone()));
+        }
+        *sig = tail;
+        return Some(());
+    }
     let mut inferred = vars.clone();
     let mut bounds = Vec::new();
     bind_result(
@@ -787,13 +800,15 @@ pub(super) fn input_context(
     let mut tail = sig;
     ty(&mut tail, &unresolved)?;
     let parameter = &sig[..sig.len() - tail.len()];
+    let later = tail.split_once(')')?.0;
     let shared: Vec<_> = parameters
         .iter()
         .filter_map(|(name, _)| {
-            let occurrence = format!("+T{name};");
-            (parameter.contains(&occurrence)
-                && (lower.contains_key(name) || tail.split_once(')')?.0.contains(&occurrence)))
-            .then_some(occurrence)
+            let variable = format!("T{name};");
+            let covariant = format!("+{variable}");
+            ((parameter == variable || parameter.contains(&covariant))
+                && (lower.contains_key(name) || later.contains(&variable)))
+            .then_some((variable, covariant))
         })
         .collect();
     if !shared.is_empty() {
@@ -803,7 +818,9 @@ pub(super) fn input_context(
             let mut formal = remaining;
             ty(&mut remaining, &unresolved)?;
             let head = &formal[..formal.len() - remaining.len()];
-            if shared.iter().any(|v| head.contains(v))
+            if shared
+                .iter()
+                .any(|(v, covariant)| head == v || head.contains(covariant))
                 && let Some(actual) = probe(index)
                 && !actual.signature().contains("T#")
             {
@@ -1122,6 +1139,57 @@ pub(super) fn explicit_arguments(
 }
 
 pub(super) fn common_reference_type(classes: &Classes<'_>, inputs: &[Type]) -> Option<Type> {
+    common_type(classes, inputs, &mut HashSet::new())
+}
+
+fn common_argument(classes: &Classes<'_>, args: &[Type], visiting: &mut HashSet<String>) -> Type {
+    let first = &args[0];
+    if args.iter().all(|arg| arg == first) {
+        return first.clone();
+    }
+    let args: Vec<_> = args
+        .iter()
+        .map(|arg| match arg {
+            Type::Capture(c) => &c.upper,
+            other => other,
+        })
+        .collect();
+    if args.contains(&&Type::Wildcard) {
+        return Type::Wildcard;
+    }
+    if args.iter().any(|arg| matches!(arg, Type::Super(_))) {
+        if args.iter().any(|arg| matches!(arg, Type::Extends(_))) {
+            return Type::Wildcard;
+        }
+        let bounds: Vec<_> = args
+            .iter()
+            .map(|arg| match arg {
+                Type::Super(bound) => bound.as_ref(),
+                other => *other,
+            })
+            .collect();
+        return bounds
+            .iter()
+            .find(|t| {
+                bounds
+                    .iter()
+                    .all(|b| assignable(classes, t, b).unwrap_or(false))
+            })
+            .map_or(Type::Wildcard, |t| Type::Super(Box::new((**t).clone())));
+    }
+    let bounds: Vec<_> = args.into_iter().map(|t| t.clone().read_type()).collect();
+    match common_type(classes, &bounds, visiting) {
+        Some(Type::Object(n)) if n == "java/lang/Object" => Type::Wildcard,
+        Some(upper) => Type::Extends(Box::new(upper)),
+        None => Type::Wildcard,
+    }
+}
+
+fn common_type(
+    classes: &Classes<'_>,
+    inputs: &[Type],
+    visiting: &mut HashSet<String>,
+) -> Option<Type> {
     let first = inputs.first()?;
     if inputs.iter().all(|t| t == first) {
         return Some(first.clone());
@@ -1135,7 +1203,7 @@ pub(super) fn common_reference_type(classes: &Classes<'_>, inputs: &[Type]) -> O
             })
             .collect::<Option<Vec<_>>>()
     {
-        return Some(common_reference_type(classes, &components)?.array_of(1));
+        return Some(common_type(classes, &components, visiting)?.array_of(1));
     }
     if inputs.iter().any(|t| matches!(t, Type::Array(_))) {
         let mut bounds = Vec::new();
@@ -1150,36 +1218,79 @@ pub(super) fn common_reference_type(classes: &Classes<'_>, inputs: &[Type]) -> O
         }
         return Some(Type::from_bounds(bounds));
     }
-    let class = classes.find(&first.class_name()?).ok()??;
-    let supers = classes.superclasses(&class.name).ok()?;
-    let interfaces = hierarchy::interfaces(class, &supers, classes).ok()?;
-    let mut common = Vec::new();
-    for owner in std::iter::once(class).chain(supers).chain(interfaces) {
-        let projected = as_super(classes, first, &owner.name).ok()??;
-        if inputs
-            .iter()
-            .all(|t| assignable(classes, t, &projected).unwrap_or(false))
-        {
-            common.push(projected);
-        } else if let Type::Parameterized(n, args) = projected {
-            let wildcard = Type::Parameterized(n, vec![Type::Wildcard; args.len()]);
+    let mut owners = Vec::new();
+    for bound in first
+        .intersection_bounds()
+        .unwrap_or(std::slice::from_ref(first))
+    {
+        let class = classes.find(&bound.class_name()?).ok()??;
+        let supers = classes.superclasses(&class.name).ok()?;
+        let interfaces = hierarchy::interfaces(class, &supers, classes).ok()?;
+        for owner in std::iter::once(class).chain(supers).chain(interfaces) {
+            if owners.iter().any(|c: &&Class| c.name == owner.name) {
+                continue;
+            }
+            let erased = Type::Object(owner.name.clone());
             if inputs
                 .iter()
-                .all(|t| assignable(classes, t, &wildcard).unwrap_or(false))
+                .all(|t| assignable(classes, t, &erased).unwrap_or(false))
             {
-                common.push(wildcard);
+                owners.push(owner);
             }
         }
     }
-    let mut minimal: Vec<_> = common
-        .iter()
-        .filter(|candidate| {
-            !common.iter().any(|other| {
-                other != *candidate && assignable(classes, other, candidate).unwrap_or(false)
+    let mut minimal = Vec::new();
+    for owner in &owners {
+        if owners.iter().any(|c| {
+            c.name != owner.name && classes.is_subtype(&c.name, &owner.name).unwrap_or(false)
+        }) {
+            continue;
+        }
+        let projections = inputs
+            .iter()
+            .map(|t| as_super(classes, t, &owner.name).ok().flatten())
+            .collect::<Option<Vec<_>>>()?;
+        if inputs
+            .iter()
+            .all(|t| assignable(classes, t, &projections[0]).unwrap_or(false))
+        {
+            minimal.push(projections[0].clone());
+            continue;
+        }
+        let arg_lists = projections
+            .iter()
+            .map(|t| match t {
+                Type::Parameterized(_, args) => Some(args),
+                _ => None,
             })
-        })
-        .cloned()
-        .collect();
+            .collect::<Option<Vec<_>>>();
+        let Some(arg_lists) = arg_lists else {
+            minimal.push(Type::Object(owner.name.clone()));
+            continue;
+        };
+        let arity = arg_lists[0].len();
+        if arg_lists.iter().any(|args| args.len() != arity) {
+            return None;
+        }
+        let inherited = inputs
+            .iter()
+            .any(|t| t.class_name().as_deref() != Some(&owner.name));
+        let args = if inherited && !visiting.insert(owner.name.clone()) {
+            vec![Type::Wildcard; arity]
+        } else {
+            let args = (0..arity)
+                .map(|i| {
+                    let column: Vec<_> = arg_lists.iter().map(|ts| ts[i].clone()).collect();
+                    common_argument(classes, &column, visiting)
+                })
+                .collect();
+            if inherited {
+                visiting.remove(&owner.name);
+            }
+            args
+        };
+        minimal.push(Type::Parameterized(owner.name.clone(), args));
+    }
     if minimal.len() > 1 {
         minimal.sort_by_cached_key(|t| {
             let name = t.class_name().unwrap();
@@ -1218,16 +1329,7 @@ pub(super) fn from_arguments(
     let mut lower = HashMap::<&str, Vec<Type>>::new();
     let hidden = hidden_parameters(owner, method);
     for arg in actual.get(hidden..fixed)? {
-        if let Some((name, tail)) = rest.strip_prefix('T').and_then(|s| s.split_once(';'))
-            && formals.iter().any(|(n, _)| *n == name)
-        {
-            if *arg != Type::Null {
-                let boxed = conversions::wrapper(arg)
-                    .map_or_else(|| arg.clone(), |(n, _)| Type::Object(n.into()));
-                lower.entry(name).or_default().push(boxed);
-            }
-            rest = tail;
-        } else if infer_argument(classes, &mut rest, arg, &mut vars, Some(&mut lower)).is_none() {
+        if infer_argument(classes, &mut rest, arg, &mut vars, Some(&mut lower)).is_none() {
             ty(&mut rest, &vars)?;
         }
     }
@@ -1239,25 +1341,10 @@ pub(super) fn from_arguments(
         if !fixed_array {
             expanded = true;
             let component = rest.strip_prefix('[')?;
-            if let Some(variable) = component
-                .strip_prefix('T')
-                .and_then(|s| s.strip_suffix(';'))
-                && formals.iter().any(|(name, _)| *name == variable)
-            {
-                for arg in tail.iter().filter(|t| **t != Type::Null) {
-                    lower.entry(variable).or_default().push(
-                        conversions::wrapper(arg)
-                            .map_or_else(|| arg.clone(), |(name, _)| Type::Object(name.into())),
-                    );
-                }
-            } else {
-                for arg in tail {
-                    let mut param = component;
-                    if infer_argument(classes, &mut param, arg, &mut vars, Some(&mut lower))
-                        .is_none()
-                    {
-                        ty(&mut param, &vars)?;
-                    }
+            for arg in tail {
+                let mut param = component;
+                if infer_argument(classes, &mut param, arg, &mut vars, Some(&mut lower)).is_none() {
+                    ty(&mut param, &vars)?;
                 }
             }
         }
