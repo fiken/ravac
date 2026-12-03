@@ -2,7 +2,7 @@ use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
-use std::io::{ErrorKind, Read};
+use std::io::{self, BufReader, ErrorKind, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use elsa::FrozenMap;
@@ -18,7 +18,39 @@ use crate::syntax::{
 struct Entry {
     path: PathBuf,
     kind: EntryKind,
-    archive: Option<ZipArchive<File>>,
+    archive: Option<ZipArchive<ArchiveReader>>,
+}
+
+// The ZIP reader seeks to its current position for each central directory entry.
+struct ArchiveReader {
+    file: BufReader<File>,
+    position: u64,
+}
+
+impl Read for ArchiveReader {
+    fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+        let n = self.file.read(bytes)?;
+        self.position += n as u64;
+        Ok(n)
+    }
+}
+
+impl Seek for ArchiveReader {
+    fn seek(&mut self, target: SeekFrom) -> io::Result<u64> {
+        if let SeekFrom::Start(target) = target
+            && let Ok(delta) = i64::try_from(i128::from(target) - i128::from(self.position))
+        {
+            self.file.seek_relative(delta)?;
+            self.position = target;
+        } else {
+            self.position = self.file.seek(target)?;
+        }
+        Ok(self.position)
+    }
+
+    fn stream_position(&mut self) -> io::Result<u64> {
+        Ok(self.position)
+    }
 }
 
 enum EntryKind {
@@ -57,7 +89,11 @@ impl Entry {
         };
         if self.archive.is_none() {
             let file = File::open(&self.path).map_err(|e| e.to_string())?;
-            self.archive = Some(ZipArchive::new(file).map_err(|e| e.to_string())?);
+            let reader = ArchiveReader {
+                file: BufReader::new(file),
+                position: 0,
+            };
+            self.archive = Some(ZipArchive::new(reader).map_err(|e| e.to_string())?);
         }
         let archive = self.archive.as_mut().unwrap();
         match archive.by_name(member) {
@@ -69,6 +105,95 @@ impl Entry {
             Err(ZipError::FileNotFound) => Ok(None),
             Err(e) => Err(e.to_string()),
         }
+    }
+
+    fn load(&mut self, name: &str, class_file: &str, jmod_file: &str) -> Result<Option<Class>> {
+        let data = self
+            .read(class_file, jmod_file)
+            .map_err(|err| format!("{}: {err}", self.path.display()))?;
+        data.map(|bytes| {
+            decode(&bytes, name).map_err(|err| format!("{} ({name}): {err}", self.path.display()))
+        })
+        .transpose()
+    }
+}
+
+#[derive(Default)]
+struct ArchiveIndex {
+    packages: HashMap<Box<str>, Vec<usize>>,
+    directories: Vec<usize>,
+}
+
+impl ArchiveIndex {
+    fn package(name: &str) -> &str {
+        name.rsplit_once('/').map_or("", |(package, _)| package)
+    }
+
+    fn new(entries: &[Entry]) -> Self {
+        let mut index = Self::default();
+        for (i, entry) in entries.iter().enumerate() {
+            let Some(archive) = &entry.archive else {
+                index.directories.push(i);
+                continue;
+            };
+            let packages: HashSet<_> = archive
+                .file_names()
+                .filter_map(|member| {
+                    let name = match entry.kind {
+                        EntryKind::Jmod => member.strip_prefix("classes/")?,
+                        _ => member,
+                    };
+                    name.strip_suffix(".class").map(Self::package)
+                })
+                .collect();
+            for package in packages {
+                index.packages.entry(package.into()).or_default().push(i);
+            }
+        }
+        index
+    }
+
+    fn candidates(&self, name: &str) -> impl Iterator<Item = usize> + '_ {
+        let mut archives = self
+            .packages
+            .get(Self::package(name))
+            .into_iter()
+            .flatten()
+            .copied()
+            .peekable();
+        let mut directories = self.directories.iter().copied().peekable();
+        std::iter::from_fn(move || match (archives.peek(), directories.peek()) {
+            (Some(a), Some(d)) if d < a => directories.next(),
+            (Some(_), _) => archives.next(),
+            _ => directories.next(),
+        })
+    }
+}
+
+struct SearchPath {
+    entries: Vec<Entry>,
+    index: Option<ArchiveIndex>,
+}
+
+impl SearchPath {
+    fn load(&mut self, name: &str) -> Result<Option<Class>> {
+        let jmod_file = format!("classes/{name}.class");
+        let class_file = &jmod_file["classes/".len()..];
+        if let Some(index) = &self.index {
+            for i in index.candidates(name) {
+                if let Some(class) = self.entries[i].load(name, class_file, &jmod_file)? {
+                    return Ok(Some(class));
+                }
+            }
+        } else {
+            for entry in &mut self.entries {
+                if let Some(class) = entry.load(name, class_file, &jmod_file)? {
+                    return Ok(Some(class));
+                }
+            }
+            self.index = Some(ArchiveIndex::new(&self.entries));
+        }
+        Ok(None)
     }
 }
 
@@ -85,7 +210,7 @@ pub struct Classes<'a> {
     source: HashMap<&'a str, &'a Class>,
     missing: RefCell<HashSet<String>>,
     loaded: FrozenMap<String, Box<Class>>,
-    entries: RefCell<Vec<Entry>>,
+    path: RefCell<SearchPath>,
 }
 
 impl<'a> Classes<'a> {
@@ -98,7 +223,10 @@ impl<'a> Classes<'a> {
             source: HashMap::new(),
             missing: RefCell::new(HashSet::new()),
             loaded: FrozenMap::new(),
-            entries: RefCell::new(entries),
+            path: RefCell::new(SearchPath {
+                entries,
+                index: None,
+            }),
         }
     }
 
@@ -383,17 +511,8 @@ impl<'a> Classes<'a> {
         {
             return Err(format!("invalid binary class name '{name}'"));
         }
-        let jmod_file = format!("classes/{name}.class");
-        let class_file = &jmod_file["classes/".len()..];
-        for entry in self.entries.borrow_mut().iter_mut() {
-            let data = entry
-                .read(class_file, &jmod_file)
-                .map_err(|err| format!("{}: {err}", entry.path.display()))?;
-            if let Some(data) = data {
-                let class = decode(&data, name)
-                    .map_err(|err| format!("{} ({name}): {err}", entry.path.display()))?;
-                return Ok(Some(self.loaded.insert(name.into(), Box::new(class))));
-            }
+        if let Some(class) = self.path.borrow_mut().load(name)? {
+            return Ok(Some(self.loaded.insert(name.into(), Box::new(class))));
         }
         self.missing.borrow_mut().insert(name.into());
         Ok(None)

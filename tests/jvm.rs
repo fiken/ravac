@@ -599,6 +599,71 @@ fn read_class_signatures_from_a_directory_and_a_jar() {
 }
 
 #[test]
+fn classpath_shadowing_preserves_directory_and_archive_order() {
+    let workspace = Workspace::new("classpath-order");
+    let source = workspace.0.join("Choice.java");
+    let extra = workspace.0.join("Extra.java");
+    let client = workspace.0.join("Main.java");
+    fs::write(
+        &extra,
+        "package lib; public class Extra { public static final String ID = \"!\"; }",
+    )
+    .unwrap();
+    fs::write(&client, "package demo; import lib.*; class Main { public static void main(String[] args) { System.out.println(Choice.ID + Extra.ID); } }").unwrap();
+
+    let mut paths = Vec::new();
+    for id in ["directory", "first", "second"] {
+        fs::write(
+            &source,
+            format!(
+                "package lib; public class Choice {{ public static final String ID = \"{id}\"; }}"
+            ),
+        )
+        .unwrap();
+        let classes = workspace.0.join(id);
+        let mut javac = jdk("javac");
+        javac.arg("-d").arg(&classes).arg(&source);
+        if id == "second" {
+            javac.arg(&extra);
+        }
+        success(&mut javac);
+        if id == "directory" {
+            paths.push(classes);
+        } else {
+            let jar = classes.with_extension("jar");
+            let mut pack = jdk("jar");
+            pack.current_dir(&classes)
+                .arg("cf")
+                .arg(&jar)
+                .arg("lib/Choice.class");
+            if id == "second" {
+                pack.arg("lib/Extra.class");
+            }
+            success(&mut pack);
+            paths.push(jar);
+        }
+    }
+
+    let out = workspace.0.join("out");
+    for (order, expected) in [
+        ([0, 1, 2], "directory"),
+        ([1, 0, 2], "first"),
+        ([2, 1, 0], "second"),
+    ] {
+        let cp = env::join_paths(order.map(|i| &paths[i])).unwrap();
+        success(
+            Command::new(env!("CARGO_BIN_EXE_ravac"))
+                .arg("-cp")
+                .arg(cp)
+                .arg("-d")
+                .arg(&out)
+                .arg(&client),
+        );
+        assert_eq!(execute(&out).stdout, format!("{expected}!\n").as_bytes());
+    }
+}
+
+#[test]
 fn annotation_values_and_retention_survive_separate_compilation() {
     let workspace = Workspace::new("annotations");
     let lib = workspace.0.join("lib");
