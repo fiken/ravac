@@ -5531,3 +5531,26 @@ fn increment_boxed_numbers_preserves_postfix_identity() {
         b"true\n1001\n301\n-128\n1\ntrue\n"
     );
 }
+
+#[test]
+fn array_stores_preserve_order_across_branches() {
+    let src = r#"package demo; class Main {
+        static String order = "";
+        static long[] array(boolean missing) { order += "a"; return missing ? null : new long[1]; }
+        static int index() { order += "i"; return 0; }
+        static long value() { order += "v"; return 19L; }
+        static long write(boolean yes, boolean missing) {
+            return array(missing)[index()] = yes ? value() : 11L;
+        }
+        public static void main(String[] args) {
+            System.out.println(write(true, false));
+            try { write(true, true); } catch (NullPointerException e) { System.out.println(order); }
+            double[][] m = {{args.length == 0 ? 3.5 : 4}, {switch (args.length) { default -> 5.5; }}};
+            System.out.println(m[0][0] + m[1][0]);
+        }
+    }"#;
+    assert_eq!(
+        compare_program("array-store-branches", src),
+        b"19\naivaiv\n9.0\n"
+    );
+}

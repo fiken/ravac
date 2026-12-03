@@ -1582,9 +1582,23 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.code.integer(values.len() as i32, self.pool);
                 self.code.new_array(&ty.descriptor(), self.pool)?;
                 for (index, v) in values.iter().enumerate() {
-                    self.code.op(0x59, 1);
-                    self.code.integer(index as i32, self.pool);
-                    self.checked_assignment(v, element)?;
+                    if v.branches() {
+                        let array =
+                            self.declare(&format!("<array-init:{}>", self.locals.len()), ty)?;
+                        self.code.store(array, ty)?;
+                        self.checked_assignment(v, element)?;
+                        let value = self.scratch_slot();
+                        self.code.store(value, element)?;
+                        self.code.load(array, ty)?;
+                        self.code.op(0x59, 1);
+                        self.code.integer(index as i32, self.pool);
+                        self.code.load(value, element)?;
+                        self.locals.pop();
+                    } else {
+                        self.code.op(0x59, 1);
+                        self.code.integer(index as i32, self.pool);
+                        self.checked_assignment(v, element)?;
+                    }
                     self.code.array_store(element);
                 }
                 Ok(ty.clone())
@@ -1935,7 +1949,23 @@ impl<'a, 'p> Context<'a, 'p> {
     fn assignment(&mut self, lhs: &Expr, rhs: &Expr, keep: bool) -> Result<Type> {
         if let Expr::Index(base, index) = lhs {
             let element = self.array_index(base, index)?;
-            self.checked_assignment(rhs, &element)?;
+            if rhs.branches() {
+                let scope = self.locals.len();
+                let array = element.clone().array_of(1);
+                let pos = self.declare(&format!("<array-index:{scope}>"), &Type::Int)?;
+                self.code.store(pos, &Type::Int)?;
+                let receiver = self.declare(&format!("<array-target:{scope}>"), &array)?;
+                self.code.store(receiver, &array)?;
+                self.checked_assignment(rhs, &element)?;
+                let value = self.scratch_slot();
+                self.code.store(value, &element)?;
+                self.code.load(receiver, &array)?;
+                self.code.load(pos, &Type::Int)?;
+                self.code.load(value, &element)?;
+                self.locals.truncate(scope);
+            } else {
+                self.checked_assignment(rhs, &element)?;
+            }
             if keep {
                 self.code.op(
                     if element.width() == 2 { 0x5e } else { 0x5b },
