@@ -2381,6 +2381,49 @@ impl<'a, 'p> Context<'a, 'p> {
     }
     fn statement(&mut self, stmt: &Stmt) -> Result<bool> {
         match stmt {
+            Stmt::Assert(condition, detail) => {
+                let scope = self.locals.len();
+                let before = self.finals.clone();
+                let flag = self.pool.field(&self.class.name, ASSERTIONS_DISABLED, "Z");
+                self.code.indexed(0xb2, flag, 1);
+                let disabled = self.code.jump(0x9a, -1);
+                let mut success = self.condition_jumps(condition, true)?;
+                self.locals.truncate(scope);
+                let arg = if let Some(detail) = detail {
+                    let ty = self.expr(detail)?;
+                    if ty == Type::Void {
+                        return Err("assertion detail must produce a value".into());
+                    }
+                    self.code.store(self.scratch_slot(), &ty)?;
+                    Some(ty)
+                } else {
+                    None
+                };
+                let error = "java/lang/AssertionError";
+                self.code.indexed(0xbb, self.pool.class(error), 1);
+                self.code.op(0x59, 1);
+                let parameter = match &arg {
+                    Some(ty) => {
+                        self.code.load(self.scratch_slot(), ty)?;
+                        match ty {
+                            t if t.reference() => "Ljava/lang/Object;".into(),
+                            Type::Short | Type::Byte => "I".into(),
+                            _ => ty.descriptor(),
+                        }
+                    }
+                    None => String::new(),
+                };
+                self.code.indexed(
+                    0xb7,
+                    self.pool
+                        .method(error, "<init>", &format!("({parameter})V")),
+                    -1 - arg.as_ref().map_or(0, Type::width),
+                );
+                self.code.op(0xbf, -1);
+                success.push(disabled);
+                self.land_all(success)?;
+                self.finals.merge(before);
+            }
             Stmt::Resource(local, init, body) => {
                 return self.resource(local.as_ref(), init, body);
             }

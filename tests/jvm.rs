@@ -4399,6 +4399,69 @@ fn local_array_declarators_and_unary_promotion_match_javac() {
 }
 
 #[test]
+fn assertions_follow_jvm_flags_and_evaluate_details_only_on_failure() {
+    let w = Workspace::new("assert-status");
+    let file = w.0.join("Main.java");
+    fs::write(
+        &file,
+        r#"package demo;
+        class Main {
+            static int count;
+            static class Nested {
+                static void check(Object o) {
+                    assert ++count > 0 : ++count;
+                    assert !(o instanceof String) : ((String) o).length();
+                    assert false : new IllegalArgumentException("detail");
+                }
+            }
+            static void test(Object o) {
+                try { Nested.check(o); }
+                catch (AssertionError err) {
+                    System.out.println(err.getMessage());
+                    System.out.println(err.getCause() != null);
+                }
+            }
+            public static void main(String[] args) {
+                test("abc");
+                Main.class.getClassLoader().setDefaultAssertionStatus(false);
+                test(null);
+                System.out.println(count);
+            }
+        }"#,
+    )
+    .unwrap();
+    for (compiler, dir) in [
+        (jdk("javac"), "javac"),
+        (Command::new(env!("CARGO_BIN_EXE_ravac")), "ravac"),
+    ] {
+        let out = w.0.join(dir);
+        fs::create_dir(&out).unwrap();
+        let mut compiler = compiler;
+        success(compiler.arg("-d").arg(&out).arg(&file));
+        for (flag, expected) in [
+            ("-da", "0\n"),
+            ("-ea:demo.Main$Nested", "0\n"),
+            (
+                "-ea:demo.Main",
+                "3\nfalse\njava.lang.IllegalArgumentException: detail\ntrue\n2\n",
+            ),
+            (
+                "-ea",
+                "3\nfalse\njava.lang.IllegalArgumentException: detail\ntrue\n2\n",
+            ),
+        ] {
+            let result = success(
+                jdk("java")
+                    .args([flag, "-Xverify:all", "-cp"])
+                    .arg(&out)
+                    .arg("demo.Main"),
+            );
+            assert_eq!(result.stdout, expected.as_bytes(), "{dir} {flag}");
+        }
+    }
+}
+
+#[test]
 fn parameterized_method_references_retain_receiver_type_arguments() {
     let source = r#"package demo;
         import java.util.*;

@@ -235,6 +235,7 @@ const TRANSIENT: u16 = 0x0080;
 pub const VARARGS: u16 = 0x0080;
 pub const ANNOTATION: u16 = 0x2000;
 pub const ENUM: u16 = 0x4000;
+pub const ASSERTIONS_DISABLED: &str = "assertions-disabled";
 
 pub struct RecordComponent {
     pub name: String,
@@ -556,6 +557,7 @@ pub struct LocalDecl {
 }
 
 pub enum Stmt {
+    Assert(Expr, Option<Expr>),
     Synchronized(Expr, Vec<Stmt>),
     Switch(Switch),
     Yield(Expr),
@@ -914,6 +916,7 @@ fn tokens(source: &str) -> Result<Vec<(usize, &str)>> {
 }
 
 struct Parser<'a> {
+    has_assertion: bool,
     generated: Vec<Class>,
     enclosing_method: Option<(String, String)>,
     type_variables: HashMap<String, Type>,
@@ -1020,6 +1023,7 @@ impl<'a> Source<'a> {
 
     fn parser<'b>(&'b self, lookup: &'b Lookup<'b>) -> Parser<'b> {
         Parser {
+            has_assertion: false,
             generated: vec![],
             enclosing_method: None,
             type_variables: HashMap::new(),
@@ -1551,6 +1555,7 @@ impl<'a> Parser<'a> {
     }
 
     fn members(&mut self, mut class: Class, simple: &str) -> Result<Class> {
+        let enclosing_assertion = std::mem::take(&mut self.has_assertion);
         let is_interface = class.flags & INTERFACE != 0;
         let is_enum = class.flags & ENUM != 0;
         let class_variables = self.type_variables.clone();
@@ -1935,6 +1940,31 @@ impl<'a> Parser<'a> {
         if is_enum {
             enums::lower(&mut class, constants, &mut static_init)?;
         }
+        if std::mem::replace(&mut self.has_assertion, enclosing_assertion) {
+            let top = self
+                .imports
+                .lexical_owners
+                .first()
+                .ok_or("missing assertion host")?;
+            let enabled = Expr::Call(
+                Some(Box::new(Expr::ClassLiteral(Type::Object(top.clone())))),
+                "desiredAssertionStatus".into(),
+                vec![],
+                None,
+            );
+            class.fields.push(Field {
+                name: ASSERTIONS_DISABLED.into(),
+                ty: Type::Boolean,
+                flags: STATIC | FINAL | 0x1000 | if is_interface { PUBLIC } else { PRIVATE },
+                initializer: None,
+                annotations: vec![],
+                constant: Default::default(),
+            });
+            static_init.insert(
+                0,
+                Stmt::InitStatic(ASSERTIONS_DISABLED.into(), Expr::Not(Box::new(enabled))),
+            );
+        }
         if !static_init.is_empty()
             || class
                 .fields
@@ -2040,6 +2070,17 @@ impl<'a> Parser<'a> {
         Ok(vec![stmt])
     }
     fn statement(&mut self) -> Result<Stmt> {
+        if self.take("assert") {
+            self.has_assertion = true;
+            let condition = self.expr(0)?;
+            let detail = if self.take(":") {
+                Some(self.expr(0)?)
+            } else {
+                None
+            };
+            self.need(";")?;
+            return Ok(Stmt::Assert(condition, detail));
+        }
         if self.take(";") {
             return Ok(Stmt::Block(vec![]));
         }
