@@ -501,7 +501,10 @@ impl Code {
                         Type::Long => table.push(4),
                         Type::Variable(_, bound) => {
                             table.push(7);
-                            u2(&mut table, pool.class(&bound));
+                            u2(
+                                &mut table,
+                                pool.class(&bound.class_name().ok_or("invalid variable bound")?),
+                            );
                         }
                         Type::Object(name) | Type::Parameterized(name, _) => {
                             table.push(7);

@@ -19,20 +19,23 @@ impl Parser<'_> {
                 return Err(format!("duplicate type variable {name}"));
             }
             self.type_variables
-                .insert(name.clone(), "java/lang/Object".into());
+                .insert(name.clone(), Type::Object("java/lang/Object".into()));
             let mut bound_annotations = vec![];
             let bound = if self.take("extends") {
                 self.declared_type(&mut bound_annotations, TypeTarget::Declared)?
             } else {
                 Type::Object("java/lang/Object".into())
             };
-            let (Type::Object(raw) | Type::Parameterized(raw, _)) = &bound else {
-                return Err("unsupported type variable bound".into());
+            let interface = match &bound {
+                Type::Object(raw) | Type::Parameterized(raw, _) => {
+                    (self.lookup)(raw)?.is_some_and(|f| f & INTERFACE != 0)
+                }
+                Type::Variable(parent, _) if *parent != name => false,
+                _ => return Err("invalid type variable bound".into()),
             };
-            self.type_variables.insert(name.clone(), raw.clone());
+            self.type_variables.insert(name.clone(), bound.clone());
             signature.push_str(&name);
             signature.push(':');
-            let interface = (self.lookup)(raw)?.is_some_and(|flags| flags & INTERFACE != 0);
             for a in &mut bound_annotations {
                 a.type_use.as_mut().unwrap().target = TypeTarget::Bound {
                     method,

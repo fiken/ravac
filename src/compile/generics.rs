@@ -19,24 +19,52 @@ pub(super) fn declaration_type(class: &Class) -> Type {
     let Some((formals, _)) = class.signature.as_deref().and_then(formals) else {
         return Type::Object(class.name.clone());
     };
-    let args = formals
-        .into_iter()
-        .map(|(n, bounds)| {
-            let raw = bounds
-                .first()
-                .and_then(|s| s.strip_prefix('L'))
-                .and_then(|s| s.split(['<', ';']).next())
-                .unwrap_or("java/lang/Object");
-            Type::Variable(n.to_owned(), raw.to_owned())
-        })
-        .collect();
+    let mut vars = Bindings::new();
+    for (name, _) in &formals {
+        vars.insert(
+            *name,
+            Type::Variable(
+                (*name).into(),
+                Box::new(Type::Object("java/lang/Object".into())),
+            ),
+        );
+    }
+    let mut args = vec![];
+    for (name, bounds) in formals {
+        let bound = bounds
+            .first()
+            .and_then(|sig| ty(&mut &**sig, &vars))
+            .unwrap_or_else(|| Type::Object("java/lang/Object".into()));
+        let parameter = Type::Variable(name.into(), Box::new(bound));
+        vars.insert(name, parameter.clone());
+        args.push(parameter);
+    }
     Type::Parameterized(class.name.clone(), args)
 }
 
+pub(super) fn upper_bound(bound: &Type, variable: &Type) -> Type {
+    match bound {
+        Type::Variable(n, _) if matches!(variable, Type::Variable(name, _) if n == name) => {
+            variable.clone()
+        }
+        Type::Parameterized(n, args) => Type::Parameterized(
+            n.clone(),
+            args.iter().map(|t| upper_bound(t, variable)).collect(),
+        ),
+        Type::Array(t) => upper_bound(t, variable).array_of(1),
+        Type::Extends(t) => Type::Extends(Box::new(upper_bound(t, variable))),
+        Type::Super(t) => Type::Super(Box::new(upper_bound(t, variable))),
+        _ => bound.clone(),
+    }
+}
 pub(super) fn as_super(classes: &Classes<'_>, actual: &Type, target: &str) -> Result<Option<Type>> {
     let mut pending = vec![actual.clone()];
     let mut seen = HashSet::new();
     while let Some(t) = pending.pop() {
+        if let Type::Variable(_, bound) = &t {
+            pending.push(upper_bound(bound, &t));
+            continue;
+        }
         let (Type::Object(name) | Type::Parameterized(name, _)) = &t else {
             continue;
         };
@@ -191,7 +219,10 @@ pub(super) fn from_target(
     for (name, _) in &unresolved {
         vars.insert(
             name,
-            Type::Variable(format!("#{name}"), "java/lang/Object".into()),
+            Type::Variable(
+                format!("#{name}"),
+                Box::new(Type::Object("java/lang/Object".into())),
+            ),
         );
     }
     for (name, bounds) in unresolved {
@@ -223,17 +254,7 @@ pub(super) fn from_target(
         })?;
         vars.insert(name, actual);
     }
-    for (name, bounds) in &parameters {
-        let actual = vars.get(name)?;
-        if *actual != Type::Wildcard {
-            for bound in bounds {
-                let limit = ty(&mut &**bound, &vars)?;
-                if !assignable(classes, actual, &limit).ok()? {
-                    return None;
-                }
-            }
-        }
-    }
+    check_bounds(classes, &parameters, &vars)?;
     let mut params = vec![];
     while !inputs.is_empty() {
         params.push(ty(&mut inputs, &vars)?);
@@ -244,16 +265,31 @@ pub(super) fn from_target(
         .then_some((params, result))
 }
 
+fn check_bounds(
+    classes: &Classes<'_>,
+    parameters: &[(&str, Vec<&str>)],
+    vars: &Bindings<'_>,
+) -> Option<()> {
+    for (name, bounds) in parameters {
+        let actual = vars.get(name)?;
+        if *actual != Type::Wildcard {
+            for bound in bounds {
+                let limit = ty(&mut &**bound, vars)?;
+                if !assignable(classes, actual, &limit).ok()? {
+                    return None;
+                }
+            }
+        }
+    }
+    Some(())
+}
+
 pub(super) fn from_arguments(
     classes: &Classes<'_>,
     method: &Method,
     actual: &[Type],
 ) -> Option<(Vec<Type>, Type)> {
-    let (mut formals, signature) = method
-        .binary_signature
-        .as_deref()?
-        .strip_prefix('<')?
-        .split_once('>')?;
+    let (formals, signature) = formals(method.binary_signature.as_deref()?)?;
     let (parameters, result) = signature.strip_prefix('(')?.split_once(')')?;
     let mut vars = Bindings::new();
     let mut rest = parameters;
@@ -286,11 +322,16 @@ pub(super) fn from_arguments(
     if !rest.is_empty() {
         return None;
     }
-    while !formals.is_empty() {
-        let (name, tail) = formals.split_once(':')?;
-        vars.get(name)?;
-        formals = tail.strip_prefix("Ljava/lang/Object;")?;
+    for (name, bounds) in formals.iter().rev() {
+        if let Some(actual) = vars.get(name).cloned() {
+            for bound in bounds {
+                if let Some(parent) = bound.strip_prefix('T').and_then(|s| s.strip_suffix(';')) {
+                    vars.entry(parent).or_insert_with(|| actual.clone());
+                }
+            }
+        }
     }
+    check_bounds(classes, &formals, &vars)?;
     let mut rest = parameters;
     let mut params = vec![];
     while !rest.is_empty() {

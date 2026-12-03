@@ -62,7 +62,9 @@ fn assignable(classes: &Classes<'_>, actual: &Type, wanted: &Type) -> Result<boo
     match (actual, wanted) {
         (a, b) if a.numeric() && b.numeric() && a.numeric_kind() < b.numeric_kind() => Ok(true),
         (Type::Byte, Type::Short) | (Type::Byte | Type::Char | Type::Short, Type::Int) => Ok(true),
-        (Type::Variable(_, bound), Type::Object(n)) => classes.is_subtype(bound, n),
+        (Type::Variable(_, bound), wanted) => {
+            assignable(classes, &generics::upper_bound(bound, actual), wanted)
+        }
         (Type::Null, target) => Ok(target.reference()),
         (source, Type::Super(lower)) => assignable(classes, source, lower),
         (Type::Parameterized(..) | Type::Object(_), Type::Parameterized(target, args)) => {
@@ -562,10 +564,9 @@ impl<'a, 'p> Context<'a, 'p> {
         Ok(ty)
     }
     fn object(&self, ty: Type) -> Result<&'a Class> {
-        if let Type::Variable(_, bound) = ty {
-            return self.classes.get(&bound);
-        }
-        if let Type::Object(name) | Type::Parameterized(name, _) = ty {
+        if !matches!(ty, Type::Array(_))
+            && let Some(name) = ty.class_name()
+        {
             return self.classes.get(&name);
         }
         Err(format!("expected object, found {}", ty.descriptor()))

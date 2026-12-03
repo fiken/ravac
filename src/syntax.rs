@@ -26,7 +26,7 @@ pub enum Type {
     Void,
     Array(Box<Type>),
     Object(String),
-    Variable(String, String),
+    Variable(String, Box<Type>),
     Parameterized(String, Vec<Type>),
     Wildcard,
     Extends(Box<Type>),
@@ -65,9 +65,8 @@ impl Type {
 
     pub fn class_name(&self) -> Option<std::borrow::Cow<'_, str>> {
         match self {
-            Self::Object(n) | Self::Parameterized(n, _) | Self::Variable(_, n) => {
-                Some(n.as_str().into())
-            }
+            Self::Variable(_, bound) => bound.class_name(),
+            Self::Object(n) | Self::Parameterized(n, _) => Some(n.as_str().into()),
             Self::Array(_) => Some(self.descriptor().into()),
             _ => None,
         }
@@ -98,7 +97,7 @@ impl Type {
             Self::Object(name) | Self::Parameterized(name, _) => format!("L{name};"),
             Self::Null => "null".into(),
             Self::Extends(t) => t.descriptor(),
-            Self::Variable(_, bound) => format!("L{bound};"),
+            Self::Variable(_, bound) => bound.descriptor(),
             Self::Super(_) | Self::Wildcard => "Ljava/lang/Object;".into(),
         }
     }
@@ -616,7 +615,7 @@ fn tokens(source: &str) -> Result<Vec<(usize, &str)>> {
 struct Parser<'a> {
     generated: Vec<Class>,
     enclosing_method: Option<(String, String)>,
-    type_variables: HashMap<String, String>,
+    type_variables: HashMap<String, Type>,
     lambda_names: Vec<HashSet<String>>,
     lookup: &'a Lookup<'a>,
     words: Vec<(usize, &'a str)>,
@@ -731,7 +730,7 @@ fn finish_type(
     base: String,
     args: Vec<Type>,
     dimensions: usize,
-    vars: &HashMap<String, String>,
+    vars: &HashMap<String, Type>,
 ) -> Result<Type> {
     if dimensions > 255 {
         return Err("array exceeds JVM dimension limit".into());
@@ -739,7 +738,7 @@ fn finish_type(
     let element = if let Some(name) = base.strip_prefix('T').and_then(|s| s.strip_suffix(';')) {
         Type::Variable(
             name.into(),
-            vars.get(name).ok_or("unknown type variable")?.clone(),
+            Box::new(vars.get(name).ok_or("unknown type variable")?.clone()),
         )
     } else if !args.is_empty() {
         Type::Parameterized(base[1..base.len() - 1].into(), args)
@@ -1341,7 +1340,12 @@ impl<'a> Parser<'a> {
                     match exception {
                         Type::Variable(_, bound) => {
                             generic_throws = true;
-                            exceptions.push(bound);
+                            exceptions.push(
+                                bound
+                                    .class_name()
+                                    .ok_or("invalid exception bound")?
+                                    .into_owned(),
+                            );
                         }
                         Type::Object(name) => exceptions.push(name),
                         _ => return Err("invalid exception type".into()),

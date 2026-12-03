@@ -2562,3 +2562,27 @@ fn local_type_annotations_follow_scope_and_type_paths() {
         );
     }
 }
+
+#[test]
+fn recursive_and_dependent_type_bounds_preserve_java_types() {
+    let src = r#"package demo;
+        class Main {
+            enum Key { ONE, TWO }
+            static <E extends Enum<E>> String firstName(E... values) {
+                for (E e : values) return e.name();
+                return "";
+            }
+            static <T extends CharSequence, U extends T> T same(U input) { return input; }
+            public static void main(String[] args) throws Exception {
+                System.out.println(firstName(Key.TWO, Key.ONE));
+                String s = same("value");
+                System.out.println(s);
+                System.out.println(Main.class.getDeclaredMethod("same", CharSequence.class)
+                    .getTypeParameters()[1].getBounds()[0].getTypeName());
+            }
+        }"#;
+    assert_eq!(
+        compare_program("recursive-and-dependent-bounds", src),
+        b"TWO\nvalue\nT\n"
+    );
+}
