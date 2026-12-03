@@ -712,19 +712,9 @@ impl<'a> Context<'a, '_> {
             for (method, types) in &applicable {
                 let mut specific = true;
                 for (candidate, other) in &applicable {
-                    if !self.compatible(types, other, false)? {
+                    if !self.at_least_as_specific(method, types, candidate, other, expand)? {
                         specific = false;
                         break;
-                    }
-                    if !expand && types == other && !std::ptr::eq(*method, *candidate) {
-                        for ((_, a), (_, b)) in
-                            method.method.params.iter().zip(&candidate.method.params)
-                        {
-                            if !assignable(self.classes, &a.erased(), &b.erased())? {
-                                specific = false;
-                                break;
-                            }
-                        }
                     }
                 }
                 if specific && best.replace((*method, types)).is_some() {
@@ -779,6 +769,26 @@ impl<'a> Context<'a, '_> {
             "no applicable overload of '{}.{}' for {actual:?}",
             owner.name, methods[0].name
         ))
+    }
+    pub(super) fn at_least_as_specific(
+        &self,
+        method: &Candidate<'_>,
+        params: &[Type],
+        other: &Candidate<'_>,
+        other_params: &[Type],
+        expand: bool,
+    ) -> Result<bool> {
+        if !self.compatible(params, other_params, false)? {
+            return Ok(false);
+        }
+        if !expand && params == other_params && !std::ptr::eq(method.method, other.method) {
+            for ((_, a), (_, b)) in method.method.params.iter().zip(&other.method.params) {
+                if !assignable(self.classes, &a.erased(), &b.erased())? {
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(true)
     }
     pub(super) fn compatible(&self, actual: &[Type], params: &[Type], loose: bool) -> Result<bool> {
         for (ty, param) in actual.iter().zip(params) {

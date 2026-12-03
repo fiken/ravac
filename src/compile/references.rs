@@ -221,6 +221,7 @@ impl<'a> Context<'a, '_> {
     }
     fn referenced_method(
         &self,
+        base: &Expr,
         owner_type: &Type,
         name: &str,
         params: &[Type],
@@ -244,6 +245,13 @@ impl<'a> Context<'a, '_> {
             if is_static && matches!(owner_type, Type::Parameterized(..)) {
                 continue;
             }
+            let captured;
+            let receiver = if !constructor && !is_static {
+                captured = generics::capture_conversion(self.classes, receiver.clone(), base);
+                &captured
+            } else {
+                receiver
+            };
             let methods = if qualified {
                 self.lookup_class_methods(owner, Some(receiver), name, args.len())?
             } else {
@@ -306,8 +314,10 @@ impl<'a> Context<'a, '_> {
             let mut best = None;
             for (method, types) in &applicable {
                 let mut specific = true;
-                for (_, other) in &applicable {
-                    if types.len() != other.len() || !self.compatible(types, other, false)? {
+                for (candidate, other) in &applicable {
+                    if types.len() != other.len()
+                        || !self.at_least_as_specific(method, types, candidate, other, expand)?
+                    {
                         specific = false;
                         break;
                     }
@@ -381,7 +391,7 @@ impl<'a> Context<'a, '_> {
             Expr::MethodReference(base, name) => {
                 let (owner, qualified) = probe.reference_receiver(base, None).ok()?;
                 let (m, _) = self
-                    .referenced_method(&owner, name, &params, qualified)
+                    .referenced_method(base, &owner, name, &params, qualified)
                     .ok()?;
                 m.inferred_exceptions
                     .as_ref()
@@ -497,7 +507,7 @@ impl<'a> Context<'a, '_> {
             }
             Expr::MethodReference(base, name) => {
                 let (owner, qualified) = probe.reference_receiver(base, None).ok()?;
-                self.referenced_method(&owner, name, &params, qualified)
+                self.referenced_method(base, &owner, name, &params, qualified)
                     .ok()?
                     .0
                     .result
@@ -747,7 +757,8 @@ impl<'a> Context<'a, '_> {
         let (owner_type, qualified) =
             self.reference_receiver(base, (name == "<init>").then_some(&result))?;
         let receiver = self.object(owner_type.clone())?;
-        let (method, expand) = self.referenced_method(&owner_type, name, &params, qualified)?;
+        let (method, expand) =
+            self.referenced_method(base, &owner_type, name, &params, qualified)?;
         if result != Type::Void && !self.convertible(&method.result, &result, true)? {
             return Err(format!(
                 "incompatible return type for method reference {name}"

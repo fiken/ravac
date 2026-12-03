@@ -827,6 +827,8 @@ fn method_references_pack_varargs_and_capture_the_receiver_once() {
             static String choose(String a) { return "fixed"; }
             static String choose(String... a) { return "array"; }
             public static void main(String[] args) {
+                java.util.List<String[]> rows = java.util.List.<String[]>of(new String[]{"first", "second"});
+                System.out.println(rows.stream().map(java.util.List::of).map(l -> l.get(1)).toList());
                 LongBinaryOperator sum = Main::total;
                 BiFunction<String, String, Words> factory = Words::new;
                 Supplier<String> bound = get()::join;
@@ -841,7 +843,7 @@ fn method_references_pack_varargs_and_capture_the_receiver_once() {
         }"#;
     assert_eq!(
         compare_program("varargs-method-refs", src),
-        b"get\n12\n1:0\n2:1\nfixedarray\n"
+        b"[second]\nget\n12\n1:0\n2:1\nfixedarray\n"
     );
 }
 
@@ -6050,6 +6052,13 @@ fn parameterized_method_references_retain_receiver_type_arguments() {
         import java.util.*;
         import java.util.function.*;
         class Main {
+            static Object read(List<? extends Map.Entry<?, ?>> entries) {
+                return entries.stream().<Object>map(Map.Entry::getValue).toList().get(0);
+            }
+            static Number number(Map.Entry<?, ? extends Number> entry) {
+                Supplier<Number> get = entry::getValue;
+                return get.get();
+            }
             public static void main(String[] args) {
                 Comparator<List<String>> bySize = Comparator.comparing(List<String>::size).reversed();
                 System.out.println(bySize.compare(List.of("a"), List.of("a", "b")));
@@ -6057,11 +6066,13 @@ fn parameterized_method_references_retain_receiver_type_arguments() {
                 System.out.println(get.apply(Map.entry("a", 8)));
                 Supplier<List<String>> make = ArrayList<String>::new;
                 System.out.println(make.get().size());
+                System.out.println(read(List.of(Map.entry("x", "mapped"))));
+                System.out.println(number(Map.entry("x", 23)));
             }
         }"#;
     assert_eq!(
         compare_program("parameterized-references", source),
-        b"1\n8\n0\n"
+        b"1\n8\n0\nmapped\n23\n"
     );
 }
 
