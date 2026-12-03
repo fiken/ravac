@@ -10,6 +10,8 @@ java -Xverify:all -cp out demo.Main
 
 Programmet skriver `18` og `5` på hver sin linje. `Main` oppretter en `Worker` og kaller `compute` med to argumentverdier. Den ene grenen kaller tilbake til `Main.twice`.
 
+Bruk `-parameters` når rammeverk leser parameternavn via refleksjon.
+
 ## Språkstøtte
 
 - Klasser i samme pakke, instansfelt, konstruktører med implisitt `super()`, eksplisitt `super(...)` eller delegering med `this(...)`, statiske metoder og instansmetoder.

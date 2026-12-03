@@ -76,6 +76,46 @@ fn javac_can_use_interfaces_implemented_by_a_ravac_enum() {
 }
 
 #[test]
+fn parameter_names_and_modifiers_match_javac_with_parameters() {
+    let w = Workspace::new("method-parameters");
+    let file = w.0.join("Main.java");
+    fs::write(&file, r#"package demo;
+        import java.lang.reflect.*;
+        class Main {
+            enum Mode { ON(1); Mode(int code) {} }
+            class Inner { Inner(final String value) {} }
+            static void f(final long amount, String description) {}
+            static void show(Executable e) {
+                for (Parameter p : e.getParameters()) {
+                    System.out.println(p.getName() + "/" + p.isSynthetic() + "/" + p.isImplicit() + "/" + Modifier.isFinal(p.getModifiers()));
+                }
+            }
+            public static void main(String[] args) throws Exception {
+                show(Main.class.getDeclaredMethod("f", long.class, String.class));
+                show(Inner.class.getDeclaredConstructors()[0]);
+                show(Mode.class.getDeclaredConstructors()[0]);
+                show(Mode.class.getDeclaredMethod("valueOf", String.class));
+            }
+        }"#).unwrap();
+    let reference = w.0.join("reference");
+    let ours = w.0.join("ours");
+    fs::create_dir(&reference).unwrap();
+    success(
+        jdk("javac")
+            .args(["--release", "21", "-parameters", "-d"])
+            .arg(&reference)
+            .arg(&file),
+    );
+    success(
+        Command::new(env!("CARGO_BIN_EXE_ravac"))
+            .args(["-parameters", "-d"])
+            .arg(&ours)
+            .arg(&file),
+    );
+    assert_eq!(execute(&ours).stdout, execute(&reference).stdout);
+}
+
+#[test]
 fn mutual_references_match_javac_on_the_jvm() {
     let workspace = Workspace::new("mutual");
     let ours = workspace.0.join("ravac");

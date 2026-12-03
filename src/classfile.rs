@@ -751,18 +751,43 @@ pub fn encode(
                     .map(|c| (&c.name, &c.ty))
                     .eq(method.params.iter().map(|(name, ty)| (name, ty)))
             });
-        let n = if canonical {
+        let outer_param = method.name == "<init>" && outer.is_some();
+        if canonical
+            || classes.emit_parameters
+                && method.flags & 0x1000 == 0
+                && (outer_param || !method.params.is_empty())
+        {
+            let count = method.params.len() + usize::from(outer_param);
             let mut parameters =
-                vec![u8::try_from(method.params.len()).map_err(|_| "too many record components")?];
+                vec![u8::try_from(count).map_err(|_| "too many method parameters")?];
+            if outer_param {
+                u2(&mut parameters, pool.utf(&class.outer_field()));
+                u2(&mut parameters, 0x8000 | crate::syntax::FINAL);
+            }
             for (name, _) in &method.params {
-                u2(&mut parameters, pool.utf(name));
-                u2(&mut parameters, 0);
+                let (index, flags) = match name.as_str() {
+                    "<name>" => (pool.utf("$enum$name"), 0x1000),
+                    "<ordinal>" => (pool.utf("$enum$ordinal"), 0x1000),
+                    n if n.starts_with('<') => (0, 0x1000),
+                    n if n.starts_with("-capture-") => (pool.utf(n), 0x1000 | crate::syntax::FINAL),
+                    n if matches!(method.body.as_slice(), [crate::syntax::Stmt::EnumValueOf]) => {
+                        (pool.utf(n), 0x8000)
+                    }
+                    n => (
+                        pool.utf(n),
+                        if method.final_params.contains(n) {
+                            crate::syntax::FINAL
+                        } else {
+                            0
+                        },
+                    ),
+                };
+                u2(&mut parameters, index);
+                u2(&mut parameters, flags);
             }
             attribute(&mut data, pool.utf("MethodParameters"), parameters)?;
-            n + 1
-        } else {
-            n
-        };
+            n += 1;
+        }
         u2(
             &mut body,
             u16::from(code.is_some()) + n + u16::from(!method.exceptions.is_empty()),

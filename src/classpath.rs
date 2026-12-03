@@ -58,6 +58,7 @@ struct SourceHeader {
 }
 
 pub struct Classes<'a> {
+    pub emit_parameters: bool,
     headers: HashMap<String, SourceHeader>,
     local_parents: FrozenMap<String, Box<[String]>>,
     source: HashMap<&'a str, &'a Class>,
@@ -67,7 +68,7 @@ pub struct Classes<'a> {
 }
 
 impl<'a> Classes<'a> {
-    pub fn new(paths: Vec<PathBuf>) -> Self {
+    pub fn new(paths: Vec<PathBuf>, emit_parameters: bool) -> Self {
         let entries = paths
             .into_iter()
             .map(|path| Entry {
@@ -76,6 +77,7 @@ impl<'a> Classes<'a> {
             })
             .collect();
         Self {
+            emit_parameters,
             headers: HashMap::new(),
             local_parents: FrozenMap::new(),
             source: HashMap::new(),

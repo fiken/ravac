@@ -13,8 +13,7 @@ use std::{
 };
 use syntax::{Class, Result};
 
-const USAGE: &str =
-    "usage: ravac [-d directory] [-cp classpath] [--system jdk-home] Class.java [Other.java ...]";
+const USAGE: &str = "usage: ravac [-parameters] [-d directory] [-cp classpath] [--system jdk-home] Class.java [Other.java ...]";
 
 fn check_filename(path: &Path, class: &Class) -> Result<()> {
     if class.flags & syntax::PUBLIC != 0 || class.name.ends_with("/package-info") {
@@ -30,11 +29,14 @@ fn run() -> Result<()> {
     let mut args = env::args_os().skip(1);
     let mut dest = PathBuf::from(".");
     let mut inputs = vec![];
+    let mut emit_parameters = false;
     let mut paths = Vec::new();
     let mut platform = env::var_os("JAVA_HOME").map(PathBuf::from);
     while let Some(arg) = args.next() {
         if arg == "-d" {
             dest = args.next().ok_or(USAGE)?.into();
+        } else if arg == "-parameters" {
+            emit_parameters = true;
         } else if arg == "-cp" || arg == "-classpath" || arg == "--class-path" {
             paths = env::split_paths(&args.next().ok_or(USAGE)?).collect();
         } else if arg == "--system" {
@@ -57,7 +59,7 @@ fn run() -> Result<()> {
     if let Some(home) = platform {
         paths.extend(classpath::platform_paths(&home)?);
     }
-    let mut libraries = classpath::Classes::new(paths);
+    let mut libraries = classpath::Classes::new(paths, emit_parameters);
     let texts = inputs
         .iter()
         .map(|p| {
