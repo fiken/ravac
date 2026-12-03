@@ -3149,6 +3149,39 @@ fn inherited_generic_bridges_dispatch_array_factories() {
 }
 
 #[test]
+fn anonymous_constructors_forward_overloads_varargs_and_captures() {
+    let src = r#"package demo;
+        import java.io.IOException;
+        class Main {
+            static int step(int n) { System.out.println(n); return n; }
+            static class Parent<T> {
+                long total;
+                Parent(T value, long n, int... rest) throws IOException {
+                    total = n + rest[0] + rest[1];
+                    System.out.println(value);
+                    System.out.println(label());
+                }
+                Parent(Object unused, int n) { total = -1; }
+                String label() { return "parent"; }
+            }
+            static Parent<String> make(boolean b, String label) throws IOException {
+                return new Parent<>("start", b ? step(1) : step(2), step(3), step(4)) {
+                    String saved = label;
+                    String label() { return label; }
+                };
+            }
+            public static void main(String[] args) throws Exception {
+                System.out.println(make(true, "captured").total);
+                System.out.println(make(false, "second").total);
+            }
+        }"#;
+    assert_eq!(
+        compare_program("anonymous-constructor-arguments", src),
+        b"1\n3\n4\nstart\ncaptured\n8\n2\n3\n4\nstart\nsecond\n9\n"
+    );
+}
+
+#[test]
 fn anonymous_supertype_retains_lexical_type_variables() {
     let src = r#"package demo;
         class Main {

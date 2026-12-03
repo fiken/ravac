@@ -21,12 +21,20 @@ impl Anonymous {
     }
 
     pub(super) fn make_constructor(&self) -> Method {
+        let super_init = self.super_constructor.get();
+        let params = super_init
+            .into_iter()
+            .flat_map(|m| &m.params)
+            .enumerate()
+            .map(|(i, ty)| (format!("<super:{i}>"), ty.clone()))
+            .chain(
+                self.captures()
+                    .map(|c| (c.field.name.clone(), c.field.ty.clone())),
+            )
+            .collect();
         Method {
             name: "<init>".into(),
-            params: self
-                .captures()
-                .map(|c| (c.field.name.clone(), c.field.ty.clone()))
-                .collect(),
+            params,
             ret: Type::Void,
             flags: 0,
             body: vec![],
@@ -34,20 +42,67 @@ impl Anonymous {
             annotations: vec![],
             overrides: false,
             binary_signature: None,
-            exceptions: vec![],
+            exceptions: super_init.map(|m| m.exceptions.clone()).unwrap_or_default(),
             final_params: HashSet::new(),
         }
     }
 }
 
 impl<'a> Context<'a, '_> {
-    pub(super) fn new_anonymous(&mut self, binary: &str, target: Option<&Type>) -> Result<Type> {
+    pub(super) fn new_anonymous(
+        &mut self,
+        binary: &str,
+        args: &[Expr],
+        target: Option<&Type>,
+    ) -> Result<Type> {
         let class = self.classes.get(binary)?;
         let anon = class.anonymous.as_ref().ok_or("expected anonymous class")?;
+        let parent = self.classes.get(class.anonymous_parent())?;
+        let mut inferred = if anon.diamond {
+            target
+                .map(|t| generics::constructed_type(self.classes, parent, t))
+                .transpose()?
+        } else {
+            None
+        };
+        if !class.interfaces.is_empty() || parent.name == "java/lang/Object" && args.is_empty() {
+            if !args.is_empty() {
+                return Err(
+                    "anonymous interface implementation cannot take constructor arguments".into(),
+                );
+            }
+            self.code.indexed(0xbb, self.pool.class(binary), 1);
+            self.code.op(0x59, 1);
+        } else {
+            let receiver = inferred
+                .as_ref()
+                .filter(|t| matches!(t, Type::Parameterized(..)))
+                .or_else(|| anon.generic_parent.get())
+                .or(anon.diamond.then_some(&Type::Wildcard));
+            let mut candidates = self.candidates(parent, receiver, "<init>", args.len())?;
+            for method in &mut candidates {
+                method.access_from = class;
+            }
+            let (method, actual) =
+                self.allocation_arguments(binary, parent, receiver, &mut candidates, args)?;
+            let super_init = anon.super_constructor.get_or_init(|| SuperConstructor {
+                descriptor: method.descriptor(),
+                params: method.declared_params(),
+                exceptions: method
+                    .inferred_exceptions
+                    .as_ref()
+                    .unwrap_or(&method.exceptions)
+                    .clone(),
+            });
+            if super_init.descriptor != method.descriptor() {
+                return Err("inconsistent superclass constructor for anonymous class".into());
+            }
+            if anon.diamond && !matches!(inferred, Some(Type::Parameterized(..))) {
+                inferred = generics::diamond_from_arguments(self.classes, parent, method, &actual);
+            }
+        }
         if anon.diamond {
-            let parent = self.classes.get(class.anonymous_parent())?;
-            let target = target.ok_or("anonymous diamond needs a target type")?;
-            let inferred = generics::constructed_type(self.classes, parent, target)?;
+            let inferred = inferred.ok_or("cannot infer anonymous superclass type arguments")?;
             let Type::Parameterized(_, args) = &inferred else {
                 return Err("cannot infer anonymous superclass type arguments".into());
             };
@@ -89,8 +144,6 @@ impl<'a> Context<'a, '_> {
                 .set(bytes)
                 .map_err(|_| "duplicate anonymous class")?;
         }
-        self.code.indexed(0xbb, self.pool.class(binary), 1);
-        self.code.op(0x59, 1);
         for c in anon.captures() {
             let name = &c.local;
             if self.reassigned.contains(name)

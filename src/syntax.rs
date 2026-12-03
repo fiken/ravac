@@ -172,10 +172,17 @@ pub struct RecordComponent {
 pub struct Anonymous {
     pub diamond: bool,
     pub generic_parent: std::cell::OnceCell<Type>,
+    pub super_constructor: std::cell::OnceCell<SuperConstructor>,
     pub enclosing_method: Option<(String, String)>,
     pub bindings: std::cell::OnceCell<Vec<Capture>>,
     pub constructor: std::cell::OnceCell<Method>,
     pub bytecode: std::cell::OnceCell<Vec<u8>>,
+}
+
+pub struct SuperConstructor {
+    pub descriptor: String,
+    pub params: Vec<Type>,
+    pub exceptions: Vec<String>,
 }
 
 pub struct Capture {
@@ -512,7 +519,7 @@ pub enum Expr {
     Lambda(Lambda),
     ArrayInit(Type, Vec<Expr>, Vec<Annotation>),
     NewArray(Type, Box<Expr>, Vec<Annotation>),
-    Anonymous(String),
+    Anonymous(String, Vec<Expr>),
     EnclosingThis(String),
     Index(Box<Expr>, Box<Expr>),
     TypedNew(Type, Vec<Expr>),
@@ -576,6 +583,7 @@ impl Expr {
                 receiver.as_deref().is_some_and(Self::branches) || args.iter().any(Self::branches)
             }
             Self::New(_, args, _)
+            | Self::Anonymous(_, args)
             | Self::TypedNew(_, args)
             | Self::ArrayInit(_, args, _)
             | Self::EnumNew(args) => args.iter().any(Self::branches),
@@ -2257,9 +2265,6 @@ impl<'a> Parser<'a> {
                 let ty = finish_type(base, arguments, 0, &self.type_variables)?;
                 let args = self.args()?;
                 if self.peek() == "{" {
-                    if !args.is_empty() {
-                        return Err("anonymous constructor arguments are unsupported".into());
-                    }
                     let host = self
                         .imports
                         .lexical_owners
@@ -2314,7 +2319,7 @@ impl<'a> Parser<'a> {
                     self.type_variables = variables;
                     self.generated.push(class);
                     self.enclosing_method = enclosing_method;
-                    Expr::Anonymous(nested)
+                    Expr::Anonymous(nested, args)
                 } else if angle && !diamond {
                     Expr::TypedNew(ty, args)
                 } else {

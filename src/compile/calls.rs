@@ -5,6 +5,7 @@ pub(super) struct Candidate<'a> {
     method: &'a Method,
     pub(super) explicit: bool,
     pub(super) inferred_exceptions: Option<Vec<String>>,
+    pub(super) access_from: &'a Class,
     pub(super) owner: &'a Class,
     pub(super) qualifier: &'a Class,
     pub(super) params: Vec<Type>,
@@ -24,6 +25,16 @@ impl SelectedCall<'_, '_> {
     pub(super) fn emit_arguments(self, ctx: &mut Context<'_, '_>) -> Result<Vec<Type>> {
         ctx.emit_arguments(self.method, &self.actual, self.code, self.expand)?;
         Ok(self.actual)
+    }
+}
+
+impl Candidate<'_> {
+    pub(super) fn declared_params(&self) -> Vec<Type> {
+        self.method
+            .params
+            .iter()
+            .map(|(_, ty)| ty.erased())
+            .collect()
     }
 }
 
@@ -144,6 +155,7 @@ impl<'a> Context<'a, '_> {
                         boxed_target: None,
                         inferred_exceptions: None,
                         explicit: false,
+                        access_from: self.class,
                         owner: declaring,
                         qualifier: owner,
                         method,
@@ -230,7 +242,7 @@ impl<'a> Context<'a, '_> {
                 };
                 self.checked_expr(arg, param)?;
                 param.clone()
-            } else if let Expr::Anonymous(name) = arg
+            } else if let Expr::Anonymous(name, arguments) = arg
                 && let class = self.classes.get(name)?
                 && class.anonymous.as_ref().is_some_and(|a| a.diamond)
             {
@@ -253,7 +265,7 @@ impl<'a> Context<'a, '_> {
                         target = Some(param);
                     }
                 }
-                self.new_anonymous(name, target.as_ref())?
+                self.new_anonymous(name, arguments, target.as_ref())?
             } else if matches!(arg, Expr::New(_, _, true))
                 && let Some(expected @ Type::Parameterized(..)) = methods[0].params.get(index)
                 && methods
@@ -402,7 +414,12 @@ impl<'a> Context<'a, '_> {
             for exception in exceptions {
                 self.check_exception(exception)?;
             }
-            self.access(selected.owner, selected.flags, &selected.name)?;
+            self.classes.check_access(
+                selected.access_from,
+                selected.owner,
+                selected.flags,
+                &selected.name,
+            )?;
             return Ok(SelectedCall {
                 method: selected,
                 unchecked_inference,

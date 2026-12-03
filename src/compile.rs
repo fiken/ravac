@@ -170,7 +170,7 @@ pub fn compile(class: &Class, classes: &Classes<'_>) -> Result<Vec<u8>> {
     let mut anonymous_init = None;
     for method in &class.methods {
         if class.anonymous.is_some() && method.name == "<init>" {
-            anonymous_init = Some((methods.len(), method));
+            anonymous_init = Some(methods.len());
             methods.push(None);
             continue;
         }
@@ -203,11 +203,11 @@ pub fn compile(class: &Class, classes: &Classes<'_>) -> Result<Vec<u8>> {
                 .map_err(|err| format!("{}: {err}", method.name))?,
         );
     }
-    if let Some((index, template)) = anonymous_init {
+    if let Some(index) = anonymous_init {
         let anonymous = class.anonymous.as_ref().unwrap();
         if class.fields.iter().any(|f| f.initializer.is_some()) {
             let mut probe = Pool::default();
-            Context::new(class, classes, template, &mut probe)
+            Context::new(class, classes, &anonymous.make_constructor(), &mut probe)
                 .compile_method(&mut HashMap::new())?;
         }
         let ctor = anonymous
@@ -416,6 +416,20 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.code.local(0x15, 2, 1)?;
                 let init = self.pool.method(parent, "<init>", "(Ljava/lang/String;I)V");
                 self.code.indexed(0xb7, init, -3);
+            } else if let Some(super_init) = self
+                .class
+                .anonymous
+                .as_ref()
+                .and_then(|a| a.super_constructor.get())
+            {
+                self.code.op(0x2a, 1);
+                let mut slot = 1;
+                for ty in &super_init.params {
+                    self.code.load(slot as usize, ty)?;
+                    slot += ty.width();
+                }
+                let index = self.pool.method(parent, "<init>", &super_init.descriptor);
+                self.code.indexed(0xb7, index, -slot);
             } else {
                 let (owner_name, args) = match body {
                     [Stmt::Super(args), rest @ ..] => {
@@ -590,7 +604,7 @@ impl<'a, 'p> Context<'a, 'p> {
             Expr::MethodReference(base, name) => {
                 self.method_reference(base, name, ty).map(|_| ty.clone())
             }
-            Expr::Anonymous(name) => self.new_anonymous(name, Some(ty)),
+            Expr::Anonymous(name, args) => self.new_anonymous(name, args, Some(ty)),
             Expr::Call(receiver, name, args, types) => {
                 self.target_call(receiver.as_deref(), name, args, types.as_deref(), Some(ty))
             }
@@ -1192,6 +1206,38 @@ impl<'a, 'p> Context<'a, 'p> {
         self.code.indexed(0xc0, self.pool.class(&name), 0);
         Ok(())
     }
+    fn allocation_arguments<'m>(
+        &mut self,
+        binary: &str,
+        owner: &'a Class,
+        receiver: Option<&Type>,
+        candidates: &'m mut [calls::Candidate<'a>],
+        args: &[Expr],
+    ) -> Result<(&'m calls::Candidate<'a>, Vec<Type>)> {
+        let scope = self.locals.len();
+        let allocation = self.code.position();
+        self.code.indexed(0xbb, self.pool.class(binary), 1);
+        let saved;
+        let args = if args.iter().any(Expr::branches) {
+            let params = self.branch_parameter_types(owner, receiver, candidates, args)?;
+            let ty = Type::Object(binary.into());
+            let slot = self.declare(&format!("<new:{scope}>"), &ty)?;
+            self.code.store(slot, &ty)?;
+            saved = self.save_call_arguments(args, &params)?;
+            self.code.load(slot, &ty)?;
+            self.code.mark_uninitialized_local(scope, allocation);
+            saved.as_slice()
+        } else {
+            args
+        };
+        self.code.op(0x59, 1);
+        let call = self.select(owner, receiver, candidates, args)?;
+        let method = call.method;
+        let actual = call.emit_arguments(self)?;
+        self.locals.truncate(scope);
+        Ok((method, actual))
+    }
+
     fn construct(
         &mut self,
         name: &str,
@@ -1212,27 +1258,8 @@ impl<'a, 'p> Context<'a, 'p> {
             None => None,
         };
         let mut candidates = self.candidates(owner, receiver, "<init>", args.len())?;
-        let scope = self.locals.len();
-        let allocation = self.code.position();
-        self.code.indexed(0xbb, self.pool.class(&owner.name), 1);
-        let saved;
-        let args = if args.iter().any(Expr::branches) {
-            let params = self.branch_parameter_types(owner, receiver, &mut candidates, args)?;
-            let ty = Type::Object(owner.name.clone());
-            let slot = self.declare(&format!("<new:{scope}>"), &ty)?;
-            self.code.store(slot, &ty)?;
-            saved = self.save_call_arguments(args, &params)?;
-            self.code.load(slot, &ty)?;
-            self.code.mark_uninitialized_local(scope, allocation);
-            saved.as_slice()
-        } else {
-            args
-        };
-        self.code.op(0x59, 1);
-        let call = self.select(owner, receiver, &mut candidates, args)?;
-        let method = call.method;
-        let actual = call.emit_arguments(self)?;
-        self.locals.truncate(scope);
+        let (method, actual) =
+            self.allocation_arguments(&owner.name, owner, receiver, &mut candidates, args)?;
         let index = self
             .pool
             .method(&owner.name, "<init>", &method.descriptor());
@@ -1247,7 +1274,7 @@ impl<'a, 'p> Context<'a, 'p> {
     }
     fn expr(&mut self, expr: &Expr) -> Result<Type> {
         match expr {
-            Expr::Anonymous(name) => self.new_anonymous(name, None),
+            Expr::Anonymous(name, args) => self.new_anonymous(name, args, None),
             Expr::TypedNew(ty, args) => {
                 check_type(ty, self.classes)?;
                 let Type::Parameterized(name, _) = ty else {
@@ -2340,7 +2367,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 if !matches!(
                     expr,
                     Expr::Call(..)
-                        | Expr::Anonymous(_)
+                        | Expr::Anonymous(..)
                         | Expr::New(..)
                         | Expr::TypedNew(..)
                         | Expr::Increment(..)

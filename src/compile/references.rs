@@ -148,7 +148,7 @@ impl<'a> Context<'a, '_> {
                         expr.as_ref(),
                         Expr::Call(..)
                             | Expr::New(..)
-                            | Expr::Anonymous(_)
+                            | Expr::Anonymous(..)
                             | Expr::Assign(..)
                             | Expr::Compound(..)
                             | Expr::Increment(..)
