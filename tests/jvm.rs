@@ -2196,3 +2196,90 @@ fn guarded_patterns_and_unboxed_method_references_match_javac() {
         b"false\ntrue\n-1\n"
     );
 }
+
+#[test]
+fn annotations_on_nested_types_match_javac_reflection() {
+    let w = Workspace::new("nested-type-annotations");
+    let tag = w.0.join("Tag.java");
+    let model = w.0.join("Model.java");
+    let probe = w.0.join("Probe.java");
+    fs::write(
+        &tag,
+        r#"import java.lang.annotation.*;
+        @Retention(RetentionPolicy.RUNTIME) @Target(ElementType.TYPE_USE)
+        public @interface Tag { int value(); }"#,
+    )
+    .unwrap();
+    fs::write(
+        &model,
+        r#"import java.util.*;
+        abstract class Model<@Tag(1) T extends @Tag(2) Runnable>
+            extends @Tag(3) Object implements Comparable<@Tag(4) String> {
+            byte @Tag(5) [] @Tag(6) [] bytes;
+            List<@Tag(7) ? extends @Tag(8) String @Tag(9) []> field;
+            abstract <@Tag(10) U extends @Tag(11) Object>
+                List<@Tag(12) U> get(List<@Tag(13) String> a, String @Tag(14) [] b @Tag(15) [])
+                throws @Tag(16) Exception;
+        }"#,
+    )
+    .unwrap();
+    fs::write(
+        &probe,
+        r#"import java.lang.reflect.*;
+        class Probe {
+            static void print(AnnotatedType t) {
+                Tag tag = t.getAnnotation(Tag.class);
+                if (tag != null) System.out.print(tag.value() + " ");
+                if (t instanceof AnnotatedParameterizedType p)
+                    for (var a : p.getAnnotatedActualTypeArguments()) print(a);
+                if (t instanceof AnnotatedArrayType a) print(a.getAnnotatedGenericComponentType());
+                if (t instanceof AnnotatedWildcardType w)
+                    for (var a : w.getAnnotatedUpperBounds()) print(a);
+            }
+            public static void main(String[] args) throws Exception {
+                var c = Model.class;
+                var t = c.getTypeParameters()[0];
+                System.out.print(t.getAnnotation(Tag.class).value() + " ");
+                print(t.getAnnotatedBounds()[0]);
+                print(c.getAnnotatedSuperclass());
+                print(c.getAnnotatedInterfaces()[0]);
+                print(c.getDeclaredField("bytes").getAnnotatedType());
+                print(c.getDeclaredField("field").getAnnotatedType());
+                var m = c.getDeclaredMethod("get", java.util.List.class, String[][].class);
+                var u = m.getTypeParameters()[0];
+                System.out.print(u.getAnnotation(Tag.class).value() + " ");
+                print(u.getAnnotatedBounds()[0]);
+                print(m.getAnnotatedReturnType());
+                for (var a : m.getAnnotatedParameterTypes()) print(a);
+                print(m.getAnnotatedExceptionTypes()[0]);
+            }
+        }"#,
+    )
+    .unwrap();
+    for (name, mut compiler) in [
+        ("javac", jdk("javac")),
+        ("ravac", Command::new(env!("CARGO_BIN_EXE_ravac"))),
+    ] {
+        let out = w.0.join(name);
+        fs::create_dir(&out).unwrap();
+        success(compiler.arg("-d").arg(&out).arg(&model).arg(&tag));
+        success(
+            jdk("javac")
+                .arg("-cp")
+                .arg(&out)
+                .arg("-d")
+                .arg(&out)
+                .arg(&probe),
+        );
+        let result = success(
+            jdk("java")
+                .args(["-Xverify:all", "-cp"])
+                .arg(&out)
+                .arg("Probe"),
+        );
+        assert_eq!(
+            result.stdout, b"1 2 3 4 5 6 7 9 8 10 11 12 13 15 14 16 ",
+            "{name}"
+        );
+    }
+}

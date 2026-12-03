@@ -1,0 +1,176 @@
+use super::*;
+
+impl Parser<'_> {
+    pub(super) fn type_parameters(
+        &mut self,
+        method: bool,
+        annotations: &mut Vec<Annotation>,
+    ) -> Result<String> {
+        if !self.take("<") {
+            return Ok(String::new());
+        }
+        let mut signature = String::from("<");
+        let mut names = HashSet::new();
+        loop {
+            let index = u8::try_from(names.len()).map_err(|_| "too many type parameters")?;
+            annotations.extend(self.type_annotations(TypeTarget::Parameter { method, index })?);
+            let name = self.name()?;
+            if !names.insert(name.clone()) {
+                return Err(format!("duplicate type variable {name}"));
+            }
+            self.type_variables
+                .insert(name.clone(), "java/lang/Object".into());
+            let mut bound_annotations = vec![];
+            let bound = if self.take("extends") {
+                self.declared_type(&mut bound_annotations, TypeTarget::Declared)?
+            } else {
+                Type::Object("java/lang/Object".into())
+            };
+            let (Type::Object(raw) | Type::Parameterized(raw, _)) = &bound else {
+                return Err("unsupported type variable bound".into());
+            };
+            self.type_variables.insert(name.clone(), raw.clone());
+            signature.push_str(&name);
+            signature.push(':');
+            let interface = (self.lookup)(raw)?.is_some_and(|flags| flags & INTERFACE != 0);
+            for a in &mut bound_annotations {
+                a.type_use.as_mut().unwrap().target = TypeTarget::Bound {
+                    method,
+                    index,
+                    bound: u8::from(interface),
+                };
+            }
+            annotations.extend(bound_annotations);
+            if interface {
+                signature.push(':');
+            }
+            signature.push_str(&bound.signature());
+            if self.take(">") {
+                break;
+            }
+            self.need(",")?;
+        }
+        signature.push('>');
+        Ok(signature)
+    }
+
+    fn type_annotations(&mut self, target: TypeTarget) -> Result<Vec<Annotation>> {
+        let mut items = self.annotations()?;
+        for a in &mut items {
+            a.type_use = Some(TypeUse {
+                target,
+                path: vec![],
+            });
+        }
+        Ok(items)
+    }
+
+    pub(super) fn declared_type(
+        &mut self,
+        out: &mut Vec<Annotation>,
+        target: TypeTarget,
+    ) -> Result<Type> {
+        let mut annotations = self.type_annotations(target)?;
+        let ty = self.declared_value_type(&mut annotations)?;
+        for a in &mut annotations {
+            a.type_use.as_mut().unwrap().target = target;
+        }
+        out.extend(annotations);
+        Ok(ty)
+    }
+
+    fn declared_value_type(&mut self, annotations: &mut Vec<Annotation>) -> Result<Type> {
+        let (base, args) = self.declared_prefix(annotations)?;
+        let (dimensions, _) = self.declared_dimensions(annotations, false)?;
+        finish_type(base, args, dimensions, &self.type_variables)
+    }
+
+    pub(super) fn declared_prefix(
+        &mut self,
+        annotations: &mut Vec<Annotation>,
+    ) -> Result<(String, Vec<Type>)> {
+        let base = self.type_base()?;
+        let args = if self.take("<") {
+            self.declared_arguments(annotations)?
+        } else {
+            vec![]
+        };
+        Ok((base, args))
+    }
+
+    pub(super) fn declared_arguments(&mut self, out: &mut Vec<Annotation>) -> Result<Vec<Type>> {
+        let mut args = vec![];
+        loop {
+            let mut annotations = self.type_annotations(TypeTarget::Declared)?;
+            let ty = if self.take("?") {
+                let extends = self.take("extends");
+                if extends || self.take("super") {
+                    let mut bound = vec![];
+                    let t = self.declared_type(&mut bound, TypeTarget::Declared)?;
+                    prepend(&mut bound, [2, 0], 1);
+                    annotations.extend(bound);
+                    if extends {
+                        Type::Extends(Box::new(t))
+                    } else {
+                        Type::Super(Box::new(t))
+                    }
+                } else {
+                    Type::Wildcard
+                }
+            } else {
+                self.declared_value_type(&mut annotations)?
+            };
+            if !ty.reference() {
+                return Err("generic arguments must be reference types".into());
+            }
+            if !annotations.is_empty() {
+                let index = u8::try_from(args.len())
+                    .map_err(|_| "type argument index exceeds JVM limit")?;
+                prepend(&mut annotations, [3, index], 1);
+                out.extend(annotations);
+            }
+            args.push(ty);
+            if self.take(">") {
+                return Ok(args);
+            }
+            self.need(",")?;
+        }
+    }
+
+    pub(super) fn declared_dimensions(
+        &mut self,
+        leaf: &mut Vec<Annotation>,
+        allow_varargs: bool,
+    ) -> Result<(usize, bool)> {
+        let mut depth = 0;
+        let mut dimensions = vec![];
+        let mut varargs = false;
+        while self.peek() == "[" || self.peek() == "@" || (allow_varargs && self.peek() == "...") {
+            let mut level = self.type_annotations(TypeTarget::Declared)?;
+            varargs = allow_varargs && self.take("...");
+            if !varargs {
+                self.need("[")?;
+                self.need("]")?;
+            }
+            prepend(&mut level, [0, 0], depth);
+            dimensions.extend(level);
+            depth += 1;
+            if varargs {
+                break;
+            }
+        }
+        prepend(leaf, [0, 0], depth);
+        leaf.extend(dimensions);
+        Ok((depth, varargs))
+    }
+}
+
+fn prepend(annotations: &mut [Annotation], step: [u8; 2], count: usize) {
+    for a in annotations {
+        a.type_use
+            .as_mut()
+            .unwrap()
+            .path
+            .splice(0..0, std::iter::repeat_n(step, count));
+    }
+}

@@ -8,10 +8,10 @@ impl Parser<'_> {
         if !self.take(")") {
             loop {
                 let mut annotations = self.annotations()?;
+                let ty = self.declared_type(&mut annotations, TypeTarget::Declared)?;
                 for a in &mut annotations {
                     a.from_component = true;
                 }
-                let ty = self.ty()?;
                 let name = self.name()?;
                 if !names.insert(name.clone()) {
                     return Err(format!("duplicate record component {name}"));

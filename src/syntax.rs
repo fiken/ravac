@@ -1,11 +1,14 @@
 mod annotations;
+mod declared_types;
 mod enums;
 mod numbers;
 mod records;
 mod strings;
 mod switches;
 pub(crate) mod unicode;
-use crate::annotation::{Annotation, Definition, Element, ElementDefault, Value};
+use crate::annotation::{
+    Annotation, Definition, Element, ElementDefault, TypeTarget, TypeUse, Value,
+};
 use std::collections::{HashMap, HashSet};
 
 pub type Result<T> = std::result::Result<T, String>;
@@ -599,7 +602,7 @@ impl<'a> Source<'a> {
 
     pub fn declarations(&self) -> Vec<(String, u16)> {
         let mut declarations = Vec::new();
-        let mut scopes: Vec<Option<String>> = Vec::new();
+        let mut scopes: Vec<Option<(String, bool)>> = Vec::new();
         let mut pending = None;
         let mut parens = 0usize;
         let mut flags = 0;
@@ -632,7 +635,12 @@ impl<'a> Source<'a> {
                         && identifier(simple)
                     {
                         let binary = match scopes.last() {
-                            Some(Some(owner)) => format!("{owner}${simple}"),
+                            Some(Some((owner, interface))) => {
+                                if *interface {
+                                    flags |= PUBLIC;
+                                }
+                                format!("{owner}${simple}")
+                            }
                             _ => format!("{package}{simple}"),
                         };
                         declarations.push((
@@ -647,7 +655,7 @@ impl<'a> Source<'a> {
                                     _ => 0,
                                 },
                         ));
-                        pending = Some(binary);
+                        pending = Some((binary, word == "interface"));
                     }
                 }
                 _ => {}
@@ -738,43 +746,7 @@ impl<'a> Parser<'a> {
         self.pos += 1;
         Ok(name.into())
     }
-    fn type_parameters(&mut self) -> Result<String> {
-        if !self.take("<") {
-            return Ok(String::new());
-        }
-        let mut signature = String::from("<");
-        let mut names = HashSet::new();
-        loop {
-            let name = self.name()?;
-            if !names.insert(name.clone()) {
-                return Err(format!("duplicate type variable {name}"));
-            }
-            self.type_variables
-                .insert(name.clone(), "java/lang/Object".into());
-            let bound = if self.take("extends") {
-                self.ty()?
-            } else {
-                Type::Object("java/lang/Object".into())
-            };
-            let (Type::Object(raw) | Type::Parameterized(raw, _)) = &bound else {
-                return Err("unsupported type variable bound".into());
-            };
-            self.type_variables.insert(name.clone(), raw.clone());
-            signature.push_str(&name);
-            signature.push(':');
-            if (self.lookup)(raw)?.is_some_and(|flags| flags & INTERFACE != 0) {
-                signature.push(':');
-            }
-            signature.push_str(&bound.signature());
-            if self.take(">") {
-                break;
-            }
-            self.need(",")?;
-        }
-        signature.push('>');
-        Ok(signature)
-    }
-    fn type_prefix(&mut self) -> Result<(String, Vec<Type>)> {
+    fn type_base(&mut self) -> Result<String> {
         let primitive = match self.peek() {
             "int" => "I",
             "byte" => "B",
@@ -788,12 +760,15 @@ impl<'a> Parser<'a> {
         };
         if !primitive.is_empty() {
             self.pos += 1;
-            return Ok((primitive.into(), vec![]));
+            return Ok(primitive.into());
         }
         if self.type_variables.contains_key(self.peek()) {
-            return Ok((format!("T{};", self.name()?), vec![]));
+            return Ok(format!("T{};", self.name()?));
         }
-        let descriptor = format!("L{};", self.type_name()?);
+        Ok(format!("L{};", self.type_name()?))
+    }
+    fn type_prefix(&mut self) -> Result<(String, Vec<Type>)> {
+        let descriptor = self.type_base()?;
         let args = if self.take("<") {
             self.type_arguments()?
         } else {
@@ -802,27 +777,10 @@ impl<'a> Parser<'a> {
         Ok((descriptor, args))
     }
     fn type_arguments(&mut self) -> Result<Vec<Type>> {
-        let mut args = vec![];
-        loop {
-            let ty = if self.take("?") {
-                if self.take("extends") {
-                    Type::Extends(Box::new(self.ty()?))
-                } else if self.take("super") {
-                    Type::Super(Box::new(self.ty()?))
-                } else {
-                    Type::Wildcard
-                }
-            } else {
-                self.ty()?
-            };
-            if !ty.reference() {
-                return Err("generic arguments must be reference types".into());
-            }
-            args.push(ty);
-            if self.take(">") {
-                break;
-            }
-            self.need(",")?;
+        let mut annotations = vec![];
+        let args = self.declared_arguments(&mut annotations)?;
+        if !annotations.is_empty() {
+            return Err("type annotations in this expression are unsupported".into());
         }
         Ok(args)
     }
@@ -976,7 +934,7 @@ impl<'a> Parser<'a> {
         &mut self,
         owner: Option<&str>,
         mut flags: u16,
-        annotations: Vec<Annotation>,
+        mut annotations: Vec<Annotation>,
     ) -> Result<Class> {
         let definition = if self.annotation_declaration() {
             self.pos += 1;
@@ -1018,7 +976,7 @@ impl<'a> Parser<'a> {
         if definition.is_some() && self.peek() == "<" {
             return Err("annotation types cannot be generic".into());
         }
-        let class_formals = self.type_parameters()?;
+        let class_formals = self.type_parameters(false, &mut annotations)?;
         let components = if is_record {
             Some(self.record_components()?)
         } else {
@@ -1029,7 +987,7 @@ impl<'a> Parser<'a> {
         } else if is_enum {
             Type::Object("java/lang/Enum".into())
         } else if !is_interface && self.take("extends") {
-            self.ty()?
+            self.declared_type(&mut annotations, TypeTarget::Supertype(u16::MAX))?
         } else {
             Type::Object("java/lang/Object".into())
         };
@@ -1049,7 +1007,8 @@ impl<'a> Parser<'a> {
             "implements"
         }) {
             loop {
-                let ty = self.ty()?;
+                let index = u16::try_from(interfaces.len()).map_err(|_| "too many interfaces")?;
+                let ty = self.declared_type(&mut annotations, TypeTarget::Supertype(index))?;
                 let name = class_name(&ty)?;
                 if interfaces.contains(&name) {
                     return Err(format!("duplicate interface {name}"));
@@ -1185,7 +1144,7 @@ impl<'a> Parser<'a> {
             if flags & STATIC != 0 {
                 self.type_variables.clear();
             }
-            let formals = self.type_parameters()?;
+            let formals = self.type_parameters(true, &mut annotations)?;
             if !formals.is_empty() {
                 annotations.extend(self.annotations()?);
             }
@@ -1209,7 +1168,7 @@ impl<'a> Parser<'a> {
                     annotation_signature = signature;
                     ty
                 } else {
-                    self.ty()?
+                    self.declared_type(&mut annotations, TypeTarget::Declared)?
                 };
                 (ty, self.name()?)
             };
@@ -1283,26 +1242,22 @@ impl<'a> Parser<'a> {
                     let mut modifiers = self.annotations()?;
                     let is_final = self.take("final");
                     modifiers.extend(self.annotations()?);
-                    parameter_annotations.push(modifiers);
-                    let (base, args) = self.type_prefix()?;
-                    let dims = self.dimensions()?;
-                    let varargs = self.take("...");
+                    let mut positioned = vec![];
+                    let (base, args) = self.declared_prefix(&mut positioned)?;
+                    let (dims, varargs) = self.declared_dimensions(&mut positioned, true)?;
                     let name = self.name()?;
                     if is_final {
                         final_params.insert(name.clone());
                     }
-                    let after_name = self.dimensions()?;
+                    let (after_name, _) = self.declared_dimensions(&mut positioned, false)?;
+                    modifiers.extend(positioned);
+                    parameter_annotations.push(modifiers);
                     if varargs && after_name != 0 {
                         return Err("array brackets after varargs parameter".into());
                     }
                     params.push((
                         name,
-                        finish_type(
-                            base,
-                            args,
-                            dims + after_name + usize::from(varargs),
-                            &self.type_variables,
-                        )?,
+                        finish_type(base, args, dims + after_name, &self.type_variables)?,
                     ));
                     if varargs {
                         flags |= VARARGS;
@@ -1320,7 +1275,10 @@ impl<'a> Parser<'a> {
             let mut generic_throws = false;
             if self.take("throws") {
                 loop {
-                    let exception = self.ty()?;
+                    let index = u16::try_from(exceptions.len())
+                        .map_err(|_| "too many declared exceptions")?;
+                    let exception =
+                        self.declared_type(&mut annotations, TypeTarget::Throws(index))?;
                     thrown_signature.push('^');
                     thrown_signature.push_str(&exception.signature());
                     match exception {

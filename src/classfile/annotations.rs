@@ -1,5 +1,5 @@
 use super::{Pool, attribute, count, u2};
-use crate::annotation::{Annotation, ElementDefault, Retention, Value};
+use crate::annotation::{Annotation, ElementDefault, Retention, TypeTarget, TypeUse, Value};
 use crate::classpath::Classes;
 use crate::syntax::Result;
 
@@ -29,6 +29,35 @@ fn list(out: &mut Vec<u8>, entries: Vec<Vec<u8>>) -> Result<()> {
     Ok(())
 }
 
+fn type_location(position: &TypeUse, site: Site<'_>) -> Result<Vec<u8>> {
+    let mut out = match position.target {
+        TypeTarget::Declared => match site {
+            Site::Field(_) | Site::Component(_) => vec![0x13],
+            Site::Method(_) => vec![0x14],
+            Site::Parameter(i, _) => vec![0x16, i],
+            Site::Class => return Err("missing supertype annotation index".into()),
+        },
+        TypeTarget::Supertype(index) | TypeTarget::Throws(index) => {
+            let tag = if matches!(position.target, TypeTarget::Throws(_)) {
+                0x17
+            } else {
+                0x10
+            };
+            let [hi, lo] = index.to_be_bytes();
+            vec![tag, hi, lo]
+        }
+        TypeTarget::Parameter { method, index } => vec![u8::from(method), index],
+        TypeTarget::Bound {
+            method,
+            index,
+            bound,
+        } => vec![if method { 0x12 } else { 0x11 }, index, bound],
+    };
+    out.push(u8::try_from(position.path.len()).map_err(|_| "type annotation path too deep")?);
+    out.extend(position.path.iter().flatten());
+    Ok(out)
+}
+
 fn collect(
     annotations: &[Annotation],
     site: Site<'_>,
@@ -51,12 +80,28 @@ fn collect(
             &mut *pool
         };
         encode_one(a, value_pool, classes, &mut bytes)?;
+        let targets = def.targets.as_ref();
+        if let Some(position) = &a.type_use {
+            let parameter = matches!(position.target, TypeTarget::Parameter { .. });
+            if !targets.is_some_and(|set| {
+                set.contains("TYPE_USE") || (parameter && set.contains("TYPE_PARAMETER"))
+            }) {
+                return Err(format!("@{} does not apply at this type position", a.name));
+            }
+            if retention != Retention::Source {
+                let mut encoded = type_location(position, site)?;
+                encoded.extend(bytes);
+                groups[usize::from(retention == Retention::Runtime)]
+                    .types
+                    .push(encoded);
+            }
+            continue;
+        }
         let group = match retention {
             Retention::Source => continue,
             Retention::Class => &mut groups[0],
             Retention::Runtime => &mut groups[1],
         };
-        let targets = def.targets.as_ref();
         let (declaration, ty, mut path) = match site {
             Site::Class => {
                 group.declarations.push(bytes);

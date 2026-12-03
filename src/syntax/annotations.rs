@@ -28,6 +28,7 @@ impl Parser<'_> {
             }
         }
         Ok(Annotation {
+            type_use: None,
             from_component: false,
             name: self.qualified(&name)?,
             values,

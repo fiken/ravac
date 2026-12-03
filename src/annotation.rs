@@ -2,9 +2,33 @@ use std::collections::HashMap;
 
 #[derive(Clone)]
 pub struct Annotation {
+    pub type_use: Option<TypeUse>,
     pub from_component: bool,
     pub name: String,
     pub values: Vec<(String, Value)>,
+}
+
+#[derive(Clone, Default)]
+pub struct TypeUse {
+    pub target: TypeTarget,
+    pub path: Vec<[u8; 2]>,
+}
+
+#[derive(Clone, Copy, Default)]
+pub enum TypeTarget {
+    #[default]
+    Declared,
+    Supertype(u16),
+    Parameter {
+        method: bool,
+        index: u8,
+    },
+    Bound {
+        method: bool,
+        index: u8,
+        bound: u8,
+    },
+    Throws(u16),
 }
 
 #[derive(Clone)]
