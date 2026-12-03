@@ -1,0 +1,214 @@
+use crate::annotation::{Annotation, Value};
+use crate::classpath::Classes;
+use crate::diagnostics::TypePrinter;
+use crate::syntax::Type;
+use crate::syntax::unicode::Translated;
+use std::collections::{BTreeSet, HashSet};
+use std::ops::Range;
+use std::path::PathBuf;
+
+#[derive(Default)]
+pub(crate) struct Lint {
+    pub unchecked: bool,
+    pub werror: bool,
+    pub warning_count: usize,
+}
+
+pub(crate) struct Warning {
+    pub offset: usize,
+    pub kind: Unchecked,
+}
+
+pub(crate) enum Unchecked {
+    Cast(Type, Type),
+    Assignment(Type, Type),
+    Varargs(Type),
+    Array(Type),
+    RawCall {
+        name: String,
+        owner: String,
+        formals: String,
+        params: Vec<Type>,
+    },
+}
+
+#[derive(Default)]
+pub(crate) struct SourceWarnings {
+    pub events: Vec<Warning>,
+    pub suppressed: Vec<Range<usize>>,
+}
+
+impl SourceWarnings {
+    pub fn scope(&mut self, annotations: &[Annotation], span: Range<usize>) {
+        if annotations.iter().any(|a| {
+            a.name == "java/lang/SuppressWarnings"
+                && a.values
+                    .iter()
+                    .any(|(key, value)| key == "value" && suppresses(value))
+        }) {
+            self.suppressed.push(span);
+        }
+    }
+}
+
+fn suppresses(value: &Value) -> bool {
+    match value {
+        Value::String(word) => word == "unchecked",
+        Value::Array(values) => values.iter().any(suppresses),
+        _ => false,
+    }
+}
+
+impl Unchecked {
+    fn message(&self, classes: &Classes<'_>, raw: bool) -> String {
+        let mut printer = TypePrinter::new(classes);
+        let (source, target, key, label) = match self {
+            Self::Array(ty) => {
+                let ty = printer.print(ty);
+                return if raw {
+                    format!("compiler.warn.unchecked.generic.array.creation: {ty}")
+                } else {
+                    format!(
+                        "warning: unchecked generic array creation for varargs parameter of type {ty}"
+                    )
+                };
+            }
+            Self::RawCall {
+                name,
+                owner,
+                formals,
+                params,
+            } => {
+                let owner = classes.qualified_name(owner);
+                let params = params
+                    .iter()
+                    .map(|t| printer.print(t))
+                    .collect::<Vec<_>>()
+                    .join(",");
+                return if raw {
+                    format!(
+                        "compiler.warn.unchecked.call.mbr.of.raw.type: {formals}{name}({params}), {owner}"
+                    )
+                } else {
+                    format!(
+                        "warning: unchecked call to {formals}{name}({params}) as a member of raw type {owner}"
+                    )
+                };
+            }
+            Self::Varargs(ty) => {
+                let ty = printer.print(ty);
+                return if raw {
+                    format!("compiler.warn.unchecked.varargs.non.reifiable.type: {ty}")
+                } else {
+                    format!("warning: possible heap pollution from parameterized vararg type {ty}")
+                };
+            }
+            Self::Cast(source, target) => (source, target, "unchecked.cast.to.type", "cast"),
+            Self::Assignment(source, target) => (source, target, "unchecked.assign", "conversion"),
+        };
+        let from = printer.print(source);
+        let to = printer.print(target);
+        if raw {
+            format!("compiler.warn.prob.found.req: (compiler.misc.{key}), {from}, {to}")
+        } else {
+            format!("warning: unchecked {label} from {from} to {to}")
+        }
+    }
+}
+
+pub(crate) type Located = (usize, usize, String);
+
+#[derive(Default)]
+pub(crate) struct Report {
+    pub warnings: Vec<Located>,
+    pub notes: Vec<String>,
+}
+
+impl Lint {
+    pub fn report(
+        &self,
+        sources: &mut [SourceWarnings],
+        paths: &[PathBuf],
+        texts: &[Translated],
+        classes: &Classes<'_>,
+        raw: bool,
+    ) -> Report {
+        let mut result = Report::default();
+        let mut files = BTreeSet::new();
+        let mut seen = HashSet::new();
+        for (i, source) in sources.iter_mut().enumerate() {
+            if self.unchecked {
+                source.events.sort_by_key(|e| e.offset);
+            }
+            for event in &source.events {
+                if source
+                    .suppressed
+                    .iter()
+                    .any(|span| span.contains(&event.offset))
+                {
+                    continue;
+                }
+                files.insert(i);
+                if self.unchecked {
+                    let path = &paths[i];
+                    let name = if raw {
+                        path.file_name().unwrap_or_default()
+                    } else {
+                        path.as_os_str()
+                    };
+                    let (line, col) = texts[i].position(event.offset);
+                    let message = event.kind.message(classes, raw);
+                    if seen.insert((i, event.offset, message.clone())) {
+                        result.warnings.push((
+                            i,
+                            event.offset,
+                            format!("{}:{line}:{col}: {message}", name.to_string_lossy()),
+                        ));
+                    }
+                }
+            }
+        }
+        if !self.unchecked && !files.is_empty() {
+            let note = match (files.len(), raw) {
+                (1, true) => format!(
+                    "- compiler.note.unchecked.filename: {}",
+                    paths[*files.first().unwrap()]
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                ),
+                (1, false) => format!(
+                    "Note: {} uses unchecked or unsafe operations.",
+                    paths[*files.first().unwrap()].display()
+                ),
+                (_, true) => "- compiler.note.unchecked.plural".into(),
+                (_, false) => "Note: Some input files use unchecked or unsafe operations.".into(),
+            };
+            result.notes.push(note);
+            result.notes.push(
+                if raw {
+                    "- compiler.note.unchecked.recompile"
+                } else {
+                    "Note: Recompile with -Xlint:unchecked for details."
+                }
+                .into(),
+            );
+        }
+        result
+    }
+}
+
+pub(crate) fn count_warnings(count: usize) {
+    if count > 0 {
+        eprintln!("{count} warning{}", if count == 1 { "" } else { "s" });
+    }
+}
+
+pub(crate) fn warnings_error(raw: bool) {
+    if raw {
+        eprintln!("- compiler.err.warnings.and.werror");
+    } else {
+        eprintln!("error: warnings found and -Werror specified");
+    }
+    eprintln!("1 error");
+}

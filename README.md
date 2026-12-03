@@ -14,6 +14,8 @@ Med `JAVA_HOME` satt velger `--release 17` til `--release 21` klassefilversjon o
 
 Ravac inkluderer kildefilnavn og linjenumre som standard. Bruk `-g` for lokale variabler og generiske signaturer, `-g:vars,lines,source` for å velge opplysninger, eller `-g:none` for å slå dem av.
 
+Med `-Xlint:unchecked` viser ravac kildeposisjoner for blant annet ukontrollerte typekonverteringer, kall på råtyper og generiske varargs. `@SuppressWarnings("unchecked")` demper dem i deklarasjonen. `-Werror` gjør advarsler til kompileringsfeil.
+
 Bruk `-parameters` når rammeverk leser parameternavn via refleksjon.
 
 ## Språkstøtte

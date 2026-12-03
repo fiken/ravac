@@ -218,12 +218,27 @@ fn reference_cast(classes: &Classes<'_>, source: &Type, target: &Type) -> Result
     if let Type::Variable(_, upper) = target {
         return reference_cast(classes, source, &generics::upper_bound(upper, target));
     }
-    if let (
-        Type::Object(left) | Type::Parameterized(left, _),
-        Type::Object(right) | Type::Parameterized(right, _),
-    ) = (source, target)
-    {
-        if !hierarchy::may_share_subtype(classes, classes.get(left)?, classes.get(right)?)? {
+    if let Type::Intersection(bounds) = source {
+        for bound in bounds {
+            if !reference_cast(classes, bound, target)? {
+                return Ok(false);
+            }
+        }
+        return Ok(true);
+    }
+    if let (Type::Array(a), Type::Array(b)) = (source, target) {
+        return reference_cast(classes, a, b);
+    }
+    if matches!(
+        source,
+        Type::Object(_) | Type::Parameterized(..) | Type::Member(..)
+    ) && matches!(
+        target,
+        Type::Object(_) | Type::Parameterized(..) | Type::Member(..)
+    ) {
+        let left = source.class_name().unwrap();
+        let right = target.class_name().unwrap();
+        if !hierarchy::may_share_subtype(classes, classes.get(&left)?, classes.get(&right)?)? {
             return Ok(false);
         }
         return generics::compatible_cast_arguments(classes, source, target);
@@ -260,7 +275,7 @@ pub fn compile(
         inherited.push(object);
     }
     let mut bridges = HashSet::new();
-    let mut pool = Pool::default();
+    let mut pool = Pool::emitting();
     let mut methods = vec![];
     let mut delegates = HashMap::new();
     for field in &class.fields {
@@ -841,11 +856,12 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.method_reference(base, name, ty).map(|_| ty.clone())
             }
             Expr::Anonymous(name, args) => self.new_anonymous(name, args, Some(ty)),
-            Expr::Call(receiver, name, args, types) => self.target_call(
+            Expr::Call(receiver, name, args, types, offset) => self.target_call(
                 receiver.as_deref(),
                 name,
                 args,
                 types.as_deref(),
+                *offset,
                 CallContext::Target(ty),
             ),
             Expr::MemberNew(base, name, types, args) => {
@@ -1155,7 +1171,7 @@ impl<'a, 'p> Context<'a, 'p> {
             || self.imported_field_owner(name)?.is_some())
     }
     fn call(&mut self, receiver: Option<&Expr>, name: &str, args: &[Expr]) -> Result<Type> {
-        self.target_call(receiver, name, args, None, CallContext::Infer)
+        self.target_call(receiver, name, args, None, None, CallContext::Infer)
     }
     fn branch_parameter_types(
         &self,
@@ -1207,8 +1223,15 @@ impl<'a, 'p> Context<'a, 'p> {
     }
 
     fn invocation_expr(&mut self, expr: &Expr, context: CallContext) -> Result<Type> {
-        if let Expr::Call(receiver, name, args, types) = expr {
-            self.target_call(receiver.as_deref(), name, args, types.as_deref(), context)
+        if let Expr::Call(receiver, name, args, types, offset) = expr {
+            self.target_call(
+                receiver.as_deref(),
+                name,
+                args,
+                types.as_deref(),
+                *offset,
+                context,
+            )
         } else {
             self.expr(expr)
         }
@@ -1220,6 +1243,7 @@ impl<'a, 'p> Context<'a, 'p> {
         name: &str,
         args: &[Expr],
         types: Option<&InvocationTypes>,
+        offset: Option<usize>,
         context: CallContext,
     ) -> Result<Type> {
         if types.is_none()
@@ -1431,6 +1455,11 @@ impl<'a, 'p> Context<'a, 'p> {
             args,
             context,
         )?;
+        if self.pool.emitting
+            && let Some(offset) = offset
+        {
+            call.report_warnings(self.classes, offset);
+        }
         let method = call.method;
         let owner = method.qualifier;
         let result = if method.name == "getClass"
@@ -1860,6 +1889,16 @@ impl<'a, 'p> Context<'a, 'p> {
                     }
                     return Err(format!("invalid cast from {actual:?} to {ty:?}"));
                 }
+                if self.pool.emitting && conversions::unchecked_cast(self.classes, &actual, ty)? {
+                    let from = generics::capture_conversion(self.classes, actual, value);
+                    self.classes
+                        .warnings
+                        .borrow_mut()
+                        .push(crate::lint::Warning {
+                            offset: *offset,
+                            kind: crate::lint::Unchecked::Cast(from, ty.clone()),
+                        });
+                }
                 self.code.indexed(0xc0, self.pool.class(&name), 0);
                 Ok(ty.clone())
             }
@@ -1921,11 +1960,12 @@ impl<'a, 'p> Context<'a, 'p> {
             Expr::New(owner, args, diamond, annotations) => {
                 self.new_object(owner, args, diamond.then_some(&Type::Wildcard), annotations)
             }
-            Expr::Call(receiver, name, args, types) => self.target_call(
+            Expr::Call(receiver, name, args, types, offset) => self.target_call(
                 receiver.as_deref(),
                 name,
                 args,
                 types.as_deref(),
+                *offset,
                 CallContext::Infer,
             ),
             Expr::Lambda(_) | Expr::MethodReference(..) | Expr::ArrayConstructor(_) => {

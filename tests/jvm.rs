@@ -8419,3 +8419,76 @@ fn debug_options_control_stack_traces_and_variable_tables() {
         assert_eq!(traces[0], traces[1]);
     }
 }
+
+#[test]
+fn unchecked_diagnostics_and_werror_match_javac() {
+    let w = Workspace::new("unchecked-lint");
+    let settings = success(jdk("java").args(["-XshowSettings:properties", "-version"]));
+    let settings = String::from_utf8(settings.stderr).unwrap();
+    let home = settings
+        .lines()
+        .find_map(|s| s.trim().strip_prefix("java.home = "))
+        .unwrap();
+    fs::write(
+        w.0.join("Example.java"),
+        r#"import java.util.List;
+class Example {
+    static <T> void collect(T... items) {}
+    void work(List raw, Object value) {
+        List<String> assigned = raw;
+        raw.add(value);
+        @SuppressWarnings({"unchecked"}) List<String> ignored = (List<String>) value;
+        List<String> cast = (List<String>) value;
+        collect(cast, assigned);
+    }
+    @SuppressWarnings("unchecked")
+    void quiet(List raw) { raw.add("ok"); }
+}"#,
+    )
+    .unwrap();
+    for (flags, expected_success) in [
+        (vec!["-Werror"], true),
+        (vec!["-Xlint:unchecked"], true),
+        (vec!["-Xlint:-unchecked", "-Werror"], true),
+        (vec!["-Xlint:unchecked", "-Werror"], false),
+        (
+            vec!["-Xlint:unchecked", "-Xlint:-unchecked", "-Werror"],
+            false,
+        ),
+    ] {
+        let mut expected = None;
+        for (name, mut compiler) in [
+            ("jdk", jdk("javac")),
+            ("ravac", Command::new(env!("CARGO_BIN_EXE_ravac"))),
+        ] {
+            let out = w.0.join(name);
+            fs::create_dir_all(&out).unwrap();
+            let class = out.join("Example.class");
+            fs::write(&class, b"previous").unwrap();
+            let result = compiler
+                .current_dir(&w.0)
+                .env("JAVA_HOME", home)
+                .args(["-XDrawDiagnostics", "-d", name])
+                .args(&flags)
+                .arg("Example.java")
+                .output()
+                .unwrap();
+            assert_eq!(
+                result.status.success(),
+                expected_success,
+                "{flags:?} {}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+            assert_eq!(fs::read(class).unwrap() != b"previous", expected_success);
+            if let Some(reference) = expected.as_deref() {
+                assert_eq!(
+                    String::from_utf8_lossy(&result.stderr),
+                    reference,
+                    "{flags:?}"
+                );
+            } else {
+                expected = Some(String::from_utf8(result.stderr).unwrap());
+            }
+        }
+    }
+}

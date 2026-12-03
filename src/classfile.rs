@@ -44,6 +44,7 @@ enum Constant {
 
 #[derive(Default)]
 pub struct Pool {
+    pub emitting: bool,
     items: Vec<Constant>,
     lambda_count: usize,
     synthetic_methods: Vec<(crate::syntax::Method, Option<Code>)>,
@@ -52,6 +53,12 @@ pub struct Pool {
 }
 
 impl Pool {
+    pub fn emitting() -> Self {
+        Self {
+            emitting: true,
+            ..Self::default()
+        }
+    }
     pub fn lambda_name(&mut self, class: &Class) -> String {
         loop {
             let name = format!("lambda${}", self.lambda_count);

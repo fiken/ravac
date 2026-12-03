@@ -44,6 +44,34 @@ pub(super) fn unchecked_conversion(classes: &Classes<'_>, from: &Type, to: &Type
     }
 }
 
+pub(super) fn unchecked_cast(classes: &Classes<'_>, from: &Type, to: &Type) -> Result<bool> {
+    if to.reifiable() || assignable(classes, from, to)? {
+        return Ok(false);
+    }
+    match (from, to) {
+        (Type::Array(from), Type::Array(to)) => unchecked_cast(classes, from, to),
+        (Type::Variable(_, bound), _) => {
+            unchecked_cast(classes, &generics::upper_bound(bound, from), to)
+        }
+        (Type::Capture(c), _) => unchecked_cast(classes, &c.upper, to),
+        (Type::Intersection(bounds), _) => {
+            for bound in bounds {
+                if !unchecked_cast(classes, bound, to)? {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        }
+        (_, Type::Parameterized(..) | Type::Member(..)) => {
+            if let Some(inferred) = generics::narrowing_type(classes, to, from)? {
+                return Ok(!assignable(classes, &inferred, to)?);
+            }
+            Ok(true)
+        }
+        _ => Ok(true),
+    }
+}
+
 impl Context<'_, '_> {
     fn int_constant_fits(&self, expr: &Expr, ty: &Type) -> Result<bool> {
         if !matches!(ty, Type::Byte | Type::Short | Type::Char) {
@@ -142,6 +170,20 @@ impl Context<'_, '_> {
             if self.int_constant_fits(expr, narrow)? {
                 return self.convert(narrow, to);
             }
+        }
+        if self.pool.emitting
+            && let Some(offset) = offset
+            && !to.reifiable()
+            && unchecked_conversion(self.classes, from, to)?
+            && !assignable(self.classes, from, to)?
+        {
+            self.classes
+                .warnings
+                .borrow_mut()
+                .push(crate::lint::Warning {
+                    offset,
+                    kind: crate::lint::Unchecked::Assignment(from.clone(), to.clone()),
+                });
         }
         self.convert_at(from, to, offset)
     }

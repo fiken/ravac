@@ -349,6 +349,10 @@ impl Libraries {
         self.modules.get().unwrap().check_package(package)
     }
 
+    pub fn module_warnings(&self) -> impl Iterator<Item = &String> {
+        self.modules.get().into_iter().flat_map(|m| &m.warnings)
+    }
+
     pub fn take_sources(&self) -> Vec<(PathBuf, String)> {
         std::mem::take(&mut self.path.borrow_mut().sources.pending)
     }
@@ -359,6 +363,7 @@ impl Libraries {
 }
 
 pub struct Classes<'a> {
+    pub warnings: RefCell<Vec<crate::lint::Warning>>,
     libraries: &'a Libraries,
     headers: HashMap<String, SourceHeader>,
     local_parents: FrozenMap<String, Box<[String]>>,
@@ -377,6 +382,7 @@ impl<'a> Classes<'a> {
     pub fn new(libraries: &'a Libraries) -> Self {
         Self {
             libraries,
+            warnings: Default::default(),
             headers: HashMap::new(),
             local_parents: FrozenMap::new(),
             source: HashMap::new(),
@@ -840,6 +846,10 @@ fn method_types(desc: &str) -> Option<(Vec<(String, Type)>, Type)> {
 
 fn skip_annotation(r: &mut Reader<'_>) -> Result<()> {
     r.u2()?;
+    skip_annotation_values(r)
+}
+
+fn skip_annotation_values(r: &mut Reader<'_>) -> Result<()> {
     for _ in 0..r.u2()? {
         r.u2()?;
         skip_element(r)?;
@@ -974,6 +984,7 @@ fn decode(bytes: &[u8], expected: &str) -> Result<Class> {
             let descriptor = text(&pool, r.u2()?)?;
             let mut binary_signature = None;
             let mut has_default = false;
+            let mut annotations = vec![];
             let mut constant = None;
             let mut exceptions = vec![];
             for _ in 0..r.u2()? {
@@ -986,6 +997,22 @@ fn decode(bytes: &[u8], expected: &str) -> Result<Class> {
                 }
                 if attr == "Signature" {
                     binary_signature = Some(text(&pool, Reader(data).u2()?)?.into_owned());
+                } else if is_method
+                    && flags & crate::syntax::VARARGS != 0
+                    && attr == "RuntimeVisibleAnnotations"
+                {
+                    let mut r = Reader(data);
+                    for _ in 0..r.u2()? {
+                        if text(&pool, r.u2()?)? == "Ljava/lang/SafeVarargs;" {
+                            annotations.push(crate::annotation::Annotation {
+                                name: "java/lang/SafeVarargs".into(),
+                                values: vec![],
+                                type_use: None,
+                                from_component: false,
+                            });
+                        }
+                        skip_annotation_values(&mut r)?;
+                    }
                 } else if is_method && attr == "Exceptions" {
                     let mut list = Reader(data);
                     for _ in 0..list.u2()? {
@@ -1024,7 +1051,7 @@ fn decode(bytes: &[u8], expected: &str) -> Result<Class> {
                     class.methods.push(Method {
                         source_span: None,
                         parameter_annotations: vec![],
-                        annotations: vec![],
+                        annotations,
                         binary_signature,
                         overrides: false,
                         exceptions,

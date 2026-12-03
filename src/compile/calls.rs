@@ -3,6 +3,7 @@ use super::*;
 #[derive(Clone)]
 pub(super) struct Candidate<'a> {
     method: &'a Method,
+    raw_receiver: bool,
     pub(super) fixed_parameters: bool,
     pub(super) inferred_exceptions: Option<Vec<String>>,
     pub(super) access_from: &'a Class,
@@ -23,6 +24,39 @@ pub(super) struct SelectedCall<'m, 'a> {
 }
 
 impl SelectedCall<'_, '_> {
+    pub(super) fn report_warnings(&self, classes: &Classes<'_>, offset: usize) {
+        use crate::lint::{Unchecked, Warning};
+        let method = self.method;
+        if method.raw_receiver
+            && let Some(sig) = &method.binary_signature
+            && let Some((formals, params)) = crate::signature::warning_parameters(sig)
+            && params.iter().any(|t| t.signature() != t.descriptor())
+        {
+            classes.warnings.borrow_mut().push(Warning {
+                offset,
+                kind: Unchecked::RawCall {
+                    owner: method.owner.name.clone(),
+                    name: method.name.clone(),
+                    formals,
+                    params,
+                },
+            });
+        }
+        if self.expand
+            && let Some(array) = method.params.last()
+            && !array.reifiable()
+            && !method
+                .annotations
+                .iter()
+                .any(|a| a.name == "java/lang/SafeVarargs")
+        {
+            classes.warnings.borrow_mut().push(Warning {
+                offset,
+                kind: Unchecked::Array(array.clone()),
+            });
+        }
+    }
+
     pub(super) fn emit_arguments(self, ctx: &mut Context<'_, '_>) -> Result<Vec<Type>> {
         ctx.emit_arguments(self.method, &self.actual, self.code, self.expand)?;
         Ok(self.actual)
@@ -31,6 +65,7 @@ impl SelectedCall<'_, '_> {
 
 impl Candidate<'_> {
     fn erase(&mut self) {
+        self.raw_receiver = true;
         self.params = self.declared_params();
         self.result = self.method.ret.erased();
         self.inferred_exceptions = None;
@@ -233,6 +268,7 @@ impl<'a> Context<'a, '_> {
                         continue;
                     }
                     let mut candidate = Candidate {
+                        raw_receiver: false,
                         boxed_target: None,
                         inference_target: None,
                         inferred_exceptions: generics::receiver_throws(
@@ -348,7 +384,7 @@ impl<'a> Context<'a, '_> {
     }
 
     fn needs_overload_target(&self, arg: &Expr) -> Result<bool> {
-        let Expr::Call(receiver, name, args, types) = arg else {
+        let Expr::Call(receiver, name, args, types, _) = arg else {
             return Ok(matches!(arg, Expr::New(_, _, true, _)));
         };
         if types.is_some() {

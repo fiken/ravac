@@ -205,3 +205,28 @@ impl ParameterResolver<'_, '_> {
         Some((self.enclosing)(current)?.erased())
     }
 }
+
+pub(crate) fn warning_parameters(signature: &str) -> Option<(String, Vec<Type>)> {
+    let (prefix, signature) = if let Some((vars, rest)) = formals(signature) {
+        (
+            format!(
+                "<{}>",
+                vars.iter().map(|(n, _)| *n).collect::<Vec<_>>().join(",")
+            ),
+            rest,
+        )
+    } else {
+        (String::new(), signature)
+    };
+    let mut rest = signature.strip_prefix('(')?;
+    let mut params = vec![];
+    while !rest.starts_with(')') {
+        params.push(read_type(&mut rest, &mut |name| {
+            Some(Type::Variable(
+                name.into(),
+                Box::new(Type::Object("java/lang/Object".into())),
+            ))
+        })?);
+    }
+    Some((prefix, params))
+}

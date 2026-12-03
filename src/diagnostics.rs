@@ -90,13 +90,20 @@ pub fn print_types(classes: &Classes<'_>, types: &[Type]) -> String {
         .join(",")
 }
 
-struct TypePrinter<'a> {
+pub(crate) struct TypePrinter<'a> {
     classes: &'a Classes<'a>,
     captures: Vec<&'a CapturedType>,
 }
 
 impl<'a> TypePrinter<'a> {
-    fn print(&mut self, ty: &'a Type) -> String {
+    pub fn new(classes: &'a Classes<'a>) -> Self {
+        Self {
+            classes,
+            captures: Vec::new(),
+        }
+    }
+
+    pub fn print(&mut self, ty: &'a Type) -> String {
         match ty {
             Type::Object(name) => self.classes.qualified_name(name),
             Type::Parameterized(name, args) => {

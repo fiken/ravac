@@ -88,6 +88,7 @@ impl Descriptor {
 
 #[derive(Default)]
 pub(crate) struct SystemModules {
+    pub warnings: BTreeSet<String>,
     hidden: HashMap<String, String>,
 }
 
@@ -177,16 +178,6 @@ impl SystemModules {
                 desc.exports.insert(package.replace('.', "/"));
             }
         }
-        if !warnings.is_empty() {
-            for msg in &warnings {
-                eprintln!("{msg}");
-            }
-            eprintln!(
-                "{} warning{}",
-                warnings.len(),
-                if warnings.len() == 1 { "" } else { "s" }
-            );
-        }
         let mut hidden = HashMap::new();
         for desc in descriptors.into_values() {
             let readable = resolved.contains(&desc.name);
@@ -196,7 +187,7 @@ impl SystemModules {
                 }
             }
         }
-        Ok(Self { hidden })
+        Ok(Self { hidden, warnings })
     }
 
     pub fn check_package(&self, package: &str) -> Result<()> {

@@ -866,6 +866,7 @@ pub enum Expr {
         String,
         Vec<Expr>,
         Option<Box<InvocationTypes>>,
+        Option<usize>,
     ),
     Neg(Box<Expr>),
     Plus(Box<Expr>),
@@ -898,7 +899,7 @@ impl Expr {
             | Self::Compare(..)
             | Self::And(..)
             | Self::Or(..) => true,
-            Self::Call(receiver, _, args, _) => {
+            Self::Call(receiver, _, args, ..) => {
                 receiver.as_deref().is_some_and(Self::branches) || args.iter().any(Self::branches)
             }
             Self::MemberNew(base, _, _, args) => base.branches() || args.iter().any(Self::branches),
@@ -1080,6 +1081,7 @@ fn tokens(source: &str) -> Result<Vec<(usize, &str)>> {
 }
 
 struct Parser<'a> {
+    warnings: crate::lint::SourceWarnings,
     release: u8,
     parameterized_context: bool,
     intersections: Vec<(usize, Vec<Type>)>,
@@ -1196,6 +1198,7 @@ impl<'a> Source<'a> {
 
     fn parser<'b>(&'b self, lookup: &'b Lookup<'b>, index_local: &'b dyn Fn(&Class)) -> Parser<'b> {
         Parser {
+            warnings: Default::default(),
             release: self.release,
             parameterized_context: false,
             intersections: vec![],
@@ -1247,12 +1250,14 @@ impl<'a> Source<'a> {
         lookup: &Lookup<'_>,
         index_local: &dyn Fn(&Class),
         intersections: &mut Vec<(usize, Vec<Type>)>,
+        warnings: &mut crate::lint::SourceWarnings,
         mut report: impl FnMut(usize, DeclarationError),
     ) -> Result<Vec<Class>> {
         let source = self.text;
         let mut parser = self.parser(lookup, index_local);
         let result = parser.compilation_unit();
         *intersections = parser.intersections;
+        *warnings = parser.warnings;
         for (offset, error) in parser
             .header_errors
             .into_iter()
@@ -1816,6 +1821,7 @@ impl<'a> Parser<'a> {
     }
 
     fn members(&mut self, mut class: Class, simple: &str) -> Result<Class> {
+        let class_start = self.words[self.pos].0;
         if class.local.is_some() || class.anonymous.is_some() {
             (self.index_local)(&class);
         }
@@ -2023,6 +2029,8 @@ impl<'a> Parser<'a> {
                     if !fields.insert(name.clone()) {
                         return Err(format!("duplicate field '{name}'"));
                     }
+                    self.warnings
+                        .scope(&field_annotations, name_offset..self.words[self.pos].0);
                     class.fields.push(Field {
                         binary_signature: None,
                         initializer,
@@ -2043,6 +2051,7 @@ impl<'a> Parser<'a> {
             if flags & (TRANSIENT | VOLATILE) != 0 {
                 return Err("field modifier on method".into());
             }
+            let mut vararg_site = None;
             let mut params = if compact {
                 let components = class.components.as_ref().unwrap();
                 if components.last().is_some_and(|c| c.varargs) {
@@ -2067,6 +2076,7 @@ impl<'a> Parser<'a> {
                     let mut positioned = vec![];
                     let parameter = self.declared_prefix(&mut positioned)?;
                     let (dims, varargs) = self.declared_dimensions(&mut positioned, true)?;
+                    let param_site = self.words[self.pos].0;
                     let name = self.name()?;
                     if is_final {
                         final_params.insert(name.clone());
@@ -2080,6 +2090,7 @@ impl<'a> Parser<'a> {
                     params.push((name, parameter.with_dimensions(dims + after_name)?));
                     if varargs {
                         flags |= VARARGS;
+                        vararg_site = Some(param_site);
                         self.need(")")?;
                         break;
                     }
@@ -2193,6 +2204,20 @@ impl<'a> Parser<'a> {
                 || ty.signature() != ty.descriptor()
                 || params.iter().any(|(_, t)| t.signature() != t.descriptor());
             let binary_signature = annotation_signature.or_else(|| generic.then_some(sig));
+            self.warnings
+                .scope(&annotations, name_offset..self.words[self.pos].0);
+            if let Some(offset) = vararg_site
+                && let Some((_, Type::Array(element))) = params.last()
+                && !element.reifiable()
+                && !annotations
+                    .iter()
+                    .any(|a| a.name == "java/lang/SafeVarargs")
+            {
+                self.warnings.events.push(crate::lint::Warning {
+                    offset,
+                    kind: crate::lint::Unchecked::Varargs((**element).clone()),
+                });
+            }
             class.methods.push(Method {
                 source_span: Some((body_start, self.words[self.pos - 1].0)),
                 parameter_annotations,
@@ -2244,6 +2269,7 @@ impl<'a> Parser<'a> {
                 "desiredAssertionStatus".into(),
                 vec![],
                 None,
+                None,
             );
             class.fields.push(Field {
                 binary_signature: None,
@@ -2285,6 +2311,8 @@ impl<'a> Parser<'a> {
             });
         }
         self.parameterized_context = enclosing_context;
+        self.warnings
+            .scope(&class.annotations, class_start..self.words[self.pos].0);
         self.generic_owners.pop();
         Ok(class)
     }
@@ -2293,17 +2321,31 @@ impl<'a> Parser<'a> {
         let scope = self.imports.local_types.len();
         let mut statements = vec![];
         while !self.take("}") {
-            let flags = match self.peek() {
-                "final" => FINAL,
-                "abstract" => ABSTRACT,
-                _ => 0,
+            let offset = self.words[self.pos].0;
+            let mut annotations = self.annotations()?;
+            let flags = if self.take("final") {
+                FINAL
+            } else if self.take("abstract") {
+                ABSTRACT
+            } else {
+                0
             };
-            let start = self.pos + usize::from(flags != 0);
-            let local_record = matches!(self.words.get(start..start + 3),
+            if flags != 0 {
+                annotations.extend(self.annotations()?);
+            }
+            let local_record = matches!(self.words.get(self.pos..self.pos + 3),
                 Some([(_, "record"), (_, name), (_, "(" | "<")]) if type_identifier(name));
-            if self.words[start].1 == "class" || local_record {
-                self.pos += usize::from(flags != 0);
-                self.local_class(flags)?;
+            if self.peek() == "class" || local_record {
+                self.local_class(flags, annotations)?;
+            } else if !annotations.is_empty() || flags != 0 {
+                if flags == ABSTRACT {
+                    return Err("abstract local variable".into());
+                }
+                let local = self
+                    .local_after_modifiers(annotations, flags == FINAL)?
+                    .ok_or("expected local variable")?;
+                statements.push(self.local_declarations(local, false)?.at(offset));
+                self.need(";")?;
             } else {
                 statements.push(self.statement()?);
             }
@@ -2311,7 +2353,7 @@ impl<'a> Parser<'a> {
         self.imports.local_types.truncate(scope);
         Ok(statements)
     }
-    fn local_class(&mut self, mut flags: u16) -> Result<()> {
+    fn local_class(&mut self, mut flags: u16, annotations: Vec<Annotation>) -> Result<()> {
         let simple = self.words[self.pos + 1].1.to_owned();
         let host = self
             .imports
@@ -2346,7 +2388,7 @@ impl<'a> Parser<'a> {
             self.type_variables.clear();
         }
         let enclosing_method = self.enclosing_method.take();
-        let mut class = self.type_header(Some(&host), Some(binary), flags, vec![])?;
+        let mut class = self.type_header(Some(&host), Some(binary), flags, annotations)?;
         class.member_name = None;
         class.local = Some(LocalClass {
             name: simple.clone(),
@@ -2594,6 +2636,13 @@ impl<'a> Parser<'a> {
         if readonly {
             annotations.extend(self.annotations()?);
         }
+        self.local_after_modifiers(annotations, readonly)
+    }
+    fn local_after_modifiers(
+        &mut self,
+        mut annotations: Vec<Annotation>,
+        readonly: bool,
+    ) -> Result<Option<LocalDecl>> {
         let ty = if self.peek() == "var"
             && self
                 .words
@@ -2628,6 +2677,7 @@ impl<'a> Parser<'a> {
                 self.need(")")?;
                 return Ok(Stmt::ForEach(local, iterable, self.arm()?));
             }
+            let begin = self.words[self.pos].0;
             let init = if let Some(ty) = &local.ty {
                 if self.take("=") {
                     Some(self.located_initializer(ty)?)
@@ -2638,8 +2688,13 @@ impl<'a> Parser<'a> {
                 }
             } else {
                 self.need("=")?;
-                return Ok(Stmt::Local(local, Some(self.located_expr()?)));
+                let init = self.located_expr()?;
+                self.warnings
+                    .scope(&local.annotations, begin..self.words[self.pos].0);
+                return Ok(Stmt::Local(local, Some(init)));
             };
+            self.warnings
+                .scope(&local.annotations, begin..self.words[self.pos].0);
             locals.push(Stmt::Local(local, init).into());
             if !self.take(",") {
                 return Ok(Stmt::Locals(locals));
@@ -3040,7 +3095,7 @@ impl<'a> Parser<'a> {
             if self.peek() == "(" {
                 *offset = self.words[self.pos].0;
                 self.variable_use("this");
-                Expr::Call(None, name, self.args()?, None)
+                Expr::Call(None, name, self.args()?, None, Some(*offset))
             } else {
                 self.variable_use(&name);
                 if matches!(self.peek(), "." | "::")
@@ -3100,7 +3155,13 @@ impl<'a> Parser<'a> {
             let name = self.name()?;
             expr = if self.peek() == "(" || types.is_some() {
                 *offset = self.words[self.pos].0;
-                Expr::Call(Some(Box::new(expr)), name, self.args()?, types)
+                Expr::Call(
+                    Some(Box::new(expr)),
+                    name,
+                    self.args()?,
+                    types,
+                    Some(*offset),
+                )
             } else {
                 Expr::Field(Box::new(expr), name)
             };

@@ -20,6 +20,10 @@ pub(super) fn capture_conversion(classes: &Classes<'_>, mut actual: Type, expr: 
         c.upper = capture_conversion(classes, c.upper.clone(), expr);
         return actual;
     }
+    if let Type::Member(_, inner) = &mut actual {
+        **inner = capture_conversion(classes, (**inner).clone(), expr);
+        return actual;
+    }
     let Type::Parameterized(name, args) = &mut actual else {
         return actual;
     };
@@ -481,6 +485,47 @@ fn bind_result<'a>(
         *sig = sig.strip_prefix(&target.descriptor())?;
     }
     Some(())
+}
+
+pub(super) fn narrowing_type(
+    classes: &Classes<'_>,
+    target: &Type,
+    source: &Type,
+) -> Result<Option<Type>> {
+    fn constrain(pattern: &Type, actual: &Type, vars: &mut HashMap<String, Type>) {
+        match (pattern, actual) {
+            (Type::Variable(name, _), value) => {
+                let entry = vars.entry(name.clone()).or_insert_with(|| value.clone());
+                if entry != value {
+                    *entry = Type::Wildcard;
+                }
+            }
+            (Type::Parameterized(a, xs), Type::Parameterized(b, ys)) if a == b => {
+                for (x, y) in xs.iter().zip(ys) {
+                    constrain(x, y, vars);
+                }
+            }
+            (Type::Array(x), Type::Array(y)) => constrain(x, y, vars),
+            (Type::Member(a, b), Type::Member(x, y)) => {
+                constrain(a, x, vars);
+                constrain(b, y, vars);
+            }
+            _ => {}
+        }
+    }
+    let Some(name) = source.class_name() else {
+        return Ok(None);
+    };
+    let owner = classes.get(&target.class_name().ok_or("missing narrowing type")?)?;
+    let declared = instance_type(classes, owner)?;
+    let Some(pattern) = as_super(classes, &declared, &name)? else {
+        return Ok(None);
+    };
+    let mut vars = HashMap::new();
+    constrain(&pattern, source, &mut vars);
+    Ok(Some(map_variables(&declared, &|n, _| {
+        Some(vars.get(n).cloned().unwrap_or(Type::Wildcard))
+    })))
 }
 
 pub(super) fn constructed_type(
@@ -1616,8 +1661,16 @@ pub(super) fn compatible_cast_arguments(
         if !class.signature.as_ref().is_some_and(|s| s.starts_with('<')) {
             continue;
         }
-        if let Some(Type::Parameterized(_, a)) = as_super(classes, source, &class.name)?
-            && let Some(Type::Parameterized(_, b)) = as_super(classes, target, &class.name)?
+        let args = |ty: Option<Type>| match ty {
+            Some(Type::Parameterized(_, a)) => Some(a),
+            Some(Type::Member(_, member)) => match *member {
+                Type::Parameterized(_, a) => Some(a),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some(a) = args(as_super(classes, source, &class.name)?)
+            && let Some(b) = args(as_super(classes, target, &class.name)?)
         {
             if a.len() != b.len() {
                 return Ok(false);
