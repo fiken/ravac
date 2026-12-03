@@ -66,6 +66,20 @@ def compiler(home, ravac, log, arguments):
     return status
 
 
+def outcomes(results):
+    counts = Counter()
+    reasons = Counter()
+    for line in results.read_text().splitlines():
+        _, outcome = line.split(None, 1)
+        state, _, reason = outcome.partition(".")
+        reason = reason.strip()
+        if reason.startswith("Program `") and " timed out (timeout set to " in reason:
+            reason = "Program timed out"
+        counts[state] += 1
+        reasons[reason.split(":")[0]] += 1
+    return counts, reasons
+
+
 def run(args):
     home = Path(os.environ["JAVA_HOME"]).resolve()
     suite = args.checkout.resolve() / "test/langtools/tools/javac"
@@ -101,13 +115,7 @@ def run(args):
         jtreg.wait()
     results = work / "report/text/summary.txt"
     if results.is_file():
-        counts = Counter()
-        reasons = Counter()
-        for line in results.read_text().splitlines():
-            _, outcome = line.split(None, 1)
-            state, _, reason = outcome.partition(".")
-            counts[state] += 1
-            reasons[reason.strip().split(":")[0]] += 1
+        counts, reasons = outcomes(results)
         summary = {
             "openjdk_revision": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=suite, text=True).strip(),
             "ravac_sha256": hashlib.sha256(args.ravac.read_bytes()).hexdigest(),
