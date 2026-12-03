@@ -276,22 +276,27 @@ fn compile_sources(
     }
     let classes = libraries.bind(&units)?;
     let mut diagnostics = Vec::new();
-    annotation::check_cycles(&units, &classes, |unit, offset, name| {
-        let file = origins[unit];
-        let (line, column) = texts[file].position(offset);
+    let mut report = |file: usize, offset, msg: String| {
         let path = &inputs[file];
-        if draw_diagnostics {
-            let basename = path.file_name().unwrap_or_default().to_string_lossy();
-            diagnostics.push(format!(
-                "{basename}:{line}:{column}: compiler.err.cyclic.annotation.element: {name}"
-            ));
+        let (line, column) = texts[file].position(offset);
+        let path = if draw_diagnostics {
+            Path::new(path.file_name().unwrap_or_default())
         } else {
-            diagnostics.push(format!(
-                "{}:{line}:{column}: cyclic annotation element type {name}",
-                path.display()
-            ));
-        }
-    })?;
+            path
+        };
+        diagnostics.push(format!("{}:{line}:{column}: {msg}", path.display()));
+    };
+    compile::check_inheritance(&units, &origins, &classes, draw_diagnostics, &mut report)?;
+    if !binary.discovering() {
+        annotation::check_cycles(&units, &classes, |unit, offset, name| {
+            let message = if draw_diagnostics {
+                format!("compiler.err.cyclic.annotation.element: {name}")
+            } else {
+                format!("cyclic annotation element type {name}")
+            };
+            report(origins[unit], offset, message);
+        })?;
+    }
     if binary.discovering() {
         return Ok(ExitCode::SUCCESS);
     }

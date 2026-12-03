@@ -8033,3 +8033,61 @@ fn recursive_bounds_and_conversion_diagnostics_match_javac() {
     .unwrap();
     compare();
 }
+
+#[test]
+fn inheritance_checks_follow_qualifiers_and_binary_parents() {
+    let w = Workspace::new("inheritance");
+    let source = w.0.join("Hierarchy.java");
+    fs::write(
+        &source,
+        r#"
+class Base<T> {}
+class Node extends Base<Node> {}
+interface Common {}
+interface Left extends Common {}
+interface Right extends Common {}
+class Diamond implements Left, Right {}
+class Parent {}
+class Child extends Parent {}
+"#,
+    )
+    .unwrap();
+    let compile = |mut compiler: Command, args: &[&str]| {
+        compiler
+            .current_dir(&w.0)
+            .args(args)
+            .arg("Hierarchy.java")
+            .output()
+            .unwrap()
+    };
+    let ravac = || Command::new(env!("CARGO_BIN_EXE_ravac"));
+    for (compiler, dest) in [(ravac(), "ours"), (jdk("javac"), "jdk")] {
+        let out = compile(compiler, &["-d", dest]);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    for invalid in [
+        "class Parent extends Child {}",
+        "class Host { static class A { interface I {} } static class B extends A implements C.I {} static class C extends A implements B.I {} }",
+        "class Host { static final class F<T> {} } class Bad extends Host.F<Integer> implements Host.F<String> {}",
+        "class Host { void m() { class Local extends Local {} } }",
+    ] {
+        fs::write(&source, invalid).unwrap();
+        for cp in ["jdk", "ours"] {
+            let args = ["-XDrawDiagnostics", "-cp", cp, "-d", "rejected"];
+            let expected = compile(jdk("javac"), &args);
+            let actual = compile(ravac(), &args);
+            assert_eq!(expected.status.code(), Some(1));
+            assert_eq!(actual.status.code(), Some(1));
+            assert_eq!(
+                String::from_utf8(actual.stderr).unwrap(),
+                String::from_utf8(expected.stderr).unwrap(),
+                "{invalid}"
+            );
+            assert!(!w.0.join("rejected/Parent.class").exists());
+        }
+    }
+}

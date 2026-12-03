@@ -5,6 +5,7 @@ mod enums;
 mod generics;
 pub(crate) use generics::as_super;
 mod hierarchy;
+pub(crate) use hierarchy::check_inheritance;
 mod patterns;
 mod protected;
 mod references;

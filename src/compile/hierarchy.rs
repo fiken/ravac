@@ -1,5 +1,174 @@
 use super::*;
 
+pub(crate) fn check_inheritance(
+    units: &[Class],
+    origins: &[usize],
+    classes: &Classes<'_>,
+    raw: bool,
+    mut report: impl FnMut(usize, usize, String),
+) -> Result<()> {
+    let mut roots: Vec<_> = units
+        .iter()
+        .zip(origins)
+        .filter_map(|(c, file)| Some((c, *file, c.hierarchy_sites.as_ref()?)))
+        .collect();
+    roots.sort_by_key(|(_, file, sites)| (*file, sites.declaration));
+    let locations: HashMap<_, _> = roots
+        .iter()
+        .map(|(c, file, sites)| (c.name.as_str(), (*file, sites.declaration)))
+        .collect();
+    let mut finished = HashSet::new();
+    let mut active = HashSet::new();
+    let mut cyclic = HashSet::new();
+    let mut pending = Vec::new();
+    for (root, file, sites) in roots {
+        if root
+            .enclosing
+            .as_deref()
+            .is_some_and(|n| cyclic.contains(n))
+        {
+            cyclic.insert(root.name.as_str());
+            continue;
+        }
+        check_supertype_kinds(root, sites, classes, raw, |offset, msg| {
+            report(file, offset, msg)
+        })?;
+        pending.push((root, false));
+        while let Some((class, leaving)) = pending.pop() {
+            let name = class.name.as_str();
+            if leaving {
+                active.remove(name);
+                finished.insert(name);
+                continue;
+            }
+            if finished.contains(name) {
+                continue;
+            }
+            if !active.insert(name) {
+                if cyclic.insert(name) {
+                    let (file, offset) = locations
+                        .get(name)
+                        .copied()
+                        .unwrap_or((file, sites.declaration));
+                    let label = class
+                        .local
+                        .as_ref()
+                        .map(|l| l.name.clone())
+                        .unwrap_or_else(|| classes.qualified_name(name));
+                    let msg = if raw {
+                        format!("compiler.err.cyclic.inheritance: {label}")
+                    } else {
+                        format!("cyclic inheritance involving {label}")
+                    };
+                    report(file, offset, msg);
+                }
+                continue;
+            }
+            pending.push((class, true));
+            for dependency in inheritance_dependencies(class) {
+                if !finished.contains(dependency.as_str())
+                    && let Some(base) = classes.find(dependency)?
+                {
+                    pending.push((base, false));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn inheritance_dependencies(class: &Class) -> impl Iterator<Item = &String> {
+    let qualifiers = class.hierarchy_sites.iter().flat_map(|sites| {
+        sites
+            .parent
+            .iter()
+            .chain(&sites.interfaces)
+            .flat_map(|s| &s.qualifiers)
+    });
+    let owner = class
+        .enclosing
+        .iter()
+        .filter(|_| class.member_name.is_some());
+    let parent = class.parent.iter().filter(|p| {
+        !(class.name == "java/lang/Object"
+            && *p == &class.name
+            && class
+                .hierarchy_sites
+                .as_ref()
+                .is_some_and(|s| s.parent.is_none()))
+    });
+    owner
+        .chain(parent)
+        .chain(&class.interfaces)
+        .chain(qualifiers)
+}
+
+fn check_supertype_kinds(
+    root: &Class,
+    sites: &HierarchySites,
+    classes: &Classes<'_>,
+    raw: bool,
+    mut report: impl FnMut(usize, String),
+) -> Result<()> {
+    for (name, site, interface) in root
+        .parent
+        .iter()
+        .zip(&sites.parent)
+        .map(|(n, s)| (n, s, false))
+        .chain(
+            root.interfaces
+                .iter()
+                .zip(&sites.interfaces)
+                .map(|(n, s)| (n, s, true)),
+        )
+    {
+        let Some(base) = classes.find(name)? else {
+            continue;
+        };
+        let msg = if (base.flags & INTERFACE != 0) != interface {
+            match (raw, interface) {
+                (true, true) => Some("compiler.err.intf.expected.here".into()),
+                (true, false) => Some("compiler.err.no.intf.expected.here".into()),
+                (false, true) => Some("expected an interface".into()),
+                (false, false) => Some("expected a superclass".into()),
+            }
+        } else if !interface && base.flags & FINAL != 0 {
+            let name = classes.qualified_name(name);
+            Some(if raw {
+                format!("compiler.err.cant.inherit.from.final: {name}")
+            } else {
+                format!("cannot inherit from final class {name}")
+            })
+        } else {
+            None
+        };
+        if let Some(msg) = msg {
+            report(site.offset, msg);
+        }
+        if !interface {
+            let restriction = match base.name.as_str() {
+                "java/lang/Enum" => Some((
+                    "compiler.err.enum.no.subclassing",
+                    "only enum declarations can extend java.lang.Enum",
+                )),
+                "java/lang/Record" => Some((
+                    "compiler.err.invalid.supertype.record: java.lang.Record",
+                    "only records can extend java.lang.Record",
+                )),
+                _ if base.flags & ENUM != 0 => Some((
+                    "compiler.err.enum.types.not.extensible",
+                    "cannot subclass an enum",
+                )),
+                _ => None,
+            };
+            if let Some((code, message)) = restriction {
+                report(sites.declaration, if raw { code } else { message }.into());
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn method_in_scope(method: &Method, declaring: &Class, receiver: &Class) -> bool {
     declaring.name == receiver.name
         || (method.flags & PRIVATE == 0

@@ -154,9 +154,33 @@ impl Parser<'_> {
     }
 
     pub(super) fn declared_prefix(&mut self, annotations: &mut Vec<Annotation>) -> Result<Type> {
+        self.declared_prefix_at(annotations, None)
+    }
+
+    pub(super) fn supertype(
+        &mut self,
+        out: &mut Vec<Annotation>,
+        index: u16,
+    ) -> Result<(Type, SupertypeSite)> {
+        let target = TypeTarget::Supertype(index);
+        let mut annotations = self.type_annotations(target)?;
+        let mut site = SupertypeSite::default();
+        let ty = self.declared_prefix_at(&mut annotations, Some(&mut site))?;
+        for annotation in &mut annotations {
+            annotation.type_use.as_mut().unwrap().target = target;
+        }
+        out.extend(annotations);
+        Ok((ty, site))
+    }
+
+    fn declared_prefix_at(
+        &mut self,
+        annotations: &mut Vec<Annotation>,
+        mut site: Option<&mut SupertypeSite>,
+    ) -> Result<Type> {
         let start = self.pos;
         let end = self.end_of_name();
-        let base = self.annotated_base(annotations)?;
+        let base = self.annotated_base_at(annotations, site.as_deref_mut())?;
         let args = if self.take("<") {
             self.declared_arguments(annotations)?
         } else {
@@ -184,9 +208,13 @@ impl Parser<'_> {
                 .get(self.pos + 1)
                 .is_some_and(|(_, n)| type_identifier(n))
         {
+            let owner = value.class_name().ok_or("expected enclosing class")?;
+            if let Some(site) = site.as_deref_mut() {
+                site.offset = self.words[self.pos].0;
+                site.qualifiers.push(owner.to_string());
+            }
             self.pos += 1;
             let name = self.type_identifier()?;
-            let owner = value.class_name().ok_or("expected enclosing class")?;
             let binary = (self.lookup.member)(&owner, &name)?
                 .ok_or_else(|| format!("unknown member type {owner}.{name}"))?;
             let member = if self.take("<") {
@@ -238,10 +266,39 @@ impl Parser<'_> {
     }
 
     pub(super) fn annotated_base(&mut self, annotations: &mut Vec<Annotation>) -> Result<String> {
+        self.annotated_base_at(annotations, None)
+    }
+
+    fn annotated_base_at(
+        &mut self,
+        annotations: &mut Vec<Annotation>,
+        mut site: Option<&mut SupertypeSite>,
+    ) -> Result<String> {
+        let start = self.pos;
         let end = self.end_of_name();
+        if let Some(site) = site.as_deref_mut() {
+            site.offset = self.words[start].0;
+            let mut prefix = self.peek().to_owned();
+            for dot in (start + 1..end).step_by(2) {
+                let owner = self.qualified(&prefix)?;
+                if (self.lookup.flags)(&owner)?.is_some() {
+                    site.qualifiers.push(owner);
+                }
+                site.offset = self.words[dot].0;
+                prefix.push('/');
+                prefix.push_str(self.words[dot + 1].1);
+            }
+        }
         if matches!(self.words.get(end..end + 2), Some([(_, "."), (_, "@")])) {
             let mut name = self.dotted_name()?;
             while self.take(".") {
+                if let Some(site) = site.as_deref_mut() {
+                    let owner = self.qualified(&name)?;
+                    if (self.lookup.flags)(&owner)?.is_some() {
+                        site.qualifiers.push(owner);
+                    }
+                    site.offset = self.words[self.pos - 1].0;
+                }
                 let mut level = self.type_annotations(TypeTarget::Declared)?;
                 name.push('/');
                 name.push_str(&self.name()?);

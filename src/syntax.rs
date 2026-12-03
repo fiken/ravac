@@ -310,7 +310,21 @@ pub struct ProtectedCall {
     pub bridge: Method,
 }
 
+#[derive(Default)]
+pub struct SupertypeSite {
+    pub offset: usize,
+    pub qualifiers: Vec<String>,
+}
+
+#[derive(Default)]
+pub struct HierarchySites {
+    pub declaration: usize,
+    pub parent: Option<SupertypeSite>,
+    pub interfaces: Vec<SupertypeSite>,
+}
+
 pub struct Class {
+    pub hierarchy_sites: Option<Box<HierarchySites>>,
     pub initializer_blocks: Vec<(usize, Vec<Stmt>)>,
     pub protected_calls: std::cell::RefCell<Vec<ProtectedCall>>,
     pub local: Option<LocalClass>,
@@ -1445,6 +1459,7 @@ impl<'a> Parser<'a> {
                 return Err("invalid package declaration".into());
             }
             return Ok(vec![Class {
+                hierarchy_sites: None,
                 initializer_blocks: vec![],
                 protected_calls: Default::default(),
                 local: None,
@@ -1530,6 +1545,10 @@ impl<'a> Parser<'a> {
         mut flags: u16,
         mut annotations: Vec<Annotation>,
     ) -> Result<Class> {
+        let mut sites = HierarchySites {
+            declaration: self.words[self.pos].0,
+            ..Default::default()
+        };
         let definition = if self.annotation_declaration() {
             self.pos += 1;
             flags |= ANNOTATION;
@@ -1578,7 +1597,9 @@ impl<'a> Parser<'a> {
         } else if is_enum {
             Type::Parameterized("java/lang/Enum".into(), vec![Type::Object(name.clone())])
         } else if !is_interface && self.take("extends") {
-            self.declared_type(&mut annotations, TypeTarget::Supertype(u16::MAX))?
+            let (ty, site) = self.supertype(&mut annotations, u16::MAX)?;
+            sites.parent = Some(site);
+            ty
         } else {
             Type::Object("java/lang/Object".into())
         };
@@ -1599,7 +1620,8 @@ impl<'a> Parser<'a> {
         }) {
             loop {
                 let index = u16::try_from(interfaces.len()).map_err(|_| "too many interfaces")?;
-                let ty = self.declared_type(&mut annotations, TypeTarget::Supertype(index))?;
+                let (ty, site) = self.supertype(&mut annotations, index)?;
+                sites.interfaces.push(site);
                 let name = class_name(&ty)?;
                 if interfaces.contains(&name) {
                     return Err(format!("duplicate interface {name}"));
@@ -1613,6 +1635,7 @@ impl<'a> Parser<'a> {
             }
         }
         Ok(Class {
+            hierarchy_sites: Some(Box::new(sites)),
             initializer_blocks: vec![],
             protected_calls: Default::default(),
             local: None,
@@ -2699,7 +2722,9 @@ impl<'a> Parser<'a> {
             Expr::Null
         } else if self.take("new") {
             let mut annotations = self.type_annotations(TypeTarget::New)?;
-            let simple = self.end_of_name() == self.pos + 1;
+            let end = self.end_of_name();
+            let simple = end == self.pos + 1;
+            let class_offset = self.words[if simple { self.pos } else { end - 2 }].0;
             let base = self.annotated_base(&mut annotations)?;
             let angle = self.take("<");
             if angle && !base.starts_with('L') {
@@ -2751,7 +2776,21 @@ impl<'a> Parser<'a> {
                     let variables = self.type_variables.clone();
                     let imports = self.imports.clone();
                     self.imports.lexical_owners.push(nested.clone());
+                    let site = SupertypeSite {
+                        offset: class_offset,
+                        qualifiers: vec![],
+                    };
+                    let mut sites = HierarchySites {
+                        declaration: self.words[self.pos].0,
+                        ..Default::default()
+                    };
+                    if interface {
+                        sites.interfaces.push(site);
+                    } else {
+                        sites.parent = Some(site);
+                    }
                     let class = Class {
+                        hierarchy_sites: Some(Box::new(sites)),
                         initializer_blocks: vec![],
                         protected_calls: Default::default(),
                         local: None,
