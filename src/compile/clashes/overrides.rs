@@ -27,6 +27,7 @@ pub(super) enum OverrideProblem {
     Return,
     Throws(String),
     UncheckedReturn,
+    Varargs,
     UncheckedThrows(String),
     DefaultObject,
 }
@@ -72,6 +73,28 @@ impl OverrideProblem {
                 format!("default method {owner}.{name} overrides a method in Object")
             };
         }
+        if matches!(self, Self::Varargs) {
+            let prior = symbol(classes, p.method);
+            let (relation, verb) = if p.owner.flags & INTERFACE == 0 {
+                ("override", "overrides")
+            } else if m.owner.flags & INTERFACE == 0 {
+                ("implement", "implements")
+            } else {
+                ("clash.with", "clashes with")
+            };
+            let (key, detail) = if m.method.flags & VARARGS != 0 {
+                ("missing", "overridden method has no '...'")
+            } else {
+                ("extra", "overriding method is missing '...'")
+            };
+            return if raw {
+                format!(
+                    "compiler.warn.override.varargs.{key}: (compiler.misc.varargs.{relation}: {name}, {owner}, {prior}, {other})"
+                )
+            } else {
+                format!("warning: {name} in {owner} {verb} {prior} in {other}; {detail}")
+            };
+        }
         let unchecked = matches!(self, Self::UncheckedReturn);
         let key = if matches!(self, Self::Return) && m.method.flags & STATIC != 0 {
             "cant.hide"
@@ -99,7 +122,7 @@ impl OverrideProblem {
             symbol(classes, p.method)
         );
         let detail = match self {
-            Self::DefaultObject => unreachable!(),
+            Self::DefaultObject | Self::Varargs => unreachable!(),
             Self::Static if raw => return format!("compiler.err.override.static: {relation}"),
             Self::Static => "is static".into(),
             Self::Forbidden(flags) => {
@@ -179,7 +202,9 @@ pub(super) fn override_problem(
         && flags & (ABSTRACT | STATIC | PRIVATE) == 0
         && p.owner.name == "java/lang/Object"
         && prior & PUBLIC != 0;
-    if (flags ^ prior) & STATIC == 0
+    let varargs = classes.overrides && (flags ^ prior) & VARARGS != 0;
+    if !varargs
+        && (flags ^ prior) & STATIC == 0
         && prior & FINAL == 0
         && access(flags).0 >= access(prior).0
         && !default_object
@@ -250,6 +275,8 @@ pub(super) fn override_problem(
         warnings.push(OverrideProblem::UncheckedThrows(
             a.types_text(classes, std::slice::from_ref(t)),
         ));
+    } else if varargs {
+        warnings.push(OverrideProblem::Varargs);
     }
     default_object.then_some(OverrideProblem::DefaultObject)
 }
@@ -268,6 +295,7 @@ pub(super) fn record_warnings(
             offset,
             kind: crate::lint::WarningKind::Override {
                 scope,
+                varargs: matches!(warning, OverrideProblem::Varargs),
                 diagnostic: warning.message(classes, receiver, m, p, true),
                 description: warning.message(classes, receiver, m, p, false),
             },

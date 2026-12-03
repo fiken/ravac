@@ -13,6 +13,8 @@ use std::path::PathBuf;
 pub(crate) struct Lint {
     pub error_limit: crate::diagnostics::ErrorLimit,
     pub unchecked: bool,
+    pub overrides: bool,
+    pub cast: bool,
     pub serial: bool,
     pub rawtypes: bool,
     pub strictfp: Option<bool>,
@@ -29,6 +31,13 @@ impl Warning {
     fn order(&self) -> (usize, usize) {
         match &self.kind {
             WarningKind::Serial(w) => (w.class_end, w.member),
+            WarningKind::RedundantCast(_, end) => (*end, usize::MAX - self.offset),
+            WarningKind::EqualsWithoutHash { end, .. } => (*end, self.offset),
+            WarningKind::Override {
+                scope,
+                varargs: true,
+                ..
+            } => (*scope, self.offset),
             _ => (self.offset, self.offset),
         }
     }
@@ -37,8 +46,14 @@ impl Warning {
 pub(crate) enum WarningKind {
     Serial(serial::Diagnostic),
     UnreachableCatch(Vec<Type>),
+    EqualsWithoutHash {
+        owner: String,
+        anonymous: bool,
+        end: usize,
+    },
     Override {
         scope: usize,
+        varargs: bool,
         diagnostic: String,
         description: String,
     },
@@ -46,6 +61,7 @@ pub(crate) enum WarningKind {
     Strictfp,
     RawType(String),
     Cast(Type, Type),
+    RedundantCast(Type, usize),
     Assignment(Type, Type),
     Varargs(Type),
     Array(Type),
@@ -64,6 +80,7 @@ pub(crate) struct SourceWarnings {
     pub rawtypes: bool,
     pub events: Vec<Warning>,
     suppressed: Vec<(Range<usize>, Category)>,
+    pending: Vec<(Range<usize>, Value)>,
 }
 
 impl SourceWarnings {
@@ -86,17 +103,46 @@ impl SourceWarnings {
         }
     }
 
+    pub fn resolve_suppressions(
+        &mut self,
+        units: &[crate::syntax::Class],
+        origins: &[usize],
+        file: usize,
+        classes: &Classes<'_>,
+    ) {
+        for (span, value) in std::mem::take(&mut self.pending) {
+            let scope = units
+                .iter()
+                .zip(origins)
+                .filter(|(_, f)| **f == file)
+                .filter_map(|(class, _)| Some((class, class.hierarchy_sites.as_ref()?)))
+                .filter(|(_, site)| (site.declaration..=site.end).contains(&span.start))
+                .max_by_key(|(_, site)| site.declaration);
+            if let Some((class, _)) = scope
+                && let Some(key) = crate::classfile::AnnotationScope::new(class, 0)
+                    .string_constant(&value, classes)
+            {
+                self.suppress(&Value::String(key), &span);
+            }
+        }
+    }
+
     fn suppress(&mut self, value: &Value, span: &Range<usize>) {
         match value {
             Value::String(key) => {
                 let category = match key.as_str() {
                     "unchecked" => Category::Unchecked,
+                    "overrides" => Category::Overrides,
+                    "cast" => Category::Cast,
                     "strictfp" => Category::Strictfp,
                     "rawtypes" => Category::Rawtypes,
                     "serial" => Category::Serial,
                     _ => return,
                 };
                 self.suppressed.push((span.clone(), category));
+            }
+            Value::Member(..) | Value::Expression(_) => {
+                self.pending.push((span.clone(), value.clone()))
             }
             Value::Array(values) => {
                 for value in values {
@@ -110,6 +156,8 @@ impl SourceWarnings {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Category {
+    Cast,
+    Overrides,
     Serial,
     UnreachableCatch,
     RestrictedType,
@@ -122,6 +170,34 @@ impl WarningKind {
     fn message(&self, classes: &Classes<'_>, raw: bool) -> Option<String> {
         let mut printer = TypePrinter::new(classes);
         let (source, target, key, label) = match self {
+            Self::EqualsWithoutHash {
+                owner, anonymous, ..
+            } => {
+                let owner = if *anonymous {
+                    if raw {
+                        format!("compiler.misc.anonymous.class: {owner}")
+                    } else {
+                        format!("<anonymous {owner}>")
+                    }
+                } else {
+                    owner.clone()
+                };
+                return Some(if raw {
+                    format!("compiler.warn.override.equals.but.not.hashcode: {owner}")
+                } else {
+                    format!(
+                        "warning: [overrides] Class {owner} overrides equals, but neither it nor any superclass overrides hashCode method"
+                    )
+                });
+            }
+            Self::RedundantCast(ty, _) => {
+                let ty = printer.print(ty);
+                return Some(if raw {
+                    format!("compiler.warn.redundant.cast: {ty}")
+                } else {
+                    format!("warning: [cast] redundant cast to {ty}")
+                });
+            }
             Self::Serial(warning) => return Some(warning.message(raw)),
             Self::UnreachableCatch(types) => {
                 let names = crate::diagnostics::print_types(classes, types);
@@ -270,6 +346,8 @@ impl Lint {
             let enabled = name == option;
             match name {
                 "serial" => self.serial |= enabled,
+                "overrides" => self.overrides |= enabled,
+                "cast" => self.cast |= enabled,
                 "strictfp" => self.strictfp = Some(self.strictfp.unwrap_or(false) || enabled),
                 "rawtypes" => self.rawtypes |= enabled,
                 "unchecked" => self.unchecked |= enabled,
@@ -298,6 +376,9 @@ impl Lint {
                     WarningKind::RestrictedType(_) => Category::RestrictedType,
                     WarningKind::Strictfp => Category::Strictfp,
                     WarningKind::Serial(_) => Category::Serial,
+                    WarningKind::RedundantCast(..) => Category::Cast,
+                    WarningKind::EqualsWithoutHash { .. }
+                    | WarningKind::Override { varargs: true, .. } => Category::Overrides,
                     WarningKind::RawType(_) => Category::Rawtypes,
                     _ => Category::Unchecked,
                 };
@@ -319,6 +400,8 @@ impl Lint {
                 if match category {
                     Category::UnreachableCatch | Category::RestrictedType => true,
                     Category::Serial => self.serial,
+                    Category::Cast => self.cast,
+                    Category::Overrides => self.overrides,
                     Category::Rawtypes => self.rawtypes,
                     Category::Unchecked => self.unchecked,
                     Category::Strictfp => self.strictfp.unwrap_or(true),

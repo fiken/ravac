@@ -18,6 +18,8 @@ Java-identifikatorer følger tegntabellen i JDK 21. For eksempel er `€pris` et
 
 Ravac inkluderer kildefilnavn og linjenumre som standard. Bruk `-g` for lokale variabler og generiske signaturer, `-g:vars,lines,source` for å velge opplysninger, eller `-g:none` for å slå dem av.
 
+`-Xlint:cast` varsler om overflødige casts. `-Xlint:overrides` varsler når en klasse overstyrer `equals` uten en egen eller arvet `hashCode`, og når metoder endrer mellom array og varargs ved overstyring.
+
 Med `-Xlint:unchecked` viser ravac kildeposisjoner for blant annet ukontrollerte typekonverteringer, kall på råtyper og generiske varargs. `@SuppressWarnings("unchecked")` demper dem i deklarasjonen. `-Werror` gjør advarsler til kompileringsfeil. `-Xmaxerrs N` begrenser antall viste feil (standard 100, 0 viser alle).
 
 Bruk `-parameters` når rammeverk leser parameternavn via refleksjon.

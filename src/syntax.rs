@@ -917,7 +917,7 @@ pub enum Expr {
     ClassLiteral(Type),
     LocalQualifier(String, String, usize),
     TypeQualifier(Type),
-    ReferenceCast(Type, Box<Expr>, usize, Box<[Annotation]>),
+    ReferenceCast(Type, Box<Expr>, CastSite, Box<[Annotation]>),
     Boolean(bool),
     Int(i32),
     String(String),
@@ -938,6 +938,13 @@ pub enum Expr {
     Neg(Box<Expr>),
     Plus(Box<Expr>),
     Binary(Box<Expr>, BinaryOp, Box<Expr>),
+}
+
+#[derive(Clone, Copy)]
+pub struct CastSite {
+    pub end: usize,
+    pub cast: usize,
+    pub operand: usize,
 }
 
 impl Expr {
@@ -3568,7 +3575,11 @@ impl<'a> Parser<'a> {
                 Expr::ReferenceCast(
                     ty,
                     Box::new(value),
-                    operand_offset,
+                    CastSite {
+                        end: self.words[self.pos - 1].0,
+                        cast: start,
+                        operand: operand_offset,
+                    },
                     annotations.into_boxed_slice(),
                 )
             } else {

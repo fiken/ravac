@@ -364,6 +364,8 @@ impl Libraries {
 
 pub struct Classes<'a> {
     pub rawtypes: bool,
+    pub overrides: bool,
+    pub lint_cast: bool,
     pub warnings: RefCell<Vec<crate::lint::Warning>>,
     libraries: &'a Libraries,
     headers: HashMap<String, SourceHeader>,
@@ -384,6 +386,8 @@ impl<'a> Classes<'a> {
         Self {
             libraries,
             rawtypes: false,
+            overrides: false,
+            lint_cast: false,
             warnings: Default::default(),
             headers: HashMap::new(),
             local_parents: FrozenMap::new(),

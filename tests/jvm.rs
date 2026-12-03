@@ -10671,3 +10671,103 @@ fn type_headers_use_the_enclosing_scope_and_record_components_use_the_record_sco
         diagnostics(jdk("javac"))
     );
 }
+
+#[test]
+fn signature_polymorphic_calls_use_call_site_descriptors() {
+    let w = Workspace::new("polymorphic-invocation");
+    fs::write(
+        w.0.join("Main.java"),
+        r#"import java.lang.invoke.*;
+class Main {
+    static long value;
+    static long combine(long a, int b) { return a + b; }
+    static void store(long x) { value = x; }
+    public static void main(String[] args) throws Throwable {
+        MethodHandles.Lookup lookup = MethodHandles.lookup();
+        MethodHandle add = lookup.findStatic(Main.class, "combine",
+            MethodType.methodType(long.class, long.class, int.class));
+        MethodHandle save = lookup.findStatic(Main.class, "store",
+            MethodType.methodType(void.class, long.class));
+        long r = (long) add.invokeExact(40L, args.length == 0 ? 2 : 3);
+        save.invokeExact(r);
+        System.out.println(value);
+        VarHandle field = lookup.findStaticVarHandle(Main.class, "value", long.class);
+        System.out.println((boolean) field.compareAndSet(42L, 7L));
+        field.compareAndSet(7L, 9L);
+        System.out.println((long) field.get());
+        MethodHandle identity = MethodHandles.identity(String.class);
+        System.out.println((String) identity.invokeExact("done"));
+        System.out.println((Object) identity.invoke((String)null));
+    }
+}
+"#,
+    )
+    .unwrap();
+    for (out, mut compiler) in [
+        ("ravac", Command::new(env!("CARGO_BIN_EXE_ravac"))),
+        ("javac", jdk("javac")),
+    ] {
+        fs::create_dir(w.0.join(out)).unwrap();
+        success(compiler.current_dir(&w.0).args([
+            "-Xlint:cast",
+            "-Werror",
+            "-d",
+            out,
+            "Main.java",
+        ]));
+        let result =
+            success(
+                jdk("java")
+                    .current_dir(&w.0)
+                    .args(["-Xverify:all", "-cp", out, "Main"]),
+            );
+        assert_eq!(result.stdout, b"42\ntrue\n9\ndone\nnull\n");
+    }
+}
+
+#[test]
+fn cast_and_override_warnings_match_javac() {
+    let w = Workspace::new("lint-cast-overrides");
+    fs::write(
+        w.0.join("C.java"),
+        r#"import java.lang.annotation.*;
+@Target(ElementType.TYPE_USE) @interface A {}
+interface I<T> { void call(T[] a); }
+class Parent { public int hashCode() { return 1; } }
+class C extends Parent implements I<String> {
+    public boolean equals(Object o) { return o == this; }
+    public void call(String... a) {}
+    static final String KEY = "cast";
+    @SuppressWarnings(KEY) static final String S = (String) "a";
+    static final int N = (int) ((int) 1 + 2);
+    java.util.List<?> same(java.util.List<?> a) { return (java.util.List<?>)a; }
+    void m(String s) { String a = (String)s, b = (@A String)s; }
+    class Local { public boolean equals(Object o) { return false; } }
+}
+"#,
+    )
+    .unwrap();
+    for flags in [
+        "-Xlint:cast",
+        "-Xlint:overrides",
+        "-Xlint:cast,overrides",
+        "-Xlint:-cast,-overrides",
+    ] {
+        let output = |mut cmd: Command| {
+            let result = cmd
+                .current_dir(&w.0)
+                .args(["-XDrawDiagnostics", flags, "-Werror", "C.java"])
+                .output()
+                .unwrap();
+            (
+                result.status.code(),
+                String::from_utf8(result.stderr).unwrap(),
+            )
+        };
+        assert_eq!(
+            output(Command::new(env!("CARGO_BIN_EXE_ravac"))),
+            output(jdk("javac")),
+            "{flags}"
+        );
+    }
+}

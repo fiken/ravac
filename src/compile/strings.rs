@@ -74,7 +74,7 @@ pub fn resolve_constants<'a>(units: &'a [Class], classes: &Classes<'_>) -> Resul
 impl Context<'_, '_> {
     pub(super) fn constant(&self, expr: &Expr) -> Result<Option<Constant>> {
         use Constant::*;
-        constant::evaluate(expr, &|expr| {
+        let field = |expr: &Expr| {
             let (owner, name) = match expr {
                 Expr::Name(n, _) if self.slot(n).is_none() => (
                     match self.lexical_field(n)? {
@@ -116,7 +116,16 @@ impl Context<'_, '_> {
             } else {
                 Ok(None)
             }
-        })
+        };
+        if self.pool.emitting && self.classes.lint_cast {
+            constant::evaluate_with_casts(expr, &field, &|target, value, site| {
+                if let Ok(source) = self.type_probe(&mut Pool::default()).expr(value) {
+                    self.redundant_cast(&source, target, site);
+                }
+            })
+        } else {
+            constant::evaluate(expr, &field)
+        }
     }
 
     pub(super) fn add(&mut self, left: &Expr, right: &Expr) -> Result<Type> {

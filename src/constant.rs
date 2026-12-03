@@ -71,16 +71,28 @@ pub fn evaluate(
     expr: &Expr,
     field: &impl Fn(&Expr) -> Result<Option<Constant>>,
 ) -> Result<Option<Constant>> {
+    evaluate_with_casts(expr, field, &|_, _, _| {})
+}
+
+pub fn evaluate_with_casts(
+    expr: &Expr,
+    field: &impl Fn(&Expr) -> Result<Option<Constant>>,
+    cast: &impl Fn(&Type, &Expr, crate::syntax::CastSite),
+) -> Result<Option<Constant>> {
+    let evaluate = |expr: &Expr| evaluate_with_casts(expr, field, cast);
     use Constant::*;
     match expr {
         Expr::String(s) => Ok(Some(Text(s.clone()))),
         Expr::Long(n) => Ok(Some(Long(*n))),
         Expr::Int(n) => Ok(Some(Int(*n))),
         Expr::Boolean(b) => Ok(Some(Bool(*b))),
-        Expr::ReferenceCast(ty, operand, ..) => {
-            let Some(value) = evaluate(operand, field)? else {
+        Expr::ReferenceCast(ty, operand, site, annotations) => {
+            let Some(value) = evaluate(operand)? else {
                 return Ok(None);
             };
+            if annotations.is_empty() {
+                cast(ty, operand, *site);
+            }
             let integer = match value {
                 Int(n) => i64::from(n),
                 Long(n) => n,
@@ -99,10 +111,10 @@ pub fn evaluate(
             })
         }
         Expr::Conditional(condition, yes, no, _) => {
-            let Some(Bool(take_yes)) = evaluate(condition, field)? else {
+            let Some(Bool(take_yes)) = evaluate(condition)? else {
                 return Ok(None);
             };
-            let (Some(yes), Some(no)) = (evaluate(yes, field)?, evaluate(no, field)?) else {
+            let (Some(yes), Some(no)) = (evaluate(yes)?, evaluate(no)?) else {
                 return Ok(None);
             };
             Ok(match (yes, no) {
@@ -115,11 +127,11 @@ pub fn evaluate(
                 _ => None,
             })
         }
-        Expr::Not(e) => Ok(match evaluate(e, field)? {
+        Expr::Not(e) => Ok(match evaluate(e)? {
             Some(Bool(value)) => Some(Bool(!value)),
             _ => None,
         }),
-        Expr::And(a, b) | Expr::Or(a, b) => Ok(match (evaluate(a, field)?, evaluate(b, field)?) {
+        Expr::And(a, b) | Expr::Or(a, b) => Ok(match (evaluate(a)?, evaluate(b)?) {
             (Some(Bool(a)), Some(Bool(b))) => Some(Bool(if matches!(expr, Expr::And(..)) {
                 a && b
             } else {
@@ -127,19 +139,19 @@ pub fn evaluate(
             })),
             _ => None,
         }),
-        Expr::Compare(a, op, b) => Ok(match (evaluate(a, field)?, evaluate(b, field)?) {
+        Expr::Compare(a, op, b) => Ok(match (evaluate(a)?, evaluate(b)?) {
             (Some(a), Some(b)) => comparison(a, *op, b).map(Bool),
             _ => None,
         }),
-        Expr::Plus(e) => Ok(evaluate(e, field)?.filter(|v| matches!(v, Int(_) | Long(_)))),
-        Expr::Neg(e) => Ok(match evaluate(e, field)? {
+        Expr::Plus(e) => Ok(evaluate(e)?.filter(|v| matches!(v, Int(_) | Long(_)))),
+        Expr::Neg(e) => Ok(match evaluate(e)? {
             Some(Int(n)) => Some(Int(n.wrapping_neg())),
             Some(Long(n)) => Some(Long(n.wrapping_neg())),
             _ => None,
         }),
         Expr::Binary(left, BinaryOp::Shift(op), right) => {
-            let value = evaluate(left, field)?;
-            let distance = match evaluate(right, field)? {
+            let value = evaluate(left)?;
+            let distance = match evaluate(right)? {
                 Some(Int(n)) => n as u32,
                 Some(Long(n)) => n as u32,
                 _ => return Ok(None),
@@ -159,7 +171,7 @@ pub fn evaluate(
             })
         }
         Expr::Binary(left, op, right) => {
-            let (Some(l), Some(r)) = (evaluate(left, field)?, evaluate(right, field)?) else {
+            let (Some(l), Some(r)) = (evaluate(left)?, evaluate(right)?) else {
                 return Ok(None);
             };
             Ok(match (l, r) {

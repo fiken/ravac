@@ -550,6 +550,45 @@ fn field_constant(field: &Field) -> Option<crate::constant::Constant> {
     })
 }
 
+fn expression_constant(
+    expr: &crate::syntax::Expr,
+    scope: AnnotationScope<'_>,
+    classes: &Classes<'_>,
+) -> Result<Option<crate::constant::Constant>> {
+    use crate::constant::{evaluate, member};
+    evaluate(expr, &|e| {
+        let (qualifier, name) = member(e).ok_or("expected annotation constant")?;
+        let caller = scope.caller;
+        let package = caller.name.rsplit_once('/').map_or("", |p| p.0);
+        let owner = qualifier
+            .map(|q| classes.resolve_type(&caller.imports, package, &q))
+            .transpose()?;
+        let (_, field) = annotation_field(scope, classes, owner.as_deref(), name)?;
+        if field.flags & FINAL == 0 {
+            return Ok(None);
+        }
+        Ok(field_constant(field))
+    })
+}
+
+impl AnnotationScope<'_> {
+    pub(crate) fn string_constant(self, value: &Value, classes: &Classes<'_>) -> Option<String> {
+        let value = match value {
+            Value::Member(q, n) => {
+                let (_, field) = annotation_field(self, classes, q.as_deref(), n).ok()?;
+                field_constant(field)?
+            }
+            Value::Expression(e) => expression_constant(e, self, classes).ok()??,
+            _ => return None,
+        };
+        if let crate::constant::Constant::Text(key) = value {
+            Some(key)
+        } else {
+            None
+        }
+    }
+}
+
 pub(super) fn encode_value(
     value: &Value,
     ty: &str,
@@ -616,21 +655,8 @@ pub(super) fn encode_value(
             u2(out, pool.utf(desc));
         }
         Value::Expression(expr) => {
-            use crate::constant::{evaluate, member};
-            let value = evaluate(expr, &|e| {
-                let (qualifier, name) = member(e).ok_or("expected annotation constant")?;
-                let caller = scope.caller;
-                let package = caller.name.rsplit_once('/').map_or("", |p| p.0);
-                let owner = qualifier
-                    .map(|q| classes.resolve_type(&caller.imports, package, &q))
-                    .transpose()?;
-                let (_, field) = annotation_field(scope, classes, owner.as_deref(), name)?;
-                if field.flags & FINAL == 0 {
-                    return Ok(None);
-                }
-                Ok(field_constant(field))
-            })?
-            .ok_or("unsupported annotation constant expression")?;
+            let value = expression_constant(expr, scope, classes)?
+                .ok_or("unsupported annotation constant expression")?;
             encode_value(&value.into(), ty, pool, scope, classes, out)?;
         }
         Value::Member(qualifier, name) => {

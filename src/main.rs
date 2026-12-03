@@ -19,7 +19,7 @@ use std::{
 };
 use syntax::{Class, Result};
 
-const USAGE: &str = "usage: ravac [-g|-g:none|-g:lines,vars,source] [-Werror] [-Xmaxerrs number] [-Xlint:unchecked] [-Xlint:rawtypes] [-Xlint:serial] [-Xlint:-strictfp] [-parameters] [-encoding charset] [-processor names] [--processor-path path] [-proc:none|only|full] [-s directory] [-XDrawDiagnostics] [-d directory] [-cp classpath] [--source-path path] [-implicit:none|class] [--add-modules modules] [--add-exports module/package=targets] [--system jdk-home | --release 16..21] Class.java [Other.java ...]";
+const USAGE: &str = "usage: ravac [-g|-g:none|-g:lines,vars,source] [-Werror] [-Xmaxerrs number] [-Xlint:unchecked] [-Xlint:rawtypes] [-Xlint:serial] [-Xlint:overrides] [-Xlint:cast] [-Xlint:-strictfp] [-parameters] [-encoding charset] [-processor names] [--processor-path path] [-proc:none|only|full] [-s directory] [-XDrawDiagnostics] [-d directory] [-cp classpath] [--source-path path] [-implicit:none|class] [--add-modules modules] [--add-exports module/package=targets] [--system jdk-home | --release 16..21] Class.java [Other.java ...]";
 
 fn check_filename(path: &Path, class: &Class) -> Result<()> {
     if class.flags & syntax::PUBLIC != 0 || class.name.ends_with("/package-info") {
@@ -329,6 +329,8 @@ fn compile_sources(
 ) -> Result<ExitCode> {
     let mut libraries = classpath::Classes::new(binary);
     libraries.rawtypes = lint.rawtypes;
+    libraries.overrides = lint.overrides;
+    libraries.lint_cast = lint.cast;
     let release = binary.release;
     let names = elsa::sync::FrozenVec::new();
     let (sources, declarations): (Vec<_>, Vec<_>) = map_source_files(inputs.len(), |i| {
@@ -584,6 +586,9 @@ fn compile_sources(
     let has_bound_errors = !bound_errors.is_empty();
     diagnostics.append(&mut bound_errors);
     compile::resolve_constants(&units, &classes)?;
+    for (file, source) in warnings.iter_mut().enumerate() {
+        source.resolve_suppressions(&units, &origins, file, &classes);
+    }
     compile::resolve_enum_modifiers(&units, &classes)?;
     let mut files = vec![];
     let mut reported = std::collections::HashSet::new();

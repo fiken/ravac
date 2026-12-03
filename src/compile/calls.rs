@@ -409,6 +409,75 @@ impl<'a> Context<'a, '_> {
         }
         Ok(methods)
     }
+    pub(super) fn polymorphic_call(
+        &mut self,
+        method: &Candidate<'_>,
+        args: &[Expr],
+        site: Option<CallSite>,
+        types: Option<&InvocationTypes>,
+        context: CallContext<'_>,
+    ) -> Result<Type> {
+        let polymorphic_result = matches!(&method.ret, Type::Object(n) if n == "java/lang/Object");
+        if let CallContext::Cast(_, used) = context {
+            used.set(true);
+        }
+        let result = match context {
+            CallContext::Cast(ty, _) if polymorphic_result => ty.clone(),
+            CallContext::Discard if polymorphic_result => Type::Void,
+            _ => method.ret.clone(),
+        };
+        let scope = self.locals.len();
+        let spill = args.iter().any(Expr::branches);
+        let mut saved = vec![];
+        if spill {
+            let receiver = Type::Object(method.owner.name.clone());
+            let slot = self.declare(&format!("<call-receiver:{scope}>"), &receiver)?;
+            self.code.store(slot, &receiver)?;
+            saved.push((slot, receiver));
+        }
+        let mut descriptor = String::from("(");
+        let mut slots = 1;
+        for arg in args {
+            let mut ty = self.invocation_expr(arg, CallContext::Standalone)?;
+            if ty == Type::Void {
+                return Err("void argument in signature-polymorphic invocation".into());
+            }
+            if ty == Type::Null {
+                ty = Type::Object("java/lang/Void".into());
+            }
+            descriptor.push_str(&ty.descriptor());
+            slots += ty.width();
+            if spill {
+                let slot = self.declare(&format!("<call-arg:{}>", self.locals.len()), &ty)?;
+                self.code.store(slot, &ty)?;
+                saved.push((slot, ty));
+            }
+        }
+        if slots > 255 {
+            return Err("too many argument slots in method invocation".into());
+        }
+        for (slot, ty) in saved {
+            self.code.load(slot, &ty)?;
+        }
+        self.truncate_locals(scope);
+        descriptor.push(')');
+        descriptor.push_str(&result.descriptor());
+        for name in &method.exceptions {
+            self.escape(Thrown::new(
+                Type::Object(name.clone()),
+                site.map(|s| s.arguments),
+            ))?;
+        }
+        if let Some(types) = types {
+            self.instruction_annotations(&types.annotations)?;
+        }
+        let index = self
+            .pool
+            .method(&method.owner.name, &method.name, &descriptor);
+        self.code.indexed(0xb6, index, result.width() - slots);
+        Ok(result)
+    }
+
     pub(super) fn prune_overloads(&self, methods: &mut Vec<Candidate<'a>>, args: &[Expr]) {
         for (i, expr) in args.iter().enumerate() {
             if methods.len() < 2 {

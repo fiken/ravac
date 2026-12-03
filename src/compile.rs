@@ -266,6 +266,53 @@ fn expect(classes: &Classes<'_>, actual: &Type, wanted: &Type) -> Result<()> {
     Ok(())
 }
 
+fn lint_equals(class: &Class, supers: &[&Class], classes: &Classes<'_>) {
+    let Some(site) = &class.hierarchy_sites else {
+        return;
+    };
+    if class.flags & (ABSTRACT | INTERFACE | ENUM) != 0
+        || class.components.is_some()
+        || class.name == "java/lang/Object"
+        || class.anonymous.is_some()
+            && class
+                .interfaces
+                .first()
+                .is_some_and(|i| i == "java/util/Comparator")
+        || !class.methods.iter().any(|m| {
+            m.name == "equals"
+                && m.flags & (PUBLIC | STATIC) == PUBLIC
+                && m.descriptor() == "(Ljava/lang/Object;)Z"
+        })
+        || std::iter::once(class)
+            .chain(supers.iter().copied())
+            .any(|c| {
+                c.methods.iter().any(|m| {
+                    m.name == "hashCode"
+                        && m.flags & (PUBLIC | STATIC) == PUBLIC
+                        && m.params.is_empty()
+                        && m.ret == Type::Int
+                })
+            })
+    {
+        return;
+    }
+    let owner = if class.anonymous.is_some() {
+        class.name.replace('/', ".")
+    } else if let Some(local) = &class.local {
+        local.name.clone()
+    } else {
+        classes.qualified_name(&class.name)
+    };
+    classes.warnings.borrow_mut().push(crate::lint::Warning {
+        offset: site.declaration,
+        kind: crate::lint::WarningKind::EqualsWithoutHash {
+            owner,
+            anonymous: class.anonymous.is_some(),
+            end: site.end,
+        },
+    });
+}
+
 pub fn compile(
     class: &Class,
     classes: &Classes<'_>,
@@ -300,6 +347,9 @@ pub fn compile(
                 },
             ));
         }
+    }
+    if issues.is_empty() && classes.overrides {
+        lint_equals(class, &supers, classes);
     }
     if !issues.is_empty() {
         if let Some(errors) = diagnostics {
@@ -506,6 +556,8 @@ enum ConditionalContext<'a> {
 
 #[derive(Clone, Copy)]
 enum CallContext<'a> {
+    Cast(&'a Type, &'a std::cell::Cell<bool>),
+    Discard,
     Standalone,
     ReferenceResult(&'a Type),
     Evidence,
@@ -1595,6 +1647,21 @@ impl<'a, 'p> Context<'a, 'p> {
             }
             None => self.candidates(owner, receiver_type.as_ref(), name, args.len())?,
         };
+        if has_instance == Some(true)
+            && matches!(
+                owner.name.as_str(),
+                "java/lang/invoke/MethodHandle" | "java/lang/invoke/VarHandle"
+            )
+            && let [method] = candidates.as_slice()
+            && method.flags & (NATIVE | VARARGS) == NATIVE | VARARGS
+        {
+            if let Some(types) = types {
+                for arg in &types.args {
+                    check_type(arg, self.classes)?;
+                }
+            }
+            return self.polymorphic_call(method, args, site, types, context);
+        }
         self.prune_overloads(&mut candidates, args);
         if let Some(types) = types {
             for arg in &types.args {
@@ -2007,6 +2074,39 @@ impl<'a, 'p> Context<'a, 'p> {
         )
     }
 
+    fn redundant_cast(&self, source: &Type, target: &Type, site: CastSite) {
+        if source == target
+            && generics::capture_at(self.classes, source.clone(), site.cast) == *target
+        {
+            self.classes
+                .warnings
+                .borrow_mut()
+                .push(crate::lint::Warning {
+                    offset: site.cast,
+                    kind: crate::lint::WarningKind::RedundantCast(target.clone(), site.end),
+                });
+        }
+    }
+
+    fn cast_operand(
+        &mut self,
+        expr: &Expr,
+        target: &Type,
+        site: CastSite,
+        annotations: &[Annotation],
+    ) -> Result<Type> {
+        let polymorphic = std::cell::Cell::new(false);
+        let source = self.invocation_expr(expr, CallContext::Cast(target, &polymorphic))?;
+        if self.pool.emitting
+            && self.classes.lint_cast
+            && annotations.is_empty()
+            && !polymorphic.get()
+        {
+            self.redundant_cast(&source, target, site);
+        }
+        Ok(source)
+    }
+
     fn expr(&mut self, expr: &Expr) -> Result<Type> {
         match expr {
             Expr::Anonymous(name, args) => self.new_anonymous(name, args, None),
@@ -2105,10 +2205,10 @@ impl<'a, 'p> Context<'a, 'p> {
                     vec![argument],
                 ))
             }
-            Expr::ReferenceCast(ty, value, offset, annotations)
+            Expr::ReferenceCast(ty, value, site, annotations)
                 if ty.numeric() || *ty == Type::Boolean =>
             {
-                let from = self.expr(value)?;
+                let from = self.cast_operand(value, ty, *site, annotations)?;
                 if from.numeric() && ty.numeric() {
                     self.convert_numeric(&from, ty);
                     self.narrow_integer(ty);
@@ -2118,7 +2218,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     let (name, _) = conversions::wrapper(ty).unwrap();
                     let boxed = Type::Object(name.into());
                     if from == Type::Null || !reference_cast(self.classes, &from, &boxed)? {
-                        if self.report_mismatch(&from, ty, Some(*offset)) {
+                        if self.report_mismatch(&from, ty, Some(site.operand)) {
                             return Ok(ty.clone());
                         }
                         return Err(format!("invalid cast from {from:?} to {ty:?}"));
@@ -2129,7 +2229,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.instruction_annotations(annotations)?;
                 Ok(ty.clone())
             }
-            Expr::ReferenceCast(ty, value, offset, annotations) => {
+            Expr::ReferenceCast(ty, value, site, annotations) => {
                 let name = ty.class_name().ok_or("expected reference cast")?;
                 check_type(ty, self.classes)?;
                 if matches!(
@@ -2140,7 +2240,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     self.instruction_annotations(annotations)?;
                     return Ok(ty.clone());
                 }
-                let actual = self.expr(value)?;
+                let actual = self.cast_operand(value, ty, *site, annotations)?;
                 if conversions::wrapper(&actual).is_some() && self.convertible(&actual, ty, true)? {
                     self.convert(&actual, ty)?;
                     self.instruction_annotations(annotations)?;
@@ -2149,7 +2249,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 if !reference_cast(self.classes, &actual, ty)? {
                     let captured =
                         generics::capture_conversion(self.classes, actual.clone(), value);
-                    if self.report_mismatch(&captured, ty, Some(*offset)) {
+                    if self.report_mismatch(&captured, ty, Some(site.operand)) {
                         return Ok(ty.clone());
                     }
                     return Err(format!("invalid cast from {actual:?} to {ty:?}"));
@@ -2160,7 +2260,7 @@ impl<'a, 'p> Context<'a, 'p> {
                         .warnings
                         .borrow_mut()
                         .push(crate::lint::Warning {
-                            offset: *offset,
+                            offset: site.operand,
                             kind: crate::lint::WarningKind::Cast(from, ty.clone()),
                         });
                 }
@@ -3281,6 +3381,9 @@ impl<'a, 'p> Context<'a, 'p> {
             Stmt::InitStatic(name, expr) => {
                 let (index, field, _, _) = self.field_access(None, name, None)?.writable()?;
                 if field.constant.get().is_some() {
+                    if self.classes.lint_cast {
+                        self.constant(&expr.expr)?;
+                    }
                     return Ok(true);
                 }
                 if field.flags & FINAL != 0 && self.finals.possible.contains(name) {
@@ -3316,7 +3419,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.branch_to(BranchTarget::Continue(index), self.finals.clone())?;
                 return Ok(false);
             }
-            Stmt::Eval(expr) => match self.expr(expr)?.width() {
+            Stmt::Eval(expr) => match self.invocation_expr(expr, CallContext::Discard)?.width() {
                 1 => self.code.op(0x57, -1),
                 2 => self.code.op(0x58, -2),
                 _ => {}
