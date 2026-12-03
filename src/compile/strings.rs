@@ -71,7 +71,7 @@ impl Context<'_, '_> {
         use Constant::*;
         constant::evaluate(expr, &|expr| {
             let (owner, name) = match expr {
-                Expr::Name(n) if self.slot(n).is_none() => (
+                Expr::Name(n, _) if self.slot(n).is_none() => (
                     match self.lexical_field(n)? {
                         Some(found) if found.capture.is_some() => return Ok(None),
                         Some(found) => found.owner,
@@ -79,8 +79,8 @@ impl Context<'_, '_> {
                     },
                     n,
                 ),
-                Expr::Field(receiver, n) => match receiver.as_ref() {
-                    Expr::Name(base) if !self.bound_name(base)? => (self.named_class(base)?, n),
+                Expr::Field(receiver, n, _) => match receiver.as_ref() {
+                    Expr::Name(base, _) if !self.bound_name(base)? => (self.named_class(base)?, n),
                     _ => return Ok(None),
                 },
                 _ => return Ok(None),
@@ -88,13 +88,13 @@ impl Context<'_, '_> {
             if let Some((owner, field)) = self.find_field(owner, name)?
                 && field.flags & FINAL != 0
                 && (field.flags & STATIC != 0
-                    || matches!(expr, Expr::Name(_))
+                    || matches!(expr, Expr::Name(_, _))
                         && self.method.flags & STATIC == 0
                         && !self.before_super
                         && self.classes.is_subtype(&self.class.name, &owner.name)?)
                 && let Some(value) = field.constant.get()
             {
-                if matches!(expr, Expr::Name(_)) {
+                if matches!(expr, Expr::Name(_, _)) {
                     self.check_forward_read(field)?;
                 }
                 self.access(owner, field.flags, name)?;

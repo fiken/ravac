@@ -56,6 +56,7 @@ impl<'a> Context<'a, '_> {
         &mut self,
         target: SuperReceiver<'a>,
         name: &str,
+        offset: Option<usize>,
     ) -> Result<Member<'a>> {
         if target.owner.flags & INTERFACE != 0 {
             return Err("a superinterface qualifier requires a method".into());
@@ -66,6 +67,7 @@ impl<'a> Context<'a, '_> {
             .ok_or_else(|| format!("unknown field '{}.{name}'", target.owner.name))?;
         self.classes
             .check_access(target.host, owner, field.flags, name)?;
+        self.check_enum_reference(owner, field, offset)?;
         let reference = if target.host.name == self.class.name {
             FieldRef::Direct(
                 self.pool

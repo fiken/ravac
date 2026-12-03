@@ -34,7 +34,9 @@ impl<'a> Context<'a, '_> {
         owner: &'a Class,
         qualifier: &'a Class,
         field: &Field,
+        offset: Option<usize>,
     ) -> Result<(FieldRef<'a>, &'a Class)> {
+        self.check_enum_reference(owner, field, offset)?;
         if let Some(host) = self.protected_host(owner, field.flags, qualifier)? {
             let target = if field.flags & STATIC != 0 {
                 qualifier

@@ -58,7 +58,7 @@ impl Context<'_, '_> {
     fn close_resource(&mut self, slot: usize, name: &str) -> Result<()> {
         self.code.local(0x19, slot, 1)?;
         let skip = self.code.jump(0xc6, -1);
-        self.call(Some(&Expr::Name(name.into())), "close", &[])?;
+        self.call(Some(&Expr::Name(name.into(), None)), "close", &[])?;
         self.land(skip)
     }
 
@@ -219,18 +219,18 @@ impl Context<'_, '_> {
 
     fn existing_resource(&mut self, init: &Expr) -> Result<Type> {
         let (receiver, name) = match init {
-            Expr::Name(name) if self.slot(name).is_some() => {
+            Expr::Name(name, _) if self.slot(name).is_some() => {
                 if self.reassigned.contains(name) {
                     return Err(format!("resource {name} must be effectively final"));
                 }
                 self.captured.insert(name.clone());
                 return self.expr(init);
             }
-            Expr::Name(name) => (None, name),
-            Expr::Field(base, name) => (Some(base.as_ref()), name),
+            Expr::Name(name, _) => (None, name),
+            Expr::Field(base, name, _) => (Some(base.as_ref()), name),
             _ => return Err("expected a resource variable".into()),
         };
-        let field = self.field_access(receiver, name)?;
+        let field = self.field_access(receiver, name, init.member_offset())?;
         if !matches!(field, Member::Field(_, f, _, _) if f.flags & FINAL != 0) {
             return Err(format!("resource field {name} must be final"));
         }

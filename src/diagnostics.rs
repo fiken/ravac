@@ -53,15 +53,25 @@ impl DeclarationError {
     }
 }
 
-pub struct TypeMismatch {
+pub struct BodyDiagnostic {
     pub offset: usize,
-    pub from: Type,
-    pub to: Type,
+    pub kind: BodyError,
 }
 
-impl TypeMismatch {
+pub enum BodyError {
+    TypeMismatch(Type, Type),
+    EnumStaticReference,
+    SelfReference,
+}
+
+impl BodyDiagnostic {
     pub fn raw_message(&self, classes: &Classes<'_>) -> String {
-        let key = if self.from.numeric() && self.to.numeric() {
+        let (from, to) = match &self.kind {
+            BodyError::EnumStaticReference => return "compiler.err.illegal.enum.static.ref".into(),
+            BodyError::SelfReference => return "compiler.err.illegal.self.ref".into(),
+            BodyError::TypeMismatch(from, to) => (from, to),
+        };
+        let key = if from.numeric() && to.numeric() {
             "possible.loss.of.precision"
         } else {
             "inconvertible.types"
@@ -72,8 +82,8 @@ impl TypeMismatch {
         };
         format!(
             "compiler.err.prob.found.req: (compiler.misc.{key}: {}, {})",
-            printer.print(&self.from),
-            printer.print(&self.to)
+            printer.print(from),
+            printer.print(to)
         )
     }
 }

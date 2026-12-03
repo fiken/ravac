@@ -19,7 +19,7 @@ use switches::YieldContext;
 mod updates;
 use crate::annotation::Annotation;
 use crate::classpath::Classes;
-use crate::diagnostics::TypeMismatch;
+use crate::diagnostics::{BodyDiagnostic, BodyError};
 use std::collections::{HashMap, HashSet};
 pub use strings::resolve_constants;
 
@@ -264,7 +264,7 @@ fn expect(classes: &Classes<'_>, actual: &Type, wanted: &Type) -> Result<()> {
 pub fn compile(
     class: &Class,
     classes: &Classes<'_>,
-    mut diagnostics: Option<&mut Vec<TypeMismatch>>,
+    mut diagnostics: Option<&mut Vec<BodyDiagnostic>>,
 ) -> Result<Vec<u8>> {
     hierarchy::check_sealing(class, classes)?;
     let supers = classes.superclasses(&class.name)?;
@@ -342,14 +342,17 @@ pub fn compile(
         let anonymous = class.anonymous.as_ref().unwrap();
         if class.has_instance_initializers() {
             let mut probe = Pool::default();
-            Context::new(class, classes, &anonymous.make_constructor(), &mut probe)
-                .compile_method(&mut HashMap::new())?;
+            let constructor = anonymous.make_constructor();
+            let mut context = Context::new(class, classes, &constructor, &mut probe);
+            context.diagnostics = diagnostics.as_deref_mut();
+            context.compile_method(&mut HashMap::new())?;
         }
         let ctor = anonymous
             .constructor
             .get_or_init(|| anonymous.make_constructor());
-        methods[index] =
-            Context::new(class, classes, ctor, &mut pool).compile_method(&mut delegates)?;
+        let mut context = Context::new(class, classes, ctor, &mut pool);
+        context.diagnostics = diagnostics;
+        methods[index] = context.compile_method(&mut delegates)?;
     }
     hierarchy::check_implementations(
         class,
@@ -473,7 +476,7 @@ struct Context<'a, 'p> {
     class: &'a Class,
     classes: &'a Classes<'a>,
     probes: probes::Shared,
-    diagnostics: Option<&'p mut Vec<TypeMismatch>>,
+    diagnostics: Option<&'p mut Vec<BodyDiagnostic>>,
     method: &'p Method,
     locals: Vec<(String, Type)>,
     annotated_locals: Vec<(usize, usize, usize, LocalDecl)>,
@@ -993,11 +996,11 @@ impl<'a, 'p> Context<'a, 'p> {
     fn class_qualifier(&self, base: &Expr) -> Result<Option<&'a Class>> {
         let mut components = vec![];
         let mut root = base;
-        while let Expr::Field(parent, name) = root {
+        while let Expr::Field(parent, name, _) = root {
             components.push(name.as_str());
             root = parent;
         }
-        let (Expr::Name(first) | Expr::LocalQualifier(first, _)) = root else {
+        let (Expr::Name(first, _) | Expr::LocalQualifier(first, _)) = root else {
             return Ok(None);
         };
         if self.bound_name(first)? {
@@ -1015,17 +1018,23 @@ impl<'a, 'p> Context<'a, 'p> {
         let binary = self.type_name(&components.join("/"))?;
         self.classes.find(&binary)
     }
-    fn field_access(&mut self, receiver: Option<&Expr>, name: &str) -> Result<Member<'a>> {
+    fn field_access(
+        &mut self,
+        receiver: Option<&Expr>,
+        name: &str,
+        offset: Option<usize>,
+    ) -> Result<Member<'a>> {
         if let Some(Expr::Super(qualifier)) = receiver {
             let target = self.super_receiver(qualifier.as_deref())?;
-            return self.super_field(target, name);
+            return self.super_field(target, name, offset);
         }
         if receiver.is_none()
             && let Some(scoped) = self.lexical_field(name)?
         {
             let owner = scoped.owner;
             let field = scoped.field;
-            let (reference, address_type) = self.field_reference(owner, scoped.receiver, field)?;
+            let (reference, address_type) =
+                self.field_reference(owner, scoped.receiver, field, offset)?;
             if field.flags & STATIC == 0 {
                 self.load_lexical_this(scoped.receiver)?;
                 if let Some(c) = scoped.capture {
@@ -1063,7 +1072,7 @@ impl<'a, 'p> Context<'a, 'p> {
         let (owner, field) = self
             .find_field(owner, name)?
             .ok_or_else(|| format!("unknown field '{}.{name}'", owner.name))?;
-        let (reference, address_type) = self.field_reference(owner, qualifier, field)?;
+        let (reference, address_type) = self.field_reference(owner, qualifier, field, offset)?;
         if field.flags & STATIC != 0 {
             if loaded {
                 self.code.op(0x57, -1);
@@ -1101,8 +1110,13 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         Ok(())
     }
-    fn read_field(&mut self, receiver: Option<&Expr>, name: &str) -> Result<Type> {
-        let field = self.field_access(receiver, name)?;
+    fn read_field(
+        &mut self,
+        receiver: Option<&Expr>,
+        name: &str,
+        offset: Option<usize>,
+    ) -> Result<Type> {
+        let field = self.field_access(receiver, name, offset)?;
         self.load_field(field, receiver, name)
     }
     fn load_field(
@@ -1256,7 +1270,7 @@ impl<'a, 'p> Context<'a, 'p> {
             let name = format!("<call-arg:{}>", self.locals.len());
             let slot = self.declare(&name, ty)?;
             self.code.store(slot, ty)?;
-            names.push(Expr::Name(name));
+            names.push(Expr::Name(name, None));
         }
         Ok(names)
     }
@@ -1286,8 +1300,8 @@ impl<'a, 'p> Context<'a, 'p> {
         context: CallContext,
     ) -> Result<Type> {
         if types.is_none()
-            && let Some(Expr::Field(base, field)) = receiver
-            && matches!(base.as_ref(), Expr::Name(n) if n == "System" && !self.bound_name(n)?)
+            && let Some(Expr::Field(base, field, _)) = receiver
+            && matches!(base.as_ref(), Expr::Name(n, _) if n == "System" && !self.bound_name(n)?)
             && field == "out"
             && name == "println"
             && self.classes.find("java/lang/System")?.is_none()
@@ -1966,7 +1980,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.load_lexical_this(self.classes.get(name)?)?;
                 Ok(Type::Object(name.clone()))
             }
-            Expr::Name(name) | Expr::LocalQualifier(name, _) => {
+            Expr::Name(name, _) | Expr::LocalQualifier(name, _) => {
                 if self.initializing.as_ref() == Some(name) {
                     return Err(format!("local '{name}' used in its initializer"));
                 }
@@ -1977,10 +1991,10 @@ impl<'a, 'p> Context<'a, 'p> {
                     self.code.load(slot, &ty)?;
                     return Ok(ty);
                 }
-                self.read_field(None, name)
+                self.read_field(None, name, expr.member_offset())
             }
             Expr::TypeQualifier(_) => Err("type qualifier requires a method reference".into()),
-            Expr::Field(base, name) => self.read_field(Some(base), name),
+            Expr::Field(base, name, _) => self.read_field(Some(base), name, expr.member_offset()),
             Expr::Null => {
                 self.code.op(0x01, 1);
                 Ok(Type::Null)
@@ -2266,7 +2280,7 @@ impl<'a, 'p> Context<'a, 'p> {
             return Ok(element);
         }
         let (receiver, name) = match lhs {
-            Expr::Name(name) => {
+            Expr::Name(name, _) => {
                 if let Some((slot, ty)) = self.slot(name) {
                     if self.method.final_params.contains(name)
                         || self
@@ -2294,7 +2308,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 }
                 (None, name)
             }
-            Expr::Field(receiver, name) => (Some(receiver.as_ref()), name),
+            Expr::Field(receiver, name, _) => (Some(receiver.as_ref()), name),
             _ => return Err("expected local or field on left side of assignment".into()),
         };
         let early_field = if self.before_super && matches!(receiver, None | Some(Expr::This)) {
@@ -2316,7 +2330,8 @@ impl<'a, 'p> Context<'a, 'p> {
                 .field(&self.class.name, name, &field.ty.descriptor());
             (FieldRef::Direct(index), field, self.class, field.ty.clone())
         } else {
-            self.field_access(receiver, name)?.writable()?
+            self.field_access(receiver, name, lhs.member_offset())?
+                .writable()?
         };
         if field.flags & FINAL != 0
             && !(self.initializes_final(field)
@@ -2970,7 +2985,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     if !self.classes.is_subtype(&name, "java/lang/Throwable")? {
                         return Err(format!("cannot throw {name}"));
                     }
-                    if let Expr::Name(param) = expr
+                    if let Expr::Name(param, _) = expr
                         && let Some(alternatives) = self.rethrow_types.get(param).cloned()
                     {
                         for exception in alternatives {
@@ -3047,7 +3062,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.store_local(local, &ty, init.is_some())?;
             }
             Stmt::InitStatic(name, expr) => {
-                let (index, field, _, _) = self.field_access(None, name)?.writable()?;
+                let (index, field, _, _) = self.field_access(None, name, None)?.writable()?;
                 if field.constant.get().is_some() {
                     return Ok(true);
                 }

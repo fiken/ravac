@@ -96,8 +96,8 @@ pub(super) fn assignments(params: &[(String, Type)]) -> Vec<Statement> {
         .iter()
         .map(|(name, _)| {
             Stmt::Assign(
-                Expr::Field(Box::new(Expr::This), name.clone()),
-                LocatedExpr::synthetic(Expr::Name(name.clone())),
+                Expr::Field(Box::new(Expr::This), name.clone(), None),
+                LocatedExpr::synthetic(Expr::Name(name.clone(), None)),
             )
             .into()
         })
@@ -174,6 +174,7 @@ pub(super) fn lower(class: &mut Class) -> Result<()> {
                 Stmt::Return(Some(LocatedExpr::synthetic(Expr::Field(
                     Box::new(Expr::This),
                     name.clone(),
+                    None,
                 ))))
                 .into(),
             ],

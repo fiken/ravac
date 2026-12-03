@@ -872,13 +872,13 @@ pub enum Expr {
     Boolean(bool),
     Int(i32),
     String(String),
-    Name(String),
+    Name(String, Option<usize>),
     This,
     Super(Option<String>),
     SuperConstructor(Box<Expr>, Vec<Expr>),
     Null,
     New(Type, Vec<Expr>, bool, Vec<Annotation>),
-    Field(Box<Expr>, String),
+    Field(Box<Expr>, String, Option<usize>),
     Call(
         Option<Box<Expr>>,
         String,
@@ -892,6 +892,13 @@ pub enum Expr {
 }
 
 impl Expr {
+    pub fn member_offset(&self) -> Option<usize> {
+        match self {
+            Self::Name(_, offset) | Self::Field(_, _, offset) => *offset,
+            _ => None,
+        }
+    }
+
     pub fn any_binding(&self, outcome: bool, matches: &impl Fn(&str) -> bool) -> bool {
         match self {
             Self::InstanceOf(_, _, Some(name)) => outcome && matches(name),
@@ -926,7 +933,7 @@ impl Expr {
             | Self::ArrayInit(_, args, _)
             | Self::EnumNew(args) => args.iter().any(Self::branches),
             Self::ReferenceCast(_, value, _)
-            | Self::Field(value, _)
+            | Self::Field(value, _, _)
             | Self::Neg(value)
             | Self::Plus(value)
             | Self::Increment(value, _, _)
@@ -2592,7 +2599,7 @@ impl<'a> Parser<'a> {
                     }
                     let init = self.expr(0)?;
                     if local.is_none()
-                        && !(matches!(init, Expr::Name(_) | Expr::Field(..))
+                        && !(matches!(init, Expr::Name(_, _) | Expr::Field(..))
                             && identifier(self.words[self.pos - 1].1))
                     {
                         return Err("expected a resource variable".into());
@@ -3149,7 +3156,7 @@ impl<'a> Parser<'a> {
                 {
                     Expr::LocalQualifier(name, binary.clone())
                 } else {
-                    Expr::Name(name)
+                    Expr::Name(name, Some(self.words[self.pos - 1].0))
                 }
             }
         };
@@ -3185,7 +3192,7 @@ impl<'a> Parser<'a> {
                 continue;
             }
             if self.take("this") {
-                let (Expr::Name(name) | Expr::LocalQualifier(name, _)) = expr else {
+                let (Expr::Name(name, _) | Expr::LocalQualifier(name, _)) = expr else {
                     return Err("expected an enclosing type name before .this".into());
                 };
                 self.variable_use("this");
@@ -3208,7 +3215,7 @@ impl<'a> Parser<'a> {
                     Some(*offset),
                 )
             } else {
-                Expr::Field(Box::new(expr), name)
+                Expr::Field(Box::new(expr), name, Some(*offset))
             };
         }
         if self.take("::") {
@@ -3302,7 +3309,7 @@ impl<'a> Parser<'a> {
         }
         if min == 0 && self.take("=") {
             *offset = self.words[self.pos - 1].0;
-            if let Expr::Name(name) = &expr
+            if let Expr::Name(name, _) = &expr
                 && let Some((_, written)) =
                     self.catch_writes.iter_mut().rev().find(|(n, _)| n == name)
             {

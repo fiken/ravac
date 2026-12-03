@@ -80,7 +80,7 @@ impl UpdateTarget<'_> {
 impl<'a> Context<'a, '_> {
     fn update_target(&mut self, place: &Expr) -> Result<(UpdateTarget<'a>, Type)> {
         let (receiver, name) = match place {
-            Expr::Name(name) => {
+            Expr::Name(name, _) => {
                 if let Some((slot, ty)) = self.slot(name) {
                     if self.method.final_params.contains(name)
                         || self.finals.unassigned.contains(name)
@@ -92,13 +92,15 @@ impl<'a> Context<'a, '_> {
                 }
                 (None, name)
             }
-            Expr::Field(receiver, name) => (Some(receiver.as_ref()), name),
+            Expr::Field(receiver, name, _) => (Some(receiver.as_ref()), name),
             Expr::Index(base, index) => {
                 return Ok((UpdateTarget::Array, self.array_index(base, index)?));
             }
             _ => return Err("expected a variable to update".into()),
         };
-        let (index, field, owner, ty) = self.field_access(receiver, name)?.writable()?;
+        let (index, field, owner, ty) = self
+            .field_access(receiver, name, place.member_offset())?
+            .writable()?;
         if field.flags & FINAL != 0 {
             return Err(format!("cannot update final field {name}"));
         }

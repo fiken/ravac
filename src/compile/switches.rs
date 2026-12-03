@@ -138,8 +138,8 @@ impl Context<'_, '_> {
             && self.classes.get(owner)?.flags & ENUM != 0
         {
             let name = match value {
-                Expr::Name(name) => name,
-                Expr::Field(base, name)
+                Expr::Name(name, _) => name,
+                Expr::Field(base, name, _)
                     if self.classes.release >= 21
                         && self
                             .class_qualifier(base)?
@@ -518,7 +518,7 @@ impl Context<'_, '_> {
         let selector_name = format!("<switch:{scope}>");
         let slot = self.declare(&selector_name, &ty)?;
         self.code.store(slot, &ty)?;
-        let dispatch = self.switch_dispatch(switch, &Expr::Name(selector_name), slot, &ty)?;
+        let dispatch = self.switch_dispatch(switch, &Expr::Name(selector_name, None), slot, &ty)?;
         if !expression {
             self.breaks.push(self.jump_target());
         }

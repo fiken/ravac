@@ -423,7 +423,7 @@ impl<'a> Context<'a, '_> {
     fn known_expression_type(&self, base: &Expr) -> Result<Option<Type>> {
         match base {
             Expr::New(ty, _, false, _) | Expr::ReferenceCast(ty, _, _) => Ok(Some(ty.clone())),
-            Expr::Name(name) => Ok(self.slot(name).map(|(_, ty)| ty)),
+            Expr::Name(name, _) => Ok(self.slot(name).map(|(_, ty)| ty)),
             Expr::Call(receiver, name, args, _, _) => {
                 let methods = self.argument_methods(receiver.as_deref(), name, args)?;
                 Ok(methods.as_deref().and_then(|methods| {

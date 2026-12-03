@@ -225,10 +225,9 @@ impl Context<'_, '_> {
         offset: Option<usize>,
     ) -> bool {
         if let (Some(errors), Some(offset)) = (&mut self.diagnostics, offset) {
-            errors.push(TypeMismatch {
+            errors.push(BodyDiagnostic {
                 offset,
-                from: from.clone(),
-                to: to.clone(),
+                kind: BodyError::TypeMismatch(from.clone(), to.clone()),
             });
             match from.width() {
                 1 => self.code.op(0x57, -1),

@@ -110,7 +110,10 @@ pub(super) fn lower(
             {
                 args.splice(
                     0..0,
-                    [Expr::Name("<name>".into()), Expr::Name("<ordinal>".into())],
+                    [
+                        Expr::Name("<name>".into(), None),
+                        Expr::Name("<ordinal>".into(), None),
+                    ],
                 );
             }
             m.params.splice(

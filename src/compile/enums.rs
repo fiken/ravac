@@ -1,6 +1,46 @@
 use super::*;
 
 impl Context<'_, '_> {
+    pub(super) fn check_enum_reference(
+        &mut self,
+        owner: &Class,
+        field: &Field,
+        offset: Option<usize>,
+    ) -> Result<()> {
+        if field.flags & STATIC == 0 || !owner.is_enum_declaration() {
+            return Ok(());
+        }
+        let kind = if self.method.name == "<init>"
+            && (self.class.name == owner.name
+                || self.class.flags & ENUM != 0
+                    && self.class.parent.as_deref() == Some(&owner.name))
+            && (field.flags & FINAL == 0
+                || field.flags & ENUM != 0
+                || field.ty.reference()
+                    && !matches!(&field.ty, Type::Object(n) if n == "java/lang/String"))
+        {
+            BodyError::EnumStaticReference
+        } else if field.flags & ENUM != 0
+            && self.method.name == "<clinit>"
+            && self
+                .initializing_field
+                .is_some_and(|f| std::ptr::eq(f, field))
+        {
+            BodyError::SelfReference
+        } else {
+            return Ok(());
+        };
+        if let (Some(errors), Some(offset)) = (&mut self.diagnostics, offset) {
+            errors.push(BodyDiagnostic { offset, kind });
+            Ok(())
+        } else {
+            Err(format!(
+                "illegal reference to enum field {}.{} during initialization",
+                owner.name, field.name
+            ))
+        }
+    }
+
     pub(super) fn init_enum_array(&mut self, backing: &str, names: &[String]) {
         let owner = &self.class.name;
         let descriptor = format!("L{owner};");

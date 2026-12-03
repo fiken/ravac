@@ -1423,7 +1423,7 @@ pub(super) fn from_target(
             };
             if !matches!(
                 arg,
-                Expr::Name(_) | Expr::Field(..) | Expr::ReferenceCast(..) | Expr::Index(..)
+                Expr::Name(_, _) | Expr::Field(..) | Expr::ReferenceCast(..) | Expr::Index(..)
             ) {
                 continue;
             }
