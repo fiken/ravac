@@ -8209,3 +8209,60 @@ fn formal_bounds_and_generic_throwables_match_javac() {
         assert!(!w.0.join("rejected/Test.class").exists());
     }
 }
+
+#[test]
+fn wildcard_imports_from_types_in_jars_respect_scope() {
+    let w = Workspace::new("member-imports");
+    let lib = w.0.join("Lib.java");
+    let child = w.0.join("Child.java");
+    let jar = w.0.join("lib.jar");
+    let classes = w.0.join("classes");
+    fs::write(&lib, "package lib; public class Lib { public interface I<T>{} public interface Mid<U> extends I<java.util.List<U>>{} public class Inner{} private static class Hidden{} public static int field; }").unwrap();
+    fs::write(&child, "package lib; public class Child extends Lib {}").unwrap();
+    success(jdk("javac").arg("-d").arg(&classes).arg(&lib).arg(&child));
+    success(
+        jdk("jar")
+            .arg("cf")
+            .arg(&jar)
+            .arg("-C")
+            .arg(&classes)
+            .arg("."),
+    );
+    let source = w.0.join("Main.java");
+    for (valid, text) in [
+        (
+            true,
+            "import lib.Lib.*; import lib.Lib.*; class Main implements Mid<String>, I<java.util.List<String>> { Inner nested; }",
+        ),
+        (
+            true,
+            "import static lib.Child.*; class Main implements Mid<String> {}",
+        ),
+        (false, "import lib.Lib.*; class Main { Hidden h; }"),
+        (false, "import lib.Lib.*; class Main { int x = field; }"),
+        (false, "import lib.Child.*; class Main { Inner n; }"),
+        (false, "import lib.Child.Mid.*; class Main {}"),
+        (false, "import lib.Lib.Hidden.*; class Main {}"),
+    ] {
+        fs::write(&source, text).unwrap();
+        for (mut compiler, dest) in [
+            (jdk("javac"), "jdk"),
+            (Command::new(env!("CARGO_BIN_EXE_ravac")), "rust"),
+        ] {
+            let result = compiler
+                .current_dir(&w.0)
+                .arg("-cp")
+                .arg(&jar)
+                .args(["-d", dest])
+                .arg(&source)
+                .output()
+                .unwrap();
+            assert_eq!(
+                result.status.success(),
+                valid,
+                "{compiler:?}, {text}: {}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+        }
+    }
+}

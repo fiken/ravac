@@ -425,12 +425,16 @@ struct FileImports {
     singles: HashMap<String, String>,
     static_members: HashMap<String, Vec<String>>,
     static_wildcards: Vec<String>,
+    type_wildcards: Vec<String>,
     packages: Vec<String>,
 }
 
 pub fn statically_importable(flags: u16, declaring: &str, package: &str) -> bool {
-    flags & STATIC != 0
-        && flags & PRIVATE == 0
+    flags & STATIC != 0 && import_accessible(flags, declaring, package)
+}
+
+fn import_accessible(flags: u16, declaring: &str, package: &str) -> bool {
+    flags & PRIVATE == 0
         && (flags & PUBLIC != 0 || declaring.rsplit_once('/').map_or("", |p| p.0) == package)
 }
 
@@ -528,6 +532,18 @@ impl Imports {
                     return Err(format!("ambiguous imported type {name}"));
                 }
                 found = Some(binary);
+            }
+        }
+        for owner in &self.file.type_wildcards {
+            let member = format!("{owner}${name}");
+            if (lookup.flags)(&member)?
+                .is_some_and(|flags| import_accessible(flags, &member, package))
+                && (lookup.member)(owner, name)?.as_deref() == Some(&member)
+            {
+                if found.as_ref().is_some_and(|other| *other != member) {
+                    return Err(format!("ambiguous imported type {name}"));
+                }
+                found = Some(member);
             }
         }
         for owner in &self.file.static_wildcards {
@@ -1432,6 +1448,42 @@ impl<'a> Parser<'a> {
         }
         Ok(owner)
     }
+    fn import_on_demand(&self, file: &mut FileImports, name: String) -> Result<()> {
+        let mut qualifiers = Vec::new();
+        let binary = Imports::binary_name(&name, self.lookup, Some(&mut qualifiers))?;
+        let Some(flags) = (self.lookup.flags)(&binary)? else {
+            (self.lookup.check_package)(&name)?;
+            if !file.packages.contains(&name) {
+                file.packages.push(name);
+            }
+            return Ok(());
+        };
+        if !binary.contains('/') {
+            return Err(format!("cannot import {name} from the unnamed package"));
+        }
+        if let Some(first) = qualifiers.first() {
+            let suffix = name[first.len()..].replace('/', "$");
+            if format!("{first}{suffix}") != binary {
+                return Err(format!("import requires canonical name for {binary}"));
+            }
+        }
+        let package = self.package.trim_end_matches('/');
+        if !import_accessible(flags, &binary, package) {
+            return Err(format!("inaccessible import from {binary}"));
+        }
+        for qualifier in qualifiers {
+            if (self.lookup.flags)(&qualifier)?
+                .is_some_and(|flags| !import_accessible(flags, &qualifier, package))
+            {
+                return Err(format!("inaccessible import from {qualifier}"));
+            }
+        }
+        if !file.type_wildcards.contains(&binary) {
+            file.type_wildcards.push(binary);
+        }
+        Ok(())
+    }
+
     fn import_declarations(&mut self) -> Result<Option<usize>> {
         let annotated_package = if self.peek() == "@" {
             self.words.iter().position(|(_, word)| *word == "package")
@@ -1489,10 +1541,7 @@ impl<'a> Parser<'a> {
                 continue;
             }
             if wildcard {
-                (self.lookup.check_package)(&name)?;
-                if !file.packages.contains(&name) {
-                    file.packages.push(name);
-                }
+                self.import_on_demand(&mut file, name)?;
                 continue;
             }
             let simple = name.rsplit('/').next().unwrap().to_owned();
