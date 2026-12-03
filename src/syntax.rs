@@ -790,6 +790,12 @@ pub struct Lambda {
     pub body: LambdaBody,
 }
 
+#[derive(Clone, Copy)]
+pub struct CallSite {
+    pub selector: usize,
+    pub arguments: usize,
+}
+
 pub struct InvocationTypes {
     pub args: Vec<Type>,
     pub annotations: Vec<Annotation>,
@@ -893,7 +899,7 @@ pub enum Expr {
         String,
         Vec<Expr>,
         Option<Box<InvocationTypes>>,
-        Option<usize>,
+        Option<CallSite>,
     ),
     Neg(Box<Expr>),
     Plus(Box<Expr>),
@@ -3406,7 +3412,11 @@ impl<'a> Parser<'a> {
             if self.peek() == "(" {
                 *offset = self.words[self.pos].0;
                 self.variable_use("this");
-                Expr::Call(None, name, self.args()?, None, Some(*offset))
+                let site = CallSite {
+                    selector: self.words[self.pos - 1].0,
+                    arguments: *offset,
+                };
+                Expr::Call(None, name, self.args()?, None, Some(site))
             } else {
                 self.variable_use(&name);
                 if matches!(self.peek(), "." | "::")
@@ -3469,13 +3479,17 @@ impl<'a> Parser<'a> {
             };
             let name = self.name()?;
             expr = if self.peek() == "(" || types.is_some() {
+                let selector = *offset;
                 *offset = self.words[self.pos].0;
                 Expr::Call(
                     Some(Box::new(expr)),
                     name,
                     self.args()?,
                     types,
-                    Some(*offset),
+                    Some(CallSite {
+                        selector,
+                        arguments: *offset,
+                    }),
                 )
             } else {
                 Expr::Field(Box::new(expr), name, Some(*offset))

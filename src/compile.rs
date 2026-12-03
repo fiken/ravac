@@ -11,6 +11,7 @@ mod probes;
 mod protected;
 mod references;
 mod resources;
+mod specificity;
 mod strings;
 mod super_access;
 use super_access::SuperReceiver;
@@ -675,6 +676,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 let index = self.pool.method(parent, "<init>", &super_init.descriptor);
                 self.code.indexed(0xb7, index, -slot);
             } else {
+                let constructor_site = body.first().and_then(|s| s.offset);
                 let (owner_name, qualifier, args) = match body {
                     [
                         Statement {
@@ -740,6 +742,7 @@ impl<'a, 'p> Context<'a, 'p> {
                                 Some(&receiver),
                                 &mut candidates,
                                 args,
+                                constructor_site,
                             )?;
                             saved = self.save_call_arguments(args, &params)?;
                             saved.as_slice()
@@ -758,6 +761,7 @@ impl<'a, 'p> Context<'a, 'p> {
                             &mut candidates,
                             args,
                             CallContext::Infer,
+                            constructor_site,
                         )?;
                         let method = call.method;
                         call.emit_arguments(&mut self)?;
@@ -1316,11 +1320,12 @@ impl<'a, 'p> Context<'a, 'p> {
         self.target_call(receiver, name, args, None, None, CallContext::Infer)
     }
     fn branch_parameter_types(
-        &self,
+        &mut self,
         owner: &'a Class,
         receiver_type: Option<&Type>,
         candidates: &mut [calls::Candidate<'a>],
         args: &[Expr],
+        offset: Option<usize>,
     ) -> Result<Vec<Type>> {
         if candidates.iter().all(|m| {
             m.flags & VARARGS == 0
@@ -1335,8 +1340,22 @@ impl<'a, 'p> Context<'a, 'p> {
             return Ok(candidates[0].params.clone());
         }
         let mut pool = Pool::default();
+        let mut diagnostics = vec![];
         let mut probe = self.type_probe(&mut pool);
-        let call = probe.select(owner, receiver_type, candidates, args, CallContext::Infer)?;
+        if self.diagnostics.is_some() {
+            probe.diagnostics = Some(&mut diagnostics);
+        }
+        let call = probe.select(
+            owner,
+            receiver_type,
+            candidates,
+            args,
+            CallContext::Infer,
+            offset,
+        )?;
+        if let Some(errors) = &mut self.diagnostics {
+            errors.extend(diagnostics);
+        }
         call.method
             .parameters_for(args.len(), call.expand)?
             .ok_or_else(|| "inconsistent invocation arity".into())
@@ -1385,7 +1404,7 @@ impl<'a, 'p> Context<'a, 'p> {
         name: &str,
         args: &[Expr],
         types: Option<&InvocationTypes>,
-        offset: Option<usize>,
+        site: Option<CallSite>,
         context: CallContext,
     ) -> Result<Type> {
         if types.is_none()
@@ -1561,8 +1580,13 @@ impl<'a, 'p> Context<'a, 'p> {
         let scope = self.locals.len();
         let saved;
         let args = if args.iter().any(Expr::branches) {
-            let parameter_types =
-                self.branch_parameter_types(owner, receiver_type.as_ref(), &mut candidates, args)?;
+            let parameter_types = self.branch_parameter_types(
+                owner,
+                receiver_type.as_ref(),
+                &mut candidates,
+                args,
+                site.map(|s| s.selector),
+            )?;
             let receiver = if has_instance == Some(true) {
                 let ty = super_target
                     .map(|target| Type::Object(target.host.name.clone()))
@@ -1588,9 +1612,10 @@ impl<'a, 'p> Context<'a, 'p> {
             &mut candidates,
             args,
             context,
+            site.map(|s| s.selector),
         )?;
         if self.pool.emitting
-            && let Some(offset) = offset
+            && let Some(offset) = site.map(|s| s.arguments)
         {
             call.report_warnings(self.classes, offset);
         }
@@ -1699,7 +1724,7 @@ impl<'a, 'p> Context<'a, 'p> {
         self.code.indexed(0xbb, self.pool.class(binary), 1);
         let saved;
         let args = if args.iter().any(Expr::branches) {
-            let params = self.branch_parameter_types(owner, receiver, candidates, args)?;
+            let params = self.branch_parameter_types(owner, receiver, candidates, args, None)?;
             let ty = Type::Object(binary.into());
             let slot = self.declare(&format!("<new:{scope}>"), &ty)?;
             self.code.store(slot, &ty)?;
@@ -1716,7 +1741,7 @@ impl<'a, 'p> Context<'a, 'p> {
         } else if let Some(outer) = owner.outer_instance() {
             self.load_enclosing_instance(outer)?;
         }
-        let call = self.select(owner, receiver, candidates, args, CallContext::Infer)?;
+        let call = self.select(owner, receiver, candidates, args, CallContext::Infer, None)?;
         let method = call.method;
         let actual = call.emit_arguments(self)?;
         self.truncate_locals(scope);

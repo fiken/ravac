@@ -142,6 +142,37 @@ impl Candidate<'_> {
     }
 }
 
+fn maximally_specific<T>(
+    candidates: &[T],
+    mut as_specific: impl FnMut(&T, &T) -> Result<bool>,
+) -> Result<Vec<usize>> {
+    let mut maximal: Vec<usize> = Vec::new();
+    for (i, current) in candidates.iter().enumerate() {
+        let mut dominated = false;
+        let mut j = 0;
+        while j < maximal.len() {
+            let previous = &candidates[maximal[j]];
+            match (
+                as_specific(current, previous)?,
+                as_specific(previous, current)?,
+            ) {
+                (false, true) => {
+                    dominated = true;
+                    break;
+                }
+                (true, false) => {
+                    maximal.remove(j);
+                }
+                _ => j += 1,
+            }
+        }
+        if !dominated {
+            maximal.push(i);
+        }
+    }
+    Ok(maximal)
+}
+
 impl<'a> std::ops::Deref for Candidate<'a> {
     type Target = Method;
     fn deref(&self) -> &Method {
@@ -249,7 +280,7 @@ impl<'a> Context<'a, '_> {
         name: &str,
         arity: usize,
     ) -> Result<Vec<Candidate<'a>>> {
-        self.lookup_class_methods_from(None, owner, receiver, name, arity)
+        self.lookup_class_methods_from(None, owner, receiver, name, Some(arity))
     }
 
     pub(super) fn lookup_class_methods_from(
@@ -258,7 +289,7 @@ impl<'a> Context<'a, '_> {
         owner: &'a Class,
         receiver: Option<&Type>,
         name: &str,
-        arity: usize,
+        arity: Option<usize>,
     ) -> Result<Vec<Candidate<'a>>> {
         let scope = super_host.unwrap_or(self.class);
         let mut owners = vec![owner];
@@ -278,8 +309,10 @@ impl<'a> Context<'a, '_> {
         for declaring in owners {
             for method in declaring.methods.iter().filter(|m| m.name == name) {
                 if method.flags & 0x0040 != 0
-                    || (method.params.len() != arity
-                        && !(method.flags & VARARGS != 0 && method.params.len() <= arity + 1))
+                    || arity.is_some_and(|n| {
+                        method.params.len() != n
+                            && !(method.flags & VARARGS != 0 && method.params.len() <= n + 1)
+                    })
                 {
                     continue;
                 }
@@ -361,40 +394,6 @@ impl<'a> Context<'a, '_> {
         }
         Ok(methods)
     }
-    fn more_specific_for_args(
-        &self,
-        params: &[Type],
-        other: &[Type],
-        args: &[Expr],
-    ) -> Result<bool> {
-        for (i, (left, right)) in params.iter().zip(other).enumerate() {
-            if assignable(self.classes, left, right)? {
-                continue;
-            }
-            if assignable(self.classes, right, left)?
-                || !matches!(args.get(i), Some(Expr::Lambda(l)) if l.params.is_empty() || !l.explicit_types.is_empty())
-            {
-                return Ok(false);
-            }
-            let (Ok((_, left_inputs, result)), Ok((_, right_inputs, wanted))) = (
-                self.functional_signature(left),
-                self.functional_signature(right),
-            ) else {
-                return Ok(false);
-            };
-            if left_inputs != right_inputs
-                || result == Type::Void
-                || !(wanted == Type::Void
-                    || result.reference()
-                        && wanted.reference()
-                        && assignable(self.classes, &result, &wanted)?)
-            {
-                return Ok(false);
-            }
-        }
-        Ok(true)
-    }
-
     pub(super) fn prune_overloads(&self, methods: &mut Vec<Candidate<'a>>, args: &[Expr]) {
         for (i, expr) in args.iter().enumerate() {
             if methods.len() < 2 {
@@ -489,17 +488,74 @@ impl<'a> Context<'a, '_> {
                 .type_probe(&mut Pool::default())
                 .invocation_expr(arg, CallContext::Evidence)
                 .is_ok_and(|t| t.signature().contains("T#")),
+            Expr::Conditional(_, a, b, _) => {
+                self.needs_overload_target(a) || self.needs_overload_target(b)
+            }
+            Expr::Lambda(_) | Expr::MethodReference(..) | Expr::ArrayConstructor(_) => true,
             Expr::New(_, _, diamond, _) => *diamond,
             _ => false,
         }
     }
+    fn ambiguous_call(
+        &mut self,
+        offset: Option<usize>,
+        first: &Candidate<'_>,
+        second: &Candidate<'_>,
+    ) -> Result<()> {
+        let (first, second) = if first.owner.name != second.owner.name {
+            (second, first)
+        } else {
+            (first, second)
+        };
+        let Some((diagnostics, offset)) = self.diagnostics.as_deref_mut().zip(offset) else {
+            return Err(format!(
+                "ambiguous overload of '{}.{}'",
+                first.owner.name, first.name
+            ));
+        };
+        let symbol = |m: &Candidate<'_>| {
+            let owner = self.classes.qualified_name(&m.owner.name);
+            let (kind, name) = if m.name == "<init>" {
+                ("constructor", owner.rsplit('.').next().unwrap())
+            } else {
+                ("method", m.name.as_str())
+            };
+            let (vars, params) = m
+                .binary_signature
+                .as_deref()
+                .and_then(crate::signature::warning_parameters)
+                .unwrap_or_else(|| {
+                    (
+                        String::new(),
+                        m.method.params.iter().map(|(_, t)| t.clone()).collect(),
+                    )
+                });
+            let mut params = crate::diagnostics::print_types(self.classes, &params);
+            if m.flags & VARARGS != 0 && params.ends_with("[]") {
+                params.truncate(params.len() - 2);
+                params.push_str("...");
+            }
+            (
+                name.to_owned(),
+                format!("kindname.{kind}, {vars}{name}({params}), {owner}"),
+            )
+        };
+        let (name, a) = symbol(first);
+        let (_, b) = symbol(second);
+        diagnostics.push(BodyDiagnostic {
+            offset,
+            kind: BodyError::AmbiguousCall(format!("compiler.err.ref.ambiguous: {name}, {a}, {b}")),
+        });
+        Ok(())
+    }
     fn most_specific_targets<'m, T: Clone + PartialEq>(
-        &self,
+        &mut self,
         owner: &'a Class,
         receiver: Option<&Type>,
         candidates: impl Iterator<Item = (&'m Candidate<'a>, T)>,
         args: &[Expr],
         context: CallContext,
+        offset: Option<usize>,
     ) -> Result<Vec<T>>
     where
         'a: 'm,
@@ -515,6 +571,7 @@ impl<'a> Context<'a, '_> {
                 std::slice::from_mut(&mut candidate),
                 args,
                 context,
+                None,
             ) && let Some(params) = call.method.parameters_for(args.len(), call.expand)?
             {
                 let phase = if call.expand {
@@ -522,28 +579,32 @@ impl<'a> Context<'a, '_> {
                 } else {
                     u8::from(!self.compatible(&call.actual, &params, false)?)
                 };
-                applicable.push((target, params, phase));
+                applicable.push((method, target, params, phase));
             }
         }
-        let Some(first) = applicable.iter().map(|(_, _, phase)| *phase).min() else {
+        let Some(first) = applicable.iter().map(|(_, _, _, phase)| *phase).min() else {
             return Ok(vec![]);
         };
-        applicable.retain(|(_, _, phase)| *phase == first);
+        applicable.retain(|(_, _, _, phase)| *phase == first);
+        let maximal = maximally_specific(&applicable, |a, b| {
+            self.more_specific_for_args(&a.2, &b.2, args)
+        })?;
         let mut targets = vec![];
-        for (target, params, _) in &applicable {
-            let mut specific = true;
-            for (_, other, _) in &applicable {
-                if !self.more_specific_for_args(params, other, args)? {
-                    specific = false;
-                    break;
-                }
-            }
-            if specific && !targets.contains(target) {
+        for i in &maximal {
+            let target = &applicable[*i].1;
+            if !targets.contains(target) {
                 targets.push(target.clone());
             }
         }
-        if targets.is_empty() {
-            return Err(format!("ambiguous overload in {}", owner.name));
+        if targets.len() > 1 {
+            let last = *maximal.last().unwrap();
+            let previous = maximal
+                .iter()
+                .rev()
+                .find(|&&i| applicable[i].1 != applicable[last].1)
+                .unwrap();
+            self.ambiguous_call(offset, applicable[*previous].0, applicable[last].0)?;
+            targets = vec![applicable[*previous].1.clone()];
         }
         Ok(targets)
     }
@@ -568,6 +629,7 @@ impl<'a> Context<'a, '_> {
         methods: &'m mut [Candidate<'a>],
         args: &[Expr],
         context: CallContext,
+        offset: Option<usize>,
     ) -> Result<SelectedCall<'m, 'a>> {
         let outer = std::mem::take(&mut self.code);
         let mut actual = vec![];
@@ -664,6 +726,7 @@ impl<'a> Context<'a, '_> {
                         candidates,
                         args,
                         context,
+                        offset,
                     )?;
                 }
                 let param = match targets.as_slice() {
@@ -783,13 +846,15 @@ impl<'a> Context<'a, '_> {
                 } else if self.standalone_call(arg)? {
                     None
                 } else if self.needs_overload_target(arg) {
-                    let candidates = methods.iter().map(|m| (m, argument_target(m)));
+                    let candidates: Vec<_> =
+                        methods.iter().map(|m| (m, argument_target(m))).collect();
                     let targets = self.most_specific_targets(
                         owner,
                         receiver_type,
-                        candidates,
+                        candidates.into_iter(),
                         args,
                         context,
+                        offset,
                     )?;
                     match targets.as_slice() {
                         [target] => target.clone(),
@@ -823,13 +888,15 @@ impl<'a> Context<'a, '_> {
                     match viable.next() {
                         Some(first) if viable.all(|t| t == first) => first,
                         Some(_) => {
-                            let candidates = methods.iter().map(|m| (m, argument_target(m)));
+                            let candidates: Vec<_> =
+                                methods.iter().map(|m| (m, argument_target(m))).collect();
                             let targets = self.most_specific_targets(
                                 owner,
                                 receiver_type,
-                                candidates,
+                                candidates.into_iter(),
                                 args,
                                 context,
+                                offset,
                             )?;
                             if let [target] = targets.as_slice() {
                                 target.clone()
@@ -923,25 +990,18 @@ impl<'a> Context<'a, '_> {
             if applicable.is_empty() {
                 continue;
             }
-            let mut best = None;
-            for (method, types) in &applicable {
-                let mut specific = true;
-                for (candidate, other) in &applicable {
-                    if !self.at_least_as_specific(method, types, candidate, other, expand)? {
-                        specific = false;
-                        break;
-                    }
+            let selected_index = if applicable.len() == 1 {
+                0
+            } else {
+                let maximal = maximally_specific(&applicable, |a, b| {
+                    self.at_least_as_specific(a.0, &a.1, b.0, &b.1, expand)
+                })?;
+                if let [.., previous, last] = maximal.as_slice() {
+                    self.ambiguous_call(offset, applicable[*previous].0, applicable[*last].0)?;
                 }
-                if specific && best.replace((*method, types)).is_some() {
-                    return Err(format!(
-                        "ambiguous overload of '{}.{}'",
-                        owner.name, method.name
-                    ));
-                }
-            }
-            let (selected, params) = best.ok_or_else(|| {
-                format!("ambiguous overload of '{}.{}'", owner.name, methods[0].name)
-            })?;
+                maximal[0]
+            };
+            let (selected, params) = &applicable[selected_index];
             let mut unchecked_inference = false;
             if !selected.fixed_parameters
                 && selected

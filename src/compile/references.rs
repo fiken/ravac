@@ -60,6 +60,23 @@ impl<'a> Context<'a, '_> {
         found.ok_or_else(|| format!("{} has no abstract method", interface.name))
     }
 
+    pub(super) fn ground_target(target: &Type) -> Type {
+        if let Type::Parameterized(name, args) = target {
+            Type::Parameterized(
+                name.clone(),
+                args.iter()
+                    .map(|t| match t {
+                        Type::Extends(bound) | Type::Super(bound) => (**bound).clone().read_type(),
+                        Type::Wildcard => Type::Object("java/lang/Object".into()),
+                        other => other.clone(),
+                    })
+                    .collect(),
+            )
+        } else {
+            target.clone()
+        }
+    }
+
     pub(super) fn functional_signature(
         &self,
         target: &Type,
@@ -78,20 +95,7 @@ impl<'a> Context<'a, '_> {
                 sam.ret.erased(),
             ));
         }
-        let ground = if let Type::Parameterized(name, args) = target {
-            Type::Parameterized(
-                name.clone(),
-                args.iter()
-                    .map(|t| match t {
-                        Type::Extends(bound) | Type::Super(bound) => (**bound).clone().read_type(),
-                        Type::Wildcard => Type::Object("java/lang/Object".into()),
-                        other => other.clone(),
-                    })
-                    .collect(),
-            )
-        } else {
-            target.clone()
-        };
+        let ground = Self::ground_target(target);
         let (params, result) = generics::method_types(self.classes, declaring, Some(&ground), sam)?
             .unwrap_or_else(|| {
                 (
@@ -587,6 +591,44 @@ impl<'a> Context<'a, '_> {
             output
         };
         generics::callback_binding(self.classes, &result, &output, variable)
+    }
+
+    pub(super) fn exact_reference_result(&self, base: &Expr, name: &str) -> Option<Type> {
+        let (ty, qualified, super_target) = self
+            .type_probe(&mut Pool::default())
+            .reference_receiver(base, None)
+            .ok()?;
+        let owner = self.object(ty.clone()).ok()?;
+        if name == "<init>"
+            && matches!(ty, Type::Object(_))
+            && owner
+                .signature
+                .as_deref()
+                .is_some_and(|s| s.starts_with('<'))
+        {
+            return None;
+        }
+        let methods = self
+            .lookup_class_methods_from(super_target.map(|s| s.host), owner, Some(&ty), name, None)
+            .ok()?;
+        let mut members = methods
+            .iter()
+            .filter(|m| qualified || m.flags & STATIC == 0);
+        let method = members.next()?;
+        if members.next().is_some()
+            || method.flags & VARARGS != 0
+            || method
+                .binary_signature
+                .as_deref()
+                .is_some_and(|s| s.starts_with('<'))
+        {
+            return None;
+        }
+        Some(if name == "<init>" {
+            ty
+        } else {
+            method.result.clone()
+        })
     }
 
     pub(super) fn reference_inputs(

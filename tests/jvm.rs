@@ -7724,6 +7724,59 @@ fn overloads_prefer_a_value_lambda_when_its_inputs_match() {
 }
 
 #[test]
+fn functional_overloads_distinguish_exact_references_and_primitive_results() {
+    let source = r#"package demo;
+        class Main {
+            interface Primitive { int get(); }
+            interface Boxed { Integer get(); }
+            static String use(Primitive p) { return "int"; }
+            static String use(Boxed p) { return "Integer"; }
+            static int count() { return 1; }
+            static Integer box() { return 2; }
+            public static void main(String[] args) {
+                System.out.println(use(Main::count));
+                System.out.println(use(Main::box));
+                System.out.println(use(() -> 1));
+                System.out.println(use(() -> { return box(); }));
+            }
+        }"#;
+    assert_eq!(
+        compare_program("functional-specificity", source),
+        b"int\nInteger\nint\nInteger\n"
+    );
+    let w = Workspace::new("ambiguous-overloads");
+    let source = r#"class C {
+        interface P { int get(); }
+        interface B { Integer get(); }
+        static void use(P p) {}
+        static void use(B b) {}
+        static int count() { return 0; }
+        static int count(int n) { return n; }
+        static void f(Object o) {}
+        static void f(String s) {}
+        static void f(Integer i) {}
+        void test() {
+            C.use (C::count);
+            f (null);
+        }
+    }"#;
+    fs::write(w.0.join("C.java"), source).unwrap();
+    let run = |mut compiler: Command| {
+        let out = compiler
+            .current_dir(&w.0)
+            .args(["-XDrawDiagnostics", "C.java"])
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        String::from_utf8(out.stderr).unwrap()
+    };
+    let expected = run(jdk("javac"));
+    assert_eq!(expected.matches("compiler.err.ref.ambiguous").count(), 2);
+    assert_eq!(run(Command::new(env!("CARGO_BIN_EXE_ravac"))), expected);
+    assert!(!w.0.join("C.class").exists());
+}
+
+#[test]
 fn increment_boxed_numbers_preserves_postfix_identity() {
     let src = r#"package demo; class Main {
         static Long field = 300L;
