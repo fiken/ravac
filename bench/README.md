@@ -59,11 +59,15 @@ python3 bench/openjdk_jtreg.py target/openjdk-21 target/openjdk-javac-21-ga \
 
 Skriptet lager en lokal JDK-visning med ravac som ekstern `bin/javac`. Jtreg tolker testdirektivene, kjører Java-programmene og sammenligner forventet diagnostikk. JDK-ens javac bygger jtregs oppstartskode. Tester som kaller kompilator-API-et inne i JVM-en bruker fortsatt JDK-implementasjonen.
 
-Adapteren sender jtregs kildefiler, kildesøkestier og kompilatorflagg til ravac. Den filtrerer JVM-flagg og manglende oppføringer i classpath. Med `-XDrawDiagnostics` skriver ravac blant annet kildeposisjon og javac-feilkode ved inkompatible tildelinger, returer, typekonverteringer og sykliske annotasjonselementer. Jtreg rapporterer ukjente kommandolinjevalg som feil også ved `@compile/fail`. Uten en referansefil kan en negativ test bestå med en annen avslagsgrunn enn javac.
+Adapteren sender jtregs kildefiler, kildesøkestier og kompilatorflagg til ravac. Den videresender JVM-flagg ved eksplisitt annotasjonsbehandling og filtrerer manglende oppføringer i classpath. JDK-ens JSR 269-motor kjører prosessorrundene. Ved full kompilering bygger ravac deretter kildefilene, inkludert de prosessorene genererte. Med `-XDrawDiagnostics` skriver ravac blant annet kildeposisjon og javac-feilkode ved inkompatible tildelinger, returer, typekonverteringer og sykliske annotasjonselementer. Jtreg rapporterer ukjente kommandolinjevalg som feil også ved `@compile/fail`. Uten en referansefil kan en negativ test bestå med en annen avslagsgrunn enn javac.
 
 Resultatmappen inneholder `report/html/report.html`, `report/text/summary.txt`, en `.jtr` per test i `work/`, adapterens kallogg `calls.jsonl` og `summary.json`. Jtreg returnerer en feilkode når testsuiten har avvik.
 
-Den 3. desember 2026 kjørte jtreg 3 756 tester med ravac `756da40`. 2 171 bestod, 1 087 fikk `Failed` og 498 fikk `Error`. Adapteren registrerte ravac-kall for 3 733 tester. 621 tester hadde avvik fra forventet diagnostikk, 489 stoppet med kommandolinjefeil og ni var merket `@ignore`. [Maskinlesbart resultat](openjdk-21-javac.json)
+Den 3. desember 2026 kjørte jtreg 3 756 tester med ravac `6c331fe`. 2 320 bestod, 1 094 fikk `Failed` og 342 fikk `Error`. Adapteren registrerte ravac-kall for 3 732 tester. 623 tester hadde avvik fra forventet diagnostikk, 333 stoppet med kommandolinjefeil og ni var merket `@ignore`. [Maskinlesbart resultat](openjdk-21-javac.json)
+
+Alle de 2 171 som bestod med `756da40`, bestod igjen. Av de 149 nye hadde 55 et prosessorkall med Java-kilder og full kompilering. I 93 brukte prosessorkallene `-proc:only` eller klassenavn som inndata. Én test brukte `-proc:none`. Ytterligere sju tester kom forbi kommandolinjefeilen og feilet senere.
+
+Med `756da40` bestod 2 171 tester, 1 087 fikk `Failed` og 498 fikk `Error`.
 
 Seks flere tester bestod enn med `fe4ddbb`. Fem negative tester fikk forventet diagnostikk, blant annet `BadConstructorModifiers` og `AnnotationTypeElementModifiers` med `--release 16`. Ravac bygde også `T6397044` med en native-metode. Testen bruker deretter JDK-ens kompilator-API for å lese modifikatorer fra sin egen kildefil. Alle tidligere beståtte tester bestod igjen.
 
