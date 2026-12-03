@@ -2376,6 +2376,7 @@ impl<'a, 'p> Context<'a, 'p> {
         probe.before_super = self.before_super;
         probe.locals.clone_from(&self.locals);
         probe.catches.clone_from(&self.catches);
+        probe.finals.clone_from(&self.finals);
         probe
     }
 

@@ -4330,6 +4330,43 @@ fn top_level_types_keep_separate_nests_and_call_interface_defaults() {
 }
 
 #[test]
+fn overload_inference_observes_final_field_initialization_at_the_call_site() {
+    let src = r#"package demo;
+        class Main {
+            final String text;
+            static final String label;
+            static { label = "label"; print(label.isEmpty() ? 0 : 1); }
+            Main(String input) {
+                text = input;
+                print(text.isEmpty() ? "empty" : text);
+                int n;
+                print((n = 4) > 0 ? n : -1);
+                System.out.println(n);
+            }
+            static void print(String s) { System.out.println(s); }
+            static void print(int n) { System.out.println(n); }
+            public static void main(String[] args) { new Main("ready"); }
+        }"#;
+    assert_eq!(
+        compare_program("initialized-overload-field", src),
+        b"1\nready\n4\n4\n"
+    );
+    let w = Workspace::new("uninitialized-overload-field");
+    let file = w.0.join("Main.java");
+    fs::write(
+        &file,
+        src.replace("text = input;", "")
+            .replace("int n;", "text = input; int n;"),
+    )
+    .unwrap();
+    for mut compiler in [jdk("javac"), Command::new(env!("CARGO_BIN_EXE_ravac"))] {
+        let result = compiler.arg("-d").arg(&w.0).arg(&file).output().unwrap();
+        assert!(!result.status.success());
+        assert!(String::from_utf8_lossy(&result.stderr).contains("text"));
+    }
+}
+
+#[test]
 fn constructor_branches_preserve_initialization_and_unboxing_order() {
     let src = r#"package demo;
         class Main {
