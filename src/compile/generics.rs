@@ -447,7 +447,7 @@ impl TargetBounds {
         if let Some(t) = self.exact {
             return fits(&t).then_some(t);
         }
-        common_vararg_type(classes, &self.lower)
+        common_reference_type(classes, &self.lower)
             .filter(&fits)
             .or_else(|| self.upper.iter().find(|t| fits(t)).cloned())
     }
@@ -688,7 +688,7 @@ pub(super) fn explicit_arguments(
     Some(())
 }
 
-fn common_vararg_type(classes: &Classes<'_>, inputs: &[Type]) -> Option<Type> {
+pub(super) fn common_reference_type(classes: &Classes<'_>, inputs: &[Type]) -> Option<Type> {
     let first = inputs.first()?;
     if inputs.iter().all(|t| t == first) {
         return Some(first.clone());
@@ -702,7 +702,7 @@ fn common_vararg_type(classes: &Classes<'_>, inputs: &[Type]) -> Option<Type> {
             })
             .collect::<Option<Vec<_>>>()
     {
-        return Some(common_vararg_type(classes, &components)?.array_of(1));
+        return Some(common_reference_type(classes, &components)?.array_of(1));
     }
     let class = classes.find(&first.class_name()?).ok()??;
     let supers = classes.superclasses(&class.name).ok()?;
@@ -777,7 +777,7 @@ pub(super) fn from_arguments(
                     );
                 }
                 if !inputs.is_empty() {
-                    vars.insert(variable, common_vararg_type(classes, &inputs)?);
+                    vars.insert(variable, common_reference_type(classes, &inputs)?);
                 }
             } else {
                 for arg in tail {

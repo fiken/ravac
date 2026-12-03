@@ -1436,6 +1436,28 @@ fn lambdas_use_lexical_fields_and_capture_initialized_locals() {
 }
 
 #[test]
+fn infer_block_lambda_results_across_returns_and_handlers() {
+    let src = r#"package demo;
+        import java.io.IOException;
+        import java.util.List;
+        class Main {
+            static String decode(String s) throws IOException {
+                if (s.isEmpty()) throw new IOException();
+                return s.trim();
+            }
+            public static void main(String[] args) {
+                var words = List.of("x", "", " hi ").stream().map(s -> {
+                    if (s.equals("x")) return "first";
+                    try { return decode(s); }
+                    catch (IOException e) { return "fallback"; }
+                }).map(s -> s.length()).toList();
+                System.out.println(words);
+            }
+        }"#;
+    assert_eq!(compare_program("infer-block-returns", src), b"[5, 8, 2]\n");
+}
+
+#[test]
 fn checked_lambda_infers_boxed_result_for_chained_call() {
     let source = r#"package demo;
         import java.io.IOException;

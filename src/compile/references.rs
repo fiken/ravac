@@ -8,6 +8,22 @@ fn descriptor(params: &[Type], result: &Type) -> String {
     )
 }
 
+fn lambda_method(name: String, is_static: bool, ret: Type, sam: &Method) -> Method {
+    Method {
+        name,
+        flags: PRIVATE | 0x1000 | if is_static { STATIC } else { 0 },
+        ret,
+        exceptions: sam.exceptions.clone(),
+        params: vec![],
+        final_params: HashSet::new(),
+        parameter_annotations: vec![],
+        body: vec![],
+        overrides: false,
+        binary_signature: None,
+        annotations: vec![],
+    }
+}
+
 impl<'a> Context<'a, '_> {
     pub(super) fn functional_method(
         &self,
@@ -110,21 +126,17 @@ impl<'a> Context<'a, '_> {
             captures.push(ty.clone());
             method_params.push((name.clone(), ty.clone()));
         }
-        let final_params = method_params.iter().map(|(name, _)| name.clone()).collect();
+        let mut method = lambda_method(
+            self.pool.lambda_name(self.class),
+            is_static,
+            result.clone(),
+            sam,
+        );
+        method
+            .final_params
+            .extend(method_params.iter().map(|(name, _)| name.clone()));
         method_params.extend(lambda.params.iter().cloned().zip(params.iter().cloned()));
-        let method = Method {
-            parameter_annotations: vec![],
-            name: self.pool.lambda_name(self.class),
-            flags: PRIVATE | 0x1000 | if is_static { STATIC } else { 0 },
-            params: method_params,
-            final_params,
-            ret: result.clone(),
-            exceptions: sam.exceptions.clone(),
-            body: vec![],
-            overrides: false,
-            binary_signature: None,
-            annotations: vec![],
-        };
+        method.params = method_params;
         if method.parameter_slots() + i32::from(!is_static) > 255 {
             return Err("too many lambda parameters".into());
         }
@@ -279,6 +291,7 @@ impl<'a> Context<'a, '_> {
         {
             return None;
         }
+        let block_method;
         let mut pool = Pool::default();
         let mut probe = self.type_probe(&mut pool);
         let output = match arg {
@@ -290,21 +303,24 @@ impl<'a> Context<'a, '_> {
                 for (name, input) in lambda.params.iter().zip(params) {
                     probe.declare(name, &input).ok()?;
                 }
-                let result = match &lambda.body {
-                    LambdaBody::Value(body) => body,
+                match &lambda.body {
+                    LambdaBody::Value(body) => probe.expr(body).ok()?,
                     LambdaBody::Block(statements) => {
-                        let (Stmt::Return(Some(value)), before) = statements.split_last()? else {
+                        block_method = lambda_method(
+                            "<lambda>".into(),
+                            self.before_super || self.method.flags & STATIC != 0,
+                            Type::Object("java/lang/Object".into()),
+                            sam,
+                        );
+                        probe.method = &block_method;
+                        probe.before_super = false;
+                        probe.inferred_returns = Some(vec![]);
+                        if probe.block(statements).ok()? {
                             return None;
-                        };
-                        for stmt in before {
-                            if !probe.statement(stmt).ok()? {
-                                return None;
-                            }
                         }
-                        value
+                        generics::common_reference_type(self.classes, &probe.inferred_returns?)?
                     }
-                };
-                probe.expr(result).ok()?
+                }
             }
             Expr::ArrayConstructor(array)
                 if params.len() == 1 && self.convertible(&params[0], &Type::Int, true).ok()? =>

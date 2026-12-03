@@ -312,6 +312,7 @@ struct Context<'a, 'p> {
     breaks: Vec<JumpTarget>,
     catches: Vec<String>,
     thrown: Option<HashSet<String>>,
+    inferred_returns: Option<Vec<Type>>,
     rethrow_types: HashMap<String, Vec<String>>,
     protected_writes: Vec<FinalAssignments>,
     final_local_depth: HashMap<String, usize>,
@@ -346,6 +347,7 @@ impl<'a, 'p> Context<'a, 'p> {
             breaks: vec![],
             catches: vec![],
             thrown: None,
+            inferred_returns: None,
             rethrow_types: HashMap::new(),
             protected_writes: vec![],
             final_local_depth: HashMap::new(),
@@ -2399,6 +2401,15 @@ impl<'a, 'p> Context<'a, 'p> {
                         return Err("void method cannot return an expression".into());
                     }
                     (_, None) => return Err("missing return value".into()),
+                    (_, Some(expr)) if self.inferred_returns.is_some() => {
+                        let actual = self.expr(expr)?;
+                        self.convert(&actual, ty)?;
+                        if actual != Type::Null {
+                            let boxed = conversions::wrapper(&actual)
+                                .map_or(actual, |(n, _)| Type::Object(n.into()));
+                            self.inferred_returns.as_mut().unwrap().push(boxed);
+                        }
+                    }
                     (_, Some(expr)) => {
                         self.checked_assignment(expr, ty)?;
                     }
