@@ -6,6 +6,21 @@ use crate::syntax::Result;
 use crate::syntax::{Class, ENUM, FINAL, Literal, Method, STATIC, Type};
 
 #[derive(Clone, Copy)]
+pub(crate) struct AnnotationScope<'a> {
+    caller: &'a Class,
+    has_instance: bool,
+}
+
+impl<'a> AnnotationScope<'a> {
+    pub(crate) fn new(caller: &'a Class, flags: u16) -> Self {
+        Self {
+            caller,
+            has_instance: flags & STATIC == 0,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
 pub(super) enum Site<'a> {
     Class,
     Instruction(u16),
@@ -90,7 +105,7 @@ fn collect(
     site: Site<'_>,
     groups: &mut [Group; 2],
     pool: &mut Pool,
-    caller: &Class,
+    scope: AnnotationScope<'_>,
     classes: &Classes<'_>,
 ) -> Result<()> {
     for (index, item) in annotations.iter().enumerate() {
@@ -143,7 +158,7 @@ fn collect(
         } else {
             &mut *pool
         };
-        encode_one(a, value_pool, caller, classes, &mut bytes)?;
+        encode_one(a, value_pool, scope, classes, &mut bytes)?;
         let targets = def.targets.as_ref();
         if let Some(position) = &a.type_use {
             let parameter = matches!(position.target, TypeTarget::Parameter { .. });
@@ -241,7 +256,7 @@ impl super::Code {
         &mut self,
         annotations: &[Annotation],
         pool: &mut Pool,
-        caller: &Class,
+        scope: AnnotationScope<'_>,
         classes: &Classes<'_>,
     ) -> Result<()> {
         if annotations.is_empty() {
@@ -255,7 +270,7 @@ impl super::Code {
             Site::Instruction(offset),
             &mut groups,
             pool,
-            caller,
+            scope,
             classes,
         )?;
         for (attrs, group) in self.type_annotations.iter_mut().zip(groups) {
@@ -269,7 +284,7 @@ impl super::Code {
         start: usize,
         slot: usize,
         pool: &mut Pool,
-        caller: &Class,
+        scope: AnnotationScope<'_>,
         classes: &Classes<'_>,
     ) -> Result<()> {
         let length = self.position() - start;
@@ -283,7 +298,7 @@ impl super::Code {
             Site::Local(local.ty.as_ref(), [start, length, slot]),
             &mut groups,
             pool,
-            caller,
+            scope,
             classes,
         )?;
         if length > 0 {
@@ -322,11 +337,11 @@ pub(super) fn encode(
     annotations: &[Annotation],
     site: Site<'_>,
     pool: &mut Pool,
-    caller: &Class,
+    scope: AnnotationScope<'_>,
     classes: &Classes<'_>,
 ) -> Result<(u16, Vec<u8>)> {
     let mut groups = [Group::default(), Group::default()];
-    collect(annotations, site, &mut groups, pool, caller, classes)?;
+    collect(annotations, site, &mut groups, pool, scope, classes)?;
     let mut parameter_count = 0;
     if let Site::Method(method) = site {
         parameter_count = method.parameter_annotations.len();
@@ -339,7 +354,7 @@ pub(super) fn encode(
                 Site::Parameter(i, &method.params[offset + index].1),
                 &mut groups,
                 pool,
-                caller,
+                scope,
                 classes,
             )?;
         }
@@ -386,7 +401,7 @@ pub(super) fn encode(
 fn encode_one(
     annotation: &Annotation,
     pool: &mut Pool,
-    caller: &Class,
+    scope: AnnotationScope<'_>,
     classes: &Classes<'_>,
     out: &mut Vec<u8>,
 ) -> Result<()> {
@@ -410,17 +425,19 @@ fn encode_one(
             .get(name)
             .ok_or_else(|| format!("unknown @{} element {name}", annotation.name))?;
         u2(out, pool.utf(name));
-        encode_value(value, &element.descriptor, pool, caller, classes, out)?;
+        encode_value(value, &element.descriptor, pool, scope, classes, out)?;
     }
     Ok(())
 }
 
 fn annotation_field<'a>(
-    caller: &'a Class,
+    context: AnnotationScope<'a>,
     classes: &'a Classes<'_>,
     qualifier: Option<&str>,
     name: &str,
 ) -> Result<(&'a Class, &'a crate::syntax::Field)> {
+    let caller = context.caller;
+    let mut instance = context.has_instance && qualifier.is_none();
     let mut scope = match qualifier {
         Some(class) => classes.get(class)?,
         None => caller,
@@ -432,15 +449,25 @@ fn annotation_field<'a>(
         if qualifier.is_none()
             && let Some(outer) = &scope.enclosing
         {
+            instance &= scope.outer_instance().is_some()
+                || scope.anonymous.as_ref().is_some_and(|a| {
+                    a.bindings
+                        .get()
+                        .is_some_and(|bindings| bindings.iter().any(|c| c.local == "this"))
+                });
             scope = classes.get(outer)?;
         } else if qualifier.is_none()
             && let Some(found) = classes.imported_field(caller, name)?
         {
+            instance = false;
             break found;
         } else {
             return Err(format!("unknown annotation constant {}.{name}", scope.name));
         }
     };
+    if field.flags & STATIC == 0 && !instance {
+        return Err(format!("{}.{} requires an instance", owner.name, name));
+    }
     classes.check_access(caller, owner, field.flags, name)?;
     Ok((owner, field))
 }
@@ -449,7 +476,7 @@ pub(super) fn encode_value(
     value: &Value,
     ty: &str,
     pool: &mut Pool,
-    caller: &Class,
+    scope: AnnotationScope<'_>,
     classes: &Classes<'_>,
     out: &mut Vec<u8>,
 ) -> Result<()> {
@@ -462,7 +489,7 @@ pub(super) fn encode_value(
         };
         count(out, elements.len())?;
         for item in elements {
-            encode_value(item, component, pool, caller, classes, out)?;
+            encode_value(item, component, pool, scope, classes, out)?;
         }
         return Ok(());
     }
@@ -502,12 +529,13 @@ pub(super) fn encode_value(
             use crate::constant::{Constant, evaluate, member};
             let value = evaluate(expr, &|e| {
                 let (qualifier, name) = member(e).ok_or("expected annotation constant")?;
+                let caller = scope.caller;
                 let package = caller.name.rsplit_once('/').map_or("", |p| p.0);
                 let owner = qualifier
                     .map(|q| classes.resolve_type(&caller.imports, package, &q))
                     .transpose()?;
-                let (_, field) = annotation_field(caller, classes, owner.as_deref(), name)?;
-                if field.flags & (STATIC | FINAL) != STATIC | FINAL {
+                let (_, field) = annotation_field(scope, classes, owner.as_deref(), name)?;
+                if field.flags & FINAL == 0 {
                     return Ok(None);
                 }
                 Ok(field.constant.get().map(|value| match value {
@@ -518,17 +546,17 @@ pub(super) fn encode_value(
                 }))
             })?
             .ok_or("unsupported annotation constant expression")?;
-            encode_value(&value.into(), ty, pool, caller, classes, out)?;
+            encode_value(&value.into(), ty, pool, scope, classes, out)?;
         }
         Value::Member(qualifier, name) => {
-            let (owner, field) = annotation_field(caller, classes, qualifier.as_deref(), name)?;
+            let (owner, field) = annotation_field(scope, classes, qualifier.as_deref(), name)?;
             if field.flags & ENUM != 0 && ty == field.ty.descriptor() {
                 out.push(b'e');
                 u2(out, pool.utf(ty));
                 u2(out, pool.utf(name));
             } else {
-                if field.flags & (STATIC | FINAL) != STATIC | FINAL {
-                    return Err(format!("{}.{name} is not a static constant", owner.name));
+                if field.flags & FINAL == 0 {
+                    return Err(format!("{}.{name} is not a constant", owner.name));
                 }
                 let index = match (field.constant.get(), &field.ty, ty) {
                     (Some(Literal::String(v)), _, "Ljava/lang/String;") => {
@@ -563,7 +591,7 @@ pub(super) fn encode_value(
         }
         Value::Annotation(a) if ty == format!("L{};", a.name) => {
             out.push(b'@');
-            encode_one(a, pool, caller, classes, out)?;
+            encode_one(a, pool, scope, classes, out)?;
         }
         _ => return Err(format!("annotation value does not match {ty}")),
     }

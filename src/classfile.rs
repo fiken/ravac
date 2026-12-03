@@ -1,5 +1,6 @@
 mod annotations;
 use crate::classpath::Classes;
+pub(crate) use annotations::AnnotationScope;
 use std::collections::{BTreeMap, HashMap};
 
 use crate::syntax::{Class, Literal, Result, Type};
@@ -654,7 +655,7 @@ pub fn encode(
             &field.annotations,
             annotations::Site::Field(&field.ty),
             &mut pool,
-            class,
+            AnnotationScope::new(class, field.flags),
             classes,
         )?;
         let n = n + signature(
@@ -705,7 +706,7 @@ pub fn encode(
             &method.annotations,
             annotations::Site::Method(method),
             &mut pool,
-            class,
+            AnnotationScope::new(class, method.flags),
             classes,
         )?;
         let mut n = n;
@@ -720,7 +721,7 @@ pub fn encode(
                 value,
                 &element.descriptor,
                 &mut pool,
-                class,
+                AnnotationScope::new(class, crate::syntax::STATIC),
                 classes,
                 &mut bytes,
             )?;
@@ -770,11 +771,15 @@ pub fn encode(
             attribute(&mut body, pool.utf("Exceptions"), list)?;
         }
     }
+    let header_scope = match class.enclosing.as_deref() {
+        Some(outer) => AnnotationScope::new(classes.get(outer)?, 0),
+        None => AnnotationScope::new(class, crate::syntax::STATIC),
+    };
     let (mut n, mut data) = annotations::encode(
         &class.annotations,
         annotations::Site::Class,
         &mut pool,
-        class,
+        header_scope,
         classes,
     )?;
     let anonymous_signature = class
@@ -817,7 +822,7 @@ pub fn encode(
                 &component.annotations,
                 annotations::Site::Component(ty),
                 &mut pool,
-                class,
+                AnnotationScope::new(class, crate::syntax::STATIC),
                 classes,
             )?;
             let size = n + signature(&mut attributes, &mut pool, ty.signature(), &ty.descriptor())?;

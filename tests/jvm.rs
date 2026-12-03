@@ -6569,6 +6569,7 @@ fn annotation_expressions_resolve_source_and_binary_constants() {
         r#"package lib;
         public class Paths {
             public static final String ROOT = "/api";
+            protected final String prefix = ROOT + "/v1";
             public static class Codes { public static final int BASE = 6; }
         }"#,
     )
@@ -6583,13 +6584,21 @@ fn annotation_expressions_resolve_source_and_binary_constants() {
             long version() default 2L * lib.Paths.Codes.BASE;
         }
         @Route({ROOT + Main.SUFFIX, "v" + (lib.Paths.Codes.BASE + 1)})
-        class Main {
+        class Main extends lib.Paths {
+            private final String endpoint = prefix + "/users";
+            @Route({prefix, endpoint + "/list"}) void list() {}
+            @Route(endpoint) static class Header { final String endpoint = "inner"; }
+            class Inner { @Route(endpoint) void list() {} }
             static final String SUFFIX = "/account";
             @Route(SUFFIX + "/" + lib.Paths.Codes.BASE) static class Nested {}
-            public static void main(String[] args) {
+            public static void main(String[] args) throws Exception {
                 Route route = Main.class.getAnnotation(Route.class);
                 System.out.println(java.util.Arrays.toString(route.value()));
                 System.out.println(route.version());
+                System.out.println(java.util.Arrays.toString(Main.class.getDeclaredMethod("list")
+                    .getAnnotation(Route.class).value()));
+                System.out.println(Header.class.getAnnotation(Route.class).value()[0]);
+                System.out.println(Inner.class.getDeclaredMethod("list").getAnnotation(Route.class).value()[0]);
                 System.out.println(Nested.class.getAnnotation(Route.class).value()[0]);
             }
         }"#,
@@ -6617,8 +6626,31 @@ fn annotation_expressions_resolve_source_and_binary_constants() {
         success(compiler.arg(&main));
         assert_eq!(
             execute(&out).stdout,
-            b"[/api/account, v7]\n12\n/account/6\n"
+            b"[/api/account, v7]\n12\n[/api/v1, /api/v1/users/list]\n/api/v1/users\n/api/v1/users\n/account/6\n"
         );
+    }
+    for member in [
+        "@Route(prefix) static void test() {}",
+        "@Route(Main.prefix) void test() {}",
+        "static class Inner { @Route(prefix + \"/\") void test() {} }",
+        "final String value = String.valueOf(1); @Route(value) void test() {}",
+    ] {
+        fs::write(&main, format!(
+            "@interface Route {{ String value(); }} class Main {{ final String prefix = \"api\"; {member} }}"
+        )).unwrap();
+        for mut compiler in [jdk("javac"), Command::new(env!("CARGO_BIN_EXE_ravac"))] {
+            assert!(
+                !compiler
+                    .arg("-d")
+                    .arg(&w.0)
+                    .arg(&main)
+                    .output()
+                    .unwrap()
+                    .status
+                    .success(),
+                "{member}"
+            );
+        }
     }
 }
 

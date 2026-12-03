@@ -17,7 +17,7 @@ use crate::classpath::Classes;
 use std::collections::{HashMap, HashSet};
 pub use strings::resolve_constants;
 
-use crate::classfile::{self, Code, Pool};
+use crate::classfile::{self, AnnotationScope, Code, Pool};
 use crate::syntax::*;
 
 fn check_type(ty: &Type, classes: &Classes<'_>) -> Result<()> {
@@ -1206,7 +1206,7 @@ impl<'a, 'p> Context<'a, 'p> {
                             self.code.annotate_instruction(
                                 &types.annotations,
                                 self.pool,
-                                self.class,
+                                AnnotationScope::new(self.class, self.method.flags),
                                 self.classes,
                             )?;
                         }
@@ -1389,7 +1389,7 @@ impl<'a, 'p> Context<'a, 'p> {
             self.code.annotate_instruction(
                 &types.annotations,
                 self.pool,
-                self.class,
+                AnnotationScope::new(self.class, self.method.flags),
                 self.classes,
             )?;
         }
@@ -1555,8 +1555,12 @@ impl<'a, 'p> Context<'a, 'p> {
             }
             _ => return Err("expected a class to instantiate".into()),
         };
-        self.code
-            .annotate_instruction(annotations, self.pool, self.class, self.classes)?;
+        self.code.annotate_instruction(
+            annotations,
+            self.pool,
+            AnnotationScope::new(self.class, self.method.flags),
+            self.classes,
+        )?;
         self.construct(&name, args, false, expected, None)
     }
     fn construct(
@@ -1620,8 +1624,12 @@ impl<'a, 'p> Context<'a, 'p> {
                 Ok(element)
             }
             Expr::NewArray(ty, length, annotations) => {
-                self.code
-                    .annotate_instruction(annotations, self.pool, self.class, self.classes)?;
+                self.code.annotate_instruction(
+                    annotations,
+                    self.pool,
+                    AnnotationScope::new(self.class, self.method.flags),
+                    self.classes,
+                )?;
                 check_type(ty, self.classes)?;
                 self.checked_expr(length, &Type::Int)?;
                 self.code.new_array(&ty.descriptor(), self.pool)?;
@@ -1629,8 +1637,12 @@ impl<'a, 'p> Context<'a, 'p> {
             }
             Expr::Switch(s) => self.switch_value(s, None),
             Expr::ArrayInit(ty, values, annotations) => {
-                self.code
-                    .annotate_instruction(annotations, self.pool, self.class, self.classes)?;
+                self.code.annotate_instruction(
+                    annotations,
+                    self.pool,
+                    AnnotationScope::new(self.class, self.method.flags),
+                    self.classes,
+                )?;
                 let Type::Array(element) = ty else {
                     return Err("expected an array".into());
                 };
@@ -1967,8 +1979,14 @@ impl<'a, 'p> Context<'a, 'p> {
             .is_some_and(|entry| entry.0 > scope)
         {
             let (_, start, slot, local) = self.annotated_locals.pop().unwrap();
-            self.code
-                .annotate_local(&local, start, slot, self.pool, self.class, self.classes)?;
+            self.code.annotate_local(
+                &local,
+                start,
+                slot,
+                self.pool,
+                AnnotationScope::new(self.class, self.method.flags),
+                self.classes,
+            )?;
         }
         Ok(())
     }
