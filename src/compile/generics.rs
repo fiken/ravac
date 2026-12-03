@@ -124,9 +124,14 @@ pub(super) fn wildcard_upper(
 ) -> Option<Type> {
     let class = classes.get(owner).ok()?;
     let (parameters, _) = formals(class.signature.as_deref()?)?;
-    let sig = *parameters.get(index)?.1.first()?;
+    let bounds = &parameters.get(index)?.1;
     let vars = formal_bindings(&parameters, args);
-    ty(&mut &*sig, &vars)
+    Some(Type::from_bounds(
+        bounds
+            .iter()
+            .map(|sig| ty(&mut &**sig, &vars))
+            .collect::<Option<_>>()?,
+    ))
 }
 
 pub(super) fn instance_type(classes: &Classes<'_>, class: &Class) -> Result<Type> {
@@ -206,38 +211,115 @@ pub(crate) fn as_super(classes: &Classes<'_>, actual: &Type, target: &str) -> Re
             continue;
         }
         let class = classes.get(&name)?;
-        if let Some(parent) = class
-            .anonymous
-            .as_ref()
-            .and_then(|a| a.generic_parent.get())
-        {
-            pending.push(parent.clone());
-            continue;
-        }
-        let vars = bindings(classes, class, &t)?;
-        let mut sig = class.signature.as_deref().unwrap_or("");
-        if sig.starts_with('<') {
-            sig = if matches!(t, Type::Object(_)) {
-                ""
-            } else {
-                formals(sig).map_or("", |(_, tail)| tail)
-            };
-        }
-        let mut parents = HashMap::new();
-        while let Some(parent) = ty(&mut sig, &vars) {
-            if let Type::Parameterized(n, _) = &parent {
-                parents.insert(n.clone(), parent);
-            }
-        }
-        for parent in class.parent.iter().chain(&class.interfaces) {
-            pending.push(
-                parents
-                    .remove(parent)
-                    .unwrap_or_else(|| Type::Object(parent.clone())),
-            );
-        }
+        pending.extend(direct_parents(classes, class, &t)?);
     }
     Ok(None)
+}
+
+pub(super) fn direct_parents(
+    classes: &Classes<'_>,
+    class: &Class,
+    actual: &Type,
+) -> Result<Vec<Type>> {
+    if let Some(parent) = class
+        .anonymous
+        .as_ref()
+        .and_then(|a| a.generic_parent.get())
+    {
+        return Ok(vec![parent.clone()]);
+    }
+    let parents = class.parent.iter().chain(&class.interfaces);
+    let mut signature = class.signature.as_deref().unwrap_or("");
+    if matches!(actual, Type::Object(_))
+        && (signature.starts_with('<')
+            || class.outer_instance().is_some()
+                && matches!(instance_type(classes, class)?, Type::Member(..)))
+    {
+        return Ok(parents.cloned().map(Type::Object).collect());
+    }
+    if signature.starts_with('<') {
+        signature = formals(signature).map_or("", |(_, tail)| tail);
+    }
+    let vars = bindings(classes, class, actual)?;
+    Ok(parents
+        .enumerate()
+        .map(|(i, name)| {
+            let sig = crate::signature::bound(&mut signature);
+            let declared = class.hierarchy_sites.as_ref().and_then(|sites| {
+                let site = if i == 0 && class.parent.is_some() {
+                    sites.parent.as_ref()
+                } else {
+                    sites
+                        .interfaces
+                        .get(i - usize::from(class.parent.is_some()))
+                };
+                site?.declared_type.as_deref()
+            });
+            if let Some(declared) = declared {
+                return map_variables(declared, &|name, _| vars.get(name).cloned());
+            }
+            sig.and_then(|mut sig| ty(&mut sig, &vars))
+                .filter(|t| t.class_name().as_deref() == Some(name))
+                .unwrap_or_else(|| Type::Object(name.clone()))
+        })
+        .collect())
+}
+
+pub(super) fn same_instantiation(classes: &Classes<'_>, left: &Type, right: &Type) -> Result<bool> {
+    if left == right {
+        return Ok(true);
+    }
+    match (left, right) {
+        (Type::Variable(a, _), Type::Variable(b, _)) => Ok(a == b),
+        (Type::Array(a), Type::Array(b))
+        | (Type::Super(a), Type::Super(b))
+        | (Type::Extends(a), Type::Extends(b)) => same_instantiation(classes, a, b),
+        (Type::Member(a, inner), Type::Member(b, other)) => {
+            Ok(same_instantiation(classes, a, b)? && same_instantiation(classes, inner, other)?)
+        }
+        (Type::Parameterized(name, a), Type::Parameterized(other, b))
+            if name == other && a.len() == b.len() =>
+        {
+            for (index, (left, right)) in a.iter().zip(b).enumerate() {
+                if same_instantiation(classes, left, right)? {
+                    continue;
+                }
+                let (wildcard, args, other) = if matches!(left, Type::Wildcard | Type::Super(_)) {
+                    (left, a, right)
+                } else {
+                    (right, b, left)
+                };
+                let upper = || wildcard_upper(classes, name, args, index);
+                let equivalent = match (wildcard, other) {
+                    (Type::Wildcard, Type::Extends(limit)) => {
+                        matches!(limit.as_ref(), Type::Object(n) if n == "java/lang/Object")
+                            || match upper() {
+                                Some(bound) => assignable(classes, &bound, limit)?,
+                                None => false,
+                            }
+                    }
+                    (Type::Super(lower), concrete)
+                        if !matches!(
+                            concrete,
+                            Type::Extends(_) | Type::Super(_) | Type::Wildcard
+                        ) =>
+                    {
+                        same_instantiation(classes, lower, concrete)?
+                            && match upper() {
+                                Some(bound) => same_instantiation(classes, &bound, concrete)?,
+                                None => false,
+                            }
+                    }
+                    _ => false,
+                };
+                if !equivalent {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
 }
 
 pub(super) fn field_type(

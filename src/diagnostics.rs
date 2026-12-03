@@ -1,6 +1,41 @@
 use crate::classpath::Classes;
 use crate::syntax::{CapturedType, Type};
 
+pub enum DeclarationError {
+    CyclicBound(String),
+    RepeatedInterface,
+    BoundAfterVariable,
+    InterfaceExpected,
+    VariableAsInterface(String),
+}
+
+impl DeclarationError {
+    pub fn message(&self, raw: bool) -> String {
+        match (self, raw) {
+            (Self::CyclicBound(name), true) => format!("compiler.err.cyclic.inheritance: {name}"),
+            (Self::CyclicBound(name), false) => {
+                format!("cyclic type variable bound involving {name}")
+            }
+            (Self::RepeatedInterface, true) => "compiler.err.repeated.interface".into(),
+            (Self::RepeatedInterface, false) => "repeated interface".into(),
+            (Self::BoundAfterVariable, true) => {
+                "compiler.err.type.var.may.not.be.followed.by.other.bounds".into()
+            }
+            (Self::BoundAfterVariable, false) => {
+                "a type variable cannot be followed by another bound".into()
+            }
+            (Self::InterfaceExpected, true) => "compiler.err.intf.expected.here".into(),
+            (Self::InterfaceExpected, false) => "expected an interface bound".into(),
+            (Self::VariableAsInterface(name), true) => format!(
+                "compiler.err.type.found.req: (compiler.misc.type.parameter: {name}), (compiler.misc.type.req.class)"
+            ),
+            (Self::VariableAsInterface(name), false) => {
+                format!("type variable {name} cannot be used as an interface bound")
+            }
+        }
+    }
+}
+
 pub struct TypeMismatch {
     pub offset: usize,
     pub from: Type,
@@ -24,6 +59,18 @@ impl TypeMismatch {
             printer.print(&self.to)
         )
     }
+}
+
+pub fn print_types(classes: &Classes<'_>, types: &[Type]) -> String {
+    let mut printer = TypePrinter {
+        classes,
+        captures: Vec::new(),
+    };
+    types
+        .iter()
+        .map(|ty| printer.print(ty))
+        .collect::<Vec<_>>()
+        .join(",")
 }
 
 struct TypePrinter<'a> {

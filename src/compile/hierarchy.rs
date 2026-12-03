@@ -33,6 +33,22 @@ pub(crate) fn check_inheritance(
         check_supertype_kinds(root, sites, classes, raw, |offset, msg| {
             report(file, offset, msg)
         })?;
+        if root.interfaces.len() > 1
+            || (!root.interfaces.is_empty()
+                && root
+                    .parent
+                    .as_deref()
+                    .is_some_and(|p| p != "java/lang/Object"))
+        {
+            let actual = generics::instance_type(classes, root)?;
+            let mut parents = generics::direct_parents(classes, root, &actual)?;
+            if root.parent.is_some() {
+                parents.rotate_left(1);
+            }
+            check_interface_bounds(classes, &parents, raw, |msg| {
+                report(file, sites.declaration, msg)
+            })?;
+        }
         pending.push((root, false));
         while let Some((class, leaving)) = pending.pop() {
             let name = class.name.as_str();
@@ -73,6 +89,50 @@ pub(crate) fn check_inheritance(
                 }
             }
         }
+    }
+    Ok(())
+}
+
+pub(crate) fn check_interface_bounds(
+    classes: &Classes<'_>,
+    bounds: &[Type],
+    raw: bool,
+    mut report: impl FnMut(String),
+) -> Result<()> {
+    let mut pending: Vec<_> = bounds.iter().rev().cloned().collect();
+    let mut seen = HashMap::<String, Type>::new();
+    while let Some(ty) = pending.pop() {
+        let Some(name) = ty.class_name() else {
+            continue;
+        };
+        let Some(class) = classes.find(&name)? else {
+            continue;
+        };
+        if let Some(previous) = seen.get(name.as_ref()) {
+            if class.flags & INTERFACE != 0
+                && !generics::same_instantiation(classes, previous, &ty)?
+            {
+                let args = |t: &Type| match t {
+                    Type::Parameterized(_, args) => crate::diagnostics::print_types(classes, args),
+                    _ => String::new(),
+                };
+                let left = args(previous);
+                let right = args(&ty);
+                let name = classes.qualified_name(&name);
+                report(if raw {
+                    format!("compiler.err.cant.inherit.diff.arg: {name}, {left}, {right}")
+                } else {
+                    format!("cannot inherit {name} with both <{left}> and <{right}>")
+                });
+            }
+            continue;
+        }
+        let mut parents = generics::direct_parents(classes, class, &ty)?;
+        if class.parent.is_some() && !parents.is_empty() {
+            parents.rotate_left(1);
+        }
+        seen.insert(name.into_owned(), ty);
+        pending.extend(parents.into_iter().rev());
     }
     Ok(())
 }
@@ -146,6 +206,17 @@ fn check_supertype_kinds(
             report(site.offset, msg);
         }
         if !interface {
+            if sites.parameterized && classes.is_subtype(name, "java/lang/Throwable")? {
+                report(
+                    site.offset,
+                    if raw {
+                        "compiler.err.generic.throwable"
+                    } else {
+                        "a generic class cannot extend Throwable"
+                    }
+                    .into(),
+                );
+            }
             let restriction = match base.name.as_str() {
                 "java/lang/Enum" => Some((
                     "compiler.err.enum.no.subclassing",

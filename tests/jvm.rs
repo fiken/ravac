@@ -8095,3 +8095,117 @@ class Child extends Parent {}
         }
     }
 }
+
+#[test]
+fn formal_bounds_and_generic_throwables_match_javac() {
+    let w = Workspace::new("formal-bounds");
+    let source = w.0.join("Test.java");
+    let settings = success(jdk("java").args(["-XshowSettings:properties", "-version"]));
+    let settings = String::from_utf8(settings.stderr).unwrap();
+    let home = settings
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("java.home = "))
+        .unwrap();
+    let cases = [
+        (
+            true,
+            "interface I<T>{} interface L extends I<java.util.List<?>[]>{} interface R extends I<java.util.List<? extends Object>[]>{} interface Test extends L,R{}",
+        ),
+        (
+            true,
+            "class B<T extends Number>{} interface I<T>{} interface L extends I<B<? super Number>>{} interface R extends I<B<Number>>{} interface Test extends L,R{}",
+        ),
+        (
+            false,
+            "class B<T extends Number>{} interface I<T>{} interface L extends I<B<? super Integer>>{} interface R extends I<B<Integer>>{} interface Test extends L,R{}",
+        ),
+        (
+            true,
+            "interface I<T>{} interface J<T> extends I<String>{} class Test { <M> void f(){class L implements I<String>,J<M>{}} }",
+        ),
+        (
+            true,
+            "class Test<T> { interface I<T>{} class Base implements I<T> {} class Sub extends Base implements I<T> {} }",
+        ),
+        (
+            false,
+            "class Test<T> { interface I<T>{} class Base implements I<T> {} class Sub extends Base implements I<String> {} }",
+        ),
+        (
+            true,
+            "interface I<T>{} interface L extends I<java.util.List<?>>{} interface R extends I<java.util.List<? extends Object>>{} interface Test extends L,R{}",
+        ),
+        (
+            false,
+            "interface I<T>{} interface L extends I<String>{} interface R extends I<Integer>{} abstract class Test implements L,R{}",
+        ),
+        (false, "class Test<T extends String & Comparable<Test>> {}"),
+        (
+            true,
+            "class Test<T extends Comparable<T>> { static class Ok extends Exception {} }",
+        ),
+        (
+            true,
+            "class Test<X> { <A extends B, B extends Comparable<A>> void m() {} static void m(int i) { class Ok extends Exception {} } }",
+        ),
+        (
+            true,
+            "class Test<X> { class Member {} <T extends Test<X>.Member> void m() {} }",
+        ),
+        (
+            false,
+            "class Test<A extends B, B extends C, C extends B, D extends D> {}",
+        ),
+        (
+            false,
+            "class Test<X> { <A extends X & Runnable, B extends Runnable & java.lang.Number> void m() {} }",
+        ),
+        (
+            false,
+            "interface I<T> {} class Test<A extends I<A> & I<A>> implements I<A>, I<A> {}",
+        ),
+        (
+            false,
+            "class Test<T> { void m() { class Local extends Exception {} } }",
+        ),
+        (
+            false,
+            "class Test<T> { Object instance = new Exception() {}; static Object shared = new Exception() {}; }",
+        ),
+    ];
+    for (valid, text) in cases {
+        fs::write(&source, text).unwrap();
+        let compile = |mut compiler: Command, dest: &str| {
+            compiler
+                .current_dir(&w.0)
+                .args([
+                    "--system",
+                    home,
+                    "-XDrawDiagnostics",
+                    "-d",
+                    dest,
+                    "Test.java",
+                ])
+                .output()
+                .unwrap()
+        };
+        let expected = compile(jdk("javac"), "reference");
+        let actual = compile(
+            Command::new(env!("CARGO_BIN_EXE_ravac")),
+            if valid { "ours" } else { "rejected" },
+        );
+        assert_eq!(expected.status.success(), valid, "{text}");
+        assert_eq!(
+            actual.status.code(),
+            expected.status.code(),
+            "{text}: {}",
+            String::from_utf8_lossy(&actual.stderr)
+        );
+        assert_eq!(
+            String::from_utf8(actual.stderr).unwrap(),
+            String::from_utf8(expected.stderr).unwrap(),
+            "{text}"
+        );
+        assert!(!w.0.join("rejected/Test.class").exists());
+    }
+}

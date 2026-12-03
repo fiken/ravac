@@ -1,3 +1,4 @@
+use crate::diagnostics::DeclarationError;
 mod annotations;
 mod declared_types;
 mod enums;
@@ -312,12 +313,15 @@ pub struct ProtectedCall {
 
 #[derive(Default)]
 pub struct SupertypeSite {
+    pub declared_type: Option<Box<Type>>,
+    application: Option<usize>,
     pub offset: usize,
     pub qualifiers: Vec<String>,
 }
 
 #[derive(Default)]
 pub struct HierarchySites {
+    pub parameterized: bool,
     pub declaration: usize,
     pub parent: Option<SupertypeSite>,
     pub interfaces: Vec<SupertypeSite>,
@@ -1037,6 +1041,10 @@ fn tokens(source: &str) -> Result<Vec<(usize, &str)>> {
 }
 
 struct Parser<'a> {
+    parameterized_context: bool,
+    intersections: Vec<(usize, Vec<Type>)>,
+    header_errors: Vec<(usize, DeclarationError)>,
+    declaration_errors: Vec<(usize, DeclarationError)>,
     generic_owners: Vec<Type>,
     has_assertion: bool,
     generated: Vec<Class>,
@@ -1146,6 +1154,10 @@ impl<'a> Source<'a> {
 
     fn parser<'b>(&'b self, lookup: &'b Lookup<'b>, index_local: &'b dyn Fn(&Class)) -> Parser<'b> {
         Parser {
+            parameterized_context: false,
+            intersections: vec![],
+            header_errors: vec![],
+            declaration_errors: vec![],
             generic_owners: vec![],
             has_assertion: false,
             generated: vec![],
@@ -1187,10 +1199,25 @@ impl<'a> Source<'a> {
         }
     }
 
-    pub fn parse(&self, lookup: &Lookup<'_>, index_local: &dyn Fn(&Class)) -> Result<Vec<Class>> {
+    pub fn parse(
+        &self,
+        lookup: &Lookup<'_>,
+        index_local: &dyn Fn(&Class),
+        intersections: &mut Vec<(usize, Vec<Type>)>,
+        mut report: impl FnMut(usize, DeclarationError),
+    ) -> Result<Vec<Class>> {
         let source = self.text;
         let mut parser = self.parser(lookup, index_local);
-        parser.compilation_unit().map_err(|msg| {
+        let result = parser.compilation_unit();
+        *intersections = parser.intersections;
+        for (offset, error) in parser
+            .header_errors
+            .into_iter()
+            .chain(parser.declaration_errors)
+        {
+            report(offset, error);
+        }
+        result.map_err(|msg| {
             let offset = parser.words[parser.pos].0;
             let line = source[..offset].bytes().filter(|&b| b == b'\n').count() + 1;
             format!("line {line}: {msg}")
@@ -1613,7 +1640,11 @@ impl<'a> Parser<'a> {
         if definition.is_some() && self.peek() == "<" {
             return Err("annotation types cannot be generic".into());
         }
+        let header_start = self.header_errors.len();
         let class_formals = self.type_parameters(false, &mut annotations)?;
+        let bound_errors = self.header_errors.len() - header_start;
+        sites.parameterized =
+            !class_formals.is_empty() || (flags & STATIC == 0 && self.parameterized_context);
         let components = if is_record {
             Some(self.record_components()?)
         } else {
@@ -1631,7 +1662,9 @@ impl<'a> Parser<'a> {
             Type::Object("java/lang/Object".into())
         };
         let class_name = |t: &Type| match t {
-            Type::Object(n) | Type::Parameterized(n, _) => Ok(n.clone()),
+            Type::Object(_) | Type::Parameterized(..) | Type::Member(..) => {
+                Ok(t.class_name().unwrap().into_owned())
+            }
             _ => Err("expected a class or interface type".to_owned()),
         };
         let parent = class_name(&parent_type)?;
@@ -1648,11 +1681,14 @@ impl<'a> Parser<'a> {
             loop {
                 let index = u16::try_from(interfaces.len()).map_err(|_| "too many interfaces")?;
                 let (ty, site) = self.supertype(&mut annotations, index)?;
-                sites.interfaces.push(site);
                 let name = class_name(&ty)?;
                 if interfaces.contains(&name) {
-                    return Err(format!("duplicate interface {name}"));
+                    self.header_errors.push((
+                        site.application.unwrap_or(site.offset),
+                        DeclarationError::RepeatedInterface,
+                    ));
                 }
+                sites.interfaces.push(site);
                 generic |= ty.signature() != ty.descriptor();
                 signature.push_str(&ty.signature());
                 interfaces.push(name);
@@ -1661,6 +1697,7 @@ impl<'a> Parser<'a> {
                 }
             }
         }
+        self.header_errors[header_start..].rotate_left(bound_errors);
         Ok(Class {
             hierarchy_sites: Some(Box::new(sites)),
             initializer_blocks: vec![],
@@ -1698,6 +1735,11 @@ impl<'a> Parser<'a> {
             declared = Type::Member(Box::new(parent.clone()), Box::new(declared));
         }
         self.generic_owners.push(declared);
+        let parameterized = class
+            .hierarchy_sites
+            .as_ref()
+            .is_some_and(|s| s.parameterized);
+        let enclosing_context = std::mem::replace(&mut self.parameterized_context, parameterized);
         let enclosing_assertion = std::mem::take(&mut self.has_assertion);
         let is_interface = class.flags & INTERFACE != 0;
         let is_enum = class.flags & ENUM != 0;
@@ -1762,6 +1804,7 @@ impl<'a> Parser<'a> {
                 flags |= flag;
                 self.pos += 1;
             }
+            self.parameterized_context = parameterized && flags & STATIC == 0;
             if self.peek() == "{"
                 && matches!(flags, 0 | STATIC)
                 && !is_interface
@@ -1858,6 +1901,7 @@ impl<'a> Parser<'a> {
                         return Err("interface fields must be public and initialized".into());
                     }
                     flags |= PUBLIC | STATIC | FINAL;
+                    self.parameterized_context = false;
                 }
                 if annotation_signature.is_some()
                     || !formals.is_empty()
@@ -2142,6 +2186,7 @@ impl<'a> Parser<'a> {
                 body: static_init,
             });
         }
+        self.parameterized_context = enclosing_context;
         self.generic_owners.pop();
         Ok(class)
     }
@@ -2805,9 +2850,10 @@ impl<'a> Parser<'a> {
                     self.imports.lexical_owners.push(nested.clone());
                     let site = SupertypeSite {
                         offset: class_offset,
-                        qualifiers: vec![],
+                        ..Default::default()
                     };
                     let mut sites = HierarchySites {
+                        parameterized: self.parameterized_context,
                         declaration: self.words[self.pos].0,
                         ..Default::default()
                     };

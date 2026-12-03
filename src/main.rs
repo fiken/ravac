@@ -250,31 +250,6 @@ fn compile_sources(
     let mut units = vec![];
     let mut origins = vec![];
     let mut errors = Vec::new();
-    let index_local = |class: &Class| libraries.index_local_parents(class);
-    for (i, source) in sources.into_iter().enumerate() {
-        let path = &inputs[i];
-        match source.parse(&lookup, &index_local).and_then(|group| {
-            for top in group.iter().filter(|c| c.enclosing.is_none()) {
-                check_filename(path, top)?;
-            }
-            Ok(group)
-        }) {
-            Ok(group) => {
-                origins.extend(std::iter::repeat_n(i, group.len()));
-                units.extend(group);
-            }
-            Err(err) => errors.push(format!("{}: {err}", path.display())),
-        }
-    }
-    if !errors.is_empty() {
-        return Err(errors.join("\n"));
-    }
-    drop(flags);
-    drop(declarations);
-    if binary.discovering() {
-        return Ok(ExitCode::SUCCESS);
-    }
-    let classes = libraries.bind(&units)?;
     let mut diagnostics = Vec::new();
     let mut report = |file: usize, offset, msg: String| {
         let path = &inputs[file];
@@ -286,7 +261,51 @@ fn compile_sources(
         };
         diagnostics.push(format!("{}:{line}:{column}: {msg}", path.display()));
     };
+    let index_local = |class: &Class| libraries.index_local_parents(class);
+    let mut intersections = Vec::with_capacity(sources.len());
+    for (i, source) in sources.into_iter().enumerate() {
+        intersections.push(Vec::new());
+        let path = &inputs[i];
+        match source
+            .parse(
+                &lookup,
+                &index_local,
+                &mut intersections[i],
+                |offset, issue| report(i, offset, issue.message(draw_diagnostics)),
+            )
+            .and_then(|group| {
+                for top in group.iter().filter(|c| c.enclosing.is_none()) {
+                    check_filename(path, top)?;
+                }
+                Ok(group)
+            }) {
+            Ok(group) => {
+                origins.extend(std::iter::repeat_n(i, group.len()));
+                units.extend(group);
+            }
+            Err(err) => errors.push(format!("{}: {err}", path.display())),
+        }
+    }
+    if !errors.is_empty() {
+        if !diagnostics.is_empty() && !binary.discovering() {
+            return Ok(print_diagnostics(&diagnostics, &errors));
+        }
+        return Err(errors.join("\n"));
+    }
+    drop(flags);
+    drop(declarations);
+    if binary.discovering() {
+        return Ok(ExitCode::SUCCESS);
+    }
+    let classes = libraries.bind(&units)?;
     compile::check_inheritance(&units, &origins, &classes, draw_diagnostics, &mut report)?;
+    for (file, checks) in intersections.iter().enumerate() {
+        for (offset, bounds) in checks {
+            compile::check_interface_bounds(&classes, bounds, draw_diagnostics, |msg| {
+                report(file, *offset, msg)
+            })?;
+        }
+    }
     if !binary.discovering() {
         annotation::check_cycles(&units, &classes, |unit, offset, name| {
             let message = if draw_diagnostics {

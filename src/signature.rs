@@ -73,7 +73,7 @@ fn read_type(s: &mut &str, resolve: &mut dyn FnMut(&str) -> Option<Type>) -> Opt
     crate::classpath::value_type(s)
 }
 
-fn bound<'a>(rest: &mut &'a str) -> Option<&'a str> {
+pub(crate) fn bound<'a>(rest: &mut &'a str) -> Option<&'a str> {
     let text = *rest;
     let mut depth = 0usize;
     for (i, b) in text.bytes().enumerate() {

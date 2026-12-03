@@ -39,14 +39,19 @@ impl Parser<'_> {
             previous = word;
         }
         let mut signature = String::from("<");
-        let mut names = HashSet::new();
+        let mut names = HashMap::new();
+        let mut declarations = Vec::new();
+        let mut variable_bounds = Vec::new();
+        let mut problems = Vec::new();
         loop {
             let index = u8::try_from(names.len()).map_err(|_| "too many type parameters")?;
             annotations.extend(self.type_annotations(TypeTarget::Parameter { method, index })?);
+            let offset = self.words[self.pos].0;
             let name = self.type_identifier()?;
-            if !names.insert(name.clone()) {
+            if names.insert(name.clone(), declarations.len()).is_some() {
                 return Err(format!("duplicate type variable {name}"));
             }
+            declarations.push((name.clone(), offset));
             let mut bound_annotations = vec![];
             let bound = if self.take("extends") {
                 self.declared_type(&mut bound_annotations, TypeTarget::Declared)?
@@ -57,7 +62,12 @@ impl Parser<'_> {
                 Type::Object(raw) | Type::Parameterized(raw, _) => {
                     (self.lookup.flags)(raw)?.is_some_and(|f| f & INTERFACE != 0)
                 }
-                Type::Variable(parent, _) if *parent != name => false,
+                Type::Member(..) => (self.lookup.flags)(&bound.class_name().unwrap())?
+                    .is_some_and(|f| f & INTERFACE != 0),
+                Type::Variable(parent, _) => {
+                    variable_bounds.push((usize::from(index), parent.clone()));
+                    false
+                }
                 _ => return Err("invalid type variable bound".into()),
             };
             signature.push_str(&name);
@@ -80,30 +90,77 @@ impl Parser<'_> {
                 if !self.take("&") {
                     break;
                 }
-                if matches!(bounds[0], Type::Variable(..)) {
-                    return Err("type variable cannot be followed by another bound".into());
+                let (next, site) =
+                    self.located_bound(&mut bound_annotations, TypeTarget::Declared)?;
+                let offset = site.application.unwrap_or(site.offset);
+                if let Type::Variable(parent, _) = &next {
+                    variable_bounds.push((usize::from(index), parent.clone()));
                 }
-                let next = self.declared_type(&mut bound_annotations, TypeTarget::Declared)?;
-                let (Type::Object(raw) | Type::Parameterized(raw, _)) = &next else {
-                    return Err("expected an interface bound".into());
-                };
-                if (self.lookup.flags)(raw)?.is_none_or(|f| f & INTERFACE == 0)
-                    || bounds
+                let problem = if matches!(bounds[0], Type::Variable(..)) {
+                    (bounds.len() == 1).then_some(DeclarationError::BoundAfterVariable)
+                } else if let Type::Variable(parent, _) = &next {
+                    Some(DeclarationError::VariableAsInterface(parent.clone()))
+                } else {
+                    let raw = next.class_name().ok_or("expected an interface bound")?;
+                    let flags = (self.lookup.flags)(&raw)?
+                        .ok_or_else(|| format!("unknown interface bound {raw}"))?;
+                    if flags & INTERFACE == 0 {
+                        Some(DeclarationError::InterfaceExpected)
+                    } else if bounds
                         .iter()
-                        .any(|t| t.class_name().as_deref() == Some(raw))
-                {
-                    return Err(format!("invalid additional bound {raw}"));
+                        .any(|t| t.class_name().as_deref() == Some(&raw))
+                    {
+                        Some(DeclarationError::RepeatedInterface)
+                    } else {
+                        None
+                    }
+                };
+                if let Some(problem) = problem {
+                    problems.push((usize::from(index), offset, problem));
                 }
                 bounds.push(next);
                 signature.push(':');
                 position = position.checked_add(1).ok_or("too many bounds")?;
             }
-            self.type_variables
-                .insert(name.clone(), Type::from_bounds(bounds));
+            if bounds.len() > 1 && !bounds.iter().any(|b| matches!(b, Type::Variable(..))) {
+                let mut parents = bounds.clone();
+                if !interface {
+                    parents.rotate_left(1);
+                }
+                self.intersections.push((offset, parents));
+            }
+            self.type_variables.insert(name, Type::from_bounds(bounds));
             if self.take(">") {
                 break;
             }
             self.need(",")?;
+        }
+        let previous = self.declaration_errors.len();
+        let cyclic = check_bound_cycles(
+            &declarations,
+            &names,
+            &variable_bounds,
+            if method {
+                &mut self.declaration_errors
+            } else {
+                &mut self.header_errors
+            },
+        );
+        for (index, offset, problem) in problems {
+            if !cyclic.contains(&index) {
+                self.declaration_errors.push((offset, problem));
+            }
+        }
+        if !cyclic.is_empty() || self.declaration_errors.len() > previous {
+            signature.truncate(1);
+            for (name, _) in declarations {
+                signature.push_str(&name);
+                signature.push_str(":Ljava/lang/Object;");
+                self.type_variables
+                    .insert(name, Type::Object("java/lang/Object".into()));
+            }
+            signature.push('>');
+            return Ok(signature);
         }
         signature.push('>');
         let parameters = crate::signature::scoped_parameters(&signature, &|name| {
@@ -162,7 +219,18 @@ impl Parser<'_> {
         out: &mut Vec<Annotation>,
         index: u16,
     ) -> Result<(Type, SupertypeSite)> {
-        let target = TypeTarget::Supertype(index);
+        let (ty, mut site) = self.located_bound(out, TypeTarget::Supertype(index))?;
+        if matches!(ty, Type::Parameterized(..) | Type::Member(..)) {
+            site.declared_type = Some(Box::new(ty.clone()));
+        }
+        Ok((ty, site))
+    }
+
+    fn located_bound(
+        &mut self,
+        out: &mut Vec<Annotation>,
+        target: TypeTarget,
+    ) -> Result<(Type, SupertypeSite)> {
         let mut annotations = self.type_annotations(target)?;
         let mut site = SupertypeSite::default();
         let ty = self.declared_prefix_at(&mut annotations, Some(&mut site))?;
@@ -182,6 +250,9 @@ impl Parser<'_> {
         let end = self.end_of_name();
         let base = self.annotated_base_at(annotations, site.as_deref_mut())?;
         let args = if self.take("<") {
+            if let Some(site) = site.as_deref_mut() {
+                site.application = Some(self.words[self.pos - 1].0);
+            }
             self.declared_arguments(annotations)?
         } else {
             vec![]
@@ -212,12 +283,16 @@ impl Parser<'_> {
             if let Some(site) = site.as_deref_mut() {
                 site.offset = self.words[self.pos].0;
                 site.qualifiers.push(owner.to_string());
+                site.application = None;
             }
             self.pos += 1;
             let name = self.type_identifier()?;
             let binary = (self.lookup.member)(&owner, &name)?
                 .ok_or_else(|| format!("unknown member type {owner}.{name}"))?;
             let member = if self.take("<") {
+                if let Some(site) = site.as_deref_mut() {
+                    site.application = Some(self.words[self.pos - 1].0);
+                }
                 Type::Parameterized(binary, self.declared_arguments(annotations)?)
             } else {
                 Type::Object(binary)
@@ -440,4 +515,46 @@ fn prepend(annotations: &mut [Annotation], step: [u8; 2], count: usize) {
     for position in annotations.iter_mut().filter_map(|a| a.type_use.as_mut()) {
         position.path.splice(0..0, std::iter::repeat_n(step, count));
     }
+}
+
+fn check_bound_cycles(
+    declarations: &[(String, usize)],
+    names: &HashMap<String, usize>,
+    variable_bounds: &[(usize, String)],
+    errors: &mut Vec<(usize, DeclarationError)>,
+) -> HashSet<usize> {
+    let mut cyclic = HashSet::new();
+    if variable_bounds.is_empty() {
+        return cyclic;
+    }
+    let mut edges = vec![Vec::new(); declarations.len()];
+    for (i, parent) in variable_bounds {
+        if let Some(&j) = names.get(parent) {
+            edges[*i].push(j);
+        }
+    }
+    let mut visited = vec![false; declarations.len()];
+    let mut active = vec![false; declarations.len()];
+    let mut stack = Vec::new();
+    for (root, (_, offset)) in declarations.iter().enumerate() {
+        stack.push((root, false));
+        while let Some((node, leaving)) = stack.pop() {
+            if leaving {
+                active[node] = false;
+            } else if active[node] {
+                if cyclic.insert(node) {
+                    errors.push((
+                        *offset,
+                        DeclarationError::CyclicBound(declarations[node].0.clone()),
+                    ));
+                }
+            } else if !visited[node] {
+                visited[node] = true;
+                active[node] = true;
+                stack.push((node, true));
+                stack.extend(edges[node].iter().rev().map(|&next| (next, false)));
+            }
+        }
+    }
+    cyclic
 }
