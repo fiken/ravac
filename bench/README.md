@@ -63,8 +63,8 @@ Adapteren sender jtregs kildefiler, kildesøkestier og kompilatorflagg til ravac
 
 Resultatmappen inneholder `report/html/report.html`, `report/text/summary.txt`, en `.jtr` per test i `work/`, adapterens kallogg `calls.jsonl` og `summary.json`. Jtreg returnerer en feilkode når testsuiten har avvik.
 
-Den 3. desember 2026 registrerte jtreg 3 756 tester mot ravac `bea62a2`. 1 677 bestod, 1 437 fikk `Failed` og 642 fikk `Error`. Ravac ble kalt for 3 747 tester. Ni var merket `@ignore`.
+Den 3. desember 2026 registrerte jtreg 3 756 tester mot ravac `65c9b1e`. 1 681 bestod, 1 440 fikk `Failed` og 635 fikk `Error`. Adapteren registrerte ravac-kall for 3 747 tester. De øvrige ni var merket `@ignore`.
 
-Siden `4b5b8a9` gikk 37 tester fra `Failed` til `Passed`. Alle 1 640 tidligere beståtte tester bestod igjen. Ravac oppdager sykliske typegrenser, gjentatte grensesnitt og arv av samme grensesnitt med ulike typeargumenter. `import Type.*` finner nå tilgjengelige medlemstyper fra kilder og klassefiler.
+Fire flere tester bestod enn ved `bea62a2`. Disse var `EnumTypeChangesNonPreview`, `NonExportedSuperTypes`, `ExhaustiveEnumSwitch` og `SwitchNullDisabled`. De dekker enumverdier lagt til etter kompilering, plattformtyper fra Java 17 og versjonsavhengige switch-regler. Alle 1 677 tidligere beståtte tester bestod igjen.
 
-Fem tester gikk fra `Failed` til `Error` da de nådde kompilering med `-processor`, `-XDaccessInternalAPI` eller `-XDcompilePolicy=bytodo`. Totalt hadde 630 tester kommandolinjefeil, tre traff tidsgrensen og ni var ignorert. Blant testene med `Failed` hadde 725 avvik fra forventet diagnostikk. [Maskinlesbart resultat](openjdk-21-javac.json)
+Tre tester gikk fra `Error` til `Failed` etter at ravac godtok `--release`. Totalt hadde 726 tester avvik fra forventet diagnostikk, 623 hadde kommandolinjefeil og tre traff tidsgrensen. [Maskinlesbart resultat](openjdk-21-javac.json)
