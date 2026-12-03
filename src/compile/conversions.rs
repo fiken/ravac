@@ -113,9 +113,8 @@ impl Context<'_, '_> {
         if matches!(context, ConditionalContext::StringOperand) {
             return Ok(Type::Object("java/lang/Object".into()));
         }
-        Err(format!(
-            "conditional operands {a:?} and {b:?} require a target type"
-        ))
+        generics::common_reference_type(self.classes, &[a, b])
+            .ok_or_else(|| "cannot determine common type of conditional operands".into())
     }
 
     pub(super) fn convert_assignment(&mut self, from: &Type, to: &Type, expr: &Expr) -> Result<()> {

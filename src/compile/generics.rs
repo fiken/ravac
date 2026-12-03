@@ -991,6 +991,19 @@ pub(super) fn common_reference_type(classes: &Classes<'_>, inputs: &[Type]) -> O
     {
         return Some(common_reference_type(classes, &components)?.array_of(1));
     }
+    if inputs.iter().any(|t| matches!(t, Type::Array(_))) {
+        let mut bounds = Vec::new();
+        for name in ["java/io/Serializable", "java/lang/Cloneable"] {
+            let bound = Type::Object(name.into());
+            if inputs
+                .iter()
+                .all(|t| assignable(classes, t, &bound).unwrap_or(false))
+            {
+                bounds.push(bound);
+            }
+        }
+        return Some(Type::from_bounds(bounds));
+    }
     let class = classes.find(&first.class_name()?).ok()??;
     let supers = classes.superclasses(&class.name).ok()?;
     let interfaces = hierarchy::interfaces(class, &supers, classes).ok()?;

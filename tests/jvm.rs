@@ -5667,3 +5667,29 @@ fn diamond_infers_concrete_arguments_under_wildcard_targets() {
         );
     }
 }
+
+#[test]
+fn standalone_conditionals_keep_common_supertypes() {
+    let src = r#"package demo; import java.io.Serializable;
+        class Main {
+            interface Named { String name(); }
+            static class Left implements Named { public String name() { return "left"; } }
+            static class Right implements Named { public String name() { return "right"; } }
+            static String describe(Named value) { return value.name(); }
+            static String describe(Object value) { return "object"; }
+            static String array(Serializable value) { return "array"; }
+            static String array(Object value) { return "object"; }
+            public static void main(String[] args) {
+                boolean b = args.length == 0;
+                var named = b ? new Left() : new Right();
+                System.out.println(describe(named));
+                System.out.println(describe(b ? new Right() : new Left()));
+                var values = b ? new long[]{1L} : new int[]{2};
+                System.out.println(array(values));
+            }
+        }"#;
+    assert_eq!(
+        compare_program("conditional-common-super", src),
+        b"left\nright\narray\n"
+    );
+}
