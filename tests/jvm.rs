@@ -3546,3 +3546,34 @@ fn source_types_can_shadow_implicit_java_lang_imports() {
     );
     assert_eq!(output, b"7\ndemo.Main$String\n");
 }
+
+#[test]
+fn generic_varargs_infer_from_all_elements_and_concrete_supertypes() {
+    let src = r#"package demo;
+        interface Entry<T> { T value(); }
+        class Text implements Entry<String> { public String value() { return "ok"; } }
+        class Parent {}
+        class Left extends Parent {}
+        class Right extends Parent {}
+        enum Choice { A, B }
+        class Main {
+            static <T> T read(Entry<T> e) { return e.value(); }
+            static <E extends Enum<E>> int count(Enum<E> first, E... others) {
+                return others.length + first.ordinal();
+            }
+            static <T> T[] array(T... values) { return values; }
+            static String component(Object array) { return array.getClass().getComponentType().getName(); }
+            public static void main(String[] args) {
+                System.out.println(read(new Text()).length());
+                System.out.println(count(Choice.B, Choice.A, Choice.B));
+                var mixed = array(new Left(), null, new Right());
+                System.out.println(component(mixed));
+                System.out.println(component(array(new Right(), new Left())));
+                System.out.println(component(array(1, 2)));
+            }
+        }"#;
+    assert_eq!(
+        compare_program("varargs-common-type", src),
+        b"2\n3\ndemo.Parent\ndemo.Parent\njava.lang.Integer\n"
+    );
+}

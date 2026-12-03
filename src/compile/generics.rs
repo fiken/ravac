@@ -277,7 +277,7 @@ fn bind_argument<'a>(
     let projection = if let Some(formal) = next.strip_prefix('L')
         && let Some((owner, _)) = formal.split_once('<')
         && !owner.contains(';')
-        && matches!(arg, Type::Parameterized(name, _) if owner != name)
+        && arg.class_name().is_some_and(|name| name != owner)
     {
         as_super(classes, arg, owner).ok()?
     } else {
@@ -624,6 +624,55 @@ pub(super) fn explicit_arguments(
     Some(())
 }
 
+fn common_vararg_type(classes: &Classes<'_>, inputs: &[Type]) -> Option<Type> {
+    let first = inputs.first()?;
+    if inputs.iter().all(|t| t == first) {
+        return Some(first.clone());
+    }
+    if let Type::Array(_) = first
+        && let Some(components) = inputs
+            .iter()
+            .map(|t| match t {
+                Type::Array(element) if element.reference() => Some((**element).clone()),
+                _ => None,
+            })
+            .collect::<Option<Vec<_>>>()
+    {
+        return Some(common_vararg_type(classes, &components)?.array_of(1));
+    }
+    let class = classes.find(&first.class_name()?).ok()??;
+    let supers = classes.superclasses(&class.name).ok()?;
+    let interfaces = hierarchy::interfaces(class, &supers, classes).ok()?;
+    let mut common = Vec::new();
+    for owner in std::iter::once(class).chain(supers).chain(interfaces) {
+        let projected = as_super(classes, first, &owner.name).ok()??;
+        if inputs
+            .iter()
+            .all(|t| assignable(classes, t, &projected).unwrap_or(false))
+        {
+            common.push(projected);
+        } else if let Type::Parameterized(n, args) = projected {
+            let wildcard = Type::Parameterized(n, vec![Type::Wildcard; args.len()]);
+            if inputs
+                .iter()
+                .all(|t| assignable(classes, t, &wildcard).unwrap_or(false))
+            {
+                common.push(wildcard);
+            }
+        }
+    }
+    let mut minimal = common.iter().filter(|candidate| {
+        !common.iter().any(|other| {
+            other != *candidate && assignable(classes, other, candidate).unwrap_or(false)
+        })
+    });
+    match (minimal.next(), minimal.next()) {
+        (Some(t), None) => Some(t.clone()),
+        (None, None) => Some(Type::Object("java/lang/Object".into())),
+        _ => None,
+    }
+}
+
 pub(super) fn from_arguments(
     classes: &Classes<'_>,
     owner: &Class,
@@ -638,16 +687,42 @@ pub(super) fn from_arguments(
         vars.remove(name);
     }
     let mut rest = parameters;
-    for (index, arg) in actual.iter().enumerate() {
-        if bind_argument(classes, &mut rest, arg, &mut vars).is_some() {
-            continue;
+    let varargs = method.flags & VARARGS != 0;
+    let fixed = method.params.len() - usize::from(varargs);
+    for arg in actual.get(..fixed)? {
+        if bind_argument(classes, &mut rest, arg, &mut vars).is_none() {
+            ty(&mut rest, &vars)?;
         }
-        if method.flags & VARARGS != 0 && index + 1 == method.params.len() && rest.starts_with("[T")
-        {
-            rest = &rest[1..];
-            bind_result(&mut rest, arg, &mut vars)?;
-            break;
-        } else {
+    }
+    if varargs {
+        let tail = &actual[fixed..];
+        let fixed_array = matches!(tail, [Type::Array(_)])
+            && bind_argument(classes, &mut rest, &tail[0], &mut vars).is_some();
+        if !fixed_array {
+            let component = rest.strip_prefix('[')?;
+            if let Some(variable) = component
+                .strip_prefix('T')
+                .and_then(|s| s.strip_suffix(';'))
+                && formals.iter().any(|(name, _)| *name == variable)
+            {
+                let mut inputs: Vec<_> = vars.get(variable).into_iter().cloned().collect();
+                for arg in tail.iter().filter(|t| **t != Type::Null) {
+                    inputs.push(
+                        conversions::wrapper(arg)
+                            .map_or_else(|| arg.clone(), |(name, _)| Type::Object(name.into())),
+                    );
+                }
+                if !inputs.is_empty() {
+                    vars.insert(variable, common_vararg_type(classes, &inputs)?);
+                }
+            } else {
+                for arg in tail {
+                    let mut param = component;
+                    if bind_argument(classes, &mut param, arg, &mut vars).is_none() {
+                        ty(&mut param, &vars)?;
+                    }
+                }
+            }
             ty(&mut rest, &vars)?;
         }
     }
