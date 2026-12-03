@@ -8440,6 +8440,7 @@ class Example {
         @SuppressWarnings({"unchecked"}) List<String> ignored = (List<String>) value;
         List<String> cast = (List<String>) value;
         collect(cast, assigned);
+        collect();
     }
     @SuppressWarnings("unchecked")
     void quiet(List raw) { raw.add("ok"); }

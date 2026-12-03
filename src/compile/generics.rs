@@ -1901,12 +1901,6 @@ pub(super) fn from_arguments(
             vars.insert(name, common_reference_type(classes, &types)?);
         }
     }
-    if expanded {
-        ty(&mut rest, &vars)?;
-    }
-    if !rest.is_empty() {
-        return None;
-    }
     for (name, bounds) in formals.iter().rev() {
         if !vars.contains_key(name) && defaults_to_runtime(result, name, bounds) {
             vars.insert(name, Type::Object("java/lang/RuntimeException".into()));
@@ -1925,15 +1919,26 @@ pub(super) fn from_arguments(
     {
         vars = crate::signature::resolve_parameters(&formals, vars, "#", &|_| None)?;
     }
-    if matches!(context, CallContext::Standalone) {
+    let standalone = matches!(context, CallContext::Standalone);
+    let empty_tail = expanded && actual.len() == fixed;
+    if standalone || empty_tail && !matches!(context, CallContext::Evidence) {
         let unconstrained = formals
             .iter()
             .filter(|(name, _)| {
-                !vars.contains_key(name) && !parameters.contains(&format!("T{name};"))
+                let variable = format!("T{name};");
+                !vars.contains_key(name)
+                    && (standalone && !parameters.contains(&variable)
+                        || empty_tail && !result.split('^').next().unwrap().contains(&variable))
             })
             .map(|(name, bounds)| (*name, bounds.as_slice()))
             .collect();
         default_bounds(unconstrained, result, &mut vars);
+    }
+    if expanded {
+        ty(&mut rest, &vars)?;
+    }
+    if !rest.is_empty() {
+        return None;
     }
     check_bounds(classes, &formals, &vars)?;
     let mut rest = parameters;
