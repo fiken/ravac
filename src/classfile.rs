@@ -632,7 +632,17 @@ pub fn encode(
         .flat_map(|a| a.captures())
         .map(|c| &c.field)
         .collect();
-    count(&mut body, class.fields.len() + captures.len())?;
+    let outer = class.outer_instance();
+    count(
+        &mut body,
+        class.fields.len() + captures.len() + usize::from(outer.is_some()),
+    )?;
+    if let Some(outer) = outer {
+        u2(&mut body, crate::syntax::FINAL | 0x1000);
+        u2(&mut body, pool.utf(&class.outer_field()));
+        u2(&mut body, pool.utf(&format!("L{outer};")));
+        u2(&mut body, 0);
+    }
     for field in class.fields.iter().chain(captures) {
         u2(&mut body, field.flags);
         u2(&mut body, pool.utf(&field.name));
@@ -687,7 +697,7 @@ pub fn encode(
         };
         u2(&mut body, method.flags);
         u2(&mut body, pool.utf(&method.name));
-        u2(&mut body, pool.utf(&method.descriptor()));
+        u2(&mut body, pool.utf(&class.binary_descriptor(method)));
         let (n, mut data) = annotations::encode(
             &method.annotations,
             annotations::Site::Method(method),

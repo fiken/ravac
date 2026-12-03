@@ -5,6 +5,7 @@ mod enums;
 mod generics;
 mod hierarchy;
 mod patterns;
+mod protected;
 mod references;
 mod resources;
 mod strings;
@@ -264,6 +265,7 @@ pub fn compile(class: &Class, classes: &Classes<'_>) -> Result<Vec<u8>> {
             next = target;
         }
     }
+    protected::emit(class, classes, &mut pool)?;
     classfile::encode(class, pool, methods, classes)
 }
 
@@ -397,6 +399,11 @@ impl<'a, 'p> Context<'a, 'p> {
         if method.flags & STATIC == 0 {
             self.declare("this", &Type::Object(self.class.name.clone()))?;
         }
+        if method.name == "<init>"
+            && let Some(outer) = self.class.outer_instance()
+        {
+            self.declare("<outer>", &Type::Object(outer.into()))?;
+        }
         for (name, ty) in &method.params {
             self.declare(name, ty)?;
         }
@@ -439,6 +446,16 @@ impl<'a, 'p> Context<'a, 'p> {
                 body = invocation;
             }
             let delegating = matches!(body.first(), Some(Stmt::This(_)));
+            if !delegating && let Some(outer) = self.class.outer_instance() {
+                self.code.op(0x2a, 1);
+                self.code.op(0x2b, 1);
+                let field = self.pool.field(
+                    &self.class.name,
+                    &self.class.outer_field(),
+                    &format!("L{outer};"),
+                );
+                self.code.indexed(0xb5, field, -2);
+            }
             if self.class.flags & ENUM != 0 && !delegating {
                 if matches!(body.first(), Some(Stmt::Super(_))) {
                     return Err("explicit super(...) in an enum constructor".into());
@@ -498,15 +515,21 @@ impl<'a, 'p> Context<'a, 'p> {
                         args
                     };
                     self.code.op(0x2a, 1);
+                    if let Some(outer) = owner.outer_instance() {
+                        self.load_enclosing_instance(outer)?;
+                    }
                     let call = self.select(owner, Some(&receiver), &mut candidates, args)?;
                     let method = call.method;
                     call.emit_arguments(&mut self)?;
-                    (method.descriptor(), method.parameter_slots())
+                    (
+                        owner.binary_descriptor(method),
+                        method.parameter_slots() + i32::from(owner.outer_instance().is_some()),
+                    )
                 };
                 self.locals.truncate(scope);
                 self.before_super = false;
                 if owner_name == self.class.name {
-                    delegates.insert(method.descriptor(), desc.clone());
+                    delegates.insert(self.class.binary_descriptor(method), desc.clone());
                 }
                 let init = self.pool.method(owner_name, "<init>", &desc);
                 self.code.indexed(0xb7, init, -1 - arity);
@@ -640,7 +663,10 @@ impl<'a, 'p> Context<'a, 'p> {
             Expr::Call(receiver, name, args, types) => {
                 self.target_call(receiver.as_deref(), name, args, types.as_deref(), Some(ty))
             }
-            Expr::New(name, args, true) => self.construct(name, args, false, Some(ty)),
+            Expr::MemberNew(base, name, types, args) => {
+                self.member_new(base, name, types.as_deref(), args, Some(ty))
+            }
+            Expr::New(name, args, true) => self.construct(name, args, false, Some(ty), None),
             _ => self.expr(expr),
         }
     }
@@ -1077,6 +1103,11 @@ impl<'a, 'p> Context<'a, 'p> {
             Some(methods) => methods,
             None => self.candidates(owner, receiver_type.as_ref(), name, args.len())?,
         };
+        for candidate in &mut candidates {
+            if let Some(host) = self.protected_call_host(candidate)? {
+                candidate.access_from = host;
+            }
+        }
         if let Some(types) = types {
             for arg in &types.args {
                 check_type(arg, self.classes)?;
@@ -1209,7 +1240,10 @@ impl<'a, 'p> Context<'a, 'p> {
                 }
             }
         }
-        let index = if interface {
+        let bridge = method.access_from.name != self.class.name;
+        let index = if bridge {
+            self.protected_call_index(method)
+        } else if interface {
             self.pool
                 .interface_method(&owner.name, name, &method.descriptor())
         } else {
@@ -1229,7 +1263,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 .invoke_interface(index, method.parameter_slots() as usize, delta)?;
         } else {
             self.code.indexed(
-                if is_static {
+                if is_static || bridge {
                     0xb8
                 } else if super_call {
                     0xb7
@@ -1257,6 +1291,7 @@ impl<'a, 'p> Context<'a, 'p> {
         receiver: Option<&Type>,
         candidates: &'m mut [calls::Candidate<'a>],
         args: &[Expr],
+        outer_slot: Option<usize>,
     ) -> Result<(&'m calls::Candidate<'a>, Vec<Type>)> {
         let scope = self.locals.len();
         let allocation = self.code.position();
@@ -1275,11 +1310,60 @@ impl<'a, 'p> Context<'a, 'p> {
             args
         };
         self.code.op(0x59, 1);
+        if let Some(slot) = outer_slot {
+            self.code.local(0x19, slot, 1)?;
+        } else if let Some(outer) = owner.outer_instance() {
+            self.load_enclosing_instance(outer)?;
+        }
         let call = self.select(owner, receiver, candidates, args)?;
         let method = call.method;
         let actual = call.emit_arguments(self)?;
         self.locals.truncate(scope);
         Ok((method, actual))
+    }
+
+    fn member_new(
+        &mut self,
+        base: &Expr,
+        member: &str,
+        types: Option<&[Type]>,
+        args: &[Expr],
+        target: Option<&Type>,
+    ) -> Result<Type> {
+        let receiver = self.expr(base)?;
+        let owner = self.object(receiver.clone())?;
+        let binary = self
+            .classes
+            .member_type(&owner.name, member)?
+            .ok_or_else(|| format!("unknown member class {member}"))?;
+        let inner = self.classes.get(&binary)?;
+        if inner.outer_instance().is_none() {
+            return Err(format!("{binary} does not take an enclosing instance"));
+        }
+        self.code.op(0x59, 1);
+        let check = self.pool.method(
+            "java/util/Objects",
+            "requireNonNull",
+            "(Ljava/lang/Object;)Ljava/lang/Object;",
+        );
+        self.code.indexed(0xb8, check, 0);
+        self.code.op(0x57, -1);
+        let scope = self.locals.len();
+        let slot = self.declare(&format!("<qualifier:{scope}>"), &receiver)?;
+        self.code.store(slot, &receiver)?;
+        let explicit;
+        let expected = match types {
+            None => None,
+            Some([]) => Some(target.unwrap_or(&Type::Wildcard)),
+            Some(args) => {
+                explicit = Type::Parameterized(binary.clone(), args.to_vec());
+                check_type(&explicit, self.classes)?;
+                Some(&explicit)
+            }
+        };
+        let result = self.construct(&binary, args, false, expected, Some(slot))?;
+        self.locals.truncate(scope);
+        Ok(result)
     }
 
     fn construct(
@@ -1288,6 +1372,7 @@ impl<'a, 'p> Context<'a, 'p> {
         args: &[Expr],
         enum_constant: bool,
         target: Option<&Type>,
+        outer_slot: Option<usize>,
     ) -> Result<Type> {
         let owner = self.named_class(name)?;
         if owner.flags & 0x0600 != 0 || (owner.flags & ENUM != 0 && !enum_constant) {
@@ -1302,13 +1387,22 @@ impl<'a, 'p> Context<'a, 'p> {
             None => None,
         };
         let mut candidates = self.candidates(owner, receiver, "<init>", args.len())?;
-        let (method, actual) =
-            self.allocation_arguments(&owner.name, owner, receiver, &mut candidates, args)?;
+        let (method, actual) = self.allocation_arguments(
+            &owner.name,
+            owner,
+            receiver,
+            &mut candidates,
+            args,
+            outer_slot,
+        )?;
         let index = self
             .pool
-            .method(&owner.name, "<init>", &method.descriptor());
-        self.code
-            .indexed(0xb7, index, -(method.parameter_slots()) - 1);
+            .method(&owner.name, "<init>", &owner.binary_descriptor(method));
+        self.code.indexed(
+            0xb7,
+            index,
+            -method.parameter_slots() - 1 - i32::from(owner.outer_instance().is_some()),
+        );
         match inferred {
             Some(t @ Type::Parameterized(..)) => Ok(t),
             Some(_) => generics::diamond_from_arguments(self.classes, owner, method, &actual)
@@ -1319,12 +1413,15 @@ impl<'a, 'p> Context<'a, 'p> {
     fn expr(&mut self, expr: &Expr) -> Result<Type> {
         match expr {
             Expr::Anonymous(name, args) => self.new_anonymous(name, args, None),
+            Expr::MemberNew(base, name, types, args) => {
+                self.member_new(base, name, types.as_deref(), args, None)
+            }
             Expr::TypedNew(ty, args) => {
                 check_type(ty, self.classes)?;
                 let Type::Parameterized(name, _) = ty else {
                     return Err("expected parameterized constructor".into());
                 };
-                self.construct(name, args, false, Some(ty))
+                self.construct(name, args, false, Some(ty), None)
             }
             Expr::Index(base, index) => {
                 let element = self.array_index(base, index)?;
@@ -1405,7 +1502,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.code.indexed(0xc0, self.pool.class(&name), 0);
                 Ok(ty.clone())
             }
-            Expr::EnumNew(args) => self.construct(&self.class.name, args, true, None),
+            Expr::EnumNew(args) => self.construct(&self.class.name, args, true, None, None),
             Expr::Boolean(v) => {
                 self.code.integer(i32::from(*v), self.pool);
                 Ok(Type::Boolean)
@@ -1460,7 +1557,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 Ok(Type::Null)
             }
             Expr::New(name, args, diamond) => {
-                self.construct(name, args, false, diamond.then_some(&Type::Wildcard))
+                self.construct(name, args, false, diamond.then_some(&Type::Wildcard), None)
             }
             Expr::Call(receiver, name, args, types) => {
                 self.target_call(receiver.as_deref(), name, args, types.as_deref(), None)
@@ -2417,6 +2514,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     Expr::Call(..)
                         | Expr::Anonymous(..)
                         | Expr::New(..)
+                        | Expr::MemberNew(..)
                         | Expr::TypedNew(..)
                         | Expr::Increment(..)
                         | Expr::Compound(..)

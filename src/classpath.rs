@@ -592,6 +592,7 @@ fn decode(bytes: &[u8], expected: &str) -> Result<Class> {
         .collect::<Result<_>>()?;
     let mut class = Class {
         sealing: crate::syntax::Sealing::Open,
+        protected_calls: Default::default(),
         local: None,
         anonymous: None,
         components: None,
@@ -737,6 +738,10 @@ fn decode(bytes: &[u8], expected: &str) -> Result<Class> {
                 let simple = entries.u2()?;
                 let flags = entries.u2()?;
                 if inner == this_index {
+                    if outer != 0 && simple != 0 {
+                        class.enclosing = Some(class_name(outer)?);
+                        class.member_name = Some(text(&pool, simple)?.into_owned());
+                    }
                     let mask = PUBLIC | PRIVATE | PROTECTED | STATIC;
                     class.flags = (class.flags & !mask) | (flags & mask);
                 } else if outer == this_index && simple != 0 {
@@ -747,6 +752,15 @@ fn decode(bytes: &[u8], expected: &str) -> Result<Class> {
             && let Some(def) = &mut class.definition
         {
             annotation_definition(data, &pool, def)?;
+        }
+    }
+    if let Some(outer) = class.outer_instance().map(str::to_owned) {
+        let enclosing = Type::Object(outer);
+        for method in class.methods.iter_mut().filter(|m| m.name == "<init>") {
+            if method.params.first().is_none_or(|(_, t)| *t != enclosing) {
+                return Err("missing enclosing instance parameter".into());
+            }
+            method.params.remove(0);
         }
     }
     if !field_signatures.is_empty() {

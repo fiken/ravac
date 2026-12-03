@@ -271,7 +271,15 @@ pub struct LocalClass {
     pub enclosing_method: Option<(String, String)>,
 }
 
+pub struct ProtectedCall {
+    pub name: String,
+    pub descriptor: String,
+    pub is_static: bool,
+    pub bridge: Method,
+}
+
 pub struct Class {
+    pub protected_calls: std::cell::RefCell<Vec<ProtectedCall>>,
     pub local: Option<LocalClass>,
     pub sealing: Sealing,
     pub anonymous: Option<Box<Anonymous>>,
@@ -292,6 +300,32 @@ pub struct Class {
 }
 
 impl Class {
+    pub fn outer_instance(&self) -> Option<&str> {
+        if self.member_name.is_some() && self.flags & STATIC == 0 {
+            self.enclosing.as_deref()
+        } else {
+            None
+        }
+    }
+
+    pub fn outer_field(&self) -> String {
+        let mut name = String::from("this$0");
+        while self.fields.iter().any(|f| f.name == name) {
+            name.push('$');
+        }
+        name
+    }
+
+    pub fn binary_descriptor(&self, method: &Method) -> String {
+        let mut desc = method.descriptor();
+        if method.name == "<init>"
+            && let Some(outer) = self.outer_instance()
+        {
+            desc.insert_str(1, &format!("L{outer};"));
+        }
+        desc
+    }
+
     pub fn anonymous_parent(&self) -> &str {
         self.interfaces.first().or(self.parent.as_ref()).unwrap()
     }
@@ -632,6 +666,7 @@ pub enum Expr {
     EnclosingThis(String),
     Index(Box<Expr>, Box<Expr>),
     TypedNew(Type, Vec<Expr>),
+    MemberNew(Box<Expr>, String, Option<Vec<Type>>, Vec<Expr>),
     MethodReference(Box<Expr>, String),
     ArrayConstructor(Type),
     Conditional(Box<Expr>, Box<Expr>, Box<Expr>),
@@ -697,6 +732,7 @@ impl Expr {
             Self::Call(receiver, _, args, _) => {
                 receiver.as_deref().is_some_and(Self::branches) || args.iter().any(Self::branches)
             }
+            Self::MemberNew(base, _, _, args) => base.branches() || args.iter().any(Self::branches),
             Self::New(_, args, _)
             | Self::Anonymous(_, args)
             | Self::TypedNew(_, args)
@@ -1294,6 +1330,7 @@ impl<'a> Parser<'a> {
                 return Err("invalid package declaration".into());
             }
             return Ok(vec![Class {
+                protected_calls: Default::default(),
                 local: None,
                 sealing: Sealing::Open,
                 anonymous: None,
@@ -1323,8 +1360,8 @@ impl<'a> Parser<'a> {
             self.type_variables.clear();
             let mut class = self.top_level_type()?;
             class.nested = self.generated.iter().map(|c| c.name.clone()).collect();
-            result.push(class);
             result.append(&mut self.generated);
+            result.push(class);
         }
         sealed::infer_permits(&mut result)?;
         Ok(result)
@@ -1460,6 +1497,7 @@ impl<'a> Parser<'a> {
             }
         }
         Ok(Class {
+            protected_calls: Default::default(),
             local: None,
             sealing: Sealing::Open,
             anonymous: None,
@@ -1571,11 +1609,10 @@ impl<'a> Parser<'a> {
                 if self.peek() != "class" {
                     flags |= STATIC;
                 }
-                if flags & STATIC == 0 {
-                    return Err("non-static inner classes are unsupported".into());
-                }
                 let imports = self.imports.clone();
-                self.type_variables.clear();
+                if flags & STATIC != 0 {
+                    self.type_variables.clear();
+                }
                 let member =
                     self.type_declaration(Some(&class.name), flags, annotations, sealing)?;
                 self.generated.push(member);
@@ -1804,6 +1841,12 @@ impl<'a> Parser<'a> {
                         .collect::<String>(),
                     ty.descriptor()
                 );
+                let mut descriptor = descriptor;
+                if name == "<init>"
+                    && let Some(outer) = class.outer_instance()
+                {
+                    descriptor.insert_str(1, &format!("L{outer};"));
+                }
                 let previous = self.enclosing_method.replace((name.clone(), descriptor));
                 let body = self.block()?;
                 self.enclosing_method = previous;
@@ -2460,6 +2503,7 @@ impl<'a> Parser<'a> {
                     };
                     let enclosing_method = self.enclosing_method.take();
                     let class = Class {
+                        protected_calls: Default::default(),
                         local: None,
                         sealing: Sealing::Open,
                         anonymous: Some(Box::new(Anonymous {
@@ -2547,6 +2591,20 @@ impl<'a> Parser<'a> {
             }
             if !self.take(".") {
                 break;
+            }
+            if self.take("new") {
+                let member = self.name()?;
+                let types = if self.take("<") {
+                    Some(if self.take(">") {
+                        vec![]
+                    } else {
+                        self.type_arguments()?
+                    })
+                } else {
+                    None
+                };
+                expr = Expr::MemberNew(Box::new(expr), member, types, self.args()?);
+                continue;
             }
             if self.take("this") {
                 let (Expr::Name(name) | Expr::LocalQualifier(name, _)) = expr else {

@@ -160,6 +160,7 @@ impl<'a> Context<'a, '_> {
                         expr.as_ref(),
                         Expr::Call(..)
                             | Expr::New(..)
+                            | Expr::MemberNew(..)
                             | Expr::Anonymous(..)
                             | Expr::Assign(..)
                             | Expr::Compound(..)
@@ -477,6 +478,7 @@ impl<'a> Context<'a, '_> {
         let owner = &target.qualifier.name;
         let constructor = target.name == "<init>";
         let instance = !constructor && target.flags & STATIC == 0;
+        let outer = constructor && target.qualifier.outer_instance().is_some();
         let mut adapter =
             lambda_method(self.pool.lambda_name(self.class), true, result.clone(), sam);
         adapter.params = inputs
@@ -488,12 +490,15 @@ impl<'a> Context<'a, '_> {
         if constructor {
             inner.code.indexed(0xbb, inner.pool.class(owner), 1);
             inner.code.op(0x59, 1);
+            if outer {
+                inner.code.load(0, &inputs[0])?;
+            }
         } else if instance {
             inner.code.load(0, &inputs[0])?;
             inner.convert(&inputs[0], &Type::Object(owner.clone()))?;
         }
-        let args = &inputs[usize::from(instance)..];
-        let mut slot = usize::from(instance);
+        let args = &inputs[usize::from(instance || outer)..];
+        let mut slot = usize::from(instance || outer);
         let mut loads = vec![];
         for arg in args {
             let mut load = Code::default();
@@ -508,10 +513,16 @@ impl<'a> Context<'a, '_> {
                 .pool
                 .interface_method(owner, &target.name, &target.descriptor())
         } else {
-            inner.pool.method(owner, &target.name, &target.descriptor())
+            inner.pool.method(
+                owner,
+                &target.name,
+                &target.qualifier.binary_descriptor(target),
+            )
         };
-        let delta =
-            target.ret.width() - target.parameter_slots() - i32::from(instance || constructor);
+        let delta = target.ret.width()
+            - target.parameter_slots()
+            - i32::from(instance || constructor)
+            - i32::from(outer);
         if interface && instance {
             inner
                 .code
@@ -595,6 +606,11 @@ impl<'a> Context<'a, '_> {
             self.code.indexed(0xb8, check, 0);
             self.code.op(0x57, -1);
             captures.push(owner_type);
+        } else if name == "<init>"
+            && let Some(outer) = receiver.outer_instance()
+        {
+            self.load_enclosing_instance(outer)?;
+            captures.push(Type::Object(outer.into()));
         }
         let is_static = method.flags & STATIC != 0;
         let implementation = if expand
@@ -624,7 +640,8 @@ impl<'a> Context<'a, '_> {
                 } else {
                     5
                 },
-                self.pool.method(&receiver.name, name, &method.descriptor()),
+                self.pool
+                    .method(&receiver.name, name, &receiver.binary_descriptor(&method)),
             )
         };
         let index = self.pool.lambda_factory(

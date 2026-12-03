@@ -4692,3 +4692,80 @@ fn generic_enum_constructors_infer_nested_calls_from_preceding_arguments() {
         b"6\n8\n0\n4\n2\n"
     );
 }
+
+#[test]
+fn inner_members_keep_the_enclosing_instance_across_compilers() {
+    let w = Workspace::new("inner-members");
+    let base = w.0.join("Base.java");
+    let host = w.0.join("Host.java");
+    let main = w.0.join("Main.java");
+    fs::write(
+        &base,
+        "package lib; public class Base { protected int adjust(int x) { return x + 2; } }",
+    )
+    .unwrap();
+    fs::write(
+        &host,
+        r#"package demo;
+        import java.util.function.IntFunction;
+        public class Host extends lib.Base {
+            int value;
+            Host(int v) { value = v; }
+            public class Inner {
+                int offset;
+                Inner() { this(value); }
+                public Inner(int n) { offset = n; }
+                public int result() { return adjust(Host.this.value) + offset; }
+                class Leaf { int get() { return result() + Host.this.value; } }
+                int nested() { return new Leaf().get(); }
+            }
+            class Child extends Inner { Child() { super(value); } }
+            IntFunction<Inner> factory() { return Inner::new; }
+            Inner make() { return new Inner(); }
+            int child() { return new Child().result(); }
+        }"#,
+    )
+    .unwrap();
+    fs::write(&main, r#"package demo;
+        class Main {
+            static String trace = "";
+            static Host choose(Host h) { trace += "Q"; return h; }
+            static int arg() { trace += "A"; return 4; }
+            public static void main(String[] args) throws Exception {
+                Host a = new Host(3), b = new Host(10);
+                Host.Inner one = a.make(), two = choose(b).new Inner(arg());
+                a.value = 7;
+                System.out.println(one.nested());
+                System.out.println(two.result());
+                System.out.println(a.factory().apply(5).result());
+                System.out.println(a.child());
+                try { choose(null).new Inner(arg()); } catch (NullPointerException expected) {}
+                System.out.println(trace);
+                System.out.println(Host.Inner.class.getDeclaredConstructor(Host.class, int.class).getParameterCount());
+            }
+        }"#).unwrap();
+    for (i, (host_rust, main_rust)) in [(false, false), (true, true), (false, true), (true, false)]
+        .into_iter()
+        .enumerate()
+    {
+        let out = w.0.join(format!("out{i}"));
+        fs::create_dir(&out).unwrap();
+        let compiler = |rust| {
+            if rust {
+                Command::new(env!("CARGO_BIN_EXE_ravac"))
+            } else {
+                jdk("javac")
+            }
+        };
+        success(compiler(host_rust).arg("-d").arg(&out).args([&base, &host]));
+        success(
+            compiler(main_rust)
+                .arg("-cp")
+                .arg(&out)
+                .arg("-d")
+                .arg(&out)
+                .arg(&main),
+        );
+        assert_eq!(execute(&out).stdout, b"19\n16\n14\n16\nQAQ\n2\n");
+    }
+}

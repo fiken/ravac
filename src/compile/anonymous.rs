@@ -84,17 +84,22 @@ impl<'a> Context<'a, '_> {
                 method.access_from = class;
             }
             let (method, actual) =
-                self.allocation_arguments(binary, parent, receiver, &mut candidates, args)?;
+                self.allocation_arguments(binary, parent, receiver, &mut candidates, args, None)?;
             let super_init = anon.super_constructor.get_or_init(|| SuperConstructor {
-                descriptor: method.descriptor(),
-                params: method.declared_params(),
+                descriptor: parent.binary_descriptor(method),
+                params: parent
+                    .outer_instance()
+                    .map(|n| Type::Object(n.into()))
+                    .into_iter()
+                    .chain(method.declared_params())
+                    .collect(),
                 exceptions: method
                     .inferred_exceptions
                     .as_ref()
                     .unwrap_or(&method.exceptions)
                     .clone(),
             });
-            if super_init.descriptor != method.descriptor() {
+            if super_init.descriptor != parent.binary_descriptor(method) {
                 return Err("inconsistent superclass constructor for anonymous class".into());
             }
             if anon.diamond && !matches!(inferred, Some(Type::Parameterized(..))) {
@@ -196,9 +201,24 @@ impl<'a> Context<'a, '_> {
     }
 
     pub(super) fn load_lexical_this(&mut self, owner: &Class) -> Result<()> {
-        self.load_this()?;
         let mut scope = self.class;
+        if self.before_super
+            && let Some(outer) = scope.outer_instance()
+        {
+            self.code.op(0x2b, 1);
+            scope = self.classes.get(outer)?;
+        } else {
+            self.load_this()?;
+        }
         while scope.name != owner.name {
+            if let Some(outer) = scope.outer_instance() {
+                let field =
+                    self.pool
+                        .field(&scope.name, &scope.outer_field(), &format!("L{outer};"));
+                self.code.indexed(0xb4, field, 0);
+                scope = self.classes.get(outer)?;
+                continue;
+            }
             let enclosing = scope
                 .anonymous
                 .as_ref()
@@ -213,6 +233,22 @@ impl<'a> Context<'a, '_> {
             scope = self.classes.get(scope.enclosing.as_ref().unwrap())?;
         }
         Ok(())
+    }
+
+    pub(super) fn load_enclosing_instance(&mut self, outer: &str) -> Result<()> {
+        let mut scope = self.class;
+        loop {
+            if (!self.before_super || scope.name != self.class.name)
+                && self.classes.is_subtype(&scope.name, outer)?
+            {
+                return self.load_lexical_this(scope);
+            }
+            let name = scope
+                .enclosing
+                .as_deref()
+                .ok_or_else(|| format!("{outer} needs an enclosing instance"))?;
+            scope = self.classes.get(name)?;
+        }
     }
 
     pub(super) fn lexical_method_owner(&self, name: &str) -> Result<Option<&'a Class>> {
