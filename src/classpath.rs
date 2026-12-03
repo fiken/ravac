@@ -539,6 +539,55 @@ impl<'a> Classes<'a> {
         Ok(false)
     }
 
+    pub fn has_package(&self, package: &str) -> Result<bool> {
+        let prefix = format!("{package}/");
+        if self.headers.keys().any(|name| name.starts_with(&prefix)) {
+            return Ok(true);
+        }
+        let mut path = self.path.borrow_mut();
+        if path
+            .signatures
+            .as_ref()
+            .is_some_and(|s| s.has_package(&prefix))
+        {
+            return Ok(true);
+        }
+        let SearchPath {
+            index,
+            entries,
+            sources,
+            binary_count,
+            ..
+        } = &mut *path;
+        if index.is_none() {
+            for entry in &mut entries[..*binary_count] {
+                if !matches!(entry.kind, EntryKind::Directory) {
+                    entry.archive()?;
+                }
+            }
+            *index = Some(ArchiveIndex::new(&entries[..*binary_count]));
+        }
+        let index = index.as_ref().unwrap();
+        if index.packages.contains_key(package)
+            || index
+                .packages
+                .iter()
+                .any(|(p, entries)| p.starts_with(&prefix) && entries[0] < self.system_count)
+        {
+            return Ok(true);
+        }
+        for &i in &index.directories {
+            if entries[i]
+                .directory(package)?
+                .iter()
+                .any(|n| n.ends_with(".class"))
+            {
+                return Ok(true);
+            }
+        }
+        sources.has_package(entries, package)
+    }
+
     pub fn qualified_name(&self, binary: &str) -> String {
         let mut name = binary;
         let mut members = Vec::new();

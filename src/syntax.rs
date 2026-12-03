@@ -3,6 +3,7 @@ mod annotations;
 mod declared_types;
 mod enums;
 mod identifiers;
+pub(crate) mod missing;
 mod numbers;
 mod records;
 mod sealed;
@@ -495,7 +496,7 @@ impl Imports {
     }
 
     pub fn resolve(&self, package: &str, name: &str, lookup: &Lookup<'_>) -> Result<String> {
-        self.resolve_qualified(package, name, lookup, None)
+        Ok(self.resolve_qualified(package, name, lookup, None)?.0)
     }
 
     fn resolve_qualified(
@@ -504,12 +505,12 @@ impl Imports {
         name: &str,
         lookup: &Lookup<'_>,
         mut qualifiers: Option<&mut Vec<String>>,
-    ) -> Result<String> {
+    ) -> Result<(String, bool)> {
         if let Some((first, rest)) = name.split_once('/') {
             let owner = self.resolve(package, first, lookup)?;
             if let Some(found) = Self::member_path(owner, rest, lookup, qualifiers.as_deref_mut())?
             {
-                return Ok(found);
+                return Ok((found, true));
             }
             return Self::binary_name(name, lookup, qualifiers);
         }
@@ -519,15 +520,15 @@ impl Imports {
             .rev()
             .find(|(simple, _)| simple == name)
         {
-            return Ok(binary.clone());
+            return Ok((binary.clone(), true));
         }
         for owner in self.lexical_owners.iter().rev() {
             if let Some(member) = (lookup.member)(owner, name)? {
-                return Ok(member);
+                return Ok((member, true));
             }
         }
         if let Some(binary) = self.file.singles.get(name) {
-            return Ok(binary.clone());
+            return Ok((binary.clone(), true));
         }
         let local = if package.is_empty() {
             name.to_owned()
@@ -552,7 +553,7 @@ impl Imports {
                 | "Throwable"
         );
         if (lookup.flags)(&local)?.is_some() {
-            return Ok(local);
+            return Ok((local, true));
         }
         let mut found = None;
         for prefix in
@@ -591,7 +592,10 @@ impl Imports {
                 found = Some(binary);
             }
         }
-        Ok(found.unwrap_or(local))
+        Ok(match found {
+            Some(binary) => (binary, true),
+            None => (local, false),
+        })
     }
     fn member_path(
         mut owner: String,
@@ -619,9 +623,10 @@ impl Imports {
         name: &str,
         lookup: &Lookup<'_>,
         qualifiers: Option<&mut Vec<String>>,
-    ) -> Result<String> {
+    ) -> Result<(String, bool)> {
         if (lookup.flags)(name)?.is_some() {
             (lookup.check_package)(name.rsplit_once('/').map_or("", |p| p.0))?;
+            return Ok((name.to_owned(), true));
         } else {
             for (pos, _) in name.rmatch_indices('/') {
                 let owner = &name[..pos];
@@ -630,13 +635,13 @@ impl Imports {
                     if let Some(found) =
                         Self::member_path(owner.to_owned(), &name[pos + 1..], lookup, qualifiers)?
                     {
-                        return Ok(found);
+                        return Ok((found, true));
                     }
                     break;
                 }
             }
         }
-        Ok(name.to_owned())
+        Ok((name.to_owned(), false))
     }
 }
 
@@ -1195,6 +1200,7 @@ impl<'a> Source<'a> {
 
 #[derive(Default)]
 pub struct SourceChecks {
+    pub missing_types: Vec<missing::MissingType>,
     pub name_parens: std::collections::BTreeMap<usize, unicode::NameParens>,
     pub duplicate_methods: Vec<(String, usize, usize)>,
     pub intersections: Vec<(usize, Vec<Type>, String)>,
@@ -1630,8 +1636,9 @@ impl<'a> Parser<'a> {
         }))
     }
     fn type_name(&mut self) -> Result<String> {
+        let start = self.pos;
         let name = self.dotted_name()?;
-        self.qualified(&name)
+        self.named_type(start, &name, None)
     }
     fn dotted_name(&mut self) -> Result<String> {
         let end = self.end_of_name();
@@ -1648,7 +1655,7 @@ impl<'a> Parser<'a> {
             .resolve(self.package.trim_end_matches('/'), name, self.lookup)
     }
     fn static_import_type(&self, name: &str) -> Result<String> {
-        let owner = Imports::binary_name(name, self.lookup, None)?;
+        let (owner, _) = Imports::binary_name(name, self.lookup, None)?;
         let package = self.package.trim_end_matches('/');
         if let Some(flags) = (self.lookup.flags)(&owner)?
             && (flags & PRIVATE != 0
@@ -1660,7 +1667,7 @@ impl<'a> Parser<'a> {
     }
     fn import_on_demand(&self, file: &mut FileImports, name: String) -> Result<()> {
         let mut qualifiers = Vec::new();
-        let binary = Imports::binary_name(&name, self.lookup, Some(&mut qualifiers))?;
+        let (binary, _) = Imports::binary_name(&name, self.lookup, Some(&mut qualifiers))?;
         let Some(flags) = (self.lookup.flags)(&binary)? else {
             (self.lookup.check_package)(&name)?;
             if !file.packages.contains(&name) {
@@ -1717,6 +1724,7 @@ impl<'a> Parser<'a> {
         let mut file = FileImports::default();
         while self.take("import") {
             let is_static = self.take("static");
+            let start = self.pos;
             let mut name = self.name()?;
             let mut wildcard = false;
             while self.take(".") {
@@ -1755,8 +1763,12 @@ impl<'a> Parser<'a> {
                 continue;
             }
             let simple = name.rsplit('/').next().unwrap().to_owned();
-            let name = Imports::binary_name(&name, self.lookup, None)?;
-            file.import_type(&simple, name)?;
+            let (binary, found) = Imports::binary_name(&name, self.lookup, None)?;
+            if found {
+                file.import_type(&simple, binary)?;
+            } else {
+                self.missing_type(start, &name, true, &[])?;
+            }
         }
         self.imports.file = Rc::new(file);
         Ok(annotated_package)
@@ -1914,20 +1926,28 @@ impl<'a> Parser<'a> {
             Some(owner) => format!("{owner}${simple}"),
             None => format!("{}{simple}", self.package),
         });
-        self.imports.lexical_owners.push(name.clone());
         if definition.is_some() && self.peek() == "<" {
             return Err("annotation types cannot be generic".into());
         }
         let header_start = self.header_errors.len();
+        let missing_start = self.checks.missing_types.len();
         let class_formals = self.type_parameters(false, &mut annotations)?;
         let bound_errors = self.header_errors.len() - header_start;
         sites.parameterized =
             !class_formals.is_empty() || (flags & STATIC == 0 && self.parameterized_context);
         let components = if is_record {
-            Some(self.record_components()?)
+            self.imports.lexical_owners.push(name.clone());
+            let component_start = self.checks.missing_types.len();
+            let components = self.record_components()?;
+            for issue in &mut self.checks.missing_types[component_start..] {
+                issue.record_owner(&name);
+            }
+            self.imports.lexical_owners.pop();
+            Some(components)
         } else {
             None
         };
+        let missing_bounds = self.checks.missing_types.len() - missing_start;
         let parent_type = if is_record {
             Type::Object("java/lang/Record".into())
         } else if is_enum {
@@ -1976,6 +1996,8 @@ impl<'a> Parser<'a> {
             }
         }
         self.header_errors[header_start..].rotate_left(bound_errors);
+        self.checks.missing_types[missing_start..].rotate_left(missing_bounds);
+        self.imports.lexical_owners.push(name.clone());
         Ok(Class {
             source: None,
             hierarchy_sites: Some(Box::new(sites)),
@@ -2194,6 +2216,7 @@ impl<'a> Parser<'a> {
                 && override_site.is_none()
                 && matches!(sealing, Sealing::Open)
             {
+                let missing_start = self.checks.missing_types.len();
                 if flags == STATIC {
                     static_init.push(Stmt::Block(self.block()?).into());
                 } else if class.components.is_some() {
@@ -2202,6 +2225,9 @@ impl<'a> Parser<'a> {
                     class
                         .initializer_blocks
                         .push((class.fields.len(), self.block()?));
+                }
+                for issue in &mut self.checks.missing_types[missing_start..] {
+                    issue.phase = missing::Phase::Body;
                 }
                 continue;
             }
@@ -2259,6 +2285,7 @@ impl<'a> Parser<'a> {
                 compact || (self.peek() == simple && self.words[self.pos + 1].1 == "(");
             let mut return_offset = self.words[self.pos].0;
             let return_annotations_start = annotations.len();
+            let return_missing_start = self.checks.missing_types.len();
             let (ty, name) = if constructor {
                 self.pos += 1;
                 if is_interface || flags & (STATIC | FINAL | ABSTRACT | 0x20) != 0 {
@@ -2370,7 +2397,11 @@ impl<'a> Parser<'a> {
                     let mut initializer = None;
                     if self.take("=") {
                         let first = self.peek();
+                        let missing_start = self.checks.missing_types.len();
                         let expr = self.located_initializer(&field_type)?;
+                        for issue in &mut self.checks.missing_types[missing_start..] {
+                            issue.phase = missing::Phase::Body;
+                        }
                         if self.warnings.serial
                             && name == "serialPersistentFields"
                             && first == "null"
@@ -2423,6 +2454,7 @@ impl<'a> Parser<'a> {
             if flags & (TRANSIENT | VOLATILE) != 0 {
                 return Err("field modifier on method".into());
             }
+            let return_missing = self.checks.missing_types.len() - return_missing_start;
             let mut vararg_site = None;
             let mut params = if compact {
                 let components = class.components.as_ref().unwrap();
@@ -2523,6 +2555,7 @@ impl<'a> Parser<'a> {
                     self.need(",")?;
                 }
             }
+            self.checks.missing_types[return_missing_start..].rotate_left(return_missing);
             if let Some(site) = annotation_param_site {
                 self.declaration_errors
                     .push((site, DeclarationError::AnnotationParameters));

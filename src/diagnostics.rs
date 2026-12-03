@@ -1,6 +1,35 @@
 use crate::classpath::Classes;
 use crate::syntax::{CapturedType, Type};
 
+#[derive(Clone, Copy)]
+pub struct ErrorLimit(pub usize);
+
+impl Default for ErrorLimit {
+    fn default() -> Self {
+        Self(100)
+    }
+}
+
+impl ErrorLimit {
+    pub fn parse(value: &str) -> Self {
+        match value.parse::<i32>() {
+            Ok(n) if n <= 0 => Self(usize::MAX),
+            Ok(n) => Self(n as usize),
+            Err(_) => Self::default(),
+        }
+    }
+
+    pub fn report_count(self, total: usize) {
+        let shown = total.min(self.0);
+        eprintln!("{shown} error{}", if shown == 1 { "" } else { "s" });
+        if shown < total {
+            eprintln!(
+                "only showing the first {shown} errors, of {total} total; use -Xmaxerrs if you would like to see more"
+            );
+        }
+    }
+}
+
 pub enum LexicalError {
     IllegalChar(String),
     IllegalEscape,

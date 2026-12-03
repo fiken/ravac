@@ -31,12 +31,13 @@ impl Parser<'_> {
     ) -> Result<Annotation> {
         use crate::annotation::{ArgumentSite, UseSite};
         let offset = self.words[self.pos - 1].0;
+        let start = self.pos;
         let mut name = self.name()?;
         while self.take(".") {
             name.push('/');
             name.push_str(&self.name()?);
         }
-        let name = self.qualified(&name)?;
+        let name = self.named_type(start, &name, None)?;
         let mut values = vec![];
         let mut arguments = vec![];
         if self.take("(") && !self.take(")") {

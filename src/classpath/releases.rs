@@ -19,6 +19,10 @@ pub(super) struct Signatures {
 }
 
 impl Signatures {
+    pub(super) fn has_package(&self, prefix: &str) -> bool {
+        self.classes.keys().any(|n| n.starts_with(prefix))
+    }
+
     pub(super) fn open(home: &Path, release: u8) -> Result<(Self, Vec<Descriptor>)> {
         let path = home.join("lib/ct.sym");
         let mut entry = Entry::new(path.clone());

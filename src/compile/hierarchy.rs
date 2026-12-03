@@ -5,6 +5,7 @@ pub(crate) fn check_inheritance(
     origins: &[usize],
     classes: &Classes<'_>,
     raw: bool,
+    incomplete: bool,
     mut report: impl FnMut(usize, usize, String),
 ) -> Result<()> {
     let mut roots: Vec<_> = units
@@ -30,24 +31,26 @@ pub(crate) fn check_inheritance(
             cyclic.insert(root.name.as_str());
             continue;
         }
-        check_supertype_kinds(root, sites, classes, raw, |offset, msg| {
-            report(file, offset, msg)
-        })?;
-        if root.interfaces.len() > 1
-            || (!root.interfaces.is_empty()
-                && root
-                    .parent
-                    .as_deref()
-                    .is_some_and(|p| p != "java/lang/Object"))
-        {
-            let actual = generics::instance_type(classes, root)?;
-            let mut parents = generics::direct_parents(classes, root, &actual)?;
-            if root.parent.is_some() {
-                parents.rotate_left(1);
-            }
-            check_interface_bounds(classes, &parents, raw, |msg| {
-                report(file, sites.declaration, msg)
+        if !incomplete {
+            check_supertype_kinds(root, sites, classes, raw, |offset, msg| {
+                report(file, offset, msg)
             })?;
+            if root.interfaces.len() > 1
+                || (!root.interfaces.is_empty()
+                    && root
+                        .parent
+                        .as_deref()
+                        .is_some_and(|p| p != "java/lang/Object"))
+            {
+                let actual = generics::instance_type(classes, root)?;
+                let mut parents = generics::direct_parents(classes, root, &actual)?;
+                if root.parent.is_some() {
+                    parents.rotate_left(1);
+                }
+                check_interface_bounds(classes, &parents, raw, |msg| {
+                    report(file, sites.declaration, msg)
+                })?;
+            }
         }
         pending.push((root, false));
         while let Some((class, leaving)) = pending.pop() {

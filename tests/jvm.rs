@@ -10628,3 +10628,46 @@ fn escaped_literals_report_lexical_errors_once() {
         )
     );
 }
+
+#[test]
+fn unresolved_types_match_javac_with_error_limit() {
+    let w = Workspace::new("missing-types");
+    fs::write(w.0.join("C.java"), "class C<T> {\n java.util.Absent map;\n Object field = new Missing();\n Ret m(Arg a) throws Problem { return null; }\n nowhere.near.Type x;\n}").unwrap();
+    fs::write(w.0.join("D.java"), "class D extends Unknown {}").unwrap();
+    for limit in ["1", "3", "0", "-1", "invalid"] {
+        let output = |mut cmd: Command| {
+            let out = cmd
+                .current_dir(&w.0)
+                .args(["-XDrawDiagnostics", "-Xmaxerrs", limit, "C.java", "D.java"])
+                .output()
+                .unwrap();
+            assert_eq!(out.status.code(), Some(1));
+            assert!(!w.0.join("C.class").exists());
+            out.stderr
+        };
+        assert_eq!(
+            String::from_utf8(output(Command::new(env!("CARGO_BIN_EXE_ravac")))).unwrap(),
+            String::from_utf8(output(jdk("javac"))).unwrap(),
+            "{limit}"
+        );
+    }
+}
+
+#[test]
+fn type_headers_use_the_enclosing_scope_and_record_components_use_the_record_scope() {
+    let w = Workspace::new("type-header-scope");
+    fs::write(w.0.join("C.java"), "record C<T>(Nested ok, Missing<T> x) { interface Nested {} }\nclass D<T extends Nested> { interface Nested {} }").unwrap();
+    let diagnostics = |mut cmd: Command| {
+        let out = cmd
+            .current_dir(&w.0)
+            .args(["-XDrawDiagnostics", "C.java"])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1));
+        String::from_utf8(out.stderr).unwrap()
+    };
+    assert_eq!(
+        diagnostics(Command::new(env!("CARGO_BIN_EXE_ravac"))),
+        diagnostics(jdk("javac"))
+    );
+}

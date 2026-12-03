@@ -11,6 +11,7 @@ use std::path::PathBuf;
 
 #[derive(Default)]
 pub(crate) struct Lint {
+    pub error_limit: crate::diagnostics::ErrorLimit,
     pub unchecked: bool,
     pub serial: bool,
     pub rawtypes: bool,

@@ -1,16 +1,6 @@
 use std::path::Path;
 
-pub const MAX_ERRORS: usize = 100;
-
-pub fn error_count(total: usize) {
-    let shown = total.min(MAX_ERRORS);
-    eprintln!("{shown} error{}", if shown == 1 { "" } else { "s" });
-    if shown < total {
-        eprintln!(
-            "only showing the first {shown} errors, of {total} total; use -Xmaxerrs if you would like to see more"
-        );
-    }
-}
+use crate::diagnostics::ErrorLimit;
 
 #[derive(Clone, Copy)]
 enum Charset {
@@ -32,19 +22,21 @@ pub struct Malformed {
     text: String,
     positions: Vec<(usize, String)>,
     total: usize,
+    limit: ErrorLimit,
 }
 
 impl Malformed {
-    fn new(capacity: usize) -> Self {
+    fn new(capacity: usize, limit: ErrorLimit) -> Self {
         Self {
             text: String::with_capacity(capacity),
             positions: Vec::new(),
             total: 0,
+            limit,
         }
     }
 
     fn replace(&mut self, bytes: &[u8]) {
-        if self.total < MAX_ERRORS {
+        if self.total < self.limit.0 {
             let hex = bytes.iter().map(|b| format!("{b:02X}")).collect();
             self.positions.push((self.text.len(), hex));
         }
@@ -82,13 +74,13 @@ impl<'a> Encoding<'a> {
         Some(Self { name, charset })
     }
 
-    pub fn decode(&self, bytes: Vec<u8>) -> Result<String, Malformed> {
+    pub fn decode(&self, bytes: Vec<u8>, limit: ErrorLimit) -> Result<String, Malformed> {
         match self.charset {
-            Charset::Utf8 => String::from_utf8(bytes).map_err(malformed_utf8),
+            Charset::Utf8 => String::from_utf8(bytes).map_err(|e| malformed_utf8(e, limit)),
             Charset::Utf16 | Charset::Utf16Be | Charset::Utf16Le => {
-                decode_utf16(&bytes, self.charset)
+                decode_utf16(&bytes, self.charset, limit)
             }
-            charset => decode_single_byte(&bytes, charset),
+            charset => decode_single_byte(&bytes, charset, limit),
         }
     }
 
@@ -103,7 +95,7 @@ impl<'a> Encoding<'a> {
         for (pos, hex) in invalid
             .positions
             .into_iter()
-            .take(MAX_ERRORS.saturating_sub(*count))
+            .take(invalid.limit.0.saturating_sub(*count))
         {
             while at < pos {
                 if bytes[at] == b'\n' || (bytes[at] == b'\r' && bytes.get(at + 1) != Some(&b'\n')) {
@@ -143,10 +135,10 @@ impl<'a> Encoding<'a> {
     }
 }
 
-fn malformed_utf8(err: std::string::FromUtf8Error) -> Malformed {
+fn malformed_utf8(err: std::string::FromUtf8Error, limit: ErrorLimit) -> Malformed {
     let mut error = err.utf8_error();
     let mut rest = err.as_bytes();
-    let mut decoded = Malformed::new(rest.len());
+    let mut decoded = Malformed::new(rest.len(), limit);
     loop {
         let (prefix, tail) = rest.split_at(error.valid_up_to());
         decoded.text.push_str(std::str::from_utf8(prefix).unwrap());
@@ -171,8 +163,8 @@ fn malformed_utf8(err: std::string::FromUtf8Error) -> Malformed {
     }
 }
 
-fn decode_utf16(bytes: &[u8], charset: Charset) -> Result<String, Malformed> {
-    let mut out = Malformed::new(bytes.len());
+fn decode_utf16(bytes: &[u8], charset: Charset, limit: ErrorLimit) -> Result<String, Malformed> {
+    let mut out = Malformed::new(bytes.len(), limit);
     let mut rest = bytes;
     let mut little = matches!(charset, Charset::Utf16Le);
     if matches!(charset, Charset::Utf16)
@@ -219,8 +211,12 @@ fn decode_utf16(bytes: &[u8], charset: Charset) -> Result<String, Malformed> {
     out.finish()
 }
 
-fn decode_single_byte(bytes: &[u8], charset: Charset) -> Result<String, Malformed> {
-    let mut out = Malformed::new(bytes.len());
+fn decode_single_byte(
+    bytes: &[u8],
+    charset: Charset,
+    limit: ErrorLimit,
+) -> Result<String, Malformed> {
+    let mut out = Malformed::new(bytes.len(), limit);
     const CP1252: &[char; 32] = &[
         '€', '\0', '‚', 'ƒ', '„', '…', '†', '‡', 'ˆ', '‰', 'Š', '‹', 'Œ', '\0', 'Ž', '\0', '\0',
         '‘', '’', '“', '”', '•', '–', '—', '˜', '™', 'š', '›', 'œ', '\0', 'ž', 'Ÿ',

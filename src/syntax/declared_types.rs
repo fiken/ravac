@@ -45,7 +45,13 @@ impl Parser<'_> {
         let mut problems = Vec::new();
         loop {
             let index = u8::try_from(names.len()).map_err(|_| "too many type parameters")?;
+            let missing_start = self.checks.missing_types.len();
             annotations.extend(self.type_annotations(TypeTarget::Parameter { method, index })?);
+            for issue in &mut self.checks.missing_types[missing_start..] {
+                if issue.phase == missing::Phase::Declaration {
+                    issue.phase = missing::Phase::TypeAnnotation;
+                }
+            }
             let offset = self.words[self.pos].0;
             let name = self.type_identifier()?;
             if names.insert(name.clone(), declarations.len()).is_some() {
@@ -497,7 +503,12 @@ impl Parser<'_> {
             || (site.is_some() && end > start + 1)
         {
             let mut name = self.dotted_name()?;
+            let mut dots = vec![];
             while self.take(".") {
+                if dots.is_empty() {
+                    dots.extend((start + 1..end).step_by(2));
+                }
+                dots.push(self.pos - 1);
                 if let Some(site) = site.as_deref_mut() {
                     site.offset = self.words[self.pos - 1].0;
                 }
@@ -510,12 +521,15 @@ impl Parser<'_> {
                     annotations.extend(level);
                 }
             }
-            let binary = self.imports.resolve_qualified(
+            let (binary, found) = self.imports.resolve_qualified(
                 self.package.trim_end_matches('/'),
                 &name,
                 self.lookup,
                 site.map(|s| &mut s.qualifiers),
             )?;
+            if !found {
+                self.missing_type(start, &name, false, &dots)?;
+            }
             Ok(format!("L{binary};"))
         } else {
             self.type_base()

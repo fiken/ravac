@@ -45,7 +45,7 @@ impl SourcePath {
         }
     }
 
-    fn locate(&mut self, entries: &mut [Entry], name: &str) -> Result<Option<usize>> {
+    fn index_archives(&mut self, entries: &mut [Entry]) -> Result<()> {
         if !self.archives_indexed {
             for (order, &i) in self.roots.iter().enumerate() {
                 if matches!(entries[i].kind, EntryKind::Jar) {
@@ -58,6 +58,34 @@ impl SourcePath {
             }
             self.archives_indexed = true;
         }
+        Ok(())
+    }
+
+    pub fn has_package(&mut self, entries: &mut [Entry], package: &str) -> Result<bool> {
+        self.index_archives(entries)?;
+        if self
+            .files
+            .keys()
+            .any(|name| ArchiveIndex::package(name) == package)
+        {
+            return Ok(true);
+        }
+        for &i in &self.roots {
+            let entry = &mut entries[i];
+            if matches!(entry.kind, EntryKind::Directory)
+                && entry
+                    .directory(package)?
+                    .iter()
+                    .any(|n| n.ends_with(".java"))
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn locate(&mut self, entries: &mut [Entry], name: &str) -> Result<Option<usize>> {
+        self.index_archives(entries)?;
         let package = ArchiveIndex::package(name);
         if !self.packages.contains(package) {
             for (order, &i) in self.roots.iter().enumerate() {
