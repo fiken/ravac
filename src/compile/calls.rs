@@ -29,6 +29,25 @@ impl SelectedCall<'_, '_> {
 }
 
 impl Candidate<'_> {
+    pub(super) fn parameters_for(&self, arity: usize, expand: bool) -> Result<Option<Vec<Type>>> {
+        if !expand {
+            return Ok((self.params.len() == arity).then(|| self.params.clone()));
+        }
+        if self.flags & VARARGS == 0 {
+            return Ok(None);
+        }
+        let mut params = self.params.clone();
+        let Some(Type::Array(element)) = params.pop() else {
+            return Err("invalid varargs descriptor".into());
+        };
+        if arity < params.len() {
+            return Ok(None);
+        }
+        // Keep the element type for specificity when the varargs tail is empty.
+        params.resize(arity.max(params.len() + 1), *element);
+        Ok(Some(params))
+    }
+
     pub(super) fn declared_params(&self) -> Vec<Type> {
         self.method
             .params
@@ -337,22 +356,9 @@ impl<'a> Context<'a, '_> {
         for (loose, expand) in [(false, false), (true, false), (true, true)] {
             let mut applicable = vec![];
             for method in methods.iter() {
-                let mut params = method.params.clone();
-                if expand {
-                    if method.flags & VARARGS == 0 {
-                        continue;
-                    }
-                    let Some(Type::Array(element)) = params.pop() else {
-                        return Err("invalid varargs descriptor".into());
-                    };
-                    if actual.len() < params.len() {
-                        continue;
-                    }
-                    // Keep one element type for specificity when the varargs tail is empty.
-                    params.resize(actual.len().max(params.len() + 1), *element);
-                } else if params.len() != actual.len() {
+                let Some(params) = method.parameters_for(actual.len(), expand)? else {
                     continue;
-                }
+                };
                 if self.compatible(&actual, &params, loose)? {
                     applicable.push((method, params));
                 }
@@ -446,7 +452,7 @@ impl<'a> Context<'a, '_> {
         }
         Ok(true)
     }
-    fn emit_arguments(
+    pub(super) fn emit_arguments(
         &mut self,
         method: &Candidate<'_>,
         actual: &[Type],

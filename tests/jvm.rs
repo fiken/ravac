@@ -537,6 +537,43 @@ fn conditional_values_promote_before_boxing_and_preserve_branch_order() {
 }
 
 #[test]
+fn method_references_pack_varargs_and_capture_the_receiver_once() {
+    let src = r#"package demo;
+        import java.util.function.*;
+        class Main {
+            interface Join { String join(String... items); }
+            static class Words implements Join {
+                int count;
+                Words(String... items) { count = items.length; }
+                public String join(String... items) { return count + ":" + items.length; }
+            }
+            static Join get() { System.out.println("get"); return new Words("x"); }
+            static long total(long first, long... rest) {
+                for (long n : rest) first += n;
+                return first;
+            }
+            static String choose(String a) { return "fixed"; }
+            static String choose(String... a) { return "array"; }
+            public static void main(String[] args) {
+                LongBinaryOperator sum = Main::total;
+                BiFunction<String, String, Words> factory = Words::new;
+                Supplier<String> bound = get()::join;
+                BiFunction<Join, String, String> unbound = Join::join;
+                Function<String, String> fixed = Main::choose;
+                Function<String[], String> array = Main::choose;
+                System.out.println(sum.applyAsLong(5L, 7L));
+                System.out.println(bound.get());
+                System.out.println(unbound.apply(factory.apply("a", "b"), "x"));
+                System.out.println(fixed.apply("x") + array.apply(new String[0]));
+            }
+        }"#;
+    assert_eq!(
+        compare_program("varargs-method-refs", src),
+        b"get\n12\n1:0\n2:1\nfixedarray\n"
+    );
+}
+
+#[test]
 fn exact_method_references_infer_chained_comparator_types() {
     let src = r#"package demo; import java.util.*;
         class Main {

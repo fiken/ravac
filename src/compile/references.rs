@@ -188,14 +188,7 @@ impl<'a> Context<'a, '_> {
         }
         let code = inner.code;
         let interface = self.class.flags & INTERFACE != 0;
-        let member = if interface {
-            self.pool
-                .interface_method(&self.class.name, &method.name, &method.descriptor())
-        } else {
-            self.pool
-                .method(&self.class.name, &method.name, &method.descriptor())
-        };
-        self.pool.add_synthetic(method, code);
+        let member = self.synthetic_member(method, code);
         let kind = if is_static {
             6
         } else if interface {
@@ -220,7 +213,7 @@ impl<'a> Context<'a, '_> {
         name: &str,
         params: &[Type],
         qualified: bool,
-    ) -> Result<calls::Candidate<'a>> {
+    ) -> Result<(calls::Candidate<'a>, bool)> {
         let owner = self.object(owner_type.clone())?;
         let constructor = name == "<init>";
         if constructor && (!qualified || owner.flags & (ABSTRACT | ENUM | INTERFACE) != 0) {
@@ -234,49 +227,49 @@ impl<'a> Context<'a, '_> {
         {
             possibilities.push((false, first, rest));
         }
-        let mut applicable = Vec::new();
-        let mut strict = false;
+        let mut candidates = vec![];
         for (is_static, receiver, args) in possibilities {
             for method in self.lookup_candidates(owner, Some(receiver), name, args.len())? {
-                if (method.flags & STATIC != 0) != is_static || method.params.len() != args.len() {
-                    continue;
-                }
-                if self.compatible(args, &method.params, false)? {
-                    if !strict {
-                        applicable.clear();
-                        strict = true;
-                    }
-                    applicable.push(method);
-                } else if !strict && self.compatible(args, &method.params, true)? {
-                    applicable.push(method);
+                if (method.flags & STATIC != 0) == is_static {
+                    candidates.push((method, args));
                 }
             }
         }
-        if applicable.is_empty() {
-            return Err(format!("no compatible method reference {name}"));
-        }
-        let mut best = None;
-        for (index, method) in applicable.iter().enumerate() {
-            let mut specific = true;
-            for other in &applicable {
-                if other.params.len() != method.params.len()
-                    || !self.compatible(&method.params, &other.params, false)?
+        for (loose, expand) in [(false, false), (true, false), (true, true)] {
+            let mut applicable = vec![];
+            for (method, args) in &candidates {
+                if let Some(params) = method.parameters_for(args.len(), expand)?
+                    && self.compatible(args, &params, loose)?
                 {
-                    specific = false;
-                    break;
+                    applicable.push((method, params));
                 }
             }
-            if specific && best.replace(index).is_some() {
-                return Err(format!("ambiguous method reference {name}"));
+            if applicable.is_empty() {
+                continue;
             }
+            let mut best = None;
+            for (method, types) in &applicable {
+                let mut specific = true;
+                for (_, other) in &applicable {
+                    if types.len() != other.len() || !self.compatible(types, other, false)? {
+                        specific = false;
+                        break;
+                    }
+                }
+                if specific && best.replace(*method).is_some() {
+                    return Err(format!("ambiguous method reference {name}"));
+                }
+            }
+            let mut method = best
+                .ok_or_else(|| format!("ambiguous method reference {name}"))?
+                .clone();
+            if constructor {
+                method.result = owner_type.clone();
+            }
+            self.access(method.owner, method.flags, name)?;
+            return Ok((method, expand));
         }
-        let mut method = applicable
-            .swap_remove(best.ok_or_else(|| format!("ambiguous method reference {name}"))?);
-        if constructor {
-            method.result = owner_type.clone();
-        }
-        self.access(method.owner, method.flags, name)?;
-        Ok(method)
+        Err(format!("no compatible method reference {name}"))
     }
 
     pub(super) fn callback_result(
@@ -335,6 +328,7 @@ impl<'a> Context<'a, '_> {
                 };
                 self.referenced_method(&owner, name, &params, qualifier.is_some())
                     .ok()?
+                    .0
                     .result
             }
             _ => return None,
@@ -434,14 +428,7 @@ impl<'a> Context<'a, '_> {
         code.max_locals = 1;
         code.new_array(&array.descriptor(), self.pool)?;
         code.op(0xb0, -1);
-        let member = if self.class.flags & INTERFACE != 0 {
-            self.pool
-                .interface_method(&self.class.name, &method.name, &method.descriptor())
-        } else {
-            self.pool
-                .method(&self.class.name, &method.name, &method.descriptor())
-        };
-        self.pool.add_synthetic(method, code);
+        let member = self.synthetic_member(method, code);
         let index = self.pool.lambda_factory(
             &sam.name,
             &descriptor(&[], target),
@@ -452,6 +439,93 @@ impl<'a> Context<'a, '_> {
         self.code.invoke_dynamic(index, 1);
         Ok(())
     }
+    fn synthetic_member(&mut self, method: Method, code: Code) -> u16 {
+        let member = if self.class.flags & INTERFACE != 0 {
+            self.pool
+                .interface_method(&self.class.name, &method.name, &method.descriptor())
+        } else {
+            self.pool
+                .method(&self.class.name, &method.name, &method.descriptor())
+        };
+        self.pool.add_synthetic(method, code);
+        member
+    }
+
+    fn varargs_reference_adapter(
+        &mut self,
+        target: &calls::Candidate<'_>,
+        inputs: &[Type],
+        result: &Type,
+        sam: &Method,
+    ) -> Result<u16> {
+        let owner = &target.qualifier.name;
+        let constructor = target.name == "<init>";
+        let instance = !constructor && target.flags & STATIC == 0;
+        let mut adapter =
+            lambda_method(self.pool.lambda_name(self.class), true, result.clone(), sam);
+        adapter.params = inputs
+            .iter()
+            .enumerate()
+            .map(|(i, t)| (format!("arg{i}"), t.clone()))
+            .collect();
+        let mut inner = Context::new(self.class, self.classes, &adapter, self.pool);
+        if constructor {
+            inner.code.indexed(0xbb, inner.pool.class(owner), 1);
+            inner.code.op(0x59, 1);
+        } else if instance {
+            inner.code.load(0, &inputs[0])?;
+        }
+        let args = &inputs[usize::from(instance)..];
+        let mut slot = usize::from(instance);
+        let mut loads = vec![];
+        for arg in args {
+            let mut load = Code::default();
+            load.load(slot, arg)?;
+            loads.push(load);
+            slot += arg.width() as usize;
+        }
+        inner.emit_arguments(target, args, loads, true)?;
+        let interface = target.qualifier.flags & INTERFACE != 0;
+        let member = if interface {
+            inner
+                .pool
+                .interface_method(owner, &target.name, &target.descriptor())
+        } else {
+            inner.pool.method(owner, &target.name, &target.descriptor())
+        };
+        let delta =
+            target.ret.width() - target.parameter_slots() - i32::from(instance || constructor);
+        if interface && instance {
+            inner
+                .code
+                .invoke_interface(member, target.parameter_slots() as usize, delta)?;
+        } else {
+            let opcode = if constructor {
+                0xb7
+            } else if instance {
+                0xb6
+            } else {
+                0xb8
+            };
+            inner.code.indexed(opcode, member, delta);
+        }
+        if *result == Type::Void {
+            match target.result.width() {
+                1 => inner.code.op(0x57, -1),
+                2 => inner.code.op(0x58, -2),
+                _ => {}
+            }
+        } else {
+            if !constructor && target.ret.descriptor() != target.result.descriptor() {
+                inner.checkcast(&target.result)?;
+            }
+            inner.convert(&target.result, result)?;
+        }
+        inner.emit_return()?;
+        let code = inner.code;
+        Ok(self.synthetic_member(adapter, code))
+    }
+
     pub(super) fn method_reference(
         &mut self,
         base: &Expr,
@@ -470,7 +544,8 @@ impl<'a> Context<'a, '_> {
             self.expr(base)?
         };
         let receiver = self.object(owner_type.clone())?;
-        let method = self.referenced_method(&owner_type, name, &params, qualifier.is_some())?;
+        let (method, expand) =
+            self.referenced_method(&owner_type, name, &params, qualifier.is_some())?;
         if result != Type::Void && !self.convertible(&method.result, &result, true)? {
             return Err(format!(
                 "incompatible return type for method reference {name}"
@@ -505,7 +580,13 @@ impl<'a> Context<'a, '_> {
             captures.push(owner_type);
         }
         let is_static = method.flags & STATIC != 0;
-        let implementation = if receiver.flags & INTERFACE != 0 {
+        let implementation = if expand {
+            let inputs: Vec<_> = captures.iter().chain(&params).cloned().collect();
+            (
+                6,
+                self.varargs_reference_adapter(&method, &inputs, &result, sam)?,
+            )
+        } else if receiver.flags & INTERFACE != 0 {
             (
                 if is_static { 6 } else { 9 },
                 self.pool
