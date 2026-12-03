@@ -2877,3 +2877,22 @@ fn diamond_captures_generic_arguments_in_anonymous_and_named_classes() {
         }"#;
     assert_eq!(compare_program("diamond-capture", src), b"ok\n3\n4\n");
 }
+
+#[test]
+fn conditional_array_index_evaluates_receiver_once_before_index() {
+    let src = r#"package demo;
+        class Main {
+            static int[] values = {11, 22};
+            static int[] array() { System.out.println("array"); return values; }
+            static boolean select(int n) { System.out.println(n); return n < 0; }
+            public static void main(String[] args) {
+                int first = array()[select(-1) ? 1 : 0];
+                array()[select(0) ? 1 : 0] = first + 5;
+                System.out.println(values[0]);
+            }
+        }"#;
+    assert_eq!(
+        compare_program("conditional-index", src),
+        b"array\n-1\narray\n0\n27\n"
+    );
+}

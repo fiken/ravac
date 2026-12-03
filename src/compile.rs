@@ -1381,11 +1381,21 @@ impl<'a, 'p> Context<'a, 'p> {
         Ok(())
     }
     fn array_index(&mut self, base: &Expr, index: &Expr) -> Result<Type> {
-        let Type::Array(element) = self.expr(base)? else {
+        let array = self.expr(base)?;
+        let Type::Array(element) = &array else {
             return Err("indexing requires an array".into());
         };
-        self.checked_expr(index, &Type::Int)?;
-        Ok(*element)
+        if index.branches() {
+            let slot = self.declare(&format!("<array:{}>", self.locals.len()), &array)?;
+            self.code.store(slot, &array)?;
+            self.checked_expr(index, &Type::Int)?;
+            self.code.load(slot, &array)?;
+            self.code.op(0x5f, 0);
+            self.locals.pop();
+        } else {
+            self.checked_expr(index, &Type::Int)?;
+        }
+        Ok((**element).clone())
     }
     fn assignment(&mut self, lhs: &Expr, rhs: &Expr, keep: bool) -> Result<Type> {
         if let Expr::Index(base, index) = lhs {
