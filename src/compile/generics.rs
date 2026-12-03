@@ -1047,6 +1047,53 @@ fn target_bindings(
     assignable(classes, pattern, target).ok()?.then_some(())
 }
 
+pub(super) fn explicit_lambda_target(
+    ctx: &Context<'_, '_>,
+    target: &Type,
+    declared: &[Type],
+) -> Option<Type> {
+    let Type::Parameterized(owner, args) = target else {
+        return None;
+    };
+    if declared.is_empty()
+        || !args
+            .iter()
+            .any(|t| matches!(t, Type::Wildcard | Type::Super(_) | Type::Extends(_)))
+    {
+        return None;
+    }
+    let mut formals = args.clone();
+    for (i, arg) in formals.iter_mut().enumerate() {
+        if matches!(arg, Type::Wildcard | Type::Super(_) | Type::Extends(_)) {
+            *arg = Type::Variable(
+                format!("#lambda{i}"),
+                Box::new(Type::Object("java/lang/Object".into())),
+            );
+        }
+    }
+    let (_, params, _) = ctx
+        .functional_signature(&Type::Parameterized(owner.clone(), formals))
+        .ok()?;
+    if params.len() != declared.len() {
+        return None;
+    }
+    let mut values = HashMap::new();
+    for (formal, actual) in params.iter().zip(declared) {
+        target_bindings(ctx.classes, formal, actual, &mut values)?;
+    }
+    let mut inferred = args.clone();
+    for (i, t) in inferred.iter_mut().enumerate() {
+        if let Some(bound) = values.remove(&format!("lambda{i}")) {
+            *t = bound.resolve(ctx.classes)?;
+        }
+    }
+    let ground = Type::Parameterized(owner.clone(), inferred);
+    (ground != *target
+        && assignable(ctx.classes, &ground, target).ok()?
+        && check_type(&ground, ctx.classes).is_ok())
+    .then_some(ground)
+}
+
 fn infer_from_bounds<'a>(
     classes: &Classes<'_>,
     parameters: &[(&'a str, Vec<&'a str>)],

@@ -6488,6 +6488,58 @@ fn branching_arguments_preserve_the_collectors_wildcard_capture() {
 }
 
 #[test]
+fn explicit_lambda_parameters_bind_inherited_wildcard_targets() {
+    let source = r#"package demo;
+        import java.util.*;
+        import java.util.function.*;
+        class Main {
+            interface Child<V> extends UnaryOperator<V> {}
+            record Item(String name) {}
+            static void sort(List<? extends Item> items) {
+                items.sort(Comparator.comparing((Item item) -> item.name()));
+            }
+            public static void main(String[] args) {
+                var items = new ArrayList<>(List.of(new Item("b"), new Item("a")));
+                sort(items);
+                System.out.println(items.get(0).name());
+                Child<? super String> change = (CharSequence s) -> s.toString().trim();
+                System.out.println(change.apply(" z "));
+            }
+        }"#;
+    assert_eq!(
+        compare_program("explicit-wildcard-lambda", source),
+        b"a\nz\n"
+    );
+
+    let workspace = Workspace::new("invalid-explicit-lambda");
+    let file = workspace.0.join("Bad.java");
+    for field in [
+        "Function<String,String> f = (Object s) -> s.toString();",
+        "Function<? super String,String> f = (Integer i) -> i.toString();",
+        "BinaryOperator<? super String> f = (Object a, String b) -> a;",
+    ] {
+        fs::write(
+            &file,
+            format!("import java.util.function.*; class Bad {{ {field} }}"),
+        )
+        .unwrap();
+        for mut compiler in [jdk("javac"), Command::new(env!("CARGO_BIN_EXE_ravac"))] {
+            assert!(
+                !compiler
+                    .arg("-d")
+                    .arg(&workspace.0)
+                    .arg(&file)
+                    .output()
+                    .unwrap()
+                    .status
+                    .success(),
+                "{compiler:?} accepted {field}"
+            );
+        }
+    }
+}
+
+#[test]
 fn generic_invocations_capture_each_wildcard_argument() {
     let src = r#"package demo;
         import java.util.*;

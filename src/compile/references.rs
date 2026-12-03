@@ -90,6 +90,8 @@ impl<'a> Context<'a, '_> {
     }
 
     pub(super) fn lambda(&mut self, lambda: &Lambda, target: &Type) -> Result<()> {
+        let ground = generics::explicit_lambda_target(self, target, &lambda.explicit_types);
+        let target = ground.as_ref().unwrap_or(target);
         let (sam, params, result) = self.functional_signature(target)?;
         if lambda.params.len() != params.len() {
             return Err("lambda parameter count mismatch".into());
