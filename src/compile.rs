@@ -258,6 +258,13 @@ impl FinalAssignments {
     }
 }
 
+#[derive(Clone, Copy)]
+enum ConditionalContext<'a> {
+    Standalone,
+    Assignment(&'a Type),
+    StringOperand,
+}
+
 enum Member<'a> {
     Field(u16, &'a Field, &'a Class, Type),
     ArrayLength,
@@ -576,7 +583,7 @@ impl<'a, 'p> Context<'a, 'p> {
         match expr {
             Expr::Switch(s) => self.switch_value(s, Some(ty)),
             Expr::Conditional(condition, yes, no) => {
-                self.conditional_value(condition, yes, no, Some(ty))
+                self.conditional_value(condition, yes, no, ConditionalContext::Assignment(ty))
             }
             Expr::Lambda(lambda) => self.lambda(lambda, ty).map(|_| ty.clone()),
             Expr::ArrayConstructor(array) => self.array_constructor(array, ty).map(|_| ty.clone()),
@@ -596,7 +603,7 @@ impl<'a, 'p> Context<'a, 'p> {
         condition: &Expr,
         yes: &Expr,
         no: &Expr,
-        target: Option<&Type>,
+        context: ConditionalContext<'_>,
     ) -> Result<Type> {
         if !self.code.empty_stack() {
             return Err("conditional expression requires an empty operand stack".into());
@@ -607,7 +614,7 @@ impl<'a, 'p> Context<'a, 'p> {
         let (yes, no) = if reverse { (no, yes) } else { (yes, no) };
         let otherwise = self.condition_jumps(condition, reverse)?;
         let before = self.finals.clone();
-        let left = if let Some(target) = target {
+        let left = if let ConditionalContext::Assignment(target) = context {
             self.target_expr(yes, target)?
         } else {
             self.expr(yes)?
@@ -620,12 +627,12 @@ impl<'a, 'p> Context<'a, 'p> {
         self.code.store(slot, &left)?;
         let mut end = self.code.jump(0xa7, 0);
         self.land_all(otherwise)?;
-        let right = if let Some(target) = target {
+        let right = if let ConditionalContext::Assignment(target) = context {
             self.target_expr(no, target)?
         } else {
             self.expr(no)?
         };
-        let ty = self.conditional_type(&left, yes, &right, no, target)?;
+        let ty = self.conditional_type(&left, yes, &right, no, context)?;
         self.convert_assignment(&right, &ty, no)?;
         self.finals.merge(yes_state);
         self.code.store(slot, &ty)?;
@@ -1390,7 +1397,9 @@ impl<'a, 'p> Context<'a, 'p> {
             Expr::Lambda(_) | Expr::MethodReference(..) | Expr::ArrayConstructor(_) => {
                 Err("method reference requires a target interface".into())
             }
-            Expr::Conditional(c, y, n) => self.conditional_value(c, y, n, None),
+            Expr::Conditional(c, y, n) => {
+                self.conditional_value(c, y, n, ConditionalContext::Standalone)
+            }
             Expr::Compound(place, op, rhs) => self.compound(place, *op, rhs),
             Expr::Increment(place, up, prefix) => self.increment(place, *up, *prefix),
             Expr::Assign(lhs, rhs) => self.assignment(lhs, rhs, true),
@@ -1421,7 +1430,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     expr,
                     &Expr::Boolean(true),
                     &Expr::Boolean(false),
-                    Some(&Type::Boolean),
+                    ConditionalContext::Assignment(&Type::Boolean),
                 )?;
                 Ok(Type::Boolean)
             }

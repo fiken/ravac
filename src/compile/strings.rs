@@ -119,7 +119,14 @@ impl Context<'_, '_> {
                 .indexed(0x13, self.pool.string(&format!("{l}{r}")), 1);
             return Ok(string);
         }
-        let left = self.expr(left)?;
+        let left = if let Expr::Conditional(c, yes, no) = left
+            && (matches!(right, Expr::String(_))
+                || self.type_probe(&mut Pool::default()).expr(right).ok() == Some(string))
+        {
+            self.conditional_value(c, yes, no, ConditionalContext::StringOperand)?
+        } else {
+            self.expr(left)?
+        };
         self.add_value(left, right)
     }
 
@@ -129,12 +136,9 @@ impl Context<'_, '_> {
             self.start_string(&left)?;
             let builder = Type::Object(BUILDER.into());
             let rhs = self.with_saved_operand(&builder, |ctx| match right {
-                Expr::Conditional(c, yes, no) => ctx.conditional_value(
-                    c,
-                    yes,
-                    no,
-                    Some(&Type::Object("java/lang/Object".into())),
-                ),
+                Expr::Conditional(c, yes, no) => {
+                    ctx.conditional_value(c, yes, no, ConditionalContext::StringOperand)
+                }
                 other => ctx.expr(other),
             })?;
             (builder, rhs)

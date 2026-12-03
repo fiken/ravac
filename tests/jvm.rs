@@ -943,11 +943,15 @@ fn string_addition_matches_javac_for_constants_and_runtime_operands() {
             if ("num" + (2 * 4) == "num8") System.out.println("constant");
             System.out.println(new Main() + bump());
             System.out.println(true + v + 3 + null);
+            boolean b = n == 1;
+            System.out.println((b ? new Main() : "unused") + bump());
+            System.out.println(bump() + (b ? "ok" : new Main()));
+            System.out.println((b ? 7 : 1.5) + v);
         }
     }"#;
     assert_eq!(
         compare_program("concat", s),
-        b"constant\nobj0x\ntrue3null\n"
+        b"constant\nobj0x\ntrue3null\nobj1x\nxok\n7.0\n"
     );
 }
 

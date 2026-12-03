@@ -65,14 +65,14 @@ impl Context<'_, '_> {
         left: &Expr,
         b: &Type,
         right: &Expr,
-        target: Option<&Type>,
+        context: ConditionalContext<'_>,
     ) -> Result<Type> {
         if a == &Type::Void || b == &Type::Void {
             return Err("conditional expression requires two values".into());
         }
         let x = unboxed(a).unwrap_or_else(|| a.clone());
         let y = unboxed(b).unwrap_or_else(|| b.clone());
-        if let Some(target) = target
+        if let ConditionalContext::Assignment(target) = context
             && !(x.numeric() && y.numeric() || x == Type::Boolean && y == Type::Boolean)
         {
             return Ok(target.clone());
@@ -109,6 +109,9 @@ impl Context<'_, '_> {
         }
         if assignable(self.classes, &b, &a)? {
             return Ok(a);
+        }
+        if matches!(context, ConditionalContext::StringOperand) {
+            return Ok(Type::Object("java/lang/Object".into()));
         }
         Err(format!(
             "conditional operands {a:?} and {b:?} require a target type"
