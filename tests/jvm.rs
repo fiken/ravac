@@ -2460,3 +2460,45 @@ fn constructor_references_create_fresh_instances_with_the_selected_overload() {
         b"0\nstring\nabc\n0\n"
     );
 }
+
+#[test]
+fn unnamed_lambda_and_catch_parameters_match_javac() {
+    let w = Workspace::new("unnamed-bindings");
+    let source = w.0.join("Main.java");
+    fs::write(
+        &source,
+        r#"package demo;
+        import java.util.function.*;
+        class Main {
+            public static void main(String[] args) {
+                BinaryOperator<String> pick = (_, _) -> "unused";
+                Function<String, String> once = _ -> pick.apply("a", "b");
+                try { throw new IllegalArgumentException(); }
+                catch (IllegalArgumentException _) { System.out.println(once.apply("c")); }
+            }
+        }"#,
+    )
+    .unwrap();
+    let version = success(jdk("javac").arg("-version"));
+    let jdk21 = String::from_utf8_lossy(&version.stdout).starts_with("javac 21");
+    for reference in [true, false] {
+        let out = w.0.join(if reference { "javac" } else { "ravac" });
+        fs::create_dir(&out).unwrap();
+        let mut compiler = if reference {
+            jdk("javac")
+        } else {
+            Command::new(env!("CARGO_BIN_EXE_ravac"))
+        };
+        if reference && jdk21 {
+            compiler.args(["--enable-preview", "--release", "21"]);
+        }
+        success(compiler.arg("-d").arg(&out).arg(&source));
+        let result = success(
+            jdk("java")
+                .args(["--enable-preview", "-Xverify:all", "-cp"])
+                .arg(out)
+                .arg("demo.Main"),
+        );
+        assert_eq!(result.stdout, b"unused\n");
+    }
+}

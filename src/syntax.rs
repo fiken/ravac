@@ -774,6 +774,13 @@ impl<'a> Parser<'a> {
         self.pos += 1;
         Ok(name.into())
     }
+    fn binding_name(&mut self) -> Result<String> {
+        if self.take("_") {
+            Ok(format!("<unnamed:{}>", self.pos))
+        } else {
+            self.name()
+        }
+    }
     fn type_base(&mut self) -> Result<String> {
         let primitive = match self.peek() {
             "int" => "I",
@@ -1546,7 +1553,7 @@ impl<'a> Parser<'a> {
                     alternatives.push(self.type_name()?);
                 }
                 let readonly = explicit_final || alternatives.len() > 1;
-                let name = self.name()?;
+                let name = self.binding_name()?;
                 self.need(")")?;
                 catches.push(Catch {
                     alternatives,
@@ -1756,11 +1763,12 @@ impl<'a> Parser<'a> {
     fn lambda_head(&self) -> bool {
         let tokens = &self.words[self.pos..];
         if !self.peek().eq("(") {
-            return identifier(self.peek()) && tokens.get(1).is_some_and(|t| t.1 == "->");
+            return (self.peek() == "_" || identifier(self.peek()))
+                && tokens.get(1).is_some_and(|t| t.1 == "->");
         }
         let end = tokens[1..]
             .iter()
-            .take_while(|t| identifier(t.1) || t.1 == ",")
+            .take_while(|t| identifier(t.1) || matches!(t.1, "," | "_"))
             .count()
             + 1;
         matches!(tokens.get(end..), Some([(_, ")"), (_, "->"), ..]))
@@ -1771,7 +1779,7 @@ impl<'a> Parser<'a> {
         if self.take("(") {
             if !self.take(")") {
                 loop {
-                    params.push(self.name()?);
+                    params.push(self.binding_name()?);
                     if self.take(")") {
                         break;
                     }
@@ -1779,7 +1787,7 @@ impl<'a> Parser<'a> {
                 }
             }
         } else {
-            params.push(self.name()?);
+            params.push(self.binding_name()?);
         }
         self.need("->")?;
         self.lambda_names.push(HashSet::new());
