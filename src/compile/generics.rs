@@ -1215,8 +1215,19 @@ pub(super) fn from_target(
         }
     }
     for (name, _) in &parameters {
-        if let Some(value) = values.remove(*name) {
+        if values.get(*name).is_some_and(|b| b.exact.is_some())
+            && let Some(value) = values.remove(*name)
+        {
             vars.insert(name, value.resolve(classes)?);
+        }
+    }
+    if !values.is_empty() {
+        infer_from_bounds(classes, &parameters, &mut vars);
+        for (name, _) in &parameters {
+            if let Some(mut value) = values.remove(*name) {
+                value.exact = vars.remove(name);
+                vars.insert(name, value.resolve(classes)?);
+            }
         }
     }
     infer_from_bounds(classes, &parameters, &mut vars);

@@ -6601,6 +6601,30 @@ fn branching_arguments_preserve_the_collectors_wildcard_capture() {
 }
 
 #[test]
+fn collection_factory_uses_element_bound_from_target_collection() {
+    let source = r#"package demo;
+        import java.util.*;
+        import static java.util.stream.Collectors.toCollection;
+        class Main {
+            record Report(List<CharSequence> names) {
+                Report(Set<Integer> values, String prefix) {
+                    this(values.stream().sorted().map(i -> prefix + i)
+                        .collect(toCollection(ArrayList::new)));
+                }
+            }
+            public static void main(String[] args) {
+                List<CharSequence> result = new Report(Set.of(2, 1), "r").names();
+                result.add(new StringBuilder("extra"));
+                System.out.println(result);
+            }
+        }"#;
+    assert_eq!(
+        compare_program("collector-supertype", source),
+        b"[r1, r2, extra]\n"
+    );
+}
+
+#[test]
 fn wildcard_result_bounds_accept_captures_from_call_arguments() {
     let source = r#"package demo;
         import java.util.*;
