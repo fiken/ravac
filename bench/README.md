@@ -63,9 +63,17 @@ Adapteren sender jtregs kildefiler, kildesøkestier og kompilatorflagg til ravac
 
 Resultatmappen inneholder `report/html/report.html`, `report/text/summary.txt`, en `.jtr` per test i `work/`, adapterens kallogg `calls.jsonl` og `summary.json`. Feltet `with_ravac_call` teller tester med minst ett registrert ravac-kall per utfall. Jtreg returnerer en feilkode når testsuiten har avvik. Bruk `--run-ignored` for å kjøre tester merket `@ignore`.
 
-Den 4. desember 2026 kjørte jtreg 3 756 tester fra OpenJDK 21 GA med ravac `2fa8538`. 2 587 bestod, 903 fikk `Failed` og 266 fikk `Error`. Fem flere bestod enn med `5dad31e`, og alle tidligere beståtte tester bestod igjen. Av 3 732 tester med registrert ravac-kall bestod 2 572. I 534 tester avvek diagnostikken fra referansefilen. Av de ni `@ignore`-testene som ble kjørt separat, bestod én, sju fikk `Failed` og én fikk `Error`. [Maskinlesbart resultat](openjdk-21-javac.json)
+Den 4. desember 2026 kjørte jtreg 3 756 tester fra OpenJDK 21 GA med ravac `ff47097`. 2 594 bestod, 896 fikk `Failed` og 266 fikk `Error`. Alle 2 587 som bestod med `2fa8538`, bestod igjen. Av de sju nye kontrollerer tre generert bytekode eller klassefilattributter og fire forventet diagnostikk. Av 3 732 tester med registrert ravac-kall bestod 2 579. I 530 tester avvek utskriften fra referansefilen. Av de ni `@ignore`-testene som ble kjørt separat, bestod én, sju fikk `Failed` og én fikk `Error`. [Maskinlesbart resultat](openjdk-21-javac.json)
 
-De fem nye er `AddReferenceThis`, `NestTypeAnnotation`, `Synthetic/EnumTest`, `BigEnum` og `AnnotationToStringTest`. En separat javac-klient kan nå bruke `static final int CASE = (int) 3.5` som en `case`-etikett. I 2 422 sammenligninger av feltkonstanter stemte både type og verdi med javac 21. OpenJDKs enum med 4 000 konstanter kompilerer og kjører med JVM-verifisering. `ConstFoldTest` feiler fortsatt fordi bytekoden inneholder betingede hopp som javac fjerner.
+Med `ff47097` fjerner ravac døde grener etter type- og flytkontroll. `ConstFoldTest` får rettlinjet bytekode. `DeadCode` og `TypeCasts` får forventede typeannotasjoner også etter at instruksjoner er fjernet. I en sammenligning av 18 metoder med lokale variabler ga ravac og javac samme antall annotasjoner og bytekodeintervaller for hver metode.
+
+I et generert program med 240 metoder gikk antall betingede hopp fra 5 043 til 1 938 og klassefilen fra 281 374 til 167 515 byte med `-g`. Alle 480 kall ga samme resultat og antall sideeffekter som med javac 21 under JVM-verifisering. En utilgjengelig gren med 9 000 inkrementer kompilerer nå til en kjørbar klassefil på 380 byte. En typefeil i grenen avviser fortsatt programmet.
+
+I 77 sammenligninger av flytkontroll ga ravac og javac samme avslutningskode. 70 ga også identisk diagnostikk. De sju avvikene gjaldt kall til en ukjent metode. `lvti/ConstantTypes` feiler fortsatt fordi sammenkjeding av to lokale `final var`-strenger ved kjøring gir en annen objektreferanse enn strengliteralen.
+
+Med `2fa8538` bestod 2 587 tester, 903 fikk `Failed` og 266 fikk `Error`. Alle 2 582 som bestod med `5dad31e`, bestod igjen.
+
+De fem nye er `AddReferenceThis`, `NestTypeAnnotation`, `Synthetic/EnumTest`, `BigEnum` og `AnnotationToStringTest`. En separat javac-klient kan nå bruke `static final int CASE = (int) 3.5` som en `case`-etikett. I 2 422 sammenligninger av feltkonstanter stemte både type og verdi med javac 21. OpenJDKs enum med 4 000 konstanter kompilerer og kjører med JVM-verifisering.
 
 Med `5dad31e` bestod 2 582 tester, 908 fikk `Failed` og 266 fikk `Error`. Alle 2 572 som bestod med `0378903`, bestod igjen.
 
