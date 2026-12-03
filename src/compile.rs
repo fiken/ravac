@@ -1913,8 +1913,8 @@ impl<'a, 'p> Context<'a, 'p> {
         Ok(())
     }
     fn record_write(&mut self, name: &str) -> Result<()> {
-        if let Some(depth) = self.final_local_depth.get(name) {
-            if *depth < self.loops.len() || !self.finals.local_writes.insert(name.to_owned()) {
+        if self.final_local_depth.contains_key(name) {
+            if !self.finals.local_writes.insert(name.to_owned()) {
                 return Err(format!("cannot reassign final local {name}"));
             }
             for writes in &mut self.protected_writes {
@@ -2115,6 +2115,19 @@ impl<'a, 'p> Context<'a, 'p> {
             Ok(falls)
         }
     }
+    fn check_loop_backedge(&self, before: &HashSet<String>) -> Result<()> {
+        for name in self.finals.local_writes.difference(before) {
+            if self
+                .final_local_depth
+                .get(name)
+                .is_some_and(|depth| *depth <= self.loops.len())
+                && self.slot(name).is_some()
+            {
+                return Err(format!("cannot reassign final local {name}"));
+            }
+        }
+        Ok(())
+    }
     fn loop_body(&mut self, body: &[Stmt]) -> Result<bool> {
         self.breaks.push(self.jump_target());
         self.loops.push(self.jump_target());
@@ -2148,6 +2161,7 @@ impl<'a, 'p> Context<'a, 'p> {
         self.store_local(local, ty, true)?;
         let initial = self.finals.clone();
         if self.loop_body(body)? {
+            self.check_loop_backedge(&initial.local_writes)?;
             self.code.local(0x15, index_slot, 1)?;
             self.code.integer(1, self.pool);
             self.code.op(0x60, -1);
@@ -2210,6 +2224,7 @@ impl<'a, 'p> Context<'a, 'p> {
         self.store_local(local, ty, true)?;
         let initial = self.finals.clone();
         if self.loop_body(body)? {
+            self.check_loop_backedge(&initial.local_writes)?;
             let back = self.code.jump(0xa7, 0);
             self.code.patch_jump(back, head)?;
         }
@@ -2822,18 +2837,22 @@ impl<'a, 'p> Context<'a, 'p> {
                     .code
                     .mark(self.locals.iter().map(|(_, t)| t.clone()).collect());
                 let before = std::mem::replace(&mut self.conditional, true);
+                let writes_before = self.finals.local_writes.clone();
                 let reaches_test = self.loop_body(body)?;
                 let mut falls = reaches_test;
                 if reaches_test {
                     match self.constant(condition)? {
                         Some(crate::constant::Constant::Bool(true)) => {
+                            self.check_loop_backedge(&writes_before)?;
                             let edge = self.code.jump(0xa7, 0);
                             self.code.patch_jump(edge, head)?;
                             falls = false;
                         }
                         Some(crate::constant::Constant::Bool(false)) => {}
                         _ => {
-                            for edge in self.condition_jumps(condition, true)? {
+                            let edges = self.condition_jumps(condition, true)?;
+                            self.check_loop_backedge(&writes_before)?;
+                            for edge in edges {
                                 self.code.patch_jump(edge, head)?;
                             }
                         }
@@ -2853,7 +2872,16 @@ impl<'a, 'p> Context<'a, 'p> {
                 let head = self
                     .code
                     .mark(self.locals.iter().map(|(_, t)| t.clone()).collect());
+                let writes_before = self.finals.local_writes.clone();
                 let end = match condition {
+                    Some(test)
+                        if matches!(
+                            self.constant(test)?,
+                            Some(crate::constant::Constant::Bool(true))
+                        ) =>
+                    {
+                        vec![]
+                    }
                     Some(condition) => self.condition_jumps(condition, false)?,
                     None => vec![],
                 };
@@ -2861,16 +2889,18 @@ impl<'a, 'p> Context<'a, 'p> {
                 let initial = self.finals.clone();
                 if self.loop_body(body)? {
                     self.block(updates)?;
+                    self.check_loop_backedge(&writes_before)?;
                     let back = self.code.jump(0xa7, 0);
                     self.code.patch_jump(back, head)?;
                 }
                 self.conditional = before;
                 self.locals.truncate(scope);
+                let falls = !end.is_empty();
                 self.land_all(end)?;
-                if condition.is_some() {
+                if falls {
                     self.finals.merge(initial);
                 }
-                return self.finish_break_target(condition.is_some());
+                return self.finish_break_target(falls);
             }
             Stmt::If(condition, yes, no) => {
                 let scope = self.locals.len();

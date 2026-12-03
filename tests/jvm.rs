@@ -5554,3 +5554,39 @@ fn array_stores_preserve_order_across_branches() {
         b"19\naivaiv\n9.0\n"
     );
 }
+
+#[test]
+fn constant_true_loops_only_fall_through_on_break() {
+    let source = r#"package demo; class Main {
+        static final boolean ALWAYS = true;
+        static int scan(int n) { while (true) { if (--n == 0) return 7; } }
+        static int skip(int i) { for (; ALWAYS; i++) { if (i < 3) continue; return i; } }
+        static int stop(boolean b) {
+            final int x;
+            while (ALWAYS) { if (b) { x = 4; break; } return 8; }
+            return x;
+        }
+        public static void main(String[] args) {
+            System.out.println(scan(2) + skip(1) + stop(true) + stop(false));
+        }
+    }"#;
+    assert_eq!(compare_program("constant-true-loop", source), b"22\n");
+    let w = Workspace::new("missing-loop-return");
+    let file = w.0.join("Bad.java");
+    for body in [
+        "while (true) { if (b) break; }",
+        "final int x; while (b) { x = 1; continue; } return 0;",
+        "final int x; for (; b; x = 2) { } return 0;",
+        "final int x; do { x = 1; } while (b); return x;",
+    ] {
+        fs::write(
+            &file,
+            format!("class Bad {{ int run(boolean b) {{ {body} }} }}"),
+        )
+        .unwrap();
+        for mut cmd in [jdk("javac"), Command::new(env!("CARGO_BIN_EXE_ravac"))] {
+            let result = cmd.arg("-d").arg(&w.0).arg(&file).output().unwrap();
+            assert!(!result.status.success(), "{cmd:?} accepted {body}");
+        }
+    }
+}
