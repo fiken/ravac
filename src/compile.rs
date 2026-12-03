@@ -319,6 +319,12 @@ struct JumpTarget {
     yields: usize,
 }
 
+struct Label {
+    name: String,
+    exit: JumpTarget,
+    loop_index: Option<usize>,
+}
+
 impl JumpTarget {
     fn add(&mut self, edge: usize, state: &FinalAssignments) {
         self.exits.push(edge);
@@ -344,6 +350,7 @@ struct Context<'a, 'p> {
     loops: Vec<JumpTarget>,
     yields: Vec<switches::YieldTarget>,
     breaks: Vec<JumpTarget>,
+    labels: Vec<Label>,
     catches: Vec<String>,
     thrown: Option<HashSet<String>>,
     inferred_returns: Option<Vec<Type>>,
@@ -380,6 +387,7 @@ impl<'a, 'p> Context<'a, 'p> {
             loops: vec![],
             yields: vec![],
             breaks: vec![],
+            labels: vec![],
             catches: vec![],
             thrown: None,
             inferred_returns: None,
@@ -2537,11 +2545,35 @@ impl<'a, 'p> Context<'a, 'p> {
                     self.statement(local)?;
                 }
             }
-            Stmt::Break => {
-                let target = self
-                    .breaks
-                    .last_mut()
-                    .ok_or("break outside loop or switch")?;
+            Stmt::Labeled(name, loop_label, body) => {
+                if self.labels.iter().any(|label| &label.name == name) {
+                    return Err(format!("duplicate statement label {name}"));
+                }
+                self.labels.push(Label {
+                    name: name.clone(),
+                    exit: self.jump_target(),
+                    loop_index: loop_label.then_some(self.loops.len()),
+                });
+                let falls = self.block(body)?;
+                let label = self.labels.pop().unwrap();
+                return self.finish_jumps(label.exit, falls);
+            }
+            Stmt::Break(label) => {
+                let target = match label {
+                    Some(name) => {
+                        &mut self
+                            .labels
+                            .iter_mut()
+                            .rev()
+                            .find(|l| &l.name == name)
+                            .ok_or_else(|| format!("unknown break label {name}"))?
+                            .exit
+                    }
+                    None => self
+                        .breaks
+                        .last_mut()
+                        .ok_or("break outside loop or switch")?,
+                };
                 if target.resources != self.resources.len() || target.yields != self.yields.len() {
                     return Err("break across cleanup or switch expression is unsupported".into());
                 }
@@ -2599,9 +2631,17 @@ impl<'a, 'p> Context<'a, 'p> {
             Stmt::Assign(lhs, rhs) => {
                 self.assignment(lhs, rhs, false)?;
             }
-            Stmt::Continue => {
-                let Some(target) = self.loops.last_mut() else {
-                    return Err("continue outside loop".into());
+            Stmt::Continue(label) => {
+                let target = match label {
+                    Some(name) => self
+                        .labels
+                        .iter()
+                        .rev()
+                        .find(|l| &l.name == name)
+                        .and_then(|l| l.loop_index)
+                        .and_then(|index| self.loops.get_mut(index))
+                        .ok_or_else(|| format!("invalid continue label {name}"))?,
+                    None => self.loops.last_mut().ok_or("continue outside loop")?,
                 };
                 if target.yields != self.yields.len() {
                     return Err("continue cannot exit a switch expression".into());

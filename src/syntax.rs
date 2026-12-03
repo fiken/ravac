@@ -576,9 +576,10 @@ pub enum Stmt {
     RecordObjectMethod,
     ForEach(LocalDecl, Expr, Vec<Stmt>),
     Throw(Expr),
-    Break,
+    Labeled(String, bool, Vec<Stmt>),
+    Break(Option<String>),
     Local(LocalDecl, Option<Expr>),
-    Continue,
+    Continue(Option<String>),
     Assign(Expr, Expr),
     Eval(Expr),
     InitStatic(String, Expr),
@@ -2083,6 +2084,12 @@ impl<'a> Parser<'a> {
         Ok(vec![stmt])
     }
     fn statement(&mut self) -> Result<Stmt> {
+        if identifier(self.peek()) && self.words.get(self.pos + 1).is_some_and(|t| t.1 == ":") {
+            let label = self.name()?;
+            self.need(":")?;
+            let loop_label = matches!(self.peek(), "for" | "while" | "do");
+            return Ok(Stmt::Labeled(label, loop_label, self.arm()?));
+        }
         if self.take("assert") {
             self.has_assertion = true;
             let condition = self.expr(0)?;
@@ -2247,13 +2254,20 @@ impl<'a> Parser<'a> {
             };
             return Ok(Stmt::If(condition, yes, no));
         }
-        if self.take("break") {
+        if matches!(self.peek(), "continue" | "break") {
+            let is_break = self.peek() == "break";
+            self.pos += 1;
+            let label = if self.peek() == ";" {
+                None
+            } else {
+                Some(self.name()?)
+            };
             self.need(";")?;
-            return Ok(Stmt::Break);
-        }
-        if self.take("continue") {
-            self.need(";")?;
-            return Ok(Stmt::Continue);
+            return Ok(if is_break {
+                Stmt::Break(label)
+            } else {
+                Stmt::Continue(label)
+            });
         }
         if self.take("return") {
             if self.take(";") {

@@ -4399,6 +4399,55 @@ fn local_array_declarators_and_unary_promotion_match_javac() {
 }
 
 #[test]
+fn labeled_jumps_target_the_named_loop_or_block() {
+    let source = r#"package demo;
+        class Main {
+            public static void main(String[] args) {
+                StringBuilder ids = new StringBuilder();
+                outer: for (char c : "abc".toCharArray()) {
+                    for (char skip : "bx".toCharArray()) {
+                        if (c == skip) continue outer;
+                    }
+                    ids.append(c);
+                }
+                int i = 0;
+                done: {
+                    again: do {
+                        for (int j = 0; j < 4; j++) {
+                            if (++i < 3) continue again;
+                            break done;
+                        }
+                    } while (i < 5);
+                    ids.append("wrong");
+                }
+                System.out.println(ids.toString() + i);
+            }
+        }"#;
+    assert_eq!(compare_program("labeled-jumps", source), b"ac3\n");
+    let w = Workspace::new("invalid-label");
+    let file = w.0.join("Main.java");
+    for stmt in [
+        "block: { while (true) continue block; }",
+        "repeat: { repeat: while (true) break; }",
+        "while (true) break missing;",
+    ] {
+        fs::write(&file, format!("class Main {{ void run() {{ {stmt} }} }}")).unwrap();
+        for mut cmd in [jdk("javac"), Command::new(env!("CARGO_BIN_EXE_ravac"))] {
+            assert!(
+                !cmd.arg("-d")
+                    .arg(&w.0)
+                    .arg(&file)
+                    .output()
+                    .unwrap()
+                    .status
+                    .success(),
+                "{stmt}"
+            );
+        }
+    }
+}
+
+#[test]
 fn instance_initializer_blocks_preserve_order_and_constructor_delegation() {
     let source = r#"package demo;
         import java.util.*;
