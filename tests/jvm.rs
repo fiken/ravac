@@ -8334,3 +8334,88 @@ fn release_selects_platform_methods_and_classfile_version() {
         );
     }
 }
+
+#[test]
+fn debug_options_control_stack_traces_and_variable_tables() {
+    let w = Workspace::new("debug-tables");
+    let source = r#"class Debug<T> implements Comparable<Debug<T>> {
+    static final long CONSTANT = 42;
+    public int compareTo(Debug<T> other) { return 0; }
+    T pick(T input, long count) {
+        T chosen = input;
+        if (count > 1) {
+            int local = 2;
+            System.out.println(local);
+        }
+        return chosen;
+    }
+    static class Helper {
+        void fail() {
+            // end comment\u000a throw new IllegalStateException();
+        }
+    }
+    public static void main(String[] args) {
+        new Helper().fail();
+    }
+}"#;
+    fs::write(w.0.join("Other.java"), source.replace('\n', "\r\n")).unwrap();
+    let settings = success(jdk("java").args(["-XshowSettings:properties", "-version"]));
+    let settings = String::from_utf8(settings.stderr).unwrap();
+    let home = settings
+        .lines()
+        .find_map(|s| s.trim().strip_prefix("java.home = "))
+        .unwrap();
+    for (flags, file, lines, vars) in [
+        (vec![], true, true, false),
+        (vec!["-g"], true, true, true),
+        (vec!["-g", "-g:none"], false, false, false),
+        (vec!["-g:source,vars"], true, false, true),
+        (vec!["-g:lines"], false, true, false),
+    ] {
+        let mut traces = Vec::new();
+        for mut compiler in [jdk("javac"), Command::new(env!("CARGO_BIN_EXE_ravac"))] {
+            success(
+                compiler
+                    .current_dir(&w.0)
+                    .env("JAVA_HOME", home)
+                    .args(&flags)
+                    .arg("Other.java"),
+            );
+            let result = success(jdk("javap").current_dir(&w.0).args(["-v", "Debug.class"]));
+            let dump = String::from_utf8(result.stdout).unwrap();
+            assert_eq!(dump.contains("SourceFile: \"Other.java\""), file);
+            assert_eq!(dump.contains("LineNumberTable:"), lines);
+            assert_eq!(dump.contains("LocalVariableTable:"), vars);
+            assert_eq!(dump.contains("LocalVariableTypeTable:"), vars);
+            assert!(!dump.contains("static {};"));
+            if vars {
+                let entries: Vec<Vec<_>> = dump
+                    .lines()
+                    .map(|s| s.split_whitespace().collect())
+                    .collect();
+                for fields in [
+                    ["5", "local", "I"],
+                    ["4", "chosen", "TT;"],
+                    ["2", "count", "J"],
+                ] {
+                    assert!(
+                        entries.iter().any(|e| e.len() == 5 && e[2..] == fields),
+                        "{fields:?}"
+                    );
+                }
+            }
+            let run = jdk("java")
+                .current_dir(&w.0)
+                .args(["-Xverify:all", "Debug"])
+                .output()
+                .unwrap();
+            let trace = String::from_utf8(run.stderr).unwrap();
+            assert!(trace.contains("java.lang.IllegalStateException"));
+            if file && lines {
+                assert!(trace.contains("Debug$Helper.fail(Other.java:14)"));
+            }
+            traces.push(trace);
+        }
+        assert_eq!(traces[0], traces[1]);
+    }
+}

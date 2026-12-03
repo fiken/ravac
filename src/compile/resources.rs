@@ -88,7 +88,11 @@ impl Context<'_, '_> {
         Ok(value)
     }
 
-    pub(super) fn synchronized_block(&mut self, monitor: &Expr, body: &[Stmt]) -> Result<bool> {
+    pub(super) fn synchronized_block(
+        &mut self,
+        monitor: &Expr,
+        body: &[Statement],
+    ) -> Result<bool> {
         let scope = self.locals.len();
         let ty = self.expr(monitor)?;
         if !ty.reference() {
@@ -104,13 +108,13 @@ impl Context<'_, '_> {
             ctx.code.op(0xc3, -1);
             Ok(true)
         })?;
-        self.locals.truncate(scope);
+        self.truncate_locals(scope);
         Ok(falls)
     }
 
     pub(super) fn try_finally(
         &mut self,
-        body: &[Stmt],
+        body: &[Statement],
         cleanup: impl FnOnce(&mut Self) -> Result<bool>,
     ) -> Result<bool> {
         let scope = self.locals.len();
@@ -209,7 +213,7 @@ impl Context<'_, '_> {
             self.finals
                 .resume_after_cleanup(&normal_state, &cleanup_entry);
         }
-        self.locals.truncate(scope);
+        self.truncate_locals(scope);
         Ok(normal && falls)
     }
 
@@ -237,7 +241,7 @@ impl Context<'_, '_> {
         &mut self,
         local: Option<&LocalDecl>,
         init: &Expr,
-        body: &[Stmt],
+        body: &[Statement],
     ) -> Result<bool> {
         let scope = self.locals.len();
         let temporary = format!("<resource:{scope}>");
@@ -265,6 +269,9 @@ impl Context<'_, '_> {
         )?;
         let slot = self.declare(name, &ty)?;
         self.code.store(slot, &ty)?;
+        if self.classes.debug.vars && local.is_some() {
+            self.code.start_local(self.locals.len(), slot, name, &ty);
+        }
         let value = self.begin_cleanup(Some(name))?;
         let ret = &self.method.ret;
         let start = self.code.position();
@@ -327,7 +334,7 @@ impl Context<'_, '_> {
         self.land(rethrow)?;
         self.code.local(0x19, primary, 1)?;
         self.code.op(0xbf, -1);
-        self.locals.truncate(scope);
+        self.truncate_locals(scope);
         if let Some(exit) = normal_exit {
             self.land(exit)?;
         }

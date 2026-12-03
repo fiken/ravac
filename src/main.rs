@@ -16,7 +16,7 @@ use std::{
 };
 use syntax::{Class, Result};
 
-const USAGE: &str = "usage: ravac [-parameters] [-XDrawDiagnostics] [-d directory] [-cp classpath] [--source-path path] [-implicit:none|class] [--add-modules modules] [--add-exports module/package=targets] [--system jdk-home | --release 17..21] Class.java [Other.java ...]";
+const USAGE: &str = "usage: ravac [-g|-g:none|-g:lines,vars,source] [-parameters] [-XDrawDiagnostics] [-d directory] [-cp classpath] [--source-path path] [-implicit:none|class] [--add-modules modules] [--add-exports module/package=targets] [--system jdk-home | --release 17..21] Class.java [Other.java ...]";
 
 fn check_filename(path: &Path, class: &Class) -> Result<()> {
     if class.flags & syntax::PUBLIC != 0 || class.name.ends_with("/package-info") {
@@ -67,6 +67,7 @@ fn run() -> Result<ExitCode> {
     let mut inputs = vec![];
     let mut draw_diagnostics = false;
     let mut emit_parameters = false;
+    let mut debug = classfile::DebugOptions::default();
     let mut module_options = classpath::ModuleOptions::default();
     let mut paths = env::var_os("CLASSPATH").map_or_else(
         || vec![PathBuf::from(".")],
@@ -91,6 +92,8 @@ fn run() -> Result<ExitCode> {
             emit_implicit = arg == "-implicit:class";
         } else if arg == "-Xprefer:source" || arg == "-Xprefer:newer" {
             prefer_source = arg == "-Xprefer:source";
+        } else if let Some(options) = arg.to_str().and_then(classfile::DebugOptions::parse) {
+            debug = options;
         } else if arg == "-parameters" {
             emit_parameters = true;
         } else if arg == "-cp" || arg == "-classpath" || arg == "--class-path" {
@@ -158,7 +161,7 @@ fn run() -> Result<ExitCode> {
         &source_roots,
         prefer_source,
         draw_diagnostics,
-        emit_parameters,
+        (emit_parameters, debug),
     )?;
     let mut texts = map_source_files(inputs.len(), |i| {
         let path = &inputs[i];
@@ -296,7 +299,25 @@ fn compile_sources(
                 }
                 Ok(group)
             }) {
-            Ok(group) => {
+            Ok(mut group) => {
+                if binary.debug.source || binary.debug.lines {
+                    let source = std::rc::Rc::new(syntax::unicode::SourceInfo {
+                        file: binary.debug.source.then(|| {
+                            path.file_name()
+                                .unwrap_or_default()
+                                .to_string_lossy()
+                                .into_owned()
+                        }),
+                        starts: if binary.debug.lines {
+                            texts[i].line_starts()
+                        } else {
+                            vec![]
+                        },
+                    });
+                    for class in &mut group {
+                        class.source = Some(source.clone());
+                    }
+                }
                 origins.extend(std::iter::repeat_n(i, group.len()));
                 units.extend(group);
             }

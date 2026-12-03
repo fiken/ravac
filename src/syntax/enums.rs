@@ -38,13 +38,14 @@ impl Parser<'_> {
 
 fn method(name: &str, params: Vec<(String, Type)>, ret: Type, body: Stmt) -> Method {
     Method {
+        source_span: None,
         parameter_annotations: vec![],
         name: name.into(),
         flags: PUBLIC | STATIC,
         final_params: Default::default(),
         params,
         ret,
-        body: vec![body],
+        body: vec![body.into()],
         annotations: vec![],
         binary_signature: None,
         overrides: false,
@@ -55,7 +56,7 @@ fn method(name: &str, params: Vec<(String, Type)>, ret: Type, body: Stmt) -> Met
 pub(super) fn lower(
     class: &mut Class,
     constants: Vec<Constant>,
-    initializers: &mut Vec<Stmt>,
+    initializers: &mut Vec<Statement>,
 ) -> Result<()> {
     let own = Type::Object(class.name.clone());
     let array = own.clone().array_of(1);
@@ -71,7 +72,12 @@ pub(super) fn lower(
                 return Err("enum constructors must be private".into());
             }
             m.flags = PRIVATE | (m.flags & VARARGS);
-            if let Some(Stmt::This(args)) = m.body.iter_mut().find(|s| matches!(s, Stmt::This(_))) {
+            if let Some(Stmt::This(args)) = m
+                .body
+                .iter_mut()
+                .map(|s| &mut s.kind)
+                .find(|s| matches!(s, Stmt::This(_)))
+            {
                 args.splice(
                     0..0,
                     [Expr::Name("<name>".into()), Expr::Name("<ordinal>".into())],
@@ -107,10 +113,9 @@ pub(super) fn lower(
             constant: Default::default(),
             annotations: c.annotations,
         });
-        init.push(Stmt::InitStatic(
-            c.name.clone(),
-            LocatedExpr::synthetic(Expr::EnumNew(args)),
-        ));
+        init.push(
+            Stmt::InitStatic(c.name.clone(), LocatedExpr::synthetic(Expr::EnumNew(args))).into(),
+        );
         names.push(c.name);
     }
     for (before, _) in &mut class.initializer_blocks {
@@ -127,7 +132,7 @@ pub(super) fn lower(
         annotations: vec![],
     });
     class.fields = fields;
-    init.push(Stmt::EnumArray(backing.clone(), names));
+    init.push(Stmt::EnumArray(backing.clone(), names).into());
     init.append(initializers);
     *initializers = init;
     class

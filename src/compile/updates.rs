@@ -139,7 +139,7 @@ impl<'a> Context<'a, '_> {
                 self.code.load(slot, &part)?;
             }
             self.code.load(result_slot, &ty)?;
-            self.locals.truncate(scope);
+            self.truncate_locals(scope);
         }
         target.copy_result(self, &ty);
         target.store(self, &ty)?;

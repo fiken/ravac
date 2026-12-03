@@ -5,7 +5,51 @@ pub(crate) struct Translated {
     original: Option<(String, Vec<(usize, usize)>)>,
 }
 
+pub(crate) struct SourceInfo {
+    pub file: Option<String>,
+    pub starts: Vec<usize>,
+}
+
+impl SourceInfo {
+    pub fn line(&self, byte: usize) -> Option<u16> {
+        let line = self.starts.partition_point(|&start| start <= byte);
+        u16::try_from(line).ok().filter(|n| *n > 0)
+    }
+}
+
+fn line_starts(text: &str) -> Vec<usize> {
+    let bytes = text.as_bytes();
+    let mut starts = vec![0];
+    starts.extend(bytes.iter().enumerate().filter_map(|(i, &b)| {
+        (b == b'\n' || (b == b'\r' && bytes.get(i + 1) != Some(&b'\n'))).then_some(i + 1)
+    }));
+    starts
+}
+
 impl Translated {
+    pub fn line_starts(&self) -> Vec<usize> {
+        let Some((raw, escapes)) = &self.original else {
+            return line_starts(&self.text);
+        };
+        let mut starts = line_starts(raw);
+        let (mut previous, mut units) = (0, 0);
+        let mut translated = self.text.char_indices();
+        let (mut next_byte, mut decoded_units) = (0, 0);
+        for start in &mut starts {
+            units += raw[previous..*start].encode_utf16().count();
+            previous = *start;
+            let n = escapes.partition_point(|&(end, extra)| end + extra <= units);
+            let target = units - n.checked_sub(1).map_or(0, |i| escapes[i].1);
+            while decoded_units < target {
+                let (byte, ch) = translated.next().unwrap();
+                next_byte = byte + ch.len_utf8();
+                decoded_units += ch.len_utf16();
+            }
+            *start = next_byte;
+        }
+        starts
+    }
+
     pub fn position(&self, byte: usize) -> (usize, usize) {
         let mut end = self.text[..byte].encode_utf16().count();
         let raw = if let Some((original, escapes)) = &self.original {

@@ -82,13 +82,17 @@ impl Parser<'_> {
                 } else if self.peek() == "throw" {
                     body.push(self.statement()?);
                 } else {
+                    let offset = self.words[self.pos].0;
                     let value = self.expr(0)?;
                     self.need(";")?;
-                    body.push(if expression {
-                        Stmt::Yield(value)
-                    } else {
-                        Self::statement_expression(value)
-                    });
+                    body.push(
+                        if expression {
+                            Stmt::Yield(value)
+                        } else {
+                            Self::statement_expression(value)
+                        }
+                        .at(offset),
+                    );
                 }
             } else {
                 self.need(":")?;

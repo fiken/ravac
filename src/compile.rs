@@ -542,6 +542,14 @@ impl<'a, 'p> Context<'a, 'p> {
         let parameter_scope = self.locals.len();
         let mut body = method.body.as_slice();
         if method.name == "<init>" {
+            self.source_line(method.source_span.map(|s| s.0).or_else(|| {
+                self.class
+                    .hierarchy_sites
+                    .as_ref()
+                    .map(|sites| sites.declaration)
+            }));
+        }
+        if method.name == "<init>" {
             if let Some(anon) = &self.class.anonymous
                 && anon.constructor.get().is_some()
             {
@@ -560,7 +568,7 @@ impl<'a, 'p> Context<'a, 'p> {
             let parent = self.class.parent.as_deref().unwrap();
             if let Some(index) = body
                 .iter()
-                .position(|s| matches!(s, Stmt::This(_) | Stmt::Super(_)))
+                .position(|s| matches!(s.kind, Stmt::This(_) | Stmt::Super(_)))
             {
                 let (prologue, invocation) = body.split_at(index);
                 self.before_super = true;
@@ -569,9 +577,10 @@ impl<'a, 'p> Context<'a, 'p> {
                         return Err("unreachable constructor invocation".into());
                     }
                 }
+                self.source_line(invocation[0].offset);
                 body = invocation;
             }
-            let delegating = matches!(body.first(), Some(Stmt::This(_)));
+            let delegating = matches!(body.first().map(|s| &s.kind), Some(Stmt::This(_)));
             if !delegating && let Some(outer) = self.class.outer_instance() {
                 self.code.op(0x2a, 1);
                 self.code.op(0x2b, 1);
@@ -583,7 +592,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.code.indexed(0xb5, field, -2);
             }
             if self.class.flags & ENUM != 0 && !delegating {
-                if matches!(body.first(), Some(Stmt::Super(_))) {
+                if matches!(body.first().map(|s| &s.kind), Some(Stmt::Super(_))) {
                     return Err("explicit super(...) in an enum constructor".into());
                 }
                 self.load_this()?;
@@ -607,11 +616,23 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.code.indexed(0xb7, index, -slot);
             } else {
                 let (owner_name, args) = match body {
-                    [Stmt::Super(args), rest @ ..] => {
+                    [
+                        Statement {
+                            kind: Stmt::Super(args),
+                            ..
+                        },
+                        rest @ ..,
+                    ] => {
                         body = rest;
                         (parent, args.as_slice())
                     }
-                    [Stmt::This(args), rest @ ..] => {
+                    [
+                        Statement {
+                            kind: Stmt::This(args),
+                            ..
+                        },
+                        rest @ ..,
+                    ] => {
                         body = rest;
                         (self.class.name.as_str(), args.as_slice())
                     }
@@ -658,7 +679,7 @@ impl<'a, 'p> Context<'a, 'p> {
                         method.parameter_slots() + i32::from(owner.outer_instance().is_some()),
                     )
                 };
-                self.locals.truncate(scope);
+                self.truncate_locals(scope);
                 self.before_super = false;
                 if owner_name == self.class.name {
                     delegates.insert(self.class.binary_descriptor(method), desc.clone());
@@ -698,6 +719,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     };
                     if let Some(init) = &field.initializer {
                         self.initializing_field = Some(field);
+                        self.source_line(init.offset);
                         self.located_assignment(init, &field.ty)?;
                         self.initializing_field = None;
                         self.load_this()?;
@@ -713,11 +735,12 @@ impl<'a, 'p> Context<'a, 'p> {
                 }
             }
         }
-        if self.block(body)? {
+        if self.statements(body)? {
             if method.ret != Type::Void {
                 return Err("missing return value on some paths".into());
             }
             self.check_finals()?;
+            self.source_line(method.source_span.map(|s| s.1));
             self.code.op(0xb1, 0);
         }
         self.close_local_annotations(parameter_scope)?;
@@ -750,6 +773,10 @@ impl<'a, 'p> Context<'a, 'p> {
             slot += ty.width() as usize;
         }
         None
+    }
+    fn truncate_locals(&mut self, scope: usize) {
+        self.code.close_locals(scope);
+        self.locals.truncate(scope);
     }
     fn local_slots(&self) -> usize {
         self.locals.iter().map(|(_, t)| t.width() as usize).sum()
@@ -801,9 +828,13 @@ impl<'a, 'p> Context<'a, 'p> {
     fn target_expr(&mut self, expr: &Expr, ty: &Type) -> Result<Type> {
         match expr {
             Expr::Switch(s) => self.switch_value(s, YieldContext::Assignment(ty.clone())),
-            Expr::Conditional(condition, yes, no) => {
-                self.conditional_value(condition, yes, no, ConditionalContext::Assignment(ty))
-            }
+            Expr::Conditional(condition, yes, no, offsets) => self.conditional_value(
+                condition,
+                yes,
+                no,
+                Some(offsets),
+                ConditionalContext::Assignment(ty),
+            ),
             Expr::Lambda(lambda) => self.lambda(lambda, ty).map(|_| ty.clone()),
             Expr::ArrayConstructor(array) => self.array_constructor(array, ty).map(|_| ty.clone()),
             Expr::MethodReference(base, name) => {
@@ -828,8 +859,8 @@ impl<'a, 'p> Context<'a, 'p> {
     }
     fn conditional_arm(&mut self, expr: &Expr, context: ConditionalContext<'_>) -> Result<Type> {
         match (context, expr) {
-            (ConditionalContext::Argument(_), Expr::Conditional(condition, yes, no)) => {
-                self.conditional_value(condition, yes, no, context)
+            (ConditionalContext::Argument(_), Expr::Conditional(condition, yes, no, offsets)) => {
+                self.conditional_value(condition, yes, no, Some(offsets), context)
             }
             (ConditionalContext::Argument(target) | ConditionalContext::Assignment(target), _) => {
                 self.target_expr(expr, target)
@@ -843,6 +874,7 @@ impl<'a, 'p> Context<'a, 'p> {
         condition: &Expr,
         yes: &Expr,
         no: &Expr,
+        offsets: Option<&[usize; 3]>,
         context: ConditionalContext<'_>,
     ) -> Result<Type> {
         if !self.code.empty_stack() {
@@ -852,17 +884,20 @@ impl<'a, 'p> Context<'a, 'p> {
         let slot = self.local_slots();
         let reverse = condition.any_binding(false, &|_| true);
         let (yes, no) = if reverse { (no, yes) } else { (yes, no) };
+        self.source_line(offsets.map(|o| o[0]));
         let otherwise = self.condition_jumps(condition, reverse)?;
         let before = self.finals.clone();
+        self.source_line(offsets.map(|o| o[if reverse { 2 } else { 1 }]));
         let left = self.conditional_arm(yes, context)?;
         if left == Type::Void {
             return Err("conditional arm has no value".into());
         }
-        self.locals.truncate(scope);
+        self.truncate_locals(scope);
         let yes_state = std::mem::replace(&mut self.finals, before);
         self.code.store(slot, &left)?;
         let mut end = self.code.jump(0xa7, 0);
         self.land_all(otherwise)?;
+        self.source_line(offsets.map(|o| o[if reverse { 1 } else { 2 }]));
         let right = self.conditional_arm(no, context)?;
         let ty = self.conditional_type(&left, yes, &right, no, context)?;
         self.convert_assignment(&right, &ty, no)?;
@@ -1432,7 +1467,7 @@ impl<'a, 'p> Context<'a, 'p> {
             _ => {}
         }
         call.emit_arguments(self)?;
-        self.locals.truncate(scope);
+        self.truncate_locals(scope);
         if super_call && method.flags & ABSTRACT != 0 {
             return Err(format!("cannot call abstract superclass method {name}"));
         }
@@ -1546,7 +1581,7 @@ impl<'a, 'p> Context<'a, 'p> {
         let call = self.select(owner, receiver, candidates, args, CallContext::Infer)?;
         let method = call.method;
         let actual = call.emit_arguments(self)?;
-        self.locals.truncate(scope);
+        self.truncate_locals(scope);
         Ok((method, actual))
     }
 
@@ -1603,7 +1638,7 @@ impl<'a, 'p> Context<'a, 'p> {
         check_type(&qualified, self.classes)?;
         let expected = (!matches!(qualified, Type::Object(_))).then_some(&qualified);
         let result = self.construct(&binary, args, false, expected, Some(slot))?;
-        self.locals.truncate(scope);
+        self.truncate_locals(scope);
         Ok(result)
     }
 
@@ -1896,8 +1931,8 @@ impl<'a, 'p> Context<'a, 'p> {
             Expr::Lambda(_) | Expr::MethodReference(..) | Expr::ArrayConstructor(_) => {
                 Err("method reference requires a target interface".into())
             }
-            Expr::Conditional(c, y, n) => {
-                self.conditional_value(c, y, n, ConditionalContext::Standalone)
+            Expr::Conditional(c, y, n, offsets) => {
+                self.conditional_value(c, y, n, Some(offsets), ConditionalContext::Standalone)
             }
             Expr::Compound(place, op, rhs) => self.compound(place, *op, rhs),
             Expr::Increment(place, up, prefix) => self.increment(place, *up, *prefix),
@@ -1929,6 +1964,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     expr,
                     &Expr::Boolean(true),
                     &Expr::Boolean(false),
+                    None,
                     ConditionalContext::Assignment(&Type::Boolean),
                 )?;
                 Ok(Type::Boolean)
@@ -2065,6 +2101,10 @@ impl<'a, 'p> Context<'a, 'p> {
     fn store_local(&mut self, local: &LocalDecl, ty: &Type, initialized: bool) -> Result<()> {
         let slot = self.declare_local(local, ty, initialized)?;
         self.code.store(slot, ty)?;
+        if initialized && self.classes.debug.vars {
+            self.code
+                .start_local(self.locals.len(), slot, &local.name, ty);
+        }
         if !local.annotations.is_empty() {
             self.annotated_locals.push((
                 self.locals.len(),
@@ -2144,7 +2184,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.code.load(receiver, &array)?;
                 self.code.load(pos, &Type::Int)?;
                 self.code.load(value, &element)?;
-                self.locals.truncate(scope);
+                self.truncate_locals(scope);
             } else {
                 self.located_assignment(rhs, &element)?;
             }
@@ -2170,12 +2210,18 @@ impl<'a, 'p> Context<'a, 'p> {
                     }
                     self.record_write(name)?;
                     self.located_assignment(rhs, &ty)?;
-                    self.finals.unassigned.remove(name);
+                    let first = self.finals.unassigned.remove(name);
                     if keep {
                         self.code
                             .op(if ty.width() == 2 { 0x5c } else { 0x59 }, ty.width());
                     }
                     self.code.store(slot, &ty)?;
+                    if first
+                        && self.classes.debug.vars
+                        && let Some(i) = self.locals.iter().position(|(n, _)| n == name)
+                    {
+                        self.code.start_local(i + 1, slot, name, &ty);
+                    }
                     return Ok(ty);
                 }
                 (None, name)
@@ -2247,7 +2293,7 @@ impl<'a, 'p> Context<'a, 'p> {
         self.emit_field(index, field, true);
         Ok(value_type.read_type())
     }
-    fn statements(&mut self, statements: &[Stmt]) -> Result<bool> {
+    fn statements(&mut self, statements: &[Statement]) -> Result<bool> {
         let mut falls_through = true;
         for statement in statements {
             if !falls_through {
@@ -2257,10 +2303,11 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         Ok(falls_through)
     }
-    fn block(&mut self, statements: &[Stmt]) -> Result<bool> {
+    fn block(&mut self, statements: &[Statement]) -> Result<bool> {
         let scope = self.locals.len();
         let falls_through = self.statements(statements)?;
         self.close_local_annotations(scope)?;
+        self.code.close_locals(scope);
         for (n, _) in self.locals.drain(scope..) {
             self.finals.unassigned.remove(&n);
         }
@@ -2316,14 +2363,14 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         Ok(())
     }
-    fn loop_body(&mut self, body: &[Stmt]) -> Result<bool> {
+    fn loop_body(&mut self, body: &[Statement]) -> Result<bool> {
         self.breaks.push(self.jump_target());
         self.loops.push(self.jump_target());
         let falls = self.block(body)?;
         let target = self.loops.pop().unwrap();
         self.finish_jumps(target, falls)
     }
-    fn for_each(&mut self, local: &LocalDecl, iterable: &Expr, body: &[Stmt]) -> Result<()> {
+    fn for_each(&mut self, local: &LocalDecl, iterable: &Expr, body: &[Statement]) -> Result<()> {
         let scope = self.locals.len();
         let array = self.expr(iterable)?;
         let Type::Array(element) = &array else {
@@ -2358,7 +2405,7 @@ impl<'a, 'p> Context<'a, 'p> {
             self.code.patch_jump(back, head)?;
         }
         self.close_local_annotations(scope)?;
-        self.locals.truncate(scope);
+        self.truncate_locals(scope);
         self.land(end)?;
         self.finals.merge(initial);
         self.finish_break_target(true)?;
@@ -2368,7 +2415,7 @@ impl<'a, 'p> Context<'a, 'p> {
         &mut self,
         collection: &Type,
         local: &LocalDecl,
-        body: &[Stmt],
+        body: &[Statement],
     ) -> Result<()> {
         let element = match generics::as_super(self.classes, collection, "java/lang/Iterable")? {
             Some(Type::Parameterized(_, args)) if args.len() == 1 => {
@@ -2417,7 +2464,7 @@ impl<'a, 'p> Context<'a, 'p> {
             self.code.patch_jump(back, head)?;
         }
         self.close_local_annotations(scope)?;
-        self.locals.truncate(scope);
+        self.truncate_locals(scope);
         self.land(end)?;
         self.finals.merge(initial);
         self.finish_break_target(true)?;
@@ -2444,6 +2491,9 @@ impl<'a, 'p> Context<'a, 'p> {
         self.checkcast(ty)?;
         self.declare(name, ty)?;
         self.code.store(slot, ty)?;
+        if self.classes.debug.vars {
+            self.code.start_local(self.locals.len(), slot, name, ty);
+        }
         Ok(no)
     }
     fn condition_jumps(&mut self, expr: &Expr, when_true: bool) -> Result<Vec<usize>> {
@@ -2471,7 +2521,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     Ok(first)
                 } else {
                     self.finals.unassigned = unassigned;
-                    self.locals.truncate(scope);
+                    self.truncate_locals(scope);
                     self.land_all(first)?;
                     Ok(second)
                 }
@@ -2631,7 +2681,7 @@ impl<'a, 'p> Context<'a, 'p> {
         };
         Ok(self.code.jump(inverse, -2))
     }
-    fn try_catch(&mut self, body: &[Stmt], catches: &[Catch]) -> Result<bool> {
+    fn try_catch(&mut self, body: &[Statement], catches: &[Catch]) -> Result<bool> {
         let outer = self.catches.len();
         let mut common_types = vec![];
         for catch in catches {
@@ -2694,7 +2744,8 @@ impl<'a, 'p> Context<'a, 'p> {
                 &common,
                 self.locals.iter().map(|(_, t)| t.clone()).collect(),
             );
-            let slot = self.declare(&catch.name, &Type::Object(common))?;
+            let ty = Type::Object(common);
+            let slot = self.declare(&catch.name, &ty)?;
             let mut caught = vec![];
             for alternative in &catch.alternatives {
                 for exception in thrown.clone() {
@@ -2715,6 +2766,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.finals.local_writes.insert(catch.name.clone());
             }
             self.code.local(0x3a, slot, -1)?;
+            let start = self.code.position();
             if self.block(&catch.body)? {
                 if let Some(state) = &mut joined {
                     state.merge(self.finals.clone());
@@ -2726,6 +2778,9 @@ impl<'a, 'p> Context<'a, 'p> {
                 }
             }
             self.locals.pop();
+            if self.classes.debug.vars && !catch.name.starts_with('<') {
+                self.code.local_range(start, slot, &catch.name, &ty);
+            }
             self.rethrow_types.remove(&catch.name);
         }
         if let Some(enclosing) = &mut self.thrown {
@@ -2739,8 +2794,13 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         Ok(continues)
     }
-    fn statement(&mut self, stmt: &Stmt) -> Result<bool> {
-        match stmt {
+    fn source_line(&mut self, offset: Option<usize>) {
+        let line = offset.and_then(|pos| self.class.source.as_ref()?.line(pos));
+        self.code.mark_line(line);
+    }
+    fn statement(&mut self, stmt: &Statement) -> Result<bool> {
+        self.source_line(stmt.offset);
+        match &stmt.kind {
             Stmt::Assert(condition, detail) => {
                 let scope = self.locals.len();
                 let before = self.finals.clone();
@@ -2748,7 +2808,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.code.indexed(0xb2, flag, 1);
                 let disabled = self.code.jump(0x9a, -1);
                 let mut success = self.condition_jumps(condition, true)?;
-                self.locals.truncate(scope);
+                self.truncate_locals(scope);
                 let arg = if let Some(detail) = detail {
                     let ty = self.expr(detail)?;
                     if ty == Type::Void {
@@ -3037,7 +3097,7 @@ impl<'a, 'p> Context<'a, 'p> {
                         .checked_expr(condition, &Type::Boolean)?;
                 }
                 if !self.breaks.last().unwrap().exits.is_empty() {
-                    self.locals.truncate(scope);
+                    self.truncate_locals(scope);
                 }
                 self.conditional = before;
                 return self.finish_break_target(falls);
@@ -3069,7 +3129,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     self.code.patch_jump(back, head)?;
                 }
                 self.conditional = before;
-                self.locals.truncate(scope);
+                self.truncate_locals(scope);
                 let falls = !end.is_empty();
                 self.land_all(end)?;
                 if falls {
@@ -3084,12 +3144,20 @@ impl<'a, 'p> Context<'a, 'p> {
                 let otherwise = self.condition_jumps(condition, reverse)?;
                 let before = self.finals.clone();
                 let yes_continues = self.block(yes)?;
+                self.code.close_locals(scope);
                 let bindings = self.locals.split_off(scope);
                 let yes_finals = std::mem::replace(&mut self.finals, before);
                 let end = (yes_continues && !no.is_empty()).then(|| self.code.jump(0xa7, 0));
                 self.land_all(otherwise)?;
                 let no_continues = self.block(no)?;
                 if yes_continues && !no_continues {
+                    let mut slot = self.local_slots();
+                    for (i, (name, ty)) in bindings.iter().enumerate() {
+                        if self.classes.debug.vars {
+                            self.code.start_local(scope + i + 1, slot, name, ty);
+                        }
+                        slot += ty.width() as usize;
+                    }
                     self.locals.extend(bindings);
                 }
                 if yes_continues {

@@ -33,6 +33,7 @@ impl Anonymous {
             )
             .collect();
         Method {
+            source_span: None,
             name: "<init>".into(),
             params,
             ret: Type::Void,

@@ -12,6 +12,8 @@ Programmet skriver `18` og `5` på hver sin linje. `Main` oppretter en `Worker` 
 
 Med `JAVA_HOME` satt velger `--release 17` til `--release 21` klassefilversjon og JDK-API. For eldre utgaver leser ravac API-signaturene fra JDK-ens `lib/ct.sym`.
 
+Ravac inkluderer kildefilnavn og linjenumre som standard. Bruk `-g` for lokale variabler og generiske signaturer, `-g:vars,lines,source` for å velge opplysninger, eller `-g:none` for å slå dem av.
+
 Bruk `-parameters` når rammeverk leser parameternavn via refleksjon.
 
 ## Språkstøtte

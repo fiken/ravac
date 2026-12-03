@@ -143,6 +143,7 @@ impl<'a> Context<'a, '_> {
                         .map(|(i, ty)| (format!("arg{i}"), ty)),
                 );
                 let bridge = Method {
+                    source_span: None,
                     name: format!("-access-{index}"),
                     flags: PRIVATE | STATIC | 0x1000,
                     params,

@@ -1,0 +1,216 @@
+use super::{Code, Pool, Result, attribute, count, u2};
+use crate::syntax::{Class, Method, STATIC, Type};
+
+#[derive(Clone, Copy)]
+pub(crate) struct DebugOptions {
+    pub source: bool,
+    pub lines: bool,
+    pub vars: bool,
+}
+
+impl Default for DebugOptions {
+    fn default() -> Self {
+        Self {
+            source: true,
+            lines: true,
+            vars: false,
+        }
+    }
+}
+
+impl DebugOptions {
+    pub fn parse(arg: &str) -> Option<Self> {
+        let mut options = Self {
+            source: false,
+            lines: false,
+            vars: false,
+        };
+        match arg {
+            "-g" => {
+                return Some(Self {
+                    vars: true,
+                    ..Self::default()
+                });
+            }
+            "-g:none" => return Some(options),
+            _ => {}
+        }
+        for part in arg.strip_prefix("-g:")?.split(',') {
+            match part {
+                "lines" => options.lines = true,
+                "source" => options.source = true,
+                "vars" => options.vars = true,
+                _ => return None,
+            }
+        }
+        Some(options)
+    }
+}
+
+#[derive(Default)]
+pub(super) struct DebugTables {
+    lines: Vec<(usize, u16)>,
+    locals: Vec<LocalRange>,
+    open: Vec<(usize, LocalRange)>,
+}
+
+struct LocalRange {
+    start: usize,
+    end: usize,
+    slot: usize,
+    name: String,
+    ty: Type,
+}
+
+fn source_name(name: &str) -> bool {
+    !name.is_empty() && !name.starts_with('<') && !name.starts_with("-capture-")
+}
+
+impl Code {
+    pub(super) fn parameter_ranges(&mut self, class: &Class, method: &Method) {
+        let mut slot = 0;
+        if method.flags & STATIC == 0 {
+            self.local_range(0, slot, "this", &class.declaration_type());
+            slot += 1;
+        }
+        if method.flags & 0x0040 != 0 {
+            return;
+        }
+        if method.name == "<init>"
+            && let Some(owner) = class.outer_instance()
+        {
+            self.local_range(0, slot, &class.outer_field(), &Type::Object(owner.into()));
+            slot += 1;
+        }
+        for (name, ty) in &method.params {
+            self.local_range(0, slot, name, ty);
+            slot += ty.width() as usize;
+        }
+    }
+
+    pub fn mark_line(&mut self, line: Option<u16>) {
+        let Some(line) = line else { return };
+        let pc = self.position();
+        if let Some(last) = self.debug.lines.last_mut() {
+            if last.0 == pc {
+                last.1 = line;
+                return;
+            }
+            if last.1 == line {
+                return;
+            }
+        }
+        self.debug.lines.push((pc, line));
+    }
+
+    pub fn start_local(&mut self, scope: usize, slot: usize, name: &str, ty: &Type) {
+        if !source_name(name) {
+            return;
+        }
+        if self.debug.open.iter().any(|(_, v)| v.slot == slot) {
+            return;
+        }
+        self.debug.open.push((
+            scope,
+            LocalRange {
+                start: self.position(),
+                end: 0,
+                slot,
+                name: name.into(),
+                ty: ty.clone(),
+            },
+        ));
+    }
+
+    pub fn close_locals(&mut self, scope: usize) {
+        let end = self.position();
+        for (_, mut var) in self.debug.open.extract_if(.., |(depth, _)| *depth > scope) {
+            if var.start < end {
+                var.end = end;
+                self.debug.locals.push(var);
+            }
+        }
+    }
+
+    pub fn local_range(&mut self, start: usize, slot: usize, name: &str, ty: &Type) {
+        let end = self.position();
+        if start < end && source_name(name) {
+            self.debug.locals.push(LocalRange {
+                start,
+                end,
+                slot,
+                name: name.into(),
+                ty: ty.clone(),
+            });
+        }
+    }
+}
+
+impl DebugTables {
+    pub(super) fn append(&mut self, other: Self, base: usize) {
+        self.lines
+            .extend(other.lines.into_iter().map(|(pc, line)| (base + pc, line)));
+        self.open
+            .extend(other.open.into_iter().map(|(depth, mut var)| {
+                var.start += base;
+                (depth, var)
+            }));
+        self.locals.extend(other.locals.into_iter().map(|mut var| {
+            var.start += base;
+            var.end += base;
+            var
+        }));
+    }
+
+    pub(super) fn encode(mut self, len: usize, pool: &mut Pool) -> Result<(usize, Vec<u8>)> {
+        let mut out = Vec::new();
+        let mut n = 0;
+        self.lines.retain(|&(pc, _)| pc < len);
+        if !self.lines.is_empty() {
+            let mut table = Vec::new();
+            count(&mut table, self.lines.len())?;
+            for (pc, line) in self.lines {
+                count(&mut table, pc)?;
+                u2(&mut table, line);
+            }
+            attribute(&mut out, pool.utf("LineNumberTable"), table)?;
+            n += 1;
+        }
+        if self.locals.is_empty() {
+            return Ok((n, out));
+        }
+        for generic in [false, true] {
+            let mut table = vec![0, 0];
+            let mut entries = 0u16;
+            for var in &self.locals {
+                let desc = var.ty.descriptor();
+                let ty = if generic {
+                    let sig = var.ty.signature();
+                    if sig == desc {
+                        continue;
+                    }
+                    sig
+                } else {
+                    desc
+                };
+                count(&mut table, var.start)?;
+                count(&mut table, var.end - var.start)?;
+                u2(&mut table, pool.utf(&var.name));
+                u2(&mut table, pool.utf(&ty));
+                count(&mut table, var.slot)?;
+                entries = entries.checked_add(1).ok_or("too many debug locals")?;
+            }
+            if entries != 0 {
+                table[..2].copy_from_slice(&entries.to_be_bytes());
+                let name = if generic {
+                    "LocalVariableTypeTable"
+                } else {
+                    "LocalVariableTable"
+                };
+                attribute(&mut out, pool.utf(name), table)?;
+                n += 1;
+            }
+        }
+        Ok((n, out))
+    }
+}

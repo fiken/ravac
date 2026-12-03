@@ -91,7 +91,7 @@ pub(super) fn parameter_annotations(components: &[RecordComponent]) -> Vec<Vec<A
     components.iter().map(|c| c.annotations.clone()).collect()
 }
 
-pub(super) fn assignments(params: &[(String, Type)]) -> Vec<Stmt> {
+pub(super) fn assignments(params: &[(String, Type)]) -> Vec<Statement> {
     params
         .iter()
         .map(|(name, _)| {
@@ -99,6 +99,7 @@ pub(super) fn assignments(params: &[(String, Type)]) -> Vec<Stmt> {
                 Expr::Field(Box::new(Expr::This), name.clone()),
                 LocatedExpr::synthetic(Expr::Name(name.clone())),
             )
+            .into()
         })
         .collect()
 }
@@ -109,9 +110,10 @@ fn add_method<'a>(
     flags: u16,
     params: Vec<(String, Type)>,
     ret: Type,
-    body: Vec<Stmt>,
+    body: Vec<Statement>,
 ) -> Option<&'a mut Method> {
     let mut method = Method {
+        source_span: None,
         name: name.into(),
         flags,
         params,
@@ -168,10 +170,13 @@ pub(super) fn lower(class: &mut Class) -> Result<()> {
             PUBLIC,
             vec![],
             ty.clone(),
-            vec![Stmt::Return(Some(LocatedExpr::synthetic(Expr::Field(
-                Box::new(Expr::This),
-                name.clone(),
-            ))))],
+            vec![
+                Stmt::Return(Some(LocatedExpr::synthetic(Expr::Field(
+                    Box::new(Expr::This),
+                    name.clone(),
+                ))))
+                .into(),
+            ],
         ) {
             accessor.annotations = annotations.clone();
         }
@@ -214,7 +219,7 @@ pub(super) fn lower(class: &mut Class) -> Result<()> {
             PUBLIC | FINAL,
             params,
             ret,
-            vec![Stmt::RecordObjectMethod],
+            vec![Stmt::RecordObjectMethod.into()],
         );
     }
     Ok(())

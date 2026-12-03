@@ -305,7 +305,7 @@ impl Context<'_, '_> {
                         }
                     }
                     if group.labels.len() > 1 {
-                        self.locals.truncate(scope);
+                        self.truncate_locals(scope);
                     }
                     if let Some(guard) = &group.guard {
                         if label_index + 1 == group.labels.len() {
@@ -461,7 +461,7 @@ impl Context<'_, '_> {
         self.locals
             .extend(arm.bindings.iter().map(|(n, t, _)| (n.clone(), t.clone())));
         self.land_all(arm.jumps)?;
-        self.locals.truncate(base);
+        self.truncate_locals(base);
         if !shared.is_empty() {
             // Dispatch placed pattern bindings immediately after the selector.
             let width: usize = shared.iter().map(|(_, t)| t.width() as usize).sum();
@@ -485,7 +485,10 @@ impl Context<'_, '_> {
             self.locals.extend(shared);
         }
         for (name, ty, readonly) in arm.bindings {
-            self.declare(&name, &ty)?;
+            let slot = self.declare(&name, &ty)?;
+            if self.classes.debug.vars {
+                self.code.start_local(self.locals.len(), slot, &name, &ty);
+            }
             if readonly {
                 self.final_local_depth
                     .insert(name.clone(), self.loops.len());
@@ -547,15 +550,15 @@ impl Context<'_, '_> {
             self.enter_case(scope + 1, arm, falls)?;
             if group.arrow {
                 falls = self.block(&group.body)?;
-                self.locals.truncate(previous);
+                self.truncate_locals(previous);
             } else {
                 falls = self.statements(&group.body)?;
                 let mut keep = previous;
-                for stmt in group.body.iter().flat_map(|stmt| match stmt {
+                for stmt in group.body.iter().flat_map(|stmt| match &stmt.kind {
                     Stmt::Locals(items) => items.as_slice(),
-                    other => std::slice::from_ref(other),
+                    _ => std::slice::from_ref(stmt),
                 }) {
-                    if let Stmt::Local(local, init) = stmt {
+                    if let Stmt::Local(local, init) = &stmt.kind {
                         direct.unassigned.insert(local.name.clone());
                         if init.is_some() {
                             direct.local_writes.insert(local.name.clone());
@@ -571,7 +574,7 @@ impl Context<'_, '_> {
                         keep = index + 1;
                     }
                 }
-                self.locals.truncate(keep);
+                self.truncate_locals(keep);
             }
             if falls && group.arrow {
                 if expression {
@@ -589,7 +592,7 @@ impl Context<'_, '_> {
             merge_state(&mut joined, &self.finals);
         }
         self.close_local_annotations(scope + 1)?;
-        self.locals.truncate(scope + 1);
+        self.truncate_locals(scope + 1);
         if let Some(edge) = dispatch.unmatched {
             if expression || dispatch.enhanced {
                 if falls {
@@ -622,7 +625,7 @@ impl Context<'_, '_> {
             }
         }
         self.conditional = before;
-        self.locals.truncate(scope);
+        self.truncate_locals(scope);
         if expression {
             let target = self.yields.pop().unwrap();
             let result = switch_result(self.classes, &target.exits)?;

@@ -19,7 +19,7 @@ impl Context<'_, '_> {
         let (misses, _) = self.record_case(value, ty, patterns)?;
         if when_true {
             let yes = self.code.jump(0xa7, 0);
-            self.locals.truncate(scope);
+            self.truncate_locals(scope);
             self.land_all(misses)?;
             Ok(vec![yes])
         } else {

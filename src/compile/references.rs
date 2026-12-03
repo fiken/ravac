@@ -10,6 +10,7 @@ fn descriptor(params: &[Type], result: &Type) -> String {
 
 fn lambda_method(name: String, is_static: bool, ret: Type, sam: &Method) -> Method {
     Method {
+        source_span: None,
         name,
         flags: PRIVATE | 0x1000 | if is_static { STATIC } else { 0 },
         ret,
@@ -89,6 +90,23 @@ impl<'a> Context<'a, '_> {
         Ok((sam, params, result))
     }
 
+    fn lambda_needs_receiver(&self, lambda: &Lambda) -> Result<bool> {
+        if lambda.names.contains("this") {
+            return Ok(true);
+        }
+        for name in &lambda.names {
+            if !lambda.params.contains(name)
+                && self.slot(name).is_none()
+                && self
+                    .lexical_field(name)?
+                    .is_some_and(|f| f.field.flags & STATIC == 0)
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     pub(super) fn lambda(&mut self, lambda: &Lambda, target: &Type) -> Result<()> {
         let ground = generics::explicit_lambda_target(self, target, &lambda.explicit_types);
         let target = ground.as_ref().unwrap_or(target);
@@ -108,7 +126,9 @@ impl<'a> Context<'a, '_> {
         {
             return Err("lambda parameter shadows a local variable".into());
         }
-        let is_static = self.before_super || self.method.flags & STATIC != 0;
+        let is_static = self.before_super
+            || self.method.flags & STATIC != 0
+            || !self.lambda_needs_receiver(lambda)?;
         let mut captures = vec![];
         let mut method_params = vec![];
         if !is_static {
@@ -166,6 +186,7 @@ impl<'a> Context<'a, '_> {
         inner
             .forbidden_locals
             .extend(self.forbidden_locals.iter().cloned());
+        inner.source_line(Some(lambda.body_offset));
         match &lambda.body {
             LambdaBody::Value(expr) => {
                 if result == Type::Void {
@@ -192,7 +213,7 @@ impl<'a> Context<'a, '_> {
                 inner.emit_return()?;
             }
             LambdaBody::Block(stmts) => {
-                if inner.block(stmts)? {
+                if inner.statements(stmts)? {
                     if result != Type::Void {
                         return Err("lambda can finish without returning a value".into());
                     }
@@ -431,9 +452,13 @@ impl<'a> Context<'a, '_> {
     pub(super) fn probe_return(&mut self, expr: &Expr) -> Result<Type> {
         let start = self.inferred_returns.as_ref().unwrap().len();
         let value = match expr {
-            Expr::Conditional(condition, yes, no) => {
-                self.conditional_value(condition, yes, no, ConditionalContext::ReturnEvidence)?
-            }
+            Expr::Conditional(condition, yes, no, offsets) => self.conditional_value(
+                condition,
+                yes,
+                no,
+                Some(offsets),
+                ConditionalContext::ReturnEvidence,
+            )?,
             Expr::Switch(switch) => self.switch_value(switch, YieldContext::ReturnEvidence)?,
             _ => self.invocation_expr(expr, CallContext::Evidence)?,
         };
@@ -604,6 +629,7 @@ impl<'a> Context<'a, '_> {
         }
         check_type(array, self.classes)?;
         let method = Method {
+            source_span: None,
             name: self.pool.lambda_name(self.class),
             flags: PRIVATE | STATIC | 0x1000,
             params: vec![("length".into(), Type::Int)],

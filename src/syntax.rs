@@ -328,8 +328,9 @@ pub struct HierarchySites {
 }
 
 pub struct Class {
+    pub source: Option<std::rc::Rc<unicode::SourceInfo>>,
     pub hierarchy_sites: Option<Box<HierarchySites>>,
-    pub initializer_blocks: Vec<(usize, Vec<Stmt>)>,
+    pub initializer_blocks: Vec<(usize, Vec<Statement>)>,
     pub protected_calls: std::cell::RefCell<Vec<ProtectedCall>>,
     pub local: Option<LocalClass>,
     pub sealing: Sealing,
@@ -623,6 +624,7 @@ pub struct Field {
 }
 
 pub struct Method {
+    pub source_span: Option<(usize, usize)>,
     pub parameter_annotations: Vec<Vec<Annotation>>,
     pub annotations: Vec<Annotation>,
     pub overrides: bool,
@@ -633,7 +635,7 @@ pub struct Method {
     pub params: Vec<(String, Type)>,
     pub final_params: HashSet<String>,
     pub ret: Type,
-    pub body: Vec<Stmt>,
+    pub body: Vec<Statement>,
 }
 
 impl Method {
@@ -657,7 +659,7 @@ pub struct Catch {
     pub alternatives: Vec<String>,
     pub readonly: bool,
     pub name: String,
-    pub body: Vec<Stmt>,
+    pub body: Vec<Statement>,
 }
 
 pub enum CaseLabel {
@@ -674,7 +676,7 @@ pub struct Switch {
 pub struct SwitchGroup {
     pub labels: Vec<CaseLabel>,
     pub guard: Option<Expr>,
-    pub body: Vec<Stmt>,
+    pub body: Vec<Statement>,
     pub arrow: bool,
 }
 
@@ -697,23 +699,43 @@ impl LocatedExpr {
     }
 }
 
+pub struct Statement {
+    pub offset: Option<usize>,
+    pub kind: Stmt,
+}
+
+impl Stmt {
+    fn at(self, offset: usize) -> Statement {
+        Statement {
+            offset: Some(offset),
+            kind: self,
+        }
+    }
+}
+
+impl From<Stmt> for Statement {
+    fn from(kind: Stmt) -> Self {
+        Self { offset: None, kind }
+    }
+}
+
 pub enum Stmt {
     Assert(Expr, Option<Expr>),
-    Synchronized(Expr, Vec<Stmt>),
+    Synchronized(Expr, Vec<Statement>),
     Switch(Switch),
     Yield(Expr),
-    Try(Vec<Stmt>, Vec<Catch>),
-    Finally(Vec<Stmt>, Vec<Stmt>),
-    Resource(Option<LocalDecl>, Expr, Vec<Stmt>),
+    Try(Vec<Statement>, Vec<Catch>),
+    Finally(Vec<Statement>, Vec<Statement>),
+    Resource(Option<LocalDecl>, Expr, Vec<Statement>),
     Super(Vec<Expr>),
     This(Vec<Expr>),
     EnumArray(String, Vec<String>),
     EnumValues(String),
     EnumValueOf,
     RecordObjectMethod,
-    ForEach(LocalDecl, Expr, Vec<Stmt>),
+    ForEach(LocalDecl, Expr, Vec<Statement>),
     Throw(Expr),
-    Labeled(String, bool, Vec<Stmt>),
+    Labeled(String, bool, Vec<Statement>),
     Break(Option<String>),
     Local(LocalDecl, Option<LocatedExpr>),
     Continue(Option<String>),
@@ -721,19 +743,20 @@ pub enum Stmt {
     Eval(Expr),
     InitStatic(String, LocatedExpr),
     Return(Option<LocatedExpr>),
-    Loop(Option<Expr>, Vec<Stmt>, Vec<Stmt>),
-    DoWhile(Vec<Stmt>, Expr),
-    Locals(Vec<Stmt>),
-    If(Expr, Vec<Stmt>, Vec<Stmt>),
-    Block(Vec<Stmt>),
+    Loop(Option<Expr>, Vec<Statement>, Vec<Statement>),
+    DoWhile(Vec<Statement>, Expr),
+    Locals(Vec<Statement>),
+    If(Expr, Vec<Statement>, Vec<Statement>),
+    Block(Vec<Statement>),
 }
 
 pub enum LambdaBody {
     Value(Box<Expr>),
-    Block(Vec<Stmt>),
+    Block(Vec<Statement>),
 }
 
 pub struct Lambda {
+    pub body_offset: usize,
     pub parameter_annotations: Vec<Vec<Annotation>>,
     pub explicit_types: Vec<Type>,
     pub params: Vec<String>,
@@ -813,7 +836,7 @@ pub enum Expr {
     MemberNew(Box<Expr>, String, Option<Vec<Type>>, Vec<Expr>),
     MethodReference(Box<Expr>, String),
     ArrayConstructor(Type),
-    Conditional(Box<Expr>, Box<Expr>, Box<Expr>),
+    Conditional(Box<Expr>, Box<Expr>, Box<Expr>, [usize; 3]),
     InstanceOf(Box<Expr>, Type, Option<String>),
     RecordPattern(Box<Expr>, Type, Vec<ComponentPattern>),
     Increment(Box<Expr>, bool, bool),
@@ -1409,6 +1432,7 @@ impl<'a> Parser<'a> {
         ) {
             let owner = self.type_name()?;
             self.pos += 2;
+            self.variable_use("this");
             return Ok(Some(Expr::Super(Some(owner))));
         }
         let mut end = name_end;
@@ -1580,6 +1604,7 @@ impl<'a> Parser<'a> {
                 return Err("invalid package declaration".into());
             }
             return Ok(vec![Class {
+                source: None,
                 hierarchy_sites: None,
                 initializer_blocks: vec![],
                 protected_calls: Default::default(),
@@ -1766,6 +1791,7 @@ impl<'a> Parser<'a> {
         }
         self.header_errors[header_start..].rotate_left(bound_errors);
         Ok(Class {
+            source: None,
             hierarchy_sites: Some(Box::new(sites)),
             initializer_blocks: vec![],
             protected_calls: Default::default(),
@@ -1880,7 +1906,7 @@ impl<'a> Parser<'a> {
                 && matches!(sealing, Sealing::Open)
             {
                 if flags == STATIC {
-                    static_init.push(Stmt::Block(self.block()?));
+                    static_init.push(Stmt::Block(self.block()?).into());
                 } else if class.components.is_some() {
                     return Err("record cannot declare an instance initializer".into());
                 } else {
@@ -1991,7 +2017,7 @@ impl<'a> Parser<'a> {
                         if flags & STATIC == 0 {
                             initializer = Some(expr);
                         } else {
-                            static_init.push(Stmt::InitStatic(name.clone(), expr));
+                            static_init.push(Stmt::InitStatic(name.clone(), expr).at(name_offset));
                         }
                     }
                     if !fields.insert(name.clone()) {
@@ -2127,6 +2153,7 @@ impl<'a> Parser<'a> {
                 def.elements
                     .insert(name.clone(), self.annotation_element(&ty, name_offset)?);
             }
+            let body_start = self.words[self.pos].0;
             let mut body = if flags & ABSTRACT != 0 {
                 if class.flags & ABSTRACT == 0 || flags & (STATIC | PRIVATE | FINAL) != 0 {
                     return Err("invalid abstract method".into());
@@ -2167,6 +2194,7 @@ impl<'a> Parser<'a> {
                 || params.iter().any(|(_, t)| t.signature() != t.descriptor());
             let binary_signature = annotation_signature.or_else(|| generic.then_some(sig));
             class.methods.push(Method {
+                source_span: Some((body_start, self.words[self.pos - 1].0)),
                 parameter_annotations,
                 annotations,
                 binary_signature,
@@ -2184,6 +2212,7 @@ impl<'a> Parser<'a> {
             records::lower(&mut class)?;
         } else if !is_interface && !class.methods.iter().any(|m| m.name == "<init>") {
             class.methods.push(Method {
+                source_span: None,
                 parameter_annotations: vec![],
                 annotations: vec![],
                 binary_signature: None,
@@ -2230,7 +2259,8 @@ impl<'a> Parser<'a> {
                 Stmt::InitStatic(
                     ASSERTIONS_DISABLED.into(),
                     LocatedExpr::synthetic(Expr::Not(Box::new(enabled))),
-                ),
+                )
+                .into(),
             );
         }
         if !static_init.is_empty()
@@ -2240,6 +2270,7 @@ impl<'a> Parser<'a> {
                 .any(|f| f.flags & (STATIC | FINAL) == STATIC | FINAL)
         {
             class.methods.push(Method {
+                source_span: None,
                 parameter_annotations: vec![],
                 annotations: vec![],
                 binary_signature: None,
@@ -2257,7 +2288,7 @@ impl<'a> Parser<'a> {
         self.generic_owners.pop();
         Ok(class)
     }
-    fn block(&mut self) -> Result<Vec<Stmt>> {
+    fn block(&mut self) -> Result<Vec<Statement>> {
         self.need("{")?;
         let scope = self.imports.local_types.len();
         let mut statements = vec![];
@@ -2329,17 +2360,21 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
-    fn arm(&mut self) -> Result<Vec<Stmt>> {
+    fn arm(&mut self) -> Result<Vec<Statement>> {
         if self.peek() == "{" {
             return self.block();
         }
         let stmt = self.statement()?;
-        if matches!(stmt, Stmt::Local(..) | Stmt::Locals(..)) {
+        if matches!(stmt.kind, Stmt::Local(..) | Stmt::Locals(..)) {
             return Err("local declaration requires a block".into());
         }
         Ok(vec![stmt])
     }
-    fn statement(&mut self) -> Result<Stmt> {
+    fn statement(&mut self) -> Result<Statement> {
+        let offset = self.words[self.pos].0;
+        Ok(self.statement_kind()?.at(offset))
+    }
+    fn statement_kind(&mut self) -> Result<Stmt> {
         if identifier(self.peek()) && self.words.get(self.pos + 1).is_some_and(|t| t.1 == ":") {
             let label = self.name()?;
             self.need(":")?;
@@ -2416,7 +2451,7 @@ impl<'a> Parser<'a> {
             let has_resource = !resources.is_empty();
             let mut body = self.block()?;
             for (local, init) in resources.into_iter().rev() {
-                body = vec![Stmt::Resource(local, init, body)];
+                body = vec![Stmt::Resource(local, init, body).into()];
             }
             let mut catches = vec![];
             while self.take("catch") {
@@ -2441,7 +2476,7 @@ impl<'a> Parser<'a> {
                 });
             }
             if !catches.is_empty() {
-                body = vec![Stmt::Try(body, catches)];
+                body = vec![Stmt::Try(body, catches).into()];
             } else if !has_resource && self.peek() != "finally" {
                 return Err("try requires catch or finally".into());
             }
@@ -2464,7 +2499,7 @@ impl<'a> Parser<'a> {
                 if matches!(declaration, Stmt::ForEach(..)) {
                     return Ok(declaration);
                 }
-                scoped.push(declaration);
+                scoped.push(declaration.into());
             } else if self.peek() != ";" {
                 scoped.extend(self.statement_expressions()?);
             }
@@ -2481,7 +2516,7 @@ impl<'a> Parser<'a> {
                 self.statement_expressions()?
             };
             self.need(")")?;
-            scoped.push(Stmt::Loop(condition, self.arm()?, updates));
+            scoped.push(Stmt::Loop(condition, self.arm()?, updates).into());
             return Ok(Stmt::Block(scoped));
         }
         if self.take("do") {
@@ -2605,7 +2640,7 @@ impl<'a> Parser<'a> {
                 self.need("=")?;
                 return Ok(Stmt::Local(local, Some(self.located_expr()?)));
             };
-            locals.push(Stmt::Local(local, init));
+            locals.push(Stmt::Local(local, init).into());
             if !self.take(",") {
                 return Ok(Stmt::Locals(locals));
             }
@@ -2633,10 +2668,11 @@ impl<'a> Parser<'a> {
             self.expr(0)
         }
     }
-    fn statement_expressions(&mut self) -> Result<Vec<Stmt>> {
+    fn statement_expressions(&mut self) -> Result<Vec<Statement>> {
         let mut exprs = vec![];
         loop {
-            exprs.push(Self::statement_expression(self.expr(0)?));
+            let pos = self.words[self.pos].0;
+            exprs.push(Self::statement_expression(self.expr(0)?).at(pos));
             if !self.take(",") {
                 return Ok(exprs);
             }
@@ -2734,6 +2770,7 @@ impl<'a> Parser<'a> {
         }
         self.need("->")?;
         self.lambda_names.push(HashSet::new());
+        let body_offset = self.words[self.pos].0;
         let body = if self.peek() == "{" {
             LambdaBody::Block(self.block()?)
         } else {
@@ -2741,6 +2778,7 @@ impl<'a> Parser<'a> {
         };
         let names = self.lambda_names.pop().unwrap();
         Ok(Expr::Lambda(Lambda {
+            body_offset,
             parameter_annotations,
             explicit_types,
             params,
@@ -2783,6 +2821,7 @@ impl<'a> Parser<'a> {
     }
 
     fn expr_at(&mut self, min: u8, offset: &mut usize) -> Result<Expr> {
+        let start = self.words[self.pos].0;
         *offset = self.words[self.pos].0;
         if min == 0 && self.lambda_head() {
             return self.lambda();
@@ -2860,6 +2899,7 @@ impl<'a> Parser<'a> {
         } else if self.take("null") {
             Expr::Null
         } else if self.take("new") {
+            self.variable_use("this");
             let mut annotations = self.type_annotations(TypeTarget::New)?;
             let end = self.end_of_name();
             let simple = end == self.pos + 1;
@@ -2930,6 +2970,7 @@ impl<'a> Parser<'a> {
                         sites.parent = Some(site);
                     }
                     let class = Class {
+                        source: None,
                         hierarchy_sites: Some(Box::new(sites)),
                         initializer_blocks: vec![],
                         protected_calls: Default::default(),
@@ -2979,8 +3020,10 @@ impl<'a> Parser<'a> {
             }
             expr
         } else if self.take("super") {
+            self.variable_use("this");
             Expr::Super(None)
         } else if self.take("this") {
+            self.variable_use("this");
             Expr::This
         } else if self
             .peek()
@@ -2996,6 +3039,7 @@ impl<'a> Parser<'a> {
             let name = self.name()?;
             if self.peek() == "(" {
                 *offset = self.words[self.pos].0;
+                self.variable_use("this");
                 Expr::Call(None, name, self.args()?, None)
             } else {
                 self.variable_use(&name);
@@ -3044,6 +3088,7 @@ impl<'a> Parser<'a> {
                 let (Expr::Name(name) | Expr::LocalQualifier(name, _)) = expr else {
                     return Err("expected an enclosing type name before .this".into());
                 };
+                self.variable_use("this");
                 expr = Expr::EnclosingThis(self.qualified(&name)?);
                 continue;
             }
@@ -3062,6 +3107,7 @@ impl<'a> Parser<'a> {
         }
         if self.take("::") {
             let name = if self.take("new") {
+                self.variable_use("this");
                 "<init>".into()
             } else {
                 self.name()?
@@ -3127,9 +3173,16 @@ impl<'a> Parser<'a> {
         }
         if min == 0 && self.take("?") {
             *offset = self.words[self.pos - 1].0;
+            let yes_start = self.words[self.pos].0;
             let yes = self.expr(0)?;
             self.need(":")?;
-            expr = Expr::Conditional(Box::new(expr), Box::new(yes), Box::new(self.expr(0)?));
+            let no_start = self.words[self.pos].0;
+            expr = Expr::Conditional(
+                Box::new(expr),
+                Box::new(yes),
+                Box::new(self.expr(0)?),
+                [start, yes_start, no_start],
+            );
         }
         if min == 0
             && let Some(op) = self

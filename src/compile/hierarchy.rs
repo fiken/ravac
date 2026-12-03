@@ -627,6 +627,7 @@ fn bridge(
     };
     code.op(op, -erased.ret.width());
     let bridge = Method {
+        source_span: None,
         name: target.name.clone(),
         flags: (target.flags & (PUBLIC | PROTECTED)) | 0x1040,
         params: erased

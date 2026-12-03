@@ -277,6 +277,7 @@ struct SourceHeader {
 
 pub struct Libraries {
     pub emit_parameters: bool,
+    pub debug: crate::classfile::DebugOptions,
     pub release: u8,
     modules: OnceCell<SystemModules>,
     system_count: usize,
@@ -293,7 +294,7 @@ impl Libraries {
         source_roots: &[PathBuf],
         prefer_source: bool,
         raw: bool,
-        emit_parameters: bool,
+        output: (bool, crate::classfile::DebugOptions),
     ) -> Result<Self> {
         let (home, release) = platform;
         let (system, signatures, descriptors) = match (home, release) {
@@ -320,7 +321,8 @@ impl Libraries {
         Ok(Self {
             system_count,
             modules,
-            emit_parameters,
+            emit_parameters: output.0,
+            debug: output.1,
             release: release.unwrap_or(21),
             missing: RefCell::new(HashSet::new()),
             loaded: FrozenMap::new(),
@@ -942,6 +944,7 @@ fn decode(bytes: &[u8], expected: &str) -> Result<Class> {
         .map(|_| class_name(r.u2()?))
         .collect::<Result<_>>()?;
     let mut class = Class {
+        source: None,
         hierarchy_sites: None,
         sealing: crate::syntax::Sealing::Open,
         initializer_blocks: vec![],
@@ -1019,6 +1022,7 @@ fn decode(bytes: &[u8], expected: &str) -> Result<Class> {
                 }
                 if let Some((params, ret)) = method_types(&descriptor) {
                     class.methods.push(Method {
+                        source_span: None,
                         parameter_annotations: vec![],
                         annotations: vec![],
                         binary_signature,

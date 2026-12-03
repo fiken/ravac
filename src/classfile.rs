@@ -1,3 +1,5 @@
+mod debug;
+pub(crate) use debug::DebugOptions;
 mod annotations;
 use crate::classpath::Classes;
 pub(crate) use annotations::AnnotationScope;
@@ -241,6 +243,7 @@ struct Handler {
 
 #[derive(Default)]
 pub struct Code {
+    debug: debug::DebugTables,
     type_annotations: [Vec<Vec<u8>>; 2],
     pub initialized_this_at: usize,
     bytes: Vec<u8>,
@@ -276,6 +279,7 @@ impl Code {
         self.max_stack = self.max_stack.max(self.depth + expression.max_stack);
         self.depth += expression.depth;
         self.max_locals = self.max_locals.max(expression.max_locals);
+        self.debug.append(expression.debug, base);
         self.bytes.extend(expression.bytes);
         Ok(())
     }
@@ -504,6 +508,7 @@ impl Code {
         count(&mut out, self.max_stack as usize)?;
         count(&mut out, self.max_locals)?;
         u4(&mut out, self.bytes.len() as u32);
+        let debug = self.debug.encode(self.bytes.len(), pool)?;
         out.extend(self.bytes);
         count(&mut out, self.handlers.len())?;
         for h in self.handlers {
@@ -513,8 +518,9 @@ impl Code {
             u2(&mut out, pool.class(&h.exception));
         }
         let (n, type_annotations) = annotations::code_type_attributes(self.type_annotations, pool)?;
-        count(&mut out, n + usize::from(!self.frames.is_empty()))?;
+        count(&mut out, debug.0 + n + usize::from(!self.frames.is_empty()))?;
         out.extend(type_annotations);
+        out.extend(debug.1);
         if !self.frames.is_empty() {
             let mut table = vec![];
             count(&mut table, self.frames.len())?;
@@ -691,7 +697,18 @@ pub fn encode(
         body.extend(data);
     }
     let synthetic = std::mem::take(&mut pool.synthetic_methods);
-    count(&mut body, methods.len() + synthetic.len())?;
+    let elide_clinit = class.methods.iter().zip(&methods).any(|(method, code)| {
+        method.name == "<clinit>"
+            && code.as_ref().is_some_and(|c| c.bytes == [0xb1])
+            && method
+                .body
+                .iter()
+                .all(|s| matches!(s.kind, crate::syntax::Stmt::InitStatic(..)))
+    });
+    count(
+        &mut body,
+        methods.len() + synthetic.len() - usize::from(elide_clinit),
+    )?;
     let (extra_methods, extra_code): (Vec<_>, Vec<_>) = synthetic.into_iter().unzip();
     for (method, code) in class
         .methods
@@ -699,6 +716,9 @@ pub fn encode(
         .chain(&extra_methods)
         .zip(methods.into_iter().chain(extra_code))
     {
+        if elide_clinit && method.name == "<clinit>" {
+            continue;
+        }
         let method = if method.name == "<init>" {
             class
                 .anonymous
@@ -770,7 +790,14 @@ pub fn encode(
                     "<ordinal>" => (pool.utf("$enum$ordinal"), 0x1000),
                     n if n.starts_with('<') => (0, 0x1000),
                     n if n.starts_with("-capture-") => (pool.utf(n), 0x1000 | crate::syntax::FINAL),
-                    n if matches!(method.body.as_slice(), [crate::syntax::Stmt::EnumValueOf]) => {
+                    n if matches!(
+                        method.body.as_slice(),
+                        [crate::syntax::Statement {
+                            kind: crate::syntax::Stmt::EnumValueOf,
+                            ..
+                        }]
+                    ) =>
+                    {
                         (pool.utf(n), 0x8000)
                     }
                     n => (
@@ -793,7 +820,11 @@ pub fn encode(
             u16::from(code.is_some()) + n + u16::from(!method.exceptions.is_empty()),
         );
         body.extend(data);
-        if let Some(code) = code {
+        if let Some(mut code) = code {
+            if classes.debug.vars {
+                code.close_locals(0);
+                code.parameter_ranges(class, method);
+            }
             attribute(&mut body, pool.utf("Code"), code.attribute(&mut pool)?)?;
         }
         if !method.exceptions.is_empty() {
@@ -816,6 +847,15 @@ pub fn encode(
         header_scope,
         classes,
     )?;
+    if let Some(file) = class.source.as_ref().and_then(|s| s.file.as_ref()) {
+        let index = pool.utf(file);
+        attribute(
+            &mut data,
+            pool.utf("SourceFile"),
+            index.to_be_bytes().to_vec(),
+        )?;
+        n += 1;
+    }
     let anonymous_signature = class
         .anonymous
         .as_ref()

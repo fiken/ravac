@@ -25,7 +25,7 @@ pub fn resolve_constants<'a>(units: &'a [Class], classes: &Classes<'_>) -> Resul
         }
         if let Some(init) = class.methods.iter().find(|m| m.name == "<clinit>") {
             for stmt in &init.body {
-                if let Stmt::InitStatic(name, expr) = stmt {
+                if let Stmt::InitStatic(name, expr) = &stmt.kind {
                     let field = class.fields.iter().find(|f| &f.name == name).unwrap();
                     consider(init, field, &expr.expr);
                 }
@@ -119,11 +119,11 @@ impl Context<'_, '_> {
                 .indexed(0x13, self.pool.string(&format!("{l}{r}")), 1);
             return Ok(string);
         }
-        let left = if let Expr::Conditional(c, yes, no) = left
+        let left = if let Expr::Conditional(c, yes, no, offsets) = left
             && (matches!(right, Expr::String(_))
                 || self.type_probe(&mut Pool::default()).expr(right).ok() == Some(string))
         {
-            self.conditional_value(c, yes, no, ConditionalContext::StringOperand)?
+            self.conditional_value(c, yes, no, Some(offsets), ConditionalContext::StringOperand)?
         } else {
             self.expr(left)?
         };
@@ -136,9 +136,13 @@ impl Context<'_, '_> {
             self.start_string(&left)?;
             let builder = Type::Object(BUILDER.into());
             let rhs = self.with_saved_operand(&builder, |ctx| match right {
-                Expr::Conditional(c, yes, no) => {
-                    ctx.conditional_value(c, yes, no, ConditionalContext::StringOperand)
-                }
+                Expr::Conditional(c, yes, no, offsets) => ctx.conditional_value(
+                    c,
+                    yes,
+                    no,
+                    Some(offsets),
+                    ConditionalContext::StringOperand,
+                ),
                 other => ctx.expr(other),
             })?;
             (builder, rhs)
