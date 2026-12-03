@@ -8954,3 +8954,61 @@ fn multidimensional_array_annotations_and_errors_match_javac() {
         );
     }
 }
+
+#[test]
+fn rawtypes_diagnostics_and_erased_method_references_match_javac() {
+    let w = Workspace::new("rawtypes");
+    fs::write(
+        w.0.join("Main.java"),
+        r#"package demo;
+import java.util.*;
+public class Main {
+    interface Append<T> { void add(List<T> list, T value); }
+    @SuppressWarnings("rawtypes") List quiet;
+    Class<List> token;
+    Class<Class<List>> nested;
+    public static void main(String[] args) {
+        Append<String> typed = List::add;
+        Append raw = List::add;
+        List<String> values = new ArrayList<>();
+        typed.add(values, "first");
+        raw.add(values, "second");
+        System.out.println(values);
+    }
+}"#,
+    )
+    .unwrap();
+    for fail in [false, true] {
+        let mut outputs = Vec::new();
+        for (id, mut compiler) in [
+            ("reference", jdk("javac")),
+            ("ravac", Command::new(env!("CARGO_BIN_EXE_ravac"))),
+        ] {
+            let out = w.0.join(format!("{id}-{fail}"));
+            fs::create_dir(&out).unwrap();
+            compiler.args(["--release", "21", "-XDrawDiagnostics", "-Xlint:rawtypes"]);
+            if fail {
+                compiler.arg("-Werror");
+            }
+            let result = compiler
+                .current_dir(&w.0)
+                .arg("-d")
+                .arg(&out)
+                .arg("Main.java")
+                .output()
+                .unwrap();
+            assert_eq!(
+                result.status.success(),
+                !fail,
+                "{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+            assert_eq!(out.join("demo/Main.class").exists(), !fail);
+            if !fail {
+                assert_eq!(execute(&out).stdout, b"[first, second]\n");
+            }
+            outputs.push(String::from_utf8(result.stderr).unwrap());
+        }
+        assert_eq!(outputs[0], outputs[1]);
+    }
+}

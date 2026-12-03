@@ -28,11 +28,13 @@ impl Parser<'_> {
                             || matches!(self.words[self.end_of_name()].1, "_" | "<" | "("))
                     {
                         self.require_java21("pattern.switch", self.pos);
+                        let type_start = self.pos;
                         let ty = self.ty()?;
                         let pattern = if self.take("(") {
                             self.require_java21("deconstruction.patterns", self.pos - 1);
                             ComponentPattern::Record(ty, self.component_patterns()?)
                         } else {
+                            self.raw_type_use(type_start, &ty);
                             ComponentPattern::Bind(LocalDecl {
                                 name: if self.take("_") {
                                     "_".into()

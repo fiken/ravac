@@ -196,7 +196,7 @@ impl Parser<'_> {
         target: TypeTarget,
     ) -> Result<Type> {
         let mut annotations = self.type_annotations(target)?;
-        let ty = self.declared_value_type(&mut annotations)?;
+        let ty = self.declared_value_type(&mut annotations, true)?;
         for a in &mut annotations {
             a.type_use.as_mut().unwrap().target = target;
         }
@@ -204,14 +204,18 @@ impl Parser<'_> {
         Ok(ty)
     }
 
-    fn declared_value_type(&mut self, annotations: &mut Vec<Annotation>) -> Result<Type> {
-        let leaf = self.declared_prefix(annotations)?;
+    fn declared_value_type(
+        &mut self,
+        annotations: &mut Vec<Annotation>,
+        check_raw: bool,
+    ) -> Result<Type> {
+        let leaf = self.declared_prefix_at(annotations, None, check_raw)?;
         let (dimensions, _) = self.declared_dimensions(annotations, false)?;
         Ok(self.array_type(leaf, dimensions, self.words[self.pos].0))
     }
 
     pub(super) fn declared_prefix(&mut self, annotations: &mut Vec<Annotation>) -> Result<Type> {
-        self.declared_prefix_at(annotations, None)
+        self.declared_prefix_at(annotations, None, true)
     }
 
     pub(super) fn supertype(
@@ -233,7 +237,7 @@ impl Parser<'_> {
     ) -> Result<(Type, SupertypeSite)> {
         let mut annotations = self.type_annotations(target)?;
         let mut site = SupertypeSite::default();
-        let ty = self.declared_prefix_at(&mut annotations, Some(&mut site))?;
+        let ty = self.declared_prefix_at(&mut annotations, Some(&mut site), true)?;
         for annotation in &mut annotations {
             annotation.type_use.as_mut().unwrap().target = target;
         }
@@ -241,10 +245,11 @@ impl Parser<'_> {
         Ok((ty, site))
     }
 
-    fn declared_prefix_at(
+    pub(super) fn declared_prefix_at(
         &mut self,
         annotations: &mut Vec<Annotation>,
         mut site: Option<&mut SupertypeSite>,
+        check_raw: bool,
     ) -> Result<Type> {
         let start = self.pos;
         let end = self.end_of_name();
@@ -253,7 +258,7 @@ impl Parser<'_> {
             if let Some(site) = site.as_deref_mut() {
                 site.application = Some(self.words[self.pos - 1].0);
             }
-            self.declared_arguments(annotations)?
+            self.declared_arguments(annotations, base == "Ljava/lang/Class;")?
         } else {
             vec![]
         };
@@ -273,7 +278,35 @@ impl Parser<'_> {
             let owner = Type::Object(self.qualified(&prefix)?);
             value = self.member_of(&owner, value)?;
         }
-        self.member_type_suffix(value, annotations, site)
+        let ty = self.member_type_suffix(value, annotations, site)?;
+        if check_raw {
+            self.raw_type_use(start, &ty);
+        }
+        Ok(ty)
+    }
+
+    pub(super) fn raw_type_use(&mut self, start: usize, ty: &Type) {
+        if !self.warnings.rawtypes {
+            return;
+        }
+        let mut leaf = ty;
+        while let Type::Array(t) = leaf {
+            leaf = t;
+        }
+        let Type::Object(name) = leaf else { return };
+        let mut end = self.pos;
+        while end > start && matches!(self.words[end - 1].1, "[" | "]") {
+            end -= 1;
+        }
+        let site = if end >= start + 3 && self.words[end - 2].1 == "." {
+            end - 2
+        } else {
+            start
+        };
+        self.warnings.events.push(crate::lint::Warning {
+            offset: self.words[site].0,
+            kind: crate::lint::WarningKind::RawType(name.clone()),
+        });
     }
 
     pub(super) fn member_type_suffix(
@@ -310,7 +343,7 @@ impl Parser<'_> {
                 if let Some(site) = site.as_deref_mut() {
                     site.application = Some(self.words[self.pos - 1].0);
                 }
-                Type::Parameterized(binary, self.declared_arguments(annotations)?)
+                Type::Parameterized(binary, self.declared_arguments(annotations, false)?)
             } else {
                 Type::Object(binary)
             };
@@ -489,7 +522,19 @@ impl Parser<'_> {
         }
     }
 
-    pub(super) fn declared_arguments(&mut self, out: &mut Vec<Annotation>) -> Result<Vec<Type>> {
+    pub(super) fn declared_arguments(
+        &mut self,
+        out: &mut Vec<Annotation>,
+        class_owner: bool,
+    ) -> Result<Vec<Type>> {
+        let check_raw = !class_owner || self.raw_argument_depth > 0;
+        self.raw_argument_depth += 1;
+        let result = self.argument_list(out, check_raw);
+        self.raw_argument_depth -= 1;
+        result
+    }
+
+    fn argument_list(&mut self, out: &mut Vec<Annotation>, check_raw: bool) -> Result<Vec<Type>> {
         let mut args = vec![];
         loop {
             let mut annotations = self.type_annotations(TypeTarget::Declared)?;
@@ -509,7 +554,7 @@ impl Parser<'_> {
                     Type::Wildcard
                 }
             } else {
-                self.declared_value_type(&mut annotations)?
+                self.declared_value_type(&mut annotations, check_raw)?
             };
             if !ty.reference() {
                 return Err("generic arguments must be reference types".into());

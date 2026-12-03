@@ -27,21 +27,7 @@ impl SelectedCall<'_, '_> {
     pub(super) fn report_warnings(&self, classes: &Classes<'_>, offset: usize) {
         use crate::lint::{Warning, WarningKind};
         let method = self.method;
-        if method.raw_receiver
-            && let Some(sig) = &method.binary_signature
-            && let Some((formals, params)) = crate::signature::warning_parameters(sig)
-            && params.iter().any(|t| t.signature() != t.descriptor())
-        {
-            classes.warnings.borrow_mut().push(Warning {
-                offset,
-                kind: WarningKind::RawCall {
-                    owner: method.owner.name.clone(),
-                    name: method.name.clone(),
-                    formals,
-                    params,
-                },
-            });
-        }
+        method.report_raw_call(classes, offset);
         if self.expand
             && let Some(array) = method.params.last()
             && !array.reifiable()
@@ -64,6 +50,25 @@ impl SelectedCall<'_, '_> {
 }
 
 impl Candidate<'_> {
+    pub(super) fn report_raw_call(&self, classes: &Classes<'_>, offset: usize) {
+        use crate::lint::{Warning, WarningKind};
+        if self.raw_receiver
+            && let Some(sig) = &self.binary_signature
+            && let Some((formals, params)) = crate::signature::warning_parameters(sig)
+            && params.iter().any(|t| t.signature() != t.descriptor())
+        {
+            classes.warnings.borrow_mut().push(Warning {
+                offset,
+                kind: WarningKind::RawCall {
+                    owner: self.owner.name.clone(),
+                    name: self.name.clone(),
+                    formals,
+                    params,
+                },
+            });
+        }
+    }
+
     pub(super) fn binary_owner(&self) -> &Class {
         if self.owner.name == "java/lang/Object" && self.qualifier.flags & INTERFACE == 0 {
             self.owner

@@ -10,6 +10,7 @@ use std::path::PathBuf;
 #[derive(Default)]
 pub(crate) struct Lint {
     pub unchecked: bool,
+    pub rawtypes: bool,
     pub strictfp: Option<bool>,
     pub werror: bool,
     pub warning_count: usize,
@@ -22,6 +23,7 @@ pub(crate) struct Warning {
 
 pub(crate) enum WarningKind {
     Strictfp,
+    RawType(String),
     Cast(Type, Type),
     Assignment(Type, Type),
     Varargs(Type),
@@ -36,11 +38,19 @@ pub(crate) enum WarningKind {
 
 #[derive(Default)]
 pub(crate) struct SourceWarnings {
+    pub rawtypes: bool,
     pub events: Vec<Warning>,
     suppressed: Vec<(Range<usize>, Category)>,
 }
 
 impl SourceWarnings {
+    pub fn new(rawtypes: bool) -> Self {
+        Self {
+            rawtypes,
+            ..Self::default()
+        }
+    }
+
     pub fn scope(&mut self, annotations: &[Annotation], span: Range<usize>) {
         for a in annotations
             .iter()
@@ -58,6 +68,7 @@ impl SourceWarnings {
                 let category = match key.as_str() {
                     "unchecked" => Category::Unchecked,
                     "strictfp" => Category::Strictfp,
+                    "rawtypes" => Category::Rawtypes,
                     _ => return,
                 };
                 self.suppressed.push((span.clone(), category));
@@ -74,30 +85,77 @@ impl SourceWarnings {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Category {
+    Rawtypes,
     Unchecked,
     Strictfp,
 }
 
 impl WarningKind {
-    fn message(&self, classes: &Classes<'_>, raw: bool) -> String {
+    fn message(&self, classes: &Classes<'_>, raw: bool) -> Option<String> {
         let mut printer = TypePrinter::new(classes);
         let (source, target, key, label) = match self {
+            Self::RawType(name) => {
+                let mut class = classes.find(name).ok()??;
+                let mut parts = Vec::new();
+                let mut generic = false;
+                loop {
+                    let outer = class.outer_instance();
+                    let mut part = if outer.is_some() {
+                        class.member_name.clone()?
+                    } else {
+                        classes.qualified_name(&class.name)
+                    };
+                    if let Some((params, _)) = class
+                        .signature
+                        .as_deref()
+                        .and_then(crate::signature::formals)
+                        && !params.is_empty()
+                    {
+                        generic = true;
+                        part.push('<');
+                        part.push_str(
+                            &params
+                                .into_iter()
+                                .map(|(name, _)| name)
+                                .collect::<Vec<_>>()
+                                .join(","),
+                        );
+                        part.push('>');
+                    }
+                    parts.push(part);
+                    let Some(outer) = outer else { break };
+                    class = classes.find(outer).ok()??;
+                }
+                if !generic {
+                    return None;
+                }
+                parts.reverse();
+                let declaration = parts.join(".");
+                let name = classes.qualified_name(name);
+                return Some(if raw {
+                    format!("compiler.warn.raw.class.use: {name}, {declaration}")
+                } else {
+                    format!(
+                        "warning: [rawtypes] found raw type: {name} (missing type arguments for {declaration})"
+                    )
+                });
+            }
             Self::Strictfp => {
-                return if raw {
+                return Some(if raw {
                     "compiler.warn.strictfp".into()
                 } else {
                     "warning: [strictfp] as of release 17, all floating-point expressions are evaluated strictly and 'strictfp' is not required".into()
-                };
+                });
             }
             Self::Array(ty) => {
                 let ty = printer.print(ty);
-                return if raw {
+                return Some(if raw {
                     format!("compiler.warn.unchecked.generic.array.creation: {ty}")
                 } else {
                     format!(
                         "warning: unchecked generic array creation for varargs parameter of type {ty}"
                     )
-                };
+                });
             }
             Self::RawCall {
                 name,
@@ -111,7 +169,7 @@ impl WarningKind {
                     .map(|t| printer.print(t))
                     .collect::<Vec<_>>()
                     .join(",");
-                return if raw {
+                return Some(if raw {
                     format!(
                         "compiler.warn.unchecked.call.mbr.of.raw.type: {formals}{name}({params}), {owner}"
                     )
@@ -119,26 +177,26 @@ impl WarningKind {
                     format!(
                         "warning: unchecked call to {formals}{name}({params}) as a member of raw type {owner}"
                     )
-                };
+                });
             }
             Self::Varargs(ty) => {
                 let ty = printer.print(ty);
-                return if raw {
+                return Some(if raw {
                     format!("compiler.warn.unchecked.varargs.non.reifiable.type: {ty}")
                 } else {
                     format!("warning: possible heap pollution from parameterized vararg type {ty}")
-                };
+                });
             }
             Self::Cast(source, target) => (source, target, "unchecked.cast.to.type", "cast"),
             Self::Assignment(source, target) => (source, target, "unchecked.assign", "conversion"),
         };
         let from = printer.print(source);
         let to = printer.print(target);
-        if raw {
+        Some(if raw {
             format!("compiler.warn.prob.found.req: (compiler.misc.{key}), {from}, {to}")
         } else {
             format!("warning: unchecked {label} from {from} to {to}")
-        }
+        })
     }
 }
 
@@ -165,10 +223,10 @@ impl Lint {
         for (i, source) in sources.iter_mut().enumerate() {
             source.events.sort_by_key(|e| e.offset);
             for event in &source.events {
-                let category = if matches!(event.kind, WarningKind::Strictfp) {
-                    Category::Strictfp
-                } else {
-                    Category::Unchecked
+                let category = match event.kind {
+                    WarningKind::Strictfp => Category::Strictfp,
+                    WarningKind::RawType(_) => Category::Rawtypes,
+                    _ => Category::Unchecked,
                 };
                 if source
                     .suppressed
@@ -181,6 +239,7 @@ impl Lint {
                     files.insert(i);
                 }
                 if match category {
+                    Category::Rawtypes => self.rawtypes,
                     Category::Unchecked => self.unchecked,
                     Category::Strictfp => self.strictfp.unwrap_or(true),
                 } {
@@ -191,7 +250,9 @@ impl Lint {
                         path.as_os_str()
                     };
                     let (line, col) = texts[i].position(event.offset);
-                    let message = event.kind.message(classes, raw);
+                    let Some(message) = event.kind.message(classes, raw) else {
+                        continue;
+                    };
                     if seen.insert((i, event.offset, message.clone())) {
                         result.warnings.push((
                             i,
@@ -244,5 +305,4 @@ pub(crate) fn warnings_error(raw: bool) {
     } else {
         eprintln!("error: warnings found and -Werror specified");
     }
-    eprintln!("1 error");
 }

@@ -66,6 +66,18 @@ impl<'a> Context<'a, '_> {
     ) -> Result<(&'a Method, Vec<Type>, Type)> {
         let interface = self.object(target.clone())?;
         let (declaring, sam) = self.functional_method(interface)?;
+        if matches!(target, Type::Object(_))
+            && interface
+                .signature
+                .as_deref()
+                .is_some_and(|s| s.starts_with('<'))
+        {
+            return Ok((
+                sam,
+                sam.params.iter().map(|(_, ty)| ty.erased()).collect(),
+                sam.ret.erased(),
+            ));
+        }
         let ground = if let Type::Parameterized(name, args) = target {
             Type::Parameterized(
                 name.clone(),
@@ -821,6 +833,27 @@ impl<'a> Context<'a, '_> {
         let (mut method, expand) =
             self.referenced_method(base, &owner_type, name, &params, qualified, super_target)?;
         let unbound = qualified && method.flags & STATIC == 0 && name != "<init>";
+        if self.pool.emitting
+            && let Some(offset) = base.member_offset()
+        {
+            method.report_raw_call(self.classes, offset);
+            if self.classes.rawtypes
+                && unbound
+                && matches!(owner_type, Type::Object(_))
+                && matches!(
+                    generics::as_super(self.classes, &params[0], &receiver.name)?,
+                    Some(Type::Object(_))
+                )
+            {
+                self.classes
+                    .warnings
+                    .borrow_mut()
+                    .push(crate::lint::Warning {
+                        offset,
+                        kind: crate::lint::WarningKind::RawType(receiver.name.clone()),
+                    });
+            }
+        }
         let actual = &params[usize::from(unbound)..];
         if !method.fixed_parameters
             && name != "<init>"

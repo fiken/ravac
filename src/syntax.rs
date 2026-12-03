@@ -1109,6 +1109,7 @@ fn tokens(source: &str) -> Result<Vec<(usize, &str)>> {
 
 struct Parser<'a> {
     warnings: crate::lint::SourceWarnings,
+    raw_argument_depth: usize,
     release: u8,
     parameterized_context: bool,
     intersections: Vec<(usize, Vec<Type>)>,
@@ -1226,6 +1227,7 @@ impl<'a> Source<'a> {
     fn parser<'b>(&'b self, lookup: &'b Lookup<'b>, index_local: &'b dyn Fn(&Class)) -> Parser<'b> {
         Parser {
             warnings: Default::default(),
+            raw_argument_depth: 0,
             release: self.release,
             parameterized_context: false,
             intersections: vec![],
@@ -1282,6 +1284,7 @@ impl<'a> Source<'a> {
     ) -> Result<Vec<Class>> {
         let source = self.text;
         let mut parser = self.parser(lookup, index_local);
+        parser.warnings.rawtypes = warnings.rawtypes;
         let result = parser.compilation_unit();
         *intersections = parser.intersections;
         *warnings = parser.warnings;
@@ -1399,7 +1402,7 @@ impl<'a> Parser<'a> {
     }
     fn type_prefix(&mut self) -> Result<Type> {
         let mut annotations = vec![];
-        let ty = self.declared_prefix(&mut annotations)?;
+        let ty = self.declared_prefix_at(&mut annotations, None, false)?;
         if !annotations.is_empty() {
             return Err("type annotations in this expression are unsupported".into());
         }
@@ -1407,7 +1410,7 @@ impl<'a> Parser<'a> {
     }
     fn type_arguments(&mut self) -> Result<Vec<Type>> {
         let mut annotations = vec![];
-        let args = self.declared_arguments(&mut annotations)?;
+        let args = self.declared_arguments(&mut annotations, false)?;
         if !annotations.is_empty() {
             return Err("type annotations in this expression are unsupported".into());
         }
@@ -1994,6 +1997,7 @@ impl<'a> Parser<'a> {
                 continue;
             }
             self.type_variables.clone_from(&class_variables);
+            let declaration_start = self.words[self.pos].0;
             let mut annotations = vec![];
             let mut flags = 0;
             let mut default_method = false;
@@ -2189,8 +2193,10 @@ impl<'a> Parser<'a> {
                     if !fields.insert(name.clone()) {
                         return Err(format!("duplicate field '{name}'"));
                     }
-                    self.warnings
-                        .scope(&field_annotations, name_offset..self.words[self.pos].0);
+                    self.warnings.scope(
+                        &field_annotations,
+                        declaration_start..self.words[self.pos].0,
+                    );
                     class.fields.push(Field {
                         offset: Some(name_offset),
                         binary_signature: None,
@@ -2232,6 +2238,7 @@ impl<'a> Parser<'a> {
             };
             if !compact && !self.take(")") {
                 loop {
+                    let parameter_start = self.words[self.pos].0;
                     let mut modifiers = self.annotations()?;
                     let is_final = self.take("final");
                     modifiers.extend(self.annotations()?);
@@ -2245,6 +2252,8 @@ impl<'a> Parser<'a> {
                     }
                     let (after_name, _) = self.declared_dimensions(&mut positioned, false)?;
                     modifiers.extend(positioned);
+                    self.warnings
+                        .scope(&modifiers, parameter_start..self.words[self.pos].0);
                     parameter_annotations.push(modifiers);
                     if varargs && after_name != 0 {
                         return Err("array brackets after varargs parameter".into());
@@ -2382,7 +2391,7 @@ impl<'a> Parser<'a> {
                 || params.iter().any(|(_, t)| t.signature() != t.descriptor());
             let binary_signature = annotation_signature.or_else(|| generic.then_some(sig));
             self.warnings
-                .scope(&annotations, name_offset..self.words[self.pos].0);
+                .scope(&annotations, declaration_start..self.words[self.pos].0);
             if let Some(offset) = vararg_site
                 && let Some((_, Type::Array(element))) = params.last()
                 && !element.reifiable()
@@ -2828,6 +2837,7 @@ impl<'a> Parser<'a> {
         mut annotations: Vec<Annotation>,
         readonly: bool,
     ) -> Result<Option<LocalDecl>> {
+        let type_start = self.words[self.pos].0;
         let ty = if self.peek() == "var"
             && self
                 .words
@@ -2841,6 +2851,8 @@ impl<'a> Parser<'a> {
         } else {
             return Ok(None);
         };
+        self.warnings
+            .scope(&annotations, type_start..self.words[self.pos].0);
         Ok(Some(LocalDecl {
             annotations,
             name: self.binding_name()?,
@@ -3151,6 +3163,7 @@ impl<'a> Parser<'a> {
         } else if self.take("new") {
             self.variable_use("this");
             let mut annotations = self.type_annotations(TypeTarget::New)?;
+            let type_start = self.pos;
             let end = self.end_of_name();
             let simple = end == self.pos + 1;
             let class_offset = self.words[if simple { self.pos } else { end - 2 }].0;
@@ -3161,7 +3174,7 @@ impl<'a> Parser<'a> {
             }
             let diamond = angle && self.take(">");
             let arguments = if angle && !diamond {
-                self.declared_arguments(&mut annotations)?
+                self.declared_arguments(&mut annotations, base == "Ljava/lang/Class;")?
             } else {
                 vec![]
             };
@@ -3171,6 +3184,9 @@ impl<'a> Parser<'a> {
                 return Err("diamond requires a constructor invocation".into());
             }
             let ty = self.member_type_suffix(ty, &mut annotations, None)?;
+            if !diamond {
+                self.raw_type_use(type_start, &ty);
+            }
             if matches!(self.peek(), "[" | "@") {
                 if diamond {
                     return Err("array creation cannot use diamond".into());
@@ -3331,6 +3347,7 @@ impl<'a> Parser<'a> {
             self.pos += width;
             let left = Box::new(expr);
             if op == "instanceof" {
+                let type_start = self.pos;
                 let ty = self.ty()?;
                 if self.take("(") {
                     self.require_java21("deconstruction.patterns", self.pos - 1);
@@ -3338,6 +3355,7 @@ impl<'a> Parser<'a> {
                     continue;
                 }
                 let binding = if identifier(self.peek()) {
+                    self.raw_type_use(type_start, &ty);
                     Some(self.name()?)
                 } else {
                     None

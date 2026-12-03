@@ -17,7 +17,7 @@ use std::{
 };
 use syntax::{Class, Result};
 
-const USAGE: &str = "usage: ravac [-g|-g:none|-g:lines,vars,source] [-Werror] [-Xlint:unchecked] [-Xlint:-strictfp] [-parameters] [-XDrawDiagnostics] [-d directory] [-cp classpath] [--source-path path] [-implicit:none|class] [--add-modules modules] [--add-exports module/package=targets] [--system jdk-home | --release 17..21] Class.java [Other.java ...]";
+const USAGE: &str = "usage: ravac [-g|-g:none|-g:lines,vars,source] [-Werror] [-Xlint:unchecked] [-Xlint:rawtypes] [-Xlint:-strictfp] [-parameters] [-XDrawDiagnostics] [-d directory] [-cp classpath] [--source-path path] [-implicit:none|class] [--add-modules modules] [--add-exports module/package=targets] [--system jdk-home | --release 17..21] Class.java [Other.java ...]";
 
 fn check_filename(path: &Path, class: &Class) -> Result<()> {
     if class.flags & syntax::PUBLIC != 0 || class.name.ends_with("/package-info") {
@@ -88,6 +88,8 @@ fn run() -> Result<ExitCode> {
             lint.werror = true;
         } else if arg == "-Xlint:strictfp" || arg == "-Xlint:-strictfp" {
             lint.strictfp = Some(lint.strictfp == Some(true) || arg == "-Xlint:strictfp");
+        } else if arg == "-Xlint:rawtypes" || arg == "-Xlint:-rawtypes" {
+            lint.rawtypes |= arg == "-Xlint:rawtypes";
         } else if arg == "-Xlint:unchecked" || arg == "-Xlint:-unchecked" {
             lint.unchecked |= arg == "-Xlint:unchecked";
         } else if arg == "-XDrawDiagnostics" {
@@ -177,6 +179,7 @@ fn run() -> Result<ExitCode> {
     }
     if module_warnings != 0 && lint.werror {
         lint::warnings_error(draw_diagnostics);
+        eprintln!("1 error");
         lint::count_warnings(module_warnings);
         return Ok(ExitCode::FAILURE);
     }
@@ -254,6 +257,7 @@ fn compile_sources(
     lint: &mut lint::Lint,
 ) -> Result<ExitCode> {
     let mut libraries = classpath::Classes::new(binary);
+    libraries.rawtypes = lint.rawtypes;
     let release = binary.release;
     let (sources, declarations): (Vec<_>, Vec<_>) = map_source_files(inputs.len(), |i| {
         let source = syntax::Source::new(&texts[i].text, release)
@@ -318,7 +322,7 @@ fn compile_sources(
     let mut intersections = Vec::with_capacity(sources.len());
     for (i, source) in sources.into_iter().enumerate() {
         intersections.push(Vec::new());
-        warnings.push(lint::SourceWarnings::default());
+        warnings.push(lint::SourceWarnings::new(lint.rawtypes));
         let path = &inputs[i];
         match source
             .parse(
@@ -451,6 +455,10 @@ fn compile_sources(
     } else if !errors.is_empty() {
         eprintln!("ravac: {}", errors.join("\n"));
     }
+    let warnings_error = error_count == 0 && count > 0 && lint.werror;
+    if warnings_error {
+        lint::warnings_error(draw_diagnostics);
+    }
     for note in report.notes {
         eprintln!("{note}");
     }
@@ -463,8 +471,8 @@ fn compile_sources(
         }
         return Ok(ExitCode::FAILURE);
     }
-    if count > 0 && lint.werror {
-        lint::warnings_error(draw_diagnostics);
+    if warnings_error {
+        eprintln!("1 error");
         return Ok(ExitCode::FAILURE);
     }
     for (class, file) in units.into_iter().zip(origins) {
