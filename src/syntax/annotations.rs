@@ -105,7 +105,7 @@ impl Parser<'_> {
             1 => {
                 let signature = (leaf.signature() != leaf.descriptor())
                     .then(|| format!("()[{}", leaf.signature()));
-                Ok((Type::Array(format!("[{}", leaf.descriptor())), signature))
+                Ok((leaf.array_of(1), signature))
             }
             _ => Err("multidimensional annotation array is unsupported".into()),
         }

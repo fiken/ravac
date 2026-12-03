@@ -168,17 +168,14 @@ impl<'a> Context<'a, '_> {
                     if method.flags & VARARGS == 0 {
                         continue;
                     }
-                    let Some(Type::Array(array)) = params.pop() else {
+                    let Some(Type::Array(element)) = params.pop() else {
                         return Err("invalid varargs descriptor".into());
-                    };
-                    let Some(element) = crate::classpath::value_type(&mut &array[1..]) else {
-                        continue;
                     };
                     if actual.len() < params.len() {
                         continue;
                     }
                     // Keep one element type for specificity when the varargs tail is empty.
-                    params.resize(actual.len().max(params.len() + 1), element);
+                    params.resize(actual.len().max(params.len() + 1), *element);
                 } else if params.len() != actual.len() {
                     continue;
                 }
@@ -254,19 +251,18 @@ impl<'a> Context<'a, '_> {
         if !expand {
             return Ok(());
         }
-        let Type::Array(array) = &method.params[fixed] else {
+        let Type::Array(element) = &method.params[fixed] else {
             return Err("invalid varargs descriptor".into());
         };
-        let element =
-            crate::classpath::value_type(&mut &array[1..]).ok_or("unsupported varargs element")?;
         self.code.integer(args.len() as i32, self.pool);
-        self.code.new_array(array, self.pool)?;
+        self.code
+            .new_array(&method.params[fixed].descriptor(), self.pool)?;
         for (i, (code, ty)) in args.enumerate() {
             self.code.op(0x59, 1);
             self.code.integer(i as i32, self.pool);
             self.code.append_expression(code)?;
-            self.convert(ty, &element)?;
-            self.code.array_store(&element);
+            self.convert(ty, element)?;
+            self.code.array_store(element);
         }
         Ok(())
     }

@@ -190,14 +190,8 @@ fn bridge(class: &Class, target: &Method, erased: &Method, pool: &mut Pool) -> R
         code.load(slot, from)?;
         slot += from.width() as usize;
         if from.descriptor() != to.descriptor() {
-            let name = match to {
-                Type::Object(n)
-                | Type::Parameterized(n, _)
-                | Type::Variable(_, n)
-                | Type::Array(n) => n,
-                _ => return Err("unsupported bridge conversion".into()),
-            };
-            code.indexed(0xc0, pool.class(name), 0);
+            let name = to.class_name().ok_or("unsupported bridge conversion")?;
+            code.indexed(0xc0, pool.class(&name), 0);
         }
     }
     code.max_locals = slot;

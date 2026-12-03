@@ -313,14 +313,12 @@ pub fn value_type(desc: &mut &str) -> Option<Type> {
     }
     if desc.starts_with('[') {
         let leaf = desc.trim_start_matches('[');
-        let n = match leaf.as_bytes().first()? {
-            b'L' => leaf.find(';')? + 1,
-            b'B' | b'C' | b'D' | b'F' | b'I' | b'J' | b'S' | b'Z' => 1,
-            _ => return None,
-        };
-        let (array, rest) = desc.split_at(desc.len() - leaf.len() + n);
-        *desc = rest;
-        return Some(Type::Array(array.into()));
+        let dimensions = desc.len() - leaf.len();
+        if dimensions > 255 {
+            return None;
+        }
+        *desc = leaf;
+        return Some(value_type(desc)?.array_of(dimensions));
     }
     let (name, rest) = desc.strip_prefix('L')?.split_once(';')?;
     *desc = rest;

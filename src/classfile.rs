@@ -501,9 +501,9 @@ impl Code {
                             table.push(7);
                             u2(&mut table, pool.class(&name));
                         }
-                        Type::Array(descriptor) => {
+                        Type::Array(_) => {
                             table.push(7);
-                            u2(&mut table, pool.class(&descriptor));
+                            u2(&mut table, pool.class(&ty.descriptor()));
                         }
                         Type::Null => table.push(5),
                         Type::Void | Type::Extends(_) | Type::Super(_) | Type::Wildcard => {

@@ -2406,3 +2406,30 @@ fn qualified_and_primitive_class_literals_match_javac() {
         }"#;
     assert_eq!(compare_program("class-tokens", src), b"int void\njava.time.Instant\n[[Ljava.util.Map$Entry;\nint\nvoid\n[[Ljava.util.Map$Entry;\n");
 }
+
+#[test]
+fn generic_arrays_keep_components_in_signatures_and_expressions() {
+    let src = r#"package demo;
+        import java.util.List;
+        class Main<T extends Number> {
+            public T[][] rows;
+            public List<String>[] names;
+            static <E> E first(E... values) {
+                for (E value : values) return value;
+                return null;
+            }
+            static int length(List<String>[] lists) { return lists[0].get(0).length(); }
+            public static void main(String[] args) throws Exception {
+                String[] names = { "abc" };
+                System.out.println(first(names).length());
+                System.out.println(first("abc", "x").length());
+                System.out.println(Main.class.getField("rows").getGenericType().getTypeName());
+                System.out.println(Main.class.getField("rows").getType().getName());
+                System.out.println(Main.class.getField("names").getGenericType().getTypeName());
+            }
+        }"#;
+    assert_eq!(
+        compare_program("generic-arrays", src),
+        b"3\n3\nT[][]\n[[Ljava.lang.Number;\njava.util.List<java.lang.String>[]\n"
+    );
+}

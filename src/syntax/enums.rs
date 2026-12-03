@@ -58,7 +58,7 @@ pub(super) fn lower(
     initializers: &mut Vec<Stmt>,
 ) -> Result<()> {
     let own = Type::Object(class.name.clone());
-    let array = Type::Array(format!("[{}", own.descriptor()));
+    let array = own.clone().array_of(1);
     let string = Type::Object("java/lang/String".into());
     for m in &mut class.methods {
         if (m.name == "values" && m.params.is_empty())

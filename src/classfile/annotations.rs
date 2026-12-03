@@ -140,7 +140,7 @@ fn collect(
             && (*ty != Type::Void || declaration == "CONSTRUCTOR");
         if on_type {
             let depth = match ty {
-                Type::Array(desc) => desc.bytes().take_while(|b| *b == b'[').count(),
+                Type::Array(_) => ty.descriptor().bytes().take_while(|b| *b == b'[').count(),
                 _ => 0,
             };
             path.push(u8::try_from(depth).map_err(|_| "type path too deep")?);

@@ -111,10 +111,9 @@ fn bind_result<'a>(sig: &mut &'a str, target: &Type, vars: &mut Bindings<'a>) ->
         Type::Super(bound) | Type::Extends(bound) => bound,
         other => other,
     };
-    if let (Some(rest), Type::Array(desc)) = (sig.strip_prefix('['), target) {
+    if let (Some(rest), Type::Array(element)) = (sig.strip_prefix('['), target) {
         *sig = rest;
-        let item = crate::classpath::value_type(&mut &desc[1..])?;
-        return bind_result(sig, &item, vars);
+        return bind_result(sig, element, vars);
     }
     if let Some(rest) = sig.strip_prefix('T') {
         let (name, tail) = rest.split_once(';')?;

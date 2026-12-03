@@ -17,14 +17,8 @@ use crate::classfile::{self, Code, Pool};
 use crate::syntax::*;
 
 fn check_type(ty: &Type, classes: &Classes<'_>) -> Result<()> {
-    if let Type::Array(descriptor) = ty
-        && let Some(name) = descriptor
-            .trim_start_matches('[')
-            .strip_prefix('L')
-            .and_then(|s| s.strip_suffix(';'))
-        && name != "java/lang/String"
-    {
-        classes.get(name)?;
+    if let Type::Array(element) = ty {
+        return check_type(element, classes);
     }
     if let Type::Parameterized(name, args) = ty {
         let (formals, _) = classes
@@ -103,14 +97,8 @@ fn assignable(classes: &Classes<'_>, actual: &Type, wanted: &Type) -> Result<boo
         (Type::Object(source) | Type::Parameterized(source, _), Type::Object(target)) => {
             classes.is_subtype(source, target)
         }
-        (Type::Array(a), Type::Array(b)) => {
-            let elem = |d: &str| crate::classpath::value_type(&mut &d[1..]);
-            match (elem(a), elem(b)) {
-                (Some(left), Some(right)) if left.reference() && right.reference() => {
-                    assignable(classes, &left, &right)
-                }
-                _ => Ok(false),
-            }
+        (Type::Array(a), Type::Array(b)) if a.reference() && b.reference() => {
+            assignable(classes, a, b)
         }
         (Type::Array(_), Type::Object(target)) => Ok(matches!(
             target.as_str(),
@@ -936,14 +924,8 @@ impl<'a, 'p> Context<'a, 'p> {
         })
     }
     fn checkcast(&mut self, ty: &Type) -> Result<()> {
-        let (Type::Object(name)
-        | Type::Parameterized(name, _)
-        | Type::Variable(_, name)
-        | Type::Array(name)) = ty
-        else {
-            return Err("expected reference cast".into());
-        };
-        self.code.indexed(0xc0, self.pool.class(name), 0);
+        let name = ty.class_name().ok_or("expected reference cast")?;
+        self.code.indexed(0xc0, self.pool.class(&name), 0);
         Ok(())
     }
     fn construct(&mut self, name: &str, args: &[Expr], enum_constant: bool) -> Result<String> {
@@ -986,26 +968,24 @@ impl<'a, 'p> Context<'a, 'p> {
             }
             Expr::Switch(s) => self.switch_value(s, None),
             Expr::ArrayInit(ty, values) => {
-                let Type::Array(desc) = ty else {
+                let Type::Array(element) = ty else {
                     return Err("expected an array".into());
                 };
-                let element = crate::classpath::value_type(&mut &desc[1..])
-                    .ok_or("unsupported array element")?;
                 check_type(ty, self.classes)?;
                 self.code.integer(values.len() as i32, self.pool);
-                self.code.new_array(desc, self.pool)?;
+                self.code.new_array(&ty.descriptor(), self.pool)?;
                 for (index, v) in values.iter().enumerate() {
                     self.code.op(0x59, 1);
                     self.code.integer(index as i32, self.pool);
-                    self.checked_expr(v, &element)?;
-                    self.code.array_store(&element);
+                    self.checked_expr(v, element)?;
+                    self.code.array_store(element);
                 }
                 Ok(ty.clone())
             }
             Expr::ClassLiteral(ty) => {
                 check_type(ty, self.classes)?;
-                let argument = if let Type::Object(name) | Type::Array(name) = ty {
-                    self.code.indexed(0x13, self.pool.class(name), 1);
+                let argument = if let Some(name) = ty.class_name() {
+                    self.code.indexed(0x13, self.pool.class(&name), 1);
                     ty.clone()
                 } else {
                     let wrapper = if *ty == Type::Void {
@@ -1034,13 +1014,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 Ok(ty.clone())
             }
             Expr::ReferenceCast(ty, value) => {
-                let (Type::Object(name)
-                | Type::Parameterized(name, _)
-                | Type::Variable(_, name)
-                | Type::Array(name)) = ty
-                else {
-                    return Err("expected reference cast".into());
-                };
+                let name = ty.class_name().ok_or("expected reference cast")?;
                 check_type(ty, self.classes)?;
                 if matches!(value.as_ref(), Expr::MethodReference(..) | Expr::Lambda(_)) {
                     self.checked_expr(value, ty)?;
@@ -1052,7 +1026,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 {
                     return Err(format!("invalid cast from {actual:?} to {ty:?}"));
                 }
-                self.code.indexed(0xc0, self.pool.class(name), 0);
+                self.code.indexed(0xc0, self.pool.class(&name), 0);
                 Ok(ty.clone())
             }
             Expr::EnumNew(args) => Ok(Type::Object(self.construct(
@@ -1130,11 +1104,11 @@ impl<'a, 'p> Context<'a, 'p> {
                 if !self.expr(value)?.reference() {
                     return Err("instanceof requires a reference".into());
                 }
-                let (Type::Array(name) | Type::Object(name)) = ty else {
+                let Some(name) = ty.class_name().filter(|_| ty.reifiable()) else {
                     return Err("unsupported instanceof type".into());
                 };
                 check_type(ty, self.classes)?;
-                self.code.indexed(0xc1, self.pool.class(name), 0);
+                self.code.indexed(0xc1, self.pool.class(&name), 0);
                 Ok(Type::Boolean)
             }
             Expr::Not(value) => {
@@ -1265,12 +1239,11 @@ impl<'a, 'p> Context<'a, 'p> {
         Ok(())
     }
     fn array_index(&mut self, base: &Expr, index: &Expr) -> Result<Type> {
-        let Type::Array(desc) = self.expr(base)? else {
+        let Type::Array(element) = self.expr(base)? else {
             return Err("indexing requires an array".into());
         };
         self.checked_expr(index, &Type::Int)?;
-        crate::classpath::value_type(&mut &desc[1..])
-            .ok_or_else(|| "unsupported array element".into())
+        Ok(*element)
     }
     fn assignment(&mut self, lhs: &Expr, rhs: &Expr, keep: bool) -> Result<Type> {
         if let Expr::Index(base, index) = lhs {
@@ -1426,13 +1399,11 @@ impl<'a, 'p> Context<'a, 'p> {
     fn for_each(&mut self, local: &LocalDecl, iterable: &Expr, body: &[Stmt]) -> Result<()> {
         let scope = self.locals.len();
         let array = self.expr(iterable)?;
-        let Type::Array(descriptor) = &array else {
+        let Type::Array(element) = &array else {
             return self.for_each_iterable(&array, local, body);
         };
-        let element = crate::classpath::value_type(&mut &descriptor[1..])
-            .ok_or("unsupported array element type")?;
-        let ty = local.ty.as_ref().unwrap_or(&element);
-        expect(self.classes, &element, ty)?;
+        let ty = local.ty.as_ref().unwrap_or(element);
+        expect(self.classes, element, ty)?;
         let array_slot = self.declare(&format!("<array:{scope}>"), &array)?;
         self.code.local(0x3a, array_slot, -1)?;
         let index_slot = self.declare(&format!("<index:{scope}>"), &Type::Int)?;
@@ -1447,8 +1418,8 @@ impl<'a, 'p> Context<'a, 'p> {
         let end = self.code.jump(0xa2, -2);
         self.code.local(0x19, array_slot, 1)?;
         self.code.local(0x15, index_slot, 1)?;
-        self.code.array_load(&element);
-        self.convert_numeric(&element, ty);
+        self.code.array_load(element);
+        self.convert_numeric(element, ty);
         let item = self.declare_local(local, ty, true)?;
         self.code.store(item, ty)?;
         if self.loop_body(body)? {
@@ -1524,7 +1495,7 @@ impl<'a, 'p> Context<'a, 'p> {
         let Expr::InstanceOf(value, ty, Some(name)) = condition else {
             return self.condition_jumps(condition, false);
         };
-        let (Type::Object(class) | Type::Array(class)) = ty else {
+        let Some(class) = ty.class_name().filter(|_| ty.reifiable()) else {
             return Err("pattern requires a reifiable reference type".into());
         };
         let source = self.expr(value)?;
@@ -1534,7 +1505,7 @@ impl<'a, 'p> Context<'a, 'p> {
         let slot = self.local_slots();
         self.code.op(0x59, 1);
         self.code.local(0x3a, slot, -1)?;
-        self.code.indexed(0xc1, self.pool.class(class), 0);
+        self.code.indexed(0xc1, self.pool.class(&class), 0);
         let no = self.code.jump(0x99, -1);
         self.code.local(0x19, slot, 1)?;
         self.checkcast(ty)?;

@@ -24,7 +24,7 @@ pub enum Type {
     Boolean,
     Int,
     Void,
-    Array(String),
+    Array(Box<Type>),
     Object(String),
     Variable(String, String),
     Parameterized(String, Vec<Type>),
@@ -63,6 +63,26 @@ impl Type {
         )
     }
 
+    pub fn class_name(&self) -> Option<std::borrow::Cow<'_, str>> {
+        match self {
+            Self::Object(n) | Self::Parameterized(n, _) | Self::Variable(_, n) => {
+                Some(n.as_str().into())
+            }
+            Self::Array(_) => Some(self.descriptor().into()),
+            _ => None,
+        }
+    }
+    pub fn reifiable(&self) -> bool {
+        match self {
+            Self::Variable(..) => false,
+            Self::Array(element) => element.reifiable(),
+            Self::Parameterized(_, args) => args.iter().all(|a| *a == Self::Wildcard),
+            _ => true,
+        }
+    }
+    pub fn array_of(self, dimensions: usize) -> Self {
+        (0..dimensions).fold(self, |t, _| Self::Array(Box::new(t)))
+    }
     pub fn descriptor(&self) -> String {
         match self {
             Self::Boolean => "Z".into(),
@@ -74,7 +94,7 @@ impl Type {
             Self::Float => "F".into(),
             Self::Double => "D".into(),
             Self::Void => "V".into(),
-            Self::Array(desc) => desc.clone(),
+            Self::Array(element) => format!("[{}", element.descriptor()),
             Self::Object(name) | Self::Parameterized(name, _) => format!("L{name};"),
             Self::Null => "null".into(),
             Self::Extends(t) => t.descriptor(),
@@ -84,6 +104,7 @@ impl Type {
     }
     pub fn signature(&self) -> String {
         match self {
+            Self::Array(element) => format!("[{}", element.signature()),
             Self::Variable(name, _) => format!("T{name};"),
             Self::Wildcard => "*".into(),
             Self::Extends(t) => format!("+{}", t.signature()),
@@ -713,26 +734,18 @@ fn finish_type(
     if dimensions > 255 {
         return Err("array exceeds JVM dimension limit".into());
     }
-    if let Some(name) = base.strip_prefix('T').and_then(|s| s.strip_suffix(';')) {
-        if dimensions != 0 {
-            return Err("arrays of type variables are unsupported".into());
-        }
-        return Ok(Type::Variable(
-            name.to_owned(),
+    let element = if let Some(name) = base.strip_prefix('T').and_then(|s| s.strip_suffix(';')) {
+        Type::Variable(
+            name.into(),
             vars.get(name).ok_or("unknown type variable")?.clone(),
-        ));
-    }
-    if !args.is_empty() {
-        if dimensions != 0 {
-            return Err("generic array signatures are unsupported".into());
-        }
-        return Ok(Type::Parameterized(base[1..base.len() - 1].into(), args));
-    }
-    if dimensions != 0 {
-        return Ok(Type::Array(format!("{}{base}", "[".repeat(dimensions))));
-    }
-    crate::classpath::value_type(&mut base.as_str())
-        .ok_or_else(|| format!("unsupported scalar type {base}"))
+        )
+    } else if !args.is_empty() {
+        Type::Parameterized(base[1..base.len() - 1].into(), args)
+    } else {
+        crate::classpath::value_type(&mut base.as_str())
+            .ok_or_else(|| format!("unsupported scalar type {base}"))?
+    };
+    Ok(element.array_of(dimensions))
 }
 
 impl<'a> Parser<'a> {
@@ -832,7 +845,7 @@ impl<'a> Parser<'a> {
         } else {
             self.ty()?
         };
-        if matches!(ty, Type::Variable(..)) {
+        if !ty.reifiable() {
             return Err("type variables have no class literal".into());
         }
         self.need(".")?;
@@ -1704,16 +1717,17 @@ impl<'a> Parser<'a> {
         }
     }
     fn array_initializer(&mut self, ty: Type) -> Result<Expr> {
-        let Type::Array(desc) = &ty else {
+        let Type::Array(element) = &ty else {
             return Err("expected an array type".into());
         };
-        let element =
-            crate::classpath::value_type(&mut &desc[1..]).ok_or("unsupported array element")?;
+        if !ty.reifiable() {
+            return Err("generic array creation".into());
+        }
         self.need("{")?;
         let mut values = vec![];
         while !self.take("}") {
             let value = if self.peek() == "{" {
-                self.array_initializer(element.clone())?
+                self.array_initializer((**element).clone())?
             } else {
                 self.expr(0)?
             };
@@ -1879,6 +1893,9 @@ impl<'a> Parser<'a> {
                 };
                 let dimensions = 1 + self.dimensions()?;
                 let ty = finish_type(base, args, dimensions, &self.type_variables)?;
+                if !ty.reifiable() {
+                    return Err("generic array creation".into());
+                }
                 if let Some(length) = length {
                     Expr::NewArray(ty, Box::new(length))
                 } else {

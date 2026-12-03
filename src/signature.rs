@@ -23,7 +23,7 @@ pub(crate) fn ty(s: &mut &str, bindings: &Bindings<'_>) -> Option<Type> {
     }
     if let Some(rest) = s.strip_prefix('[') {
         *s = rest;
-        return Some(Type::Array(format!("[{}", ty(s, bindings)?.descriptor())));
+        return Some(ty(s, bindings)?.array_of(1));
     }
     if let Some(rest) = s.strip_prefix('L') {
         let end = rest.find(['<', ';'])?;
