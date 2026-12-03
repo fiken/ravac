@@ -1,0 +1,176 @@
+use super::*;
+
+pub(super) struct ScopedField<'a> {
+    pub receiver: &'a Class,
+    pub owner: &'a Class,
+    pub field: &'a Field,
+    pub capture: Option<&'a Capture>,
+}
+
+impl Anonymous {
+    pub(crate) fn captures(&self) -> impl Iterator<Item = &Capture> {
+        self.bindings
+            .get()
+            .into_iter()
+            .flatten()
+            .filter(|c| c.used.get())
+    }
+
+    fn binding(&self, name: &str) -> Option<&Capture> {
+        self.bindings.get()?.iter().find(|c| c.local == name)
+    }
+
+    pub(super) fn make_constructor(&self) -> Method {
+        Method {
+            name: "<init>".into(),
+            params: self
+                .captures()
+                .map(|c| (c.field.name.clone(), c.field.ty.clone()))
+                .collect(),
+            ret: Type::Void,
+            flags: 0,
+            body: vec![],
+            parameter_annotations: vec![],
+            annotations: vec![],
+            overrides: false,
+            binary_signature: None,
+            exceptions: vec![],
+            final_params: HashSet::new(),
+        }
+    }
+}
+
+impl<'a> Context<'a, '_> {
+    pub(super) fn new_anonymous(&mut self, binary: &str) -> Result<Type> {
+        let class = self.classes.get(binary)?;
+        let anon = class.anonymous.as_ref().ok_or("expected anonymous class")?;
+        if anon.bytecode.get().is_none() {
+            let bindings = self
+                .locals
+                .iter()
+                .filter(|(name, _)| {
+                    !name.starts_with('<') && (name != "this" || !self.before_super)
+                })
+                .map(|(local, ty)| Capture {
+                    local: local.clone(),
+                    field: Field {
+                        name: format!("-capture-{local}"),
+                        ty: ty.clone(),
+                        flags: FINAL | 0x1000,
+                        annotations: vec![],
+                        initializer: None,
+                        constant: Default::default(),
+                    },
+                    used: Default::default(),
+                })
+                .collect();
+            anon.bindings
+                .set(bindings)
+                .map_err(|_| "recursive anonymous class allocation")?;
+            let bytes = compile(class, self.classes)?;
+            anon.bytecode
+                .set(bytes)
+                .map_err(|_| "duplicate anonymous class")?;
+        }
+        self.code.indexed(0xbb, self.pool.class(binary), 1);
+        self.code.op(0x59, 1);
+        for c in anon.captures() {
+            let name = &c.local;
+            if self.reassigned.contains(name)
+                || self.finals.unassigned.contains(name)
+                || self.initializing.as_ref() == Some(name)
+            {
+                return Err(format!(
+                    "captured local {name} must be initialized and effectively final"
+                ));
+            }
+            self.captured.insert(name.clone());
+            let (slot, ty) = self
+                .slot(name)
+                .ok_or_else(|| format!("missing capture {name}"))?;
+            self.code.load(slot, &ty)?;
+        }
+        let init = anon
+            .constructor
+            .get()
+            .ok_or("missing anonymous constructor")?;
+        let index = self.pool.method(binary, "<init>", &init.descriptor());
+        self.code.indexed(0xb7, index, -1 - init.parameter_slots());
+        Ok(Type::Object(binary.into()))
+    }
+
+    pub(super) fn lexical_field(&self, name: &str) -> Result<Option<ScopedField<'a>>> {
+        let mut scope = self.class;
+        loop {
+            if let Some((owner, field)) = self.find_field(scope, name)? {
+                return Ok(Some(ScopedField {
+                    receiver: scope,
+                    owner,
+                    field,
+                    capture: None,
+                }));
+            }
+            if let Some(c) = scope.anonymous.as_ref().and_then(|a| a.binding(name)) {
+                return Ok(Some(ScopedField {
+                    receiver: scope,
+                    owner: scope,
+                    field: &c.field,
+                    capture: Some(c),
+                }));
+            }
+            let Some(outer) = &scope.enclosing else {
+                return Ok(None);
+            };
+            scope = self.classes.get(outer)?;
+        }
+    }
+
+    pub(super) fn load_lexical_this(&mut self, owner: &Class) -> Result<()> {
+        self.load_this()?;
+        let mut scope = self.class;
+        while scope.name != owner.name {
+            let enclosing = scope
+                .anonymous
+                .as_ref()
+                .and_then(|a| a.binding("this"))
+                .ok_or_else(|| format!("{} needs an enclosing instance", owner.name))?;
+            enclosing.used.set(true);
+            let field = &enclosing.field;
+            let index = self
+                .pool
+                .field(&scope.name, &field.name, &field.ty.descriptor());
+            self.code.indexed(0xb4, index, 0);
+            scope = self.classes.get(scope.enclosing.as_ref().unwrap())?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn implicit_method_owner(&self, name: &str) -> Result<&'a Class> {
+        let mut scope = self.class;
+        if scope.enclosing.is_none() && !scope.imports.static_members.contains_key(name) {
+            return Ok(scope);
+        }
+        loop {
+            let parents = self.classes.superclasses(&scope.name)?;
+            let interfaces = hierarchy::interfaces(scope, &parents, self.classes)?;
+            if std::iter::once(scope)
+                .chain(parents)
+                .chain(interfaces)
+                .any(|c| {
+                    c.methods
+                        .iter()
+                        .any(|m| m.name == name && (m.flags & PRIVATE == 0 || c.name == scope.name))
+                })
+            {
+                return Ok(scope);
+            }
+            let Some(outer) = &scope.enclosing else { break };
+            scope = self.classes.get(outer)?;
+        }
+        if let Some(owner) = self.class.imports.static_members.get(name) {
+            self.classes.get(owner)
+        } else {
+            Ok(self.class)
+        }
+    }
+}

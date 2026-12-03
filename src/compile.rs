@@ -1,3 +1,4 @@
+mod anonymous;
 mod calls;
 mod conversions;
 mod enums;
@@ -69,6 +70,7 @@ fn assignable(classes: &Classes<'_>, actual: &Type, wanted: &Type) -> Result<boo
         (Type::Byte, Type::Short) | (Type::Byte | Type::Char | Type::Short, Type::Int) => Ok(true),
         (Type::Variable(_, bound), Type::Object(n)) => classes.is_subtype(bound, n),
         (Type::Null, target) => Ok(target.reference()),
+        (source, Type::Super(lower)) => assignable(classes, source, lower),
         (Type::Parameterized(..) | Type::Object(_), Type::Parameterized(target, args)) => {
             Ok(match generics::as_super(classes, actual, target)? {
                 Some(Type::Parameterized(_, got)) => {
@@ -148,7 +150,13 @@ pub fn compile(class: &Class, classes: &Classes<'_>) -> Result<Vec<u8>> {
     for field in &class.fields {
         check_type(&field.ty, classes)?;
     }
+    let mut anonymous_init = None;
     for method in &class.methods {
+        if class.anonymous.is_some() && method.name == "<init>" {
+            anonymous_init = Some((methods.len(), method));
+            methods.push(None);
+            continue;
+        }
         for exception in &method.exceptions {
             classes.get(exception)?;
             if !classes.is_subtype(exception, "java/lang/Throwable")? {
@@ -173,6 +181,19 @@ pub fn compile(class: &Class, classes: &Classes<'_>) -> Result<Vec<u8>> {
                 .compile_method(&mut delegates)
                 .map_err(|err| format!("{}: {err}", method.name))?,
         );
+    }
+    if let Some((index, template)) = anonymous_init {
+        let anonymous = class.anonymous.as_ref().unwrap();
+        if class.fields.iter().any(|f| f.initializer.is_some()) {
+            let mut probe = Pool::default();
+            Context::new(class, classes, template, &mut probe)
+                .compile_method(&mut HashMap::new())?;
+        }
+        let ctor = anonymous
+            .constructor
+            .get_or_init(|| anonymous.make_constructor());
+        methods[index] =
+            Context::new(class, classes, ctor, &mut pool).compile_method(&mut delegates)?;
     }
     hierarchy::check_implementations(class, &supers, &interfaces, &bridges, classes)?;
     for start in delegates.keys() {
@@ -301,6 +322,21 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         let mut body = method.body.as_slice();
         if method.name == "<init>" {
+            if let Some(anon) = &self.class.anonymous
+                && anon.constructor.get().is_some()
+            {
+                for c in anon.captures() {
+                    let (slot, ty) = self
+                        .slot(&c.field.name)
+                        .ok_or("missing capture parameter")?;
+                    self.code.op(0x2a, 1);
+                    self.code.load(slot, &ty)?;
+                    let field = self
+                        .pool
+                        .field(&self.class.name, &c.field.name, &ty.descriptor());
+                    self.code.indexed(0xb5, field, -ty.width() - 1);
+                }
+            }
             let parent = self.class.parent.as_deref().unwrap();
             let delegating = matches!(body.first(), Some(Stmt::This(_)));
             if self.class.flags & ENUM != 0 && !delegating {
@@ -573,6 +609,23 @@ impl<'a, 'p> Context<'a, 'p> {
         self.classes.find(&binary)
     }
     fn field_access(&mut self, receiver: Option<&Expr>, name: &str) -> Result<Member<'a>> {
+        if receiver.is_none()
+            && let Some(scoped) = self.lexical_field(name)?
+        {
+            let owner = scoped.owner;
+            let field = scoped.field;
+            self.access(owner, field.flags, name)?;
+            if field.flags & STATIC == 0 {
+                self.load_lexical_this(scoped.receiver)?;
+                if let Some(c) = scoped.capture {
+                    c.used.set(true);
+                }
+            }
+            let idx = self
+                .pool
+                .field(&owner.name, &field.name, &field.ty.descriptor());
+            return Ok(Member::Field(idx, field, owner));
+        }
         let (owner, qualified, loaded) = match receiver {
             None if let Some(owner) = self.imported_field_owner(name)? => (owner, true, false),
             None => (self.class, false, false),
@@ -703,7 +756,7 @@ impl<'a, 'p> Context<'a, 'p> {
     }
     fn bound_name(&self, name: &str) -> Result<bool> {
         Ok(self.slot(name).is_some()
-            || self.find_field(self.class, name)?.is_some()
+            || self.lexical_field(name)?.is_some()
             || self.imported_field_owner(name)?.is_some())
     }
     fn call(&mut self, receiver: Option<&Expr>, name: &str, args: &[Expr]) -> Result<Type> {
@@ -774,24 +827,16 @@ impl<'a, 'p> Context<'a, 'p> {
                     Some(true),
                 )
             }
-            None if let Some(owner) = self.class.imports.static_members.get(name) => {
-                let supers = self.classes.superclasses(&self.class.name)?;
-                let interfaces = hierarchy::interfaces(self.class, &supers, self.classes)?;
-                let shadowed = std::iter::once(self.class)
-                    .chain(supers)
-                    .chain(interfaces)
-                    .any(|c| {
-                        c.methods.iter().any(|m| {
-                            m.name == name && (m.flags & PRIVATE == 0 || c.name == self.class.name)
-                        })
-                    });
-                if shadowed {
-                    (self.class, None)
-                } else {
-                    (self.classes.get(owner)?, Some(false))
-                }
+            None => {
+                let scope = self.implicit_method_owner(name)?;
+                let imported = self
+                    .class
+                    .imports
+                    .static_members
+                    .get(name)
+                    .is_some_and(|s| s == &scope.name && scope.name != self.class.name);
+                (scope, imported.then_some(false))
             }
-            None => (self.class, None),
             Some(base) if let Some(owner) = self.class_qualifier(base)? => (owner, Some(false)),
             Some(expr) => {
                 let ty = self.expr(expr)?;
@@ -825,7 +870,8 @@ impl<'a, 'p> Context<'a, 'p> {
                 return Err("calling static methods through objects is unsupported".into());
             }
             (None, false) => {
-                self.load_this()?;
+                self.load_lexical_this(owner)?;
+                receiver_type = Some(Type::Object(owner.name.clone()));
             }
             _ => {}
         }
@@ -929,6 +975,7 @@ impl<'a, 'p> Context<'a, 'p> {
     }
     fn expr(&mut self, expr: &Expr) -> Result<Type> {
         match expr {
+            Expr::Anonymous(name) => self.new_anonymous(name),
             Expr::TypedNew(ty, args) => {
                 check_type(ty, self.classes)?;
                 let Type::Parameterized(name, _) = ty else {
@@ -1045,6 +1092,10 @@ impl<'a, 'p> Context<'a, 'p> {
             }
             Expr::Super => Err("super requires a method call".into()),
             Expr::This => self.load_this(),
+            Expr::EnclosingThis(name) => {
+                self.load_lexical_this(self.classes.get(name)?)?;
+                Ok(Type::Object(name.clone()))
+            }
             Expr::Name(name) => {
                 if self.finals.unassigned.contains(name) {
                     return Err(format!("local {name} may be uninitialized"));
@@ -1452,6 +1503,11 @@ impl<'a, 'p> Context<'a, 'p> {
         Ok(())
     }
     fn condition_with_binding(&mut self, condition: &Expr) -> Result<Vec<usize>> {
+        if let Expr::And(left, right) = condition {
+            let mut exits = self.condition_with_binding(left)?;
+            exits.extend(self.condition_with_binding(right)?);
+            return Ok(exits);
+        }
         let Expr::InstanceOf(value, ty, Some(name)) = condition else {
             return self.condition_jumps(condition, false);
         };
@@ -1824,6 +1880,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 if !matches!(
                     expr,
                     Expr::Call(..)
+                        | Expr::Anonymous(_)
                         | Expr::New(..)
                         | Expr::TypedNew(..)
                         | Expr::Increment(..)
@@ -1880,14 +1937,21 @@ impl<'a, 'p> Context<'a, 'p> {
             }
             Stmt::If(condition, yes, no) => {
                 let scope = self.locals.len();
+                let (condition, yes, no) = match condition {
+                    Expr::Not(inner) => (inner.as_ref(), no, yes),
+                    other => (other, yes, no),
+                };
                 let otherwise = self.condition_with_binding(condition)?;
                 let before = self.finals.clone();
                 let yes_continues = self.block(yes)?;
-                self.locals.truncate(scope);
+                let bindings = self.locals.split_off(scope);
                 let yes_finals = std::mem::replace(&mut self.finals, before);
                 let end = (yes_continues && !no.is_empty()).then(|| self.code.jump(0xa7, 0));
                 self.land_all(otherwise)?;
                 let no_continues = self.block(no)?;
+                if yes_continues && !no_continues {
+                    self.locals.extend(bindings);
+                }
                 if yes_continues {
                     if no_continues {
                         self.finals.merge(yes_finals);

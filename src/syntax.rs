@@ -126,7 +126,22 @@ pub struct RecordComponent {
     pub annotations: Vec<Annotation>,
 }
 
+#[derive(Default)]
+pub struct Anonymous {
+    pub enclosing_method: Option<(String, String)>,
+    pub bindings: std::cell::OnceCell<Vec<Capture>>,
+    pub constructor: std::cell::OnceCell<Method>,
+    pub bytecode: std::cell::OnceCell<Vec<u8>>,
+}
+
+pub struct Capture {
+    pub local: String,
+    pub field: Field,
+    pub used: std::cell::Cell<bool>,
+}
+
 pub struct Class {
+    pub anonymous: Option<Box<Anonymous>>,
     pub components: Option<Vec<RecordComponent>>,
     pub enclosing: Option<String>,
     pub member_name: Option<String>,
@@ -350,6 +365,8 @@ pub enum Expr {
     Lambda(Lambda),
     ArrayInit(Type, Vec<Expr>),
     NewArray(Type, Box<Expr>),
+    Anonymous(String),
+    EnclosingThis(String),
     Index(Box<Expr>, Box<Expr>),
     TypedNew(Type, Vec<Expr>),
     MethodReference(Box<Expr>, String),
@@ -557,7 +574,7 @@ fn tokens(source: &str) -> Result<Vec<(usize, &str)>> {
 
 struct Parser<'a> {
     generated: Vec<Class>,
-    field_host: Option<String>,
+    enclosing_method: Option<(String, String)>,
     type_variables: HashMap<String, String>,
     lambda_names: Vec<HashSet<String>>,
     lookup: &'a Lookup<'a>,
@@ -643,7 +660,7 @@ impl<'a> Source<'a> {
         let source = self.text;
         let mut parser = Parser {
             generated: vec![],
-            field_host: None,
+            enclosing_method: None,
             type_variables: HashMap::new(),
             lambda_names: vec![],
             words: self.words,
@@ -916,6 +933,7 @@ impl<'a> Parser<'a> {
                 return Err("invalid package declaration".into());
             }
             return Ok(Class {
+                anonymous: None,
                 components: None,
                 member_name: None,
                 enclosing: None,
@@ -1049,6 +1067,7 @@ impl<'a> Parser<'a> {
             .member_owners
             .extend(interfaces.iter().cloned());
         let class = Class {
+            anonymous: None,
             components,
             member_name: owner.map(|_| simple.clone()),
             enclosing: owner.map(str::to_owned),
@@ -1223,12 +1242,7 @@ impl<'a> Parser<'a> {
                 }
                 let mut initializer = None;
                 if self.take("=") {
-                    let previous = self.field_host.take();
-                    if flags & STATIC != 0 {
-                        self.field_host = Some(class.name.clone());
-                    }
                     let expr = self.initializer(&ty)?;
-                    self.field_host = previous;
                     if flags & STATIC == 0 {
                         initializer = Some(expr);
                     } else {
@@ -1364,7 +1378,18 @@ impl<'a> Parser<'a> {
                 self.need(";")?;
                 vec![]
             } else {
-                self.block()?
+                let descriptor = format!(
+                    "({}){}",
+                    params
+                        .iter()
+                        .map(|(_, t)| t.descriptor())
+                        .collect::<String>(),
+                    ty.descriptor()
+                );
+                let previous = self.enclosing_method.replace((name.clone(), descriptor));
+                let body = self.block()?;
+                self.enclosing_method = previous;
+                body
             };
             if compact {
                 body.extend(records::assignments(&params));
@@ -1873,9 +1898,12 @@ impl<'a> Parser<'a> {
                     if !args.is_empty() || diamond {
                         return Err("anonymous classes require a no-argument constructor and explicit type arguments".into());
                     }
-                    let host = self.field_host.take().ok_or(
-                        "anonymous class outside a static field initializer is unsupported",
-                    )?;
+                    let host = self
+                        .imports
+                        .lexical_owners
+                        .last()
+                        .ok_or("missing enclosing class")?
+                        .clone();
                     let ordinal = self
                         .generated
                         .iter()
@@ -1889,7 +1917,12 @@ impl<'a> Parser<'a> {
                     } else {
                         ty.signature()
                     };
+                    let enclosing_method = self.enclosing_method.take();
                     let class = Class {
+                        anonymous: Some(Box::new(Anonymous {
+                            enclosing_method: enclosing_method.clone(),
+                            ..Default::default()
+                        })),
                         components: None,
                         member_name: None,
                         enclosing: Some(host.clone()),
@@ -1910,11 +1943,14 @@ impl<'a> Parser<'a> {
                         methods: vec![],
                     };
                     let variables = self.type_variables.clone();
+                    let imports = self.imports.clone();
+                    self.imports.lexical_owners.push(nested.clone());
                     let class = self.members(class, "<anonymous>")?;
+                    self.imports = imports;
                     self.type_variables = variables;
                     self.generated.push(class);
-                    self.field_host = Some(host);
-                    Expr::New(nested, args, false)
+                    self.enclosing_method = enclosing_method;
+                    Expr::Anonymous(nested)
                 } else if angle && !diamond {
                     Expr::TypedNew(ty, args)
                 } else {
@@ -1962,6 +1998,13 @@ impl<'a> Parser<'a> {
             }
             if !self.take(".") {
                 break;
+            }
+            if self.take("this") {
+                let Expr::Name(name) = expr else {
+                    return Err("expected an enclosing type name before .this".into());
+                };
+                expr = Expr::EnclosingThis(self.qualified(&name)?);
+                continue;
             }
             if self.take("class") {
                 let Expr::Name(name) = expr else {

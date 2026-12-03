@@ -575,8 +575,14 @@ pub fn encode(
     for interface in &class.interfaces {
         u2(&mut body, pool.class(interface));
     }
-    count(&mut body, class.fields.len())?;
-    for field in &class.fields {
+    let captures: Vec<_> = class
+        .anonymous
+        .iter()
+        .flat_map(|a| a.captures())
+        .map(|c| &c.field)
+        .collect();
+    count(&mut body, class.fields.len() + captures.len())?;
+    for field in class.fields.iter().chain(captures) {
         u2(&mut body, field.flags);
         u2(&mut body, pool.utf(&field.name));
         u2(&mut body, pool.utf(&field.ty.descriptor()));
@@ -618,6 +624,15 @@ pub fn encode(
         .chain(&extra_methods)
         .zip(methods.into_iter().chain(extra_code))
     {
+        let method = if method.name == "<init>" {
+            class
+                .anonymous
+                .as_ref()
+                .and_then(|a| a.constructor.get())
+                .unwrap_or(method)
+        } else {
+            method
+        };
         u2(&mut body, method.flags);
         u2(&mut body, pool.utf(&method.name));
         u2(&mut body, pool.utf(&method.descriptor()));
@@ -729,7 +744,12 @@ pub fn encode(
             n += 1;
             if class.member_name.is_none() {
                 let mut enclosing = pool.class(owner).to_be_bytes().to_vec();
-                u2(&mut enclosing, 0);
+                let method = class
+                    .anonymous
+                    .as_ref()
+                    .and_then(|a| a.enclosing_method.as_ref())
+                    .map_or(0, |(name, desc)| pool.member(owner, name, desc).1);
+                u2(&mut enclosing, method);
                 attribute(&mut data, pool.utf("EnclosingMethod"), enclosing)?;
                 n += 1;
             }

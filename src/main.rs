@@ -104,6 +104,9 @@ fn run() -> Result<()> {
     compile::resolve_constants(&units, &classes)?;
     let mut files = vec![];
     for (class, path) in units.iter().zip(origins) {
+        if class.anonymous.is_some() {
+            continue;
+        }
         match compile::compile(class, &classes) {
             Ok(bytes) => files.push((dest.join(format!("{}.class", class.name)), bytes)),
             Err(err) => errors.push(format!("{}: {err}", path.display())),
@@ -111,6 +114,15 @@ fn run() -> Result<()> {
     }
     if !errors.is_empty() {
         return Err(errors.join("\n"));
+    }
+    for class in units {
+        if let Some(anonymous) = class.anonymous {
+            let bytes = anonymous
+                .bytecode
+                .into_inner()
+                .ok_or_else(|| format!("uncompiled anonymous class {}", class.name))?;
+            files.push((dest.join(format!("{}.class", class.name)), bytes));
+        }
     }
     for (path, bytes) in files {
         let save = || -> std::io::Result<()> {

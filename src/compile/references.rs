@@ -138,7 +138,11 @@ impl<'a> Context<'a, '_> {
                 if result == Type::Void {
                     if !matches!(
                         expr.as_ref(),
-                        Expr::Call(..) | Expr::New(..) | Expr::Assign(..) | Expr::Increment(..)
+                        Expr::Call(..)
+                            | Expr::New(..)
+                            | Expr::Anonymous(_)
+                            | Expr::Assign(..)
+                            | Expr::Increment(..)
                     ) {
                         return Err("void lambda needs a statement expression".into());
                     }
@@ -247,8 +251,12 @@ impl<'a> Context<'a, '_> {
                     }
                     _ => return Ok(()),
                 };
-                self.referenced_method(&capture, name, &params, qualifier.is_some())?
-                    .result
+                let Ok(referenced) =
+                    self.referenced_method(&capture, name, &params, qualifier.is_some())
+                else {
+                    return Ok(());
+                };
+                referenced.result
             }
             Expr::Lambda(lambda) => match &lambda.body {
                 LambdaBody::Value(e) if let Expr::New(name, _, false) = e.as_ref() => {
@@ -286,8 +294,10 @@ impl<'a> Context<'a, '_> {
         };
         let receiver = self.object(owner_type.clone())?;
         let method = self.referenced_method(&owner_type, name, &params, qualifier.is_some())?;
-        if result != Type::Void {
-            expect(self.classes, &method.result, &result)?;
+        if result != Type::Void && !self.convertible(&method.result, &result, true)? {
+            return Err(format!(
+                "incompatible return type for method reference {name}"
+            ));
         }
         for exception in &method.exceptions {
             let mut allowed = false;

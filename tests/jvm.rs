@@ -2075,3 +2075,124 @@ fn synchronized_blocks_release_monitors_on_each_exit() {
     );
     assert_eq!(output, b"false\nfalse\ntrue\nfalse\nfalse\n8\n");
 }
+
+#[test]
+fn anonymous_methods_capture_lexical_values_and_the_live_receiver() {
+    let source = r#"package demo;
+        import java.util.function.LongSupplier;
+        public class Main {
+            private long total;
+            private void add(long amount) { total = total + amount; }
+            public interface Check { void check(); }
+            static class Base {
+                long initial;
+                Base() { initial = value(); }
+                long value() { return 0; }
+            }
+            Base make(Object arg, long start) {
+                if (arg instanceof Check check) {
+                    return new Base() {
+                        long field = start;
+                        long value() {
+                            check.check();
+                            add(start);
+                            return Main.this.total;
+                        }
+                    };
+                }
+                throw new IllegalArgumentException();
+            }
+            static LongSupplier supplier(String value, long number) {
+                return new LongSupplier() {
+                    public long getAsLong() { return value.length() + number; }
+                };
+            }
+            public static void main(String[] args) {
+                Main m = new Main();
+                Check check = new Check() { public void check() {} };
+                Base b = m.make(check, 6L);
+                System.out.println(b.initial);
+                m.total = 10L;
+                System.out.println(b.value());
+                System.out.println(b.getClass().getEnclosingMethod().getName());
+                System.out.println(supplier("abc", 4294967296L).getAsLong());
+            }
+        }"#;
+    assert_eq!(
+        compare_program("anonymous-captures", source),
+        b"6\n16\nmake\n4294967299\n"
+    );
+}
+
+#[test]
+fn anonymous_classes_only_capture_used_effectively_final_locals() {
+    let w = Workspace::new("capture-scope");
+    let source = w.0.join("Main.java");
+    for (statements, valid) in [
+        (
+            "int value = 0; value++; return new F() { public int get() { return value; } };",
+            false,
+        ),
+        (
+            "int value = 0; F x = new F() { public int get() { return value; } }; value++; return x;",
+            false,
+        ),
+        (
+            "int value; return new F() { public int get() { return value; } };",
+            false,
+        ),
+        (
+            "int value = 3; return new F() { public int get() { value = 1; return value; } };",
+            false,
+        ),
+        (
+            "int value = 0; value++; return new F() { public int get() { int value = 5; return value; } };",
+            true,
+        ),
+    ] {
+        fs::write(
+            &source,
+            format!(
+                "class Main {{ interface F {{ int get(); }} static F make() {{ {statements} }} }}"
+            ),
+        )
+        .unwrap();
+        for mut compiler in [jdk("javac"), Command::new(env!("CARGO_BIN_EXE_ravac"))] {
+            let output = compiler.arg("-d").arg(&w.0).arg(&source).output().unwrap();
+            assert_eq!(
+                valid,
+                output.status.success(),
+                "{statements}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+    }
+}
+
+#[test]
+fn guarded_patterns_and_unboxed_method_references_match_javac() {
+    let source = r#"package demo;
+        import java.util.Comparator;
+        public class Main {
+            private static boolean enabled = true;
+            static class Flags { static boolean ready() { return enabled; } }
+            Long id;
+            Main(long id) { this.id = id; }
+            Long getId() { return id; }
+            static final Comparator<? super Main> order = Comparator.comparingLong(Main::getId);
+            boolean same(Object arg) {
+                if (!(arg instanceof Main other)) return false;
+                return Flags.ready() && order.compare(this, other) == 0;
+            }
+            public static void main(String[] args) {
+                Main a = new Main(2L);
+                System.out.println(a.same("x"));
+                System.out.println(a.same(new Main(2L)));
+                System.out.println(order.compare(a, new Main(9L)));
+            }
+        }"#;
+    assert_eq!(
+        compare_program("guarded-pattern", source),
+        b"false\ntrue\n-1\n"
+    );
+}
