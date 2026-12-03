@@ -1529,12 +1529,20 @@ fn checked_exceptions_follow_the_callback_body_and_receiver_type() {
             static <E extends Exception> void raise(E e) throws E { throw e; }
             static String checked() throws IOException { throw new IOException("io"); }
             static String ok() { return read(() -> "ok"); }
+            static String empty() {
+                return java.util.Optional.<String>empty().orElseThrow(() -> {
+                    throw new IllegalStateException("empty");
+                });
+            }
             static String handled() {
                 return read(() -> { try { return checked(); } catch(IOException e) { return e.getMessage(); } });
             }
             static String propagated() throws IOException { return read(Main::checked); }
             public static void main(String[] args) {
                 System.out.println(ok());
+                try { empty(); throw new AssertionError(); } catch (IllegalStateException e) {
+                    if (!e.getMessage().equals("empty")) throw e;
+                }
                 System.out.println(handled());
                 read(() -> { return null; });
                 var text = read(() -> "value");

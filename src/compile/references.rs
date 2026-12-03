@@ -397,6 +397,7 @@ impl<'a> Context<'a, '_> {
 
     pub(super) fn callback_result(
         &self,
+        method: &Method,
         arg: &Expr,
         formal: &Type,
         variable: &Type,
@@ -457,10 +458,8 @@ impl<'a> Context<'a, '_> {
             }
             _ => return None,
         };
-        if output == Type::Null
-            && let Type::Variable(_, bound) = variable
-        {
-            return Some((**bound).clone());
+        if output == Type::Null {
+            return generics::callback_default(method, variable);
         }
         let output = if let Some((class, _)) = conversions::wrapper(&output) {
             Type::Object(class.into())
@@ -519,7 +518,8 @@ impl<'a> Context<'a, '_> {
         else {
             return Ok(());
         };
-        let Some(output) = self.callback_result(arg, &initial.parameter, &initial.variable) else {
+        let Some(output) = self.callback_result(method, arg, &initial.parameter, &initial.variable)
+        else {
             return Ok(());
         };
         if let Some(call) =

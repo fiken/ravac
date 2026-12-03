@@ -431,6 +431,31 @@ fn inference_variable(name: &str, bounds: &[&str], vars: &Bindings<'_>) -> Type 
     Type::Variable(format!("#{name}"), Box::new(Type::from_bounds(upper)))
 }
 
+fn defaults_to_runtime(signature: &str, name: &str, bounds: &[&str]) -> bool {
+    let variable = format!("T{name};");
+    signature.split('^').skip(1).any(|s| s == variable)
+        && bounds.iter().all(|b| {
+            matches!(
+                *b,
+                "Ljava/lang/Exception;" | "Ljava/lang/Throwable;" | "Ljava/lang/Object;"
+            )
+        })
+}
+
+pub(super) fn callback_default(method: &Method, variable: &Type) -> Option<Type> {
+    let Type::Variable(marker, upper) = variable else {
+        return None;
+    };
+    let name = marker.strip_prefix('#')?;
+    let (parameters, sig) = formals(method.binary_signature.as_deref()?)?;
+    let (_, bounds) = parameters.iter().find(|(n, _)| *n == name)?;
+    Some(if defaults_to_runtime(sig, name, bounds) {
+        Type::Object("java/lang/RuntimeException".into())
+    } else {
+        (**upper).clone()
+    })
+}
+
 fn callback_exception_bound(
     ctx: &Context<'_, '_>,
     mut inputs: &str,
@@ -534,7 +559,7 @@ pub(super) fn argument_context(
         let parameter = ty(&mut &*inputs, &vars)?;
         if parameter.signature().contains(&marker.signature()) {
             let inferred = ctx
-                .callback_result(arg, &parameter, &marker)
+                .callback_result(method, arg, &parameter, &marker)
                 .or_else(|| callback_exception_bound(ctx, inputs, args, &vars, &marker))?;
             vars.insert(name, inferred);
         }
@@ -743,7 +768,7 @@ pub(super) fn from_target(
                 continue;
             }
             if let Some(output) = ctx
-                .callback_result(arg, &formal, marker)
+                .callback_result(method, arg, &formal, marker)
                 .or_else(|| callback_exception_bound(ctx, inputs, args, &vars, marker))
             {
                 let output = if let Expr::MethodReference(_, member) = arg
@@ -983,15 +1008,7 @@ pub(super) fn from_arguments(
         return None;
     }
     for (name, bounds) in formals.iter().rev() {
-        if !vars.contains_key(name)
-            && result.split('^').skip(1).any(|s| s == format!("T{name};"))
-            && bounds.iter().all(|b| {
-                matches!(
-                    *b,
-                    "Ljava/lang/Exception;" | "Ljava/lang/Throwable;" | "Ljava/lang/Object;"
-                )
-            })
-        {
+        if !vars.contains_key(name) && defaults_to_runtime(result, name, bounds) {
             vars.insert(name, Type::Object("java/lang/RuntimeException".into()));
         }
         if let Some(actual) = vars.get(name).cloned() {
