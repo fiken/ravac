@@ -63,7 +63,11 @@ Adapteren sender jtregs kildefiler, kildesøkestier og kompilatorflagg til ravac
 
 Resultatmappen inneholder `report/html/report.html`, `report/text/summary.txt`, en `.jtr` per test i `work/`, adapterens kallogg `calls.jsonl` og `summary.json`. Jtreg returnerer en feilkode når testsuiten har avvik.
 
-Den 3. desember 2026 kjørte jtreg 3 756 tester med ravac `6c331fe`. 2 320 bestod, 1 094 fikk `Failed` og 342 fikk `Error`. Adapteren registrerte ravac-kall for 3 732 tester. 623 tester hadde avvik fra forventet diagnostikk, 333 stoppet med kommandolinjefeil og ni var merket `@ignore`. [Maskinlesbart resultat](openjdk-21-javac.json)
+Den 3. desember 2026 kjørte jtreg 3 756 tester med ravac `9b04b39`. 2 357 bestod, 1 057 fikk `Failed` og 342 fikk `Error`. Adapteren registrerte ravac-kall for 3 732 tester. 593 tester hadde avvik fra forventet diagnostikk, 333 stoppet med kommandolinjefeil og ni var merket `@ignore`. [Maskinlesbart resultat](openjdk-21-javac.json)
+
+Alle de 2 320 som bestod med `6c331fe`, bestod igjen. Av de 37 nye fikk 31 forventet avslag og seks kjørte på JVM-en. I gruppen `lambda/MostSpecific` bestod 25 av 32, opp fra én. De sju gjenværende omfatter generisk typeinferens og flagget `--should-stop=ifError=ATTR`.
+
+Med `6c331fe` bestod 2 320 tester, 1 094 fikk `Failed` og 342 fikk `Error`.
 
 Alle de 2 171 som bestod med `756da40`, bestod igjen. Av de 149 nye hadde 55 et prosessorkall med Java-kilder og full kompilering. I 93 brukte prosessorkallene `-proc:only` eller klassenavn som inndata. Én test brukte `-proc:none`. Ytterligere sju tester kom forbi kommandolinjefeilen og feilet senere.
 
