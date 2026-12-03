@@ -63,7 +63,11 @@ Adapteren sender jtregs kildefiler, kildesøkestier og kompilatorflagg til ravac
 
 Resultatmappen inneholder `report/html/report.html`, `report/text/summary.txt`, en `.jtr` per test i `work/`, adapterens kallogg `calls.jsonl` og `summary.json`. Jtreg returnerer en feilkode når testsuiten har avvik.
 
-Den 3. desember 2026 kjørte jtreg 3 756 tester med ravac `3ecc932`. 2 055 bestod, 1 203 fikk `Failed` og 498 fikk `Error`. Alle de 2 033 som bestod med `bb4a110`, bestod igjen. 705 tester hadde avvik fra forventet diagnostikk. Blant de 498 med `Error` var det 489 kommandolinjefeil og ni tester merket `@ignore`. [Maskinlesbart resultat](openjdk-21-javac.json)
+Den 3. desember 2026 kjørte jtreg 3 756 tester med ravac `0c32370`. 2 078 bestod, 1 178 fikk `Failed` og 500 fikk `Error`. Alle de 2 055 som bestod med `3ecc932`, bestod igjen. Adapteren registrerte ravac-kall for 3 732 tester. 703 tester hadde avvik fra forventet diagnostikk. 491 stoppet med kommandolinjefeil og ni var merket `@ignore`. [Maskinlesbart resultat](openjdk-21-javac.json)
+
+De 23 nye som bestod, omfatter typeannotasjoner på cast, mottakere, ressurser og alternativer i `catch`. `TestNewCastArray` kjørte klassefilsjekken. `classfile/TypeCasts` fant fortsatt en ekstra annotasjon fordi ravac genererer bytekode for en gren med `if (false)`. To tester gikk fra `Failed` til `Error` da de kom videre til flaggene `-processor` og `-XDaccessInternalAPI`.
+
+Med `3ecc932` bestod 2 055 tester, 1 203 fikk `Failed` og 498 fikk `Error`. Alle de 2 033 som bestod med `bb4a110`, bestod igjen.
 
 Av de 22 nye som bestod, dekker 14 tildeling av variabler ved boolske uttrykk, løkker og `assert`. Åtte bruker javacs historiske flagg `-O`. En separat sammenligning av 490 metoder med boolske uttrykk ga samme diagnostikk som javac 21.
 
