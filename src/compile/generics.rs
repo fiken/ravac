@@ -825,10 +825,9 @@ pub(super) fn input_context(
         .iter()
         .filter_map(|(name, _)| {
             let variable = format!("T{name};");
-            let covariant = format!("+{variable}");
             (parameter.contains(&variable)
                 && (lower.contains_key(name) || later.contains(&variable)))
-            .then_some((variable, covariant))
+            .then_some(variable)
         })
         .collect();
     if !shared.is_empty() {
@@ -838,9 +837,7 @@ pub(super) fn input_context(
             let mut formal = remaining;
             ty(&mut remaining, &unresolved)?;
             let head = &formal[..formal.len() - remaining.len()];
-            if shared
-                .iter()
-                .any(|(v, covariant)| head == v || head.contains(covariant))
+            if shared.iter().any(|v| head.contains(v))
                 && let Some(actual) = probe(index)
                 && !actual.signature().contains("T#")
             {

@@ -492,6 +492,27 @@ impl<'a> Context<'a, '_> {
                 self.new_anonymous(name, arguments, target.as_ref())?
             } else if matches!(arg, Expr::New(_, _, true, _) | Expr::Call(..)) {
                 let mut argument_target = |m: &Candidate<'a>| {
+                    if let Some((array @ Type::Array(element), fixed)) = m.params.split_last()
+                        && m.flags & VARARGS != 0
+                        && index >= fixed.len()
+                        && matches!(element.as_ref(), Type::Parameterized(..))
+                        && (m.explicit
+                            || !m
+                                .binary_signature
+                                .as_ref()
+                                .is_some_and(|s| s.starts_with('<'))
+                            || m.method.params.last().is_some_and(|(_, t)| t != array))
+                    {
+                        if args.len() == m.params.len()
+                            && self
+                                .type_probe(&mut Pool::default())
+                                .checked_expr(arg, array)
+                                .is_ok()
+                        {
+                            return Some(array.clone());
+                        }
+                        return Some((**element).clone());
+                    }
                     let param = m.params.get(index)?;
                     if param.captures_from(arg) {
                         let Type::Parameterized(owner, args) = param else {

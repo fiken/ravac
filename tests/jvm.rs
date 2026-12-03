@@ -4243,6 +4243,32 @@ fn functional_varargs_infer_element_types_and_prefer_fixed_arity() {
 }
 
 #[test]
+fn varargs_factories_infer_from_elements_and_forwarded_arrays() {
+    let src = r#"package demo;
+        import java.util.*;
+        class Main {
+            record Cell<T>(T value) {}
+            static <T> Cell<T> cell(T value) { return new Cell<>(value); }
+            static <T> T first(Cell<T>... cells) { return first(Set.of(), cells); }
+            static <T> T first(Set<T> seen, Cell<T>... cells) { return cells[0].value(); }
+            static String row(Cell<Object>... cells) {
+                return cells.length + "/" + cells[0].value();
+            }
+            static Cell<Object>[] same(Cell<Object>... cells) { return cells; }
+            public static void main(String[] args) {
+                System.out.println(first(cell("text")).length());
+                System.out.println(row(cell("one")));
+                System.out.println(row(cell("two"), cell(3)));
+                System.out.println(row(same(cell("array"), cell(4))));
+            }
+        }"#;
+    assert_eq!(
+        compare_program("varargs-forward-array", src),
+        b"4\n1/one\n2/two\n2/array\n"
+    );
+}
+
+#[test]
 fn generic_calls_infer_types_before_storing_conditional_arguments() {
     let src = r#"package demo;
         import java.util.*;
