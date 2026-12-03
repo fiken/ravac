@@ -107,7 +107,10 @@ pub(super) fn lower(
             constant: Default::default(),
             annotations: c.annotations,
         });
-        init.push(Stmt::InitStatic(c.name.clone(), Expr::EnumNew(args)));
+        init.push(Stmt::InitStatic(
+            c.name.clone(),
+            LocatedExpr::synthetic(Expr::EnumNew(args)),
+        ));
         names.push(c.name);
     }
     for (before, _) in &mut class.initializer_blocks {

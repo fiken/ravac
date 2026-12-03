@@ -15,6 +15,7 @@ use switches::YieldContext;
 mod updates;
 use crate::annotation::Annotation;
 use crate::classpath::Classes;
+use crate::diagnostics::TypeMismatch;
 use std::collections::{HashMap, HashSet};
 pub use strings::resolve_constants;
 
@@ -71,22 +72,36 @@ fn check_type(ty: &Type, classes: &Classes<'_>) -> Result<()> {
 }
 
 fn assignable(classes: &Classes<'_>, actual: &Type, wanted: &Type) -> Result<bool> {
+    subtype_check(classes, actual, wanted, None)
+}
+
+struct BoundCheck<'a> {
+    variable: &'a Type,
+    target: &'a Type,
+    parent: Option<&'a BoundCheck<'a>>,
+}
+
+fn subtype_check(
+    classes: &Classes<'_>,
+    actual: &Type,
+    wanted: &Type,
+    active: Option<&BoundCheck<'_>>,
+) -> Result<bool> {
+    let subtype = |from: &Type, to: &Type| subtype_check(classes, from, to, active);
     if actual == wanted {
         return Ok(true);
     }
     match (actual, wanted) {
         (Type::Null, target) => Ok(target.reference()),
-        (Type::Capture(from), Type::Capture(_)) if assignable(classes, &from.upper, wanted)? => {
-            Ok(true)
-        }
+        (Type::Capture(from), Type::Capture(_)) if subtype(&from.upper, wanted)? => Ok(true),
         (_, Type::Capture(c)) => match &c.wildcard {
-            Type::Super(lower) => assignable(classes, actual, lower),
+            Type::Super(lower) => subtype(actual, lower),
             _ => Ok(false),
         },
-        (Type::Capture(c), target) => assignable(classes, &c.upper, target),
+        (Type::Capture(c), target) => subtype(&c.upper, target),
         (source, Type::Intersection(bounds)) => {
             for bound in bounds {
-                if !assignable(classes, source, bound)? {
+                if !subtype(source, bound)? {
                     return Ok(false);
                 }
             }
@@ -94,7 +109,7 @@ fn assignable(classes: &Classes<'_>, actual: &Type, wanted: &Type) -> Result<boo
         }
         (Type::Intersection(bounds), target) => {
             for bound in bounds {
-                if assignable(classes, bound, target)? {
+                if subtype(bound, target)? {
                     return Ok(true);
                 }
             }
@@ -102,16 +117,33 @@ fn assignable(classes: &Classes<'_>, actual: &Type, wanted: &Type) -> Result<boo
         }
         (a, b) if a.numeric() && b.numeric() && a.numeric_kind() < b.numeric_kind() => Ok(true),
         (Type::Byte, Type::Short) | (Type::Byte | Type::Char | Type::Short, Type::Int) => Ok(true),
-        (source, Type::Super(lower)) => assignable(classes, source, lower),
-        (Type::Extends(upper), target) => assignable(classes, upper, target),
+        (source, Type::Super(lower)) => subtype(source, lower),
+        (Type::Extends(upper), target) => subtype(upper, target),
         (Type::Variable(_, bound), wanted) => {
-            assignable(classes, &generics::upper_bound(bound, actual), wanted)
+            let mut entry = active;
+            while let Some(check) = entry {
+                if check.variable == actual && check.target == wanted {
+                    return Ok(false);
+                }
+                entry = check.parent;
+            }
+            let check = BoundCheck {
+                variable: actual,
+                target: wanted,
+                parent: active,
+            };
+            subtype_check(
+                classes,
+                &generics::upper_bound(bound, actual),
+                wanted,
+                Some(&check),
+            )
         }
         (_, Type::Member(outer, inner)) => {
             let name = inner.class_name().ok_or("expected member class")?;
             Ok(match generics::as_super(classes, actual, &name)? {
                 Some(Type::Member(owner, member)) => {
-                    assignable(classes, &owner, outer)? && assignable(classes, &member, inner)?
+                    subtype(&owner, outer)? && subtype(&member, inner)?
                 }
                 _ => false,
             })
@@ -128,22 +160,22 @@ fn assignable(classes: &Classes<'_>, actual: &Type, wanted: &Type) -> Result<boo
                     let compatible = match bound {
                         Type::Wildcard => true,
                         Type::Extends(t) => match arg {
-                            Type::Extends(a) => assignable(classes, a, t)?,
+                            Type::Extends(a) => subtype(a, t)?,
                             Type::Wildcard | Type::Super(_) => {
                                 matches!(t.as_ref(), Type::Object(n) if n == "java/lang/Object")
                                     || match generics::wildcard_upper(classes, target, &got, i) {
-                                        Some(upper) => assignable(classes, &upper, t)?,
+                                        Some(upper) => subtype(&upper, t)?,
                                         None => false,
                                     }
                             }
-                            _ => assignable(classes, arg, t)?,
+                            _ => subtype(arg, t)?,
                         },
                         Type::Super(t) => match arg {
-                            Type::Super(a) => assignable(classes, t, a)?,
-                            _ => assignable(classes, t, arg)?,
+                            Type::Super(a) => subtype(t, a)?,
+                            _ => subtype(t, arg)?,
                         },
                         Type::Parameterized(name, _) if matches!(arg, Type::Parameterized(n, _) if n == name) => {
-                            assignable(classes, arg, bound)? && assignable(classes, bound, arg)?
+                            subtype(arg, bound)? && subtype(bound, arg)?
                         }
                         t => arg == t,
                     };
@@ -159,10 +191,8 @@ fn assignable(classes: &Classes<'_>, actual: &Type, wanted: &Type) -> Result<boo
         (Type::Object(source) | Type::Parameterized(source, _), Type::Object(target)) => {
             classes.is_subtype(source, target)
         }
-        (Type::Member(_, inner), Type::Object(_)) => assignable(classes, inner, wanted),
-        (Type::Array(a), Type::Array(b)) if a.reference() && b.reference() => {
-            assignable(classes, a, b)
-        }
+        (Type::Member(_, inner), Type::Object(_)) => subtype(inner, wanted),
+        (Type::Array(a), Type::Array(b)) if a.reference() && b.reference() => subtype(a, b),
         (Type::Array(_), Type::Object(target)) => Ok(matches!(
             target.as_str(),
             "java/lang/Object" | "java/lang/Cloneable" | "java/io/Serializable"
@@ -211,7 +241,11 @@ fn expect(classes: &Classes<'_>, actual: &Type, wanted: &Type) -> Result<()> {
     Ok(())
 }
 
-pub fn compile(class: &Class, classes: &Classes<'_>) -> Result<Vec<u8>> {
+pub fn compile(
+    class: &Class,
+    classes: &Classes<'_>,
+    mut diagnostics: Option<&mut Vec<TypeMismatch>>,
+) -> Result<Vec<u8>> {
     hierarchy::check_sealing(class, classes)?;
     let supers = classes.superclasses(&class.name)?;
     if let Some(parent) = supers.first()
@@ -276,7 +310,8 @@ pub fn compile(class: &Class, classes: &Classes<'_>) -> Result<Vec<u8>> {
                 method.name
             ));
         }
-        let context = Context::new(class, classes, method, &mut pool);
+        let mut context = Context::new(class, classes, method, &mut pool);
+        context.diagnostics = diagnostics.as_deref_mut();
         methods.push(
             context
                 .compile_method(&mut delegates)
@@ -416,6 +451,7 @@ impl JumpTarget {
 struct Context<'a, 'p> {
     class: &'a Class,
     classes: &'a Classes<'a>,
+    diagnostics: Option<&'p mut Vec<TypeMismatch>>,
     method: &'p Method,
     locals: Vec<(String, Type)>,
     annotated_locals: Vec<(usize, usize, usize, LocalDecl)>,
@@ -453,6 +489,7 @@ impl<'a, 'p> Context<'a, 'p> {
         Self {
             class,
             classes,
+            diagnostics: None,
             method,
             locals: vec![],
             annotated_locals: vec![],
@@ -660,7 +697,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     };
                     if let Some(init) = &field.initializer {
                         self.initializing_field = Some(field);
-                        self.checked_assignment(init, &field.ty)?;
+                        self.located_assignment(init, &field.ty)?;
                         self.initializing_field = None;
                         self.load_this()?;
                         self.code.move_receiver_below(&field.ty);
@@ -754,6 +791,12 @@ impl<'a, 'p> Context<'a, 'p> {
         let actual = self.target_expr(expr, ty)?;
         self.convert_assignment(&actual, ty, expr)
     }
+    fn located_assignment(&mut self, value: &LocatedExpr, ty: &Type) -> Result<()> {
+        let actual = self.target_expr(&value.expr, ty)?;
+        let actual = generics::capture_conversion(self.classes, actual, &value.expr);
+        self.convert_assignment_at(&actual, ty, &value.expr, value.offset)
+    }
+
     fn target_expr(&mut self, expr: &Expr, ty: &Type) -> Result<Type> {
         match expr {
             Expr::Switch(s) => self.switch_value(s, YieldContext::Assignment(ty.clone())),
@@ -1740,7 +1783,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     vec![argument],
                 ))
             }
-            Expr::ReferenceCast(ty, value) if ty.numeric() || *ty == Type::Boolean => {
+            Expr::ReferenceCast(ty, value, offset) if ty.numeric() || *ty == Type::Boolean => {
                 let from = self.expr(value)?;
                 if from.numeric() && ty.numeric() {
                     self.convert_numeric(&from, ty);
@@ -1751,6 +1794,9 @@ impl<'a, 'p> Context<'a, 'p> {
                     let (name, _) = conversions::wrapper(ty).unwrap();
                     let boxed = Type::Object(name.into());
                     if from == Type::Null || !reference_cast(self.classes, &from, &boxed)? {
+                        if self.report_mismatch(&from, ty, Some(*offset)) {
+                            return Ok(ty.clone());
+                        }
                         return Err(format!("invalid cast from {from:?} to {ty:?}"));
                     }
                     self.checkcast(&boxed)?;
@@ -1758,7 +1804,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 }
                 Ok(ty.clone())
             }
-            Expr::ReferenceCast(ty, value) => {
+            Expr::ReferenceCast(ty, value, offset) => {
                 let name = ty.class_name().ok_or("expected reference cast")?;
                 check_type(ty, self.classes)?;
                 if matches!(
@@ -1770,6 +1816,11 @@ impl<'a, 'p> Context<'a, 'p> {
                 }
                 let actual = self.expr(value)?;
                 if !reference_cast(self.classes, &actual, ty)? {
+                    let captured =
+                        generics::capture_conversion(self.classes, actual.clone(), value);
+                    if self.report_mismatch(&captured, ty, Some(*offset)) {
+                        return Ok(ty.clone());
+                    }
                     return Err(format!("invalid cast from {actual:?} to {ty:?}"));
                 }
                 self.code.indexed(0xc0, self.pool.class(&name), 0);
@@ -2075,17 +2126,17 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         Ok((**element).clone())
     }
-    fn assignment(&mut self, lhs: &Expr, rhs: &Expr, keep: bool) -> Result<Type> {
+    fn assignment(&mut self, lhs: &Expr, rhs: &LocatedExpr, keep: bool) -> Result<Type> {
         if let Expr::Index(base, index) = lhs {
             let element = self.array_index(base, index)?;
-            if rhs.branches() {
+            if rhs.expr.branches() {
                 let scope = self.locals.len();
                 let array = element.clone().array_of(1);
                 let pos = self.declare(&format!("<array-index:{scope}>"), &Type::Int)?;
                 self.code.store(pos, &Type::Int)?;
                 let receiver = self.declare(&format!("<array-target:{scope}>"), &array)?;
                 self.code.store(receiver, &array)?;
-                self.checked_assignment(rhs, &element)?;
+                self.located_assignment(rhs, &element)?;
                 let value = self.scratch_slot();
                 self.code.store(value, &element)?;
                 self.code.load(receiver, &array)?;
@@ -2093,7 +2144,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.code.load(value, &element)?;
                 self.locals.truncate(scope);
             } else {
-                self.checked_assignment(rhs, &element)?;
+                self.located_assignment(rhs, &element)?;
             }
             if keep {
                 self.code.op(
@@ -2116,7 +2167,7 @@ impl<'a, 'p> Context<'a, 'p> {
                         return Err(format!("cannot assign final parameter {name}"));
                     }
                     self.record_write(name)?;
-                    self.checked_assignment(rhs, &ty)?;
+                    self.located_assignment(rhs, &ty)?;
                     self.finals.unassigned.remove(name);
                     if keep {
                         self.code
@@ -2162,19 +2213,19 @@ impl<'a, 'p> Context<'a, 'p> {
             return Err(format!("cannot assign final field '{name}'"));
         }
         if early_field.is_some() {
-            self.checked_assignment(rhs, &value_type)?;
+            self.located_assignment(rhs, &value_type)?;
             self.code.op(0x2a, 1);
             self.code.move_receiver_below(&field.ty);
-        } else if field.flags & STATIC == 0 && rhs.branches() {
+        } else if field.flags & STATIC == 0 && rhs.expr.branches() {
             let ty = Type::Object(owner.name.clone());
             let slot = self.declare(&format!("<field receiver:{}>", self.locals.len()), &ty)?;
             self.code.store(slot, &ty)?;
-            self.checked_assignment(rhs, &value_type)?;
+            self.located_assignment(rhs, &value_type)?;
             self.code.load(slot, &ty)?;
             self.code.move_receiver_below(&field.ty);
             self.locals.pop();
         } else {
-            self.checked_assignment(rhs, &value_type)?;
+            self.located_assignment(rhs, &value_type)?;
         }
         if field.flags & FINAL != 0 {
             self.finals.record(name);
@@ -2844,10 +2895,10 @@ impl<'a, 'p> Context<'a, 'p> {
                     (declared, Some(expr)) => {
                         self.initializing = Some(local.name.clone());
                         let ty = if let Some(ty) = declared {
-                            self.checked_assignment(expr, ty)?;
+                            self.located_assignment(expr, ty)?;
                             ty.clone()
                         } else {
-                            let ty = self.invocation_expr(expr, CallContext::Standalone)?;
+                            let ty = self.invocation_expr(&expr.expr, CallContext::Standalone)?;
                             if matches!(ty, Type::Null | Type::Void) {
                                 return Err("var requires a concrete value type".into());
                             }
@@ -2873,7 +2924,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     return Err(format!("cannot assign final field '{name}' twice"));
                 }
                 self.initializing_field = Some(field);
-                self.checked_assignment(expr, &field.ty)?;
+                self.located_assignment(expr, &field.ty)?;
                 self.initializing_field = None;
                 if field.flags & FINAL != 0 {
                     self.finals.record(name);
@@ -2942,11 +2993,11 @@ impl<'a, 'p> Context<'a, 'p> {
                     }
                     (_, None) => return Err("missing return value".into()),
                     (_, Some(expr)) if self.inferred_returns.is_some() => {
-                        let actual = self.probe_return(expr)?;
+                        let actual = self.probe_return(&expr.expr)?;
                         self.convert(&actual, ty)?;
                     }
                     (_, Some(expr)) => {
-                        self.checked_assignment(expr, ty)?;
+                        self.located_assignment(expr, ty)?;
                     }
                 }
                 self.emit_return()?;

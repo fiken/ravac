@@ -144,7 +144,7 @@ impl<'a> Context<'a, '_> {
             anon.bindings
                 .set(bindings)
                 .map_err(|_| "recursive anonymous class allocation")?;
-            let bytes = compile(class, self.classes)?;
+            let bytes = compile(class, self.classes, self.diagnostics.as_deref_mut())?;
             anon.bytecode
                 .set(bytes)
                 .map_err(|_| "duplicate anonymous class")?;

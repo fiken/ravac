@@ -197,21 +197,7 @@ pub fn check_cycles(
                 continue;
             };
             if !active.insert(name) {
-                let mut owner = class;
-                let mut members = Vec::new();
-                while let (Some(enclosing), Some(member)) = (&owner.enclosing, &owner.member_name) {
-                    let Some(parent) = classes.find(enclosing)? else {
-                        break;
-                    };
-                    members.push(member.as_str());
-                    owner = parent;
-                }
-                let mut qualified = owner.name.replace('/', ".");
-                for member in members.into_iter().rev() {
-                    qualified.push('.');
-                    qualified.push_str(member);
-                }
-                report(unit, offset, qualified);
+                report(unit, offset, classes.qualified_name(&class.name));
                 continue;
             }
             stack.push(Visit::Finish(name));

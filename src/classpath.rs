@@ -504,6 +504,23 @@ impl<'a> Classes<'a> {
         Ok(false)
     }
 
+    pub fn qualified_name(&self, binary: &str) -> String {
+        let mut name = binary;
+        let mut members = Vec::new();
+        while let Ok(Some(class)) = self.find(name)
+            && let (Some(parent), Some(member)) = (&class.enclosing, &class.member_name)
+        {
+            members.push(member.as_str());
+            name = parent;
+        }
+        let mut qualified = name.replace('/', ".");
+        for member in members.into_iter().rev() {
+            qualified.push('.');
+            qualified.push_str(member);
+        }
+        qualified
+    }
+
     pub fn nest_host<'b>(&'b self, mut class: &'b Class) -> Result<&'b Class> {
         while let Some(owner) = &class.enclosing {
             class = self.get(owner)?;

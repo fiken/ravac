@@ -7968,3 +7968,68 @@ fn members_of_inaccessible_return_types_match_javac() {
         }
     }
 }
+
+#[test]
+fn recursive_bounds_and_conversion_diagnostics_match_javac() {
+    let w = Workspace::new("recursive-subtype");
+    let source = w.0.join("Bounds.java");
+    let valid = r#"class Bounds {
+    static class Box<E> {}
+    static class Amount<T extends Amount<T>> {}
+    static class Money extends Amount<Money> {}
+    static Money narrow(Amount<?> value) { return (Money) value; }
+    static <X extends Box<Box<? super X>>> Box<? extends Box<? super X>> good(X x) {
+        Box<Box<? super X>> exact = x;
+        return exact;
+    }
+}"#;
+    fs::write(&source, valid).unwrap();
+    let compile = |mut command: Command, dir: &str| {
+        command
+            .current_dir(&w.0)
+            .args(["-XDrawDiagnostics", "-d", dir, "Bounds.java"])
+            .output()
+            .unwrap()
+    };
+    let ravac = || Command::new(env!("CARGO_BIN_EXE_ravac"));
+    assert!(compile(jdk("javac"), "jdk").status.success());
+    assert!(compile(ravac(), "rust").status.success());
+
+    fs::write(
+        &source,
+        valid.replace(
+            "        return exact;",
+            "        Box<? super X> impossible = x;\n        return exact;",
+        ),
+    )
+    .unwrap();
+    let compare = || {
+        let reference = compile(jdk("javac"), "invalid-jdk");
+        let actual = compile(ravac(), "invalid-rust");
+        assert_eq!(reference.status.code(), Some(1));
+        assert_eq!(actual.status.code(), Some(1));
+        assert_eq!(
+            String::from_utf8(actual.stderr).unwrap(),
+            String::from_utf8(reference.stderr).unwrap()
+        );
+        assert!(!w.0.join("invalid-rust/Bounds.class").exists());
+    };
+    compare();
+    fs::write(
+        &source,
+        r#"class Bounds {
+    String badField = 42;
+    Bounds() {}
+    Bounds(int x) {}
+    Object value() { return null; }
+    byte bad(int i, java.util.List<?> values) {
+        int a = values.get(0);
+        String b = (i + 1);
+        a = value();
+        return i;
+    }
+}"#,
+    )
+    .unwrap();
+    compare();
+}

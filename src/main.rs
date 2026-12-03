@@ -3,6 +3,7 @@ mod classfile;
 mod classpath;
 mod compile;
 mod constant;
+mod diagnostics;
 mod output;
 mod signature;
 mod syntax;
@@ -188,6 +189,15 @@ fn run() -> Result<ExitCode> {
     }
 }
 
+fn print_diagnostics(diagnostics: &[String], errors: &[String]) -> ExitCode {
+    for message in diagnostics.iter().chain(errors) {
+        eprintln!("{message}");
+    }
+    let count = diagnostics.len() + errors.len();
+    eprintln!("{count} error{}", if count == 1 { "" } else { "s" });
+    ExitCode::FAILURE
+}
+
 fn compile_sources(
     inputs: &[PathBuf],
     texts: &[syntax::unicode::Translated],
@@ -285,16 +295,12 @@ fn compile_sources(
     if binary.discovering() {
         return Ok(ExitCode::SUCCESS);
     }
-    let count = diagnostics.len();
-    if count > 0 {
-        for msg in diagnostics {
-            eprintln!("{msg}");
-        }
-        eprintln!("{count} error{}", if count == 1 { "" } else { "s" });
-        return Ok(ExitCode::FAILURE);
+    if !diagnostics.is_empty() {
+        return Ok(print_diagnostics(&diagnostics, &errors));
     }
     compile::resolve_constants(&units, &classes)?;
     let mut files = vec![];
+    let mut reported = std::collections::HashSet::new();
     for (class, &file) in units.iter().zip(&origins) {
         if file >= emit_count {
             continue;
@@ -303,16 +309,31 @@ fn compile_sources(
         if class.anonymous.is_some() {
             continue;
         }
-        match compile::compile(class, &classes) {
+        let mut mismatches = Vec::new();
+        match compile::compile(class, &classes, draw_diagnostics.then_some(&mut mismatches)) {
             Ok(bytes) => files.push((dest.join(format!("{}.class", class.name)), bytes)),
             Err(err) => errors.push(format!("{}: {err}", path.display())),
         }
-    }
-    if !errors.is_empty() {
-        return Err(errors.join("\n"));
+        for error in mismatches {
+            let (line, column) = texts[file].position(error.offset);
+            let basename = path.file_name().unwrap_or_default().to_string_lossy();
+            let message = format!(
+                "{basename}:{line}:{column}: {}",
+                error.raw_message(&classes)
+            );
+            if reported.insert((file, message.clone())) {
+                diagnostics.push(message);
+            }
+        }
     }
     if binary.discovering() {
         return Ok(ExitCode::SUCCESS);
+    }
+    if !diagnostics.is_empty() {
+        return Ok(print_diagnostics(&diagnostics, &errors));
+    }
+    if !errors.is_empty() {
+        return Err(errors.join("\n"));
     }
     for (class, file) in units.into_iter().zip(origins) {
         if file >= emit_count {

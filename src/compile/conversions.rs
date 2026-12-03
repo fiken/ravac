@@ -126,6 +126,16 @@ impl Context<'_, '_> {
     }
 
     pub(super) fn convert_assignment(&mut self, from: &Type, to: &Type, expr: &Expr) -> Result<()> {
+        self.convert_assignment_at(from, to, expr, None)
+    }
+
+    pub(super) fn convert_assignment_at(
+        &mut self,
+        from: &Type,
+        to: &Type,
+        expr: &Expr,
+        offset: Option<usize>,
+    ) -> Result<()> {
         if from == &Type::Int {
             let unboxed = unboxed(to);
             let narrow = unboxed.as_ref().unwrap_or(to);
@@ -133,7 +143,7 @@ impl Context<'_, '_> {
                 return self.convert(narrow, to);
             }
         }
-        self.convert(from, to)
+        self.convert_at(from, to, offset)
     }
 
     pub(super) fn convertible(&self, from: &Type, to: &Type, loose: bool) -> Result<bool> {
@@ -156,7 +166,37 @@ impl Context<'_, '_> {
     }
 
     pub(super) fn convert(&mut self, from: &Type, to: &Type) -> Result<()> {
+        self.convert_at(from, to, None)
+    }
+
+    pub(super) fn report_mismatch(
+        &mut self,
+        from: &Type,
+        to: &Type,
+        offset: Option<usize>,
+    ) -> bool {
+        if let (Some(errors), Some(offset)) = (&mut self.diagnostics, offset) {
+            errors.push(TypeMismatch {
+                offset,
+                from: from.clone(),
+                to: to.clone(),
+            });
+            match from.width() {
+                1 => self.code.op(0x57, -1),
+                2 => self.code.op(0x58, -2),
+                _ => {}
+            }
+            self.code.default_value(to);
+            return true;
+        }
+        false
+    }
+
+    fn convert_at(&mut self, from: &Type, to: &Type, offset: Option<usize>) -> Result<()> {
         if !self.convertible(from, to, true)? {
+            if self.report_mismatch(from, to, offset) {
+                return Ok(());
+            }
             return expect(self.classes, from, to);
         }
         if from.intersection_bounds().is_some()

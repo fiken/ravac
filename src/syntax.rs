@@ -553,7 +553,7 @@ pub enum Literal {
 
 pub struct Field {
     pub binary_signature: Option<String>,
-    pub initializer: Option<Expr>,
+    pub initializer: Option<LocatedExpr>,
     pub annotations: Vec<Annotation>,
     pub constant: std::cell::OnceCell<Literal>,
     pub name: String,
@@ -625,6 +625,17 @@ pub struct LocalDecl {
     pub readonly: bool,
 }
 
+pub struct LocatedExpr {
+    pub expr: Expr,
+    pub offset: Option<usize>,
+}
+
+impl LocatedExpr {
+    pub fn synthetic(expr: Expr) -> Self {
+        Self { expr, offset: None }
+    }
+}
+
 pub enum Stmt {
     Assert(Expr, Option<Expr>),
     Synchronized(Expr, Vec<Stmt>),
@@ -643,12 +654,12 @@ pub enum Stmt {
     Throw(Expr),
     Labeled(String, bool, Vec<Stmt>),
     Break(Option<String>),
-    Local(LocalDecl, Option<Expr>),
+    Local(LocalDecl, Option<LocatedExpr>),
     Continue(Option<String>),
-    Assign(Expr, Expr),
+    Assign(Expr, LocatedExpr),
     Eval(Expr),
-    InitStatic(String, Expr),
-    Return(Option<Expr>),
+    InitStatic(String, LocatedExpr),
+    Return(Option<LocatedExpr>),
     Loop(Option<Expr>, Vec<Stmt>, Vec<Stmt>),
     DoWhile(Vec<Stmt>, Expr),
     Locals(Vec<Stmt>),
@@ -746,7 +757,7 @@ pub enum Expr {
     RecordPattern(Box<Expr>, Type, Vec<ComponentPattern>),
     Increment(Box<Expr>, bool, bool),
     Compound(Box<Expr>, BinaryOp, Box<Expr>),
-    Assign(Box<Expr>, Box<Expr>),
+    Assign(Box<Expr>, Box<LocatedExpr>),
     Not(Box<Expr>),
     And(Box<Expr>, Box<Expr>),
     Or(Box<Expr>, Box<Expr>),
@@ -756,7 +767,7 @@ pub enum Expr {
     ClassLiteral(Type),
     LocalQualifier(String, String),
     TypeQualifier(Type),
-    ReferenceCast(Type, Box<Expr>),
+    ReferenceCast(Type, Box<Expr>, usize),
     Boolean(bool),
     Int(i32),
     String(String),
@@ -811,7 +822,7 @@ impl Expr {
             | Self::Anonymous(_, args)
             | Self::ArrayInit(_, args, _)
             | Self::EnumNew(args) => args.iter().any(Self::branches),
-            Self::ReferenceCast(_, value)
+            Self::ReferenceCast(_, value, _)
             | Self::Field(value, _)
             | Self::Neg(value)
             | Self::Plus(value)
@@ -820,10 +831,10 @@ impl Expr {
             | Self::InstanceOf(value, _, _)
             | Self::NewArray(_, value, _)
             | Self::Not(value) => value.branches(),
-            Self::Binary(lhs, _, rhs)
-            | Self::Compound(lhs, _, rhs)
-            | Self::Assign(lhs, rhs)
-            | Self::Index(lhs, rhs) => lhs.branches() || rhs.branches(),
+            Self::Assign(lhs, rhs) => lhs.branches() || rhs.expr.branches(),
+            Self::Binary(lhs, _, rhs) | Self::Compound(lhs, _, rhs) | Self::Index(lhs, rhs) => {
+                lhs.branches() || rhs.branches()
+            }
             _ => false,
         }
     }
@@ -1815,7 +1826,7 @@ impl<'a> Parser<'a> {
                     }
                     let mut initializer = None;
                     if self.take("=") {
-                        let expr = self.initializer(&field_type)?;
+                        let expr = self.located_initializer(&field_type)?;
                         if flags & STATIC == 0 {
                             initializer = Some(expr);
                         } else {
@@ -2055,7 +2066,10 @@ impl<'a> Parser<'a> {
             });
             static_init.insert(
                 0,
-                Stmt::InitStatic(ASSERTIONS_DISABLED.into(), Expr::Not(Box::new(enabled))),
+                Stmt::InitStatic(
+                    ASSERTIONS_DISABLED.into(),
+                    LocatedExpr::synthetic(Expr::Not(Box::new(enabled))),
+                ),
             );
         }
         if !static_init.is_empty()
@@ -2353,7 +2367,7 @@ impl<'a> Parser<'a> {
             if self.take(";") {
                 return Ok(Stmt::Return(None));
             }
-            let expr = self.expr(0)?;
+            let expr = self.located_expr()?;
             self.need(";")?;
             return Ok(Stmt::Return(Some(expr)));
         }
@@ -2419,7 +2433,7 @@ impl<'a> Parser<'a> {
             }
             let init = if let Some(ty) = &local.ty {
                 if self.take("=") {
-                    Some(self.initializer(ty)?)
+                    Some(self.located_initializer(ty)?)
                 } else if local.name.starts_with("<unnamed:") {
                     return Err("unnamed local requires an initializer".into());
                 } else {
@@ -2427,7 +2441,7 @@ impl<'a> Parser<'a> {
                 }
             } else {
                 self.need("=")?;
-                return Ok(Stmt::Local(local, Some(self.expr(0)?)));
+                return Ok(Stmt::Local(local, Some(self.located_expr()?)));
             };
             locals.push(Stmt::Local(local, init));
             if !self.take(",") {
@@ -2437,6 +2451,17 @@ impl<'a> Parser<'a> {
                 name: self.binding_name()?,
                 ..base.clone()
             };
+        }
+    }
+    fn located_initializer(&mut self, ty: &Type) -> Result<LocatedExpr> {
+        if self.peek() == "{" {
+            let offset = Some(self.words[self.pos].0);
+            Ok(LocatedExpr {
+                expr: self.initializer(ty)?,
+                offset,
+            })
+        } else {
+            self.located_expr()
         }
     }
     fn initializer(&mut self, ty: &Type) -> Result<Expr> {
@@ -2583,6 +2608,20 @@ impl<'a> Parser<'a> {
     }
 
     fn expr(&mut self, min: u8) -> Result<Expr> {
+        self.expr_at(min, &mut 0)
+    }
+
+    fn located_expr(&mut self) -> Result<LocatedExpr> {
+        let mut offset = 0;
+        let expr = self.expr_at(0, &mut offset)?;
+        Ok(LocatedExpr {
+            expr,
+            offset: Some(offset),
+        })
+    }
+
+    fn expr_at(&mut self, min: u8, offset: &mut usize) -> Result<Expr> {
+        *offset = self.words[self.pos].0;
         if min == 0 && self.lambda_head() {
             return self.lambda();
         }
@@ -2626,14 +2665,15 @@ impl<'a> Parser<'a> {
             if is_cast {
                 let ty = self.ty()?;
                 self.need(")")?;
+                let mut operand_offset = self.words[self.pos].0;
                 let value = if ty.reference() && self.lambda_head() {
                     self.lambda()?
                 } else {
-                    self.expr(11)?
+                    self.expr_at(11, &mut operand_offset)?
                 };
-                Expr::ReferenceCast(ty, Box::new(value))
+                Expr::ReferenceCast(ty, Box::new(value), operand_offset)
             } else {
-                let inside = self.expr(0)?;
+                let inside = self.expr_at(0, offset)?;
                 self.need(")")?;
                 inside
             }
@@ -2755,6 +2795,9 @@ impl<'a> Parser<'a> {
                 }
             }
         } else if let Some(expr) = self.type_expression()? {
+            if matches!(expr, Expr::ClassLiteral(_)) {
+                *offset = self.words[self.pos - 2].0;
+            }
             expr
         } else if self.take("super") {
             Expr::Super(None)
@@ -2773,6 +2816,7 @@ impl<'a> Parser<'a> {
         } else {
             let name = self.name()?;
             if self.peek() == "(" {
+                *offset = self.words[self.pos].0;
                 Expr::Call(None, name, self.args()?, None)
             } else {
                 self.variable_use(&name);
@@ -2792,6 +2836,7 @@ impl<'a> Parser<'a> {
         };
         loop {
             if self.take("[") {
+                *offset = self.words[self.pos - 1].0;
                 let index = self.expr(0)?;
                 self.need("]")?;
                 expr = Expr::Index(Box::new(expr), Box::new(index));
@@ -2800,7 +2845,9 @@ impl<'a> Parser<'a> {
             if !self.take(".") {
                 break;
             }
+            *offset = self.words[self.pos - 1].0;
             if self.take("new") {
+                *offset = self.words[self.pos - 1].0;
                 let member = self.name()?;
                 let types = if self.take("<") {
                     Some(if self.take(">") {
@@ -2828,6 +2875,7 @@ impl<'a> Parser<'a> {
             };
             let name = self.name()?;
             expr = if self.peek() == "(" || types.is_some() {
+                *offset = self.words[self.pos].0;
                 Expr::Call(Some(Box::new(expr)), name, self.args()?, types)
             } else {
                 Expr::Field(Box::new(expr), name)
@@ -2842,6 +2890,7 @@ impl<'a> Parser<'a> {
             expr = Expr::MethodReference(Box::new(expr), name);
         }
         if matches!(self.peek(), "++" | "--") {
+            *offset = self.words[self.pos].0;
             let up = self.take("++");
             if !up {
                 self.need("--")?;
@@ -2866,6 +2915,7 @@ impl<'a> Parser<'a> {
             if precedence < min {
                 break;
             }
+            *offset = self.words[self.pos].0;
             self.pos += width;
             let left = Box::new(expr);
             if op == "instanceof" {
@@ -2896,6 +2946,7 @@ impl<'a> Parser<'a> {
             };
         }
         if min == 0 && self.take("?") {
+            *offset = self.words[self.pos - 1].0;
             let yes = self.expr(0)?;
             self.need(":")?;
             expr = Expr::Conditional(Box::new(expr), Box::new(yes), Box::new(self.expr(0)?));
@@ -2906,17 +2957,19 @@ impl<'a> Parser<'a> {
                 .strip_suffix('=')
                 .and_then(BinaryOp::from_symbol)
         {
+            *offset = self.words[self.pos].0;
             self.pos += 1;
             return Ok(Expr::Compound(Box::new(expr), op, Box::new(self.expr(0)?)));
         }
         if min == 0 && self.take("=") {
+            *offset = self.words[self.pos - 1].0;
             if let Expr::Name(name) = &expr
                 && let Some((_, written)) =
                     self.catch_writes.iter_mut().rev().find(|(n, _)| n == name)
             {
                 *written = true;
             }
-            expr = Expr::Assign(Box::new(expr), Box::new(self.expr(0)?));
+            expr = Expr::Assign(Box::new(expr), Box::new(self.located_expr()?));
         }
         Ok(expr)
     }

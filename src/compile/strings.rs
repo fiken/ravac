@@ -19,7 +19,7 @@ pub fn resolve_constants<'a>(units: &'a [Class], classes: &Classes<'_>) -> Resul
         if let Some(init) = class.methods.iter().find(|m| m.name == "<init>") {
             for field in &class.fields {
                 if let Some(expr) = &field.initializer {
-                    consider(init, field, expr);
+                    consider(init, field, &expr.expr);
                 }
             }
         }
@@ -27,7 +27,7 @@ pub fn resolve_constants<'a>(units: &'a [Class], classes: &Classes<'_>) -> Resul
             for stmt in &init.body {
                 if let Stmt::InitStatic(name, expr) = stmt {
                     let field = class.fields.iter().find(|f| &f.name == name).unwrap();
-                    consider(init, field, expr);
+                    consider(init, field, &expr.expr);
                 }
             }
         }
