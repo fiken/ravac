@@ -329,6 +329,42 @@ impl<'a> Context<'a, '_> {
         generics::callback_binding(self.classes, &result, &output, variable)
     }
 
+    pub(super) fn reference_inputs(
+        &self,
+        base: &Expr,
+        name: &str,
+        arity: usize,
+    ) -> Option<Vec<Type>> {
+        let qualified = self.class_qualifier(base).ok()?;
+        let ty = match qualified {
+            Some(owner) => Type::Object(owner.name.clone()),
+            None => self.type_probe(&mut Pool::default()).expr(base).ok()?,
+        };
+        let owner = self.object(ty.clone()).ok()?;
+        let mut found = None;
+        for unbound in [false, true] {
+            if unbound && (arity == 0 || qualified.is_none() || name == "<init>") {
+                continue;
+            }
+            let n = arity - usize::from(unbound);
+            let static_call = qualified.is_some() && !unbound && name != "<init>";
+            for m in self.lookup_candidates(owner, Some(&ty), name, n).ok()? {
+                if (m.flags & STATIC != 0) != static_call {
+                    continue;
+                }
+                if found.is_some() || m.flags & VARARGS != 0 {
+                    return None;
+                }
+                let mut params = m.params;
+                if unbound {
+                    params.insert(0, ty.clone());
+                }
+                found = Some(params);
+            }
+        }
+        found
+    }
+
     pub(super) fn infer_callback(
         &self,
         method: &mut calls::Candidate<'a>,

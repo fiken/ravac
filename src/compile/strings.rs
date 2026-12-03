@@ -119,21 +119,37 @@ impl Context<'_, '_> {
                 .indexed(0x13, self.pool.string(&format!("{l}{r}")), 1);
             return Ok(string);
         }
-        let (lhs, rhs) = self.binary_operands(left, right, |ctx, lhs, rhs| {
-            if *lhs == Type::Void || *rhs == Type::Void {
-                return Err("void operand in addition".into());
-            }
-            if *lhs == string || *rhs == string {
-                ctx.start_string(lhs)?;
-                Ok(Type::Object(BUILDER.into()))
-            } else {
-                let numeric = ctx.unbox_operand(lhs)?;
-                if !numeric.numeric() {
-                    return Err("expected numbers or a String operand for +".into());
+        let left = self.expr(left)?;
+        let (lhs, rhs) = if left == string && right.branches() {
+            self.start_string(&left)?;
+            let builder = Type::Object(BUILDER.into());
+            let rhs = self.with_saved_operand(&builder, |ctx| match right {
+                Expr::Conditional(c, yes, no) => ctx.conditional_value(
+                    c,
+                    yes,
+                    no,
+                    Some(&Type::Object("java/lang/Object".into())),
+                ),
+                other => ctx.expr(other),
+            })?;
+            (builder, rhs)
+        } else {
+            self.binary_operands(left, right, |ctx, lhs, rhs| {
+                if *lhs == Type::Void || *rhs == Type::Void {
+                    return Err("void operand in addition".into());
                 }
-                Ok(numeric)
-            }
-        })?;
+                if *lhs == string || *rhs == string {
+                    ctx.start_string(lhs)?;
+                    Ok(Type::Object(BUILDER.into()))
+                } else {
+                    let numeric = ctx.unbox_operand(lhs)?;
+                    if !numeric.numeric() {
+                        return Err("expected numbers or a String operand for +".into());
+                    }
+                    Ok(numeric)
+                }
+            })?
+        };
         if lhs.numeric() {
             let rhs = self.unbox_operand(&rhs)?;
             return self.arithmetic(&lhs, &rhs, 0x60);

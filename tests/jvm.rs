@@ -526,11 +526,32 @@ fn conditional_values_promote_before_boxing_and_preserve_branch_order() {
                 try { new Main(true, null); }
                 catch (NullPointerException e) { System.out.println("null"); }
                 System.out.println(new Main(false, null).n);
+                Integer seven = 7;
+                System.out.println("value=" + (yes() ? seven : "none"));
             }
         }"#;
     assert_eq!(
         compare_program("conditional-promotion", src),
-        b"true\nLong\nbyte\nnull\nnull\nlater\n3\n"
+        b"true\nLong\nbyte\nnull\nnull\nlater\n3\nvalue=7\n"
+    );
+}
+
+#[test]
+fn exact_method_references_infer_chained_comparator_types() {
+    let src = r#"package demo; import java.util.*;
+        class Main {
+            record Item(String name, int rank) {}
+            public static void main(String[] args) {
+                var list = new ArrayList<>(List.of(new Item("b",1), new Item("a",2), new Item("a",3)));
+                list.sort(Comparator.comparing(Item::name).thenComparing(Item::rank).reversed());
+                for (Item item : list) System.out.println(item.rank());
+                list.sort(Comparator.comparing(Item::rank, Integer::compareTo).reversed());
+                System.out.println(list.get(0).name());
+            }
+        }"#;
+    assert_eq!(
+        compare_program("chain-comparator-types", src),
+        b"1\n3\n2\na\n"
     );
 }
 

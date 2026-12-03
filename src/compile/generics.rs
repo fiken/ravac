@@ -336,21 +336,40 @@ pub(super) fn argument_context(
             missing.push((name, marker));
         }
     }
-    if let Expr::Lambda(lambda) = arg
-        && !lambda.explicit_types.is_empty()
-    {
+    if !missing.is_empty() && matches!(arg, Expr::Lambda(_) | Expr::MethodReference(..)) {
         let parameter = ty(&mut &*inputs, &vars)?;
         let (_, params, _) = ctx.functional_signature(&parameter).ok()?;
-        if params.len() != lambda.explicit_types.len() {
-            return None;
-        }
-        let mut values = HashMap::new();
-        for (formal, declared) in params.iter().zip(&lambda.explicit_types) {
-            target_bindings(ctx.classes, formal, declared, &mut values)?;
-        }
-        for (name, _) in &missing {
-            if let Some(inferred) = values.remove(**name) {
-                vars.insert(name, inferred);
+        let declared = match arg {
+            Expr::Lambda(lambda) if !lambda.explicit_types.is_empty() => {
+                Some(lambda.explicit_types.clone())
+            }
+            Expr::MethodReference(base, name)
+                if params.iter().any(|t| t.signature().contains('#')) =>
+            {
+                ctx.reference_inputs(base, name, params.len())
+            }
+            _ => None,
+        };
+        if let Some(declared) = declared {
+            if params.len() != declared.len() {
+                return None;
+            }
+            let mut values = HashMap::new();
+            for (formal, declared) in params.iter().zip(&declared) {
+                if formal.signature().contains('#') {
+                    let boxed = conversions::wrapper(declared).map(|(n, _)| Type::Object(n.into()));
+                    target_bindings(
+                        ctx.classes,
+                        formal,
+                        boxed.as_ref().unwrap_or(declared),
+                        &mut values,
+                    )?;
+                }
+            }
+            for (name, _) in &missing {
+                if let Some(inferred) = values.remove(**name) {
+                    vars.insert(name, inferred);
+                }
             }
         }
     }

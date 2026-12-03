@@ -1349,6 +1349,7 @@ impl<'a, 'p> Context<'a, 'p> {
             }
             Expr::Binary(lhs, '+', rhs) => self.add(lhs, rhs),
             Expr::Binary(lhs, op, rhs) => {
+                let lhs = self.expr(lhs)?;
                 let (left, right) =
                     self.binary_operands(lhs, rhs, |ctx, left, _| ctx.unbox_operand(left))?;
                 let right = self.unbox_operand(&right)?;
@@ -1811,11 +1812,10 @@ impl<'a, 'p> Context<'a, 'p> {
 
     fn binary_operands(
         &mut self,
-        lhs: &Expr,
+        left: Type,
         rhs: &Expr,
         prepare_left: impl FnOnce(&mut Self, &Type, &Type) -> Result<Type>,
     ) -> Result<(Type, Type)> {
-        let left = self.expr(lhs)?;
         if !rhs.branches() {
             let outer = std::mem::take(&mut self.code);
             let right = self.expr(rhs)?;
@@ -1826,17 +1826,25 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         let right = self.type_probe(&mut Pool::default()).expr(rhs)?;
         let left = prepare_left(self, &left, &right)?;
+        let right = self.with_saved_operand(&left, |ctx| ctx.expr(rhs))?;
+        Ok((left, right))
+    }
+    fn with_saved_operand(
+        &mut self,
+        left: &Type,
+        evaluate: impl FnOnce(&mut Self) -> Result<Type>,
+    ) -> Result<Type> {
         let slot = self.local_slots();
-        self.code.store(slot, &left)?;
+        self.code.store(slot, left)?;
         self.locals
             .push((format!("<operand:{slot}>"), left.clone()));
-        let right = self.expr(rhs)?;
+        let right = evaluate(self)?;
         let scratch = self.scratch_slot();
         self.code.store(scratch, &right)?;
-        self.code.load(slot, &left)?;
+        self.code.load(slot, left)?;
         self.code.load(scratch, &right)?;
         self.locals.pop();
-        Ok((left, right))
+        Ok(right)
     }
 
     fn unbox_operand(&mut self, operand: &Type) -> Result<Type> {
@@ -1856,6 +1864,7 @@ impl<'a, 'p> Context<'a, 'p> {
         nan_high: bool,
     ) -> Result<usize> {
         let equality = matches!(op, Compare::Eq | Compare::Ne);
+        let lhs = self.expr(lhs)?;
         let (left, mut right) = self.binary_operands(lhs, rhs, |ctx, left, right| {
             if equality && right.reference() {
                 Ok(left.clone())
