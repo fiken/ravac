@@ -3065,7 +3065,7 @@ fn constructor_references_create_fresh_instances_with_the_selected_overload() {
 }
 
 #[test]
-fn unnamed_lambda_and_catch_parameters_match_javac() {
+fn unnamed_bindings_and_grouped_switch_patterns_match_javac() {
     let w = Workspace::new("unnamed-bindings");
     let source = w.0.join("Main.java");
     fs::write(
@@ -3073,7 +3073,29 @@ fn unnamed_lambda_and_catch_parameters_match_javac() {
         r#"package demo;
         import java.util.function.*;
         class Main {
+            sealed interface Shape permits Pair, Other {}
+            record Pair(String text) implements Shape {}
+            record Other() implements Shape {}
+            static int calls;
+            static boolean ready() { return ++calls > 1; }
+            static String classify(Object value) {
+                return switch (value) {
+                    case String _, CharSequence _ when ready() -> "text";
+                    case Pair(_), Other _ -> "shape";
+                    case null -> "null";
+                    default -> "other";
+                };
+            }
+            static int exhaustive(Shape s) {
+                return switch (s) { case Pair(_), Other _ -> 1; };
+            }
             public static void main(String[] args) {
+                System.out.println(classify("first"));
+                System.out.println(classify(new StringBuilder("second")));
+                System.out.println(classify(new Other()));
+                System.out.println(classify(new Pair(null)));
+                System.out.println(classify(null));
+                System.out.println(calls + exhaustive(new Other()));
                 BinaryOperator<String> pick = (_, _) -> "unused";
                 Function<String, String> once = _ -> pick.apply("a", "b");
                 int _ = args.length, _ = args.length;
@@ -3092,22 +3114,54 @@ fn unnamed_lambda_and_catch_parameters_match_javac() {
     for reference in [true, false] {
         let out = w.0.join(if reference { "javac" } else { "ravac" });
         fs::create_dir(&out).unwrap();
-        let mut compiler = if reference {
-            jdk("javac")
-        } else {
-            Command::new(env!("CARGO_BIN_EXE_ravac"))
+        let compile = |input: &Path| {
+            let mut compiler = if reference {
+                jdk("javac")
+            } else {
+                Command::new(env!("CARGO_BIN_EXE_ravac"))
+            };
+            if reference && jdk21 {
+                compiler.args(["--enable-preview", "--release", "21"]);
+            }
+            compiler.arg("-d").arg(&out).arg(input);
+            compiler
         };
-        if reference && jdk21 {
-            compiler.args(["--enable-preview", "--release", "21"]);
-        }
-        success(compiler.arg("-d").arg(&out).arg(&source));
+        success(&mut compile(&source));
         let result = success(
             jdk("java")
                 .args(["--enable-preview", "-Xverify:all", "-cp"])
-                .arg(out)
+                .arg(&out)
                 .arg("demo.Main"),
         );
-        assert_eq!(result.stdout, b"close\nclose\nunused\n");
+        assert_eq!(
+            result.stdout,
+            b"other\ntext\nshape\nshape\nnull\n3\nclose\nclose\nunused\n"
+        );
+        let invalid = w.0.join("Bad.java");
+        for labels in [
+            "String _, Integer n",
+            "Pair(var n), String _",
+            "String _, 5",
+            "CharSequence _, String _ when flag",
+            "String _ when flag, Integer _",
+            "String _, Object _",
+        ] {
+            if reference && jdk21 && labels == "CharSequence _, String _ when flag" {
+                continue;
+            }
+            fs::write(
+                &invalid,
+                format!(
+                    "class Bad {{ record Pair(int n) {{}} int f(Object v, boolean flag) {{
+                return switch(v) {{ case {labels} -> 1; default -> 0; }}; }} }}"
+                ),
+            )
+            .unwrap();
+            assert!(
+                !compile(&invalid).output().unwrap().status.success(),
+                "{labels}"
+            );
+        }
     }
 }
 

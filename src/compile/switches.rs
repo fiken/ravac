@@ -161,7 +161,7 @@ impl Context<'_, '_> {
         let mut groups = vec![];
         let mut total_pattern = false;
         let mut coverage = HashSet::new();
-        let mut unguarded_types = Vec::new();
+        let mut dominating_types = Vec::new();
         let handles_null = switch
             .groups
             .iter()
@@ -179,17 +179,16 @@ impl Context<'_, '_> {
         }
         for (index, group) in switch.groups.iter().enumerate() {
             let mut arm = Arm::default();
-            for label in &group.labels {
+            let previous_types = dominating_types.len();
+            let mut unconditional = true;
+            for (label_index, label) in group.labels.iter().enumerate() {
                 if matches!(label, CaseLabel::Default) {
                     if default.replace(index).is_some() {
                         return Err("duplicate default".into());
                     }
                     continue;
                 }
-                if let CaseLabel::Pattern(pattern, guard) = label {
-                    if group.labels.len() != 1 {
-                        return Err("pattern requires its own switch label".into());
-                    }
+                if let CaseLabel::Pattern(pattern) = label {
                     let scope = self.locals.len();
                     let (pattern_type, mut misses, covers_type) = match pattern {
                         ComponentPattern::Bind(local) => {
@@ -209,33 +208,37 @@ impl Context<'_, '_> {
                             (target, misses, covers)
                         }
                     };
-                    for prior in &unguarded_types {
+                    for prior in &dominating_types {
                         if assignable(self.classes, pattern_type, prior)? {
                             return Err("dominated switch pattern".into());
                         }
                     }
-                    let unconditional = if let Some(guard) = guard {
-                        let constant = self.constant(guard)?;
-                        misses.extend(self.condition_jumps(guard, false)?);
-                        match constant {
+                    if group.labels.len() > 1 {
+                        self.locals.truncate(scope);
+                    }
+                    if let Some(guard) = &group.guard {
+                        if label_index + 1 == group.labels.len() {
+                            self.land_all(std::mem::take(&mut arm.jumps))?;
+                            misses.extend(self.condition_jumps(guard, false)?);
+                        }
+                        unconditional = match self.constant(guard)? {
                             Some(Constant::Bool(false)) => return Err("false switch guard".into()),
                             Some(Constant::Bool(true)) => true,
                             _ => false,
-                        }
-                    } else {
-                        true
-                    };
+                        };
+                    }
                     if unconditional && covers_type {
-                        total_pattern |= assignable(self.classes, ty, pattern_type)?;
                         coverage.insert(
                             pattern_type
                                 .class_name()
                                 .ok_or("expected reference pattern")?
                                 .into_owned(),
                         );
-                        if matches!(pattern, ComponentPattern::Bind(_)) {
-                            unguarded_types.push(pattern_type.clone());
-                        }
+                    }
+                    if matches!(pattern, ComponentPattern::Bind(_)) {
+                        total_pattern |=
+                            unconditional && assignable(self.classes, ty, pattern_type)?;
+                        dominating_types.push(pattern_type.clone());
                     }
                     arm.jumps.push(self.code.jump(0xa7, 0));
                     arm.bindings = self
@@ -255,12 +258,18 @@ impl Context<'_, '_> {
                     return Err("duplicate switch label".into());
                 }
             }
+            if !unconditional {
+                dominating_types.truncate(previous_types);
+            }
             groups.push(arm);
+        }
+        if total_pattern && default.is_some() {
+            return Err("unconditional pattern and default in the same switch".into());
         }
         let patterns = switch
             .groups
             .iter()
-            .any(|g| matches!(g.labels.as_slice(), [CaseLabel::Pattern(..)]));
+            .any(|g| matches!(g.labels.first(), Some(CaseLabel::Pattern(_))));
         let legacy_selector = match ty {
             Type::Object(n) => {
                 n == "java/lang/String"

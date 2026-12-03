@@ -29,18 +29,17 @@ impl Parser<'_> {
                             ComponentPattern::Record(ty, self.component_patterns()?)
                         } else {
                             ComponentPattern::Bind(LocalDecl {
-                                name: self.binding_name()?,
+                                name: if self.take("_") {
+                                    "_".into()
+                                } else {
+                                    self.name()?
+                                },
                                 ty: Some(ty),
                                 readonly: false,
                                 annotations: vec![],
                             })
                         };
-                        let guard = if self.take("when") {
-                            Some(Box::new(self.expr(1)?))
-                        } else {
-                            None
-                        };
-                        CaseLabel::Pattern(pattern, guard)
+                        CaseLabel::Pattern(pattern)
                     } else {
                         CaseLabel::Value(self.expr(1)?)
                     };
@@ -50,6 +49,20 @@ impl Parser<'_> {
                     }
                 }
             }
+            let patterns = labels.iter().any(|l| matches!(l, CaseLabel::Pattern(_)));
+            if patterns
+                && labels.len() > 1
+                && !labels.iter().all(
+                    |label| matches!(label, CaseLabel::Pattern(p) if !p.any_binding(&|_| true)),
+                )
+            {
+                return Err("a case with several patterns requires unnamed patterns".into());
+            }
+            let guard = if patterns && self.take("when") {
+                Some(self.expr(1)?)
+            } else {
+                None
+            };
             let arrow = self.take("->");
             if arrow_style
                 .replace(arrow)
@@ -80,6 +93,7 @@ impl Parser<'_> {
             }
             groups.push(SwitchGroup {
                 labels,
+                guard,
                 body,
                 arrow,
             });

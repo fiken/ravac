@@ -2250,6 +2250,10 @@ impl<'a, 'p> Context<'a, 'p> {
         if !source.reference() {
             return Err("instanceof requires a reference".into());
         }
+        if name == "_" {
+            self.code.indexed(0xc1, self.pool.class(&class), 0);
+            return Ok(self.code.jump(0x99, -1));
+        }
         let slot = self.local_slots();
         self.code.op(0x59, 1);
         self.code.local(0x3a, slot, -1)?;

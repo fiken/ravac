@@ -573,7 +573,7 @@ pub struct Catch {
 pub enum CaseLabel {
     Default,
     Value(Expr),
-    Pattern(ComponentPattern, Option<Box<Expr>>),
+    Pattern(ComponentPattern),
 }
 
 pub struct Switch {
@@ -583,6 +583,7 @@ pub struct Switch {
 
 pub struct SwitchGroup {
     pub labels: Vec<CaseLabel>,
+    pub guard: Option<Expr>,
     pub body: Vec<Stmt>,
     pub arrow: bool,
 }
