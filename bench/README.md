@@ -42,3 +42,27 @@ Begge Maven-variantene rekompilerte alle 132 filer ved begge kodeendringene. En 
 ## Fullt produksjonsbygg med ravac
 
 Kjør `cargo build --release` og `python3 bench/verify_commons.py ../efm-asic` med JDK 21. Maven genererer JAXB-kildene i en midlertidig klon. Ravac bygger alle håndskrevne og genererte produksjonsfiler i én prosess med bare eksterne avhengigheter på classpath. Maven kompilerer deretter testkildene med javac og kjører testsuiten med `-Xverify:all`.
+
+## OpenJDKs javac-tester
+
+Kjør jtreg i `othervm`-modus med JDK 21 og release-bygget av ravac. Kommandoene henter den offisielle JDK 21-utgivelsen, inkludert bibliotekene og gruppedefinisjonene som jtreg trenger. Sett `JAVA_HOME` til JDK 21 og velg en ny resultatmappe for hver kjøring. [OpenJDKs testkilder](https://github.com/openjdk/jdk/tree/890adb6410dab4606a4f26a942aed02fb2f55387/test/langtools/tools/javac)
+
+```sh
+cargo build --release
+git clone --filter=blob:none --depth=1 --single-branch --branch jdk-21+35 --sparse https://github.com/openjdk/jdk.git target/openjdk-21
+git -C target/openjdk-21 sparse-checkout set test/langtools test/jtreg-ext test/lib
+curl -fL 'https://builds.shipilev.net/jtreg/jtreg-7.3.1+1.zip' -o target/jtreg-7.3.1.zip
+unzip -q target/jtreg-7.3.1.zip -d target/jtreg-7.3.1
+python3 bench/openjdk_jtreg.py target/openjdk-21 target/openjdk-javac-21-ga \
+  --jtreg target/jtreg-7.3.1/jtreg/lib/jtreg.jar --jobs 8
+```
+
+Skriptet lager en lokal JDK-visning med ravac som ekstern `bin/javac`. Jtreg tolker testdirektivene, kjører Java-programmene og sammenligner forventet diagnostikk. JDK-ens javac bygger jtregs oppstartskode. Tester som kaller kompilator-API-et inne i JVM-en bruker fortsatt JDK-implementasjonen.
+
+Adapteren sender eksplisitte kildefiler til ravac. Den utelater jtregs standard kildesøkesti og JVM-flagg, og lar ravac skrive sin egen diagnostikk ved `-XDrawDiagnostics`. Egne kildesøkestier og andre kompilatorflagg sendes videre. Jtreg rapporterer ukjente kommandolinjevalg som feil også ved `@compile/fail`. Uten en referansefil kan en negativ test bestå med en annen avslagsgrunn enn javac.
+
+Resultatmappen inneholder `report/html/report.html`, `report/text/summary.txt`, en `.jtr` per test i `work/`, adapterens kallogg `calls.jsonl` og `summary.json`. Jtreg returnerer en feilkode når testsuiten har avvik.
+
+Den 3. desember 2026 registrerte jtreg 3 756 tester mot ravac `9f6b99b`. 903 bestod, 1 310 ga feil resultat og 1 543 fikk status `Error`. Ravac ble kalt for 3 747 tester. Ni var merket `@ignore`.
+
+Blant resultatavvikene var 773 avvik fra forventet diagnostikk, 353 uventede avvisninger, 169 uventede godkjenninger og 15 feil under programkjøring. Blant `Error`-tilfellene var 1 529 kommandolinjefeil, fire kompileringer over tidsgrensen og én stakkoverflyt i `generics/6207386/T6207386.java`, i tillegg til de ni ignorerte testene. [Maskinlesbart resultat](openjdk-21-javac.json)
