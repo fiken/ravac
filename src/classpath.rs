@@ -223,6 +223,19 @@ impl<'a> Classes<'a> {
         Ok(class)
     }
 
+    pub fn member_accessible(&self, caller: &Class, owner: &Class, flags: u16) -> Result<bool> {
+        if flags & PUBLIC != 0 {
+            return Ok(true);
+        }
+        if flags & PRIVATE != 0 {
+            return Ok(self.nest_host(owner)?.name == self.nest_host(caller)?.name);
+        }
+        Ok(
+            owner.name.rsplit_once('/').map(|p| p.0) == caller.name.rsplit_once('/').map(|p| p.0)
+                || flags & PROTECTED != 0 && self.is_subtype(&caller.name, &owner.name)?,
+        )
+    }
+
     pub fn check_access(
         &self,
         caller: &Class,
@@ -230,16 +243,13 @@ impl<'a> Classes<'a> {
         flags: u16,
         name: &str,
     ) -> Result<()> {
-        if flags & PRIVATE != 0 && self.nest_host(owner)?.name != self.nest_host(caller)?.name {
-            return Err(format!("'{}.{name}' is private", owner.name));
-        }
-        if flags & PROTECTED != 0 && self.is_subtype(&caller.name, &owner.name)? {
-            return Ok(());
-        }
-        if flags & PUBLIC == 0
-            && owner.name.rsplit_once('/').map(|p| p.0) != caller.name.rsplit_once('/').map(|p| p.0)
-        {
-            return Err(format!("'{}.{name}' is inaccessible", owner.name));
+        if !self.member_accessible(caller, owner, flags)? {
+            let reason = if flags & PRIVATE != 0 {
+                "private"
+            } else {
+                "inaccessible"
+            };
+            return Err(format!("'{}.{name}' is {reason}", owner.name));
         }
         Ok(())
     }

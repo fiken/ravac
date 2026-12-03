@@ -300,7 +300,6 @@ impl<'a> Context<'a, '_> {
             if constructor {
                 method.result = owner_type.clone();
             }
-            self.access(method.owner, method.flags, name)?;
             return Ok((method, expand));
         }
         Err(format!("no compatible method reference {name}"))
@@ -631,7 +630,10 @@ impl<'a> Context<'a, '_> {
         }
         inner.emit_arguments(target, args, loads, expand)?;
         let interface = target.qualifier.flags & INTERFACE != 0;
-        let member = if interface {
+        let bridge = target.access_from.name != self.class.name;
+        let member = if bridge {
+            inner.protected_call_index(target)
+        } else if interface {
             inner
                 .pool
                 .interface_method(owner, &target.name, &target.descriptor())
@@ -653,7 +655,7 @@ impl<'a> Context<'a, '_> {
         } else {
             let opcode = if constructor {
                 0xb7
-            } else if instance {
+            } else if instance && !bridge {
                 0xb6
             } else {
                 0xb8
@@ -766,6 +768,8 @@ impl<'a> Context<'a, '_> {
                 6,
                 self.reference_adapter(&method, &inputs, &result, sam, expand)?,
             )
+        } else if method.access_from.name != self.class.name {
+            (6, self.protected_call_index(&method))
         } else if receiver.flags & INTERFACE != 0 {
             (
                 if is_static { 6 } else { 9 },

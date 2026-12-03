@@ -4311,6 +4311,75 @@ fn constructor_branches_preserve_initialization_and_unboxing_order() {
 }
 
 #[test]
+fn inaccessible_overloads_are_excluded_from_calls_constructors_and_references() {
+    let w = Workspace::new("accessible-overloads");
+    let api = w.0.join("Api.java");
+    let main = w.0.join("Main.java");
+    fs::write(
+        &api,
+        r#"package lib;
+        public class Api {
+            public final String value;
+            public Api(Object x) { value = "public"; }
+            protected Api(int x) { value = "anonymous"; }
+            private Api(String x) { value = "private"; }
+            String pick(String x) { return "package"; }
+            protected String pick(CharSequence x) { return "protected"; }
+            public String pick(Object x) { return "public"; }
+            public static String local() { return new Api("").value; }
+        }
+    "#,
+    )
+    .unwrap();
+    fs::write(
+        &main,
+        r#"package demo;
+        import lib.Api;
+        import java.util.function.*;
+        class Main extends Api {
+            Main() { super("x"); }
+            class Nested {
+                Function<String,String> reader() { return Main.this::pick; }
+            }
+            public static void main(String[] args) {
+                Api api = new Api("x");
+                Function<String,Api> create = Api::new;
+                System.out.println(api.value + "/" + create.apply("").value + "/" + Api.local());
+                System.out.println(Caller.anonymous().value);
+                System.out.println(new Main().new Nested().reader().apply(""));
+                System.out.println(Caller.call(api));
+            }
+        }
+        class Caller {
+            static Api anonymous() { return new Api(1) {}; }
+            static String call(Api a) {
+                BiFunction<Api,String,String> pick = Api::pick;
+                Function<String,String> bound = a::pick;
+                StringBuilder b = new StringBuilder("a");
+                b.append(new StringBuilder("b"));
+                BiConsumer<StringBuilder,StringBuilder> append = StringBuilder::append;
+                append.accept(b, new StringBuilder("c"));
+                return a.pick("") + "/" + pick.apply(a,"") + "/" + bound.apply("") + "/" + b;
+            }
+        }
+    "#,
+    )
+    .unwrap();
+    for (mut compiler, dir) in [
+        (jdk("javac"), "ref"),
+        (Command::new(env!("CARGO_BIN_EXE_ravac")), "ravac"),
+    ] {
+        let out = w.0.join(dir);
+        fs::create_dir(&out).unwrap();
+        success(compiler.arg("-d").arg(&out).arg(&api).arg(&main));
+        assert_eq!(
+            execute(&out).stdout,
+            b"public/public/private\nanonymous\nprotected\npublic/public/public/abc\n"
+        );
+    }
+}
+
+#[test]
 fn inherited_member_types_keep_the_declaring_binary_name() {
     let w = Workspace::new("inherited-member-types");
     let base = w.0.join("Base.java");

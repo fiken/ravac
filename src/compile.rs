@@ -1219,11 +1219,6 @@ impl<'a, 'p> Context<'a, 'p> {
             Some(methods) => methods,
             None => self.candidates(owner, receiver_type.as_ref(), name, args.len())?,
         };
-        for candidate in &mut candidates {
-            if let Some(host) = self.protected_call_host(candidate)? {
-                candidate.access_from = host;
-            }
-        }
         if let Some(types) = types {
             for arg in &types.args {
                 check_type(arg, self.classes)?;

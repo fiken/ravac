@@ -211,7 +211,7 @@ impl<'a> Context<'a, '_> {
                     if overridden {
                         continue;
                     }
-                    methods.push(Candidate {
+                    let mut candidate = Candidate {
                         boxed_target: None,
                         inference_target: None,
                         inferred_exceptions: generics::receiver_throws(
@@ -228,7 +228,20 @@ impl<'a> Context<'a, '_> {
                         method,
                         params,
                         result,
-                    });
+                    };
+                    if !self
+                        .classes
+                        .member_accessible(self.class, declaring, method.flags)?
+                    {
+                        let Some(host) = self.protected_call_host(&candidate)? else {
+                            continue;
+                        };
+                        if name == "<init>" {
+                            continue;
+                        }
+                        candidate.access_from = host;
+                    }
+                    methods.push(candidate);
                 }
             }
         }
@@ -705,12 +718,6 @@ impl<'a> Context<'a, '_> {
             for exception in exceptions {
                 self.check_exception(exception)?;
             }
-            self.classes.check_access(
-                selected.access_from,
-                selected.owner,
-                selected.flags,
-                &selected.name,
-            )?;
             return Ok(SelectedCall {
                 method: selected,
                 unchecked_inference,

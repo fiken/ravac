@@ -79,10 +79,8 @@ impl<'a> Context<'a, '_> {
                 .filter(|t| matches!(t, Type::Parameterized(..)))
                 .or_else(|| anon.generic_parent.get())
                 .or(anon.diamond.then_some(&Type::Wildcard));
-            let mut candidates = self.candidates(parent, receiver, "<init>", args.len())?;
-            for method in &mut candidates {
-                method.access_from = class;
-            }
+            let mut candidates = Context::new(class, self.classes, self.method, self.pool)
+                .candidates(parent, receiver, "<init>", args.len())?;
             let (method, actual) =
                 self.allocation_arguments(binary, parent, receiver, &mut candidates, args, None)?;
             let super_init = anon.super_constructor.get_or_init(|| SuperConstructor {
