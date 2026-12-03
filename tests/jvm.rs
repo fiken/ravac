@@ -2914,8 +2914,13 @@ fn unnamed_lambda_and_catch_parameters_match_javac() {
             public static void main(String[] args) {
                 BinaryOperator<String> pick = (_, _) -> "unused";
                 Function<String, String> once = _ -> pick.apply("a", "b");
+                int _ = args.length, _ = args.length;
+                try (var _ = new Closer(); Closer _ = new Closer()) { }
                 try { throw new IllegalArgumentException(); }
                 catch (IllegalArgumentException _) { System.out.println(once.apply("c")); }
+            }
+            static class Closer implements AutoCloseable {
+                public void close() { System.out.println("close"); }
             }
         }"#,
     )
@@ -2940,7 +2945,7 @@ fn unnamed_lambda_and_catch_parameters_match_javac() {
                 .arg(out)
                 .arg("demo.Main"),
         );
-        assert_eq!(result.stdout, b"unused\n");
+        assert_eq!(result.stdout, b"close\nclose\nunused\n");
     }
 }
 
@@ -4364,6 +4369,48 @@ fn inferred_resources_keep_the_concrete_type_and_close_order() {
             public static void main(String[] args) { System.out.println(use()); }
         }"#;
     assert_eq!(compare_program("var-resource", source), b"4\n3\n7\n");
+}
+
+#[test]
+fn existing_resources_are_evaluated_once_and_must_be_effectively_final() {
+    let source = r#"package demo;
+        class Main {
+            record R(String name) implements AutoCloseable {
+                public void close() { System.out.println(name); }
+            }
+            final R field = new R("field");
+            Main once() { System.out.println("once"); return this; }
+            void run(R param) {
+                R empty = null;
+                R local;
+                local = new R("local");
+                try (local; once().field; empty; param; var last = new R("last")) {
+                    System.out.println(local.name());
+                }
+                System.out.println(param.name());
+            }
+            public static void main(String[] args) { new Main().run(new R("param")); }
+        }"#;
+    assert_eq!(
+        compare_program("existing-resource", source),
+        b"once\nlocal\nlast\nparam\nfield\nlocal\nparam\n"
+    );
+    let w = Workspace::new("invalid-resource");
+    let file = w.0.join("Main.java");
+    for body in [
+        "try (r) {} r = null;",
+        "r = null; try (r) {}",
+        "try (field) {}",
+        "try (this.field) {}",
+        "try ((r)) {}",
+        "try (new Main()) {}",
+    ] {
+        fs::write(&file, format!("class Main implements AutoCloseable {{ Main field; public void close() {{}} void f(Main r) {{ {body} }} }}")).unwrap();
+        for mut cmd in [jdk("javac"), Command::new(env!("CARGO_BIN_EXE_ravac"))] {
+            let out = cmd.arg("-d").arg(&w.0).arg(&file).output().unwrap();
+            assert!(!out.status.success(), "{body}");
+        }
+    }
 }
 
 #[test]

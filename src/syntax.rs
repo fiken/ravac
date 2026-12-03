@@ -561,7 +561,7 @@ pub enum Stmt {
     Yield(Expr),
     Try(Vec<Stmt>, Vec<Catch>),
     Finally(Vec<Stmt>, Vec<Stmt>),
-    Resource(Option<Type>, String, Expr, Vec<Stmt>),
+    Resource(Option<LocalDecl>, Expr, Vec<Stmt>),
     Super(Vec<Expr>),
     This(Vec<Expr>),
     EnumArray(String, Vec<String>),
@@ -2049,15 +2049,21 @@ impl<'a> Parser<'a> {
             let mut resources = vec![];
             if self.take("(") {
                 loop {
-                    self.take("final");
-                    let ty = if self.take("var") {
-                        None
-                    } else {
-                        Some(self.ty()?)
-                    };
-                    let name = self.name()?;
-                    self.need("=")?;
-                    resources.push((ty, name, self.expr(0)?));
+                    let local = self.local_declaration()?;
+                    if let Some(decl) = &local {
+                        if !decl.annotations.is_empty() {
+                            return Err("resource annotations are unsupported".into());
+                        }
+                        self.need("=")?;
+                    }
+                    let init = self.expr(0)?;
+                    if local.is_none()
+                        && !(matches!(init, Expr::Name(_) | Expr::Field(..))
+                            && identifier(self.words[self.pos - 1].1))
+                    {
+                        return Err("expected a resource variable".into());
+                    }
+                    resources.push((local, init));
                     if !self.take(";") || self.peek() == ")" {
                         break;
                     }
@@ -2066,8 +2072,8 @@ impl<'a> Parser<'a> {
             }
             let has_resource = !resources.is_empty();
             let mut body = self.block()?;
-            for (ty, name, init) in resources.into_iter().rev() {
-                body = vec![Stmt::Resource(ty, name, init, body)];
+            for (local, init) in resources.into_iter().rev() {
+                body = vec![Stmt::Resource(local, init, body)];
             }
             let mut catches = vec![];
             while self.take("catch") {
@@ -2193,6 +2199,7 @@ impl<'a> Parser<'a> {
             "int" | "byte" | "short" | "char" | "boolean" | "long" | "double" | "float"
         ) || identifier(self.peek())
             && (matches!(after, [(_, "["), (_, "]"), ..] | [(_, "<"), ..])
+                || after[0].1 == "_"
                 || identifier(after[0].1))
     }
     fn local_declaration(&mut self) -> Result<Option<LocalDecl>> {
@@ -2216,7 +2223,7 @@ impl<'a> Parser<'a> {
         };
         Ok(Some(LocalDecl {
             annotations,
-            name: self.name()?,
+            name: self.binding_name()?,
             ty,
             readonly,
         }))
@@ -2227,6 +2234,8 @@ impl<'a> Parser<'a> {
             let init = if let Some(ty) = &local.ty {
                 if self.take("=") {
                     Some(self.initializer(ty)?)
+                } else if local.name.starts_with("<unnamed:") {
+                    return Err("unnamed local requires an initializer".into());
                 } else {
                     None
                 }
@@ -2237,7 +2246,7 @@ impl<'a> Parser<'a> {
             let next = if self.take(",") {
                 Some(LocalDecl {
                     annotations: local.annotations.clone(),
-                    name: self.name()?,
+                    name: self.binding_name()?,
                     ty: local.ty.clone(),
                     readonly: local.readonly,
                 })

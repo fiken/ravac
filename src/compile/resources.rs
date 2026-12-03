@@ -162,21 +162,43 @@ impl Context<'_, '_> {
         Ok(normal && falls)
     }
 
+    fn existing_resource(&mut self, init: &Expr) -> Result<Type> {
+        let (receiver, name) = match init {
+            Expr::Name(name) if self.slot(name).is_some() => {
+                if self.reassigned.contains(name) {
+                    return Err(format!("resource {name} must be effectively final"));
+                }
+                self.captured.insert(name.clone());
+                return self.expr(init);
+            }
+            Expr::Name(name) => (None, name),
+            Expr::Field(base, name) => (Some(base.as_ref()), name),
+            _ => return Err("expected a resource variable".into()),
+        };
+        let field = self.field_access(receiver, name)?;
+        if !matches!(field, Member::Field(_, f, _, _) if f.flags & FINAL != 0) {
+            return Err(format!("resource field {name} must be final"));
+        }
+        self.load_field(field, receiver, name)
+    }
+
     pub(super) fn resource(
         &mut self,
-        declared: Option<&Type>,
-        name: &str,
+        local: Option<&LocalDecl>,
         init: &Expr,
         body: &[Stmt],
     ) -> Result<bool> {
         let scope = self.locals.len();
-        self.initializing = Some(name.into());
-        let ty = match declared {
-            Some(ty) => {
+        let temporary = format!("<resource:{scope}>");
+        let name = local.map_or(temporary.as_str(), |decl| decl.name.as_str());
+        self.initializing = local.map(|decl| decl.name.clone());
+        let ty = match local {
+            None => self.existing_resource(init)?,
+            Some(LocalDecl { ty: Some(ty), .. }) => {
                 self.checked_expr(init, ty)?;
                 ty.clone()
             }
-            None => {
+            Some(_) => {
                 let ty = self.expr(init)?;
                 if ty == Type::Null {
                     return Err("cannot infer resource type from null".into());

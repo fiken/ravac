@@ -847,7 +847,16 @@ impl<'a, 'p> Context<'a, 'p> {
         Ok(())
     }
     fn read_field(&mut self, receiver: Option<&Expr>, name: &str) -> Result<Type> {
-        let Member::Field(index, field, _, ty) = self.field_access(receiver, name)? else {
+        let field = self.field_access(receiver, name)?;
+        self.load_field(field, receiver, name)
+    }
+    fn load_field(
+        &mut self,
+        member: Member<'a>,
+        receiver: Option<&Expr>,
+        name: &str,
+    ) -> Result<Type> {
+        let Member::Field(index, field, _, ty) = member else {
             self.code.op(0xbe, 0);
             return Ok(Type::Int);
         };
@@ -2369,8 +2378,8 @@ impl<'a, 'p> Context<'a, 'p> {
     }
     fn statement(&mut self, stmt: &Stmt) -> Result<bool> {
         match stmt {
-            Stmt::Resource(ty, name, init, body) => {
-                return self.resource(ty.as_ref(), name, init, body);
+            Stmt::Resource(local, init, body) => {
+                return self.resource(local.as_ref(), init, body);
             }
             Stmt::Switch(s) => return self.switch_statement(s),
             Stmt::Yield(expr) => {
