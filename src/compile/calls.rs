@@ -375,6 +375,20 @@ impl<'a> Context<'a, '_> {
         }
         Ok(targets)
     }
+    fn argument_evidence(&self, expr: &Expr, types: &mut Vec<Type>) {
+        if let Expr::Conditional(_, yes, no) = expr {
+            self.argument_evidence(yes, types);
+            self.argument_evidence(no, types);
+        } else if let Ok(ty) = self
+            .type_probe(&mut Pool::default())
+            .invocation_expr(expr, CallContext::Evidence)
+            && ty != Type::Null
+            && !ty.signature().contains("T#")
+        {
+            types.push(ty);
+        }
+    }
+
     pub(super) fn select<'m>(
         &mut self,
         owner: &'a Class,
@@ -491,7 +505,10 @@ impl<'a> Context<'a, '_> {
                     }
                 }
                 self.new_anonymous(name, arguments, target.as_ref())?
-            } else if matches!(arg, Expr::New(_, _, true, _) | Expr::Call(..)) {
+            } else if matches!(
+                arg,
+                Expr::New(_, _, true, _) | Expr::Call(..) | Expr::Conditional(..)
+            ) {
                 let mut argument_target = |m: &Candidate<'a>| {
                     if let Some((array @ Type::Array(element), fixed)) = m.params.split_last()
                         && m.flags & VARARGS != 0
@@ -535,20 +552,24 @@ impl<'a> Context<'a, '_> {
                     {
                         return Some(param.clone());
                     }
-                    generics::input_context(self.classes, m.owner, receiver_type, m, &actual, |i| {
-                        let argument = args.get(i)?;
-                        if matches!(argument, Expr::New(_, inputs, true, _) if i == index || inputs.is_empty()) {
-                            return None;
+                    let mut probe = |i: usize| {
+                        let Some(argument) = args.get(i) else {
+                            return vec![];
+                        };
+                        if matches!(argument, Expr::New(_, inputs, true, _) if i == index || inputs.is_empty())
+                        {
+                            return vec![];
                         }
                         evidence
                             .entry(i)
                             .or_insert_with(|| {
-                                self.type_probe(&mut Pool::default())
-                                    .invocation_expr(argument, CallContext::Evidence)
-                                    .ok()
+                                let mut types = vec![];
+                                self.argument_evidence(argument, &mut types);
+                                types
                             })
                             .clone()
-                    })
+                    };
+                    generics::input_context(self.classes, m.owner, receiver_type, m, &actual, matches!(arg, Expr::Conditional(..)), &mut probe)
                     .or_else(|| Some(param.clone()))
                     .filter(|t| {
                         matches!(t, Type::Parameterized(..))

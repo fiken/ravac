@@ -140,6 +140,33 @@ fn compare_program(name: &str, source: &str) -> Vec<u8> {
 }
 
 #[test]
+fn conditional_stream_arguments_infer_from_siblings_and_evaluated_arms() {
+    compare_program(
+        "conditional-stream-arguments",
+        r#"package demo;
+        import java.util.*;
+        import java.util.stream.*;
+        class Main {
+            static int calls;
+            static Stream<Long> numbers() { calls++; return Stream.of(3L); }
+            static long inc(long x) { return x + 1; }
+            static <T> Stream<T> copy(Stream<T> values) { return values; }
+            static List<Long> run(boolean empty, boolean nested) {
+                return Stream.concat(Stream.of(5L), empty ? Stream.empty() :
+                    (nested ? numbers() : Stream.of(9L))).map(v -> inc(v)).toList();
+            }
+            public static void main(String[] args) {
+                System.out.println(run(true, true));
+                System.out.println(run(false, true));
+                System.out.println(run(false, false));
+                System.out.println(copy(calls == 1 ? numbers() : Stream.empty()).map(v -> inc(v)).toList());
+                System.out.println(calls);
+            }
+        }"#,
+    );
+}
+
+#[test]
 fn identity_infers_nested_wildcard_bounds_in_flat_map() {
     compare_program(
         "flat-map-identity",

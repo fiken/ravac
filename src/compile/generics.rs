@@ -813,7 +813,8 @@ pub(super) fn input_context(
     receiver: Option<&Type>,
     method: &Method,
     prefix: &[Type],
-    mut probe: impl FnMut(usize) -> Option<Type>,
+    conditional: bool,
+    mut probe: impl FnMut(usize) -> Vec<Type>,
 ) -> Option<Type> {
     let (parameters, sig) = formals(method.binary_signature.as_deref()?)?;
     let mut sig = sig.strip_prefix('(')?;
@@ -838,7 +839,7 @@ pub(super) fn input_context(
         .filter_map(|(name, _)| {
             let variable = format!("T{name};");
             (parameter.contains(&variable)
-                && (lower.contains_key(name) || later.contains(&variable)))
+                && (conditional || lower.contains_key(name) || later.contains(&variable)))
             .then_some(variable)
         })
         .collect();
@@ -846,14 +847,14 @@ pub(super) fn input_context(
         let mut remaining = sig;
         let mut index = prefix.len();
         while !remaining.starts_with(')') {
-            let mut formal = remaining;
+            let formal = remaining;
             ty(&mut remaining, &unresolved)?;
             let head = &formal[..formal.len() - remaining.len()];
-            if shared.iter().any(|v| head.contains(v))
-                && let Some(actual) = probe(index)
-                && !actual.signature().contains("T#")
-            {
-                infer_argument(classes, &mut formal, &actual, &mut vars, Some(&mut lower));
+            if shared.iter().any(|v| head.contains(v)) {
+                for actual in probe(index) {
+                    let mut input = formal;
+                    infer_argument(classes, &mut input, &actual, &mut vars, Some(&mut lower));
+                }
             }
             index += 1;
         }

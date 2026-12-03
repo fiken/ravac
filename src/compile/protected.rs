@@ -134,7 +134,7 @@ impl<'a> Context<'a, '_> {
             .unwrap_or_else(|| {
                 let index = bridges.len();
                 let mut params = vec![];
-                if matches!(opcode, 0xb4 | 0xb5 | 0xb6) {
+                if matches!(opcode, 0xb4..=0xb6) {
                     params.push(("receiver".into(), Type::Object(host.name.clone())));
                 }
                 params.extend(
