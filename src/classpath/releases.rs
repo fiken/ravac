@@ -56,7 +56,7 @@ impl Signatures {
                 classes.insert(name.to_owned(), index);
             }
         }
-        if modules.is_empty() {
+        if classes.is_empty() || release >= 9 && modules.is_empty() {
             return Err(format!(
                 "{} has no symbols for release {release}",
                 path.display()

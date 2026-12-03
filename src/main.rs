@@ -19,7 +19,7 @@ use std::{
 };
 use syntax::{Class, Result};
 
-const USAGE: &str = "usage: ravac [-g|-g:none|-g:lines,vars,source] [-Werror] [-nowarn|-Xlint:none] [-Xmaxerrs number] [-Xmaxwarns number] [-Xlint:unchecked] [-Xlint:rawtypes] [-Xlint:serial] [-Xlint:overrides] [-Xlint:cast] [-Xlint:-strictfp] [-parameters] [-encoding charset] [-processor names] [--processor-path path] [-proc:none|only|full] [-s directory] [-XDrawDiagnostics] [-d directory] [-cp classpath] [--source-path path] [-implicit:none|class] [--add-modules modules] [--add-exports module/package=targets] [--system jdk-home | --release 16..21] Class.java [Other.java ...]";
+const USAGE: &str = "usage: ravac [-g|-g:none|-g:lines,vars,source] [-Werror] [-nowarn|-Xlint:none] [-Xmaxerrs number] [-Xmaxwarns number] [-Xlint:unchecked] [-Xlint:rawtypes] [-Xlint:serial] [-Xlint:overrides] [-Xlint:cast] [-Xlint:-strictfp] [-parameters] [-encoding charset] [-processor names] [--processor-path path] [-proc:none|only|full] [-s directory] [-XDrawDiagnostics] [-d directory] [-cp classpath] [--source-path path] [-implicit:none|class] [--add-modules modules] [--add-exports module/package=targets] [--system jdk-home | --release 8..21] Class.java [Other.java ...]";
 
 fn check_filename(path: &Path, class: &Class) -> Result<()> {
     if class.flags & syntax::PUBLIC != 0 || class.name.ends_with("/package-info") {
@@ -144,7 +144,7 @@ fn run() -> Result<ExitCode> {
             let Some(version) = value
                 .parse::<u8>()
                 .ok()
-                .filter(|v| (16..=21).contains(v) && v.to_string() == value)
+                .filter(|v| (8..=21).contains(v) && v.to_string() == value)
             else {
                 eprintln!("ravac: release version {value} not supported");
                 return Ok(ExitCode::from(2));
@@ -176,6 +176,10 @@ fn run() -> Result<ExitCode> {
     }
     if inputs.is_empty() {
         return Err(USAGE.into());
+    }
+    if release == Some(8) && !module_options.roots.is_empty() {
+        eprintln!("error: option --add-modules not allowed with target 8");
+        return Ok(ExitCode::from(2));
     }
     if release.is_some() && (explicit_system || !module_options.exports.is_empty()) {
         eprintln!("ravac: combining --release with --system or --add-exports is unsupported");
@@ -229,19 +233,38 @@ fn run() -> Result<ExitCode> {
         draw_diagnostics,
         (emit_parameters, debug),
     )?;
-    let mut module_warnings = 0;
+    let mut option_warnings = 0;
     if !lint.quiet {
-        for message in libraries.module_warnings() {
-            if module_warnings < lint.warning_limit.0 {
+        if release == Some(8) && lint.options.unwrap_or(true) {
+            let messages = if draw_diagnostics {
+                [
+                    "- compiler.warn.option.obsolete.source: 8",
+                    "- compiler.warn.option.obsolete.target: 8",
+                    "- compiler.warn.option.obsolete.suppression",
+                ]
+            } else {
+                [
+                    "warning: [options] source value 8 is obsolete and will be removed in a future release",
+                    "warning: [options] target value 8 is obsolete and will be removed in a future release",
+                    "warning: [options] To suppress warnings about obsolete options, use -Xlint:-options.",
+                ]
+            };
+            for message in messages.iter().take(lint.warning_limit.0) {
                 eprintln!("{message}");
             }
-            module_warnings += 1;
+            option_warnings = messages.len();
+        }
+        for message in libraries.module_warnings() {
+            if option_warnings < lint.warning_limit.0 {
+                eprintln!("{message}");
+            }
+            option_warnings += 1;
         }
     }
-    if module_warnings != 0 && lint.werror {
+    if option_warnings != 0 && lint.werror {
         eprintln!("{}", lint::warnings_error(draw_diagnostics));
         lint.error_count = 1;
-        lint.warning_count = module_warnings;
+        lint.warning_count = option_warnings;
         lint.print_counts();
         return Ok(ExitCode::FAILURE);
     }
@@ -277,7 +300,7 @@ fn run() -> Result<ExitCode> {
     let mut known_paths = None;
     loop {
         lint.error_count = 0;
-        lint.warning_count = module_warnings;
+        lint.warning_count = option_warnings;
         if malformed > 0 {
             lint.error_count = malformed;
             lint.print_counts();
@@ -600,7 +623,7 @@ fn compile_sources(
         source.resolve_suppressions(&units, &origins, file, &classes);
     }
     compile::resolve_enum_modifiers(&units, &classes)?;
-    let mut files = vec![];
+    let mut compiled = vec![];
     let mut reported = std::collections::HashSet::new();
     for (class, &file) in units.iter().zip(&origins) {
         if file >= emit_count {
@@ -616,7 +639,7 @@ fn compile_sources(
         let mut mismatches = Vec::new();
         match compile::compile(class, &classes, draw_diagnostics.then_some(&mut mismatches)) {
             Ok(None) => (),
-            Ok(Some(bytes)) => files.push((dest.join(format!("{}.class", class.name)), bytes)),
+            Ok(Some(output)) => compiled.push((class, output)),
             Err(err) => errors.push(format!("{}: {err}", path.display())),
         }
         warnings[file]
@@ -714,18 +737,25 @@ fn compile_sources(
         }
         return Ok(ExitCode::FAILURE);
     }
-    for (class, file) in units.into_iter().zip(origins) {
+    for (class, file) in units.iter().zip(origins) {
         if file >= emit_count {
             continue;
         }
-        if let Some(anonymous) = class.anonymous {
-            let bytes = anonymous
+        if let Some(anonymous) = &class.anonymous {
+            let output = anonymous
                 .bytecode
-                .into_inner()
-                .flatten()
+                .get()
+                .and_then(|slot| slot.borrow_mut().take())
                 .ok_or_else(|| format!("uncompiled anonymous class {}", class.name))?;
-            files.push((dest.join(format!("{}.class", class.name)), bytes));
+            compiled.push((class, output));
         }
+    }
+    let mut files = Vec::with_capacity(compiled.len());
+    for (class, output) in compiled {
+        files.push((
+            dest.join(format!("{}.class", class.name)),
+            output.finish(class, &classes)?,
+        ));
     }
     output::write_classes(&files)?;
     Ok(ExitCode::SUCCESS)

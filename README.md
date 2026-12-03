@@ -10,7 +10,7 @@ java -Xverify:all -cp out demo.Main
 
 Programmet skriver `18` og `5` på hver sin linje. `Main` oppretter en `Worker` og kaller `compute` med to argumentverdier. Den ene grenen kaller tilbake til `Main.twice`.
 
-Med `JAVA_HOME` satt velger `--release 16` til `--release 21` klassefilversjon og JDK-API. For eldre utgaver leser ravac API-signaturene fra JDK-ens `lib/ct.sym`.
+Med `JAVA_HOME` satt velger `--release 8` til `--release 21` klassefilversjon og JDK-API. For eldre utgaver leser ravac API-signaturene fra JDK-ens `lib/ct.sym`.
 
 Kildekodingen er UTF-8 som standard. `-encoding navn` gjelder også kilder funnet på kildesøkestien og i JAR-er. Ravac støtter UTF-8, UTF-16, UTF-16BE, UTF-16LE, US-ASCII, ISO-8859-1 og Windows-1252.
 

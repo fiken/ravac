@@ -9631,7 +9631,7 @@ fn release_selects_platform_methods_and_classfile_version() {
         "class Main { public static void main(String[] a) { System.out.println(42); } }",
     )
     .unwrap();
-    for release in 16u8..=21 {
+    for release in 8u8..=21 {
         let result = compile(&release.to_string());
         assert!(
             result.status.success(),
@@ -9654,6 +9654,13 @@ fn release_selects_platform_methods_and_classfile_version() {
             b"42\n"
         );
     }
+    fs::write(
+        &source,
+        "class Main { Object f() { return java.util.List.of(); } }",
+    )
+    .unwrap();
+    assert!(!compile("8").status.success());
+    assert!(compile("9").status.success());
     fs::write(
         &source,
         "class Main { Object f() { return java.util.HexFormat.of(); } }",
@@ -9679,6 +9686,93 @@ fn release_selects_platform_methods_and_classfile_version() {
                 .success(),
             expected
         );
+    }
+}
+
+#[test]
+fn private_nest_access_works_before_and_after_java_11() {
+    let w = Workspace::new("release-nest");
+    let settings = success(jdk("java").args(["-XshowSettings:properties", "-version"]));
+    let settings = String::from_utf8(settings.stderr).unwrap();
+    let home = settings
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("java.home = "))
+        .unwrap();
+    fs::write(
+        w.0.join("Main.java"),
+        r#"interface Source {
+    default int number() { return 4; }
+    default java.util.function.IntSupplier supplier() { return () -> number(); }
+}
+class Main implements Source {
+    private int v = 10;
+    private int read(long n) { return (int)n + v; }
+    private static int base() { return 3; }
+    static class A {
+        private final int n;
+        private A(int x) { n = x; }
+        private A(int x, Void m) { this(x); }
+        int call(Main m) { m.v++; return m.read(4) + base() + new B(2).value(); }
+        private int value() {return n;}
+    }
+    static class B extends A {
+        private B(int i) {super(i);}
+        private int value() {return 7;}
+    }
+    class Inner {
+        private Inner(long i) {v += i;}
+        int get(){return v;}
+    }
+    public static void main(String[] args) {
+        Main m=new Main();
+        System.out.println(m.supplier().getAsInt());
+        A a=new A(11);
+        java.util.function.IntFunction<A> ctor = A::new;
+        java.util.function.ToIntFunction<A> method = A::value;
+        System.out.println(a.call(m));
+        System.out.println(method.applyAsInt(ctor.apply(23)));
+        System.out.println(m.new Inner(5).get());
+        System.out.println(((A)new A(8){}).value());
+    }
+}"#,
+    )
+    .unwrap();
+    for release in ["8", "10", "11"] {
+        for (name, mut compiler) in [
+            ("javac", jdk("javac")),
+            ("ravac", Command::new(env!("CARGO_BIN_EXE_ravac"))),
+        ] {
+            let out = w.0.join(format!("{name}-{release}"));
+            fs::create_dir(&out).unwrap();
+            success(
+                compiler
+                    .current_dir(&w.0)
+                    .env("JAVA_HOME", home)
+                    .args(["--release", release, "-Xlint:-options", "-d"])
+                    .arg(&out)
+                    .arg("Main.java"),
+            );
+            let result = success(
+                jdk("java")
+                    .args(["-Xverify:all", "-cp"])
+                    .arg(&out)
+                    .arg("Main"),
+            );
+            assert_eq!(result.stdout, b"4\n25\n23\n16\n8\n");
+            let dump = success(
+                jdk("javap")
+                    .current_dir(&out)
+                    .args(["-v", "Main", "Main$A", "Source"]),
+            );
+            let dump = String::from_utf8(dump.stdout).unwrap();
+            if release != "11" {
+                assert!(dump.contains("REF_invokeSpecial Source.lambda$"));
+            }
+            assert!(dump.contains("InnerClasses:"));
+            for attribute in ["NestHost:", "NestMembers:"] {
+                assert_eq!(dump.contains(attribute), release == "11");
+            }
+        }
     }
 }
 

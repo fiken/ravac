@@ -141,6 +141,8 @@ pub enum DeclarationError {
     AnnotationTypeParameters,
     AnnotationThrows,
     RepeatedAnnotationTarget,
+    LocalEnum,
+    LocalInterface,
     Feature(&'static str, u8, u8),
     CyclicBound(String),
     RepeatedInterface,
@@ -239,8 +241,12 @@ impl DeclarationError {
             (Self::StaticReceiver, false) => "static methods cannot declare a receiver".into(),
             (Self::IllegalModifier(m), true) => format!("compiler.err.mod.not.allowed.here: {m}"),
             (Self::IllegalModifier(m), false) => format!("modifier {m} not allowed here"),
+            (Self::LocalEnum, true) => "compiler.err.local.enum".into(),
+            (Self::LocalEnum, false) => "enum types must not be local".into(),
+            (Self::LocalInterface, true) => "compiler.err.intf.not.allowed.here".into(),
+            (Self::LocalInterface, false) => "interface not allowed here".into(),
             (Self::Feature(feature, release, since), true) => {
-                let suffix = if *feature == "case.null" {
+                let suffix = if matches!(*feature, "case.null" | "pattern.matching.instanceof") {
                     ""
                 } else {
                     ".plural"

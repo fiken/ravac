@@ -244,6 +244,8 @@ impl<'a> Context<'a, '_> {
         let member = self.synthetic_member(method, code);
         let kind = if is_static {
             6
+        } else if self.classes.release < 11 {
+            7
         } else if interface {
             9
         } else {
@@ -801,7 +803,10 @@ impl<'a> Context<'a, '_> {
         }
         inner.emit_arguments(target, args, loads, expand)?;
         let interface = target.binary_owner().flags & INTERFACE != 0;
-        let member = if let Some(index) = bridge {
+        let constructor_call = constructor.then(|| inner.constructor_call(target.owner, target));
+        let member = if let Some((desc, _)) = &constructor_call {
+            inner.pool.method(owner, "<init>", desc)
+        } else if let Some(index) = bridge {
             index
         } else if interface {
             inner
@@ -815,15 +820,18 @@ impl<'a> Context<'a, '_> {
             )
         };
         let delta = target.ret.width()
-            - target.parameter_slots()
             - i32::from(instance || constructor)
-            - i32::from(outer);
-        if interface && instance && bridge.is_none() {
+            - constructor_call.map_or(target.parameter_slots(), |(_, slots)| slots);
+        let special = instance
+            && bridge.is_none()
+            && self.classes.release < 11
+            && target.flags & PRIVATE != 0;
+        if interface && instance && !special && bridge.is_none() {
             inner
                 .code
                 .invoke_interface(member, target.parameter_slots() as usize, delta)?;
         } else {
-            let opcode = if constructor {
+            let opcode = if constructor || special {
                 0xb7
             } else if instance && bridge.is_none() {
                 0xb6
@@ -973,6 +981,10 @@ impl<'a> Context<'a, '_> {
             && method.ret.reference()
             && method.ret.descriptor() != method.result.descriptor();
         let implementation = if expand
+            || name == "<init>"
+                && self.classes.release < 11
+                && method.flags & PRIVATE != 0
+                && self.class.name != method.owner.name
             || unbox_erased
             || captures
                 .iter()
@@ -987,27 +999,30 @@ impl<'a> Context<'a, '_> {
             )
         } else if let Some(index) = bridge {
             (6, index)
-        } else if method.binary_owner().flags & INTERFACE != 0 {
-            (
-                if is_static { 6 } else { 9 },
-                self.pool
-                    .interface_method(&receiver.name, name, &method.descriptor()),
-            )
         } else {
-            (
-                if name == "<init>" {
-                    8
-                } else if is_static {
-                    6
-                } else {
-                    5
-                },
+            let interface = method.binary_owner().flags & INTERFACE != 0;
+            let kind = if name == "<init>" {
+                8
+            } else if is_static {
+                6
+            } else if self.classes.release < 11 && method.flags & PRIVATE != 0 {
+                7
+            } else if interface {
+                9
+            } else {
+                5
+            };
+            let member = if interface {
+                self.pool
+                    .interface_method(&receiver.name, name, &method.descriptor())
+            } else {
                 self.pool.method(
                     &method.binary_owner().name,
                     name,
                     &receiver.binary_descriptor(&method),
-                ),
-            )
+                )
+            };
+            (kind, member)
         };
         let index = self.pool.lambda_factory(
             &sam.name,

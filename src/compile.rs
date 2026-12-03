@@ -313,11 +313,28 @@ fn lint_equals(class: &Class, supers: &[&Class], classes: &Classes<'_>) {
     });
 }
 
+pub enum ClassOutput {
+    Encoded(Vec<u8>),
+    LegacyNest(Box<Pool>, Vec<Option<Code>>),
+}
+
+impl ClassOutput {
+    pub fn finish(self, class: &Class, classes: &Classes<'_>) -> Result<Vec<u8>> {
+        match self {
+            Self::Encoded(bytes) => Ok(bytes),
+            Self::LegacyNest(mut pool, methods) => {
+                protected::emit(class, classes, &mut pool)?;
+                classfile::encode(class, *pool, methods, classes)
+            }
+        }
+    }
+}
+
 pub fn compile(
     class: &Class,
     classes: &Classes<'_>,
     mut diagnostics: Option<&mut Vec<BodyDiagnostic>>,
-) -> Result<Option<Vec<u8>>> {
+) -> Result<Option<ClassOutput>> {
     hierarchy::check_sealing(class, classes)?;
     let supers = classes.superclasses(&class.name)?;
     if let Some(parent) = supers.first()
@@ -495,8 +512,13 @@ pub fn compile(
             next = target;
         }
     }
+    if classes.release < 11 && (class.enclosing.is_some() || !class.nested.is_empty()) {
+        return Ok(Some(ClassOutput::LegacyNest(Box::new(pool), methods)));
+    }
     protected::emit(class, classes, &mut pool)?;
-    classfile::encode(class, pool, methods, classes).map(Some)
+    Ok(Some(ClassOutput::Encoded(classfile::encode(
+        class, pool, methods, classes,
+    )?)))
 }
 
 #[derive(Clone, Default, PartialEq, Eq)]
@@ -789,7 +811,14 @@ impl<'a, 'p> Context<'a, 'p> {
                     self.code.load(slot as usize, ty)?;
                     slot += ty.width();
                 }
-                let index = self.pool.method(parent, "<init>", &super_init.descriptor);
+                let descriptor = if let Some(bridge) = &super_init.bridge {
+                    self.code.op(0x01, 1);
+                    slot += 1;
+                    bridge
+                } else {
+                    &super_init.descriptor
+                };
+                let index = self.pool.method(parent, "<init>", descriptor);
                 self.code.indexed(0xb7, index, -slot);
             } else {
                 let constructor_site = body.first().and_then(|s| s.offset);
@@ -904,10 +933,7 @@ impl<'a, 'p> Context<'a, 'p> {
                         let offset = constructor_site
                             .or_else(|| self.class.hierarchy_sites.as_ref().map(|s| s.declaration));
                         call.emit_arguments(&mut self, offset, last_arg)?;
-                        (
-                            owner.binary_descriptor(method),
-                            method.parameter_slots() + i32::from(owner.outer_instance().is_some()),
-                        )
+                        self.constructor_call(owner, method)
                     };
                 self.truncate_locals(scope);
                 self.before_super = false;
@@ -1859,14 +1885,15 @@ impl<'a, 'p> Context<'a, 'p> {
             )?;
         }
         let delta = method.ret.width() - method.parameter_slots() - i32::from(!is_static);
-        if interface && !is_static && !super_call {
+        let special = super_call || self.classes.release < 11 && method.flags & PRIVATE != 0;
+        if interface && !is_static && !special && bridge.is_none() {
             self.code
                 .invoke_interface(index, method.parameter_slots() as usize, delta)?;
         } else {
             self.code.indexed(
                 if is_static || bridge.is_some() {
                     0xb8
-                } else if super_call {
+                } else if special {
                     0xb7
                 } else {
                     0xb6
@@ -2073,6 +2100,18 @@ impl<'a, 'p> Context<'a, 'p> {
         )?;
         self.construct(&name, args, false, expected, None)
     }
+    fn constructor_call(&mut self, owner: &Class, method: &Method) -> (String, i32) {
+        let slots = method.parameter_slots() + i32::from(owner.outer_instance().is_some());
+        if let Some(bridge) =
+            protected::constructor_bridge(self.class, owner, method, self.classes.release)
+        {
+            self.code.op(0x01, 1);
+            (bridge, slots + 1)
+        } else {
+            (owner.binary_descriptor(method), slots)
+        }
+    }
+
     fn construct(
         &mut self,
         name: &str,
@@ -2102,14 +2141,9 @@ impl<'a, 'p> Context<'a, 'p> {
             args,
             outer_slot,
         )?;
-        let index = self
-            .pool
-            .method(&owner.name, "<init>", &owner.binary_descriptor(method));
-        self.code.indexed(
-            0xb7,
-            index,
-            -method.parameter_slots() - 1 - i32::from(owner.outer_instance().is_some()),
-        );
+        let (desc, slots) = self.constructor_call(owner, method);
+        let index = self.pool.method(&owner.name, "<init>", &desc);
+        self.code.indexed(0xb7, index, -slots - 1);
         if generics::needs_diamond(owner, receiver) {
             return generics::diamond_from_arguments(
                 self.classes,

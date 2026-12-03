@@ -3,10 +3,17 @@ use super::*;
 impl<'a> Context<'a, '_> {
     pub(super) fn protected_host(
         &self,
-        owner: &Class,
+        owner: &'a Class,
         flags: u16,
         qualifier: &Class,
     ) -> Result<Option<&'a Class>> {
+        if self.classes.release < 11
+            && flags & PRIVATE != 0
+            && self.class.name != owner.name
+            && self.classes.member_accessible(self.class, owner, flags)?
+        {
+            return Ok(Some(owner));
+        }
         if flags & PROTECTED == 0
             || self.class.enclosing.is_none()
             || owner.name.rsplit_once('/').map(|p| p.0)
@@ -38,7 +45,7 @@ impl<'a> Context<'a, '_> {
     ) -> Result<(FieldRef<'a>, &'a Class)> {
         self.check_enum_reference(owner, field, offset)?;
         if let Some(host) = self.protected_host(owner, field.flags, qualifier)? {
-            let target = if field.flags & STATIC != 0 {
+            let target = if field.flags & (STATIC | PRIVATE) == STATIC {
                 qualifier
             } else {
                 host
@@ -109,7 +116,13 @@ impl<'a> Context<'a, '_> {
             method.access_from,
             (&method.access_from.name, &method.name),
             method.descriptor(),
-            if is_static { 0xb8 } else { 0xb6 },
+            if is_static {
+                0xb8
+            } else if method.flags & PRIVATE != 0 {
+                0xb7
+            } else {
+                0xb6
+            },
             method.declared_params(),
             method.ret.erased(),
         )
@@ -147,7 +160,15 @@ impl<'a> Context<'a, '_> {
                 let bridge = Method {
                     source_span: None,
                     name: format!("-access-{index}"),
-                    flags: PRIVATE | STATIC | 0x1000,
+                    flags: STATIC
+                        | 0x1000
+                        | if self.classes.release >= 11 {
+                            PRIVATE
+                        } else if host.flags & INTERFACE != 0 {
+                            PUBLIC
+                        } else {
+                            0
+                        },
                     params,
                     ret,
                     binary_signature: None,
@@ -178,11 +199,82 @@ impl<'a> Context<'a, '_> {
     }
 }
 
+pub(super) fn constructor_bridge(
+    caller: &Class,
+    owner: &Class,
+    target: &Method,
+    release: u8,
+) -> Option<String> {
+    if release >= 11 || target.flags & PRIVATE == 0 || caller.name == owner.name {
+        return None;
+    }
+    let descriptor = owner.binary_descriptor(target);
+    let mut bridges = owner.protected_calls.borrow_mut();
+    if let Some(call) = bridges
+        .iter()
+        .find(|b| b.name == "<init>" && b.descriptor == descriptor)
+    {
+        return Some(owner.binary_descriptor(&call.bridge));
+    }
+    let mut params: Vec<_> = target
+        .params
+        .iter()
+        .map(|(n, t)| (n.clone(), t.erased()))
+        .collect();
+    let mut marker = Type::Object("java/lang/Void".into());
+    while owner.methods.iter().any(|m| {
+        m.name == "<init>"
+            && m.params.len() == params.len() + 1
+            && m.params[..params.len()]
+                .iter()
+                .zip(&params)
+                .all(|((_, a), (_, b))| a.erased() == *b)
+            && m.params.last().unwrap().1.erased() == marker
+    }) {
+        marker = Type::Array(Box::new(marker));
+    }
+    params.push(("<access>".into(), marker));
+    let bridge = Method {
+        name: "<init>".into(),
+        params,
+        ret: Type::Void,
+        flags: 0x1000,
+        source_span: None,
+        binary_signature: None,
+        final_params: Default::default(),
+        body: vec![],
+        exceptions: target.exceptions.clone(),
+        annotations: vec![],
+        parameter_annotations: vec![],
+        override_site: None,
+    };
+    let result = owner.binary_descriptor(&bridge);
+    bridges.push(ProtectedCall {
+        owner: owner.name.clone(),
+        name: bridge.name.clone(),
+        descriptor,
+        opcode: 0xb7,
+        bridge,
+    });
+    Some(result)
+}
+
 pub(super) fn emit(class: &Class, classes: &Classes<'_>, pool: &mut Pool) -> Result<()> {
     for call in class.protected_calls.take() {
         let mut ctx = Context::new(class, classes, &call.bridge, pool);
         let mut slot = 0;
-        for (_, ty) in &call.bridge.params {
+        let mut params = call.bridge.params.as_slice();
+        if call.name == "<init>" {
+            ctx.code.local(0x19, slot, 1)?;
+            slot += 1;
+            if class.outer_instance().is_some() {
+                ctx.code.local(0x19, slot, 1)?;
+                slot += 1;
+            }
+            ctx.code.max_locals = slot + call.bridge.parameter_slots() as usize;
+            params = &params[..params.len() - 1];
+        }
+        for (_, ty) in params {
             ctx.code.load(slot, ty)?;
             slot += ty.width() as usize;
         }

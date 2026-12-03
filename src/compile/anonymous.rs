@@ -59,6 +59,15 @@ impl<'a> Context<'a, '_> {
         let class = self.classes.get(binary)?;
         let anon = class.anonymous.as_ref().ok_or("expected anonymous class")?;
         let parent = self.classes.get(class.anonymous_parent())?;
+        if anon.diamond && self.classes.release < 9 {
+            let Some((errors, offset)) = self.diagnostics.as_deref_mut().zip(args.diamond) else {
+                return Err("diamond with an anonymous class requires Java 9".into());
+            };
+            let owner = crate::diagnostics::TypePrinter::new(self.classes)
+                .print(&parent.declaration_type());
+            errors.push(BodyDiagnostic { offset, kind: BodyError::Invocation(format!(
+                "compiler.err.cant.apply.diamond.1: {owner}, (compiler.misc.feature.not.supported.in.source: (compiler.misc.feature.diamond.and.anon.class), {}, 9)", self.classes.release)) });
+        }
         let mut inferred = if anon.diamond {
             target
                 .map(|t| generics::constructed_type(self.classes, parent, t))
@@ -87,6 +96,7 @@ impl<'a> Context<'a, '_> {
             let (method, actual) =
                 self.allocation_arguments(binary, parent, receiver, &mut candidates, args, None)?;
             let super_init = anon.super_constructor.get_or_init(|| SuperConstructor {
+                bridge: protected::constructor_bridge(class, parent, method, self.classes.release),
                 descriptor: parent.binary_descriptor(method),
                 params: parent
                     .outer_instance()
@@ -150,7 +160,7 @@ impl<'a> Context<'a, '_> {
                 .map_err(|_| "recursive anonymous class allocation")?;
             let bytes = compile(class, self.classes, self.diagnostics.as_deref_mut())?;
             anon.bytecode
-                .set(bytes)
+                .set(std::cell::RefCell::new(bytes))
                 .map_err(|_| "duplicate anonymous class")?;
         }
         for c in anon.captures() {

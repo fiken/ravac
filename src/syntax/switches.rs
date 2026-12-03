@@ -2,6 +2,9 @@ use super::*;
 
 impl Parser<'_> {
     pub(super) fn switch(&mut self, expression: bool) -> Result<Switch> {
+        if expression {
+            self.require_feature("switch.expressions", self.pos - 1, 14);
+        }
         self.need("(")?;
         let selector = Box::new(self.expr(0)?);
         self.need(")")?;
@@ -51,6 +54,9 @@ impl Parser<'_> {
                         CaseLabel::Value(self.expr(1)?)
                     };
                     labels.push(label);
+                    if self.peek() == "," {
+                        self.require_feature("multiple.case.labels", self.pos, 14);
+                    }
                     if !self.take(",") {
                         break;
                     }
@@ -71,6 +77,9 @@ impl Parser<'_> {
                 None
             };
             let arrow = self.take("->");
+            if arrow {
+                self.require_feature("switch.rules", self.pos - 1, 14);
+            }
             if arrow_style
                 .replace(arrow)
                 .is_some_and(|prior| prior != arrow)

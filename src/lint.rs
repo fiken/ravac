@@ -20,6 +20,7 @@ pub(crate) struct Lint {
     pub serial: bool,
     pub rawtypes: bool,
     pub strictfp: Option<bool>,
+    pub options: Option<bool>,
     pub werror: bool,
     pub warning_count: usize,
     pub error_count: usize,
@@ -266,7 +267,16 @@ impl WarningKind {
             }
             Self::RestrictedType(name) => {
                 return Some(if raw {
-                    format!("compiler.warn.restricted.type.not.allowed.preview: {name}, 15")
+                    match name.as_str() {
+                        "var" => "compiler.warn.restricted.type.not.allowed: var, 10".into(),
+                        "yield" => "compiler.warn.restricted.type.not.allowed: yield, 14".into(),
+                        "record" => {
+                            "compiler.warn.restricted.type.not.allowed.preview: record, 14".into()
+                        }
+                        _ => {
+                            format!("compiler.warn.restricted.type.not.allowed.preview: {name}, 15")
+                        }
+                    }
                 } else {
                     format!(
                         "warning: '{name}' may become a restricted type name in a future release"
@@ -371,6 +381,7 @@ impl Lint {
             let enabled = name == option;
             match name {
                 "none" if enabled => self.quiet = true,
+                "options" => self.options = Some(self.options.unwrap_or(false) || enabled),
                 "serial" => self.serial |= enabled,
                 "overrides" => self.overrides |= enabled,
                 "cast" => self.cast |= enabled,

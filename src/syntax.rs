@@ -287,10 +287,11 @@ pub struct Anonymous {
     pub enclosing_method: Option<(String, String)>,
     pub bindings: std::cell::OnceCell<Vec<Capture>>,
     pub constructor: std::cell::OnceCell<Method>,
-    pub bytecode: std::cell::OnceCell<Option<Vec<u8>>>,
+    pub bytecode: std::cell::OnceCell<std::cell::RefCell<Option<crate::compile::ClassOutput>>>,
 }
 
 pub struct SuperConstructor {
+    pub bridge: Option<String>,
     pub descriptor: String,
     pub params: Vec<Type>,
     pub exceptions: Vec<String>,
@@ -1124,8 +1125,9 @@ fn identifier(word: &str) -> bool {
 }
 
 fn type_identifier(word: &str, release: u8) -> bool {
-    identifier(word)
-        && !matches!(word, "var" | "record")
+    (identifier(word) || release < 14 && word == "yield")
+        && (word != "var" || release < 10)
+        && (word != "record" || release < 16)
         && (release < 17 || !matches!(word, "sealed" | "permits"))
 }
 
@@ -1527,7 +1529,11 @@ impl<'a> Parser<'a> {
     }
     fn restricted_type_warning(&mut self, pos: usize) {
         let (offset, name) = self.words[pos];
-        if self.release < 17 && matches!(name, "sealed" | "permits") {
+        if self.release < 17 && matches!(name, "sealed" | "permits")
+            || self.release < 16 && name == "record"
+            || self.release < 14 && name == "yield"
+            || self.release < 10 && name == "var"
+        {
             self.warnings.events.push(crate::lint::Warning {
                 offset,
                 kind: crate::lint::WarningKind::RestrictedType(name.into()),
@@ -1539,7 +1545,9 @@ impl<'a> Parser<'a> {
         if !type_identifier(self.peek(), self.release) {
             return Err(format!("expected type identifier, found '{}'", self.peek()));
         }
-        self.name()
+        let name = self.peek().to_owned();
+        self.pos += 1;
+        Ok(name)
     }
     fn type_base(&mut self) -> Result<String> {
         let primitive = match self.peek() {
@@ -1928,6 +1936,7 @@ impl<'a> Parser<'a> {
         let is_enum = !is_interface && self.take("enum");
         let is_record = !is_interface && !is_enum && self.take("record");
         if is_record {
+            self.require_feature("records", self.pos - 1, 16);
             if flags & ABSTRACT != 0 {
                 return Err("record cannot be abstract".into());
             }
@@ -2349,6 +2358,9 @@ impl<'a> Parser<'a> {
                 continue;
             }
             let field = matches!(self.peek(), ";" | "=" | "," | "[" | "@");
+            if is_interface && flags & PRIVATE != 0 && !field {
+                self.require_feature("private.intf.methods", self.pos, 9);
+            }
             let explicit_strict = self.release < 17 && flags & STRICTFP != 0;
             if flags & STRICTFP != 0 && !field {
                 self.strictfp_warning(name_offset);
@@ -2916,6 +2928,17 @@ impl<'a> Parser<'a> {
         Ok(statements)
     }
     fn local_class(&mut self, mut flags: u16, annotations: Vec<Annotation>) -> Result<()> {
+        if self.release < 16 {
+            let error = match self.peek() {
+                "interface" => Some(DeclarationError::LocalInterface),
+                "enum" => Some(DeclarationError::LocalEnum),
+                _ => None,
+            };
+            if let Some(error) = error {
+                self.declaration_errors
+                    .push((self.words[self.pos].0, error));
+            }
+        }
         let simple = self.words[self.pos + 1].1.to_owned();
         let host = self
             .imports
@@ -3052,6 +3075,9 @@ impl<'a> Parser<'a> {
                             && identifier(self.words[self.pos - 1].1))
                     {
                         return Err("expected a resource variable".into());
+                    }
+                    if local.is_none() {
+                        self.require_feature("var.in.try.with.resources", self.pos, 9);
                     }
                     resources.push((local, init, resource_offset));
                     if !self.take(";") || self.peek() == ")" {
@@ -3232,7 +3258,8 @@ impl<'a> Parser<'a> {
         readonly: bool,
     ) -> Result<Option<LocalDecl>> {
         let type_start = self.words[self.pos].0;
-        let ty = if self.peek() == "var"
+        let ty = if self.release >= 10
+            && self.peek() == "var"
             && self
                 .words
                 .get(self.pos + 1)
@@ -3644,6 +3671,9 @@ impl<'a> Parser<'a> {
             }
         } else if self.peek().starts_with(['"', char::from(39)]) {
             let token = self.peek();
+            if token.starts_with("\"\"\"") {
+                self.require_feature("text.blocks", self.pos, 15);
+            }
             let value = strings::decode(token)?;
             self.pos += 1;
             if token.starts_with(char::from(39)) {
@@ -3884,6 +3914,7 @@ impl<'a> Parser<'a> {
                     if !annotations.is_empty() {
                         return Err("annotations on a pattern binding are unsupported".into());
                     }
+                    self.require_feature("pattern.matching.instanceof", self.pos, 16);
                     self.raw_type_use(type_start, &ty);
                     Some(self.name()?)
                 } else {

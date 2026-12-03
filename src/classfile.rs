@@ -934,13 +934,15 @@ pub fn encode(
         let host = classes.nest_host(class)?;
         let mut names = vec![];
         if let Some(owner) = &class.enclosing {
-            let index = pool.class(&host.name);
-            attribute(
-                &mut data,
-                pool.utf("NestHost"),
-                index.to_be_bytes().to_vec(),
-            )?;
-            n += 1;
+            if classes.release >= 11 {
+                let index = pool.class(&host.name);
+                attribute(
+                    &mut data,
+                    pool.utf("NestHost"),
+                    index.to_be_bytes().to_vec(),
+                )?;
+                n += 1;
+            }
             if class.member_name.is_none() {
                 let mut enclosing = pool.class(owner).to_be_bytes().to_vec();
                 let method = class
@@ -955,7 +957,7 @@ pub fn encode(
                 names.push(ancestor);
                 ancestor = classes.get(owner)?;
             }
-        } else {
+        } else if classes.release >= 11 {
             let mut members = vec![];
             count(&mut members, host.nested.len())?;
             for name in &host.nested {
