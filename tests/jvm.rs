@@ -4372,6 +4372,33 @@ fn inferred_resources_keep_the_concrete_type_and_close_order() {
 }
 
 #[test]
+fn local_array_declarators_and_unary_promotion_match_javac() {
+    let source = r#"package demo;
+        import java.lang.annotation.*;
+        class Main {
+            @Target(ElementType.TYPE_USE) @interface Mark {}
+            static class Inner { int value() { return 7; } }
+            static String select(int x) { return "int"; }
+            static String select(byte x) { return "byte"; }
+            public static void main(String[] args) {
+                Main.@Mark Inner inner = new Inner();
+                int a[] = {1, 2}, b = inner.value(), c @Mark [][] = {a};
+                int[] d[] = c, e = a;
+                for (int row[] : d) System.out.println(row[0] + e[1] + b);
+                byte small = 3;
+                Byte boxed = small;
+                System.out.println(select(+boxed));
+                System.out.println("v" + +small);
+                System.out.println(1.0 / +(-0.0));
+            }
+        }"#;
+    assert_eq!(
+        compare_program("local-arrays-and-plus", source),
+        b"10\nint\nv3\n-Infinity\n"
+    );
+}
+
+#[test]
 fn existing_resources_are_evaluated_once_and_must_be_effectively_final() {
     let source = r#"package demo;
         class Main {

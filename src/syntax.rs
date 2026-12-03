@@ -700,6 +700,7 @@ pub enum Expr {
         Option<Box<InvocationTypes>>,
     ),
     Neg(Box<Expr>),
+    Plus(Box<Expr>),
     Binary(Box<Expr>, BinaryOp, Box<Expr>),
 }
 
@@ -741,6 +742,7 @@ impl Expr {
             Self::ReferenceCast(_, value)
             | Self::Field(value, _)
             | Self::Neg(value)
+            | Self::Plus(value)
             | Self::Increment(value, _, _)
             | Self::MethodReference(value, _)
             | Self::InstanceOf(value, _, _)
@@ -2117,12 +2119,11 @@ impl<'a> Parser<'a> {
             self.need("(")?;
             let mut scoped = vec![];
             if let Some(local) = self.local_declaration()? {
-                if self.take(":") {
-                    let iterable = self.expr(0)?;
-                    self.need(")")?;
-                    return Ok(Stmt::ForEach(local, iterable, self.arm()?));
+                let declaration = self.local_declarations(local, true)?;
+                if matches!(declaration, Stmt::ForEach(..)) {
+                    return Ok(declaration);
                 }
-                scoped.push(self.local_declarations(local)?);
+                scoped.push(declaration);
             } else if self.peek() != ";" {
                 scoped.extend(self.statement_expressions()?);
             }
@@ -2185,7 +2186,7 @@ impl<'a> Parser<'a> {
             return Ok(Stmt::Return(Some(expr)));
         }
         let stmt = if let Some(local) = self.local_declaration()? {
-            self.local_declarations(local)?
+            self.local_declarations(local, false)?
         } else {
             Self::statement_expression(self.expr(0)?)
         };
@@ -2198,8 +2199,10 @@ impl<'a> Parser<'a> {
             self.peek(),
             "int" | "byte" | "short" | "char" | "boolean" | "long" | "double" | "float"
         ) || identifier(self.peek())
-            && (matches!(after, [(_, "["), (_, "]"), ..] | [(_, "<"), ..])
-                || after[0].1 == "_"
+            && (matches!(
+                after,
+                [(_, "["), (_, "]"), ..] | [(_, "."), (_, "@"), ..] | [(_, "<"), ..]
+            ) || after[0].1 == "_"
                 || identifier(after[0].1))
     }
     fn local_declaration(&mut self) -> Result<Option<LocalDecl>> {
@@ -2228,9 +2231,20 @@ impl<'a> Parser<'a> {
             readonly,
         }))
     }
-    fn local_declarations(&mut self, mut local: LocalDecl) -> Result<Stmt> {
+    fn local_declarations(&mut self, base: LocalDecl, for_loop: bool) -> Result<Stmt> {
         let mut locals = vec![];
+        let mut local = base.clone();
         loop {
+            if matches!(self.peek(), "[" | "@") {
+                let ty = local.ty.take().ok_or("var cannot have array dimensions")?;
+                let (dims, _) = self.declared_dimensions(&mut local.annotations, false)?;
+                local.ty = Some(ty.array_of(dims));
+            }
+            if for_loop && locals.is_empty() && self.take(":") {
+                let iterable = self.expr(0)?;
+                self.need(")")?;
+                return Ok(Stmt::ForEach(local, iterable, self.arm()?));
+            }
             let init = if let Some(ty) = &local.ty {
                 if self.take("=") {
                     Some(self.initializer(ty)?)
@@ -2243,21 +2257,14 @@ impl<'a> Parser<'a> {
                 self.need("=")?;
                 return Ok(Stmt::Local(local, Some(self.expr(0)?)));
             };
-            let next = if self.take(",") {
-                Some(LocalDecl {
-                    annotations: local.annotations.clone(),
-                    name: self.binding_name()?,
-                    ty: local.ty.clone(),
-                    readonly: local.readonly,
-                })
-            } else {
-                None
-            };
             locals.push(Stmt::Local(local, init));
-            let Some(decl) = next else {
+            if !self.take(",") {
                 return Ok(Stmt::Locals(locals));
+            }
+            local = LocalDecl {
+                name: self.binding_name()?,
+                ..base.clone()
             };
-            local = decl;
         }
     }
     fn initializer(&mut self, ty: &Type) -> Result<Expr> {
@@ -2418,6 +2425,8 @@ impl<'a> Parser<'a> {
             )
         } else if self.take("!") {
             Expr::Not(Box::new(self.expr(11)?))
+        } else if self.take("+") {
+            Expr::Plus(Box::new(self.expr(11)?))
         } else if self.take("-") {
             if self.take("9223372036854775808L") || self.take("9223372036854775808l") {
                 Expr::Long(i64::MIN)

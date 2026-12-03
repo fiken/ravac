@@ -56,6 +56,7 @@ pub fn evaluate(
         Expr::Long(n) => Ok(Some(Long(*n))),
         Expr::Int(n) => Ok(Some(Int(*n))),
         Expr::Boolean(b) => Ok(Some(Bool(*b))),
+        Expr::Plus(e) => Ok(evaluate(e, field)?.filter(|v| matches!(v, Int(_) | Long(_)))),
         Expr::Neg(e) => Ok(match evaluate(e, field)? {
             Some(Int(n)) => Some(Int(n.wrapping_neg())),
             Some(Long(n)) => Some(Long(n.wrapping_neg())),

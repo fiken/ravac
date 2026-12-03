@@ -1624,13 +1624,15 @@ impl<'a, 'p> Context<'a, 'p> {
                 )?;
                 Ok(Type::Boolean)
             }
-            Expr::Neg(value) => {
+            Expr::Neg(value) | Expr::Plus(value) => {
                 let ty = self.expr(value)?;
                 let ty = self.unbox_operand(&ty)?;
                 if !ty.numeric() {
-                    return Err("negation requires a number".into());
+                    return Err("unary sign requires a number".into());
                 }
-                self.code.op(0x74 + ty.numeric_kind(), 0);
+                if matches!(expr, Expr::Neg(_)) {
+                    self.code.op(0x74 + ty.numeric_kind(), 0);
+                }
                 Ok(if ty.numeric_kind() == 0 {
                     Type::Int
                 } else {
