@@ -2950,6 +2950,51 @@ fn recursive_and_dependent_type_bounds_preserve_java_types() {
 }
 
 #[test]
+fn bounded_wildcards_use_the_declared_upper_bound() {
+    let src = r#"package demo;
+        import java.util.EnumSet;
+        import java.util.List;
+        class Main {
+            enum Color { RED, BLUE }
+            static class Box<T extends Number> {}
+            static List<Box<?>> nested(List<Box<? extends Number>> boxes) { return boxes; }
+            static List<Box<? extends Number>> back(List<Box<?>> boxes) { return boxes; }
+            static List<String> names(EnumSet<?> values) {
+                return values.stream().map(v -> v.name()).toList();
+            }
+            public static void main(String[] args) {
+                System.out.println(names(EnumSet.of(Color.BLUE)));
+                System.out.println(nested(back(List.of(new Box<Integer>()))).size());
+            }
+        }"#;
+    assert_eq!(
+        compare_program("declared-wildcard-bound", src),
+        b"[BLUE]\n1\n"
+    );
+    let w = Workspace::new("narrower-wildcard-bound");
+    let file = w.0.join("Bad.java");
+    fs::write(
+        &file,
+        "import java.util.List; class Bad<T extends Number> {
+        List<Bad<?>> f(List<Bad<? extends Integer>> items) { return items; }
+    }",
+    )
+    .unwrap();
+    for mut compiler in [jdk("javac"), Command::new(env!("CARGO_BIN_EXE_ravac"))] {
+        assert!(
+            !compiler
+                .arg("-d")
+                .arg(&w.0)
+                .arg(&file)
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+    }
+}
+
+#[test]
 fn wildcard_streams_and_overloaded_calls_with_branches_match_javac() {
     let src = r#"package demo;
         import java.util.List;

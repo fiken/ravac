@@ -2,17 +2,44 @@ use super::*;
 
 use crate::signature::{Bindings, formals, ty};
 
+fn formal_bindings<'a>(parameters: &[(&'a str, Vec<&str>)], args: &[Type]) -> Bindings<'a> {
+    parameters
+        .iter()
+        .map(|(name, _)| *name)
+        .zip(args.iter().cloned())
+        .collect()
+}
+
 fn bindings<'a>(class: &'a Class, actual: &Type) -> Bindings<'a> {
     if let Type::Parameterized(_, args) = actual
         && let Some((parameters, _)) = class.signature.as_deref().and_then(formals)
     {
-        return parameters
-            .into_iter()
-            .map(|(name, _)| name)
-            .zip(args.iter().cloned())
-            .collect();
+        let mut vars = formal_bindings(&parameters, args);
+        for ((name, bounds), arg) in parameters.iter().zip(args) {
+            if *arg == Type::Wildcard
+                && let Some(bound) = bounds.first().filter(|b| **b != "Ljava/lang/Object;")
+                && let Some(upper) = ty(&mut &**bound, &vars)
+                && !matches!(upper, Type::Wildcard | Type::Super(_) | Type::Extends(_))
+            {
+                vars.insert(name, Type::Extends(Box::new(upper)));
+            }
+        }
+        return vars;
     }
     Bindings::new()
+}
+
+pub(super) fn wildcard_upper(
+    classes: &Classes<'_>,
+    owner: &str,
+    args: &[Type],
+    index: usize,
+) -> Option<Type> {
+    let class = classes.get(owner).ok()?;
+    let (parameters, _) = formals(class.signature.as_deref()?)?;
+    let sig = *parameters.get(index)?.1.first()?;
+    let vars = formal_bindings(&parameters, args);
+    ty(&mut &*sig, &vars)
 }
 
 pub(super) fn declaration_type(class: &Class) -> Type {

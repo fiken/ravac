@@ -74,13 +74,18 @@ fn assignable(classes: &Classes<'_>, actual: &Type, wanted: &Type) -> Result<boo
                     if got.len() != args.len() {
                         return Ok(false);
                     }
-                    for (arg, bound) in got.iter().zip(args) {
+                    for (i, (arg, bound)) in got.iter().zip(args).enumerate() {
                         let compatible = match bound {
                             Type::Wildcard => true,
                             Type::Extends(t) => match arg {
                                 Type::Extends(a) => assignable(classes, a, t)?,
                                 Type::Wildcard | Type::Super(_) => {
                                     matches!(t.as_ref(), Type::Object(n) if n == "java/lang/Object")
+                                        || match generics::wildcard_upper(classes, target, &got, i)
+                                        {
+                                            Some(upper) => assignable(classes, &upper, t)?,
+                                            None => false,
+                                        }
                                 }
                                 _ => assignable(classes, arg, t)?,
                             },
@@ -88,6 +93,9 @@ fn assignable(classes: &Classes<'_>, actual: &Type, wanted: &Type) -> Result<boo
                                 Type::Super(a) => assignable(classes, t, a)?,
                                 _ => assignable(classes, t, arg)?,
                             },
+                            Type::Parameterized(name, _) if matches!(arg, Type::Parameterized(n, _) if n == name) => {
+                                assignable(classes, arg, bound)? && assignable(classes, bound, arg)?
+                            }
                             t => arg == t,
                         };
                         if !compatible {
