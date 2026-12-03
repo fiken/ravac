@@ -7729,3 +7729,62 @@ fn annotation_cycles_across_sources_match_javac() {
     assert!(compile(ravac()).status.success());
     assert!(w.0.join("demo/C.class").is_file());
 }
+
+#[test]
+fn unnamed_module_reads_resolved_modules_and_exported_packages() {
+    let w = Workspace::new("system-modules");
+    let source = w.0.join("Test.java");
+    let settings = success(jdk("java").args(["-XshowSettings:properties", "-version"]));
+    let settings = String::from_utf8(settings.stderr).unwrap();
+    let home = settings
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("java.home = "))
+        .unwrap();
+    let compare = |options: &[&str], accepted: bool| {
+        for mut compiler in [jdk("javac"), Command::new(env!("CARGO_BIN_EXE_ravac"))] {
+            let result = compiler
+                .current_dir(&w.0)
+                .args(["--system", home])
+                .args(options)
+                .arg("Test.java")
+                .output()
+                .unwrap();
+            assert_eq!(
+                result.status.success(),
+                accepted,
+                "{compiler:?}\n{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+        }
+    };
+    fs::write(
+        &source,
+        "import com.sun.tools.javac.util.Context; class Test { Context context; }",
+    )
+    .unwrap();
+    compare(&[], false);
+    compare(&["--add-modules=jdk.compiler"], false);
+    compare(
+        &[
+            "--add-exports",
+            "jdk.compiler/com.sun.tools.javac.util=java.compiler",
+        ],
+        false,
+    );
+    compare(
+        &[
+            "--add-modules",
+            "java.compiler,jdk.compiler",
+            "--add-exports=jdk.compiler/com.sun.tools.javac.util=ALL-UNNAMED",
+        ],
+        true,
+    );
+    fs::write(
+        &source,
+        "class Test { jdk.incubator.vector.IntVector vector; }",
+    )
+    .unwrap();
+    compare(&[], false);
+    compare(&["--add-modules", "jdk.incubator.vector"], true);
+    compare(&["--add-modules", "ravac.missing.module"], false);
+}

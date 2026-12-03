@@ -1,0 +1,195 @@
+use super::{Entry, Reader, Slot, pool, text};
+use crate::syntax::Result;
+use std::collections::{BTreeSet, HashMap, HashSet};
+
+#[derive(Default)]
+pub(crate) struct ModuleOptions {
+    pub roots: Vec<String>,
+    pub exports: Vec<String>,
+}
+
+#[derive(Default)]
+struct Descriptor {
+    name: String,
+    requires: Vec<String>,
+    exports: HashSet<String>,
+    packages: HashSet<String>,
+    resolution: u16,
+}
+
+impl Descriptor {
+    fn read(entry: &mut Entry) -> Result<Self> {
+        let bytes = entry
+            .read("module-info.class", "classes/module-info.class")?
+            .ok_or("missing module-info.class")?;
+        let mut r = Reader(&bytes);
+        if r.u4()? != 0xcafebabe {
+            return Err("invalid module-info header".into());
+        }
+        r.bytes(4)?;
+        let constants = pool(&mut r)?;
+        let symbol = |slot, module| -> Result<String> {
+            let index = match (constants.get(usize::from(slot)), module) {
+                (Some(Slot::Module(i)), true) | (Some(Slot::Package(i)), false) => *i,
+                _ => return Err("invalid module-info constant".into()),
+            };
+            Ok(text(&constants, index)?.into_owned())
+        };
+        if r.u2()? != 0x8000 {
+            return Err("expected ACC_MODULE".into());
+        }
+        r.u2()?;
+        if r.bytes(8)? != [0; 8] {
+            return Err("invalid module-info declaration".into());
+        }
+        let mut desc = Descriptor::default();
+        for _ in 0..r.u2()? {
+            let attribute = text(&constants, r.u2()?)?;
+            let len = r.u4()? as usize;
+            let mut data = Reader(r.bytes(len)?);
+            match attribute.as_ref() {
+                "Module" => {
+                    desc.name = symbol(data.u2()?, true)?;
+                    data.bytes(4)?;
+                    for _ in 0..data.u2()? {
+                        desc.requires.push(symbol(data.u2()?, true)?);
+                        data.bytes(4)?;
+                    }
+                    for _ in 0..data.u2()? {
+                        let package = symbol(data.u2()?, false)?;
+                        data.u2()?;
+                        let targets = data.u2()?;
+                        if targets == 0 {
+                            desc.exports.insert(package.clone());
+                        }
+                        desc.packages.insert(package);
+                        data.bytes(usize::from(targets) * 2)?;
+                    }
+                }
+                "ModulePackages" => {
+                    for _ in 0..data.u2()? {
+                        desc.packages.insert(symbol(data.u2()?, false)?);
+                    }
+                }
+                "ModuleResolution" => desc.resolution = data.u2()?,
+                _ => {}
+            }
+        }
+        if desc.name.is_empty() {
+            return Err("missing Module attribute".into());
+        }
+        Ok(desc)
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct SystemModules {
+    hidden: HashMap<String, String>,
+}
+
+impl SystemModules {
+    pub(super) fn resolve(
+        entries: &mut [Entry],
+        options: ModuleOptions,
+        raw: bool,
+    ) -> Result<Self> {
+        let mut descriptors = HashMap::new();
+        for entry in entries {
+            let desc =
+                Descriptor::read(entry).map_err(|e| format!("{}: {e}", entry.path.display()))?;
+            descriptors.insert(desc.name.clone(), desc);
+        }
+        let mut pending = vec!["java.base".to_owned()];
+        for desc in descriptors.values() {
+            if !desc.exports.is_empty() && desc.resolution & 1 == 0 {
+                pending.push(desc.name.clone());
+            }
+        }
+        for root in options.roots.iter().flat_map(|arg| arg.split(',')) {
+            match root {
+                "ALL-SYSTEM" => pending.extend(descriptors.keys().cloned()),
+                "ALL-MODULE-PATH" => {}
+                _ if descriptors.contains_key(root) => pending.push(root.into()),
+                _ => return Err(format!("module not found: {root}")),
+            }
+        }
+        let mut resolved = HashSet::new();
+        while let Some(name) = pending.pop() {
+            if resolved.insert(name.clone())
+                && let Some(desc) = descriptors.get(&name)
+            {
+                pending.extend(desc.requires.iter().cloned());
+            }
+        }
+        let mut warnings = BTreeSet::new();
+        let incubating: BTreeSet<_> = descriptors
+            .values()
+            .filter(|d| resolved.contains(&d.name) && d.resolution & 8 != 0)
+            .map(|d| d.name.as_str())
+            .collect();
+        if !incubating.is_empty() {
+            let names = incubating.into_iter().collect::<Vec<_>>().join(",");
+            warnings.insert(if raw {
+                format!("- compiler.warn.incubating.modules: {names}")
+            } else {
+                format!("warning: using incubating module(s): {names}")
+            });
+        }
+        for export in options.exports {
+            let Some((package, targets)) = export.split_once('=') else {
+                return Err(format!("invalid --add-exports: {export}"));
+            };
+            let Some((owner, package)) = package.split_once('/') else {
+                return Err(format!("invalid --add-exports: {export}"));
+            };
+            if owner.is_empty() || package.is_empty() || targets.is_empty() {
+                return Err(format!("invalid --add-exports: {export}"));
+            }
+            let missing = std::iter::once(owner)
+                .chain(targets.split(',').filter(|t| *t != "ALL-UNNAMED"))
+                .filter(|m| !resolved.contains(*m));
+            for module in missing {
+                warnings.insert(if raw {
+                    format!("- compiler.warn.module.for.option.not.found: --add-exports, {module}")
+                } else {
+                    format!("warning: module name in --add-exports option not found: {module}")
+                });
+            }
+            if targets.split(',').any(|t| t == "ALL-UNNAMED")
+                && let Some(desc) = descriptors.get_mut(owner)
+            {
+                desc.exports.insert(package.replace('.', "/"));
+            }
+        }
+        if !warnings.is_empty() {
+            for msg in &warnings {
+                eprintln!("{msg}");
+            }
+            eprintln!(
+                "{} warning{}",
+                warnings.len(),
+                if warnings.len() == 1 { "" } else { "s" }
+            );
+        }
+        let mut hidden = HashMap::new();
+        for desc in descriptors.into_values() {
+            let readable = resolved.contains(&desc.name);
+            for package in desc.packages {
+                if !readable || !desc.exports.contains(&package) {
+                    hidden.insert(package, desc.name.clone());
+                }
+            }
+        }
+        Ok(Self { hidden })
+    }
+
+    pub fn check_package(&self, package: &str) -> Result<()> {
+        if let Some(owner) = self.hidden.get(package) {
+            return Err(format!(
+                "package {} in module {owner} is not visible",
+                package.replace('/', ".")
+            ));
+        }
+        Ok(())
+    }
+}

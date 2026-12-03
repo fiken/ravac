@@ -389,6 +389,7 @@ pub struct Declaration {
 }
 
 pub struct Lookup<'a> {
+    pub check_package: &'a dyn Fn(&str) -> Result<()>,
     pub project: &'a dyn Fn(&Type, &str) -> Result<Option<Type>>,
     pub flags: &'a dyn Fn(&str) -> Result<Option<u16>>,
     pub member: &'a dyn Fn(&str, &str) -> Result<Option<String>>,
@@ -524,10 +525,13 @@ impl Imports {
     }
 
     fn binary_name(name: &str, lookup: &Lookup<'_>) -> Result<String> {
-        if (lookup.flags)(name)?.is_none() {
+        if (lookup.flags)(name)?.is_some() {
+            (lookup.check_package)(name.rsplit_once('/').map_or("", |p| p.0))?;
+        } else {
             for (pos, _) in name.rmatch_indices('/') {
                 let owner = &name[..pos];
                 if (lookup.flags)(owner)?.is_some() {
+                    (lookup.check_package)(owner.rsplit_once('/').map_or("", |p| p.0))?;
                     if let Some(found) =
                         Self::member_path(owner.to_owned(), &name[pos + 1..], lookup)?
                     {
@@ -1406,6 +1410,7 @@ impl<'a> Parser<'a> {
                 continue;
             }
             if wildcard {
+                (self.lookup.check_package)(&name)?;
                 if !file.packages.contains(&name) {
                     file.packages.push(name);
                 }

@@ -15,7 +15,7 @@ use std::{
 };
 use syntax::{Class, Result};
 
-const USAGE: &str = "usage: ravac [-parameters] [-XDrawDiagnostics] [-d directory] [-cp classpath] [--system jdk-home] Class.java [Other.java ...]";
+const USAGE: &str = "usage: ravac [-parameters] [-XDrawDiagnostics] [-d directory] [-cp classpath] [--add-modules modules] [--add-exports module/package=targets] [--system jdk-home] Class.java [Other.java ...]";
 
 fn check_filename(path: &Path, class: &Class) -> Result<()> {
     if class.flags & syntax::PUBLIC != 0 || class.name.ends_with("/package-info") {
@@ -66,6 +66,7 @@ fn run() -> Result<ExitCode> {
     let mut inputs = vec![];
     let mut draw_diagnostics = false;
     let mut emit_parameters = false;
+    let mut module_options = classpath::ModuleOptions::default();
     let mut paths = Vec::new();
     let mut platform = env::var_os("JAVA_HOME").map(PathBuf::from);
     while let Some(arg) = args.next() {
@@ -77,6 +78,19 @@ fn run() -> Result<ExitCode> {
             emit_parameters = true;
         } else if arg == "-cp" || arg == "-classpath" || arg == "--class-path" {
             paths = env::split_paths(&args.next().ok_or(USAGE)?).collect();
+        } else if let Some((option, value)) = arg.to_str().and_then(|s| {
+            let (key, value) = s.split_once('=').map_or((s, None), |(k, v)| (k, Some(v)));
+            matches!(key, "--add-modules" | "--add-exports").then_some((key, value))
+        }) {
+            let value = match value {
+                Some(v) => v.to_owned(),
+                None => args.next().ok_or(USAGE)?.into_string().map_err(|_| USAGE)?,
+            };
+            if option == "--add-modules" {
+                module_options.roots.push(value);
+            } else {
+                module_options.exports.push(value);
+            }
         } else if arg == "--system" {
             platform = Some(PathBuf::from(args.next().ok_or(USAGE)?));
         } else if arg == "--help" || arg == "-h" {
@@ -94,10 +108,18 @@ fn run() -> Result<ExitCode> {
     if inputs.is_empty() {
         return Err(USAGE.into());
     }
-    if let Some(home) = platform {
-        paths.extend(classpath::platform_paths(&home)?);
-    }
-    let mut libraries = classpath::Classes::new(paths, emit_parameters);
+    let system = platform
+        .as_deref()
+        .map(classpath::platform_paths)
+        .transpose()?
+        .unwrap_or_default();
+    let mut libraries = classpath::Classes::new(
+        paths,
+        system,
+        module_options,
+        draw_diagnostics,
+        emit_parameters,
+    )?;
     let texts = map_source_files(inputs.len(), |i| {
         let path = &inputs[i];
         fs::read_to_string(path)
@@ -126,6 +148,7 @@ fn run() -> Result<ExitCode> {
         }
     };
     let direct = syntax::Lookup {
+        check_package: &|p| libraries.check_package(p),
         project: &|_, _| Ok(None),
         flags: &|name| type_flags(&libraries, name),
         member: &|owner, name| {
@@ -139,6 +162,7 @@ fn run() -> Result<ExitCode> {
     }
     libraries.index_sources(&declarations, headers);
     let lookup = syntax::Lookup {
+        check_package: &|p| libraries.check_package(p),
         project: &|ty, owner| compile::as_super(&libraries, ty, owner),
         flags: &|name| type_flags(&libraries, name),
         member: &|o, n| libraries.member_type(o, n),

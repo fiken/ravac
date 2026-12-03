@@ -1,5 +1,7 @@
+mod modules;
+pub(crate) use modules::{ModuleOptions, SystemModules};
 use std::borrow::Cow;
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, BufReader, ErrorKind, Read, Seek, SeekFrom};
@@ -205,6 +207,8 @@ struct SourceHeader {
 
 pub struct Classes<'a> {
     pub emit_parameters: bool,
+    modules: OnceCell<SystemModules>,
+    system_count: usize,
     headers: HashMap<String, SourceHeader>,
     local_parents: FrozenMap<String, Box<[String]>>,
     source: HashMap<&'a str, &'a Class>,
@@ -214,9 +218,24 @@ pub struct Classes<'a> {
 }
 
 impl<'a> Classes<'a> {
-    pub fn new(paths: Vec<PathBuf>, emit_parameters: bool) -> Self {
-        let entries = paths.into_iter().map(Entry::new).collect();
-        Self {
+    pub fn new(
+        paths: Vec<PathBuf>,
+        system: Vec<PathBuf>,
+        options: ModuleOptions,
+        raw: bool,
+        emit_parameters: bool,
+    ) -> Result<Self> {
+        let mut entries: Vec<_> = system.into_iter().map(Entry::new).collect();
+        let system_count = entries.len();
+        let modules = if !options.roots.is_empty() || !options.exports.is_empty() {
+            OnceCell::from(SystemModules::resolve(&mut entries, options, raw)?)
+        } else {
+            OnceCell::new()
+        };
+        entries.extend(paths.into_iter().map(Entry::new));
+        Ok(Self {
+            system_count,
+            modules,
             emit_parameters,
             headers: HashMap::new(),
             local_parents: FrozenMap::new(),
@@ -227,7 +246,20 @@ impl<'a> Classes<'a> {
                 entries,
                 index: None,
             }),
+        })
+    }
+
+    pub fn check_package(&self, package: &str) -> Result<()> {
+        if self.modules.get().is_none() {
+            let mut path = self.path.borrow_mut();
+            let modules = SystemModules::resolve(
+                &mut path.entries[..self.system_count],
+                ModuleOptions::default(),
+                false,
+            )?;
+            self.modules.get_or_init(|| modules);
         }
+        self.modules.get().unwrap().check_package(package)
     }
 
     pub fn index_sources(
@@ -338,6 +370,7 @@ impl<'a> Classes<'a> {
             package,
             name,
             &Lookup {
+                check_package: &|p| self.check_package(p),
                 flags: &|n| Ok(self.find(n)?.map(|c| c.flags)),
                 member: &|o, n| self.member_type(o, n),
                 project: &|ty, owner| crate::compile::as_super(self, ty, owner),
@@ -543,6 +576,8 @@ enum Slot<'a> {
     Other,
     Utf(&'a [u8]),
     Class(u16),
+    Package(u16),
+    Module(u16),
     String(u16),
     Int(i32),
     Long(i64),
@@ -579,7 +614,9 @@ fn pool<'a>(r: &mut Reader<'a>) -> Result<Vec<Slot<'a>>> {
                 r.bytes(3)?;
                 Slot::Other
             }
-            16 | 19 | 20 => {
+            19 => Slot::Module(r.u2()?),
+            20 => Slot::Package(r.u2()?),
+            16 => {
                 r.bytes(2)?;
                 Slot::Other
             }
