@@ -63,7 +63,13 @@ Adapteren sender jtregs kildefiler, kildesøkestier og kompilatorflagg til ravac
 
 Resultatmappen inneholder `report/html/report.html`, `report/text/summary.txt`, en `.jtr` per test i `work/`, adapterens kallogg `calls.jsonl` og `summary.json`. Feltet `with_ravac_call` teller tester med minst ett registrert ravac-kall per utfall. Jtreg returnerer en feilkode når testsuiten har avvik. Bruk `--run-ignored` for å kjøre tester merket `@ignore`.
 
-Den 3. desember 2026 kjørte jtreg 3 756 tester med ravac `39b7736`. 2 550 bestod, 897 fikk `Failed` og 309 fikk `Error`. Alle 2 542 som bestod forrige gang, bestod igjen. Av 3 732 tester med registrert ravac-kall bestod 2 535. 523 tester ga annen diagnostikk enn forventet. Av de 309 med `Error` stoppet 300 med kommandolinjefeil og ni var merket `@ignore`. Ved separat kjøring av de ni bestod én, sju fikk `Failed` og én fikk `Error`. [Maskinlesbart resultat](openjdk-21-javac.json)
+Den 3. desember 2026 kjørte jtreg 3 756 tester med ravac `8cab4e8`. 2 553 bestod, 893 fikk `Failed` og 310 fikk `Error`. Alle 2 550 som bestod med `39b7736`, bestod igjen. Av 3 733 tester med registrert ravac-kall bestod 2 539. 523 tester ga annen diagnostikk enn forventet. Av de 310 med `Error` stoppet 301 med kommandolinjefeil og ni var merket `@ignore`. Ved separat kjøring av de ni bestod én, sju fikk `Failed` og én fikk `Error`. [Maskinlesbart resultat](openjdk-21-javac.json)
+
+Med `8cab4e8` sjekker ravac tilgang til elementtypen når et varargs-kall oppretter en tabell. `T6313164` får alle fem forventede feil, inkludert to kall der `null` gjør at typeparameteren får sin deklarerte øvre grense. `T7175433` og `Neg18` består også. `VarargsInferredPrivateType` får forventet diagnostikk med Java 21 og stopper i neste del ved `--release 8`. En JVM-test verifiserer også videresending av en ferdig tabell og pakking av elementer med en offentlig undertype.
+
+I 72 sammenligninger med javac 21 ga ravac samme diagnostikk og avslutningskode. De 36 programmene ble kompilert både mot bibliotekets kildekode og mot klassefiler bygget med javac.
+
+Med `39b7736` bestod 2 550 tester, 897 fikk `Failed` og 309 fikk `Error`. Alle 2 542 som bestod med `a60537c`, bestod igjen.
 
 Med `39b7736` varsler ravac om en tabell eller `null` som siste argument i et varargs-kall når argumentet også kan tolkes som ett element. `VarargsWarn` skiller et slikt kall til `invokeWithArguments` fra kall til de signaturpolymorfe metodene. `ErroneousParameters` får alle fem forventede feil med kildeposisjon. I 150 direkte sammenligninger av kall, parameterdeklarasjoner og varselflagg ga ravac og javac 21 samme diagnostikk og avslutningskode.
 
