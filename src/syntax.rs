@@ -29,12 +29,21 @@ pub enum Type {
     Array(Box<Type>),
     Object(String),
     Variable(String, Box<Type>),
+    Capture(Box<CapturedType>),
     Intersection(Vec<Type>),
     Parameterized(String, Vec<Type>),
     Wildcard,
     Extends(Box<Type>),
     Super(Box<Type>),
     Null,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CapturedType {
+    pub site: usize,
+    pub index: usize,
+    pub wildcard: Type,
+    pub upper: Type,
 }
 
 impl Type {
@@ -50,6 +59,7 @@ impl Type {
         match self {
             Self::Intersection(bounds) => Some(bounds),
             Self::Variable(_, bound) => bound.intersection_bounds(),
+            Self::Capture(c) => c.upper.intersection_bounds(),
             _ => None,
         }
     }
@@ -85,6 +95,7 @@ impl Type {
     pub fn class_name(&self) -> Option<std::borrow::Cow<'_, str>> {
         match self {
             Self::Variable(_, bound) => bound.class_name(),
+            Self::Capture(c) => c.upper.class_name(),
             Self::Intersection(bounds) => bounds[0].class_name(),
             Self::Object(n) | Self::Parameterized(n, _) => Some(n.as_str().into()),
             Self::Array(_) => Some(self.descriptor().into()),
@@ -93,7 +104,7 @@ impl Type {
     }
     pub fn reifiable(&self) -> bool {
         match self {
-            Self::Variable(..) | Self::Intersection(_) => false,
+            Self::Variable(..) | Self::Intersection(_) | Self::Capture(_) => false,
             Self::Array(element) => element.reifiable(),
             Self::Parameterized(_, args) => args.iter().all(|a| *a == Self::Wildcard),
             _ => true,
@@ -108,6 +119,46 @@ impl Type {
     }
     pub fn array_of(self, dimensions: usize) -> Self {
         (0..dimensions).fold(self, |t, _| Self::Array(Box::new(t)))
+    }
+    pub fn upward_projection(&self) -> Option<Type> {
+        match self {
+            Self::Capture(c) => Some(
+                c.upper
+                    .upward_projection()
+                    .unwrap_or_else(|| c.upper.clone()),
+            ),
+            Self::Array(t) => Some(t.upward_projection()?.array_of(1)),
+            Self::Parameterized(name, args) => {
+                let mut projected = None;
+                for (i, arg) in args.iter().enumerate() {
+                    let bound = match arg {
+                        Self::Capture(c) => c.wildcard.clone(),
+                        Self::Extends(t) => Self::Extends(Box::new(match t.upward_projection() {
+                            Some(upper) => upper,
+                            None => continue,
+                        })),
+                        Self::Super(t) if t.upward_projection().is_some() => Self::Wildcard,
+                        t => match t.upward_projection() {
+                            Some(upper) => Self::Extends(Box::new(upper)),
+                            None => continue,
+                        },
+                    };
+                    projected.get_or_insert_with(|| args.clone())[i] = bound;
+                }
+                Some(Self::Parameterized(name.clone(), projected?))
+            }
+            _ => None,
+        }
+    }
+    pub fn captures_from(&self, expr: &Expr) -> bool {
+        match self {
+            Self::Capture(c) => c.site == std::ptr::from_ref(expr) as usize,
+            Self::Parameterized(_, args) | Self::Intersection(args) => {
+                args.iter().any(|t| t.captures_from(expr))
+            }
+            Self::Array(t) | Self::Super(t) | Self::Extends(t) => t.captures_from(expr),
+            _ => false,
+        }
     }
     pub fn descriptor(&self) -> String {
         match self {
@@ -125,6 +176,7 @@ impl Type {
             Self::Null => "null".into(),
             Self::Extends(t) => t.descriptor(),
             Self::Variable(_, bound) => bound.descriptor(),
+            Self::Capture(c) => c.upper.descriptor(),
             Self::Intersection(bounds) => bounds[0].descriptor(),
             Self::Super(_) | Self::Wildcard => "Ljava/lang/Object;".into(),
         }
@@ -133,6 +185,7 @@ impl Type {
         match self {
             Self::Array(element) => Self::Array(Box::new(element.erased())),
             Self::Variable(_, bound) | Self::Extends(bound) => bound.erased(),
+            Self::Capture(c) => c.upper.erased(),
             Self::Intersection(bounds) => bounds[0].erased(),
             Self::Parameterized(name, _) => Self::Object(name.clone()),
             Self::Super(_) | Self::Wildcard => Self::Object("java/lang/Object".into()),
@@ -157,6 +210,7 @@ impl Type {
         matches!(
             self,
             Self::Variable(..)
+                | Self::Capture(_)
                 | Self::Intersection(_)
                 | Self::Object(_)
                 | Self::Parameterized(..)

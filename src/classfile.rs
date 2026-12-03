@@ -541,7 +541,7 @@ impl Code {
                         Type::Float => table.push(2),
                         Type::Double => table.push(3),
                         Type::Long => table.push(4),
-                        Type::Variable(..) | Type::Intersection(_) => {
+                        Type::Variable(..) | Type::Intersection(_) | Type::Capture(_) => {
                             table.push(7);
                             u2(
                                 &mut table,

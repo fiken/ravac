@@ -226,6 +226,12 @@ impl<'a> Context<'a, '_> {
         let outer = std::mem::take(&mut self.code);
         let mut actual = vec![];
         let mut code = vec![];
+        let capture = methods.iter().any(|m| {
+            !m.explicit
+                && m.binary_signature
+                    .as_ref()
+                    .is_some_and(|s| s.starts_with('<'))
+        });
         for (index, arg) in args.iter().enumerate() {
             let ty = if matches!(
                 arg,
@@ -326,6 +332,9 @@ impl<'a> Context<'a, '_> {
             } else if let Expr::Call(receiver, name, nested, types) = arg {
                 let context = |m: &Candidate<'a>| {
                     let param = m.params.get(index)?;
+                    if param.captures_from(arg) {
+                        return None;
+                    }
                     if matches!(param, Type::Parameterized(..))
                         && (m.explicit || *param != m.method.params[index].1)
                     {
@@ -362,7 +371,18 @@ impl<'a> Context<'a, '_> {
             } else {
                 self.expr(arg)?
             };
-            actual.push(ty);
+            actual.push(
+                if capture
+                    && !matches!(
+                        arg,
+                        Expr::Lambda(_) | Expr::MethodReference(..) | Expr::ArrayConstructor(_)
+                    )
+                {
+                    generics::capture_argument(self.classes, ty, arg)
+                } else {
+                    ty
+                },
+            );
             code.push(std::mem::take(&mut self.code));
         }
         self.code = outer;

@@ -61,6 +61,12 @@ fn assignable(classes: &Classes<'_>, actual: &Type, wanted: &Type) -> Result<boo
         return Ok(true);
     }
     match (actual, wanted) {
+        (Type::Null, target) => Ok(target.reference()),
+        (_, Type::Capture(c)) => match &c.wildcard {
+            Type::Super(lower) => assignable(classes, actual, lower),
+            _ => Ok(false),
+        },
+        (Type::Capture(c), target) => assignable(classes, &c.upper, target),
         (source, Type::Intersection(bounds)) => {
             for bound in bounds {
                 if !assignable(classes, source, bound)? {
@@ -84,7 +90,6 @@ fn assignable(classes: &Classes<'_>, actual: &Type, wanted: &Type) -> Result<boo
         (Type::Variable(_, bound), wanted) => {
             assignable(classes, &generics::upper_bound(bound, actual), wanted)
         }
-        (Type::Null, target) => Ok(target.reference()),
         (Type::Parameterized(..) | Type::Object(_), Type::Parameterized(target, args)) => {
             Ok(match generics::as_super(classes, actual, target)? {
                 Some(Type::Parameterized(_, got)) => {
@@ -2354,7 +2359,7 @@ impl<'a, 'p> Context<'a, 'p> {
                             if matches!(ty, Type::Null | Type::Void) {
                                 return Err("var requires a concrete value type".into());
                             }
-                            ty
+                            ty.upward_projection().unwrap_or(ty)
                         };
                         self.initializing = None;
                         ty

@@ -4588,3 +4588,76 @@ fn record_patterns_match_javac_for_source_and_binary_records() {
         assert_eq!(execute(&out).stdout, output);
     }
 }
+
+#[test]
+fn generic_invocations_capture_each_wildcard_argument() {
+    let src = r#"package demo;
+        import java.util.*;
+        import java.util.function.Function;
+        class Main {
+            static <T> Class<T> type(Class<T> c) { return c; }
+            static <T> String parent(Class<T> c) {
+                Class<? super T> p = c.getSuperclass();
+                return p == null ? c.getSimpleName() : parent(p);
+            }
+            static <T> T first(List<T> values) { return values.get(0); }
+            static <T> void put(List<T> values, T value) { values.add(value); }
+            static <A,B> B apply(Iterable<A> xs, Function<? super A, ? extends B> f) {
+                return f.apply(xs.iterator().next());
+            }
+            static String name(Number n) { return n.toString(); }
+            static <E extends Number> String describe(Class<E> c) { return c.getSimpleName(); }
+            static String describeNumber(Class<?> c) { return describe(c.asSubclass(Number.class)); }
+            static String run(Collection<? extends Number> xs) { return apply(xs, Main::name); }
+            public static void main(String[] args) {
+                List<? extends Number> xs = List.of(7);
+                List<? super Integer> sink = new ArrayList<Number>();
+                put(sink, 8);
+                var value = first(xs);
+                System.out.println(value.intValue());
+                System.out.println(first(sink));
+                System.out.println(type(xs.getClass()).isInterface());
+                System.out.println(describeNumber(Integer.class));
+                System.out.println(parent(Integer.class));
+                System.out.println(run(xs));
+            }
+        }"#;
+    assert_eq!(
+        compare_program("generic-captures", src),
+        b"7\n8\nfalse\nInteger\nObject\n7\n"
+    );
+    let w = Workspace::new("incompatible-captures");
+    let file = w.0.join("Bad.java");
+    for body in [
+        "both(a, b);",
+        "both(a, a);",
+        "var v = identity(a); both(v, v);",
+        "put(a, new Object());",
+    ] {
+        fs::write(
+            &file,
+            format!(
+                "import java.util.*; class Bad {{
+            static <T> List<T> identity(List<T> a) {{ return a; }}
+            static <T> void both(List<T> a, List<T> b) {{}}
+            static <T> void put(List<T> a, T b) {{}}
+            static void bad(List<?> a, List<?> b) {{ {body} }}
+        }}"
+            ),
+        )
+        .unwrap();
+        for mut compiler in [jdk("javac"), Command::new(env!("CARGO_BIN_EXE_ravac"))] {
+            assert!(
+                !compiler
+                    .arg("-d")
+                    .arg(&w.0)
+                    .arg(&file)
+                    .output()
+                    .unwrap()
+                    .status
+                    .success(),
+                "{compiler:?} accepted {body}"
+            );
+        }
+    }
+}

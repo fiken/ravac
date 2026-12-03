@@ -10,6 +10,40 @@ fn formal_bindings<'a>(parameters: &[(&'a str, Vec<&str>)], args: &[Type]) -> Bi
         .collect()
 }
 
+pub(super) fn capture_argument(classes: &Classes<'_>, mut actual: Type, expr: &Expr) -> Type {
+    let Type::Parameterized(name, args) = &mut actual else {
+        return actual;
+    };
+    let mut captures = Vec::new();
+    for (index, wildcard) in args.iter().enumerate() {
+        if !matches!(wildcard, Type::Wildcard | Type::Extends(_) | Type::Super(_)) {
+            continue;
+        }
+        let mut upper = wildcard_upper(classes, name, args, index)
+            .unwrap_or_else(|| Type::Object("java/lang/Object".into()));
+        if let Type::Extends(explicit) = wildcard {
+            if assignable(classes, explicit, &upper).unwrap_or(false) {
+                upper = (**explicit).clone();
+            } else if !assignable(classes, &upper, explicit).unwrap_or(false) {
+                upper = Type::Intersection(vec![upper, (**explicit).clone()]);
+            }
+        }
+        captures.push((
+            index,
+            Type::Capture(Box::new(CapturedType {
+                site: std::ptr::from_ref(expr) as usize,
+                index,
+                wildcard: wildcard.clone(),
+                upper,
+            })),
+        ));
+    }
+    for (index, capture) in captures {
+        args[index] = capture;
+    }
+    actual
+}
+
 fn bindings<'a>(class: &'a Class, actual: &Type) -> Bindings<'a> {
     if let Type::Parameterized(_, args) = actual
         && let Some((parameters, _)) = class.signature.as_deref().and_then(formals)
@@ -78,6 +112,10 @@ pub(super) fn as_super(classes: &Classes<'_>, actual: &Type, target: &str) -> Re
     let mut pending = vec![actual.clone()];
     let mut seen = HashSet::new();
     while let Some(t) = pending.pop() {
+        if let Type::Capture(c) = t {
+            pending.push(c.upper);
+            continue;
+        }
         if let Type::Variable(_, bound) = &t {
             pending.push(upper_bound(bound, &t));
             continue;
@@ -315,7 +353,7 @@ fn bind_argument<'a>(
     let projection = if let Some(formal) = next.strip_prefix('L')
         && let Some((owner, _)) = formal.split_once('<')
         && !owner.contains(';')
-        && arg.class_name().is_some_and(|name| name != owner)
+        && (matches!(arg, Type::Capture(_)) || arg.class_name().is_some_and(|name| name != owner))
     {
         as_super(classes, arg, owner).ok()?
     } else {
@@ -573,11 +611,10 @@ pub(super) fn from_target(
             }
         }
     }
-    if parameters.iter().any(|(name, _)| !vars.contains_key(name))
-        && args
+    if parameters.iter().any(|(name, _)| !vars.contains_key(name)) {
+        let callback = args
             .iter()
-            .any(|a| matches!(a, Expr::Lambda(_) | Expr::MethodReference(..)))
-    {
+            .any(|a| matches!(a, Expr::Lambda(_) | Expr::MethodReference(..)));
         let mut rest = inputs;
         for arg in args {
             let mut sig = rest;
@@ -585,7 +622,15 @@ pub(super) fn from_target(
             if matches!(
                 arg,
                 Expr::Lambda(_) | Expr::MethodReference(..) | Expr::ArrayConstructor(_)
-            ) {
+            ) || (!callback
+                && matches!(
+                    arg,
+                    Expr::Call(..)
+                        | Expr::New(_, _, true)
+                        | Expr::Conditional(..)
+                        | Expr::Switch(_)
+                ))
+            {
                 continue;
             }
             let formal = &sig[..sig.len() - rest.len()];
@@ -594,6 +639,7 @@ pub(super) fn from_target(
                 .any(|(name, _)| !vars.contains_key(name) && formal.contains(&format!("T{name};")))
                 && let Ok(actual) = ctx.type_probe(&mut Pool::default()).expr(arg)
             {
+                let actual = capture_argument(classes, actual, arg);
                 bind_argument(classes, &mut sig, &actual, &mut vars);
             }
         }
