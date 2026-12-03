@@ -948,7 +948,7 @@ pub fn encode(
     }
     u2(&mut body, n);
     body.extend(data);
-    let mut result = vec![0xca, 0xfe, 0xba, 0xbe, 0, 0, 0, 65];
+    let mut result = vec![0xca, 0xfe, 0xba, 0xbe, 0, 0, 0, classes.release + 44];
     pool.write(&mut result)?;
     result.extend(body);
     Ok(result)

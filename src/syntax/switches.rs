@@ -15,6 +15,9 @@ impl Parser<'_> {
             } else {
                 self.need("case")?;
                 loop {
+                    if self.peek() == "null" {
+                        self.require_java21("case.null", self.pos);
+                    }
                     let label = if self.take("default") {
                         if !matches!(labels.as_slice(), [CaseLabel::Value(Expr::Null)]) {
                             return Err("default can only follow case null".into());
@@ -24,8 +27,10 @@ impl Parser<'_> {
                         && (identifier(self.words[self.end_of_name()].1)
                             || matches!(self.words[self.end_of_name()].1, "_" | "<" | "("))
                     {
+                        self.require_java21("pattern.switch", self.pos);
                         let ty = self.ty()?;
                         let pattern = if self.take("(") {
+                            self.require_java21("deconstruction.patterns", self.pos - 1);
                             ComponentPattern::Record(ty, self.component_patterns()?)
                         } else {
                             ComponentPattern::Bind(LocalDecl {

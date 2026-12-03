@@ -1,6 +1,8 @@
 mod modules;
+mod releases;
 mod source_path;
 pub(crate) use modules::{ModuleOptions, SystemModules};
+use releases::Signatures;
 use source_path::SourcePath;
 use std::borrow::Cow;
 use std::cell::{OnceCell, RefCell};
@@ -209,6 +211,7 @@ impl ArchiveIndex {
 }
 
 struct SearchPath {
+    signatures: Option<Signatures>,
     entries: Vec<Entry>,
     binary_count: usize,
     sources: SourcePath,
@@ -240,6 +243,13 @@ impl SearchPath {
     }
 
     fn load(&mut self, name: &str, system_count: usize) -> Result<Option<Class>> {
+        if let Some(signatures) = &mut self.signatures
+            && let Some(bytes) = signatures.read(name)?
+        {
+            return decode(&bytes, name)
+                .map(Some)
+                .map_err(|e| format!("ct.sym ({name}): {e}"));
+        }
         let jmod_file = format!("classes/{name}.class");
         let class_file = &jmod_file["classes/".len()..];
         let binary = self.class_entry(name, class_file, &jmod_file)?;
@@ -267,6 +277,7 @@ struct SourceHeader {
 
 pub struct Libraries {
     pub emit_parameters: bool,
+    pub release: u8,
     modules: OnceCell<SystemModules>,
     system_count: usize,
     missing: RefCell<HashSet<String>>,
@@ -277,16 +288,28 @@ pub struct Libraries {
 impl Libraries {
     pub fn new(
         paths: Vec<PathBuf>,
-        system: Vec<PathBuf>,
+        platform: (Option<&Path>, Option<u8>),
         options: ModuleOptions,
         source_roots: &[PathBuf],
         prefer_source: bool,
         raw: bool,
         emit_parameters: bool,
     ) -> Result<Self> {
+        let (home, release) = platform;
+        let (system, signatures, descriptors) = match (home, release) {
+            (Some(home), Some(r)) if !releases::is_current(home, r)? => {
+                let (symbols, descriptors) = Signatures::open(home, r)?;
+                (vec![], Some(symbols), Some(descriptors))
+            }
+            (Some(home), _) => (platform_paths(home)?, None, None),
+            (None, Some(_)) => return Err("--release requires JAVA_HOME".into()),
+            (None, None) => (vec![], None, None),
+        };
         let mut entries: Vec<_> = system.into_iter().map(Entry::new).collect();
         let system_count = entries.len();
-        let modules = if !options.roots.is_empty() || !options.exports.is_empty() {
+        let modules = if let Some(descriptors) = descriptors {
+            OnceCell::from(SystemModules::from_descriptors(descriptors, options, raw)?)
+        } else if !options.roots.is_empty() || !options.exports.is_empty() {
             OnceCell::from(SystemModules::resolve(&mut entries, options, raw)?)
         } else {
             OnceCell::new()
@@ -298,9 +321,11 @@ impl Libraries {
             system_count,
             modules,
             emit_parameters,
+            release: release.unwrap_or(21),
             missing: RefCell::new(HashSet::new()),
             loaded: FrozenMap::new(),
             path: RefCell::new(SearchPath {
+                signatures,
                 entries,
                 sources,
                 binary_count,

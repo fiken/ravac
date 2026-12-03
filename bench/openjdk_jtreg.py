@@ -46,14 +46,14 @@ def compiler(home, ravac, log, arguments):
         translated.append(arg)
 
     record(log, event="start", test=test, args=translated)
-    result = subprocess.run([ravac, "--system", home, *translated], stderr=subprocess.PIPE)
+    result = subprocess.run([ravac, *translated], env={**os.environ, "JAVA_HOME": str(home)}, stderr=subprocess.PIPE)
     sys.stderr.buffer.write(result.stderr)
     diagnostic = result.stderr.decode(errors="replace")
     status = result.returncode
     if status == 1 and (diagnostic.startswith("ravac: unsupported option") or
                         diagnostic.startswith("ravac: usage:")):
         status = 2
-    elif status not in (0, 1):
+    elif status not in (0, 1, 2):
         status = 4
     record(log, event="finish", test=test, returncode=result.returncode,
            jtreg_code=status, diagnostic=diagnostic[:1200])

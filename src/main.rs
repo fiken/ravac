@@ -16,7 +16,7 @@ use std::{
 };
 use syntax::{Class, Result};
 
-const USAGE: &str = "usage: ravac [-parameters] [-XDrawDiagnostics] [-d directory] [-cp classpath] [--source-path path] [-implicit:none|class] [--add-modules modules] [--add-exports module/package=targets] [--system jdk-home] Class.java [Other.java ...]";
+const USAGE: &str = "usage: ravac [-parameters] [-XDrawDiagnostics] [-d directory] [-cp classpath] [--source-path path] [-implicit:none|class] [--add-modules modules] [--add-exports module/package=targets] [--system jdk-home | --release 17..21] Class.java [Other.java ...]";
 
 fn check_filename(path: &Path, class: &Class) -> Result<()> {
     if class.flags & syntax::PUBLIC != 0 || class.name.ends_with("/package-info") {
@@ -75,6 +75,8 @@ fn run() -> Result<ExitCode> {
     let mut source_roots = None;
     let mut emit_implicit = true;
     let mut prefer_source = false;
+    let mut release = None;
+    let mut explicit_system = false;
     let mut platform = env::var_os("JAVA_HOME").map(PathBuf::from);
     while let Some(arg) = args.next() {
         if arg == "-d" {
@@ -106,7 +108,22 @@ fn run() -> Result<ExitCode> {
             } else {
                 module_options.exports.push(value);
             }
+        } else if arg == "--release" || arg.to_str().is_some_and(|s| s.starts_with("--release=")) {
+            let value = match arg.to_str().and_then(|s| s.strip_prefix("--release=")) {
+                Some(s) => s.to_owned(),
+                None => args.next().ok_or(USAGE)?.into_string().map_err(|_| USAGE)?,
+            };
+            let Some(version) = value
+                .parse::<u8>()
+                .ok()
+                .filter(|v| (17..=21).contains(v) && v.to_string() == value)
+            else {
+                eprintln!("ravac: release version {value} not supported");
+                return Ok(ExitCode::from(2));
+            };
+            release = Some(version);
         } else if arg == "--system" {
+            explicit_system = true;
             platform = Some(PathBuf::from(args.next().ok_or(USAGE)?));
         } else if arg == "--help" || arg == "-h" {
             println!("{USAGE}");
@@ -123,11 +140,10 @@ fn run() -> Result<ExitCode> {
     if inputs.is_empty() {
         return Err(USAGE.into());
     }
-    let system = platform
-        .as_deref()
-        .map(classpath::platform_paths)
-        .transpose()?
-        .unwrap_or_default();
+    if release.is_some() && (explicit_system || !module_options.exports.is_empty()) {
+        eprintln!("ravac: combining --release with --system or --add-exports is unsupported");
+        return Ok(ExitCode::from(2));
+    }
     for path in &mut paths {
         if path.as_os_str().is_empty() {
             *path = PathBuf::from(".");
@@ -137,7 +153,7 @@ fn run() -> Result<ExitCode> {
     let source_roots = source_roots.unwrap_or_else(|| paths.clone());
     let libraries = classpath::Libraries::new(
         paths,
-        system,
+        (platform.as_deref(), release),
         module_options,
         &source_roots,
         prefer_source,
@@ -207,8 +223,9 @@ fn compile_sources(
     draw_diagnostics: bool,
 ) -> Result<ExitCode> {
     let mut libraries = classpath::Classes::new(binary);
+    let release = binary.release;
     let (sources, declarations): (Vec<_>, Vec<_>) = map_source_files(inputs.len(), |i| {
-        let source = syntax::Source::new(&texts[i].text)
+        let source = syntax::Source::new(&texts[i].text, release)
             .map_err(|err| format!("{}: {err}", inputs[i].display()))?;
         let declarations = source.declarations();
         Ok((source, declarations))

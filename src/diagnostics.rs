@@ -2,6 +2,7 @@ use crate::classpath::Classes;
 use crate::syntax::{CapturedType, Type};
 
 pub enum DeclarationError {
+    Java21(&'static str, u8),
     CyclicBound(String),
     RepeatedInterface,
     BoundAfterVariable,
@@ -12,6 +13,22 @@ pub enum DeclarationError {
 impl DeclarationError {
     pub fn message(&self, raw: bool) -> String {
         match (self, raw) {
+            (Self::Java21(feature, release), true) => {
+                let suffix = if *feature == "case.null" {
+                    ""
+                } else {
+                    ".plural"
+                };
+                format!(
+                    "compiler.err.feature.not.supported.in.source{suffix}: (compiler.misc.feature.{feature}), {release}, 21"
+                )
+            }
+            (Self::Java21(feature, release), false) => {
+                format!(
+                    "{} requires Java 21 (source release {release})",
+                    feature.replace('.', " ")
+                )
+            }
             (Self::CyclicBound(name), true) => format!("compiler.err.cyclic.inheritance: {name}"),
             (Self::CyclicBound(name), false) => {
                 format!("cyclic type variable bound involving {name}")

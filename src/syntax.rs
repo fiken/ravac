@@ -1057,6 +1057,7 @@ fn tokens(source: &str) -> Result<Vec<(usize, &str)>> {
 }
 
 struct Parser<'a> {
+    release: u8,
     parameterized_context: bool,
     intersections: Vec<(usize, Vec<Type>)>,
     header_errors: Vec<(usize, DeclarationError)>,
@@ -1077,13 +1078,15 @@ struct Parser<'a> {
 }
 
 pub struct Source<'a> {
+    release: u8,
     text: &'a str,
     words: Vec<(usize, &'a str)>,
 }
 
 impl<'a> Source<'a> {
-    pub fn new(text: &'a str) -> Result<Self> {
+    pub fn new(text: &'a str, release: u8) -> Result<Self> {
         Ok(Self {
+            release,
             text,
             words: tokens(text)?,
         })
@@ -1170,6 +1173,7 @@ impl<'a> Source<'a> {
 
     fn parser<'b>(&'b self, lookup: &'b Lookup<'b>, index_local: &'b dyn Fn(&Class)) -> Parser<'b> {
         Parser {
+            release: self.release,
             parameterized_context: false,
             intersections: vec![],
             header_errors: vec![],
@@ -1265,6 +1269,20 @@ fn finish_type(
 }
 
 impl<'a> Parser<'a> {
+    fn require_java21(&mut self, feature: &'static str, pos: usize) {
+        if self.release < 21
+            && !self
+                .declaration_errors
+                .iter()
+                .any(|(_, e)| matches!(e, DeclarationError::Java21(name, _) if *name == feature))
+        {
+            self.declaration_errors.push((
+                self.words[pos].0,
+                DeclarationError::Java21(feature, self.release),
+            ));
+        }
+    }
+
     fn peek(&self) -> &'a str {
         self.words[self.pos].1
     }
@@ -3082,6 +3100,7 @@ impl<'a> Parser<'a> {
             if op == "instanceof" {
                 let ty = self.ty()?;
                 if self.take("(") {
+                    self.require_java21("deconstruction.patterns", self.pos - 1);
                     expr = Expr::RecordPattern(left, ty, self.component_patterns()?);
                     continue;
                 }

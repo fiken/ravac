@@ -140,9 +140,10 @@ impl Context<'_, '_> {
             let name = match value {
                 Expr::Name(name) => name,
                 Expr::Field(base, name)
-                    if self
-                        .class_qualifier(base)?
-                        .is_some_and(|c| &c.name == owner) =>
+                    if self.classes.release >= 21
+                        && self
+                            .class_qualifier(base)?
+                            .is_some_and(|c| &c.name == owner) =>
                 {
                     name
                 }
@@ -595,16 +596,24 @@ impl Context<'_, '_> {
                     exits.push(self.code.jump(0xa7, 0));
                 }
                 self.land(edge)?;
-                let name = "java/lang/MatchException";
+                let (name, constructor, args) = if self.classes.release < 21 {
+                    ("java/lang/IncompatibleClassChangeError", "()V", 0)
+                } else {
+                    (
+                        "java/lang/MatchException",
+                        "(Ljava/lang/String;Ljava/lang/Throwable;)V",
+                        2,
+                    )
+                };
                 self.code.indexed(0xbb, self.pool.class(name), 1);
                 self.code.op(0x59, 1);
-                self.code.op(0x01, 1);
-                self.code.op(0x01, 1);
+                for _ in 0..args {
+                    self.code.op(0x01, 1);
+                }
                 self.code.indexed(
                     0xb7,
-                    self.pool
-                        .method(name, "<init>", "(Ljava/lang/String;Ljava/lang/Throwable;)V"),
-                    -3,
+                    self.pool.method(name, "<init>", constructor),
+                    -1 - args,
                 );
                 self.code.op(0xbf, -1);
             } else {

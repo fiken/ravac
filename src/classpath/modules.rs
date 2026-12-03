@@ -9,7 +9,7 @@ pub(crate) struct ModuleOptions {
 }
 
 #[derive(Default)]
-struct Descriptor {
+pub(super) struct Descriptor {
     name: String,
     requires: Vec<String>,
     exports: HashSet<String>,
@@ -22,7 +22,11 @@ impl Descriptor {
         let bytes = entry
             .read("module-info.class", "classes/module-info.class")?
             .ok_or("missing module-info.class")?;
-        let mut r = Reader(&bytes);
+        Self::decode(&bytes)
+    }
+
+    pub(super) fn decode(bytes: &[u8]) -> Result<Self> {
+        let mut r = Reader(bytes);
         if r.u4()? != 0xcafebabe {
             return Err("invalid module-info header".into());
         }
@@ -93,12 +97,24 @@ impl SystemModules {
         options: ModuleOptions,
         raw: bool,
     ) -> Result<Self> {
-        let mut descriptors = HashMap::new();
-        for entry in entries {
-            let desc =
-                Descriptor::read(entry).map_err(|e| format!("{}: {e}", entry.path.display()))?;
-            descriptors.insert(desc.name.clone(), desc);
-        }
+        let descriptors = entries
+            .iter_mut()
+            .map(|entry| {
+                Descriptor::read(entry).map_err(|e| format!("{}: {e}", entry.path.display()))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        Self::from_descriptors(descriptors, options, raw)
+    }
+
+    pub(super) fn from_descriptors(
+        descriptors: Vec<Descriptor>,
+        options: ModuleOptions,
+        raw: bool,
+    ) -> Result<Self> {
+        let mut descriptors: HashMap<_, _> = descriptors
+            .into_iter()
+            .map(|d| (d.name.clone(), d))
+            .collect();
         let mut pending = vec!["java.base".to_owned()];
         for desc in descriptors.values() {
             if !desc.exports.is_empty() && desc.resolution & 1 == 0 {

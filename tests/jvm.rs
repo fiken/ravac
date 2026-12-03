@@ -8266,3 +8266,71 @@ fn wildcard_imports_from_types_in_jars_respect_scope() {
         }
     }
 }
+
+#[test]
+fn release_selects_platform_methods_and_classfile_version() {
+    let w = Workspace::new("release-symbols");
+    let settings = success(jdk("java").args(["-XshowSettings:properties", "-version"]));
+    let settings = String::from_utf8(settings.stderr).unwrap();
+    let home = settings
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("java.home = "))
+        .unwrap();
+    let source = w.0.join("Main.java");
+    let compile = |release: &str| {
+        Command::new(env!("CARGO_BIN_EXE_ravac"))
+            .env("JAVA_HOME", home)
+            .current_dir(&w.0)
+            .arg(format!("--release={release}"))
+            .arg(&source)
+            .output()
+            .unwrap()
+    };
+    fs::write(
+        &source,
+        "class Main { public static void main(String[] a) { System.out.println(42); } }",
+    )
+    .unwrap();
+    for release in 17u8..=21 {
+        let result = compile(&release.to_string());
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert_eq!(
+            &fs::read(w.0.join("Main.class")).unwrap()[6..8],
+            &[0, 44 + release]
+        );
+        assert_eq!(
+            success(
+                jdk("java")
+                    .arg("-Xverify:all")
+                    .arg("-cp")
+                    .arg(&w.0)
+                    .arg("Main")
+            )
+            .stdout,
+            b"42\n"
+        );
+    }
+    fs::write(
+        &source,
+        "class Main { int f(String s) { return s.indexOf(65, 0, 2); } }",
+    )
+    .unwrap();
+    for (release, expected) in [("17", false), ("20", false), ("21", true)] {
+        assert_eq!(compile(release).status.success(), expected);
+        assert_eq!(
+            jdk("javac")
+                .current_dir(&w.0)
+                .args(["--release", release])
+                .arg(&source)
+                .output()
+                .unwrap()
+                .status
+                .success(),
+            expected
+        );
+    }
+}
