@@ -1,5 +1,7 @@
 mod modules;
+mod source_path;
 pub(crate) use modules::{ModuleOptions, SystemModules};
+use source_path::SourcePath;
 use std::borrow::Cow;
 use std::cell::{OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -21,6 +23,7 @@ struct Entry {
     path: PathBuf,
     kind: EntryKind,
     archive: Option<ZipArchive<ArchiveReader>>,
+    directories: HashMap<String, HashSet<String>>,
 }
 
 // The ZIP reader seeks to its current position for each central directory entry.
@@ -74,6 +77,7 @@ impl Entry {
             path,
             kind,
             archive: None,
+            directories: HashMap::new(),
         }
     }
 
@@ -89,15 +93,7 @@ impl Entry {
                 };
             }
         };
-        if self.archive.is_none() {
-            let file = File::open(&self.path).map_err(|e| e.to_string())?;
-            let reader = ArchiveReader {
-                file: BufReader::new(file),
-                position: 0,
-            };
-            self.archive = Some(ZipArchive::new(reader).map_err(|e| e.to_string())?);
-        }
-        let archive = self.archive.as_mut().unwrap();
+        let archive = self.archive()?;
         match archive.by_name(member) {
             Ok(mut file) => {
                 let mut bytes = vec![];
@@ -109,14 +105,54 @@ impl Entry {
         }
     }
 
-    fn load(&mut self, name: &str, class_file: &str, jmod_file: &str) -> Result<Option<Class>> {
-        let data = self
-            .read(class_file, jmod_file)
-            .map_err(|err| format!("{}: {err}", self.path.display()))?;
-        data.map(|bytes| {
-            decode(&bytes, name).map_err(|err| format!("{} ({name}): {err}", self.path.display()))
-        })
-        .transpose()
+    fn archive(&mut self) -> Result<&mut ZipArchive<ArchiveReader>> {
+        if self.archive.is_none() {
+            let file = File::open(&self.path).map_err(|e| e.to_string())?;
+            let reader = ArchiveReader {
+                file: BufReader::new(file),
+                position: 0,
+            };
+            self.archive = Some(ZipArchive::new(reader).map_err(|e| e.to_string())?);
+        }
+        Ok(self.archive.as_mut().unwrap())
+    }
+
+    fn directory(&mut self, package: &str) -> Result<&HashSet<String>> {
+        if !self.directories.contains_key(package) {
+            let parent = package.rsplit_once('/').unwrap_or(("", package));
+            let exists = package.is_empty() || self.directory(parent.0)?.contains(parent.1);
+            let mut names = HashSet::new();
+            if exists {
+                let path = self.path.join(package);
+                match fs::read_dir(&path) {
+                    Ok(files) => {
+                        for file in files {
+                            let file = file.map_err(|e| e.to_string())?;
+                            if let Ok(name) = file.file_name().into_string() {
+                                names.insert(name);
+                            }
+                        }
+                    }
+                    Err(e)
+                        if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {}
+                    Err(e) => return Err(format!("{}: {e}", path.display())),
+                }
+            }
+            self.directories.insert(package.to_owned(), names);
+        }
+        Ok(&self.directories[package])
+    }
+
+    fn contains_class(&mut self, class_file: &str, jmod_file: &str) -> Result<bool> {
+        let member = match self.kind {
+            EntryKind::Directory => {
+                let (package, file) = class_file.rsplit_once('/').unwrap_or(("", class_file));
+                return Ok(self.directory(package)?.contains(file));
+            }
+            EntryKind::Jmod => jmod_file,
+            EntryKind::Jar => class_file,
+        };
+        Ok(self.archive()?.index_for_name(member).is_some())
     }
 }
 
@@ -174,28 +210,52 @@ impl ArchiveIndex {
 
 struct SearchPath {
     entries: Vec<Entry>,
+    binary_count: usize,
+    sources: SourcePath,
     index: Option<ArchiveIndex>,
 }
 
 impl SearchPath {
-    fn load(&mut self, name: &str) -> Result<Option<Class>> {
-        let jmod_file = format!("classes/{name}.class");
-        let class_file = &jmod_file["classes/".len()..];
+    fn class_entry(
+        &mut self,
+        name: &str,
+        class_file: &str,
+        jmod_file: &str,
+    ) -> Result<Option<usize>> {
         if let Some(index) = &self.index {
             for i in index.candidates(name) {
-                if let Some(class) = self.entries[i].load(name, class_file, &jmod_file)? {
-                    return Ok(Some(class));
+                if self.entries[i].contains_class(class_file, jmod_file)? {
+                    return Ok(Some(i));
                 }
             }
         } else {
-            for entry in &mut self.entries {
-                if let Some(class) = entry.load(name, class_file, &jmod_file)? {
-                    return Ok(Some(class));
+            for (i, entry) in self.entries[..self.binary_count].iter_mut().enumerate() {
+                if entry.contains_class(class_file, jmod_file)? {
+                    return Ok(Some(i));
                 }
             }
-            self.index = Some(ArchiveIndex::new(&self.entries));
+            self.index = Some(ArchiveIndex::new(&self.entries[..self.binary_count]));
         }
         Ok(None)
+    }
+
+    fn load(&mut self, name: &str, system_count: usize) -> Result<Option<Class>> {
+        let jmod_file = format!("classes/{name}.class");
+        let class_file = &jmod_file["classes/".len()..];
+        let binary = self.class_entry(name, class_file, &jmod_file)?;
+        if binary.is_none_or(|i| i >= system_count)
+            && self.sources.request(&mut self.entries, name, binary)?
+        {
+            return Ok(None);
+        }
+        let Some(i) = binary else { return Ok(None) };
+        let entry = &mut self.entries[i];
+        let bytes = entry
+            .read(class_file, &jmod_file)?
+            .ok_or_else(|| format!("missing {name} in {}", entry.path.display()))?;
+        decode(&bytes, name)
+            .map(Some)
+            .map_err(|e| format!("{} ({name}): {e}", entry.path.display()))
     }
 }
 
@@ -205,23 +265,22 @@ struct SourceHeader {
     class: Option<Class>,
 }
 
-pub struct Classes<'a> {
+pub struct Libraries {
     pub emit_parameters: bool,
     modules: OnceCell<SystemModules>,
     system_count: usize,
-    headers: HashMap<String, SourceHeader>,
-    local_parents: FrozenMap<String, Box<[String]>>,
-    source: HashMap<&'a str, &'a Class>,
     missing: RefCell<HashSet<String>>,
     loaded: FrozenMap<String, Box<Class>>,
     path: RefCell<SearchPath>,
 }
 
-impl<'a> Classes<'a> {
+impl Libraries {
     pub fn new(
         paths: Vec<PathBuf>,
         system: Vec<PathBuf>,
         options: ModuleOptions,
+        source_roots: &[PathBuf],
+        prefer_source: bool,
         raw: bool,
         emit_parameters: bool,
     ) -> Result<Self> {
@@ -233,17 +292,18 @@ impl<'a> Classes<'a> {
             OnceCell::new()
         };
         entries.extend(paths.into_iter().map(Entry::new));
+        let binary_count = entries.len();
+        let sources = SourcePath::new(&mut entries, source_roots, prefer_source);
         Ok(Self {
             system_count,
             modules,
             emit_parameters,
-            headers: HashMap::new(),
-            local_parents: FrozenMap::new(),
-            source: HashMap::new(),
             missing: RefCell::new(HashSet::new()),
             loaded: FrozenMap::new(),
             path: RefCell::new(SearchPath {
                 entries,
+                sources,
+                binary_count,
                 index: None,
             }),
         })
@@ -260,6 +320,40 @@ impl<'a> Classes<'a> {
             self.modules.get_or_init(|| modules);
         }
         self.modules.get().unwrap().check_package(package)
+    }
+
+    pub fn take_sources(&self) -> Vec<(PathBuf, String)> {
+        std::mem::take(&mut self.path.borrow_mut().sources.pending)
+    }
+
+    pub fn discovering(&self) -> bool {
+        !self.path.borrow().sources.pending.is_empty()
+    }
+}
+
+pub struct Classes<'a> {
+    libraries: &'a Libraries,
+    headers: HashMap<String, SourceHeader>,
+    local_parents: FrozenMap<String, Box<[String]>>,
+    source: HashMap<&'a str, &'a Class>,
+}
+
+impl std::ops::Deref for Classes<'_> {
+    type Target = Libraries;
+
+    fn deref(&self) -> &Libraries {
+        self.libraries
+    }
+}
+
+impl<'a> Classes<'a> {
+    pub fn new(libraries: &'a Libraries) -> Self {
+        Self {
+            libraries,
+            headers: HashMap::new(),
+            local_parents: FrozenMap::new(),
+            source: HashMap::new(),
+        }
     }
 
     pub fn index_sources(
@@ -544,7 +638,7 @@ impl<'a> Classes<'a> {
         {
             return Err(format!("invalid binary class name '{name}'"));
         }
-        if let Some(class) = self.path.borrow_mut().load(name)? {
+        if let Some(class) = self.path.borrow_mut().load(name, self.system_count)? {
             return Ok(Some(self.loaded.insert(name.into(), Box::new(class))));
         }
         self.missing.borrow_mut().insert(name.into());

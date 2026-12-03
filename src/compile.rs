@@ -922,6 +922,9 @@ impl<'a, 'p> Context<'a, 'p> {
                 (owner, false, true)
             }
         };
+        if receiver.is_some() {
+            self.check_receiver_access(owner)?;
+        }
         let qualifier = owner;
         let (owner, field) = self
             .find_field(owner, name)?
@@ -1014,6 +1017,28 @@ impl<'a, 'p> Context<'a, 'p> {
             self.checkcast(&result)?;
         }
         Ok(result)
+    }
+    fn check_receiver_access(&self, receiver: &Class) -> Result<()> {
+        if receiver.flags & PUBLIC != 0 {
+            return Ok(());
+        }
+        let owner = match &receiver.enclosing {
+            Some(name) => self.classes.get(name)?,
+            None => receiver,
+        };
+        let mut scope = self.class;
+        loop {
+            if self
+                .classes
+                .member_accessible(scope, owner, receiver.flags)?
+            {
+                return Ok(());
+            }
+            let Some(enclosing) = &scope.enclosing else {
+                return Err(format!("inaccessible receiver type '{}'", receiver.name));
+            };
+            scope = self.classes.get(enclosing)?;
+        }
     }
     fn access(&self, owner: &Class, flags: u16, name: &str) -> Result<()> {
         self.classes.check_access(self.class, owner, flags, name)
@@ -1238,6 +1263,9 @@ impl<'a, 'p> Context<'a, 'p> {
                 (owner, Some(true))
             }
         };
+        if receiver.is_some() && !super_call {
+            self.check_receiver_access(owner)?;
+        }
         let mut candidates = match imported {
             Some(methods) => methods,
             None => self.candidates(owner, receiver_type.as_ref(), name, args.len())?,

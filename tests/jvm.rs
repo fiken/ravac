@@ -7788,3 +7788,183 @@ fn unnamed_module_reads_resolved_modules_and_exported_packages() {
     compare(&["--add-modules", "jdk.incubator.vector"], true);
     compare(&["--add-modules", "ravac.missing.module"], false);
 }
+
+#[test]
+fn source_path_compiles_reachable_units_from_directories_and_jars() {
+    let w = Workspace::new("source-path");
+    let src = w.0.join("src/p");
+    let dependency = w.0.join("lib/q");
+    fs::create_dir_all(&src).unwrap();
+    fs::create_dir_all(&dependency).unwrap();
+    fs::write(w.0.join("Main.java"), "import p.*; class Main { public static void main(String[] args) { System.out.println(A.value()); } }").unwrap();
+    fs::write(src.join("A.java"), "package p; public class A { public static int value() { return q.B.value(); } } class Secondary {}").unwrap();
+    fs::write(src.join("Unrelated.java"), "broken {").unwrap();
+    fs::write(
+        dependency.join("B.java"),
+        "package q; public class B { p.A cycle; public static int value() { return 42; } }",
+    )
+    .unwrap();
+    success(
+        jdk("jar")
+            .current_dir(&w.0)
+            .args(["cf", "source.jar", "-C", "lib", "q"]),
+    );
+    let roots = env::join_paths(["src", "source.jar"]).unwrap();
+    for (compiler, out) in [
+        (jdk("javac"), "jdk"),
+        (Command::new(env!("CARGO_BIN_EXE_ravac")), "rust"),
+    ] {
+        for implicit in [true, false] {
+            let dest = format!("{out}-{implicit}");
+            let mut cmd = Command::new(compiler.get_program());
+            success(
+                cmd.current_dir(&w.0)
+                    .args([
+                        "-d",
+                        &dest,
+                        if implicit {
+                            "-implicit:class"
+                        } else {
+                            "-implicit:none"
+                        },
+                        "--source-path",
+                    ])
+                    .arg(&roots)
+                    .arg("Main.java"),
+            );
+            for file in ["p/A.class", "p/Secondary.class", "q/B.class"] {
+                assert_eq!(
+                    w.0.join(&dest).join(file).exists(),
+                    implicit,
+                    "{dest}/{file}"
+                );
+            }
+            assert!(w.0.join(&dest).join("Main.class").exists());
+            if implicit {
+                let run = success(jdk("java").current_dir(&w.0).args([
+                    "-Xverify:all",
+                    "-cp",
+                    &dest,
+                    "Main",
+                ]));
+                assert_eq!(run.stdout, b"42\n");
+            }
+        }
+    }
+}
+
+#[test]
+fn implicit_source_selection_respects_classpath_order_and_timestamps() {
+    use std::time::{Duration, UNIX_EPOCH};
+    let w = Workspace::new("source-preference");
+    fs::create_dir(w.0.join("bin")).unwrap();
+    let helper = w.0.join("Helper.java");
+    fs::write(
+        &helper,
+        "class Helper { static int oldMethod() { return 1; } }",
+    )
+    .unwrap();
+    success(
+        jdk("javac")
+            .current_dir(&w.0)
+            .args(["-d", "bin", "Helper.java"]),
+    );
+    fs::write(
+        &helper,
+        "class Helper { static int newMethod() { return 2; } }",
+    )
+    .unwrap();
+    fs::write(
+        w.0.join("Main.java"),
+        "class Main { int i = Helper.newMethod(); }",
+    )
+    .unwrap();
+    fs::File::open(&helper)
+        .unwrap()
+        .set_modified(UNIX_EPOCH + Duration::from_secs(1_000_000_000))
+        .unwrap();
+    let paths = env::join_paths(["bin", "."]).unwrap();
+    for mut compiler in [jdk("javac"), Command::new(env!("CARGO_BIN_EXE_ravac"))] {
+        for (flag, expected) in [("-Xprefer:newer", false), ("-Xprefer:source", true)] {
+            let result = Command::new(compiler.get_program())
+                .current_dir(&w.0)
+                .args(["-cp"])
+                .arg(&paths)
+                .args([flag, "-d", "out", "Main.java"])
+                .output()
+                .unwrap();
+            assert_eq!(
+                result.status.success(),
+                expected,
+                "{compiler:?}: {}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+        }
+        let result = compiler
+            .current_dir(&w.0)
+            .args(["-cp"])
+            .arg(&paths)
+            .args(["--source-path", "", "-d", "out", "Main.java"])
+            .output()
+            .unwrap();
+        assert!(!result.status.success());
+    }
+}
+
+#[test]
+fn classpath_lookup_distinguishes_type_and_package_case() {
+    let w = Workspace::new("package-case");
+    fs::write(
+        w.0.join("Tools.java"),
+        "package tools; public class Tools { public static int n() { return 42; } }",
+    )
+    .unwrap();
+    fs::write(
+        w.0.join("Client.java"),
+        "package tools; class Client { int i = tools.Tools.n(); }",
+    )
+    .unwrap();
+    success(
+        jdk("javac")
+            .current_dir(&w.0)
+            .args(["-d", "bin", "Tools.java"]),
+    );
+    for mut compiler in [jdk("javac"), Command::new(env!("CARGO_BIN_EXE_ravac"))] {
+        success(
+            compiler
+                .current_dir(&w.0)
+                .args(["-cp", "bin", "-d", "out", "Client.java"]),
+        );
+    }
+}
+
+#[test]
+fn members_of_inaccessible_return_types_match_javac() {
+    let w = Workspace::new("hidden-return");
+    fs::create_dir(w.0.join("lib")).unwrap();
+    fs::write(w.0.join("lib/Api.java"), "package lib; public class Api { public static Hidden get() { return null; } public int field; } class Hidden extends Api {}").unwrap();
+    for (stmt, valid) in [
+        ("Object obj = lib.Api.get();", true),
+        ("lib.Api.get().toString();", false),
+        ("int n = lib.Api.get().field;", false),
+    ] {
+        fs::write(
+            w.0.join("Main.java"),
+            format!("class Main {{ void test() {{ {stmt} }} }}"),
+        )
+        .unwrap();
+        for mut compiler in [jdk("javac"), Command::new(env!("CARGO_BIN_EXE_ravac"))] {
+            let output = compiler
+                .current_dir(&w.0)
+                .args(["-sourcepath", ".", "-d", "out", "Main.java"])
+                .output()
+                .unwrap();
+            assert_eq!(
+                valid,
+                output.status.success(),
+                "{compiler:?}, {stmt}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+    }
+}

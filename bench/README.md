@@ -59,7 +59,7 @@ python3 bench/openjdk_jtreg.py target/openjdk-21 target/openjdk-javac-21-ga \
 
 Skriptet lager en lokal JDK-visning med ravac som ekstern `bin/javac`. Jtreg tolker testdirektivene, kjører Java-programmene og sammenligner forventet diagnostikk. JDK-ens javac bygger jtregs oppstartskode. Tester som kaller kompilator-API-et inne i JVM-en bruker fortsatt JDK-implementasjonen.
 
-Adapteren sender eksplisitte kildefiler til ravac. Den utelater jtregs standard kildesøkesti og JVM-flagg, og videresender `-XDrawDiagnostics`, egne kildesøkestier og andre kompilatorflagg. Ravac skriver diagnostikk i javac-format for sykliske annotasjonselementer. Jtreg rapporterer ukjente kommandolinjevalg som feil også ved `@compile/fail`. Uten en referansefil kan en negativ test bestå med en annen avslagsgrunn enn javac.
+Adapteren sender jtregs kildefiler, kildesøkestier og kompilatorflagg til ravac. Den filtrerer JVM-flagg og manglende oppføringer i classpath. Ravac skriver diagnostikk i javac-format for sykliske annotasjonselementer. Jtreg rapporterer ukjente kommandolinjevalg som feil også ved `@compile/fail`. Uten en referansefil kan en negativ test bestå med en annen avslagsgrunn enn javac.
 
 Resultatmappen inneholder `report/html/report.html`, `report/text/summary.txt`, en `.jtr` per test i `work/`, adapterens kallogg `calls.jsonl` og `summary.json`. Jtreg returnerer en feilkode når testsuiten har avvik.
 

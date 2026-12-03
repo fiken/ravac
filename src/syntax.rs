@@ -1651,6 +1651,9 @@ impl<'a> Parser<'a> {
             vec![]
         };
         while !self.take("}") {
+            if self.take(";") {
+                continue;
+            }
             self.type_variables.clone_from(&class_variables);
             let mut annotations = self.annotations()?;
             let override_method = annotations.iter().any(|a| a.name == "java/lang/Override");

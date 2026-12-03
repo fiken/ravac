@@ -1,0 +1,148 @@
+use super::{ArchiveIndex, Entry, EntryKind};
+use crate::syntax::Result;
+use std::{
+    collections::{HashMap, HashSet},
+    fs,
+    path::PathBuf,
+};
+
+pub(super) struct SourcePath {
+    roots: Vec<usize>,
+    archives_indexed: bool,
+    packages: HashSet<String>,
+    files: HashMap<String, usize>,
+    requested: HashSet<String>,
+    prefer_source: bool,
+    pub pending: Vec<(PathBuf, String)>,
+}
+
+impl SourcePath {
+    pub fn new(entries: &mut Vec<Entry>, paths: &[PathBuf], prefer_source: bool) -> Self {
+        let mut roots = Vec::new();
+        for path in paths {
+            if !path.exists() {
+                continue;
+            }
+            let index = entries
+                .iter()
+                .position(|e| e.path == *path)
+                .unwrap_or_else(|| {
+                    entries.push(Entry::new(path.to_owned()));
+                    entries.len() - 1
+                });
+            if !roots.contains(&index) {
+                roots.push(index);
+            }
+        }
+        Self {
+            roots,
+            archives_indexed: false,
+            packages: HashSet::new(),
+            files: HashMap::new(),
+            requested: HashSet::new(),
+            prefer_source,
+            pending: Vec::new(),
+        }
+    }
+
+    fn locate(&mut self, entries: &mut [Entry], name: &str) -> Result<Option<usize>> {
+        if !self.archives_indexed {
+            for (order, &i) in self.roots.iter().enumerate() {
+                if matches!(entries[i].kind, EntryKind::Jar) {
+                    for member in entries[i].archive()?.file_names() {
+                        if let Some(binary) = member.strip_suffix(".java") {
+                            self.files.entry(binary.to_owned()).or_insert(order);
+                        }
+                    }
+                }
+            }
+            self.archives_indexed = true;
+        }
+        let package = ArchiveIndex::package(name);
+        if !self.packages.contains(package) {
+            for (order, &i) in self.roots.iter().enumerate() {
+                if !matches!(entries[i].kind, EntryKind::Directory) {
+                    continue;
+                }
+                for file in entries[i].directory(package)? {
+                    if let Some(simple) = file.strip_suffix(".java") {
+                        let binary = if package.is_empty() {
+                            simple.to_owned()
+                        } else {
+                            format!("{package}/{simple}")
+                        };
+                        let value = self.files.entry(binary).or_insert(order);
+                        *value = (*value).min(order);
+                    }
+                }
+            }
+            self.packages.insert(package.to_owned());
+        }
+        Ok(self.files.get(name).map(|&order| self.roots[order]))
+    }
+
+    pub fn request(
+        &mut self,
+        entries: &mut [Entry],
+        name: &str,
+        binary: Option<usize>,
+    ) -> Result<bool> {
+        let Some(i) = self.locate(entries, name)? else {
+            return Ok(false);
+        };
+        let member = format!("{name}.java");
+        let path = entries[i].path.join(&member);
+        if !self.prefer_source
+            && let Some(b) = binary
+            && modified(&mut entries[b], &format!("{name}.class"))?
+                >= modified(&mut entries[i], &member)?
+        {
+            return Ok(false);
+        }
+        if self.requested.insert(name.to_owned()) {
+            let bytes = entries[i]
+                .read(&member, &member)?
+                .ok_or_else(|| format!("missing source {}", path.display()))?;
+            self.pending
+                .push((path, String::from_utf8(bytes).map_err(|e| e.to_string())?));
+        }
+        Ok(true)
+    }
+}
+
+fn modified(entry: &mut Entry, member: &str) -> Result<i64> {
+    use chrono::{DateTime, Local, TimeZone, Utc};
+    if matches!(entry.kind, EntryKind::Directory) {
+        let path = entry.path.join(member);
+        let stamp = fs::metadata(&path)
+            .and_then(|m| m.modified())
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        return Ok(DateTime::<Utc>::from(stamp).timestamp_millis());
+    }
+    let file = entry
+        .archive()?
+        .by_name(member)
+        .map_err(|e| e.to_string())?;
+    for field in file.extra_data_fields() {
+        if let zip::ExtraField::ExtendedTimestamp(stamp) = field
+            && let Some(seconds) = stamp.mod_time()
+        {
+            return Ok(i64::from(seconds) * 1000);
+        }
+    }
+    Ok(file
+        .last_modified()
+        .and_then(|d| {
+            Local
+                .with_ymd_and_hms(
+                    i32::from(d.year()),
+                    d.month().into(),
+                    d.day().into(),
+                    d.hour().into(),
+                    d.minute().into(),
+                    d.second().into(),
+                )
+                .earliest()
+        })
+        .map_or(0, |t| t.timestamp_millis()))
+}

@@ -1,6 +1,6 @@
 # ravac
 
-En Java-kompilator skrevet i Rust. Ravac registrerer typene og medlemssignaturene på tvers av kildefilene og skriver JVM-bytekode for Java 21. En kildefil kan inneholde flere toppnivåtyper. Kompiler kilder sammen eller bruk `-cp` for ferdigbygde klasser i kataloger og JAR-er. `JAVA_HOME` eller `--system` velger JDK for oppslag i JDK-modulene. Ved kompilering på classpath kan `--add-modules` legge til systemmoduler og `--add-exports modul/pakke=ALL-UNNAMED` gi tilgang til en intern pakke.
+En Java-kompilator skrevet i Rust. Ravac registrerer typene og medlemssignaturene på tvers av kildefilene og skriver JVM-bytekode for Java 21. En kildefil kan inneholde flere toppnivåtyper. Kompiler kilder sammen eller bruk `-cp` for ferdigbygde klasser i kataloger og JAR-er. Ravac finner kildeavhengigheter på `--source-path`, eller på classpath når kildesøkestien er utelatt. Med `-implicit:none` skriver ravac bare klassefiler for eksplisitte kildefiler. `JAVA_HOME` eller `--system` velger JDK for oppslag i JDK-modulene. Ved kompilering på classpath kan `--add-modules` legge til systemmoduler og `--add-exports modul/pakke=ALL-UNNAMED` gi tilgang til en intern pakke.
 
 ```sh
 cargo build --release

@@ -8,5 +8,6 @@ lto = "thin"
 
 [dependencies]
 cesu8 = "1.1"
+chrono = { version = "0.4.42", default-features = false, features = ["clock"] }
 elsa = "1.11"
 zip = { version = "4.6.1", default-features = false, features = ["deflate-flate2-zlib-rs"] }

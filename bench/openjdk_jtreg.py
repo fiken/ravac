@@ -27,7 +27,6 @@ def compiler(home, ravac, log, arguments):
             arguments.append(arg)
     props = dict(a[len("-J-D"):].split("=", 1) for a in arguments if a.startswith("-J-Dtest.") and "=" in a)
     test = props.get("test.name")
-    source_roots = set(props.get("test.src.path", "").split(os.pathsep))
     infrastructure = Path(log).parent / "work/extraPropDefns"
     if test is None and "-d" in arguments:
         dest = Path(arguments[arguments.index("-d") + 1]).resolve()
@@ -37,11 +36,6 @@ def compiler(home, ravac, log, arguments):
     args = iter(arguments)
     for arg in args:
         if arg.startswith("-J"):
-            continue
-        if arg in ("--source-path", "-sourcepath"):
-            path = next(args, "")
-            if set(path.split(os.pathsep)) - source_roots:
-                translated.extend([arg, path])
             continue
         if arg in ("--class-path", "-classpath", "-cp"):
             paths = next(args, "").split(os.pathsep)

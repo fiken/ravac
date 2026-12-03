@@ -15,7 +15,7 @@ use std::{
 };
 use syntax::{Class, Result};
 
-const USAGE: &str = "usage: ravac [-parameters] [-XDrawDiagnostics] [-d directory] [-cp classpath] [--add-modules modules] [--add-exports module/package=targets] [--system jdk-home] Class.java [Other.java ...]";
+const USAGE: &str = "usage: ravac [-parameters] [-XDrawDiagnostics] [-d directory] [-cp classpath] [--source-path path] [-implicit:none|class] [--add-modules modules] [--add-exports module/package=targets] [--system jdk-home] Class.java [Other.java ...]";
 
 fn check_filename(path: &Path, class: &Class) -> Result<()> {
     if class.flags & syntax::PUBLIC != 0 || class.name.ends_with("/package-info") {
@@ -67,13 +67,27 @@ fn run() -> Result<ExitCode> {
     let mut draw_diagnostics = false;
     let mut emit_parameters = false;
     let mut module_options = classpath::ModuleOptions::default();
-    let mut paths = Vec::new();
+    let mut paths = env::var_os("CLASSPATH").map_or_else(
+        || vec![PathBuf::from(".")],
+        |p| env::split_paths(&p).collect(),
+    );
+    let mut source_roots = None;
+    let mut emit_implicit = true;
+    let mut prefer_source = false;
     let mut platform = env::var_os("JAVA_HOME").map(PathBuf::from);
     while let Some(arg) = args.next() {
         if arg == "-d" {
             dest = args.next().ok_or(USAGE)?.into();
         } else if arg == "-XDrawDiagnostics" {
             draw_diagnostics = true;
+        } else if arg == "-sourcepath" || arg == "--source-path" {
+            source_roots = Some(env::split_paths(&args.next().ok_or(USAGE)?).collect::<Vec<_>>());
+        } else if let Some(path) = arg.to_str().and_then(|s| s.strip_prefix("--source-path=")) {
+            source_roots = Some(env::split_paths(path).collect());
+        } else if arg == "-implicit:none" || arg == "-implicit:class" {
+            emit_implicit = arg == "-implicit:class";
+        } else if arg == "-Xprefer:source" || arg == "-Xprefer:newer" {
+            prefer_source = arg == "-Xprefer:source";
         } else if arg == "-parameters" {
             emit_parameters = true;
         } else if arg == "-cp" || arg == "-classpath" || arg == "--class-path" {
@@ -113,20 +127,76 @@ fn run() -> Result<ExitCode> {
         .map(classpath::platform_paths)
         .transpose()?
         .unwrap_or_default();
-    let mut libraries = classpath::Classes::new(
+    for path in &mut paths {
+        if path.as_os_str().is_empty() {
+            *path = PathBuf::from(".");
+        }
+    }
+    paths.retain(|path| path.exists());
+    let source_roots = source_roots.unwrap_or_else(|| paths.clone());
+    let libraries = classpath::Libraries::new(
         paths,
         system,
         module_options,
+        &source_roots,
+        prefer_source,
         draw_diagnostics,
         emit_parameters,
     )?;
-    let texts = map_source_files(inputs.len(), |i| {
+    let mut texts = map_source_files(inputs.len(), |i| {
         let path = &inputs[i];
         fs::read_to_string(path)
             .map_err(|e| e.to_string())
             .and_then(syntax::unicode::translate)
             .map_err(|err| format!("{}: {err}", path.display()))
     })?;
+    let emit_count = if emit_implicit {
+        usize::MAX
+    } else {
+        inputs.len()
+    };
+    let mut known_paths = None;
+    loop {
+        let result = compile_sources(
+            &inputs,
+            &texts,
+            &libraries,
+            &dest,
+            emit_count,
+            draw_diagnostics,
+        );
+        let pending = libraries.take_sources();
+        if pending.is_empty() {
+            return result;
+        }
+        let identity = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_owned());
+        let known = known_paths.get_or_insert_with(|| {
+            inputs
+                .iter()
+                .map(|p| identity(p))
+                .collect::<std::collections::HashSet<_>>()
+        });
+        for (path, text) in pending {
+            if known.insert(identity(&path)) {
+                texts.push(
+                    syntax::unicode::translate(text)
+                        .map_err(|e| format!("{}: {e}", path.display()))?,
+                );
+                inputs.push(path);
+            }
+        }
+    }
+}
+
+fn compile_sources(
+    inputs: &[PathBuf],
+    texts: &[syntax::unicode::Translated],
+    binary: &classpath::Libraries,
+    dest: &Path,
+    emit_count: usize,
+    draw_diagnostics: bool,
+) -> Result<ExitCode> {
+    let mut libraries = classpath::Classes::new(binary);
     let (sources, declarations): (Vec<_>, Vec<_>) = map_source_files(inputs.len(), |i| {
         let source = syntax::Source::new(&texts[i].text)
             .map_err(|err| format!("{}: {err}", inputs[i].display()))?;
@@ -191,31 +261,44 @@ fn run() -> Result<ExitCode> {
     }
     drop(flags);
     drop(declarations);
+    if binary.discovering() {
+        return Ok(ExitCode::SUCCESS);
+    }
     let classes = libraries.bind(&units)?;
-    let mut count = 0;
+    let mut diagnostics = Vec::new();
     annotation::check_cycles(&units, &classes, |unit, offset, name| {
         let file = origins[unit];
         let (line, column) = texts[file].position(offset);
         let path = &inputs[file];
         if draw_diagnostics {
             let basename = path.file_name().unwrap_or_default().to_string_lossy();
-            eprintln!("{basename}:{line}:{column}: compiler.err.cyclic.annotation.element: {name}");
+            diagnostics.push(format!(
+                "{basename}:{line}:{column}: compiler.err.cyclic.annotation.element: {name}"
+            ));
         } else {
-            eprintln!(
+            diagnostics.push(format!(
                 "{}:{line}:{column}: cyclic annotation element type {name}",
                 path.display()
-            );
+            ));
         }
-        count += 1;
     })?;
+    if binary.discovering() {
+        return Ok(ExitCode::SUCCESS);
+    }
+    let count = diagnostics.len();
     if count > 0 {
+        for msg in diagnostics {
+            eprintln!("{msg}");
+        }
         eprintln!("{count} error{}", if count == 1 { "" } else { "s" });
         return Ok(ExitCode::FAILURE);
     }
-    drop(texts);
     compile::resolve_constants(&units, &classes)?;
     let mut files = vec![];
-    for (class, file) in units.iter().zip(origins) {
+    for (class, &file) in units.iter().zip(&origins) {
+        if file >= emit_count {
+            continue;
+        }
         let path = &inputs[file];
         if class.anonymous.is_some() {
             continue;
@@ -228,7 +311,13 @@ fn run() -> Result<ExitCode> {
     if !errors.is_empty() {
         return Err(errors.join("\n"));
     }
-    for class in units {
+    if binary.discovering() {
+        return Ok(ExitCode::SUCCESS);
+    }
+    for (class, file) in units.into_iter().zip(origins) {
+        if file >= emit_count {
+            continue;
+        }
         if let Some(anonymous) = class.anonymous {
             let bytes = anonymous
                 .bytecode
