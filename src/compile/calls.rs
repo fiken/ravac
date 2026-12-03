@@ -316,6 +316,37 @@ impl<'a> Context<'a, '_> {
         }
         Ok(true)
     }
+
+    pub(super) fn prune_overloads(&self, methods: &mut Vec<Candidate<'a>>, args: &[Expr]) {
+        for (i, expr) in args.iter().enumerate() {
+            if methods.len() < 2 {
+                return;
+            }
+            let ty = match expr {
+                Expr::Int(_) => Type::Int,
+                Expr::Long(_) => Type::Long,
+                Expr::Float(_) => Type::Float,
+                Expr::Double(_) => Type::Double,
+                Expr::Char(_) => Type::Char,
+                Expr::Boolean(_) => Type::Boolean,
+                Expr::String(_) => Type::Object("java/lang/String".into()),
+                Expr::Null => Type::Null,
+                _ => continue,
+            };
+            let possible = |m: &Candidate<'_>| {
+                if m.flags & VARARGS != 0 && i + 1 >= m.params.len() {
+                    return true;
+                }
+                m.params
+                    .get(i)
+                    .is_some_and(|p| self.convertible(&ty, &p.erased(), true).unwrap_or(true))
+            };
+            if methods.iter().any(possible) {
+                methods.retain(possible);
+            }
+        }
+    }
+
     fn needs_overload_target(&self, arg: &Expr) -> Result<bool> {
         let Expr::Call(receiver, name, args, types) = arg else {
             return Ok(matches!(arg, Expr::New(_, _, true, _)));
@@ -343,7 +374,8 @@ impl<'a> Context<'a, '_> {
             None if receiver.is_none() => Some(self.imported_methods(name, args.len())?),
             None => None,
         };
-        let generic = candidates.is_none_or(|methods| {
+        let generic = candidates.is_none_or(|mut methods| {
+            self.prune_overloads(&mut methods, args);
             methods.iter().any(|m| {
                 m.binary_signature
                     .as_ref()

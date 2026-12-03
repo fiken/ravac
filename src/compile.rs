@@ -1313,6 +1313,7 @@ impl<'a, 'p> Context<'a, 'p> {
             Some(methods) => methods,
             None => self.candidates(owner, receiver_type.as_ref(), name, args.len())?,
         };
+        self.prune_overloads(&mut candidates, args);
         if let Some(types) = types {
             for arg in &types.args {
                 check_type(arg, self.classes)?;
