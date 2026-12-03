@@ -6607,6 +6607,48 @@ fn explicit_lambda_parameters_bind_inherited_wildcard_targets() {
 }
 
 #[test]
+fn wildcard_captures_satisfy_recursive_and_dependent_bounds() {
+    let source = r#"package demo;
+        class Main {
+            enum Left { FIRST }
+            enum Right { SECOND }
+            record Pair<A extends Enum<A>, B extends Enum<B>>(A a, B b) {}
+            static <X extends Enum<X>, Y extends Enum<Y>> String names(Pair<X,Y> p) {
+                return p.a().name() + ":" + p.b().name();
+            }
+            record Numbers<A extends Number, B extends A>(A left, B right) {}
+            static <X extends Number,Y extends X> int sum(Numbers<X,Y> n) {
+                return n.left().intValue() + n.right().intValue();
+            }
+            public static void main(String[] args) {
+                Pair<?,?> p = new Pair<>(Left.FIRST, Right.SECOND);
+                Numbers<?,?> n = new Numbers<Number,Integer>(8L, 3);
+                System.out.println(names(p));
+                System.out.println(sum(n));
+            }
+        }"#;
+    assert_eq!(
+        compare_program("recursive-capture", source),
+        b"FIRST:SECOND\n11\n"
+    );
+    let w = Workspace::new("distinct-enum-captures");
+    let file = w.0.join("Bad.java");
+    fs::write(&file, "class Bad { record Pair<A extends Enum<A>,B extends Enum<B>>(A a, B b) {} static <E extends Enum<E>> void same(Pair<E,E> p) {} static void bad(Pair<?,?> p) { same(p); } }").unwrap();
+    for mut compiler in [jdk("javac"), Command::new(env!("CARGO_BIN_EXE_ravac"))] {
+        assert!(
+            !compiler
+                .arg("-d")
+                .arg(&w.0)
+                .arg(&file)
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+    }
+}
+
+#[test]
 fn generic_invocations_capture_each_wildcard_argument() {
     let src = r#"package demo;
         import java.util.*;

@@ -23,34 +23,69 @@ pub(super) fn capture_conversion(classes: &Classes<'_>, mut actual: Type, expr: 
     let Type::Parameterized(name, args) = &mut actual else {
         return actual;
     };
-    let mut captures = Vec::new();
-    for (index, wildcard) in args.iter().enumerate() {
-        if !matches!(wildcard, Type::Wildcard | Type::Extends(_) | Type::Super(_)) {
+    if !args
+        .iter()
+        .any(|t| matches!(t, Type::Wildcard | Type::Extends(_) | Type::Super(_)))
+    {
+        return actual;
+    }
+    let parameters = classes
+        .get(name)
+        .ok()
+        .and_then(|class| class.signature.as_deref())
+        .and_then(formals)
+        .map(|(parameters, _)| parameters)
+        .unwrap_or_default();
+    let bindings = formal_bindings(&parameters, args);
+    let mut dependent = Vec::new();
+    for (index, arg) in args.iter_mut().enumerate() {
+        if !matches!(arg, Type::Wildcard | Type::Extends(_) | Type::Super(_)) {
             continue;
         }
-        let mut upper = wildcard_upper(classes, name, args, index)
-            .unwrap_or_else(|| Type::Object("java/lang/Object".into()));
-        if let Type::Extends(explicit) = wildcard {
-            if assignable(classes, explicit, &upper).unwrap_or(false) {
-                upper = (**explicit).clone();
-            } else if !assignable(classes, &upper, explicit).unwrap_or(false) {
-                upper = Type::Intersection(vec![upper, (**explicit).clone()]);
+        let bounds = parameters.get(index).map_or(&[][..], |p| p.1.as_slice());
+        let upper = capture_upper(classes, arg, bounds, &bindings);
+        if bounds.iter().any(|sig| sig.contains('T')) {
+            dependent.push((index, bounds));
+        }
+        *arg = Type::Capture(Box::new(CapturedType {
+            site: std::ptr::from_ref(expr) as usize,
+            owner: name.clone(),
+            index,
+            wildcard: arg.clone(),
+            upper,
+        }));
+    }
+    if !dependent.is_empty() {
+        let captures = formal_bindings(&parameters, args);
+        for (index, bounds) in dependent {
+            if let Type::Capture(c) = &mut args[index] {
+                c.upper = capture_upper(classes, &c.wildcard, bounds, &captures);
             }
         }
-        captures.push((
-            index,
-            Type::Capture(Box::new(CapturedType {
-                site: std::ptr::from_ref(expr) as usize,
-                index,
-                wildcard: wildcard.clone(),
-                upper,
-            })),
-        ));
-    }
-    for (index, capture) in captures {
-        args[index] = capture;
     }
     actual
+}
+
+fn capture_upper(
+    classes: &Classes<'_>,
+    wildcard: &Type,
+    bounds: &[&str],
+    vars: &Bindings<'_>,
+) -> Type {
+    let mut upper = Type::from_bounds(
+        bounds
+            .iter()
+            .filter_map(|sig| ty(&mut &**sig, vars))
+            .collect(),
+    );
+    if let Type::Extends(explicit) = wildcard {
+        if assignable(classes, explicit, &upper).unwrap_or(false) {
+            upper = (**explicit).clone();
+        } else if !assignable(classes, &upper, explicit).unwrap_or(false) {
+            upper = Type::Intersection(vec![upper, (**explicit).clone()]);
+        }
+    }
+    upper
 }
 
 pub(super) fn bindings<'a>(

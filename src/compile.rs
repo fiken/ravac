@@ -75,6 +75,9 @@ fn assignable(classes: &Classes<'_>, actual: &Type, wanted: &Type) -> Result<boo
     }
     match (actual, wanted) {
         (Type::Null, target) => Ok(target.reference()),
+        (Type::Capture(from), Type::Capture(_)) if assignable(classes, &from.upper, wanted)? => {
+            Ok(true)
+        }
         (_, Type::Capture(c)) => match &c.wildcard {
             Type::Super(lower) => assignable(classes, actual, lower),
             _ => Ok(false),

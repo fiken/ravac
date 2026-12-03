@@ -39,12 +39,22 @@ pub enum Type {
     Null,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Eq)]
 pub struct CapturedType {
+    pub owner: String,
     pub site: usize,
     pub index: usize,
     pub wildcard: Type,
     pub upper: Type,
+}
+
+impl PartialEq for CapturedType {
+    fn eq(&self, other: &Self) -> bool {
+        self.site == other.site
+            && self.index == other.index
+            && self.owner == other.owner
+            && self.wildcard == other.wildcard
+    }
 }
 
 impl Type {
