@@ -86,18 +86,20 @@ fn run() -> Result<()> {
         }
     };
     let direct = syntax::Lookup {
+        project: &|_, _| Ok(None),
         flags: &|name| type_flags(&libraries, name),
         member: &|owner, name| {
             let binary = format!("{owner}${name}");
             Ok(type_flags(&libraries, &binary)?.map(|_| binary))
         },
     };
-    let mut parents = std::collections::HashMap::new();
+    let mut headers = std::collections::HashMap::new();
     for (source, decls) in sources.iter().zip(&declarations) {
-        source.hierarchy(decls, &direct, &mut parents);
+        source.hierarchy(decls, &direct, &mut headers);
     }
-    libraries.index_sources(&declarations, parents);
+    libraries.index_sources(&declarations, headers);
     let lookup = syntax::Lookup {
+        project: &|ty, owner| compile::as_super(&libraries, ty, owner),
         flags: &|name| type_flags(&libraries, name),
         member: &|o, n| libraries.member_type(o, n),
     };

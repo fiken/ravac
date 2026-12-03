@@ -114,7 +114,8 @@ impl Parser<'_> {
     }
 
     pub(super) fn declared_prefix(&mut self, annotations: &mut Vec<Annotation>) -> Result<Type> {
-        let simple = self.end_of_name() == self.pos + 1;
+        let start = self.pos;
+        let end = self.end_of_name();
         let base = self.annotated_base(annotations)?;
         let args = if self.take("<") {
             self.declared_arguments(annotations)?
@@ -122,8 +123,20 @@ impl Parser<'_> {
             vec![]
         };
         let mut value = finish_type(base, args, 0, &self.type_variables)?;
-        if simple {
+        if end == start + 1 {
             value = self.lexical_member(value)?;
+        } else if let Some(binary) = value.class_name()
+            && let Some((_, member)) = binary.rsplit_once('$')
+            && self.words[end - 1].1 == member
+        {
+            let prefix = self.words[start..end - 2]
+                .iter()
+                .step_by(2)
+                .map(|(_, word)| *word)
+                .collect::<Vec<_>>()
+                .join("/");
+            let owner = Type::Object(self.qualified(&prefix)?);
+            value = self.member_of(&owner, value)?;
         }
         while self.peek() == "."
             && self
@@ -134,31 +147,54 @@ impl Parser<'_> {
             self.pos += 1;
             let name = self.type_identifier()?;
             let owner = value.class_name().ok_or("expected enclosing class")?;
-            let binary = format!("{owner}${name}");
+            let binary = (self.lookup.member)(&owner, &name)?
+                .ok_or_else(|| format!("unknown member type {owner}.{name}"))?;
             let member = if self.take("<") {
                 Type::Parameterized(binary, self.declared_arguments(annotations)?)
             } else {
                 Type::Object(binary)
             };
-            value = Type::Member(Box::new(value), Box::new(member));
+            value = self.member_of(&value, member)?;
         }
         Ok(value)
     }
 
     pub(super) fn lexical_member(&self, value: Type) -> Result<Type> {
         if let Some(binary) = value.class_name()
-            && let Some((outer, _)) = binary.rsplit_once('$')
-            && let Some(owner) = self
-                .generic_owners
-                .iter()
-                .rev()
-                .find(|t| t.class_name().as_deref() == Some(outer))
-            && !matches!(owner, Type::Object(_))
-            && (self.lookup.flags)(&binary)?.is_some_and(|f| f & STATIC == 0)
+            && let Some((outer, name)) = binary.rsplit_once('$')
         {
-            return Ok(Type::Member(Box::new(owner.clone()), Box::new(value)));
+            for owner in self.generic_owners.iter().rev() {
+                let Some(scope) = owner.class_name() else {
+                    continue;
+                };
+                if scope == outer || (self.lookup.member)(&scope, name)?.as_deref() == Some(&binary)
+                {
+                    return self.member_of(owner, value);
+                }
+            }
         }
         Ok(value)
+    }
+
+    fn member_of(&self, qualifier: &Type, member: Type) -> Result<Type> {
+        let binary = member.class_name().ok_or("expected member class")?;
+        let Some((owner, _)) = binary.rsplit_once('$') else {
+            return Ok(member);
+        };
+        if (self.lookup.flags)(&binary)?.is_none_or(|f| f & STATIC != 0) {
+            return Ok(member);
+        }
+        let enclosing = if qualifier.class_name().as_deref() == Some(owner) {
+            Some(qualifier.clone())
+        } else {
+            (self.lookup.project)(qualifier, owner)?
+        };
+        match enclosing {
+            Some(t @ (Type::Parameterized(..) | Type::Member(..))) => {
+                Ok(Type::Member(Box::new(t), Box::new(member)))
+            }
+            _ => Ok(member),
+        }
     }
 
     pub(super) fn annotated_base(&mut self, annotations: &mut Vec<Annotation>) -> Result<String> {

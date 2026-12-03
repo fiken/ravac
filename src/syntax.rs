@@ -377,6 +377,7 @@ pub struct Declaration {
 }
 
 pub struct Lookup<'a> {
+    pub project: &'a dyn Fn(&Type, &str) -> Result<Option<Type>>,
     pub flags: &'a dyn Fn(&str) -> Result<Option<u16>>,
     pub member: &'a dyn Fn(&str, &str) -> Result<Option<String>>,
 }
@@ -1081,7 +1082,7 @@ impl<'a> Source<'a> {
         &self,
         decls: &[Declaration],
         lookup: &Lookup<'_>,
-        parents: &mut HashMap<String, Vec<String>>,
+        headers: &mut HashMap<String, Class>,
     ) {
         let mut parser = self.parser(lookup);
         if parser.import_declarations().is_err() {
@@ -1096,11 +1097,8 @@ impl<'a> Source<'a> {
             if let Some(owner) = owner {
                 parser.imports.lexical_owners.push(owner.clone());
             }
-            if let Ok(header) = parser.type_header(owner.as_deref(), None, 0, vec![]) {
-                parents.insert(
-                    decl.name.clone(),
-                    header.parent.into_iter().chain(header.interfaces).collect(),
-                );
+            if let Ok(header) = parser.type_header(owner.as_deref(), None, decl.flags, vec![]) {
+                headers.insert(decl.name.clone(), header);
             }
         }
     }

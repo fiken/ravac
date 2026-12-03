@@ -116,7 +116,7 @@ pub(super) fn upper_bound(bound: &Type, variable: &Type) -> Type {
         _ => bound.clone(),
     }
 }
-pub(super) fn as_super(classes: &Classes<'_>, actual: &Type, target: &str) -> Result<Option<Type>> {
+pub(crate) fn as_super(classes: &Classes<'_>, actual: &Type, target: &str) -> Result<Option<Type>> {
     let mut pending = vec![actual.clone()];
     let mut seen = HashSet::new();
     while let Some(t) = pending.pop() {

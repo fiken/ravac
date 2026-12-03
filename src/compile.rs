@@ -3,6 +3,7 @@ mod calls;
 mod conversions;
 mod enums;
 mod generics;
+pub(crate) use generics::as_super;
 mod hierarchy;
 mod patterns;
 mod protected;

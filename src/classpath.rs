@@ -54,7 +54,7 @@ impl Entry {
 #[derive(Default)]
 struct SourceHeader {
     members: HashMap<String, (String, u16)>,
-    parents: Vec<String>,
+    class: Option<Class>,
 }
 
 pub struct Classes<'a> {
@@ -86,11 +86,10 @@ impl<'a> Classes<'a> {
     pub fn index_sources(
         &mut self,
         declarations: &[Vec<Declaration>],
-        mut parents: HashMap<String, Vec<String>>,
+        mut classes: HashMap<String, Class>,
     ) {
         for decl in declarations.iter().flatten() {
-            self.headers.entry(decl.name.clone()).or_default().parents =
-                parents.remove(&decl.name).unwrap_or_default();
+            self.headers.entry(decl.name.clone()).or_default().class = classes.remove(&decl.name);
             if let Some(owner) = &decl.owner {
                 let simple = &decl.name[owner.len() + 1..];
                 self.headers
@@ -123,7 +122,15 @@ impl<'a> Classes<'a> {
         }
         let parents: Vec<&str>;
         let direct = if let Some(header) = self.headers.get(owner) {
-            parents = header.parents.iter().map(String::as_str).collect();
+            parents = self
+                .source
+                .get(owner)
+                .copied()
+                .or(header.class.as_ref())
+                .into_iter()
+                .flat_map(|c| c.parent.iter().chain(&c.interfaces))
+                .map(String::as_str)
+                .collect();
             header.members.get(name).map(|(n, f)| (n.as_str(), *f))
         } else if let Some(class) = self.find(owner)? {
             parents = class
@@ -173,6 +180,7 @@ impl<'a> Classes<'a> {
             &Lookup {
                 flags: &|n| Ok(self.find(n)?.map(|c| c.flags)),
                 member: &|o, n| self.member_type(o, n),
+                project: &|ty, owner| crate::compile::as_super(self, ty, owner),
             },
         )
     }
@@ -183,6 +191,9 @@ impl<'a> Classes<'a> {
             if source.insert(unit.name.as_str(), unit).is_some() {
                 return Err(format!("duplicate class {}", unit.name));
             }
+        }
+        for h in self.headers.values_mut() {
+            h.class.take();
         }
         self.source = source;
         Ok(self)
@@ -312,6 +323,9 @@ impl<'a> Classes<'a> {
     }
     pub fn find(&self, name: &str) -> Result<Option<&Class>> {
         if let Some(class) = self.source.get(name) {
+            return Ok(Some(class));
+        }
+        if let Some(class) = self.headers.get(name).and_then(|h| h.class.as_ref()) {
             return Ok(Some(class));
         }
         if let Some(class) = self.loaded.get(name) {

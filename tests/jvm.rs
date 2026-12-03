@@ -5373,11 +5373,16 @@ fn inner_classes_keep_owner_arguments_across_compilers() {
     )
     .unwrap();
     let source = r#"package demo;
-        class Text extends Tree<CharSequence> {}
+        class Branch<V> extends Tree<V> {}
+        class Text extends Branch<CharSequence> {
+            Builder inherited() { return start(); }
+        }
         class Main {
             public static void main(String[] args) {
                 Text text = new Text();
-                Tree<CharSequence>.Builder b = text.start().put("first");
+                Text.Builder b = text.inherited().put("first");
+                Branch<CharSequence>.Builder inherited = b;
+                System.out.println(inherited.get().length());
                 System.out.println(b.value.length());
                 System.out.println(b.put(java.util.List.<CharSequence>of("second")).get().length());
                 Tree<CharSequence>.Pair<String> p = text.new Pair<String>("pair");
@@ -5406,7 +5411,7 @@ fn inner_classes_keep_owner_arguments_across_compilers() {
                 .arg(&out)
                 .arg(&main),
         );
-        assert_eq!(execute(&out).stdout, b"5\n6\n4\n5\n");
+        assert_eq!(execute(&out).stdout, b"5\n5\n6\n4\n5\n");
     }
     let cp = w.0.join("classes-true-true");
     for bad in [
