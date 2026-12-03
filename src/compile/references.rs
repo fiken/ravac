@@ -90,7 +90,7 @@ impl<'a> Context<'a, '_> {
         {
             return Err("lambda parameter shadows a local variable".into());
         }
-        let is_static = self.method.flags & STATIC != 0;
+        let is_static = self.before_super || self.method.flags & STATIC != 0;
         let mut captures = vec![];
         let mut method_params = vec![];
         if !is_static {

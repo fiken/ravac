@@ -779,14 +779,16 @@ fn super_arguments_precede_instance_initializers() {
     let main = w.0.join("Main.java");
     fs::write(
         &base,
-        "package demo; class Base { protected int seed; Base(int n) { seed = n; } }",
+        "package demo; class Base { protected int seed; Base(int n) { seed = n; }
+            Base(java.util.function.IntSupplier read) { this(read.getAsInt()); } }",
     )
     .unwrap();
     fs::write(
         &main,
         r#"package demo; public class Main extends Base {
         int value = seed + 1;
-        Main(int n) { super(n * 2); }
+        static int twice(int n) { return n * 2; }
+        Main(int n) { super(() -> twice(n)); }
         public static void main(String[] args) {
             Base b = new Main(6);
             System.out.println(((Main)b).value);
@@ -803,7 +805,13 @@ fn super_arguments_precede_instance_initializers() {
         success(compiler.arg("-d").arg(&out).arg(&main).arg(&base));
         assert_eq!(execute(&out).stdout, b"13\n");
     }
-    for body in ["super(seed);", "super(this.value);", "super(1); super(2);"] {
+    for body in [
+        "super(seed);",
+        "super(this.value);",
+        "super(() -> this.value);",
+        "super(() -> seed);",
+        "super(1); super(2);",
+    ] {
         fs::write(
             &main,
             format!("package demo; class Main extends Base {{ int value; Main() {{ {body} }} }}"),
