@@ -284,6 +284,7 @@ impl<'a> Context<'a, '_> {
                     .as_ref()
                     .is_some_and(|s| s.starts_with('<'))
         });
+        let mut evidence = HashMap::new();
         for (index, arg) in args.iter().enumerate() {
             let ty = if matches!(
                 arg,
@@ -425,7 +426,7 @@ impl<'a> Context<'a, '_> {
                 self.checked_expr(arg, expected)?;
                 expected.clone()
             } else if let Expr::Call(receiver, name, nested, types) = arg {
-                let context = |m: &Candidate<'a>| {
+                let mut context = |m: &Candidate<'a>| {
                     let param = m.params.get(index)?;
                     if param.captures_from(arg) {
                         let Type::Parameterized(owner, args) = param else {
@@ -447,9 +448,19 @@ impl<'a> Context<'a, '_> {
                     {
                         return Some(param.clone());
                     }
-                    generics::input_context(self.classes, m.owner, receiver_type, m, &actual)
-                        .or_else(|| Some(param.clone()))
-                        .filter(|t| matches!(t, Type::Parameterized(..)))
+                    generics::input_context(self.classes, m.owner, receiver_type, m, &actual, |i| {
+                        let argument = args.get(i)?;
+                        evidence
+                            .entry(i)
+                            .or_insert_with(|| {
+                                self.type_probe(&mut Pool::default())
+                                    .invocation_expr(argument, CallContext::Evidence)
+                                    .ok()
+                            })
+                            .clone()
+                    })
+                    .or_else(|| Some(param.clone()))
+                    .filter(|t| matches!(t, Type::Parameterized(..)))
                 };
                 let first = context(&methods[0]);
                 let expected = if methods[1..].iter().all(|m| context(m) == first) {

@@ -768,6 +768,7 @@ pub(super) fn input_context(
     receiver: Option<&Type>,
     method: &Method,
     prefix: &[Type],
+    mut probe: impl FnMut(usize) -> Option<Type>,
 ) -> Option<Type> {
     let (parameters, sig) = formals(method.binary_signature.as_deref()?)?;
     let mut sig = sig.strip_prefix('(')?;
@@ -786,20 +787,38 @@ pub(super) fn input_context(
     let mut tail = sig;
     ty(&mut tail, &unresolved)?;
     let parameter = &sig[..sig.len() - tail.len()];
-    for (name, bounds) in parameters {
-        if vars.contains_key(name) {
-            continue;
-        }
-        let provisional = if let Some(types) = lower.get(name) {
-            if parameter.contains(&format!("+T{name};")) {
-                bounds.first().and_then(|s| ty(&mut &**s, &vars))
-            } else {
-                common_reference_type(classes, types)
+    let shared: Vec<_> = parameters
+        .iter()
+        .filter_map(|(name, _)| {
+            let occurrence = format!("+T{name};");
+            (parameter.contains(&occurrence)
+                && (lower.contains_key(name) || tail.split_once(')')?.0.contains(&occurrence)))
+            .then_some(occurrence)
+        })
+        .collect();
+    if !shared.is_empty() {
+        let mut remaining = sig;
+        let mut index = prefix.len();
+        while !remaining.starts_with(')') {
+            let mut formal = remaining;
+            ty(&mut remaining, &unresolved)?;
+            let head = &formal[..formal.len() - remaining.len()];
+            if shared.iter().any(|v| head.contains(v))
+                && let Some(actual) = probe(index)
+                && !actual.signature().contains("T#")
+            {
+                infer_argument(classes, &mut formal, &actual, &mut vars, Some(&mut lower));
             }
-        } else {
-            None
-        };
-        vars.insert(name, provisional.unwrap_or(Type::Wildcard));
+            index += 1;
+        }
+    }
+    for (name, _) in parameters {
+        if !vars.contains_key(name) {
+            let provisional = lower
+                .get(name)
+                .and_then(|types| common_reference_type(classes, types));
+            vars.insert(name, provisional.unwrap_or(Type::Wildcard));
+        }
     }
     ty(&mut sig, &vars)
 }
@@ -1263,6 +1282,13 @@ pub(super) fn from_arguments(
                 if let Some(parent) = bound.strip_prefix('T').and_then(|s| s.strip_suffix(';')) {
                     vars.entry(parent).or_insert_with(|| actual.clone());
                 }
+            }
+        }
+    }
+    if matches!(context, CallContext::Evidence) {
+        for (name, bounds) in &formals {
+            if !vars.contains_key(name) && !parameters.contains(&format!("T{name};")) {
+                vars.insert(name, inference_variable(name, bounds, &vars));
             }
         }
     }

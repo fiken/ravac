@@ -322,6 +322,7 @@ enum ConditionalContext<'a> {
 #[derive(Clone, Copy)]
 enum CallContext<'a> {
     Standalone,
+    Evidence,
     Infer,
     Target(&'a Type),
 }
@@ -1075,15 +1076,9 @@ impl<'a, 'p> Context<'a, 'p> {
         Ok(names)
     }
 
-    fn standalone_expr(&mut self, expr: &Expr) -> Result<Type> {
+    fn invocation_expr(&mut self, expr: &Expr, context: CallContext) -> Result<Type> {
         if let Expr::Call(receiver, name, args, types) = expr {
-            self.target_call(
-                receiver.as_deref(),
-                name,
-                args,
-                types.as_deref(),
-                CallContext::Standalone,
-            )
+            self.target_call(receiver.as_deref(), name, args, types.as_deref(), context)
         } else {
             self.expr(expr)
         }
@@ -1187,7 +1182,7 @@ impl<'a, 'p> Context<'a, 'p> {
             }
             Some(base) if let Some(owner) = self.class_qualifier(base)? => (owner, Some(false)),
             Some(expr) => {
-                let ty = self.standalone_expr(expr)?;
+                let ty = self.invocation_expr(expr, CallContext::Standalone)?;
                 let owner = if matches!(ty, Type::Array(_)) {
                     if name == "clone" && args.is_empty() {
                         if let Some(types) = types {
@@ -2763,7 +2758,7 @@ impl<'a, 'p> Context<'a, 'p> {
                             self.checked_assignment(expr, ty)?;
                             ty.clone()
                         } else {
-                            let ty = self.standalone_expr(expr)?;
+                            let ty = self.invocation_expr(expr, CallContext::Standalone)?;
                             if matches!(ty, Type::Null | Type::Void) {
                                 return Err("var requires a concrete value type".into());
                             }

@@ -3851,6 +3851,7 @@ fn covariant_arguments_contribute_lower_bounds_across_the_whole_call() {
                 return more[more.length - 1].iterator().next();
             }
             static <T> void copy(List<T> into, List<? extends T> from) { into.addAll(from); }
+            static <T> Stream<T> blank() { return Stream.empty(); }
             static List<String> names(List<A> as, List<B> bs) {
                 return Stream.concat(as.stream(), bs.stream()).map(Item::name).toList();
             }
@@ -3858,6 +3859,9 @@ fn covariant_arguments_contribute_lower_bounds_across_the_whole_call() {
                 A a = new A("a"); B b = new B("b");
                 System.out.println(names(List.of(a), List.of(b)));
                 System.out.println(Stream.concat(Stream.of(b), Stream.of(a)).map(Item::name).toList());
+                System.out.println(Stream.concat(blank(), Stream.of(b)).map(B::name).toList());
+                System.out.println(Stream.concat(Stream.of(a), Stream.empty()).map(A::name).toList());
+                System.out.println(Stream.concat(Stream.of("a"), Stream.of("b", "c").map(String::trim)).toList());
                 System.out.println(pick(List.of(a), List.of(b), List.of(a)).name());
                 List<Item> items = new ArrayList<>();
                 copy(items, List.of(b));
@@ -3866,7 +3870,7 @@ fn covariant_arguments_contribute_lower_bounds_across_the_whole_call() {
         }"#;
     assert_eq!(
         compare_program("covariant-arguments", src),
-        b"[a, b]\n[b, a]\na\nb\n"
+        b"[a, b]\n[b, a]\n[b]\n[a]\n[a, b, c]\na\nb\n"
     );
     let w = Workspace::new("invariant-destination");
     let file = w.0.join("Main.java");
