@@ -268,11 +268,22 @@ impl<'a> Member<'a> {
     }
 }
 
-struct BreakTarget {
+struct JumpTarget {
     exits: Vec<usize>,
     finals: Option<FinalAssignments>,
     resources: usize,
     yields: usize,
+}
+
+impl JumpTarget {
+    fn add(&mut self, edge: usize, state: &FinalAssignments) {
+        self.exits.push(edge);
+        if let Some(joined) = &mut self.finals {
+            joined.merge(state.clone());
+        } else {
+            self.finals = Some(state.clone());
+        }
+    }
 }
 
 struct Context<'a, 'p> {
@@ -285,9 +296,9 @@ struct Context<'a, 'p> {
     initializing_field: Option<&'a Field>,
     before_super: bool,
     resources: Vec<resources::Cleanup>,
-    loops: Vec<(usize, Vec<usize>)>,
+    loops: Vec<JumpTarget>,
     yields: Vec<switches::YieldTarget>,
-    breaks: Vec<BreakTarget>,
+    breaks: Vec<JumpTarget>,
     catches: Vec<String>,
     thrown: Option<HashSet<String>>,
     rethrow_types: HashMap<String, Vec<String>>,
@@ -1717,16 +1728,19 @@ impl<'a, 'p> Context<'a, 'p> {
             self.locals.iter().map(|(_, ty)| ty.clone()).collect(),
         )
     }
-    fn push_break_target(&mut self) {
-        self.breaks.push(BreakTarget {
+    fn jump_target(&self) -> JumpTarget {
+        JumpTarget {
             exits: vec![],
             finals: None,
             resources: self.resources.len(),
             yields: self.yields.len(),
-        });
+        }
     }
     fn finish_break_target(&mut self, falls: bool) -> Result<bool> {
         let target = self.breaks.pop().unwrap();
+        self.finish_jumps(target, falls)
+    }
+    fn finish_jumps(&mut self, target: JumpTarget, falls: bool) -> Result<bool> {
         self.land_all(target.exits)?;
         if let Some(state) = target.finals {
             if falls {
@@ -1740,15 +1754,11 @@ impl<'a, 'p> Context<'a, 'p> {
         }
     }
     fn loop_body(&mut self, body: &[Stmt]) -> Result<bool> {
-        self.push_break_target();
-        self.loops.push((self.resources.len(), vec![]));
-        let unassigned = self.finals.unassigned.clone();
+        self.breaks.push(self.jump_target());
+        self.loops.push(self.jump_target());
         let falls = self.block(body)?;
-        self.finals.unassigned = unassigned;
-        let (_, jumps) = self.loops.pop().unwrap();
-        let continues = falls || !jumps.is_empty();
-        self.land_all(jumps)?;
-        Ok(continues)
+        let target = self.loops.pop().unwrap();
+        self.finish_jumps(target, falls)
     }
     fn for_each(&mut self, local: &LocalDecl, iterable: &Expr, body: &[Stmt]) -> Result<()> {
         let scope = self.locals.len();
@@ -1774,6 +1784,7 @@ impl<'a, 'p> Context<'a, 'p> {
         self.code.array_load(element);
         self.convert(element, ty)?;
         self.store_local(local, ty, true)?;
+        let initial = self.finals.clone();
         if self.loop_body(body)? {
             self.code.local(0x15, index_slot, 1)?;
             self.code.integer(1, self.pool);
@@ -1785,6 +1796,7 @@ impl<'a, 'p> Context<'a, 'p> {
         self.close_local_annotations(scope)?;
         self.locals.truncate(scope);
         self.land(end)?;
+        self.finals.merge(initial);
         self.finish_break_target(true)?;
         Ok(())
     }
@@ -1834,6 +1846,7 @@ impl<'a, 'p> Context<'a, 'p> {
             self.convert(&element, ty)?;
         }
         self.store_local(local, ty, true)?;
+        let initial = self.finals.clone();
         if self.loop_body(body)? {
             let back = self.code.jump(0xa7, 0);
             self.code.patch_jump(back, head)?;
@@ -1841,6 +1854,7 @@ impl<'a, 'p> Context<'a, 'p> {
         self.close_local_annotations(scope)?;
         self.locals.truncate(scope);
         self.land(end)?;
+        self.finals.merge(initial);
         self.finish_break_target(true)?;
         Ok(())
     }
@@ -2153,7 +2167,9 @@ impl<'a, 'p> Context<'a, 'p> {
     }
     fn statement(&mut self, stmt: &Stmt) -> Result<bool> {
         match stmt {
-            Stmt::Resource(ty, name, init, body) => return self.resource(ty, name, init, body),
+            Stmt::Resource(ty, name, init, body) => {
+                return self.resource(ty.as_ref(), name, init, body);
+            }
             Stmt::Switch(s) => return self.switch_statement(s),
             Stmt::Yield(expr) => {
                 self.emit_yield(expr)?;
@@ -2236,12 +2252,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 if target.resources != self.resources.len() || target.yields != self.yields.len() {
                     return Err("break across cleanup or switch expression is unsupported".into());
                 }
-                if let Some(state) = &mut target.finals {
-                    state.merge(self.finals.clone());
-                } else {
-                    target.finals = Some(self.finals.clone());
-                }
-                target.exits.push(self.code.jump(0xa7, 0));
+                target.add(self.code.jump(0xa7, 0), &self.finals);
                 return Ok(false);
             }
             Stmt::Local(local, init) => {
@@ -2296,20 +2307,16 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.assignment(lhs, rhs, false)?;
             }
             Stmt::Continue => {
-                if self
-                    .yields
-                    .last()
-                    .is_some_and(|t| self.loops.len() <= t.loop_depth)
-                {
-                    return Err("continue cannot exit a switch expression".into());
-                }
-                let Some((depth, jumps)) = self.loops.last_mut() else {
+                let Some(target) = self.loops.last_mut() else {
                     return Err("continue outside loop".into());
                 };
-                if *depth != self.resources.len() {
+                if target.yields != self.yields.len() {
+                    return Err("continue cannot exit a switch expression".into());
+                }
+                if target.resources != self.resources.len() {
                     return Err("continue across a resource scope is unsupported".into());
                 }
-                jumps.push(self.code.jump(0xa7, 0));
+                target.add(self.code.jump(0xa7, 0), &self.finals);
                 return Ok(false);
             }
             Stmt::Eval(expr) => {
@@ -2356,6 +2363,38 @@ impl<'a, 'p> Context<'a, 'p> {
                 return Ok(false);
             }
             Stmt::Block(body) => return self.block(body),
+            Stmt::DoWhile(body, condition) => {
+                let scope = self.locals.len();
+                let head = self
+                    .code
+                    .mark(self.locals.iter().map(|(_, t)| t.clone()).collect());
+                let before = std::mem::replace(&mut self.conditional, true);
+                let reaches_test = self.loop_body(body)?;
+                let mut falls = reaches_test;
+                if reaches_test {
+                    match self.constant(condition)? {
+                        Some(crate::constant::Constant::Bool(true)) => {
+                            let edge = self.code.jump(0xa7, 0);
+                            self.code.patch_jump(edge, head)?;
+                            falls = false;
+                        }
+                        Some(crate::constant::Constant::Bool(false)) => {}
+                        _ => {
+                            for edge in self.condition_jumps(condition, true)? {
+                                self.code.patch_jump(edge, head)?;
+                            }
+                        }
+                    }
+                } else {
+                    self.type_probe(&mut Pool::default())
+                        .checked_expr(condition, &Type::Boolean)?;
+                }
+                if !self.breaks.last().unwrap().exits.is_empty() {
+                    self.locals.truncate(scope);
+                }
+                self.conditional = before;
+                return self.finish_break_target(falls);
+            }
             Stmt::Loop(condition, body, updates) => {
                 let scope = self.locals.len();
                 let head = self
@@ -2366,6 +2405,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     None => vec![],
                 };
                 let before = std::mem::replace(&mut self.conditional, true);
+                let initial = self.finals.clone();
                 if self.loop_body(body)? {
                     self.block(updates)?;
                     let back = self.code.jump(0xa7, 0);
@@ -2374,6 +2414,9 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.conditional = before;
                 self.locals.truncate(scope);
                 self.land_all(end)?;
+                if condition.is_some() {
+                    self.finals.merge(initial);
+                }
                 return self.finish_break_target(condition.is_some());
             }
             Stmt::If(condition, yes, no) => {

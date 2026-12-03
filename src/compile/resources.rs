@@ -164,22 +164,34 @@ impl Context<'_, '_> {
 
     pub(super) fn resource(
         &mut self,
-        ty: &Type,
+        declared: Option<&Type>,
         name: &str,
         init: &Expr,
         body: &[Stmt],
     ) -> Result<bool> {
         let scope = self.locals.len();
+        self.initializing = Some(name.into());
+        let ty = match declared {
+            Some(ty) => {
+                self.checked_expr(init, ty)?;
+                ty.clone()
+            }
+            None => {
+                let ty = self.expr(init)?;
+                if ty == Type::Null {
+                    return Err("cannot infer resource type from null".into());
+                }
+                ty
+            }
+        };
+        self.initializing = None;
         expect(
             self.classes,
-            ty,
+            &ty,
             &Type::Object("java/lang/AutoCloseable".into()),
         )?;
-        let slot = self.declare(name, ty)?;
-        self.initializing = Some(name.into());
-        self.checked_expr(init, ty)?;
-        self.initializing = None;
-        self.code.store(slot, ty)?;
+        let slot = self.declare(name, &ty)?;
+        self.code.store(slot, &ty)?;
         let value = self.begin_cleanup(Some(name))?;
         let ret = &self.method.ret;
         let start = self.code.position();

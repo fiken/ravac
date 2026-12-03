@@ -3921,3 +3921,51 @@ fn flexible_constructor_bodies_keep_locals_and_uninitialized_this() {
         }
     }
 }
+
+#[test]
+fn inferred_resources_keep_the_concrete_type_and_close_order() {
+    let source = r#"package demo;
+        class Main {
+            static class Resource implements AutoCloseable {
+                int number;
+                Resource(int n) { number = n; }
+                Resource next() { return new Resource(number + 1); }
+                public void close() { System.out.println(number); }
+            }
+            static int use() {
+                try (final var a = new Resource(3); var b = a.next()) { return a.number + b.number; }
+            }
+            public static void main(String[] args) { System.out.println(use()); }
+        }"#;
+    assert_eq!(compare_program("var-resource", source), b"4\n3\n7\n");
+}
+
+#[test]
+fn do_while_conditions_run_after_the_body_and_continue() {
+    let source = r#"package demo;
+        class Main {
+            static int tests;
+            static boolean again(int i) { tests++; return i < 4; }
+            static int count() {
+                int i=0, sum;
+                do {
+                    i++;
+                    sum = i * 2;
+                    if (i == 1) continue;
+                    if (i == 3) break;
+                } while (again(i));
+                return sum;
+            }
+            static int once() { int v; do v=7; while(false); return v; }
+            static int spin() { int i=0; do { if (++i == 4) return i; } while(true); }
+            static int matched(Object o) {
+                do { o = o.toString(); } while (!(o instanceof String s));
+                return s.length();
+            }
+            public static void main(String[] args) {
+                System.out.println(count()); System.out.println(tests);
+                System.out.println(once()); System.out.println(spin()); System.out.println(matched("okay"));
+            }
+        }"#;
+    assert_eq!(compare_program("do-while", source), b"6\n2\n7\n4\n4\n");
+}

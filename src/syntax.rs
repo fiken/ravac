@@ -398,7 +398,7 @@ pub enum Stmt {
     Yield(Expr),
     Try(Vec<Stmt>, Vec<Catch>),
     Finally(Vec<Stmt>, Vec<Stmt>),
-    Resource(Type, String, Expr, Vec<Stmt>),
+    Resource(Option<Type>, String, Expr, Vec<Stmt>),
     Super(Vec<Expr>),
     This(Vec<Expr>),
     EnumArray(String, Vec<String>),
@@ -415,6 +415,7 @@ pub enum Stmt {
     InitStatic(String, Expr),
     Return(Option<Expr>),
     Loop(Option<Expr>, Vec<Stmt>, Vec<Stmt>),
+    DoWhile(Vec<Stmt>, Expr),
     Locals(Vec<Stmt>),
     If(Expr, Vec<Stmt>, Vec<Stmt>),
     Block(Vec<Stmt>),
@@ -1717,6 +1718,9 @@ impl<'a> Parser<'a> {
         Ok(vec![stmt])
     }
     fn statement(&mut self) -> Result<Stmt> {
+        if self.take(";") {
+            return Ok(Stmt::Block(vec![]));
+        }
         if self.take("synchronized") {
             self.need("(")?;
             let monitor = self.expr(0)?;
@@ -1750,7 +1754,11 @@ impl<'a> Parser<'a> {
             if self.take("(") {
                 loop {
                     self.take("final");
-                    let ty = self.ty()?;
+                    let ty = if self.take("var") {
+                        None
+                    } else {
+                        Some(self.ty()?)
+                    };
                     let name = self.name()?;
                     self.need("=")?;
                     resources.push((ty, name, self.expr(0)?));
@@ -1831,6 +1839,15 @@ impl<'a> Parser<'a> {
             self.need(")")?;
             scoped.push(Stmt::Loop(condition, self.arm()?, updates));
             return Ok(Stmt::Block(scoped));
+        }
+        if self.take("do") {
+            let body = self.arm()?;
+            self.need("while")?;
+            self.need("(")?;
+            let condition = self.expr(0)?;
+            self.need(")")?;
+            self.need(";")?;
+            return Ok(Stmt::DoWhile(body, condition));
         }
         if matches!(self.peek(), "if" | "while") {
             let is_loop = self.peek() == "while";

@@ -8,7 +8,6 @@ pub(super) struct YieldTarget {
     exits: Vec<usize>,
     state: Option<FinalAssignments>,
     resources: usize,
-    pub(super) loop_depth: usize,
 }
 
 #[derive(Hash, Eq, PartialEq)]
@@ -263,7 +262,7 @@ impl Context<'_, '_> {
         self.code.store(slot, &ty)?;
         let dispatch = self.switch_dispatch(switch, slot, &ty)?;
         if !expression {
-            self.push_break_target();
+            self.breaks.push(self.jump_target());
         }
         if expression {
             if !dispatch.exhaustive {
@@ -276,7 +275,6 @@ impl Context<'_, '_> {
                 exits: vec![],
                 state: None,
                 resources: self.resources.len(),
-                loop_depth: self.loops.len(),
             });
         }
         let before = std::mem::replace(&mut self.conditional, true);
