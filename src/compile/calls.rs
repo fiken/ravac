@@ -7,6 +7,7 @@ pub(super) struct Candidate<'a> {
     pub(super) owner: &'a Class,
     pub(super) params: Vec<Type>,
     pub(super) result: Type,
+    pub(super) boxed_target: Option<(Vec<Type>, Type)>,
 }
 
 pub(super) struct SelectedCall<'m, 'a> {
@@ -112,6 +113,7 @@ impl<'a> Context<'a, '_> {
                         continue;
                     }
                     methods.push(Candidate {
+                        boxed_target: None,
                         inferred_exceptions: None,
                         explicit: false,
                         owner: declaring,
@@ -265,6 +267,12 @@ impl<'a> Context<'a, '_> {
             {
                 method.params = params;
                 method.result = result;
+            }
+            if conversions::unboxed(&method.result).is_none()
+                && let Some((params, result)) = &method.boxed_target
+            {
+                method.params.clone_from(params);
+                method.result.clone_from(result);
             }
         }
         for (loose, expand) in [(false, false), (true, false), (true, true)] {

@@ -3742,3 +3742,29 @@ fn raw_supertypes_allow_unchecked_conversions() {
         }
     }
 }
+
+#[test]
+fn primitive_targets_infer_boxed_results_after_argument_constraints() {
+    let source = r#"package demo;
+        class Main {
+            static <T> T id(T item) { return item; }
+            static <T> T missing(Object... args) { throw new IllegalArgumentException("missing"); }
+            static long fromTarget() { return missing("id", 42); }
+            static double fromArgument() { return id(7); }
+            static boolean nullResult() { return id(null); }
+            static long fromBranch(boolean flag) { return id(flag ? 3 : 4); }
+            static <T> T pick(boolean use, java.util.function.Supplier<T> source) { return source.get(); }
+            static int fromLambda(boolean flag) { return pick(flag ? true : false, () -> 12); }
+            public static void main(String[] args) {
+                System.out.println(fromArgument());
+                System.out.println(fromBranch(false));
+                System.out.println(fromLambda(true));
+                try { fromTarget(); } catch (IllegalArgumentException e) { System.out.println(e.getMessage()); }
+                try { nullResult(); } catch (NullPointerException e) { System.out.println("null"); }
+            }
+        }"#;
+    assert_eq!(
+        compare_program("primitive-generic-target", source),
+        b"7.0\n4\n12\nmissing\nnull\n"
+    );
+}

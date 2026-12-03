@@ -813,18 +813,29 @@ impl<'a, 'p> Context<'a, 'p> {
         candidates: &mut [calls::Candidate<'a>],
         args: &[Expr],
     ) -> Result<Vec<Type>> {
-        if candidates
-            .iter()
-            .all(|m| m.flags & VARARGS == 0 && m.params == candidates[0].params)
-        {
+        if candidates.iter().all(|m| {
+            m.flags & VARARGS == 0 && m.params == candidates[0].params && m.boxed_target.is_none()
+        }) {
             Ok(candidates[0].params.clone())
         } else {
             let mut pool = Pool::default();
             let mut probe = self.type_probe(&mut pool);
             let mut names = vec![];
             let mut actual = vec![];
-            for arg in args {
-                let ty = probe.expr(arg)?;
+            for (index, arg) in args.iter().enumerate() {
+                let ty = if matches!(
+                    arg,
+                    Expr::Lambda(_) | Expr::MethodReference(..) | Expr::ArrayConstructor(_)
+                ) && let Some((params, _)) = &candidates[0].boxed_target
+                    && let Some(param) = params.get(index)
+                    && candidates.iter().all(|m| {
+                        m.boxed_target.as_ref().and_then(|(p, _)| p.get(index)) == Some(param)
+                    }) {
+                    probe.checked_expr(arg, param)?;
+                    param.clone()
+                } else {
+                    probe.expr(arg)?
+                };
                 probe.code = Code::default();
                 let name = format!("<overload:{}>", probe.locals.len());
                 probe.declare(&name, &ty)?;
@@ -993,17 +1004,23 @@ impl<'a, 'p> Context<'a, 'p> {
                 }
             }
             if let Some(target) = target {
+                let boxed = conversions::wrapper(target).map(|(name, _)| Type::Object(name.into()));
                 for candidate in &mut candidates {
-                    if let Some((params, result)) = generics::from_target(
-                        self,
-                        candidate.owner,
-                        receiver_type.as_ref(),
-                        candidate,
-                        target,
-                        args,
-                    ) {
+                    let infer = |target| {
+                        generics::from_target(
+                            self,
+                            candidate.owner,
+                            receiver_type.as_ref(),
+                            candidate,
+                            target,
+                            args,
+                        )
+                    };
+                    if let Some((params, result)) = infer(target) {
                         candidate.params = params;
                         candidate.result = result;
+                    } else if let Some(boxed) = &boxed {
+                        candidate.boxed_target = infer(boxed);
                     }
                 }
             }
