@@ -1151,6 +1151,34 @@ pub(super) fn from_target(
     let pattern = ty(&mut &*result, &symbols)?;
     let mut values = HashMap::new();
     target_bindings(classes, &pattern, target, &mut values)?;
+    if values.values().any(|b| b.exact.is_none()) {
+        let mut rest = inputs;
+        for arg in args {
+            let Some(Type::Parameterized(owner, patterns)) = ty(&mut rest, &symbols) else {
+                continue;
+            };
+            if !matches!(
+                arg,
+                Expr::Name(_) | Expr::Field(..) | Expr::ReferenceCast(..) | Expr::Index(..)
+            ) {
+                continue;
+            }
+            let Ok(actual) = ctx.type_probe(&mut Pool::default()).expr(arg) else {
+                continue;
+            };
+            let actual = capture_conversion(classes, actual, arg);
+            if let Some(Type::Parameterized(_, types)) = as_super(classes, &actual, &owner).ok()? {
+                for (pattern, t) in patterns.iter().zip(types) {
+                    if let Type::Variable(marker, _) = pattern
+                        && let Some(bounds) =
+                            marker.strip_prefix('#').and_then(|n| values.get_mut(n))
+                    {
+                        bounds.constrain(&t)?;
+                    }
+                }
+            }
+        }
+    }
     for (name, _) in &parameters {
         if let Some(value) = values.remove(*name) {
             vars.insert(name, value.resolve(classes)?);

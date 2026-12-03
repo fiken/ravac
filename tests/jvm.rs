@@ -6488,6 +6488,31 @@ fn branching_arguments_preserve_the_collectors_wildcard_capture() {
 }
 
 #[test]
+fn wildcard_result_bounds_accept_captures_from_call_arguments() {
+    let source = r#"package demo;
+        import java.util.*;
+        import java.util.function.Predicate;
+        class Main {
+            static <A> List<A> filter(Iterable<A> items, Predicate<A> predicate) {
+                List<A> result = new ArrayList<>();
+                for (A item : items) if (predicate.test(item)) result.add(item);
+                return result;
+            }
+            static List<? extends Number> positive(List<? extends Number> items) {
+                return filter(items, item -> item.intValue() > 0);
+            }
+            static List<? super String> present(List<? super String> items) {
+                return filter(items, item -> item != null);
+            }
+            public static void main(String[] args) {
+                System.out.println(positive(List.of(-1, 4)));
+                System.out.println(present(List.of("x")));
+            }
+        }"#;
+    assert_eq!(compare_program("wildcard-filter", source), b"[4]\n[x]\n");
+}
+
+#[test]
 fn explicit_lambda_parameters_bind_inherited_wildcard_targets() {
     let source = r#"package demo;
         import java.util.*;
