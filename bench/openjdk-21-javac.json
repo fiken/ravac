@@ -2,24 +2,23 @@
   "jtreg_sha256": "3067b5c4732e494675a086e510aefb7e7cc5c176c9bc2d3db863f75ceb0c0a0d",
   "openjdk_revision": "890adb6410dab4606a4f26a942aed02fb2f55387",
   "outcomes": {
-    "Error": 639,
-    "Failed": 1523,
-    "Passed": 1594
+    "Error": 637,
+    "Failed": 1494,
+    "Passed": 1625
   },
-  "ravac_sha256": "dda5468cdf7e7980cb2a7a8d6719e9d7c34943a9fcc9f9562d266cee8af8fd2d",
+  "ravac_sha256": "25474f47cbed93001e30ceb88b9ed5bc52ce1ce248b287cf0585c12b5d138b8c",
   "reasons": {
     "Compilation failed": 517,
-    "Compilation failed as expected": 26,
+    "Compilation failed as expected": 56,
     "Compilation passed unexpectedly": 172,
-    "Compilation successful": 575,
+    "Compilation successful": 576,
     "Execution failed": 61,
     "Execution failed as expected": 2,
     "Execution successful": 991,
-    "Output does not match reference file": 773,
+    "Output does not match reference file": 744,
     "Test ignored": 9,
     "command line error (exit code 2)": 625,
-    "compiler crashed (exit code 4)": 1,
-    "test was interrupted! (timeout?)": 4
+    "test was interrupted! (timeout?)": 3
   },
   "tests": 3756
 }
