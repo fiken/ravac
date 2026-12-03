@@ -127,7 +127,11 @@ impl Parser<'_> {
                 if !interface {
                     parents.rotate_left(1);
                 }
-                self.checks.intersections.push((offset, parents));
+                self.checks.intersections.push((
+                    offset,
+                    parents,
+                    self.package.trim_end_matches('/').into(),
+                ));
             }
             self.type_variables.insert(name, Type::from_bounds(bounds));
             if self.take(">") {

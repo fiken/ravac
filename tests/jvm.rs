@@ -2765,6 +2765,86 @@ fn erased_method_clashes_match_javac_for_source_and_binary_interfaces() {
 }
 
 #[test]
+fn inherited_return_conflicts_match_javac_for_source_and_binary_bounds() {
+    let w = Workspace::new("inherited-returns");
+    fs::write(
+        w.0.join("Parent.java"),
+        "public interface Parent<T> { T get(); }",
+    )
+    .unwrap();
+    fs::write(
+        w.0.join("Bad.java"),
+        r#"interface Other<T> { T get(); }
+interface Bad extends Parent<Integer>, Other<String> {}
+class Bounds<T extends Parent<?> & Other<?>> {}
+interface First { default int value() { return 1; } }
+interface Second { int value(); }
+abstract class Missing implements First, Second {}"#,
+    )
+    .unwrap();
+    fs::create_dir(w.0.join("lib")).unwrap();
+    success(
+        jdk("javac")
+            .current_dir(&w.0)
+            .args(["--release", "21", "-d", "lib", "Parent.java"]),
+    );
+    for inputs in [
+        vec!["Bad.java", "Parent.java"],
+        vec!["-cp", "lib", "Bad.java"],
+    ] {
+        let run = |mut cc: Command| {
+            let result = cc
+                .current_dir(&w.0)
+                .args(["-XDrawDiagnostics", "-d", "."])
+                .args(&inputs)
+                .output()
+                .unwrap();
+            assert_eq!(result.status.code(), Some(1));
+            String::from_utf8(result.stderr).unwrap()
+        };
+        let expected = run(jdk("javac"));
+        assert_eq!(
+            expected.matches("compiler.err.types.incompatible").count(),
+            3
+        );
+        assert_eq!(run(Command::new(env!("CARGO_BIN_EXE_ravac"))), expected);
+    }
+}
+
+#[test]
+fn covariant_returns_and_overridden_defaults_dispatch_on_jvm() {
+    let source = r#"package demo;
+        interface A { CharSequence get(); }
+        interface B { java.io.Serializable get(); }
+        interface C { String get(); }
+        interface Both extends A, B, C {}
+        interface One { default int count() { return 1; } }
+        interface Two { default int count() { return 2; } }
+        interface Copy { <T> T copy(T value); }
+        interface Ordered { <X extends Comparable<X>> Comparable<X> order(X x); }
+        class Base { public int count() { return 42; } }
+        class Main extends Base implements Both, One, Two, Copy, Ordered {
+            public <Y> Y copy(Y y) { return y; }
+            public <V extends Comparable<V>> V order(V v) { return v; }
+            public String get() { return "ok"; }
+            public static void main(String[] args) {
+                Main m = new Main();
+                A a = m; B b = m; Two t = m;
+                System.out.println(a.get());
+                System.out.println(b.get());
+                System.out.println(t.count());
+                Copy copy = m; Ordered ordered = m;
+                System.out.println(copy.copy("copy"));
+                System.out.println(ordered.order("ordered"));
+            }
+        }"#;
+    assert_eq!(
+        compare_program("covariant-return-dispatch", source),
+        b"ok\nok\n42\ncopy\nordered\n"
+    );
+}
+
+#[test]
 fn renamed_type_parameters_and_package_boundaries_preserve_valid_overrides() {
     let w = Workspace::new("override-visibility");
     fs::write(

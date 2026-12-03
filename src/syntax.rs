@@ -1132,7 +1132,7 @@ fn tokens(source: &str) -> Result<Vec<(usize, &str)>> {
 #[derive(Default)]
 pub struct SourceChecks {
     pub duplicate_methods: Vec<(String, usize, usize)>,
-    pub intersections: Vec<(usize, Vec<Type>)>,
+    pub intersections: Vec<(usize, Vec<Type>, String)>,
     pub annotations: Vec<crate::annotation::UseSite>,
     pub variables: Vec<AnnotatedVariable>,
 }

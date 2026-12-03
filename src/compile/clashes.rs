@@ -1,9 +1,13 @@
+mod returns;
 use super::*;
 use crate::diagnostics::print_types;
 use crate::signature::{formals, ty};
+pub(super) use returns::missing_method;
+use returns::{Inheritance, declared_return, override_error};
 use std::cell::OnceCell;
 
 struct Signature {
+    result: Type,
     params: Vec<Type>,
     bounds: Vec<Vec<Type>>,
     names: Vec<String>,
@@ -30,7 +34,10 @@ impl Signature {
                     .all(|(a, b)| same_type(a, &b.erased()))
     }
     fn params_text(&self, classes: &Classes<'_>) -> String {
-        let mut text = print_types(classes, &self.params);
+        self.types_text(classes, &self.params)
+    }
+    fn types_text(&self, classes: &Classes<'_>, types: &[Type]) -> String {
+        let mut text = print_types(classes, types);
         for (i, name) in self.names.iter().enumerate() {
             text = text.replace(&format!("#M{i}#"), name);
         }
@@ -86,7 +93,15 @@ struct Member<'a> {
     signature: OnceCell<Option<Signature>>,
 }
 
-impl Member<'_> {
+impl<'a> Member<'a> {
+    fn new(owner: &'a Class, method: &'a Method) -> Self {
+        Self {
+            owner,
+            method,
+            signature: OnceCell::new(),
+        }
+    }
+
     fn name(&self, classes: &Classes<'_>) -> String {
         if self.method.name == "<init>" {
             classes
@@ -113,6 +128,11 @@ impl Member<'_> {
     }
     fn adapt(&self, classes: &Classes<'_>, receiver: &Type) -> Option<Signature> {
         let plain = |erase: bool| Signature {
+            result: if erase {
+                self.method.ret.erased()
+            } else {
+                self.method.ret.clone()
+            },
             params: self
                 .method
                 .params
@@ -159,6 +179,11 @@ impl Member<'_> {
                     .collect::<Option<Vec<_>>>()?,
             );
         }
+        for ((name, _), limits) in parameters.iter().zip(&bounds) {
+            if let Some(Type::Variable(_, bound)) = vars.get_mut(*name) {
+                **bound = Type::from_bounds(limits.clone());
+            }
+        }
         let mut rest = rest.strip_prefix('(')?;
         let mut params = vec![];
         while !rest.starts_with(')') {
@@ -168,10 +193,30 @@ impl Member<'_> {
             return None;
         }
         Some(Signature {
+            result: ty(&mut &rest[1..], &vars)?,
             params,
             bounds,
             names,
         })
+    }
+}
+
+pub(super) fn adapted_return(
+    classes: &Classes<'_>,
+    receiver: &Type,
+    class: &Class,
+    method: &Method,
+    owner: &Class,
+    prior: &Method,
+) -> bool {
+    let current = Member::new(class, method);
+    let inherited = Member::new(owner, prior);
+    match (
+        current.signature(classes, receiver),
+        inherited.signature(classes, receiver),
+    ) {
+        (Some(a), Some(b)) => a.subsignature(b) && returns::can_return(classes, a, b),
+        _ => false,
     }
 }
 
@@ -370,32 +415,119 @@ fn inherited_clash(
     None
 }
 
+#[derive(Default)]
+struct Groups<'a> {
+    members: Vec<Vec<Member<'a>>>,
+    indices: HashMap<(&'a str, usize), usize>,
+}
+
+impl<'a> Groups<'a> {
+    fn insert(&mut self, owner: &'a Class, method: &'a Method, allow_new: bool) {
+        let key = (method.name.as_str(), method.params.len());
+        let index = match self.indices.entry(key) {
+            std::collections::hash_map::Entry::Occupied(e) => *e.get(),
+            std::collections::hash_map::Entry::Vacant(e) if allow_new => {
+                self.members.push(vec![]);
+                *e.insert(self.members.len() - 1)
+            }
+            _ => return,
+        };
+        self.members[index].push(Member::new(owner, method));
+    }
+}
+
+pub(crate) fn bound_conflict(
+    classes: &Classes<'_>,
+    bounds: &[Type],
+    package: &str,
+    raw: bool,
+) -> Result<Option<String>> {
+    let mut roots = vec![];
+    let mut types = vec![];
+    let mut pending = vec![];
+    let mut has_class = false;
+    for bound in bounds {
+        let Some(name) = bound.class_name() else {
+            return Ok(None);
+        };
+        let Some(owner) = classes.find(&name)? else {
+            return Ok(None);
+        };
+        let actual =
+            generics::capture_at(classes, bound.clone(), std::ptr::from_ref(bound) as usize);
+        roots.push(owner.name.clone());
+        if owner.flags & INTERFACE == 0 {
+            types.insert(0, actual);
+            has_class = true;
+        } else {
+            types.push(actual);
+        }
+        pending.push(owner);
+    }
+    if !has_class {
+        types.insert(0, Type::Object("java/lang/Object".into()));
+    }
+    pending.reverse();
+    let mut seen = HashSet::new();
+    let mut groups = Groups::default();
+    while let Some(owner) = pending.pop() {
+        if !seen.insert(&owner.name) {
+            continue;
+        }
+        for method in &owner.methods {
+            if method.flags & (STATIC | PRIVATE | 0x0040 | 0x1000) == 0
+                && !method.name.starts_with('<')
+                && (method.flags & (PUBLIC | PROTECTED) != 0
+                    || owner.name.rsplit_once('/').map_or("", |(p, _)| p) == package)
+            {
+                groups.insert(owner, method, true);
+            }
+        }
+        for parent in owner.interfaces.iter().rev().chain(&owner.parent) {
+            if let Some(parent) = classes.find(parent)? {
+                pending.push(parent)
+            }
+        }
+    }
+    let receiver = Type::Intersection(types);
+    let inheritance = Inheritance {
+        classes,
+        receiver: &receiver,
+        roots: &roots,
+        class: None,
+        raw,
+    };
+    Ok(groups.members.iter().filter(|g| g.len() > 1).find_map(|g| {
+        inheritance
+            .returns(g, 0)
+            .or_else(|| inheritance.defaults(g))
+    }))
+}
+
 pub(super) fn check(
     class: &Class,
     inherited: &[&Class],
     classes: &Classes<'_>,
     raw: bool,
 ) -> Result<Vec<(usize, String)>> {
-    if class
-        .methods
+    let mut groups = Groups::default();
+    let receiver = generics::instance_type(classes, class)?;
+    let mut errors = vec![];
+    let branches: Vec<_> = class
+        .parent
         .iter()
-        .chain(inherited.iter().flat_map(|owner| &owner.methods))
-        .all(|m| {
-            m.binary_signature
+        .filter(|p| p.as_str() != "java/lang/Object")
+        .chain(&class.interfaces)
+        .cloned()
+        .collect();
+    let multiple_parents = branches.len() > 1;
+    let compare_inherited = multiple_parents
+        || inherited.iter().any(|owner| {
+            owner
+                .signature
                 .as_deref()
-                .is_none_or(|s| s.starts_with("()") || m.name.starts_with('<'))
-        })
-    {
-        return Ok(vec![]);
-    }
-    let mut groups: Vec<Vec<Member<'_>>> = vec![];
-    let mut indices = HashMap::new();
-    let multiple_parents = class.interfaces.len() > 1
-        || (!class.interfaces.is_empty()
-            && class
-                .parent
-                .as_deref()
-                .is_some_and(|p| p != "java/lang/Object"));
+                .is_some_and(|s| s.starts_with('<'))
+        });
     let mut package_visible = true;
     let package = class.name.rsplit_once('/').map(|p| p.0);
     for owner in
@@ -411,31 +543,43 @@ pub(super) fn check(
                     method.source_span.is_none()
                 } else {
                     method.name.starts_with('<')
-                        || (!package_visible && method.flags & (PUBLIC | PROTECTED) == 0)
                         || !hierarchy::method_in_scope(method, owner, class)
                 }
             {
                 continue;
             }
-            let key = (method.name.as_str(), method.params.len());
-            if !declared && !multiple_parents && !indices.contains_key(&key) {
+            if !declared && !package_visible && method.flags & (PUBLIC | PROTECTED) == 0 {
+                let ancestor = [Member::new(owner, method)];
+                if let Some(index) = groups
+                    .indices
+                    .get(&(method.name.as_str(), method.params.len()))
+                {
+                    for m in groups.members[*index]
+                        .iter()
+                        .take_while(|m| m.owner.name == class.name)
+                    {
+                        if let Some(prior) = declared_return(classes, &receiver, m, &ancestor) {
+                            errors.push((
+                                m.method.source_span.unwrap().name,
+                                override_error(classes, &receiver, m, prior, raw),
+                            ));
+                        }
+                    }
+                }
                 continue;
             }
-            let index = indices.entry(key).or_insert_with(|| {
-                groups.push(vec![]);
-                groups.len() - 1
-            });
-            groups[*index].push(Member {
-                owner,
-                method,
-                signature: OnceCell::new(),
-            });
+            groups.insert(owner, method, declared || compare_inherited);
         }
     }
-    let receiver = generics::instance_type(classes, class)?;
-    let mut errors = vec![];
-    for group in groups.iter().filter(|g| g.len() > 1) {
-        let before = errors.len();
+    let inheritance = Inheritance {
+        classes,
+        receiver: &receiver,
+        roots: &branches,
+        class: Some(class),
+        raw,
+    };
+    for group in groups.members.iter().filter(|g| g.len() > 1) {
+        let mut name_clash = false;
         let n = group
             .iter()
             .take_while(|m| m.owner.name == class.name)
@@ -444,12 +588,32 @@ pub(super) fn check(
             let site = m.method.source_span.unwrap().name;
             if let Some(message) = declared_clash(classes, &receiver, m, &group[n..], raw) {
                 errors.push((site, message));
+                name_clash = true;
+            } else if let Some(prior) = declared_return(classes, &receiver, m, &group[n..]) {
+                if class.flags & (ABSTRACT | INTERFACE) == 0
+                    && prior.method.flags & ABSTRACT != 0
+                    && let Some(sites) = &class.hierarchy_sites
+                    && !errors.iter().any(|(pos, _)| *pos == sites.declaration)
+                {
+                    errors.push((
+                        sites.declaration,
+                        missing_method(classes, class, prior.owner, prior.method, raw),
+                    ));
+                }
+                errors.push((site, override_error(classes, &receiver, m, prior, raw)));
             }
         }
-        if errors.len() == before
+        if !name_clash
             && let Some(sites) = &class.hierarchy_sites
-            && multiple_parents
-            && let Some(message) = inherited_clash(classes, &receiver, class, group, n, raw)
+            && compare_inherited
+            && let Some(message) = inheritance
+                .returns(group, n)
+                .or_else(|| {
+                    multiple_parents
+                        .then(|| inherited_clash(classes, &receiver, class, group, n, raw))
+                        .flatten()
+                })
+                .or_else(|| inheritance.defaults(group))
         {
             errors.push((sites.declaration, message));
         }

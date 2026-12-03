@@ -11,15 +11,19 @@ fn bind_formals<'a>(vars: &mut Bindings<'a>, parameters: &[(&'a str, Vec<&str>)]
     );
 }
 
-pub(super) fn capture_conversion(classes: &Classes<'_>, mut actual: Type, expr: &Expr) -> Type {
-    capture_arguments(classes, &mut actual, expr, None);
+pub(super) fn capture_conversion(classes: &Classes<'_>, actual: Type, expr: &Expr) -> Type {
+    capture_at(classes, actual, std::ptr::from_ref(expr) as usize)
+}
+
+pub(super) fn capture_at(classes: &Classes<'_>, mut actual: Type, site: usize) -> Type {
+    capture_arguments(classes, &mut actual, site, None);
     actual
 }
 
 fn capture_arguments(
     classes: &Classes<'_>,
     actual: &mut Type,
-    expr: &Expr,
+    site: usize,
     enclosing: Option<&Type>,
 ) {
     if let Type::Capture(c) = actual
@@ -28,12 +32,12 @@ fn capture_arguments(
             .iter()
             .any(|t| matches!(t, Type::Wildcard | Type::Extends(_) | Type::Super(_)))
     {
-        capture_arguments(classes, &mut c.upper, expr, None);
+        capture_arguments(classes, &mut c.upper, site, None);
         return;
     }
     if let Type::Member(outer, inner) = actual {
-        capture_arguments(classes, outer, expr, None);
-        capture_arguments(classes, inner, expr, Some(outer));
+        capture_arguments(classes, outer, site, None);
+        capture_arguments(classes, inner, site, Some(outer));
         return;
     }
     let Type::Parameterized(name, args) = actual else {
@@ -70,7 +74,7 @@ fn capture_arguments(
             dependent.push((index, bounds));
         }
         *arg = Type::Capture(Box::new(CapturedType {
-            site: std::ptr::from_ref(expr) as usize,
+            site,
             owner: name.clone(),
             index,
             wildcard: arg.clone(),

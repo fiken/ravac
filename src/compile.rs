@@ -1,7 +1,7 @@
 mod anonymous;
 mod calls;
 mod clashes;
-pub(crate) use clashes::duplicate as duplicate_method;
+pub(crate) use clashes::{bound_conflict, duplicate as duplicate_method};
 mod conversions;
 mod enums;
 mod generics;
@@ -394,17 +394,30 @@ pub fn compile(
             .constructor
             .get_or_init(|| anonymous.make_constructor(class.methods[index].flags));
         let mut context = Context::new(class, classes, ctor, &mut pool);
-        context.diagnostics = diagnostics;
+        context.diagnostics = diagnostics.as_deref_mut();
         methods[index] = context.compile_method(&mut delegates)?;
     }
-    hierarchy::check_implementations(
+    if let hierarchy::Implementations::Missing(owner, method) = hierarchy::check_implementations(
         class,
         &supers,
         &interfaces,
         &mut bridges,
         classes,
         &mut pool,
-    )?;
+    )? {
+        if let (Some(sites), Some(errors)) = (&class.hierarchy_sites, diagnostics) {
+            errors.push(BodyDiagnostic {
+                offset: sites.declaration,
+                kind: BodyError::MethodDeclaration(clashes::missing_method(
+                    classes, class, owner, method, true,
+                )),
+            });
+            return Ok(None);
+        }
+        return Err(clashes::missing_method(
+            classes, class, owner, method, false,
+        ));
+    }
     for start in delegates.keys() {
         let mut seen = HashSet::new();
         let mut next = start;

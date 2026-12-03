@@ -338,7 +338,7 @@ pub(crate) fn resolve_enum_modifiers(units: &[Class], classes: &Classes<'_>) -> 
         for method in &class.methods {
             overrides(class, method, &inherited, classes, &mut pool, &mut bridges)?;
         }
-        let flags = check_implementations(
+        let outcome = check_implementations(
             class,
             &supers,
             &interfaces,
@@ -346,6 +346,14 @@ pub(crate) fn resolve_enum_modifiers(units: &[Class], classes: &Classes<'_>) -> 
             classes,
             &mut pool,
         )?;
+        let flags = match outcome {
+            Implementations::Complete(flags) => flags,
+            Implementations::Missing(owner, method) => {
+                return Err(clashes::missing_method(
+                    classes, class, owner, method, false,
+                ));
+            }
+        };
         if let Some(sites) = &class.hierarchy_sites {
             sites.implicit_enum_abstract.set(flags & ABSTRACT != 0);
         }
@@ -353,17 +361,22 @@ pub(crate) fn resolve_enum_modifiers(units: &[Class], classes: &Classes<'_>) -> 
     Ok(())
 }
 
-pub(super) fn check_implementations(
+pub(super) enum Implementations<'a> {
+    Complete(u16),
+    Missing(&'a Class, &'a Method),
+}
+
+pub(super) fn check_implementations<'a>(
     class: &Class,
-    supers: &[&Class],
-    interfaces: &[&Class],
+    supers: &[&'a Class],
+    interfaces: &[&'a Class],
     bridges: &mut HashSet<(String, String)>,
     classes: &Classes<'_>,
     pool: &mut Pool,
-) -> Result<u16> {
+) -> Result<Implementations<'a>> {
     let mut flags = class.flags;
     if class.flags & INTERFACE != 0 {
-        return Ok(flags);
+        return Ok(Implementations::Complete(flags));
     }
     let object = classes.find("java/lang/Object")?;
     for owner in supers.iter().chain(interfaces) {
@@ -415,14 +428,11 @@ pub(super) fn check_implementations(
             {
                 flags |= ABSTRACT;
             } else if flags & ABSTRACT == 0 {
-                return Err(format!(
-                    "{} must implement {}.{}{}",
-                    class.name, owner.name, required.name, signature
-                ));
+                return Ok(Implementations::Missing(owner, required));
             }
         }
     }
-    Ok(flags)
+    Ok(Implementations::Complete(flags))
 }
 
 fn inherited_default(
@@ -583,7 +593,9 @@ pub(super) fn overrides(
             if prior.flags & FINAL != 0 {
                 return Err(format!("cannot override final method {}", prior.name));
             }
-            if !return_substitutable(classes, &method.ret, &ret)? {
+            if !return_substitutable(classes, &method.ret, &ret)?
+                && !clashes::adapted_return(classes, &receiver, class, method, owner, prior)
+            {
                 return Err(format!(
                     "incompatible override return type for {}",
                     method.name

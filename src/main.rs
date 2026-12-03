@@ -334,7 +334,7 @@ fn compile_sources(
     let mut origins = vec![];
     let mut errors = Vec::new();
     let mut diagnostics = Vec::new();
-    let mut report = |file: usize, offset, msg: String| {
+    let located = |file: usize, offset, msg: String| {
         let path = &inputs[file];
         let (line, column) = texts[file].position(offset);
         let path = if draw_diagnostics {
@@ -342,12 +342,13 @@ fn compile_sources(
         } else {
             path
         };
-        diagnostics.push((
+        (
             file,
             offset,
             format!("{}:{line}:{column}: {msg}", path.display()),
-        ));
+        )
     };
+    let mut report = |file, offset, msg| diagnostics.push(located(file, offset, msg));
     let index_local = |class: &Class| libraries.index_local_parents(class);
     let mut source_checks = Vec::with_capacity(sources.len());
     for (i, source) in sources.into_iter().enumerate() {
@@ -418,6 +419,7 @@ fn compile_sources(
         }
     }
     compile::check_inheritance(&units, &origins, &classes, draw_diagnostics, &mut report)?;
+    let mut bound_errors = vec![];
     let sites = annotation::declaration_sites(&units, &origins, &source_checks);
     for (file, checks) in source_checks.iter().enumerate() {
         annotation::check_uses(
@@ -427,7 +429,11 @@ fn compile_sources(
             draw_diagnostics,
             |offset, msg| report(file, offset, msg),
         )?;
-        for (offset, bounds) in &checks.intersections {
+        for (offset, bounds, package) in &checks.intersections {
+            if let Some(msg) = compile::bound_conflict(&classes, bounds, package, draw_diagnostics)?
+            {
+                bound_errors.push(located(file, *offset, msg));
+            }
             compile::check_interface_bounds(&classes, bounds, draw_diagnostics, |msg| {
                 report(file, *offset, msg)
             })?;
@@ -462,6 +468,8 @@ fn compile_sources(
         lint.warning_count += report.warnings.len();
         return Ok(print_diagnostics(&diagnostics, &errors, &report.warnings));
     }
+    let has_bound_errors = !bound_errors.is_empty();
+    diagnostics.append(&mut bound_errors);
     compile::resolve_constants(&units, &classes)?;
     compile::resolve_enum_modifiers(&units, &classes)?;
     let mut files = vec![];
@@ -505,6 +513,8 @@ fn compile_sources(
     let has_located_errors = !diagnostics.is_empty();
     if count > 0 {
         diagnostics.extend(report.warnings);
+    }
+    if count > 0 || has_bound_errors {
         diagnostics.sort_by_key(|(file, offset, _)| (*file, *offset));
     }
     for (_, _, message) in diagnostics {
