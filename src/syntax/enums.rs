@@ -71,7 +71,7 @@ pub(super) fn lower(
                 return Err("enum constructors must be private".into());
             }
             m.flags = PRIVATE | (m.flags & VARARGS);
-            if let Some(Stmt::This(args)) = m.body.first_mut() {
+            if let Some(Stmt::This(args)) = m.body.iter_mut().find(|s| matches!(s, Stmt::This(_))) {
                 args.splice(
                     0..0,
                     [Expr::Name("<name>".into()), Expr::Name("<ordinal>".into())],

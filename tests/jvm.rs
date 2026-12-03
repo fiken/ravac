@@ -3827,3 +3827,97 @@ fn short_circuit_patterns_follow_the_evaluated_branch() {
         }
     }
 }
+
+#[test]
+fn flexible_constructor_bodies_keep_locals_and_uninitialized_this() {
+    let w = Workspace::new("constructor-prologue");
+    let file = w.0.join("Main.java");
+    let source = r#"package demo;
+        class Parent {
+            Parent(int ignored) { report(); }
+            void report() {}
+        }
+        class Child extends Parent {
+            final long early;
+            int value;
+            int derived = earlyValue() > 0 ? 8 : 9;
+            long earlyValue() { return early; }
+            void report() { System.out.println(early); }
+            Child(String text) {
+                int n;
+                try { n = Integer.parseInt(text); }
+                catch (NumberFormatException e) { throw new IllegalArgumentException("invalid"); }
+                if (n < 0) throw new IllegalArgumentException("negative");
+                this.early = n == 0 ? 10L : n;
+                super(n);
+                value = n + derived;
+            }
+            Child(int n) {
+                String text = String.valueOf(n);
+                this(text);
+                value += text.length();
+            }
+        }
+        enum Number { ONE; final int n;
+            Number() { int one = 1; this(one); }
+            Number(int n) { this.n = n; }
+        }
+        class Main {
+            public static void main(String[] args) {
+                System.out.println(new Child(23).value);
+                System.out.println(new Child("0").value);
+                try { new Child("x"); } catch (IllegalArgumentException e) { System.out.println(e.getMessage()); }
+                System.out.println(Number.ONE.n);
+            }
+        }"#;
+    fs::write(&file, source).unwrap();
+    let ours = w.0.join("ours");
+    success(
+        Command::new(env!("CARGO_BIN_EXE_ravac"))
+            .arg("-d")
+            .arg(&ours)
+            .arg(&file),
+    );
+    let output = execute(&ours).stdout;
+    assert_eq!(output, b"23\n33\n10\n8\ninvalid\n1\n");
+
+    let version = success(jdk("javac").arg("-version"));
+    let major: u32 = std::str::from_utf8(&version.stdout)
+        .unwrap()
+        .trim_start_matches("javac ")
+        .split(['.', '-', ' ', '\n'])
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    if major >= 25 {
+        let reference = w.0.join("reference");
+        fs::create_dir(&reference).unwrap();
+        success(
+            jdk("javac")
+                .args(["--release", "25", "-d"])
+                .arg(&reference)
+                .arg(&file),
+        );
+        assert_eq!(output, execute(&reference).stdout);
+    }
+    for body in [
+        "int n; Main() { int a = n; super(); }",
+        "int n = 1; Main() { n = 2; super(); }",
+        "int n; Main() { this.n++; super(); }",
+        "Main() { if (System.nanoTime() == 0) return; super(); }",
+        "Main() { super(); super(); }",
+        "final int n; Main() { n=1; this(2); } Main(int v) { n=v; }",
+        "Main() { int n = 1; this(); }",
+    ] {
+        fs::write(&file, format!("class Main {{ {body} }}")).unwrap();
+        let mut compilers = vec![Command::new(env!("CARGO_BIN_EXE_ravac"))];
+        if major >= 25 {
+            compilers.push(jdk("javac"));
+        }
+        for mut compiler in compilers {
+            let out = compiler.arg("-d").arg(&ours).arg(&file).output().unwrap();
+            assert!(!out.status.success(), "{body}");
+        }
+    }
+}

@@ -175,12 +175,7 @@ impl Context<'_, '_> {
         self.code.op(0x59, 1);
         self.code
             .indexed(0xb7, self.pool.method(BUILDER, "<init>", "()V"), -1);
-        if first.width() == 2 {
-            self.code.op(0x5b, 1);
-            self.code.op(0x57, -1);
-        } else {
-            self.code.op(0x5f, 0);
-        }
+        self.code.move_receiver_below(first);
         self.append_string(first)
     }
 

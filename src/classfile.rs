@@ -288,6 +288,14 @@ impl Code {
         self.op(opcode, delta);
         u2(&mut self.bytes, index);
     }
+    pub fn move_receiver_below(&mut self, value: &Type) {
+        if value.width() == 2 {
+            self.op(0x5b, 1);
+            self.op(0x57, -1);
+        } else {
+            self.op(0x5f, 0);
+        }
+    }
     pub fn array_load(&mut self, element: &Type) {
         self.op(
             match element {

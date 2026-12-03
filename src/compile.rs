@@ -352,6 +352,7 @@ impl<'a, 'p> Context<'a, 'p> {
         if method.flags & ABSTRACT != 0 {
             return Ok(None);
         }
+        let parameter_scope = self.locals.len();
         let mut body = method.body.as_slice();
         if method.name == "<init>" {
             if let Some(anon) = &self.class.anonymous
@@ -370,8 +371,24 @@ impl<'a, 'p> Context<'a, 'p> {
                 }
             }
             let parent = self.class.parent.as_deref().unwrap();
+            if let Some(index) = body
+                .iter()
+                .position(|s| matches!(s, Stmt::This(_) | Stmt::Super(_)))
+            {
+                let (prologue, invocation) = body.split_at(index);
+                self.before_super = true;
+                for stmt in prologue {
+                    if !self.statement(stmt)? {
+                        return Err("unreachable constructor invocation".into());
+                    }
+                }
+                body = invocation;
+            }
             let delegating = matches!(body.first(), Some(Stmt::This(_)));
             if self.class.flags & ENUM != 0 && !delegating {
+                if matches!(body.first(), Some(Stmt::Super(_))) {
+                    return Err("explicit super(...) in an enum constructor".into());
+                }
                 self.load_this()?;
                 self.code.local(0x19, 1, 1)?;
                 self.code.local(0x15, 2, 1)?;
@@ -430,30 +447,36 @@ impl<'a, 'p> Context<'a, 'p> {
             if delegating {
                 for f in &self.class.fields {
                     if self.initializes_final(f) {
+                        if self.finals.possible.contains(&f.name) {
+                            return Err(format!(
+                                "cannot assign final field '{}' before this(...)",
+                                f.name
+                            ));
+                        }
                         self.finals.record(&f.name);
                     }
                 }
-            } else {
-                let parameters = self.locals.split_off(1);
+            } else if self.class.fields.iter().any(|f| f.initializer.is_some()) {
+                let names: Vec<_> = self.locals[1..]
+                    .iter_mut()
+                    .map(|(name, _)| std::mem::replace(name, "<constructor local>".into()))
+                    .collect();
                 for field in &self.class.fields {
                     if let Some(init) = &field.initializer {
                         self.initializing_field = Some(field);
                         self.checked_assignment(init, &field.ty)?;
                         self.initializing_field = None;
                         self.load_this()?;
-                        if field.ty.width() == 2 {
-                            self.code.op(0x5b, 1);
-                            self.code.op(0x57, -1);
-                        } else {
-                            self.code.op(0x5f, 0);
-                        }
+                        self.code.move_receiver_below(&field.ty);
                         let index =
                             self.pool
                                 .field(&self.class.name, &field.name, &field.ty.descriptor());
                         self.code.indexed(0xb5, index, -field.ty.width() - 1);
                     }
                 }
-                self.locals.extend(parameters);
+                for ((name, _), original) in self.locals[1..].iter_mut().zip(names) {
+                    *name = original;
+                }
             }
         }
         if self.block(body)? {
@@ -463,6 +486,7 @@ impl<'a, 'p> Context<'a, 'p> {
             self.check_finals()?;
             self.code.op(0xb1, 0);
         }
+        self.close_local_annotations(parameter_scope)?;
         Ok(Some(self.code))
     }
     fn check_finals(&self) -> Result<()> {
@@ -907,12 +931,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     .push(("<println receiver>".into(), stream.clone()));
                 let result = self.expr(arg)?;
                 self.code.load(slot, &stream)?;
-                if result.width() == 2 {
-                    self.code.op(0x5b, 1);
-                    self.code.op(0x57, -1);
-                } else {
-                    self.code.op(0x5f, 0);
-                }
+                self.code.move_receiver_below(&result);
                 self.locals.pop();
                 result
             } else {
@@ -1609,7 +1628,27 @@ impl<'a, 'p> Context<'a, 'p> {
             Expr::Field(receiver, name) => (Some(receiver.as_ref()), name),
             _ => return Err("expected local or field on left side of assignment".into()),
         };
-        let (index, field, owner, value_type) = self.field_access(receiver, name)?.writable()?;
+        let early_field = if self.before_super && matches!(receiver, None | Some(Expr::This)) {
+            self.class
+                .fields
+                .iter()
+                .find(|f| f.name == *name && f.flags & STATIC == 0)
+        } else {
+            None
+        };
+        let (index, field, owner, value_type) = if let Some(field) = early_field {
+            if field.initializer.is_some() {
+                return Err(format!(
+                    "cannot assign initialized field '{name}' before constructor invocation"
+                ));
+            }
+            let index = self
+                .pool
+                .field(&self.class.name, name, &field.ty.descriptor());
+            (index, field, self.class, field.ty.clone())
+        } else {
+            self.field_access(receiver, name)?.writable()?
+        };
         if field.flags & FINAL != 0
             && !(self.initializes_final(field)
                 && !self.conditional
@@ -1620,18 +1659,17 @@ impl<'a, 'p> Context<'a, 'p> {
         {
             return Err(format!("cannot assign final field '{name}'"));
         }
-        if field.flags & STATIC == 0 && rhs.branches() {
+        if early_field.is_some() {
+            self.checked_assignment(rhs, &value_type)?;
+            self.code.op(0x2a, 1);
+            self.code.move_receiver_below(&field.ty);
+        } else if field.flags & STATIC == 0 && rhs.branches() {
             let ty = Type::Object(owner.name.clone());
             let slot = self.declare(&format!("<field receiver:{}>", self.locals.len()), &ty)?;
             self.code.store(slot, &ty)?;
             self.checked_assignment(rhs, &value_type)?;
             self.code.load(slot, &ty)?;
-            if field.ty.width() == 2 {
-                self.code.op(0x5b, 1);
-                self.code.op(0x57, -1);
-            } else {
-                self.code.op(0x5f, 0);
-            }
+            self.code.move_receiver_below(&field.ty);
             self.locals.pop();
         } else {
             self.checked_assignment(rhs, &value_type)?;
@@ -1888,6 +1926,7 @@ impl<'a, 'p> Context<'a, 'p> {
     }
     fn type_probe<'b>(&'b self, pool: &'b mut Pool) -> Context<'a, 'b> {
         let mut probe = Context::new(self.class, self.classes, self.method, pool);
+        probe.before_super = self.before_super;
         probe.locals.clone_from(&self.locals);
         probe.catches.clone_from(&self.catches);
         probe
@@ -2125,8 +2164,9 @@ impl<'a, 'p> Context<'a, 'p> {
             }
             Stmt::Synchronized(monitor, body) => return self.synchronized_block(monitor, body),
             Stmt::Try(body, catches) => return self.try_catch(body, catches),
-            Stmt::This(_) => return Err("this(...) must start a non-enum constructor".into()),
-            Stmt::Super(_) => return Err("super(...) must start a non-enum constructor".into()),
+            Stmt::This(_) | Stmt::Super(_) => {
+                return Err("unexpected constructor invocation".into());
+            }
             Stmt::EnumArray(backing, names) => {
                 self.init_enum_array(backing, names);
                 self.finals.record(backing);
@@ -2291,6 +2331,9 @@ impl<'a, 'p> Context<'a, 'p> {
                 }
             }
             Stmt::Return(value) => {
+                if self.before_super {
+                    return Err("return before constructor invocation".into());
+                }
                 if !self.yields.is_empty() {
                     return Err("return cannot exit a switch expression".into());
                 }
