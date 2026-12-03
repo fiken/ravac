@@ -3,7 +3,7 @@ use super::*;
 #[derive(Clone)]
 pub(super) struct Candidate<'a> {
     method: &'a Method,
-    pub(super) explicit: bool,
+    pub(super) fixed_parameters: bool,
     pub(super) inferred_exceptions: Option<Vec<String>>,
     pub(super) access_from: &'a Class,
     pub(super) owner: &'a Class,
@@ -115,12 +115,28 @@ impl<'a> Context<'a, '_> {
         name: &str,
         arity: usize,
     ) -> Result<Vec<Candidate<'a>>> {
-        let methods = self.lookup_candidates(owner, receiver, name, arity)?;
+        let mut methods = self.lookup_candidates(owner, receiver, name, arity)?;
         if methods.is_empty() {
             return Err(format!(
                 "no method '{}.{name}' with {arity} supported parameters",
                 owner.name
             ));
+        }
+        if name == "<init>"
+            && owner.signature.as_ref().is_some_and(|s| s.starts_with('<'))
+            && match receiver {
+                None => true,
+                Some(ty) => matches!(
+                    generics::as_super(self.classes, ty, &owner.name)?,
+                    Some(Type::Object(_))
+                ),
+            }
+        {
+            for method in &mut methods {
+                method.params = method.declared_params();
+                method.inferred_exceptions = None;
+                method.fixed_parameters = true;
+            }
         }
         Ok(methods)
     }
@@ -221,7 +237,7 @@ impl<'a> Context<'a, '_> {
                             method,
                         )
                         .and_then(|ts| generics::exception_names(&ts)),
-                        explicit: false,
+                        fixed_parameters: false,
                         access_from: self.class,
                         owner: declaring,
                         qualifier: owner,
@@ -401,7 +417,7 @@ impl<'a> Context<'a, '_> {
         let mut actual = vec![];
         let mut code = vec![];
         let capture = methods.iter().any(|m| {
-            !m.explicit
+            !m.fixed_parameters
                 && m.binary_signature
                     .as_ref()
                     .is_some_and(|s| s.starts_with('<'))
@@ -414,7 +430,7 @@ impl<'a> Context<'a, '_> {
             ) {
                 for method in methods.iter_mut() {
                     let param_index = index.min(method.params.len().saturating_sub(1));
-                    if !method.explicit
+                    if !method.fixed_parameters
                         && method
                             .params
                             .get(param_index)
@@ -481,7 +497,7 @@ impl<'a> Context<'a, '_> {
             {
                 let mut target = None;
                 for method in methods.iter() {
-                    let param = if !method.explicit && method.result == method.ret {
+                    let param = if !method.fixed_parameters && method.result == method.ret {
                         generics::argument_context(
                             self,
                             method,
@@ -514,7 +530,7 @@ impl<'a> Context<'a, '_> {
                         && m.flags & VARARGS != 0
                         && index >= fixed.len()
                         && matches!(element.as_ref(), Type::Parameterized(..))
-                        && (m.explicit
+                        && (m.fixed_parameters
                             || !m
                                 .binary_signature
                                 .as_ref()
@@ -548,7 +564,7 @@ impl<'a> Context<'a, '_> {
                         return Some(Type::Parameterized(owner.clone(), projected));
                     }
                     if matches!(param, Type::Parameterized(..))
-                        && (m.explicit || *param != m.method.params[index].1)
+                        && (m.fixed_parameters || *param != m.method.params[index].1)
                     {
                         return Some(param.clone());
                     }
@@ -681,7 +697,7 @@ impl<'a> Context<'a, '_> {
             {
                 method.params = params;
             }
-            if !method.explicit
+            if !method.fixed_parameters
                 && let Some(call) = generics::from_arguments(
                     self.classes,
                     method.owner,
@@ -743,7 +759,7 @@ impl<'a> Context<'a, '_> {
                 format!("ambiguous overload of '{}.{}'", owner.name, methods[0].name)
             })?;
             let mut unchecked_inference = false;
-            if !selected.explicit
+            if !selected.fixed_parameters
                 && selected
                     .binary_signature
                     .as_ref()

@@ -1060,7 +1060,7 @@ impl<'a, 'p> Context<'a, 'p> {
             m.flags & VARARGS == 0
                 && m.params == candidates[0].params
                 && m.boxed_target.is_none()
-                && (m.explicit
+                && (m.fixed_parameters
                     || !m
                         .binary_signature
                         .as_ref()

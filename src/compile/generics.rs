@@ -1413,7 +1413,7 @@ pub(super) fn explicit_arguments(
     }
     method.params = params;
     method.result = ret;
-    method.explicit = true;
+    method.fixed_parameters = true;
     Some(())
 }
 

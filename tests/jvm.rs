@@ -5589,6 +5589,48 @@ fn record_varargs_match_javac() {
 }
 
 #[test]
+fn raw_constructors_use_erased_parameter_types() {
+    let source = r#"package demo;
+        import java.util.*;
+        class Main {
+            static class Box<T extends Number> {
+                String kind;
+                Box(List<T> xs) { kind = "list" + xs.size(); }
+                <U extends CharSequence> Box(Set<U> xs) { kind = "set" + xs.size(); }
+            }
+            static class Child extends Box {
+                Child(List<?> values) { super(values); }
+            }
+            public static void main(String[] args) {
+                List<?> values = List.of("x", "y");
+                System.out.println(new Box(values).kind);
+                System.out.println(new Child(values).kind);
+                System.out.println(new Box(Set.of(1)) {}.kind);
+                System.out.println(new Box<>(List.of(3)).kind);
+            }
+        }"#;
+    assert_eq!(
+        compare_program("raw-constructors", source),
+        b"list2\nlist2\nset1\nlist1\n"
+    );
+    let w = Workspace::new("parameterized-constructor");
+    let file = w.0.join("Bad.java");
+    fs::write(&file, "import java.util.*; class Bad<T> { Bad(List<T> xs) {} static Object fail(List<?> xs) { return new Bad<String>(xs); } }").unwrap();
+    for mut compiler in [jdk("javac"), Command::new(env!("CARGO_BIN_EXE_ravac"))] {
+        assert!(
+            !compiler
+                .arg("-d")
+                .arg(&w.0)
+                .arg(&file)
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+    }
+}
+
+#[test]
 fn raw_supertypes_allow_unchecked_conversions() {
     let source = r#"package demo;
         import java.util.*;
