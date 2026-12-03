@@ -1044,6 +1044,7 @@ pub(super) fn from_target(
     for (name, bounds) in &unresolved {
         vars.insert(name, inference_variable(name, bounds, &vars));
     }
+    let mut unconstrained = Vec::new();
     for (name, bounds) in unresolved {
         let marker = vars.get(name)?;
         let mut rest = inputs;
@@ -1079,12 +1080,21 @@ pub(super) fn from_target(
             }
             capture = true;
         }
-        let actual = inferred.or_else(|| {
-            (capture && matches!(bounds.as_slice(), ["Ljava/lang/Object;"]))
-                .then_some(Type::Wildcard)
-        })?;
-        vars.insert(name, actual);
+        if let Some(actual) = inferred {
+            vars.insert(name, actual);
+        } else if capture {
+            if !matches!(bounds.as_slice(), ["Ljava/lang/Object;"]) {
+                return None;
+            }
+            vars.insert(name, Type::Wildcard);
+        } else {
+            unconstrained.push((*name, bounds.as_slice()));
+        }
     }
+    for (name, _) in &unconstrained {
+        vars.remove(*name);
+    }
+    default_bounds(unconstrained, result, &mut vars);
     check_bounds(classes, &parameters, &vars)?;
     let mut params = vec![];
     while !inputs.is_empty() {
@@ -1092,6 +1102,32 @@ pub(super) fn from_target(
     }
     let result = ty(&mut &*result, &vars)?;
     Some((params, result))
+}
+
+fn default_bounds<'a>(mut pending: Vec<(&'a str, &[&str])>, result: &str, vars: &mut Bindings<'a>) {
+    while !pending.is_empty() {
+        let before = pending.len();
+        pending.retain(|(name, bounds)| {
+            let bound = if defaults_to_runtime(result, name, bounds) {
+                Some(Type::Object("java/lang/RuntimeException".into()))
+            } else {
+                bounds
+                    .iter()
+                    .map(|bound| ty(&mut &**bound, vars))
+                    .collect::<Option<Vec<_>>>()
+                    .map(Type::from_bounds)
+            };
+            if let Some(bound) = bound {
+                vars.insert(name, bound);
+                false
+            } else {
+                true
+            }
+        });
+        if before == pending.len() {
+            break;
+        }
+    }
 }
 
 fn check_bounds(
@@ -1484,23 +1520,14 @@ pub(super) fn from_arguments(
         }
     }
     if matches!(context, CallContext::Standalone) {
-        loop {
-            let previous = vars.len();
-            for (name, bounds) in &formals {
-                if !vars.contains_key(name)
-                    && !parameters.contains(&format!("T{name};"))
-                    && let Some(upper) = bounds
-                        .iter()
-                        .map(|bound| ty(&mut &**bound, &vars))
-                        .collect::<Option<Vec<_>>>()
-                {
-                    vars.insert(name, Type::from_bounds(upper));
-                }
-            }
-            if vars.len() == previous {
-                break;
-            }
-        }
+        let unconstrained = formals
+            .iter()
+            .filter(|(name, _)| {
+                !vars.contains_key(name) && !parameters.contains(&format!("T{name};"))
+            })
+            .map(|(name, bounds)| (*name, bounds.as_slice()))
+            .collect();
+        default_bounds(unconstrained, result, &mut vars);
     }
     check_bounds(classes, &formals, &vars)?;
     let mut rest = parameters;

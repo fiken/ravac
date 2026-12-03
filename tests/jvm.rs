@@ -4204,6 +4204,29 @@ fn functional_varargs_infer_element_types_and_prefer_fixed_arity() {
 }
 
 #[test]
+fn wildcard_factory_targets_preserve_the_other_type_arguments() {
+    let src = r#"package demo;
+        import java.util.*;
+        import java.util.stream.*;
+        class Main {
+            static <T> List<T> query(Map<String,?> filters, Class<T> type) {
+                return List.of(type.cast("text"));
+            }
+            static <K,V extends N,N extends Number> Map<K,V> bounded() { return Map.of(); }
+            static String inspect(Map<String,?> values) { return "map"; }
+            static String inspect(Object value) { return "object"; }
+            public static void main(String[] args) {
+                System.out.println(query(Map.of(), String.class).stream().map(s -> s.trim()).collect(Collectors.toSet()));
+                System.out.println(inspect(bounded()));
+            }
+        }"#;
+    assert_eq!(
+        compare_program("wildcard-factory-target", src),
+        b"[text]\nmap\n"
+    );
+}
+
+#[test]
 fn generic_calls_target_diamond_arguments_using_source_and_binary_signatures() {
     let w = Workspace::new("diamond-invocation-target");
     let api = w.0.join("Api.java");
