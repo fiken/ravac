@@ -20,7 +20,7 @@ impl Anonymous {
         self.bindings.get()?.iter().find(|c| c.local == name)
     }
 
-    pub(super) fn make_constructor(&self) -> Method {
+    pub(super) fn make_constructor(&self, flags: u16) -> Method {
         let super_init = self.super_constructor.get();
         let params = super_init
             .into_iter()
@@ -37,7 +37,7 @@ impl Anonymous {
             name: "<init>".into(),
             params,
             ret: Type::Void,
-            flags: 0,
+            flags,
             body: vec![],
             parameter_annotations: vec![],
             annotations: vec![],

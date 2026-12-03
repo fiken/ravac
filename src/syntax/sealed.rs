@@ -8,6 +8,16 @@ pub enum Sealing {
 
 impl Parser<'_> {
     pub(super) fn sealing_modifier(&mut self, sealing: &mut Sealing) -> Result<bool> {
+        let start = self.pos;
+        if self.release < 17
+            && self.peek() == "sealed"
+            && self
+                .words
+                .get(start + 1)
+                .is_some_and(|(_, next)| identifier(next) || matches!(*next, "[" | "<" | "." | "("))
+        {
+            return Ok(false);
+        }
         let modifier = if self.take("sealed") {
             Sealing::Sealed(vec![])
         } else if matches!(
@@ -19,6 +29,7 @@ impl Parser<'_> {
         } else {
             return Ok(false);
         };
+        self.require_feature("sealed.classes", start, 17);
         if !matches!(sealing, Sealing::Open) {
             return Err("conflicting sealed modifiers".into());
         }

@@ -22,6 +22,7 @@ pub(crate) struct Warning {
 }
 
 pub(crate) enum WarningKind {
+    RestrictedType(String),
     Strictfp,
     RawType(String),
     Cast(Type, Type),
@@ -85,6 +86,7 @@ impl SourceWarnings {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Category {
+    RestrictedType,
     Rawtypes,
     Unchecked,
     Strictfp,
@@ -137,6 +139,15 @@ impl WarningKind {
                 } else {
                     format!(
                         "warning: [rawtypes] found raw type: {name} (missing type arguments for {declaration})"
+                    )
+                });
+            }
+            Self::RestrictedType(name) => {
+                return Some(if raw {
+                    format!("compiler.warn.restricted.type.not.allowed.preview: {name}, 15")
+                } else {
+                    format!(
+                        "warning: '{name}' may become a restricted type name in a future release"
                     )
                 });
             }
@@ -224,6 +235,7 @@ impl Lint {
             source.events.sort_by_key(|e| e.offset);
             for event in &source.events {
                 let category = match event.kind {
+                    WarningKind::RestrictedType(_) => Category::RestrictedType,
                     WarningKind::Strictfp => Category::Strictfp,
                     WarningKind::RawType(_) => Category::Rawtypes,
                     _ => Category::Unchecked,
@@ -239,6 +251,7 @@ impl Lint {
                     files.insert(i);
                 }
                 if match category {
+                    Category::RestrictedType => true,
                     Category::Rawtypes => self.rawtypes,
                     Category::Unchecked => self.unchecked,
                     Category::Strictfp => self.strictfp.unwrap_or(true),

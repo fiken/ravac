@@ -6,15 +6,16 @@ pub enum DeclarationError {
     GenericArray,
     StaticMemberOfParameterizedType,
     SizedArrayInitializer,
-    AbstractStrictfp,
-    StrictfpNotAllowed,
+    ConflictingModifiers(&'static str, &'static str),
+    IllegalModifier(String),
+    NativeBody,
     StaticReceiver,
     AnnotationMemberType,
     AnnotationParameters,
     AnnotationTypeParameters,
     AnnotationThrows,
     RepeatedAnnotationTarget,
-    Java21(&'static str, u8),
+    Feature(&'static str, u8, u8),
     CyclicBound(String),
     RepeatedInterface,
     BoundAfterVariable,
@@ -67,31 +68,31 @@ impl DeclarationError {
             (Self::SizedArrayInitializer, false) => {
                 "array creation has both a length and an initializer".into()
             }
-            (Self::AbstractStrictfp, true) => {
-                "compiler.err.illegal.combination.of.modifiers: abstract, strictfp".into()
+            (Self::ConflictingModifiers(a, b), true) => {
+                format!("compiler.err.illegal.combination.of.modifiers: {a}, {b}")
             }
-            (Self::AbstractStrictfp, false) => "abstract and strictfp cannot be combined".into(),
+            (Self::ConflictingModifiers(a, b), false) => format!("{a} and {b} cannot be combined"),
+            (Self::NativeBody, true) => "compiler.err.native.meth.cant.have.body".into(),
+            (Self::NativeBody, false) => "native methods cannot have a body".into(),
             (Self::StaticReceiver, true) => {
                 "compiler.err.non-static.cant.be.ref: kindname.variable, this".into()
             }
             (Self::StaticReceiver, false) => "static methods cannot declare a receiver".into(),
-            (Self::StrictfpNotAllowed, true) => {
-                "compiler.err.mod.not.allowed.here: strictfp".into()
-            }
-            (Self::StrictfpNotAllowed, false) => "modifier strictfp not allowed here".into(),
-            (Self::Java21(feature, release), true) => {
+            (Self::IllegalModifier(m), true) => format!("compiler.err.mod.not.allowed.here: {m}"),
+            (Self::IllegalModifier(m), false) => format!("modifier {m} not allowed here"),
+            (Self::Feature(feature, release, since), true) => {
                 let suffix = if *feature == "case.null" {
                     ""
                 } else {
                     ".plural"
                 };
                 format!(
-                    "compiler.err.feature.not.supported.in.source{suffix}: (compiler.misc.feature.{feature}), {release}, 21"
+                    "compiler.err.feature.not.supported.in.source{suffix}: (compiler.misc.feature.{feature}), {release}, {since}"
                 )
             }
-            (Self::Java21(feature, release), false) => {
+            (Self::Feature(feature, release, since), false) => {
                 format!(
-                    "{} requires Java 21 (source release {release})",
+                    "{} requires Java {since} (source release {release})",
                     feature.replace('.', " ")
                 )
             }

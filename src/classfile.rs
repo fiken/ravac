@@ -898,7 +898,9 @@ pub fn encode(
         )?;
         n += 1;
     }
-    if let crate::syntax::Sealing::Sealed(names) = &class.sealing {
+    if classes.release >= 17
+        && let crate::syntax::Sealing::Sealed(names) = &class.sealing
+    {
         let mut permitted = vec![];
         count(&mut permitted, names.len())?;
         for name in names {

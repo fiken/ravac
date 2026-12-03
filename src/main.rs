@@ -17,7 +17,7 @@ use std::{
 };
 use syntax::{Class, Result};
 
-const USAGE: &str = "usage: ravac [-g|-g:none|-g:lines,vars,source] [-Werror] [-Xlint:unchecked] [-Xlint:rawtypes] [-Xlint:-strictfp] [-parameters] [-XDrawDiagnostics] [-d directory] [-cp classpath] [--source-path path] [-implicit:none|class] [--add-modules modules] [--add-exports module/package=targets] [--system jdk-home | --release 17..21] Class.java [Other.java ...]";
+const USAGE: &str = "usage: ravac [-g|-g:none|-g:lines,vars,source] [-Werror] [-Xlint:unchecked] [-Xlint:rawtypes] [-Xlint:-strictfp] [-parameters] [-XDrawDiagnostics] [-d directory] [-cp classpath] [--source-path path] [-implicit:none|class] [--add-modules modules] [--add-exports module/package=targets] [--system jdk-home | --release 16..21] Class.java [Other.java ...]";
 
 fn check_filename(path: &Path, class: &Class) -> Result<()> {
     if class.flags & syntax::PUBLIC != 0 || class.name.ends_with("/package-info") {
@@ -131,7 +131,7 @@ fn run() -> Result<ExitCode> {
             let Some(version) = value
                 .parse::<u8>()
                 .ok()
-                .filter(|v| (17..=21).contains(v) && v.to_string() == value)
+                .filter(|v| (16..=21).contains(v) && v.to_string() == value)
             else {
                 eprintln!("ravac: release version {value} not supported");
                 return Ok(ExitCode::from(2));

@@ -350,14 +350,14 @@ pub fn compile(
         let anonymous = class.anonymous.as_ref().unwrap();
         if class.has_instance_initializers() {
             let mut probe = Pool::default();
-            let constructor = anonymous.make_constructor();
+            let constructor = anonymous.make_constructor(class.methods[index].flags);
             let mut context = Context::new(class, classes, &constructor, &mut probe);
             context.diagnostics = diagnostics.as_deref_mut();
             context.compile_method(&mut HashMap::new())?;
         }
         let ctor = anonymous
             .constructor
-            .get_or_init(|| anonymous.make_constructor());
+            .get_or_init(|| anonymous.make_constructor(class.methods[index].flags));
         let mut context = Context::new(class, classes, ctor, &mut pool);
         context.diagnostics = diagnostics;
         methods[index] = context.compile_method(&mut delegates)?;
@@ -596,7 +596,7 @@ impl<'a, 'p> Context<'a, 'p> {
         if self.local_slots() > 255 {
             return Err("too many method parameters".into());
         }
-        if method.flags & ABSTRACT != 0 {
+        if method.flags & (ABSTRACT | NATIVE) != 0 {
             return Ok(None);
         }
         let parameter_scope = self.locals.len();

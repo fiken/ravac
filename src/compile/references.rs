@@ -166,6 +166,7 @@ impl<'a> Context<'a, '_> {
             result.clone(),
             sam,
         );
+        method.flags |= self.method.flags & STRICTFP;
         if let Some(types) = self.functional_throws(target, sam)
             && let Some(names) = generics::exception_names(&types)
         {
@@ -668,7 +669,7 @@ impl<'a> Context<'a, '_> {
         let method = Method {
             source_span: None,
             name: self.pool.lambda_name(self.class),
-            flags: PRIVATE | STATIC | 0x1000,
+            flags: PRIVATE | STATIC | 0x1000 | (self.method.flags & STRICTFP),
             params: vec![("length".into(), Type::Int)],
             ret: array.clone(),
             annotations: vec![],
@@ -722,6 +723,7 @@ impl<'a> Context<'a, '_> {
         let outer = constructor && target.qualifier.outer_instance().is_some();
         let mut adapter =
             lambda_method(self.pool.lambda_name(self.class), true, result.clone(), sam);
+        adapter.flags |= self.method.flags & STRICTFP;
         adapter.params = inputs
             .iter()
             .enumerate()

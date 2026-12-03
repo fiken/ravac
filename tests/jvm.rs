@@ -8619,7 +8619,7 @@ fn release_selects_platform_methods_and_classfile_version() {
         "class Main { public static void main(String[] a) { System.out.println(42); } }",
     )
     .unwrap();
-    for release in 17u8..=21 {
+    for release in 16u8..=21 {
         let result = compile(&release.to_string());
         assert!(
             result.status.success(),
@@ -8642,6 +8642,13 @@ fn release_selects_platform_methods_and_classfile_version() {
             b"42\n"
         );
     }
+    fs::write(
+        &source,
+        "class Main { Object f() { return java.util.HexFormat.of(); } }",
+    )
+    .unwrap();
+    assert!(!compile("16").status.success());
+    assert!(compile("17").status.success());
     fs::write(
         &source,
         "class Main { int f(String s) { return s.indexOf(65, 0, 2); } }",
@@ -8920,6 +8927,73 @@ fn qualified_super_constructor_checks_the_receiver_before_evaluating_arguments()
         compare_program("super-constructor-order", source),
         b"7\nrar\n"
     );
+}
+
+#[test]
+fn strictfp_and_native_method_flags_match_javac_across_releases() {
+    let w = Workspace::new("strictfp-release");
+    fs::write(
+        w.0.join("Main.java"),
+        r#"
+import java.lang.reflect.*;
+import java.util.function.IntFunction;
+strictfp abstract class Host {
+    native int n();
+    abstract void a();
+    static class Nested { void method() {} }
+    static Runnable task() { return () -> {}; }
+}
+class Main {
+    static strictfp IntFunction<int[]> arrays() { return int[]::new; }
+    static strictfp Object anon() { return new Object() { void method() {} }; }
+    static void plain() {}
+    static void show(Class<?> t) {
+        int strict = 0;
+        for (Method m : t.getDeclaredMethods()) {
+            if (Modifier.isStrict(m.getModifiers())) strict++;
+        }
+        System.out.println(strict);
+        System.out.println(Modifier.isStrict(t.getDeclaredConstructors()[0].getModifiers()));
+    }
+    public static void main(String[] args) throws Exception {
+        Host.task().run();
+        System.out.println(arrays().apply(3).length);
+        System.out.println(Modifier.isNative(Host.class.getDeclaredMethod("n").getModifiers()));
+        show(Host.class);
+        show(Host.Nested.class);
+        show(anon().getClass());
+        show(Main.class);
+    }
+}"#,
+    )
+    .unwrap();
+    for release in ["16", "17"] {
+        let mut outputs = Vec::new();
+        for (dir, mut compiler) in [
+            ("javac", jdk("javac")),
+            ("ravac", Command::new(env!("CARGO_BIN_EXE_ravac"))),
+        ] {
+            let out = w.0.join(format!("{dir}-{release}"));
+            fs::create_dir(&out).unwrap();
+            success(
+                compiler
+                    .current_dir(&w.0)
+                    .args(["--release", release, "-d"])
+                    .arg(&out)
+                    .arg("Main.java"),
+            );
+            outputs.push(
+                success(
+                    jdk("java")
+                        .args(["-Xverify:all", "-cp"])
+                        .arg(out)
+                        .arg("Main"),
+                )
+                .stdout,
+            );
+        }
+        assert_eq!(outputs[0], outputs[1], "release {release}");
+    }
 }
 
 #[test]

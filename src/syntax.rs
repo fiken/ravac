@@ -260,8 +260,9 @@ pub const PROTECTED: u16 = 4;
 pub const STATIC: u16 = 8;
 pub const FINAL: u16 = 16;
 pub const INTERFACE: u16 = 0x0200;
+pub const NATIVE: u16 = 0x0100;
 pub const ABSTRACT: u16 = 0x0400;
-const STRICTFP: u16 = 0x0800;
+pub const STRICTFP: u16 = 0x0800;
 const VOLATILE: u16 = 0x0040;
 const TRANSIENT: u16 = 0x0080;
 pub const VARARGS: u16 = 0x0080;
@@ -324,6 +325,7 @@ pub struct SupertypeSite {
 pub struct HierarchySites {
     pub implicit_enum_abstract: std::cell::Cell<bool>,
     pub parameterized: bool,
+    strict_context: bool,
     pub declaration: usize,
     pub parent: Option<SupertypeSite>,
     pub interfaces: Vec<SupertypeSite>,
@@ -1034,8 +1036,10 @@ fn identifier(word: &str) -> bool {
     )
 }
 
-fn type_identifier(word: &str) -> bool {
-    identifier(word) && !matches!(word, "var" | "record" | "sealed" | "permits")
+fn type_identifier(word: &str, release: u8) -> bool {
+    identifier(word)
+        && !matches!(word, "var" | "record")
+        && (release < 17 || !matches!(word, "sealed" | "permits"))
 }
 
 fn tokens(source: &str) -> Result<Vec<(usize, &str)>> {
@@ -1130,6 +1134,7 @@ struct Parser<'a> {
     warnings: crate::lint::SourceWarnings,
     raw_argument_depth: usize,
     release: u8,
+    strict_context: bool,
     parameterized_context: bool,
     checks: SourceChecks,
     header_errors: Vec<(usize, DeclarationError)>,
@@ -1199,7 +1204,7 @@ impl<'a> Source<'a> {
                     if scopes.last().is_none_or(Option::is_some) =>
                 {
                     if let Some(&(_, simple)) = self.words.get(i + 1)
-                        && type_identifier(simple)
+                        && type_identifier(simple, self.release)
                     {
                         let binary = match scopes.last() {
                             Some(Some((owner, interface))) => {
@@ -1248,6 +1253,7 @@ impl<'a> Source<'a> {
             warnings: Default::default(),
             raw_argument_depth: 0,
             release: self.release,
+            strict_context: false,
             parameterized_context: false,
             checks: SourceChecks::default(),
             header_errors: vec![],
@@ -1346,16 +1352,15 @@ fn finish_type(
 }
 
 impl<'a> Parser<'a> {
-    fn require_java21(&mut self, feature: &'static str, pos: usize) {
-        if self.release < 21
-            && !self
-                .declaration_errors
-                .iter()
-                .any(|(_, e)| matches!(e, DeclarationError::Java21(name, _) if *name == feature))
+    fn require_feature(&mut self, feature: &'static str, pos: usize, since: u8) {
+        if self.release < since
+            && !self.declaration_errors.iter().any(
+                |(_, e)| matches!(e, DeclarationError::Feature(name, _, _) if *name == feature),
+            )
         {
             self.declaration_errors.push((
                 self.words[pos].0,
-                DeclarationError::Java21(feature, self.release),
+                DeclarationError::Feature(feature, self.release, since),
             ));
         }
     }
@@ -1392,8 +1397,18 @@ impl<'a> Parser<'a> {
             self.name()
         }
     }
+    fn restricted_type_warning(&mut self, pos: usize) {
+        let (offset, name) = self.words[pos];
+        if self.release < 17 && matches!(name, "sealed" | "permits") {
+            self.warnings.events.push(crate::lint::Warning {
+                offset,
+                kind: crate::lint::WarningKind::RestrictedType(name.into()),
+            });
+        }
+    }
     fn type_identifier(&mut self) -> Result<String> {
-        if !type_identifier(self.peek()) {
+        self.restricted_type_warning(self.pos);
+        if !type_identifier(self.peek(), self.release) {
             return Err(format!("expected type identifier, found '{}'", self.peek()));
         }
         self.name()
@@ -1699,6 +1714,9 @@ impl<'a> Parser<'a> {
         Ok(result)
     }
     fn strictfp_warning(&mut self, offset: usize) {
+        if self.release < 17 {
+            return;
+        }
         self.warnings.events.push(crate::lint::Warning {
             offset,
             kind: crate::lint::WarningKind::Strictfp,
@@ -1757,6 +1775,7 @@ impl<'a> Parser<'a> {
         mut annotations: Vec<Annotation>,
     ) -> Result<Class> {
         let mut sites = HierarchySites {
+            strict_context: self.strict_context || (self.release < 17 && flags & STRICTFP != 0),
             declaration: self.words[self.pos].0,
             ..Default::default()
         };
@@ -1923,6 +1942,7 @@ impl<'a> Parser<'a> {
             ..Default::default()
         };
         let mut sites = HierarchySites {
+            strict_context: self.strict_context,
             parameterized: self.parameterized_context,
             declaration: self.words[self.pos].0,
             ..Default::default()
@@ -1997,6 +2017,11 @@ impl<'a> Parser<'a> {
             .hierarchy_sites
             .as_ref()
             .is_some_and(|s| s.parameterized);
+        let class_strict = class
+            .hierarchy_sites
+            .as_ref()
+            .is_some_and(|s| s.strict_context);
+        let enclosing_strict = std::mem::replace(&mut self.strict_context, class_strict);
         let enclosing_context = std::mem::replace(&mut self.parameterized_context, parameterized);
         let enclosing_assertion = std::mem::take(&mut self.has_assertion);
         let is_interface = class.flags & INTERFACE != 0;
@@ -2040,6 +2065,7 @@ impl<'a> Parser<'a> {
                     "abstract" => ABSTRACT,
                     "static" => STATIC,
                     "synchronized" => 0x20,
+                    "native" => NATIVE,
                     "strictfp" => STRICTFP,
                     "transient" => TRANSIENT,
                     "volatile" => VOLATILE,
@@ -2079,17 +2105,18 @@ impl<'a> Parser<'a> {
                 continue;
             }
             if flags & 0x20 != 0
-                && (is_interface
-                    || matches!(self.peek(), "class" | "interface" | "record" | "enum")
-                    || flags & ABSTRACT != 0)
+                && (class.definition.is_none()
+                    && (is_interface
+                        || matches!(self.peek(), "class" | "interface" | "record" | "enum")
+                        || flags & ABSTRACT != 0))
             {
                 return Err("invalid synchronized declaration".into());
             }
             if self.annotation_declaration()
                 || matches!(self.peek(), "class" | "interface" | "record" | "enum")
             {
-                if flags & (TRANSIENT | VOLATILE) != 0 {
-                    return Err("field modifier on nested type".into());
+                if flags & (NATIVE | TRANSIENT | VOLATILE | 0x20) != 0 {
+                    return Err("invalid nested type modifier".into());
                 }
                 if is_interface {
                     flags |= PUBLIC | STATIC;
@@ -2159,18 +2186,41 @@ impl<'a> Parser<'a> {
             };
             let name_offset = self.words[self.pos - 1].0;
             let field = matches!(self.peek(), ";" | "=" | "," | "[" | "@");
+            let explicit_strict = self.release < 17 && flags & STRICTFP != 0;
+            if flags & STRICTFP != 0 && !field {
+                self.strictfp_warning(name_offset);
+            }
+            if !field
+                && class.definition.is_some()
+                && (flags & !(PUBLIC | ABSTRACT) != 0 || default_method)
+            {
+                self.annotation_element_modifiers(name_offset, flags, default_method);
+                flags &= PUBLIC | ABSTRACT;
+                default_method = false;
+            } else if flags & NATIVE != 0
+                && (field || constructor || is_interface || class.components.is_some())
+            {
+                self.declaration_errors.push((
+                    name_offset,
+                    DeclarationError::IllegalModifier("native".into()),
+                ));
+                if field || constructor || is_interface {
+                    flags &= !NATIVE;
+                }
+            }
             if flags & STRICTFP != 0 {
                 flags &= !STRICTFP;
-                if !field {
-                    self.strictfp_warning(name_offset);
-                }
                 let error = if flags & ABSTRACT != 0 {
-                    Some(DeclarationError::AbstractStrictfp)
+                    Some(DeclarationError::ConflictingModifiers(
+                        "abstract", "strictfp",
+                    ))
+                } else if flags & NATIVE != 0 {
+                    Some(DeclarationError::ConflictingModifiers("native", "strictfp"))
                 } else if field
                     || constructor
                     || (is_interface && !default_method && flags & (STATIC | PRIVATE) == 0)
                 {
-                    Some(DeclarationError::StrictfpNotAllowed)
+                    Some(DeclarationError::IllegalModifier("strictfp".into()))
                 } else {
                     None
                 };
@@ -2179,7 +2229,7 @@ impl<'a> Parser<'a> {
                 }
             }
             if field {
-                if flags & (ABSTRACT | 0x20) != 0
+                if flags & (ABSTRACT | NATIVE | 0x20) != 0
                     || default_method
                     || flags & (FINAL | VOLATILE) == FINAL | VOLATILE
                     || is_interface && flags & (TRANSIENT | VOLATILE) != 0
@@ -2403,7 +2453,7 @@ impl<'a> Parser<'a> {
                 return Err(format!("duplicate method '{name}'"));
             }
             if is_interface {
-                if flags & (PROTECTED | FINAL) != 0
+                if flags & (PROTECTED | FINAL | NATIVE) != 0
                     || default_method && flags & (PRIVATE | STATIC | ABSTRACT) != 0
                 {
                     return Err("invalid interface method modifiers".into());
@@ -2425,7 +2475,22 @@ impl<'a> Parser<'a> {
                 );
             }
             let body_start = self.words[self.pos].0;
-            let mut body = if flags & ABSTRACT != 0 {
+            if flags & (NATIVE | ABSTRACT) == NATIVE | ABSTRACT {
+                self.declaration_errors.push((
+                    name_offset,
+                    DeclarationError::ConflictingModifiers("abstract", "native"),
+                ));
+            }
+            let mut body = if flags & NATIVE != 0 {
+                if self.peek() == "{" {
+                    self.declaration_errors
+                        .push((name_offset, DeclarationError::NativeBody));
+                    self.block()?;
+                } else {
+                    self.need(";")?;
+                }
+                vec![]
+            } else if flags & ABSTRACT != 0 {
                 if is_enum {
                     class.flags |= ABSTRACT;
                 }
@@ -2450,10 +2515,15 @@ impl<'a> Parser<'a> {
                     descriptor.insert_str(1, &format!("L{outer};"));
                 }
                 let previous = self.enclosing_method.replace((name.clone(), descriptor));
+                self.strict_context = class_strict || explicit_strict;
                 let body = self.block()?;
+                self.strict_context = class_strict;
                 self.enclosing_method = previous;
                 body
             };
+            if explicit_strict && flags & ABSTRACT == 0 {
+                flags |= STRICTFP;
+            }
             if compact {
                 body.extend(records::assignments(&params));
             }
@@ -2574,6 +2644,14 @@ impl<'a> Parser<'a> {
                 body: static_init,
             });
         }
+        if class_strict {
+            for method in &mut class.methods {
+                if method.flags & ABSTRACT == 0 {
+                    method.flags |= STRICTFP;
+                }
+            }
+        }
+        self.strict_context = enclosing_strict;
         self.parameterized_context = enclosing_context;
         self.warnings
             .scope(&class.annotations, class_start..self.words[self.pos].0);
@@ -2605,7 +2683,7 @@ impl<'a> Parser<'a> {
                 self.extend_annotations(&mut annotations)?;
             }
             let local_record = matches!(self.words.get(self.pos..self.pos + 3),
-                Some([(_, "record"), (_, name), (_, "(" | "<")]) if type_identifier(name));
+                Some([(_, "record"), (_, name), (_, "(" | "<")]) if type_identifier(name, self.release));
             if matches!(self.peek(), "class" | "enum" | "interface") || local_record {
                 self.local_class(flags, annotations)?;
             } else if !annotations.is_empty() || flags != 0 {
@@ -3449,7 +3527,7 @@ impl<'a> Parser<'a> {
                     if !annotations.is_empty() {
                         return Err("annotations on a record pattern are unsupported".into());
                     }
-                    self.require_java21("deconstruction.patterns", self.pos - 1);
+                    self.require_feature("deconstruction.patterns", self.pos - 1, 21);
                     expr = Expr::RecordPattern(left, ty, self.component_patterns()?);
                     continue;
                 }

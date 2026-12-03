@@ -25,7 +25,7 @@ impl Parser<'_> {
                 "<" => depth += 1,
                 ">" if depth > 0 => depth -= 1,
                 "extends" | "," | ">" if depth == 0 => {
-                    if !in_bound && type_identifier(previous) {
+                    if !in_bound && type_identifier(previous, self.release) {
                         self.type_variables
                             .insert(previous.into(), Type::Object("java/lang/Object".into()));
                     }
@@ -398,7 +398,7 @@ impl Parser<'_> {
             && self
                 .words
                 .get(self.pos + 1)
-                .is_some_and(|(_, n)| *n == "@" || type_identifier(n))
+                .is_some_and(|(_, n)| *n == "@" || type_identifier(n, self.release))
         {
             let owner = value.class_name().ok_or("expected enclosing class")?;
             if let Some(site) = site.as_deref_mut() {
@@ -485,6 +485,7 @@ impl Parser<'_> {
     ) -> Result<String> {
         let start = self.pos;
         let end = self.end_of_name();
+        self.restricted_type_warning(end - 1);
         if let Some(site) = site.as_deref_mut() {
             site.offset = self.words[if end > start + 1 { end - 2 } else { start }].0;
         }

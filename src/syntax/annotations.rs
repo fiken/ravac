@@ -160,6 +160,32 @@ impl Parser<'_> {
         self.peek() == "@" && self.words[self.pos + 1].1 == "interface"
     }
 
+    pub(super) fn annotation_element_modifiers(
+        &mut self,
+        offset: usize,
+        flags: u16,
+        default_method: bool,
+    ) {
+        let invalid = [
+            (PRIVATE, "private"),
+            (PROTECTED, "protected"),
+            (STATIC, "static"),
+            (FINAL, "final"),
+            (0x20, "synchronized"),
+            (VOLATILE, "volatile"),
+            (TRANSIENT, "transient"),
+            (NATIVE, "native"),
+            (STRICTFP, "strictfp"),
+        ];
+        let names: Vec<_> = invalid
+            .iter()
+            .filter_map(|(bit, word)| (flags & bit != 0).then_some(*word))
+            .chain(default_method.then_some("default"))
+            .collect();
+        self.declaration_errors
+            .push((offset, DeclarationError::IllegalModifier(names.join(","))));
+    }
+
     pub(super) fn annotation_element(
         &mut self,
         ty: &Type,
