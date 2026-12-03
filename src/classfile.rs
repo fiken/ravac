@@ -627,6 +627,18 @@ pub fn encode(
             &mut pool,
             classes,
         )?;
+        let mut n = n;
+        if let Some(element) = class
+            .definition
+            .as_ref()
+            .and_then(|d| d.elements.get(&method.name))
+            && let crate::annotation::ElementDefault::Source(value) = &element.default
+        {
+            let mut bytes = vec![];
+            annotations::encode_value(value, &element.descriptor, &mut pool, classes, &mut bytes)?;
+            attribute(&mut data, pool.utf("AnnotationDefault"), bytes)?;
+            n += 1;
+        }
         let params: String = method.params.iter().map(|(_, t)| t.signature()).collect();
         let sig = method
             .binary_signature

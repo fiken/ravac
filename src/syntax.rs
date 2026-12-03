@@ -1,10 +1,11 @@
+mod annotations;
 mod enums;
 mod numbers;
 mod records;
 mod strings;
 mod switches;
 pub(crate) mod unicode;
-use crate::annotation::{Annotation, Definition, Value};
+use crate::annotation::{Annotation, Definition, Element, ElementDefault, Value};
 use std::collections::{HashMap, HashSet};
 
 pub type Result<T> = std::result::Result<T, String>;
@@ -114,6 +115,7 @@ pub const FINAL: u16 = 16;
 pub const INTERFACE: u16 = 0x0200;
 pub const ABSTRACT: u16 = 0x0400;
 pub const VARARGS: u16 = 0x0080;
+pub const ANNOTATION: u16 = 0x2000;
 pub const ENUM: u16 = 0x4000;
 
 pub struct RecordComponent {
@@ -615,7 +617,15 @@ impl<'a> Source<'a> {
                         };
                         declarations.push((
                             binary.clone(),
-                            flags | if word == "interface" { INTERFACE } else { 0 },
+                            flags
+                                | match word {
+                                    "interface" if i > 0 && self.words[i - 1].1 == "@" => {
+                                        INTERFACE | ANNOTATION
+                                    }
+                                    "interface" => INTERFACE,
+                                    "enum" => ENUM,
+                                    _ => 0,
+                                },
                         ));
                         pending = Some(binary);
                     }
@@ -775,7 +785,13 @@ impl<'a> Parser<'a> {
         let mut args = vec![];
         loop {
             let ty = if self.take("?") {
-                Type::Wildcard
+                if self.take("extends") {
+                    Type::Extends(Box::new(self.ty()?))
+                } else if self.take("super") {
+                    Type::Super(Box::new(self.ty()?))
+                } else {
+                    Type::Wildcard
+                }
             } else {
                 self.ty()?
             };
@@ -823,93 +839,6 @@ impl<'a> Parser<'a> {
     fn qualified(&self, name: &str) -> Result<String> {
         self.imports
             .resolve(self.package.trim_end_matches('/'), name, self.lookup)
-    }
-    fn annotation(&mut self) -> Result<Annotation> {
-        let mut name = self.name()?;
-        while self.take(".") {
-            name.push('/');
-            name.push_str(&self.name()?);
-        }
-        let mut values = vec![];
-        if self.take("(") && !self.take(")") {
-            loop {
-                let key = if identifier(self.peek()) && self.words[self.pos + 1].1 == "=" {
-                    let key = self.name()?;
-                    self.need("=")?;
-                    key
-                } else {
-                    "value".into()
-                };
-                if values.iter().any(|(k, _)| k == &key) {
-                    return Err(format!("duplicate annotation element {key}"));
-                }
-                values.push((key, self.annotation_value()?));
-                if self.take(")") {
-                    break;
-                }
-                self.need(",")?;
-            }
-        }
-        Ok(Annotation {
-            from_component: false,
-            name: self.qualified(&name)?,
-            values,
-        })
-    }
-    fn annotation_value(&mut self) -> Result<Value> {
-        if self.take("{") {
-            let mut values = vec![];
-            while !self.take("}") {
-                values.push(self.annotation_value()?);
-                if self.take("}") {
-                    break;
-                }
-                self.need(",")?;
-            }
-            return Ok(Value::Array(values));
-        }
-        if self.take("@") {
-            return Ok(Value::Annotation(Box::new(self.annotation()?)));
-        }
-        if self.take("true") {
-            return Ok(Value::Bool(true));
-        }
-        if self.take("false") {
-            return Ok(Value::Bool(false));
-        }
-        if self.peek().starts_with('"')
-            || self
-                .peek()
-                .as_bytes()
-                .first()
-                .is_some_and(u8::is_ascii_digit)
-        {
-            return match self.expr(0)? {
-                Expr::String(s) => Ok(Value::String(s)),
-                Expr::Int(i) => Ok(Value::Int(i)),
-                _ => Err("unsupported annotation constant".into()),
-            };
-        }
-        let mut name = self.name()?;
-        while self.take(".") {
-            if self.take("class") {
-                return Ok(Value::Class(format!("L{};", self.qualified(&name)?)));
-            }
-            let member = self.name()?;
-            if self.peek() != "." {
-                return Ok(Value::Enum(self.qualified(&name)?, member));
-            }
-            name.push('/');
-            name.push_str(&member);
-        }
-        Err(format!("unsupported annotation value {name}"))
-    }
-    fn annotations(&mut self) -> Result<Vec<Annotation>> {
-        let mut annotations = vec![];
-        while self.take("@") {
-            annotations.push(self.annotation()?);
-        }
-        Ok(annotations)
     }
     fn class(&mut self) -> Result<Class> {
         let annotated_package = if self.peek() == "@" {
@@ -1028,6 +957,13 @@ impl<'a> Parser<'a> {
         mut flags: u16,
         annotations: Vec<Annotation>,
     ) -> Result<Class> {
+        let definition = if self.annotation_declaration() {
+            self.pos += 1;
+            flags |= ANNOTATION;
+            Some(Definition::from_annotations(&annotations)?)
+        } else {
+            None
+        };
         let is_interface = self.take("interface");
         let is_enum = !is_interface && self.take("enum");
         let is_record = !is_interface && !is_enum && self.take("record");
@@ -1058,6 +994,9 @@ impl<'a> Parser<'a> {
             None => format!("{}{simple}", self.package),
         };
         self.imports.lexical_owners.push(name.clone());
+        if definition.is_some() && self.peek() == "<" {
+            return Err("annotation types cannot be generic".into());
+        }
         let class_formals = self.type_parameters()?;
         let components = if is_record {
             Some(self.record_components()?)
@@ -1081,7 +1020,9 @@ impl<'a> Parser<'a> {
         let mut signature = class_formals + &parent_type.signature();
         let mut generic = signature != parent_type.descriptor();
         let mut interfaces = vec![];
-        if self.take(if is_interface {
+        if definition.is_some() {
+            interfaces.push("java/lang/annotation/Annotation".into());
+        } else if self.take(if is_interface {
             "extends"
         } else {
             "implements"
@@ -1111,7 +1052,7 @@ impl<'a> Parser<'a> {
             nested: vec![],
             annotations,
             signature: generic.then_some(signature),
-            definition: None,
+            definition,
             parent: Some(parent),
             interfaces,
             name,
@@ -1195,7 +1136,9 @@ impl<'a> Parser<'a> {
             {
                 return Err("invalid synchronized declaration".into());
             }
-            if matches!(self.peek(), "class" | "interface" | "record" | "enum") {
+            if self.annotation_declaration()
+                || matches!(self.peek(), "class" | "interface" | "record" | "enum")
+            {
                 if is_interface {
                     flags |= PUBLIC | STATIC;
                 }
@@ -1224,6 +1167,7 @@ impl<'a> Parser<'a> {
                 && self.words[self.pos + 1].1 == "{";
             let constructor =
                 compact || (self.peek() == simple && self.words[self.pos + 1].1 == "(");
+            let mut annotation_signature = None;
             let (ty, name) = if constructor {
                 self.pos += 1;
                 if is_interface || flags & (STATIC | FINAL | ABSTRACT | 0x20) != 0 {
@@ -1233,6 +1177,10 @@ impl<'a> Parser<'a> {
             } else {
                 let ty = if self.take("void") {
                     Type::Void
+                } else if class.definition.is_some() {
+                    let (ty, signature) = self.annotation_return_type()?;
+                    annotation_signature = signature;
+                    ty
                 } else {
                     self.ty()?
                 };
@@ -1248,7 +1196,11 @@ impl<'a> Parser<'a> {
                     }
                     flags |= PUBLIC | STATIC | FINAL;
                 }
-                if !formals.is_empty() || ty == Type::Void || override_method {
+                if annotation_signature.is_some()
+                    || !formals.is_empty()
+                    || ty == Type::Void
+                    || override_method
+                {
                     return Err("expected field with a value type".into());
                 }
                 if flags & (STATIC | FINAL) == FINAL
@@ -1377,6 +1329,19 @@ impl<'a> Parser<'a> {
                     flags |= ABSTRACT;
                 }
             }
+            if let Some(def) = &mut class.definition {
+                if !params.is_empty()
+                    || !formals.is_empty()
+                    || !exceptions.is_empty()
+                    || default_method
+                    || flags != (PUBLIC | ABSTRACT)
+                    || ty == Type::Void
+                {
+                    return Err(format!("invalid annotation element {name}"));
+                }
+                def.elements
+                    .insert(name.clone(), self.annotation_element(&ty)?);
+            }
             let mut body = if flags & ABSTRACT != 0 {
                 if class.flags & ABSTRACT == 0 || flags & (STATIC | PRIVATE | FINAL) != 0 {
                     return Err("invalid abstract method".into());
@@ -1398,7 +1363,7 @@ impl<'a> Parser<'a> {
                 || !formals.is_empty()
                 || ty.signature() != ty.descriptor()
                 || params.iter().any(|(_, t)| t.signature() != t.descriptor());
-            let binary_signature = generic.then_some(sig);
+            let binary_signature = annotation_signature.or_else(|| generic.then_some(sig));
             class.methods.push(Method {
                 parameter_annotations,
                 annotations,

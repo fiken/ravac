@@ -9,7 +9,7 @@ use elsa::FrozenMap;
 use zip::ZipArchive;
 use zip::result::ZipError;
 
-use crate::annotation::{Definition, Element, Retention};
+use crate::annotation::{Definition, Element, ElementDefault, Retention};
 use crate::syntax::{Class, Field, Literal, Method, Result, Type};
 
 struct Entry {
@@ -465,7 +465,11 @@ fn decode(bytes: &[u8], expected: &str) -> Result<Class> {
                         name.to_string(),
                         Element {
                             descriptor: ret.into(),
-                            has_default,
+                            default: if has_default {
+                                ElementDefault::Binary
+                            } else {
+                                ElementDefault::Required
+                            },
                         },
                     );
                 }

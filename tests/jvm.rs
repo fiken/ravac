@@ -1915,3 +1915,91 @@ fn inferred_loop_variables_and_nested_breaks_match_javac() {
         }"#;
     assert_eq!(compare_program("inferred-loop-break", source), b"24\n");
 }
+
+#[test]
+fn source_annotation_defaults_match_javac_through_reflection() {
+    let w = Workspace::new("source-annotation-defaults");
+    let tag = w.0.join("Tag.java");
+    let annotated = w.0.join("Annotated.java");
+    let client = w.0.join("Client.java");
+    fs::write(
+        &tag,
+        r#"package api;
+        import java.lang.annotation.*;
+        import static java.lang.annotation.ElementType.FIELD;
+        import static java.lang.annotation.RetentionPolicy.RUNTIME;
+        @Retention(RUNTIME) @Target(FIELD)
+        public @interface Tag {
+            enum Mode { FIRST, SECOND }
+            @Retention(RetentionPolicy.SOURCE) @interface Meta { String value(); }
+            String value();
+            Mode mode() default Mode.SECOND;
+            Meta meta() default @Meta("nested");
+            Class<? extends Number>[] types() default { Integer.class };
+        }"#,
+    )
+    .unwrap();
+    fs::write(
+        &annotated,
+        r#"package api;
+        public class Annotated { @Tag("field") public int value; }"#,
+    )
+    .unwrap();
+    fs::write(
+        &client,
+        r#"import api.*;
+        class Client { public static void main(String[] args) throws Exception {
+            Tag t = Annotated.class.getField("value").getAnnotation(Tag.class);
+            System.out.println(t.value() + " " + t.mode() + " " + t.meta().value());
+            System.out.println(t.types()[0].getName());
+            System.out.println(Tag.class.getMethod("types").getGenericReturnType().getTypeName());
+        } }"#,
+    )
+    .unwrap();
+    let mut outputs = vec![];
+    for javac in [true, false] {
+        let out = w.0.join(if javac { "javac" } else { "ravac" });
+        fs::create_dir(&out).unwrap();
+        let mut compiler = if javac {
+            jdk("javac")
+        } else {
+            Command::new(env!("CARGO_BIN_EXE_ravac"))
+        };
+        success(compiler.arg("-d").arg(&out).arg(&annotated).arg(&tag));
+        success(
+            jdk("javac")
+                .arg("-cp")
+                .arg(&out)
+                .arg("-d")
+                .arg(&out)
+                .arg(&client),
+        );
+        outputs.push(
+            success(
+                jdk("java")
+                    .args(["-Xverify:all", "-cp"])
+                    .arg(&out)
+                    .arg("Client"),
+            )
+            .stdout,
+        );
+        if !javac {
+            fs::write(
+                &annotated,
+                "package api; class Annotated { @Tag int value; }",
+            )
+            .unwrap();
+            let err = Command::new(env!("CARGO_BIN_EXE_ravac"))
+                .arg("-cp")
+                .arg(&out)
+                .arg("-d")
+                .arg(&out)
+                .arg(&annotated)
+                .output()
+                .unwrap();
+            assert!(!err.status.success());
+            assert!(String::from_utf8_lossy(&err.stderr).contains("requires 'value'"));
+        }
+    }
+    assert_eq!(outputs[0], outputs[1]);
+}

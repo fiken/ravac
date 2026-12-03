@@ -1,5 +1,5 @@
 use super::{Pool, attribute, count, u2};
-use crate::annotation::{Annotation, Retention, Value};
+use crate::annotation::{Annotation, ElementDefault, Retention, Value};
 use crate::classpath::Classes;
 use crate::syntax::Result;
 
@@ -38,18 +38,25 @@ fn collect(
 ) -> Result<()> {
     for a in annotations {
         let mut bytes = vec![];
-        let group = match encode_one(a, pool, classes, &mut bytes)? {
+        let mut scratch = Pool::default();
+        let def = classes
+            .get(&a.name)?
+            .definition
+            .as_ref()
+            .ok_or_else(|| format!("{} is not an annotation", a.name))?;
+        let retention = def.retention;
+        let value_pool = if retention == Retention::Source {
+            &mut scratch
+        } else {
+            &mut *pool
+        };
+        encode_one(a, value_pool, classes, &mut bytes)?;
+        let group = match retention {
             Retention::Source => continue,
             Retention::Class => &mut groups[0],
             Retention::Runtime => &mut groups[1],
         };
-        let targets = classes
-            .get(&a.name)?
-            .definition
-            .as_ref()
-            .unwrap()
-            .targets
-            .as_ref();
+        let targets = def.targets.as_ref();
         let (declaration, ty, mut path) = match site {
             Site::Class => {
                 group.declarations.push(bytes);
@@ -179,23 +186,19 @@ fn encode_one(
     pool: &mut Pool,
     classes: &Classes<'_>,
     out: &mut Vec<u8>,
-) -> Result<Retention> {
+) -> Result<()> {
     let definition = classes
         .get(&annotation.name)?
         .definition
         .as_ref()
         .ok_or_else(|| format!("{} is not an annotation", annotation.name))?;
     for (key, element) in &definition.elements {
-        if !element.has_default && !annotation.values.iter().any(|(name, _)| name == key) {
+        if matches!(element.default, ElementDefault::Required)
+            && !annotation.values.iter().any(|(name, _)| name == key)
+        {
             return Err(format!("@{} requires '{key}'", annotation.name));
         }
     }
-    let mut scratch = Pool::default();
-    let pool = if definition.retention == Retention::Source {
-        &mut scratch
-    } else {
-        pool
-    };
     u2(out, pool.utf(&format!("L{};", annotation.name)));
     count(out, annotation.values.len())?;
     for (name, value) in &annotation.values {
@@ -206,10 +209,10 @@ fn encode_one(
         u2(out, pool.utf(name));
         encode_value(value, &element.descriptor, pool, classes, out)?;
     }
-    Ok(definition.retention)
+    Ok(())
 }
 
-fn encode_value(
+pub(super) fn encode_value(
     value: &Value,
     ty: &str,
     pool: &mut Pool,
@@ -243,6 +246,13 @@ fn encode_value(
             u2(out, pool.utf(v));
         }
         Value::Class(desc) if ty == "Ljava/lang/Class;" => {
+            if let Some(binary) = desc
+                .trim_start_matches('[')
+                .strip_prefix('L')
+                .and_then(|s| s.strip_suffix(';'))
+            {
+                classes.get(binary)?;
+            }
             out.push(b'c');
             u2(out, pool.utf(desc));
         }

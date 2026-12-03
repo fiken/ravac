@@ -104,9 +104,13 @@ fn run() -> Result<()> {
     compile::resolve_constants(&units, &classes)?;
     let mut files = vec![];
     for (class, path) in units.iter().zip(origins) {
-        let bytes = compile::compile(class, &classes)
-            .map_err(|err| format!("{}: {err}", path.display()))?;
-        files.push((dest.join(format!("{}.class", class.name)), bytes));
+        match compile::compile(class, &classes) {
+            Ok(bytes) => files.push((dest.join(format!("{}.class", class.name)), bytes)),
+            Err(err) => errors.push(format!("{}: {err}", path.display())),
+        }
+    }
+    if !errors.is_empty() {
+        return Err(errors.join("\n"));
     }
     for (path, bytes) in files {
         let save = || -> std::io::Result<()> {

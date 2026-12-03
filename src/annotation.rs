@@ -35,5 +35,53 @@ pub struct Definition {
 
 pub struct Element {
     pub descriptor: String,
-    pub has_default: bool,
+    pub default: ElementDefault,
+}
+
+pub enum ElementDefault {
+    Required,
+    Binary,
+    Source(Value),
+}
+
+impl Definition {
+    pub fn from_annotations(items: &[Annotation]) -> crate::syntax::Result<Self> {
+        let mut def = Self::default();
+        for a in items {
+            let Some((_, value)) = a.values.iter().find(|(name, _)| name == "value") else {
+                continue;
+            };
+            match a.name.as_str() {
+                "java/lang/annotation/Retention" => {
+                    let Value::Enum(_, policy) = value else {
+                        return Err("invalid @Retention".into());
+                    };
+                    def.retention = match policy.as_str() {
+                        "RUNTIME" => Retention::Runtime,
+                        "CLASS" => Retention::Class,
+                        "SOURCE" => Retention::Source,
+                        _ => return Err("invalid retention policy".into()),
+                    };
+                }
+                "java/lang/annotation/Target" => {
+                    let values = match value {
+                        Value::Array(values) => values.as_slice(),
+                        single => std::slice::from_ref(single),
+                    };
+                    let mut targets = std::collections::HashSet::new();
+                    for target in values {
+                        let Value::Enum(_, kind) = target else {
+                            return Err("invalid @Target".into());
+                        };
+                        if !targets.insert(kind.clone()) {
+                            return Err(format!("duplicate @Target {kind}"));
+                        }
+                    }
+                    def.targets = Some(targets);
+                }
+                _ => {}
+            }
+        }
+        Ok(def)
+    }
 }
