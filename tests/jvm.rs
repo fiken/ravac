@@ -1773,11 +1773,17 @@ fn resolves_member_types_from_imports_and_direct_supertypes() {
         r#"package demo;
         import api.Library;
         import static api.Library.Entry.get;
+        import static api.Library.Entry;
+        class Factory {
+            static Entry create() { return new Entry(); }
+            static String read() { return Entry.get(); }
+        }
         class Main implements Library {
             static Library.Entry make() { return new Entry(); }
             public static void main(String[] args) {
                 System.out.println(make().getClass().getName());
                 System.out.println(Library.Entry.get() + get());
+                System.out.println(Factory.create().getClass().getName() + Factory.read());
             }
         }"#,
     )
@@ -1790,7 +1796,10 @@ fn resolves_member_types_from_imports_and_direct_supertypes() {
         fs::create_dir(&out).unwrap();
         success(jdk("javac").arg("-d").arg(&out).arg(&lib));
         success(cmd.arg("-cp").arg(&out).arg("-d").arg(&out).arg(&app));
-        assert_eq!(execute(&out).stdout, b"api.Library$Entry\nokok\n");
+        assert_eq!(
+            execute(&out).stdout,
+            b"api.Library$Entry\nokok\napi.Library$Entryok\n"
+        );
     }
 }
 

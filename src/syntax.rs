@@ -226,6 +226,15 @@ pub struct Imports {
 }
 
 impl Imports {
+    fn import_type(&mut self, name: &str, binary: String) -> Result<()> {
+        if let Some(previous) = self.singles.insert(name.to_owned(), binary.clone())
+            && previous != binary
+        {
+            return Err(format!("conflicting imports for {name}"));
+        }
+        Ok(())
+    }
+
     pub fn resolve(&self, package: &str, name: &str, lookup: &Lookup<'_>) -> Result<String> {
         if let Some((first, rest)) = name.split_once('/') {
             let owner = self.resolve(package, first, lookup)?;
@@ -1023,6 +1032,16 @@ impl<'a> Parser<'a> {
                 }
                 let (owner, member) = name.rsplit_once('/').ok_or("expected a static member")?;
                 let owner = Imports::binary_name(owner, self.lookup)?;
+                if let Some(binary) = (self.lookup.member)(&owner, member)?
+                    && let Some(flags) = (self.lookup.flags)(&binary)?
+                    && flags & STATIC != 0
+                    && flags & PRIVATE == 0
+                    && (flags & PUBLIC != 0
+                        || self.package.trim_end_matches('/')
+                            == binary.rsplit_once('/').map_or("", |p| p.0))
+                {
+                    self.imports.import_type(member, binary)?;
+                }
                 if let Some(previous) = self
                     .imports
                     .static_members
@@ -1041,11 +1060,7 @@ impl<'a> Parser<'a> {
             }
             let simple = name.rsplit('/').next().unwrap().to_owned();
             let name = Imports::binary_name(&name, self.lookup)?;
-            if let Some(previous) = self.imports.singles.insert(simple.clone(), name.clone())
-                && previous != name
-            {
-                return Err(format!("conflicting imports for {simple}"));
-            }
+            self.imports.import_type(&simple, name)?;
         }
         Ok(annotated_package)
     }

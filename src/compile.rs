@@ -785,9 +785,12 @@ impl<'a, 'p> Context<'a, 'p> {
     }
     fn imported_field_owner(&self, name: &str) -> Result<Option<&'a Class>> {
         if let Some(owner) = self.class.imports.static_members.get(name)
-            && self.find_field(self.class, name)?.is_none()
+            && let Some(owner) = self.classes.find(owner)?
+            && self
+                .find_field(owner, name)?
+                .is_some_and(|(_, f)| f.flags & STATIC != 0)
         {
-            return self.classes.get(owner).map(Some);
+            return Ok(Some(owner));
         }
         Ok(None)
     }
