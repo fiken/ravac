@@ -858,7 +858,17 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         if let Some(target) = target {
             for candidate in &mut candidates {
-                candidate.infer_from_result(target, args);
+                if let Some((params, result)) = generics::from_target(
+                    self,
+                    candidate.owner,
+                    receiver_type.as_ref(),
+                    candidate,
+                    target,
+                    args,
+                ) {
+                    candidate.params = params;
+                    candidate.result = result;
+                }
             }
         }
         let is_static = candidates[0].flags & STATIC != 0;

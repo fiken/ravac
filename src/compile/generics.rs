@@ -103,6 +103,14 @@ pub(super) fn method_types(
 
 fn bind_result<'a>(sig: &mut &'a str, target: &Type, vars: &mut Bindings<'a>) -> Option<()> {
     *sig = sig.strip_prefix(['+', '-']).unwrap_or(sig);
+    if let Some(rest) = sig.strip_prefix('*') {
+        *sig = rest;
+        return (*target == Type::Wildcard).then_some(());
+    }
+    let target = match target {
+        Type::Super(bound) | Type::Extends(bound) => bound,
+        other => other,
+    };
     if let (Some(rest), Type::Array(desc)) = (sig.strip_prefix('['), target) {
         *sig = rest;
         let item = crate::classpath::value_type(&mut &desc[1..])?;
@@ -135,50 +143,82 @@ fn bind_result<'a>(sig: &mut &'a str, target: &Type, vars: &mut Bindings<'a>) ->
 }
 
 pub(super) fn from_target(
+    ctx: &Context<'_, '_>,
+    owner: &Class,
+    receiver: Option<&Type>,
     method: &Method,
     target: &Type,
     args: &[Expr],
 ) -> Option<(Vec<Type>, Type)> {
-    let (mut formals, signature) = method
-        .binary_signature
-        .as_deref()?
-        .strip_prefix('<')?
-        .split_once('>')?;
-    let (mut parameters, mut result) = signature.strip_prefix('(')?.split_once(')')?;
-    let mut vars = Bindings::new();
-    bind_result(&mut result, target, &mut vars)?;
-    let mut formals_count = 0;
-    while !formals.is_empty() {
-        let (name, rest) = formals.split_once(':')?;
-        vars.get(name)?;
-        formals_count += 1;
-        formals = rest.strip_prefix("Ljava/lang/Object;")?;
+    let (parameters, signature) = formals(method.binary_signature.as_deref()?)?;
+    let (mut inputs, result) = signature.strip_prefix('(')?.split_once(')')?;
+    let classes = ctx.classes;
+    let mut vars = match receiver.and_then(|r| as_super(classes, r, &owner.name).ok().flatten()) {
+        Some(projected) => bindings(owner, &projected),
+        None => Bindings::new(),
+    };
+    for (name, _) in &parameters {
+        vars.remove(name);
     }
-    if formals_count != vars.len() {
-        return None;
+    bind_result(&mut &*result, target, &mut vars)?;
+    let unresolved: Vec<_> = parameters
+        .iter()
+        .filter(|(name, _)| !vars.contains_key(name))
+        .collect();
+    for (name, _) in &unresolved {
+        vars.insert(
+            name,
+            Type::Variable(format!("#{name}"), "java/lang/Object".into()),
+        );
     }
-    let mut params = vec![];
-    for arg in args {
-        if matches!(arg, Expr::MethodReference(..))
-            && let Some(rest) = parameters.strip_prefix('L')
-        {
-            let (name, inner) = rest.split_once('<')?;
-            if name.contains(';') {
+    for (name, bounds) in unresolved {
+        let marker = vars.get(name)?;
+        let mut rest = inputs;
+        let mut capture = false;
+        let mut inferred = None;
+        for arg in args {
+            let formal = ty(&mut rest, &vars)?;
+            if !formal.signature().contains(&marker.signature()) {
+                continue;
+            }
+            if let Some(output) = ctx.callback_result(arg, &formal, marker) {
+                inferred = Some(output);
+                break;
+            }
+            if capture
+                || !matches!(&formal, Type::Parameterized(_, ts)
+                if ts.iter().filter(|t| *t == marker).count() == 1
+                    && formal.signature().matches(&marker.signature()).count() == 1)
+            {
                 return None;
             }
-            parameters = inner;
-            let mut arguments = vec![];
-            while !parameters.starts_with('>') {
-                parameters = parameters.strip_prefix(['+', '-']).unwrap_or(parameters);
-                arguments.push(ty(&mut parameters, &vars)?);
+            capture = true;
+        }
+        let actual = inferred.or_else(|| {
+            (capture && matches!(bounds.as_slice(), ["Ljava/lang/Object;"]))
+                .then_some(Type::Wildcard)
+        })?;
+        vars.insert(name, actual);
+    }
+    for (name, bounds) in &parameters {
+        let actual = vars.get(name)?;
+        if *actual != Type::Wildcard {
+            for bound in bounds {
+                let limit = ty(&mut &**bound, &vars)?;
+                if !assignable(classes, actual, &limit).ok()? {
+                    return None;
+                }
             }
-            parameters = parameters.strip_prefix(">;")?;
-            params.push(Type::Parameterized(name.to_owned(), arguments));
-        } else {
-            params.push(ty(&mut parameters, &vars)?);
         }
     }
-    parameters.is_empty().then(|| (params, target.clone()))
+    let mut params = vec![];
+    while !inputs.is_empty() {
+        params.push(ty(&mut inputs, &vars)?);
+    }
+    let result = ty(&mut &*result, &vars)?;
+    assignable(classes, &result, target)
+        .ok()?
+        .then_some((params, result))
 }
 
 pub(super) fn from_arguments(

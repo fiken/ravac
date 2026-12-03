@@ -1,6 +1,6 @@
 use super::*;
 
-fn wrapper(ty: &Type) -> Option<(&'static str, &'static str)> {
+pub(super) fn wrapper(ty: &Type) -> Option<(&'static str, &'static str)> {
     match ty {
         Type::Boolean => Some(("java/lang/Boolean", "booleanValue")),
         Type::Byte => Some(("java/lang/Byte", "byteValue")),

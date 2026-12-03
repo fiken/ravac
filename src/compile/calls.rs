@@ -8,15 +8,6 @@ pub(super) struct Candidate<'a> {
     pub(super) result: Type,
 }
 
-impl Candidate<'_> {
-    pub(super) fn infer_from_result(&mut self, target: &Type, args: &[Expr]) {
-        if let Some((params, result)) = generics::from_target(self.method, target, args) {
-            self.params = params;
-            self.result = result;
-        }
-    }
-}
-
 impl<'a> std::ops::Deref for Candidate<'a> {
     type Target = Method;
     fn deref(&self) -> &Method {
@@ -149,6 +140,11 @@ impl<'a> Context<'a, '_> {
                 let param = target.ok_or("no applicable functional parameter")?;
                 self.checked_expr(arg, param)?;
                 param.clone()
+            } else if let Expr::Call(receiver, name, nested) = arg
+                && let Some(target @ Type::Parameterized(..)) = methods[0].params.get(index)
+                && methods.iter().all(|m| m.params.get(index) == Some(target))
+            {
+                self.target_call(receiver.as_deref(), name, nested, Some(target))?
             } else {
                 self.expr(arg)?
             };

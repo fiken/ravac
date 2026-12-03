@@ -201,16 +201,16 @@ impl<'a> Context<'a, '_> {
         qualified: bool,
     ) -> Result<calls::Candidate<'a>> {
         let owner = self.object(owner_type.clone())?;
-        let mut possibilities = vec![(qualified, params)];
+        let mut possibilities = vec![(qualified, owner_type, params)];
         if qualified
             && let Some((first, rest)) = params.split_first()
             && assignable(self.classes, first, owner_type)?
         {
-            possibilities.push((false, rest));
+            possibilities.push((false, first, rest));
         }
         let mut found = None;
-        for (is_static, args) in possibilities {
-            for method in self.lookup_candidates(owner, Some(owner_type), name, args.len())? {
+        for (is_static, receiver, args) in possibilities {
+            for method in self.lookup_candidates(owner, Some(receiver), name, args.len())? {
                 if (method.flags & STATIC != 0) != is_static || method.params.len() != args.len() {
                     continue;
                 }
@@ -226,6 +226,48 @@ impl<'a> Context<'a, '_> {
         let method = found.ok_or_else(|| format!("no compatible method reference {name}"))?;
         self.access(method.owner, method.flags, name)?;
         Ok(method)
+    }
+
+    pub(super) fn callback_result(
+        &self,
+        arg: &Expr,
+        formal: &Type,
+        variable: &Type,
+    ) -> Option<Type> {
+        let (_, params, result) = self.functional_signature(formal).ok()?;
+        if result != *variable || params.iter().any(|t| t.signature().contains('#')) {
+            return None;
+        }
+        let mut pool = Pool::default();
+        let mut probe = Context::new(self.class, self.classes, self.method, &mut pool);
+        probe.locals.clone_from(&self.locals);
+        let output = match arg {
+            Expr::Lambda(lambda) if let LambdaBody::Value(body) = &lambda.body => {
+                if lambda.params.len() != params.len() {
+                    return None;
+                }
+                for (name, input) in lambda.params.iter().zip(params) {
+                    probe.declare(name, &input).ok()?;
+                }
+                probe.expr(body).ok()?
+            }
+            Expr::MethodReference(base, name) => {
+                let qualifier = self.class_qualifier(base).ok()?;
+                let owner = match qualifier {
+                    Some(class) => Type::Object(class.name.clone()),
+                    None => probe.expr(base).ok()?,
+                };
+                self.referenced_method(&owner, name, &params, qualifier.is_some())
+                    .ok()?
+                    .result
+            }
+            _ => return None,
+        };
+        Some(if let Some((class, _)) = conversions::wrapper(&output) {
+            Type::Object(class.into())
+        } else {
+            output
+        })
     }
 
     pub(super) fn infer_callback(

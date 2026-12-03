@@ -2319,3 +2319,32 @@ fn final_locals_follow_assignment_and_scope_rules() {
         }
     }
 }
+
+#[test]
+fn nested_collectors_and_comparators_infer_callback_types() {
+    let src = r#"package demo;
+        import java.util.Map;
+        import java.util.Comparator;
+        import java.util.stream.Collectors;
+        class Main {
+            static int keys;
+            static int length(String key) { keys++; return key.length(); }
+            static Map<String, Integer> sizes(Map<String, String> input) {
+                return input.entrySet().stream().collect(
+                    Collectors.toMap(Map.Entry::getKey, e -> e.getValue().length()));
+            }
+            public static void main(String[] args) {
+                Map<String, String> input = Map.of("first", "abc", "b", "pq");
+                Map<String, Integer> result = sizes(input);
+                System.out.println(result.get("first").intValue());
+                System.out.println(result.get("b").intValue());
+                System.out.println(input.keySet().stream().max(Comparator.comparing(s -> length(s))).get());
+                System.out.println(input.keySet().stream().max(Comparator.comparing(Main::length)).get());
+                System.out.println(keys);
+            }
+        }"#;
+    assert_eq!(
+        compare_program("nested-collector", src),
+        b"3\n2\nfirst\nfirst\n4\n"
+    );
+}
