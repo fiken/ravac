@@ -125,10 +125,13 @@ impl Context<'_, '_> {
             return self.arithmetic(&lhs, &rhs, 0x60);
         }
         self.append_string(&rhs)?;
-        let end = self
+        self.code.indexed(0xbb, self.pool.class(STRING), 1);
+        self.code.op(0x5a, 1);
+        self.code.op(0x5f, 0);
+        let init = self
             .pool
-            .method(BUILDER, "toString", "()Ljava/lang/String;");
-        self.code.indexed(0xb6, end, 0);
+            .method(STRING, "<init>", "(Ljava/lang/StringBuilder;)V");
+        self.code.indexed(0xb7, init, -2);
         Ok(string)
     }
 
