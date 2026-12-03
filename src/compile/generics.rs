@@ -641,7 +641,7 @@ pub(super) fn from_target(
                 && matches!(
                     arg,
                     Expr::Call(..)
-                        | Expr::New(_, _, true)
+                        | Expr::New(_, _, true, _)
                         | Expr::Conditional(..)
                         | Expr::Switch(_)
                 ))

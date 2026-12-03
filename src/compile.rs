@@ -11,6 +11,7 @@ mod resources;
 mod strings;
 mod switches;
 mod updates;
+use crate::annotation::Annotation;
 use crate::classpath::Classes;
 use std::collections::{HashMap, HashSet};
 pub use strings::resolve_constants;
@@ -666,7 +667,9 @@ impl<'a, 'p> Context<'a, 'p> {
             Expr::MemberNew(base, name, types, args) => {
                 self.member_new(base, name, types.as_deref(), args, Some(ty))
             }
-            Expr::New(name, args, true) => self.construct(name, args, false, Some(ty), None),
+            Expr::New(owner, args, true, annotations) => {
+                self.new_object(owner, args, Some(ty), annotations)
+            }
             _ => self.expr(expr),
         }
     }
@@ -1375,6 +1378,25 @@ impl<'a, 'p> Context<'a, 'p> {
         Ok(result)
     }
 
+    fn new_object(
+        &mut self,
+        owner: &Type,
+        args: &[Expr],
+        target: Option<&Type>,
+        annotations: &[Annotation],
+    ) -> Result<Type> {
+        let (name, expected) = match owner {
+            Type::Object(name) => (name, target),
+            Type::Parameterized(name, _) => {
+                check_type(owner, self.classes)?;
+                (name, Some(owner))
+            }
+            _ => return Err("expected a class to instantiate".into()),
+        };
+        self.code
+            .annotate_instruction(annotations, self.pool, self.class, self.classes)?;
+        self.construct(name, args, false, expected, None)
+    }
     fn construct(
         &mut self,
         name: &str,
@@ -1424,13 +1446,6 @@ impl<'a, 'p> Context<'a, 'p> {
             Expr::Anonymous(name, args) => self.new_anonymous(name, args, None),
             Expr::MemberNew(base, name, types, args) => {
                 self.member_new(base, name, types.as_deref(), args, None)
-            }
-            Expr::TypedNew(ty, args) => {
-                check_type(ty, self.classes)?;
-                let Type::Parameterized(name, _) = ty else {
-                    return Err("expected parameterized constructor".into());
-                };
-                self.construct(name, args, false, Some(ty), None)
             }
             Expr::Index(base, index) => {
                 let element = self.array_index(base, index)?;
@@ -1579,8 +1594,8 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.code.op(0x01, 1);
                 Ok(Type::Null)
             }
-            Expr::New(name, args, diamond) => {
-                self.construct(name, args, false, diamond.then_some(&Type::Wildcard), None)
+            Expr::New(owner, args, diamond, annotations) => {
+                self.new_object(owner, args, diamond.then_some(&Type::Wildcard), annotations)
             }
             Expr::Call(receiver, name, args, types) => {
                 self.target_call(receiver.as_deref(), name, args, types.as_deref(), None)
@@ -2583,7 +2598,6 @@ impl<'a, 'p> Context<'a, 'p> {
                         | Expr::Anonymous(..)
                         | Expr::New(..)
                         | Expr::MemberNew(..)
-                        | Expr::TypedNew(..)
                         | Expr::Increment(..)
                         | Expr::Compound(..)
                 ) {

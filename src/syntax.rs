@@ -592,6 +592,7 @@ pub enum LambdaBody {
 }
 
 pub struct Lambda {
+    pub parameter_annotations: Vec<Vec<Annotation>>,
     pub explicit_types: Vec<Type>,
     pub params: Vec<String>,
     pub names: HashSet<String>,
@@ -667,7 +668,6 @@ pub enum Expr {
     Anonymous(String, Vec<Expr>),
     EnclosingThis(String),
     Index(Box<Expr>, Box<Expr>),
-    TypedNew(Type, Vec<Expr>),
     MemberNew(Box<Expr>, String, Option<Vec<Type>>, Vec<Expr>),
     MethodReference(Box<Expr>, String),
     ArrayConstructor(Type),
@@ -694,7 +694,7 @@ pub enum Expr {
     This,
     Super(Option<String>),
     Null,
-    New(String, Vec<Expr>, bool),
+    New(Type, Vec<Expr>, bool, Vec<Annotation>),
     Field(Box<Expr>, String),
     Call(
         Option<Box<Expr>>,
@@ -737,9 +737,8 @@ impl Expr {
                 receiver.as_deref().is_some_and(Self::branches) || args.iter().any(Self::branches)
             }
             Self::MemberNew(base, _, _, args) => base.branches() || args.iter().any(Self::branches),
-            Self::New(_, args, _)
+            Self::New(_, args, _, _)
             | Self::Anonymous(_, args)
-            | Self::TypedNew(_, args)
             | Self::ArrayInit(_, args, _)
             | Self::EnumNew(args) => args.iter().any(Self::branches),
             Self::ReferenceCast(_, value)
@@ -2417,12 +2416,16 @@ impl<'a> Parser<'a> {
     fn lambda(&mut self) -> Result<Expr> {
         let mut params = vec![];
         let mut explicit_types = vec![];
+        let mut parameter_annotations = vec![];
         if self.take("(") {
             if !self.take(")") {
                 let explicit = !matches!(self.words[self.pos + 1].1, "," | ")");
                 loop {
                     if explicit {
-                        explicit_types.push(self.ty()?);
+                        let mut annotations = vec![];
+                        explicit_types
+                            .push(self.declared_type(&mut annotations, TypeTarget::Declared)?);
+                        parameter_annotations.push(annotations);
                     }
                     params.push(self.binding_name()?);
                     if self.take(")") {
@@ -2443,6 +2446,7 @@ impl<'a> Parser<'a> {
         };
         let names = self.lambda_names.pop().unwrap();
         Ok(Expr::Lambda(Lambda {
+            parameter_annotations,
             explicit_types,
             params,
             names,
@@ -2564,9 +2568,6 @@ impl<'a> Parser<'a> {
                 }
                 self.new_array(base, arguments, annotations)?
             } else {
-                if !annotations.is_empty() {
-                    return Err("annotated object allocation is unsupported".into());
-                }
                 let name = base
                     .strip_prefix('L')
                     .and_then(|s| s.strip_suffix(';'))
@@ -2575,6 +2576,9 @@ impl<'a> Parser<'a> {
                 let ty = finish_type(base, arguments, 0, &self.type_variables)?;
                 let args = self.args()?;
                 if self.peek() == "{" {
+                    if !annotations.is_empty() {
+                        return Err("annotated anonymous superclass is unsupported".into());
+                    }
                     let host = self
                         .imports
                         .lexical_owners
@@ -2632,10 +2636,11 @@ impl<'a> Parser<'a> {
                     self.generated.push(class);
                     self.enclosing_method = enclosing_method;
                     Expr::Anonymous(nested, args)
-                } else if angle && !diamond {
-                    Expr::TypedNew(ty, args)
                 } else {
-                    Expr::New(name, args, diamond)
+                    for annotation in &mut annotations {
+                        annotation.type_use.as_mut().unwrap().target = TypeTarget::New;
+                    }
+                    Expr::New(ty, args, diamond, annotations)
                 }
             }
         } else if let Some(expr) = self.type_expression()? {

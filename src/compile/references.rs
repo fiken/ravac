@@ -137,6 +137,9 @@ impl<'a> Context<'a, '_> {
             .extend(method_params.iter().map(|(name, _)| name.clone()));
         method_params.extend(lambda.params.iter().cloned().zip(params.iter().cloned()));
         method.params = method_params;
+        method
+            .parameter_annotations
+            .clone_from(&lambda.parameter_annotations);
         if method.parameter_slots() + i32::from(!is_static) > 255 {
             return Err("too many lambda parameters".into());
         }

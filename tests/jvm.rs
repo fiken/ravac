@@ -4399,6 +4399,56 @@ fn local_array_declarators_and_unary_promotion_match_javac() {
 }
 
 #[test]
+fn new_and_lambda_annotations_keep_type_argument_paths() {
+    let w = Workspace::new("new-lambda-annotations");
+    let file = w.0.join("Main.java");
+    fs::write(
+        &file,
+        r#"package demo;
+        import java.lang.annotation.*;
+        import java.util.*;
+        import java.util.function.Function;
+        class Main {
+            @Target(ElementType.TYPE_USE) @Retention(RetentionPolicy.RUNTIME) @interface Tag {}
+            static Function<Map<String, String>, String> reader(String key) {
+                return (Map<String, @Tag String> row) -> row.get(key);
+            }
+            public static void main(String[] args) {
+                Map<String, String> row = new @Tag HashMap<String, @Tag String>();
+                row.put("a", "ok");
+                System.out.println(reader("a").apply(row));
+            }
+        }"#,
+    )
+    .unwrap();
+    for (dir, mut compiler) in [
+        ("javac", jdk("javac")),
+        ("ravac", Command::new(env!("CARGO_BIN_EXE_ravac"))),
+    ] {
+        let out = w.0.join(dir);
+        fs::create_dir(&out).unwrap();
+        success(compiler.arg("-d").arg(&out).arg(&file));
+        assert_eq!(execute(&out).stdout, b"ok\n");
+        let dump = success(
+            jdk("javap")
+                .args(["-p", "-v", "-cp"])
+                .arg(&out)
+                .arg("demo.Main"),
+        );
+        let dump = String::from_utf8(dump.stdout).unwrap();
+        assert_eq!(dump.matches("NEW, offset=0").count(), 2, "{dump}");
+        assert!(
+            dump.contains("NEW, offset=0, location=[TYPE_ARGUMENT(1)]"),
+            "{dump}"
+        );
+        assert!(
+            dump.contains("METHOD_FORMAL_PARAMETER, param_index=0, location=[TYPE_ARGUMENT(1)]"),
+            "{dump}"
+        );
+    }
+}
+
+#[test]
 fn assertions_follow_jvm_flags_and_evaluate_details_only_on_failure() {
     let w = Workspace::new("assert-status");
     let file = w.0.join("Main.java");

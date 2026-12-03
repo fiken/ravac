@@ -321,7 +321,7 @@ impl<'a> Context<'a, '_> {
                     }
                 }
                 self.new_anonymous(name, arguments, target.as_ref())?
-            } else if matches!(arg, Expr::New(_, _, true))
+            } else if matches!(arg, Expr::New(_, _, true, _))
                 && let Some(expected @ Type::Parameterized(..)) = methods[0].params.get(index)
                 && methods
                     .iter()
