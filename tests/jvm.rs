@@ -3410,3 +3410,72 @@ fn mixed_static_and_instance_overloads_evaluate_the_qualifier_once() {
     );
     assert_eq!(output, b"24\n23\n3\n5\n");
 }
+
+#[test]
+fn inherited_object_methods_and_specialized_defaults_implement_interfaces() {
+    let w = Workspace::new("default-bridge");
+    let item = w.0.join("Item.java");
+    let main = w.0.join("Main.java");
+    fs::write(
+        &item,
+        r#"package demo; interface Item extends Comparable<Item> {
+        boolean equals(Object other);
+        default int compareTo(Item other) { return equals(other) ? 7 : 8; }
+    }"#,
+    )
+    .unwrap();
+    fs::write(
+        &main,
+        r#"package demo; class Main implements Item {
+        public static void main(String[] args) {
+            Main m = new Main();
+            Comparable<Item> c = m;
+            System.out.println(c.compareTo(m));
+            System.out.println(c.compareTo(new Main()));
+        }
+    }"#,
+    )
+    .unwrap();
+    let missing = w.0.join("Missing.java");
+    fs::write(
+        &missing,
+        r#"package demo;
+        interface Required extends Item { int compareTo(Item other); }
+        class Missing implements Required {}"#,
+    )
+    .unwrap();
+    for (dir, javac, binary) in [
+        ("reference", true, false),
+        ("source", false, false),
+        ("binary", false, true),
+    ] {
+        let out = w.0.join(dir);
+        fs::create_dir(&out).unwrap();
+        let compiler = || {
+            if javac {
+                jdk("javac")
+            } else {
+                Command::new(env!("CARGO_BIN_EXE_ravac"))
+            }
+        };
+        let mut cmd = compiler();
+        if binary {
+            success(jdk("javac").arg("-d").arg(&out).arg(&item));
+            cmd.arg("-cp").arg(&out);
+        } else {
+            cmd.arg(&item);
+        }
+        success(cmd.arg("-d").arg(&out).arg(&main));
+        assert_eq!(execute(&out).stdout, b"7\n8\n");
+        let rejected = compiler()
+            .arg("-cp")
+            .arg(&out)
+            .arg("-d")
+            .arg(&out)
+            .arg(&missing)
+            .output()
+            .unwrap();
+        assert!(!rejected.status.success(), "{dir}");
+        assert!(String::from_utf8_lossy(&rejected.stderr).contains("compareTo"));
+    }
+}

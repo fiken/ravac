@@ -51,6 +51,7 @@ pub(super) fn check_implementations(
     if class.flags & INTERFACE != 0 {
         return Ok(());
     }
+    let object = classes.find("java/lang/Object")?;
     for owner in supers.iter().chain(interfaces) {
         for required in owner.methods.iter().filter(|m| m.flags & ABSTRACT != 0) {
             let signature = required.descriptor();
@@ -60,6 +61,7 @@ pub(super) fn check_implementations(
             let matches = |m: &&Method| m.name == required.name && m.descriptor() == signature;
             let declared = std::iter::once(class)
                 .chain(supers.iter().copied())
+                .chain(object)
                 .flat_map(|c| &c.methods)
                 .find(matches);
             let implemented = match declared {
@@ -67,13 +69,11 @@ pub(super) fn check_implementations(
                     m.flags & (STATIC | PRIVATE | ABSTRACT) == 0
                         && (required.flags & PUBLIC == 0 || m.flags & PUBLIC != 0)
                 }
-                None => interfaces
-                    .iter()
-                    .flat_map(|i| &i.methods)
-                    .filter(matches)
-                    .any(|m| m.flags & (STATIC | PRIVATE | ABSTRACT) == 0),
+                None => inherited_default(owner, required, interfaces, classes)?,
             };
-            if implemented || inherited_bridge(owner, required, supers, classes)? {
+            if implemented
+                || (declared.is_none() && inherited_bridge(owner, required, supers, classes)?)
+            {
                 continue;
             }
             if declared.is_none()
@@ -94,6 +94,46 @@ pub(super) fn check_implementations(
         }
     }
     Ok(())
+}
+
+fn inherited_default(
+    owner: &Class,
+    required: &Method,
+    interfaces: &[&Class],
+    classes: &Classes<'_>,
+) -> Result<bool> {
+    let descriptor = required.descriptor();
+    let mut declarations: Vec<(&Class, bool)> = Vec::new();
+    for &interface in interfaces {
+        if !classes.is_subtype(&interface.name, &owner.name)? {
+            continue;
+        }
+        let receiver = generics::declaration_type(interface);
+        let specialized = generics::method_types(classes, owner, Some(&receiver), required)?;
+        if let Some(method) = interface.methods.iter().find(|m| {
+            m.name == required.name
+                && m.flags & (STATIC | PRIVATE | 0x0040) == 0
+                && (m.descriptor() == descriptor
+                    || specialized
+                        .as_ref()
+                        .is_some_and(|(params, _)| m.params.iter().map(|(_, t)| t).eq(params)))
+        }) {
+            declarations.push((interface, method.flags & ABSTRACT == 0));
+        }
+    }
+    let mut count = 0;
+    'declaration: for (interface, concrete) in &declarations {
+        for (other, _) in &declarations {
+            if other.name != interface.name && classes.is_subtype(&other.name, &interface.name)? {
+                continue 'declaration;
+            }
+        }
+        if !concrete {
+            return Ok(false);
+        }
+        count += 1;
+    }
+    Ok(count == 1)
 }
 
 fn inherited_implementation<'a>(
