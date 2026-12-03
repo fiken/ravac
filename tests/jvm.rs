@@ -3031,6 +3031,55 @@ fn nested_varargs_infer_array_elements_before_typing_lambda() {
 }
 
 #[test]
+fn top_level_types_keep_separate_nests_and_call_interface_defaults() {
+    let src = r#"package demo;
+        interface Parent<T> { default T value(T item) { return item; } }
+        interface Child extends Parent<String> {}
+        class Helper<T> {
+            private static int number = 7;
+            static class Inner { static int get() { return number; } }
+        }
+        public class Main implements Child {
+            static class Inner { static int get() { return Helper.Inner.get(); } }
+            public String value(String s) { return demo.Child.super.value(s) + Inner.get(); }
+            public static void main(String[] args) {
+                System.out.println(new Main().value("number"));
+                System.out.println(Helper.Inner.class.getNestHost().getName());
+                System.out.println(Inner.class.getNestHost().getName());
+            }
+        }
+        record Tail(int value) {}
+        "#;
+    assert_eq!(
+        compare_program("top-level-default", src),
+        b"number7\ndemo.Helper\ndemo.Main\n"
+    );
+    let w = Workspace::new("invalid-top-level");
+    let file = w.0.join("Bad.java");
+    for src in [
+        "class Helper {} public class Wrong {}",
+        "interface I { default int f() {return 1;} } interface J extends I {} class Bad implements J { int g(){return I.super.f();} }",
+        "interface I { int f(); } class Bad implements I { public int f(){return I.super.f();} }",
+        "interface I { default int f(){return 1;} } interface J extends I {} interface K extends I { default int f(){return 2;} } class Bad implements J,K { public int f(){return J.super.f();} }",
+    ] {
+        fs::write(&file, src).unwrap();
+        for mut compiler in [jdk("javac"), Command::new(env!("CARGO_BIN_EXE_ravac"))] {
+            assert!(
+                !compiler
+                    .arg("-d")
+                    .arg(&w.0)
+                    .arg(&file)
+                    .output()
+                    .unwrap()
+                    .status
+                    .success(),
+                "{src}"
+            );
+        }
+    }
+}
+
+#[test]
 fn constructor_branches_preserve_initialization_and_unboxing_order() {
     let src = r#"package demo;
         class Main {

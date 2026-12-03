@@ -450,7 +450,7 @@ pub enum Expr {
     String(String),
     Name(String),
     This,
-    Super,
+    Super(Option<String>),
     Null,
     New(String, Vec<Expr>, bool),
     Field(Box<Expr>, String),
@@ -757,15 +757,11 @@ impl<'a> Source<'a> {
             package: String::new(),
             imports: Imports::default(),
         };
-        let mut class = parser.class().map_err(|msg| {
+        parser.compilation_unit().map_err(|msg| {
             let offset = parser.words[parser.pos].0;
             let line = source[..offset].bytes().filter(|&b| b == b'\n').count() + 1;
             format!("line {line}: {msg}")
-        })?;
-        class.nested = parser.generated.iter().map(|c| c.name.clone()).collect();
-        let mut result = vec![class];
-        result.extend(parser.generated);
-        Ok(result)
+        })
     }
 }
 
@@ -885,6 +881,14 @@ impl<'a> Parser<'a> {
     }
     fn type_expression(&mut self) -> Result<Option<Expr>> {
         let name_end = self.end_of_name();
+        if matches!(
+            self.words.get(name_end..name_end + 2),
+            Some([(_, "."), (_, "super")])
+        ) {
+            let owner = self.type_name()?;
+            self.pos += 2;
+            return Ok(Some(Expr::Super(Some(owner))));
+        }
         let mut end = name_end;
         while matches!(self.words.get(end..end + 2), Some([(_, "["), (_, "]")])) {
             end += 2;
@@ -929,7 +933,7 @@ impl<'a> Parser<'a> {
         self.imports
             .resolve(self.package.trim_end_matches('/'), name, self.lookup)
     }
-    fn class(&mut self) -> Result<Class> {
+    fn compilation_unit(&mut self) -> Result<Vec<Class>> {
         let annotated_package = if self.peek() == "@" {
             self.words.iter().position(|(_, word)| *word == "package")
         } else {
@@ -1001,7 +1005,7 @@ impl<'a> Parser<'a> {
             if self.pos != start {
                 return Err("invalid package declaration".into());
             }
-            return Ok(Class {
+            return Ok(vec![Class {
                 anonymous: None,
                 components: None,
                 member_name: None,
@@ -1017,8 +1021,24 @@ impl<'a> Parser<'a> {
                 imports: self.imports.clone(),
                 fields: vec![],
                 methods: vec![],
-            });
+            }]);
         }
+        let imports = self.imports.clone();
+        let mut result = vec![];
+        while !self.peek().is_empty() {
+            if self.take(";") {
+                continue;
+            }
+            self.imports.clone_from(&imports);
+            self.type_variables.clear();
+            let mut class = self.top_level_type()?;
+            class.nested = self.generated.iter().map(|c| c.name.clone()).collect();
+            result.push(class);
+            result.append(&mut self.generated);
+        }
+        Ok(result)
+    }
+    fn top_level_type(&mut self) -> Result<Class> {
         let annotations = self.annotations()?;
         let mut flags = 0;
         loop {
@@ -1034,11 +1054,7 @@ impl<'a> Parser<'a> {
             self.pos += 1;
             flags |= flag;
         }
-        let class = self.type_declaration(None, flags, annotations)?;
-        if !self.peek().is_empty() {
-            return Err("expected one class per source file".into());
-        }
-        Ok(class)
+        self.type_declaration(None, flags, annotations)
     }
 
     fn type_declaration(
@@ -2079,7 +2095,7 @@ impl<'a> Parser<'a> {
         } else if let Some(expr) = self.type_expression()? {
             expr
         } else if self.take("super") {
-            Expr::Super
+            Expr::Super(None)
         } else if self.take("this") {
             Expr::This
         } else if self

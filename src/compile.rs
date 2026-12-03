@@ -728,7 +728,7 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         if let Some(value) = field.constant.get() {
             if field.flags & STATIC == 0 {
-                if receiver.is_some() && !matches!(receiver, Some(Expr::This | Expr::Super)) {
+                if receiver.is_some() && !matches!(receiver, Some(Expr::This | Expr::Super(_))) {
                     let check = self.pool.method(
                         "java/util/Objects",
                         "requireNonNull",
@@ -901,16 +901,33 @@ impl<'a, 'p> Context<'a, 'p> {
             self.code.indexed(0xb6, println, -1 - ty.width());
             return Ok(Type::Void);
         }
-        let super_call = matches!(receiver, Some(Expr::Super));
+        let super_call = matches!(receiver, Some(Expr::Super(_)));
         let mut receiver_type = None;
         let (owner, has_instance) = match receiver {
-            Some(Expr::Super) => {
+            Some(Expr::Super(qualifier)) => {
                 self.load_this()?;
-                (
-                    self.classes
-                        .get(self.class.parent.as_deref().ok_or("no superclass")?)?,
-                    Some(true),
-                )
+                let owner = match qualifier {
+                    None => self.class.parent.as_deref().ok_or("no superclass")?,
+                    Some(name) => {
+                        if !self.class.interfaces.contains(name) {
+                            return Err(format!("{name} is not a direct superinterface"));
+                        }
+                        for other in self.class.interfaces.iter().chain(&self.class.parent) {
+                            if other != name && self.classes.is_subtype(other, name)? {
+                                return Err(format!(
+                                    "redundant superinterface {name} inherited via {other}"
+                                ));
+                            }
+                        }
+                        name
+                    }
+                };
+                receiver_type = generics::as_super(
+                    self.classes,
+                    &generics::declaration_type(self.class),
+                    owner,
+                )?;
+                (self.classes.get(owner)?, Some(true))
             }
             None => {
                 let scope = self.implicit_method_owner(name)?;
@@ -1017,6 +1034,37 @@ impl<'a, 'p> Context<'a, 'p> {
             return Err(format!("cannot call abstract superclass method {name}"));
         }
         let interface = owner.flags & INTERFACE != 0;
+        if interface && super_call {
+            if method.owner.flags & INTERFACE == 0 {
+                return Err(format!("{name} is not an interface default method"));
+            }
+            let this = generics::declaration_type(self.class);
+            for parent in self.class.interfaces.iter().chain(&self.class.parent) {
+                if parent == &owner.name {
+                    continue;
+                }
+                let inherited = self.lookup_candidates(
+                    self.classes.get(parent)?,
+                    Some(&this),
+                    name,
+                    args.len(),
+                )?;
+                for other in inherited {
+                    if other.owner.name != method.owner.name
+                        && other.flags & (STATIC | PRIVATE) == 0
+                        && other.params == method.params
+                        && self
+                            .classes
+                            .is_subtype(&other.owner.name, &method.owner.name)?
+                    {
+                        return Err(format!(
+                            "default method {name} is overridden by {}",
+                            other.owner.name
+                        ));
+                    }
+                }
+            }
+        }
         let index = if interface {
             self.pool
                 .interface_method(&owner.name, name, &method.descriptor())
@@ -1032,7 +1080,7 @@ impl<'a, 'p> Context<'a, 'p> {
             )?;
         }
         let delta = method.ret.width() - method.parameter_slots() - i32::from(!is_static);
-        if interface && !is_static {
+        if interface && !is_static && !super_call {
             self.code
                 .invoke_interface(index, method.parameter_slots() as usize, delta)?;
         } else {
@@ -1225,7 +1273,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.code.indexed(0x13, constant, 1);
                 Ok(Type::Object("java/lang/String".into()))
             }
-            Expr::Super => Err("super requires a method call".into()),
+            Expr::Super(_) => Err("super requires a method call".into()),
             Expr::This => self.load_this(),
             Expr::EnclosingThis(name) => {
                 self.load_lexical_this(self.classes.get(name)?)?;

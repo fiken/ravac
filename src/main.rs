@@ -88,7 +88,9 @@ fn run() -> Result<()> {
     let mut errors = Vec::new();
     for (source, path) in sources.into_iter().zip(&inputs) {
         match source.parse(&lookup).and_then(|group| {
-            check_filename(path, &group[0])?;
+            for top in group.iter().filter(|c| c.enclosing.is_none()) {
+                check_filename(path, top)?;
+            }
             Ok(group)
         }) {
             Ok(group) => {
