@@ -3345,8 +3345,8 @@ impl<'a> Parser<'a> {
             }
             *offset = self.words[self.pos].0;
             self.pos += width;
-            let left = Box::new(expr);
             if op == "instanceof" {
+                let left = Box::new(expr);
                 let type_start = self.pos;
                 let ty = self.ty()?;
                 if self.take("(") {
@@ -3363,7 +3363,15 @@ impl<'a> Parser<'a> {
                 expr = Expr::InstanceOf(left, ty, binding);
                 continue;
             }
-            let right = Box::new(self.expr(precedence + 1)?);
+            let right = self.expr(precedence + 1)?;
+            if op == "+"
+                && let (Expr::String(prefix), Expr::String(suffix)) = (&mut expr, &right)
+            {
+                prefix.push_str(suffix);
+                continue;
+            }
+            let left = Box::new(expr);
+            let right = Box::new(right);
             expr = match op {
                 "||" => Expr::Or(left, right),
                 "&&" => Expr::And(left, right),

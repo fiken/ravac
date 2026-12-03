@@ -1543,6 +1543,22 @@ fn varargs_preserve_overload_order_and_array_arguments() {
 }
 
 #[test]
+fn long_chains_of_string_literals_fold_without_recursion() {
+    let literals = r#""ab"+"#.repeat(16_000);
+    let source = format!(
+        r#"package demo;
+        class Main {{
+            static final String text = {literals}"x";
+            public static void main(String[] args) {{
+                System.out.println(text.length());
+                System.out.println(text.substring(31998));
+            }}
+        }}"#
+    );
+    assert_eq!(compare_program("deep-concat", &source), b"32001\nabx\n");
+}
+
+#[test]
 fn string_addition_matches_javac_for_constants_and_runtime_operands() {
     let s = r#"package demo; public class Main {
         static int n;
