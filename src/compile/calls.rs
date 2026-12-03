@@ -65,7 +65,7 @@ impl SelectedCall<'_, '_> {
 
 impl Candidate<'_> {
     pub(super) fn binary_owner(&self) -> &Class {
-        if self.owner.name == "java/lang/Object" {
+        if self.owner.name == "java/lang/Object" && self.qualifier.flags & INTERFACE == 0 {
             self.owner
         } else {
             self.qualifier
@@ -244,17 +244,18 @@ impl<'a> Context<'a, '_> {
         name: &str,
         arity: usize,
     ) -> Result<Vec<Candidate<'a>>> {
-        self.lookup_class_methods_from(self.class, owner, receiver, name, arity)
+        self.lookup_class_methods_from(None, owner, receiver, name, arity)
     }
 
     pub(super) fn lookup_class_methods_from(
         &self,
-        scope: &'a Class,
+        super_host: Option<&'a Class>,
         owner: &'a Class,
         receiver: Option<&Type>,
         name: &str,
         arity: usize,
     ) -> Result<Vec<Candidate<'a>>> {
+        let scope = super_host.unwrap_or(self.class);
         let mut owners = vec![owner];
         if name != "<init>" {
             let supers = self.classes.superclasses(&owner.name)?;
@@ -324,21 +325,16 @@ impl<'a> Context<'a, '_> {
                         params,
                         result,
                     };
-                    if !self
+                    if super_host.is_none()
+                        && name != "<init>"
+                        && let Some(host) = self.protected_host(declaring, method.flags, owner)?
+                    {
+                        candidate.access_from = host;
+                    } else if !self
                         .classes
                         .member_accessible(scope, declaring, method.flags)?
                     {
-                        if scope.name != self.class.name {
-                            continue;
-                        }
-                        let Some(host) = self.protected_host(declaring, method.flags, owner)?
-                        else {
-                            continue;
-                        };
-                        if name == "<init>" {
-                            continue;
-                        }
-                        candidate.access_from = host;
+                        continue;
                     }
                     if name != "<init>"
                         && method.flags & STATIC == 0

@@ -88,7 +88,7 @@ impl<'a> Context<'a, '_> {
         name: &str,
         arity: usize,
     ) -> Result<Vec<calls::Candidate<'a>>> {
-        self.lookup_class_methods_from(target.host, target.owner, receiver, name, arity)
+        self.lookup_class_methods_from(Some(target.host), target.owner, receiver, name, arity)
     }
 
     pub(super) fn check_super_method(
