@@ -1955,20 +1955,21 @@ impl<'a, 'p> Context<'a, 'p> {
         Ok(())
     }
     fn record_write(&mut self, name: &str) -> Result<()> {
-        if self.final_local_depth.contains_key(name) {
-            if !self.finals.local_writes.insert(name.to_owned()) {
-                return Err(format!("cannot reassign final local {name}"));
-            }
+        let first = self.finals.unassigned.contains(name)
+            && self.finals.local_writes.insert(name.to_owned());
+        if first {
             for writes in &mut self.protected_writes {
                 writes.local_writes.insert(name.to_owned());
             }
+            return Ok(());
+        }
+        if self.final_local_depth.contains_key(name) {
+            return Err(format!("cannot reassign final local {name}"));
         }
         if self.captured.contains(name) {
             return Err(format!("captured local {name} must be effectively final"));
         }
-        if !self.finals.unassigned.contains(name) || !self.loops.is_empty() {
-            self.reassigned.insert(name.into());
-        }
+        self.reassigned.insert(name.into());
         Ok(())
     }
     fn array_index(&mut self, base: &Expr, index: &Expr) -> Result<Type> {
@@ -2157,16 +2158,22 @@ impl<'a, 'p> Context<'a, 'p> {
             Ok(falls)
         }
     }
-    fn check_loop_backedge(&self, before: &HashSet<String>) -> Result<()> {
+    fn check_loop_backedge(&mut self, before: &HashSet<String>) -> Result<()> {
         for name in self.finals.local_writes.difference(before) {
+            if self.slot(name).is_none() {
+                continue;
+            }
             if self
                 .final_local_depth
                 .get(name)
                 .is_some_and(|depth| *depth <= self.loops.len())
-                && self.slot(name).is_some()
             {
                 return Err(format!("cannot reassign final local {name}"));
             }
+            if self.captured.contains(name) {
+                return Err(format!("captured local {name} must be effectively final"));
+            }
+            self.reassigned.insert(name.clone());
         }
         Ok(())
     }

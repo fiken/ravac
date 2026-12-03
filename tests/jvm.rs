@@ -1941,6 +1941,56 @@ fn static_and_unbound_references_work_with_unicode_names_and_arrays() {
 }
 
 #[test]
+fn blank_locals_keep_effective_finality_across_branches_and_loop_iterations() {
+    let src = r#"package demo;
+        import java.util.function.IntSupplier;
+        class Main {
+            static int run(int limit) {
+                int sum = 0;
+                for (int i = 0; i < limit; i++) {
+                    int value;
+                    if (i == 0) { value = 7; } else { value = i; }
+                    IntSupplier f = () -> value;
+                    sum += f.getAsInt();
+                    final int twice;
+                    if (i == 0) { twice = 3; } else { twice = 5; }
+                    IntSupplier g = new IntSupplier() { public int getAsInt() { return twice; } };
+                    sum += g.getAsInt();
+                }
+                int outer;
+                while (true) { outer = sum; break; }
+                IntSupplier read = () -> outer;
+                return read.getAsInt();
+            }
+            static int branch(boolean b) {
+                int n;
+                if (b) { n = 2; IntSupplier f = () -> n; return f.getAsInt(); }
+                else { n = 4; }
+                return n;
+            }
+            public static void main(String[] args) {
+                System.out.println(run(3));
+                System.out.println(branch(true) + branch(false));
+            }
+        }"#;
+    assert_eq!(compare_program("loop-capture", src), b"23\n6\n");
+    let w = Workspace::new("reassigned-loop-capture");
+    let file = w.0.join("Bad.java");
+    for body in [
+        "int n; if (b) n = 1; n = 2; IntSupplier f = () -> n;",
+        "int n; do { n = 1; IntSupplier f = () -> n; } while (b);",
+        "int n; do { n = 1; } while (b); IntSupplier f = () -> n;",
+        "int n; try { n = 1; } catch (RuntimeException e) { n = 2; } IntSupplier f = () -> n;",
+    ] {
+        fs::write(&file, format!("import java.util.function.IntSupplier; class Bad {{ void use(boolean b) {{ {body} }} }}")).unwrap();
+        for mut compiler in [jdk("javac"), Command::new(env!("CARGO_BIN_EXE_ravac"))] {
+            let out = compiler.arg("-d").arg(&w.0).arg(&file).output().unwrap();
+            assert!(!out.status.success(), "{compiler:?}: {body}");
+        }
+    }
+}
+
+#[test]
 fn pattern_condition_evaluates_subject_once_and_scopes_the_binding() {
     let src = r#"package demo; public class Main {
         static int n; String name; long size;
