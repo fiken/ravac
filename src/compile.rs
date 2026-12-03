@@ -1246,7 +1246,13 @@ impl<'a, 'p> Context<'a, 'p> {
                 check_type(arg, self.classes)?;
             }
             candidates.retain_mut(|m| {
-                generics::explicit_arguments(self.classes, receiver_type.as_ref(), m, &types.args)
+                m.fixed_parameters
+                    || generics::explicit_arguments(
+                        self.classes,
+                        receiver_type.as_ref(),
+                        m,
+                        &types.args,
+                    )
                     .is_some()
             });
             if candidates.is_empty() {
@@ -1259,13 +1265,13 @@ impl<'a, 'p> Context<'a, 'p> {
                 arg @ (Expr::MethodReference(..) | Expr::ArrayConstructor(_) | Expr::Lambda(_)),
             ] = args
             {
-                for candidate in &mut candidates {
+                for candidate in candidates.iter_mut().filter(|m| !m.fixed_parameters) {
                     self.infer_callback(candidate, receiver_type.as_ref(), arg)?;
                 }
             }
             if let CallContext::Target(target) = context {
                 let boxed = conversions::wrapper(target).map(|(name, _)| Type::Object(name.into()));
-                for candidate in &mut candidates {
+                for candidate in candidates.iter_mut().filter(|m| !m.fixed_parameters) {
                     let infer = |target| {
                         generics::from_target(
                             self,

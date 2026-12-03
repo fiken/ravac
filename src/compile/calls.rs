@@ -30,6 +30,13 @@ impl SelectedCall<'_, '_> {
 }
 
 impl Candidate<'_> {
+    fn erase(&mut self) {
+        self.params = self.declared_params();
+        self.result = self.method.ret.erased();
+        self.inferred_exceptions = None;
+        self.fixed_parameters = true;
+    }
+
     fn functional_parameter(&self, index: usize) -> Option<&Type> {
         if let Some((Type::Array(element), fixed)) = self.params.split_last()
             && self.flags & VARARGS != 0
@@ -133,9 +140,7 @@ impl<'a> Context<'a, '_> {
             }
         {
             for method in &mut methods {
-                method.params = method.declared_params();
-                method.inferred_exceptions = None;
-                method.fixed_parameters = true;
+                method.erase();
             }
         }
         Ok(methods)
@@ -257,6 +262,20 @@ impl<'a> Context<'a, '_> {
                             continue;
                         }
                         candidate.access_from = host;
+                    }
+                    if name != "<init>"
+                        && method.flags & STATIC == 0
+                        && declaring
+                            .signature
+                            .as_ref()
+                            .is_some_and(|s| s.starts_with('<'))
+                        && let Some(ty) = receiver
+                        && matches!(
+                            generics::as_super(self.classes, ty, &declaring.name)?,
+                            Some(Type::Object(_))
+                        )
+                    {
+                        candidate.erase();
                     }
                     methods.push(candidate);
                 }

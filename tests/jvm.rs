@@ -5631,6 +5631,55 @@ fn raw_constructors_use_erased_parameter_types() {
 }
 
 #[test]
+fn raw_instance_methods_use_erased_signatures() {
+    let src = r#"package demo;
+        import java.util.*;
+        import java.util.function.*;
+        class Main {
+            static class Index<T> {
+                List<T> values;
+                Index(List<T> values) { this.values = values; }
+                List<T> search() { return values; }
+                <V extends Number> V id(V n) { return n; }
+                static <V> V keep(V v) { return v; }
+            }
+            static class Raw extends Index {
+                Raw() { super(List.of("raw")); }
+            }
+            public static void main(String[] args) {
+                Raw raw = new Raw();
+                List<String> strings = raw.search();
+                System.out.println(strings.get(0));
+                Supplier<List> read = raw::search;
+                System.out.println(read.get().size());
+                Number n = raw.<String,String>id(3);
+                System.out.println(n.intValue());
+                System.out.println(Index.keep("static").length());
+                System.out.println(new Index<>(List.of("typed")).search().get(0).length());
+            }
+        }"#;
+    assert_eq!(
+        compare_program("raw-instance-method", src),
+        b"raw\n1\n3\n6\n5\n"
+    );
+    let w = Workspace::new("erased-method-result");
+    let file = w.0.join("Bad.java");
+    fs::write(&file, "class Bad<T> { <V extends Number> V id(V v) { return v; } static Integer fail(Bad b) { return b.id(1); } }").unwrap();
+    for mut compiler in [jdk("javac"), Command::new(env!("CARGO_BIN_EXE_ravac"))] {
+        assert!(
+            !compiler
+                .arg("-d")
+                .arg(&w.0)
+                .arg(&file)
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+    }
+}
+
+#[test]
 fn raw_supertypes_allow_unchecked_conversions() {
     let source = r#"package demo;
         import java.util.*;

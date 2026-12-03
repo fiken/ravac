@@ -261,14 +261,16 @@ impl<'a> Context<'a, '_> {
             };
             for mut method in methods {
                 if (method.flags & STATIC != 0) == is_static {
-                    if let Some(call) = generics::from_arguments(
-                        self.classes,
-                        method.owner,
-                        Some(receiver),
-                        &method,
-                        args,
-                        CallContext::Infer,
-                    ) {
+                    if !method.fixed_parameters
+                        && let Some(call) = generics::from_arguments(
+                            self.classes,
+                            method.owner,
+                            Some(receiver),
+                            &method,
+                            args,
+                            CallContext::Infer,
+                        )
+                    {
                         method.params = call.params;
                         method.result = call.result;
                         if call.exceptions.is_some() {
