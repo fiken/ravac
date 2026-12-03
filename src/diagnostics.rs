@@ -2,6 +2,10 @@ use crate::classpath::Classes;
 use crate::syntax::{CapturedType, Type};
 
 pub enum DeclarationError {
+    ArrayDimensions,
+    GenericArray,
+    StaticMemberOfParameterizedType,
+    SizedArrayInitializer,
     AbstractStrictfp,
     StrictfpNotAllowed,
     Java21(&'static str, u8),
@@ -15,6 +19,22 @@ pub enum DeclarationError {
 impl DeclarationError {
     pub fn message(&self, raw: bool) -> String {
         match (self, raw) {
+            (Self::ArrayDimensions, true) => "compiler.err.limit.dimensions".into(),
+            (Self::ArrayDimensions, false) => "array exceeds JVM dimension limit".into(),
+            (Self::GenericArray, true) => "compiler.err.generic.array.creation".into(),
+            (Self::StaticMemberOfParameterizedType, true) => {
+                "compiler.err.cant.select.static.class.from.param.type".into()
+            }
+            (Self::StaticMemberOfParameterizedType, false) => {
+                "cannot select a static class from a parameterized type".into()
+            }
+            (Self::GenericArray, false) => "generic array creation".into(),
+            (Self::SizedArrayInitializer, true) => {
+                "compiler.err.illegal.array.creation.both.dimension.and.initialization".into()
+            }
+            (Self::SizedArrayInitializer, false) => {
+                "array creation has both a length and an initializer".into()
+            }
             (Self::AbstractStrictfp, true) => {
                 "compiler.err.illegal.combination.of.modifiers: abstract, strictfp".into()
             }

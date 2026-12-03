@@ -8864,3 +8864,93 @@ fn assignment_errors_match_javac_at_each_source_position() {
         assert!(!w.0.join("C.class").exists());
     }
 }
+
+#[test]
+fn multidimensional_arrays_evaluate_lengths_before_allocation() {
+    let output = compare_program(
+        "multi-array-lengths",
+        r#"package demo;
+        class Main {
+            static int calls;
+            static int size(int n) { calls = calls * 10 + 1; return n; }
+            static int fail() { throw new IllegalStateException(); }
+            static String[][][] rows(boolean b) {
+                return new String[size(2)][b ? size(3) : fail()][];
+            }
+            static int oldBrackets()[][] { return new int[1][2]; }
+            public static void main(String[] args) {
+                String[][][] values = rows(true);
+                System.out.println(values.length + ":" + values[0].length + ":" + values[1][2]);
+                System.out.println(calls);
+                try { int[][] bad = new int[size(-1)][fail()]; }
+                catch (IllegalStateException e) { System.out.println("right dimension evaluated"); }
+                try { int[][] bad = new int[0][size(-1)]; }
+                catch (NegativeArraySizeException e) { System.out.println("negative dimension"); }
+                System.out.println(oldBrackets()[0].length);
+            }
+        }"#,
+    );
+    assert_eq!(
+        output,
+        b"2:3:null\n11\nright dimension evaluated\nnegative dimension\n2\n"
+    );
+}
+
+#[test]
+fn multidimensional_array_annotations_and_errors_match_javac() {
+    let w = Workspace::new("multi-array-annotations");
+    let source = r#"import java.lang.annotation.*;
+        @Target(ElementType.TYPE_USE) @Retention(RetentionPolicy.RUNTIME) @interface Leaf {}
+        @Target(ElementType.TYPE_USE) @Retention(RetentionPolicy.RUNTIME) @interface Row {}
+        class A { Object make() { return new @Leaf String[1] @Row [2][]; } }"#;
+    fs::write(w.0.join("A.java"), source).unwrap();
+    let mut reference = None;
+    for mut compiler in [jdk("javac"), Command::new(env!("CARGO_BIN_EXE_ravac"))] {
+        success(compiler.current_dir(&w.0).arg("A.java"));
+        let out = success(jdk("javap").current_dir(&w.0).args(["-v", "A.class"]));
+        let dump = String::from_utf8(out.stdout).unwrap();
+        assert!(
+            dump.lines()
+                .any(|l| l.contains("multianewarray") && l.contains(",  2"))
+        );
+        let marks: Vec<_> = dump
+            .lines()
+            .filter_map(|l| l.split_once("NEW, offset=").map(|(_, s)| s.to_owned()))
+            .collect();
+        assert_eq!(marks.len(), 2);
+        if let Some(expected) = reference.as_ref() {
+            assert_eq!(&marks, expected);
+        } else {
+            reference = Some(marks);
+        }
+    }
+    for code in [
+        "class Bad<T> { T[][] x = new T[][]{{}}; }".into(),
+        "class Bad { long x; int[][] a = new int[1][x]; }".into(),
+        "class Bad { int[] a = new int[1]{}; }".into(),
+        format!(
+            "class Bad {{ Object f() {{ return new int[1]{}; }} }}",
+            "[]".repeat(255)
+        ),
+        format!(
+            "abstract class Bad {{ abstract int[] f(){}; }}",
+            "[]".repeat(255)
+        ),
+    ] {
+        fs::write(w.0.join("Bad.java"), &code).unwrap();
+        let run = |mut cmd: Command| {
+            let out = cmd
+                .current_dir(&w.0)
+                .args(["-XDrawDiagnostics", "Bad.java"])
+                .output()
+                .unwrap();
+            assert!(!out.status.success());
+            String::from_utf8(out.stderr).unwrap()
+        };
+        assert_eq!(
+            run(Command::new(env!("CARGO_BIN_EXE_ravac"))),
+            run(jdk("javac")),
+            "{code}"
+        );
+    }
+}

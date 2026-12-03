@@ -848,7 +848,7 @@ pub enum Expr {
     Char(u16),
     Lambda(Lambda),
     ArrayInit(Type, Vec<Expr>, Vec<Annotation>),
-    NewArray(Type, Box<Expr>, Vec<Annotation>),
+    NewArray(Type, Vec<LocatedExpr>, Vec<Annotation>),
     Anonymous(String, Vec<Expr>),
     EnclosingThis(String),
     Index(Box<Expr>, Box<Expr>),
@@ -941,8 +941,8 @@ impl Expr {
             | Self::Increment(value, _, _)
             | Self::MethodReference(value, _)
             | Self::InstanceOf(value, _, _)
-            | Self::NewArray(_, value, _)
             | Self::Not(value) => value.branches(),
+            Self::NewArray(_, lengths, _) => lengths.iter().any(|n| n.expr.branches()),
             Self::Assign(lhs, rhs) => lhs.branches() || rhs.expr.branches(),
             Self::Binary(lhs, _, rhs) | Self::Compound(lhs, _, rhs) | Self::Index(lhs, rhs) => {
                 lhs.branches() || rhs.branches()
@@ -2106,6 +2106,7 @@ impl<'a> Parser<'a> {
             let constructor =
                 compact || (self.peek() == simple && self.words[self.pos + 1].1 == "(");
             let mut annotation_signature = None;
+            let return_annotations_start = annotations.len();
             let (ty, name) = if constructor {
                 self.pos += 1;
                 if is_interface || flags & (STATIC | FINAL | ABSTRACT | 0x20) != 0 {
@@ -2172,7 +2173,7 @@ impl<'a> Parser<'a> {
                 loop {
                     let mut field_annotations = annotations.clone();
                     let (dims, _) = self.declared_dimensions(&mut field_annotations, false)?;
-                    let field_type = ty.clone().array_of(dims);
+                    let field_type = self.array_type(ty.clone(), dims, name_offset);
                     if is_interface && self.peek() != "=" {
                         return Err("interface fields must be initialized".into());
                     }
@@ -2248,7 +2249,10 @@ impl<'a> Parser<'a> {
                     if varargs && after_name != 0 {
                         return Err("array brackets after varargs parameter".into());
                     }
-                    params.push((name, parameter.with_dimensions(dims + after_name)?));
+                    params.push((
+                        name,
+                        self.array_type(parameter, dims + after_name, param_site),
+                    ));
                     if varargs {
                         flags |= VARARGS;
                         vararg_site = Some(param_site);
@@ -2261,6 +2265,14 @@ impl<'a> Parser<'a> {
                     self.need(",")?;
                 }
             }
+            let ty = if matches!(self.peek(), "[" | "@") && ty != Type::Void {
+                let mut positioned = annotations.split_off(return_annotations_start);
+                let (dims, _) = self.declared_dimensions(&mut positioned, false)?;
+                annotations.extend(positioned);
+                self.array_type(ty, dims, name_offset)
+            } else {
+                ty
+            };
             let mut exceptions = vec![];
             let mut thrown_signature = String::new();
             let mut generic_throws = false;
@@ -2319,6 +2331,7 @@ impl<'a> Parser<'a> {
                     || default_method
                     || flags != (PUBLIC | ABSTRACT)
                     || ty == Type::Void
+                    || matches!(&ty, Type::Array(component) if matches!(component.as_ref(), Type::Array(_)))
                 {
                     return Err(format!("invalid annotation element {name}"));
                 }
@@ -2841,8 +2854,9 @@ impl<'a> Parser<'a> {
         loop {
             if matches!(self.peek(), "[" | "@") {
                 let ty = local.ty.take().ok_or("var cannot have array dimensions")?;
+                let site = self.words[self.pos - 1].0;
                 let (dims, _) = self.declared_dimensions(&mut local.annotations, false)?;
-                local.ty = Some(ty.array_of(dims));
+                local.ty = Some(self.array_type(ty, dims, site));
             }
             if for_loop && locals.is_empty() && self.take(":") {
                 let iterable = self.expr(0)?;
@@ -2890,7 +2904,7 @@ impl<'a> Parser<'a> {
     }
     fn initializer(&mut self, ty: &Type) -> Result<Expr> {
         if self.peek() == "{" {
-            self.array_initializer(ty.clone(), vec![])
+            self.array_initializer(ty.clone(), vec![], self.words[self.pos].0)
         } else {
             self.expr(0)
         }
@@ -2912,18 +2926,20 @@ impl<'a> Parser<'a> {
             other => Stmt::Eval(other),
         }
     }
-    fn array_initializer(&mut self, ty: Type, annotations: Vec<Annotation>) -> Result<Expr> {
+    fn array_initializer(
+        &mut self,
+        ty: Type,
+        annotations: Vec<Annotation>,
+        offset: usize,
+    ) -> Result<Expr> {
         let Type::Array(element) = &ty else {
             return Err("expected an array type".into());
         };
-        if !ty.reifiable() {
-            return Err("generic array creation".into());
-        }
         self.need("{")?;
         let mut values = vec![];
         while !self.take("}") {
             let value = if self.peek() == "{" {
-                self.array_initializer((**element).clone(), vec![])?
+                self.array_initializer((**element).clone(), vec![], self.words[self.pos].0)?
             } else {
                 self.expr(0)?
             };
@@ -2932,6 +2948,10 @@ impl<'a> Parser<'a> {
                 break;
             }
             self.need(",")?;
+        }
+        if !ty.reifiable() {
+            self.declaration_errors
+                .push((offset, DeclarationError::GenericArray));
         }
         Ok(Expr::ArrayInit(ty, values, annotations))
     }
@@ -3145,17 +3165,24 @@ impl<'a> Parser<'a> {
             } else {
                 vec![]
             };
+            let ty = finish_type(base, arguments, 0, &self.type_variables)?;
+            let ty = if simple { self.lexical_member(ty)? } else { ty };
+            if diamond && self.peek() == "." {
+                return Err("diamond requires a constructor invocation".into());
+            }
+            let ty = self.member_type_suffix(ty, &mut annotations, None)?;
             if matches!(self.peek(), "[" | "@") {
                 if diamond {
                     return Err("array creation cannot use diamond".into());
                 }
-                self.new_array(base, arguments, annotations)?
+                self.new_array(ty, annotations, start)?
             } else {
-                if !base.starts_with('L') {
+                if !matches!(
+                    ty,
+                    Type::Object(_) | Type::Parameterized(..) | Type::Member(..)
+                ) {
                     return Err("expected a class to instantiate".into());
                 }
-                let ty = finish_type(base, arguments, 0, &self.type_variables)?;
-                let ty = if simple { self.lexical_member(ty)? } else { ty };
                 let args = self.args()?;
                 if self.peek() == "{" {
                     if !annotations.is_empty() {

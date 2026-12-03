@@ -338,6 +338,20 @@ impl Code {
             -2 - element.width(),
         );
     }
+    pub fn allocate_array(
+        &mut self,
+        descriptor: &str,
+        dimensions: usize,
+        pool: &mut Pool,
+    ) -> Result<()> {
+        if dimensions == 1 {
+            return self.new_array(descriptor, pool);
+        }
+        let count = u8::try_from(dimensions).map_err(|_| "array exceeds JVM dimension limit")?;
+        self.indexed(0xc5, pool.class(descriptor), 1 - i32::from(count));
+        self.bytes.push(count);
+        Ok(())
+    }
     pub fn new_array(&mut self, descriptor: &str, pool: &mut Pool) -> Result<()> {
         let element = descriptor
             .strip_prefix('[')

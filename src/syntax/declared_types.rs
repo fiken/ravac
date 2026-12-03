@@ -207,7 +207,7 @@ impl Parser<'_> {
     fn declared_value_type(&mut self, annotations: &mut Vec<Annotation>) -> Result<Type> {
         let leaf = self.declared_prefix(annotations)?;
         let (dimensions, _) = self.declared_dimensions(annotations, false)?;
-        leaf.with_dimensions(dimensions)
+        Ok(self.array_type(leaf, dimensions, self.words[self.pos].0))
     }
 
     pub(super) fn declared_prefix(&mut self, annotations: &mut Vec<Annotation>) -> Result<Type> {
@@ -273,6 +273,15 @@ impl Parser<'_> {
             let owner = Type::Object(self.qualified(&prefix)?);
             value = self.member_of(&owner, value)?;
         }
+        self.member_type_suffix(value, annotations, site)
+    }
+
+    pub(super) fn member_type_suffix(
+        &mut self,
+        mut value: Type,
+        annotations: &mut Vec<Annotation>,
+        mut site: Option<&mut SupertypeSite>,
+    ) -> Result<Type> {
         while self.peek() == "."
             && self
                 .words
@@ -289,6 +298,14 @@ impl Parser<'_> {
             let name = self.type_identifier()?;
             let binary = (self.lookup.member)(&owner, &name)?
                 .ok_or_else(|| format!("unknown member type {owner}.{name}"))?;
+            if matches!(value, Type::Parameterized(..) | Type::Member(..))
+                && (self.lookup.flags)(&binary)?.is_some_and(|f| f & STATIC != 0)
+            {
+                self.declaration_errors.push((
+                    self.words[self.pos - 2].0,
+                    DeclarationError::StaticMemberOfParameterizedType,
+                ));
+            }
             let member = if self.take("<") {
                 if let Some(site) = site.as_deref_mut() {
                     site.application = Some(self.words[self.pos - 1].0);
@@ -394,36 +411,64 @@ impl Parser<'_> {
 
     pub(super) fn new_array(
         &mut self,
-        base: String,
-        args: Vec<Type>,
+        element: Type,
         mut annotations: Vec<Annotation>,
+        offset: usize,
     ) -> Result<Expr> {
-        let mut outer = self.type_annotations(TypeTarget::New)?;
-        self.need("[")?;
-        let length = if self.take("]") {
-            None
-        } else {
-            let length = self.expr(0)?;
-            self.need("]")?;
-            Some(length)
-        };
-        let mut dimensions = vec![];
-        let (trailing, _) = self.declared_dimensions(&mut dimensions, false)?;
-        prepend(&mut annotations, [0, 0], 1 + trailing);
-        prepend(&mut dimensions, [0, 0], 1);
-        annotations.append(&mut outer);
-        annotations.extend(dimensions);
+        let mut lengths = vec![];
+        let mut dimensions = 0;
+        let mut levels = vec![];
+        while matches!(self.peek(), "[" | "@") {
+            let mut level = self.type_annotations(TypeTarget::New)?;
+            prepend(&mut level, [0, 0], dimensions);
+            levels.extend(level);
+            self.need("[")?;
+            if !self.take("]") {
+                if lengths.len() != dimensions {
+                    return Err("sized dimension after empty array dimension".into());
+                }
+                lengths.push(self.located_expr()?);
+                self.need("]")?;
+            }
+            dimensions += 1;
+        }
+        prepend(&mut annotations, [0, 0], dimensions);
         for annotation in &mut annotations {
             annotation.type_use.as_mut().unwrap().target = TypeTarget::New;
         }
-        let ty = finish_type(base, args, 1 + trailing, &self.type_variables)?;
+        levels.extend(annotations);
+        let ty = self.array_type(element, dimensions, offset);
+        if lengths.is_empty() || self.peek() == "{" {
+            if !lengths.is_empty() {
+                self.declaration_errors.push((
+                    self.words[self.pos].0,
+                    DeclarationError::SizedArrayInitializer,
+                ));
+            }
+            return self.array_initializer(ty, levels, offset);
+        }
         if !ty.reifiable() {
-            return Err("generic array creation".into());
+            self.declaration_errors
+                .push((offset, DeclarationError::GenericArray));
         }
-        match length {
-            Some(length) => Ok(Expr::NewArray(ty, Box::new(length), annotations)),
-            None => self.array_initializer(ty, annotations),
+        Ok(Expr::NewArray(ty, lengths, levels))
+    }
+
+    pub(super) fn array_type(&mut self, base: Type, dimensions: usize, offset: usize) -> Type {
+        if dimensions == 0 {
+            return base;
         }
+        let mut element = &base;
+        let mut available = usize::from(u8::MAX);
+        while let Type::Array(inner) = element {
+            available -= 1;
+            element = inner;
+        }
+        if dimensions > available {
+            self.declaration_errors
+                .push((offset, DeclarationError::ArrayDimensions));
+        }
+        base.array_of(dimensions.min(available))
     }
 
     pub(super) fn invocation_types(&mut self) -> Result<InvocationTypes> {

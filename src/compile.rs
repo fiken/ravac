@@ -1884,7 +1884,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.code.array_load(&element);
                 Ok(element)
             }
-            Expr::NewArray(ty, length, annotations) => {
+            Expr::NewArray(ty, lengths, annotations) => {
                 self.code.annotate_instruction(
                     annotations,
                     self.pool,
@@ -1892,8 +1892,25 @@ impl<'a, 'p> Context<'a, 'p> {
                     self.classes,
                 )?;
                 check_type(ty, self.classes)?;
-                self.checked_expr(length, &Type::Int)?;
-                self.code.new_array(&ty.descriptor(), self.pool)?;
+                let spill = lengths.iter().skip(1).any(|n| n.expr.branches());
+                let scope = self.locals.len();
+                let first_slot = self.local_slots();
+                for length in lengths {
+                    self.located_assignment(length, &Type::Int)?;
+                    if spill {
+                        let slot = self
+                            .declare(&format!("<dimension:{}>", self.locals.len()), &Type::Int)?;
+                        self.code.store(slot, &Type::Int)?;
+                    }
+                }
+                if spill {
+                    for slot in first_slot..first_slot + lengths.len() {
+                        self.code.load(slot, &Type::Int)?;
+                    }
+                    self.truncate_locals(scope);
+                }
+                self.code
+                    .allocate_array(&ty.descriptor(), lengths.len(), self.pool)?;
                 Ok(ty.clone())
             }
             Expr::Switch(s) => self.switch_value(s, YieldContext::Standalone),
