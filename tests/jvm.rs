@@ -2433,3 +2433,30 @@ fn generic_arrays_keep_components_in_signatures_and_expressions() {
         b"3\n3\nT[][]\n[[Ljava.lang.Number;\njava.util.List<java.lang.String>[]\n"
     );
 }
+
+#[test]
+fn constructor_references_create_fresh_instances_with_the_selected_overload() {
+    let src = r#"package demo;
+        import java.util.*;
+        import java.util.function.*;
+        class Main {
+            final String value;
+            Main(Object s) { value = "object"; }
+            Main(String s) { value = s; }
+            public static void main(String[] args) {
+                Supplier<List<String>> factory = ArrayList::new;
+                List<String> a = factory.get();
+                a.add("abc");
+                System.out.println(factory.get().size());
+                Function<String, Main> make = Main::new;
+                System.out.println(make.apply("string").value);
+                System.out.println(a.stream().map(Main::new).findFirst().get().value);
+                List<String> b = Objects.requireNonNullElseGet(null, ArrayList::new);
+                System.out.println(b.size());
+            }
+        }"#;
+    assert_eq!(
+        compare_program("constructor-references", src),
+        b"0\nstring\nabc\n0\n"
+    );
+}

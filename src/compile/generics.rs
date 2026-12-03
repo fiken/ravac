@@ -141,6 +141,30 @@ fn bind_result<'a>(sig: &mut &'a str, target: &Type, vars: &mut Bindings<'a>) ->
     Some(())
 }
 
+pub(super) fn constructed_type(
+    classes: &Classes<'_>,
+    class: &Class,
+    target: &Type,
+) -> Result<Type> {
+    let raw = Type::Object(class.name.clone());
+    let Type::Parameterized(supertype, _) = target else {
+        return Ok(raw);
+    };
+    let declared = declaration_type(class);
+    let Some(projected) = as_super(classes, &declared, supertype)? else {
+        return Ok(raw);
+    };
+    let signature = projected.signature();
+    let mut vars = Bindings::new();
+    if bind_result(&mut signature.as_str(), target, &mut vars).is_some()
+        && let Some(inferred) = ty(&mut declared.signature().as_str(), &vars)
+    {
+        check_type(&inferred, classes)?;
+        return Ok(inferred);
+    }
+    Ok(raw)
+}
+
 pub(super) fn from_target(
     ctx: &Context<'_, '_>,
     owner: &Class,

@@ -2024,7 +2024,12 @@ impl<'a> Parser<'a> {
             };
         }
         if self.take("::") {
-            expr = Expr::MethodReference(Box::new(expr), self.name()?);
+            let name = if self.take("new") {
+                "<init>".into()
+            } else {
+                self.name()?
+            };
+            expr = Expr::MethodReference(Box::new(expr), name);
         }
         if matches!(self.peek(), "++" | "--") {
             let up = self.take("++");

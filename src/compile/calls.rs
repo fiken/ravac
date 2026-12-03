@@ -226,7 +226,7 @@ impl<'a> Context<'a, '_> {
             owner.name, methods[0].name
         ))
     }
-    fn compatible(&self, actual: &[Type], params: &[Type], loose: bool) -> Result<bool> {
+    pub(super) fn compatible(&self, actual: &[Type], params: &[Type], loose: bool) -> Result<bool> {
         for (ty, param) in actual.iter().zip(params) {
             if !self.convertible(ty, param, loose)? {
                 return Ok(false);

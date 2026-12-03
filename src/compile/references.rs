@@ -201,29 +201,59 @@ impl<'a> Context<'a, '_> {
         qualified: bool,
     ) -> Result<calls::Candidate<'a>> {
         let owner = self.object(owner_type.clone())?;
-        let mut possibilities = vec![(qualified, owner_type, params)];
+        let constructor = name == "<init>";
+        if constructor && (!qualified || owner.flags & (ABSTRACT | ENUM | INTERFACE) != 0) {
+            return Err(format!("invalid constructor reference to {}", owner.name));
+        }
+        let mut possibilities = vec![(qualified && !constructor, owner_type, params)];
         if qualified
+            && !constructor
             && let Some((first, rest)) = params.split_first()
             && assignable(self.classes, first, owner_type)?
         {
             possibilities.push((false, first, rest));
         }
-        let mut found = None;
+        let mut applicable = Vec::new();
+        let mut strict = false;
         for (is_static, receiver, args) in possibilities {
             for method in self.lookup_candidates(owner, Some(receiver), name, args.len())? {
                 if (method.flags & STATIC != 0) != is_static || method.params.len() != args.len() {
                     continue;
                 }
-                let mut valid = true;
-                for (arg, param) in args.iter().zip(&method.params) {
-                    valid &= assignable(self.classes, arg, param)?;
-                }
-                if valid && found.replace(method).is_some() {
-                    return Err(format!("overloaded method reference {name} is unsupported"));
+                if self.compatible(args, &method.params, false)? {
+                    if !strict {
+                        applicable.clear();
+                        strict = true;
+                    }
+                    applicable.push(method);
+                } else if !strict && self.compatible(args, &method.params, true)? {
+                    applicable.push(method);
                 }
             }
         }
-        let method = found.ok_or_else(|| format!("no compatible method reference {name}"))?;
+        if applicable.is_empty() {
+            return Err(format!("no compatible method reference {name}"));
+        }
+        let mut best = None;
+        for (index, method) in applicable.iter().enumerate() {
+            let mut specific = true;
+            for other in &applicable {
+                if other.params.len() != method.params.len()
+                    || !self.compatible(&method.params, &other.params, false)?
+                {
+                    specific = false;
+                    break;
+                }
+            }
+            if specific && best.replace(index).is_some() {
+                return Err(format!("ambiguous method reference {name}"));
+            }
+        }
+        let mut method = applicable
+            .swap_remove(best.ok_or_else(|| format!("ambiguous method reference {name}"))?);
+        if constructor {
+            method.result = owner_type.clone();
+        }
         self.access(method.owner, method.flags, name)?;
         Ok(method)
     }
@@ -329,7 +359,11 @@ impl<'a> Context<'a, '_> {
         let (sam, params, result) = self.functional_signature(target)?;
         let qualifier = self.class_qualifier(base)?;
         let owner_type = if let Some(owner) = qualifier {
-            Type::Object(owner.name.clone())
+            if name == "<init>" {
+                generics::constructed_type(self.classes, owner, &result)?
+            } else {
+                Type::Object(owner.name.clone())
+            }
         } else {
             self.expr(base)?
         };
@@ -377,7 +411,13 @@ impl<'a> Context<'a, '_> {
             )
         } else {
             (
-                if is_static { 6 } else { 5 },
+                if name == "<init>" {
+                    8
+                } else if is_static {
+                    6
+                } else {
+                    5
+                },
                 self.pool.method(&receiver.name, name, &method.descriptor()),
             )
         };
