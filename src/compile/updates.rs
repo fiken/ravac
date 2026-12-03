@@ -83,7 +83,7 @@ impl Context<'_, '_> {
                     Expr::Field(base, n) => (Some(base.as_ref()), n),
                     _ => unreachable!(),
                 };
-                let (index, field, _) = self.field_access(receiver, name)?.writable()?;
+                let (index, field, _, _) = self.field_access(receiver, name)?.writable()?;
                 if field.flags & FINAL != 0 {
                     return Err(format!("cannot increment final field {name}"));
                 }

@@ -581,6 +581,7 @@ fn decode(bytes: &[u8], expected: &str) -> Result<Class> {
         fields: vec![],
         methods: vec![],
     };
+    let mut field_signatures = Vec::new();
     for is_method in [false, true] {
         for _ in 0..r.u2()? {
             let flags = r.u2()?;
@@ -653,13 +654,9 @@ fn decode(bytes: &[u8], expected: &str) -> Result<Class> {
                 if let Some(ty) = value_type(&mut rest)
                     && rest.is_empty()
                 {
-                    let ty = binary_signature
-                        .as_deref()
-                        .and_then(|mut sig| {
-                            crate::signature::ty(&mut sig, &Default::default())
-                                .filter(|t| sig.is_empty() && t.descriptor() == ty.descriptor())
-                        })
-                        .unwrap_or(ty);
+                    if let Some(signature) = binary_signature {
+                        field_signatures.push((class.fields.len(), signature));
+                    }
                     class.fields.push(Field {
                         initializer: None,
                         annotations: vec![],
@@ -696,6 +693,25 @@ fn decode(bytes: &[u8], expected: &str) -> Result<Class> {
             && let Some(def) = &mut class.definition
         {
             annotation_definition(data, &pool, def)?;
+        }
+    }
+    if !field_signatures.is_empty() {
+        let vars = class
+            .signature
+            .as_deref()
+            .and_then(crate::signature::declaration_parameters)
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
+        for (index, signature) in field_signatures {
+            let field = &mut class.fields[index];
+            let mut rest = signature.as_str();
+            if let Some(ty) = crate::signature::ty(&mut rest, &vars)
+                && rest.is_empty()
+                && ty.descriptor() == field.ty.descriptor()
+            {
+                field.ty = ty;
+            }
         }
     }
     Ok(class)

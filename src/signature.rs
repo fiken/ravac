@@ -87,3 +87,28 @@ pub(crate) fn formals(signature: &str) -> Option<Formals<'_>> {
     }
     Some((parameters, &rest[1..]))
 }
+
+pub(crate) fn declaration_parameters(signature: &str) -> Option<Vec<(&str, Type)>> {
+    let (formals, _) = formals(signature)?;
+    let mut vars = Bindings::new();
+    for (name, _) in &formals {
+        vars.insert(
+            *name,
+            Type::Variable(
+                (*name).into(),
+                Box::new(Type::Object("java/lang/Object".into())),
+            ),
+        );
+    }
+    let mut args = vec![];
+    for (name, bounds) in formals {
+        let bound = bounds
+            .first()
+            .and_then(|sig| ty(&mut &**sig, &vars))
+            .unwrap_or_else(|| Type::Object("java/lang/Object".into()));
+        let parameter = Type::Variable(name.into(), Box::new(bound));
+        vars.insert(name, parameter.clone());
+        args.push((name, parameter));
+    }
+    Some(args)
+}

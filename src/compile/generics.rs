@@ -16,30 +16,17 @@ fn bindings<'a>(class: &'a Class, actual: &Type) -> Bindings<'a> {
 }
 
 pub(super) fn declaration_type(class: &Class) -> Type {
-    let Some((formals, _)) = class.signature.as_deref().and_then(formals) else {
+    let Some(params) = class
+        .signature
+        .as_deref()
+        .and_then(crate::signature::declaration_parameters)
+    else {
         return Type::Object(class.name.clone());
     };
-    let mut vars = Bindings::new();
-    for (name, _) in &formals {
-        vars.insert(
-            *name,
-            Type::Variable(
-                (*name).into(),
-                Box::new(Type::Object("java/lang/Object".into())),
-            ),
-        );
-    }
-    let mut args = vec![];
-    for (name, bounds) in formals {
-        let bound = bounds
-            .first()
-            .and_then(|sig| ty(&mut &**sig, &vars))
-            .unwrap_or_else(|| Type::Object("java/lang/Object".into()));
-        let parameter = Type::Variable(name.into(), Box::new(bound));
-        vars.insert(name, parameter.clone());
-        args.push(parameter);
-    }
-    Type::Parameterized(class.name.clone(), args)
+    Type::Parameterized(
+        class.name.clone(),
+        params.into_iter().map(|(_, ty)| ty).collect(),
+    )
 }
 
 pub(super) fn upper_bound(bound: &Type, variable: &Type) -> Type {
@@ -103,6 +90,29 @@ pub(super) fn as_super(classes: &Classes<'_>, actual: &Type, target: &str) -> Re
         }
     }
     Ok(None)
+}
+
+pub(super) fn field_type(
+    classes: &Classes<'_>,
+    owner: &Class,
+    receiver: &Type,
+    field: &Field,
+) -> Result<Type> {
+    if field.flags & STATIC == 0 && owner.signature.as_ref().is_some_and(|s| s.starts_with('<')) {
+        let signature = field.ty.signature();
+        if signature != field.ty.descriptor() {
+            match as_super(classes, receiver, &owner.name)? {
+                Some(actual @ Type::Parameterized(..)) => {
+                    if let Some(ty) = ty(&mut signature.as_str(), &bindings(owner, &actual)) {
+                        return Ok(ty);
+                    }
+                }
+                Some(Type::Object(_)) => return Ok(field.ty.erased()),
+                _ => (),
+            }
+        }
+    }
+    Ok(field.ty.clone())
 }
 
 pub(super) fn method_types(

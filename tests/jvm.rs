@@ -3287,3 +3287,86 @@ fn distinct_inherited_member_types_are_ambiguous() {
         assert!(String::from_utf8_lossy(&result.stderr).contains("Entry"));
     }
 }
+
+#[test]
+fn inherited_fields_and_implicit_calls_use_receiver_type_arguments() {
+    let w = Workspace::new("generic-member-receiver");
+    let base = w.0.join("Base.java");
+    let main = w.0.join("Main.java");
+    fs::write(
+        &base,
+        r#"package demo;
+        interface Store<T> { default T pass(T item) { return item; } }
+        public class Base<E> implements Store<E> {
+            protected E value;
+            protected E[] items;
+            protected java.util.List<E> list;
+        }"#,
+    )
+    .unwrap();
+    fs::write(
+        &main,
+        r#"package demo;
+        class Middle<U> extends Base<U> {
+            U echo(U item) { return this.pass(item); }
+        }
+        class Main extends Middle<String> {
+            int run(Base<String> other) {
+                items = new String[]{"ab"};
+                other.list = java.util.List.of("abc");
+                String stored = (other.value = pass(items[0]));
+                return stored.length() + echo(value).length() + other.list.get(0).length();
+            }
+            public static void main(String[] args) {
+                Main m = new Main();
+                System.out.println(m.run(m));
+            }
+        }"#,
+    )
+    .unwrap();
+    for (dir, binary, reference) in [
+        ("javac", false, true),
+        ("source", false, false),
+        ("classpath", true, false),
+    ] {
+        let out = w.0.join(dir);
+        fs::create_dir(&out).unwrap();
+        let mut compiler = if reference {
+            jdk("javac")
+        } else {
+            Command::new(env!("CARGO_BIN_EXE_ravac"))
+        };
+        compiler.arg("-d").arg(&out).arg(&main);
+        if binary {
+            success(jdk("javac").arg("-d").arg(&out).arg(&base));
+            compiler.arg("-cp").arg(&out);
+        } else {
+            compiler.arg(&base);
+        }
+        success(&mut compiler);
+        assert_eq!(execute(&out).stdout, b"7\n");
+        let bad = w.0.join("Bad.java");
+        fs::write(
+            &bad,
+            "package demo; class Bad extends Base<String> { void set(Object x) { value = x; } }",
+        )
+        .unwrap();
+        let mut check = if reference {
+            jdk("javac")
+        } else {
+            Command::new(env!("CARGO_BIN_EXE_ravac"))
+        };
+        assert!(
+            !check
+                .arg("-cp")
+                .arg(&out)
+                .arg("-d")
+                .arg(&out)
+                .arg(&bad)
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+    }
+}

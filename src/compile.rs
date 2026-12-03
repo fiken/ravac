@@ -255,14 +255,14 @@ impl FinalAssignments {
 }
 
 enum Member<'a> {
-    Field(u16, &'a Field, &'a Class),
+    Field(u16, &'a Field, &'a Class, Type),
     ArrayLength,
 }
 
 impl<'a> Member<'a> {
-    fn writable(self) -> Result<(u16, &'a Field, &'a Class)> {
+    fn writable(self) -> Result<(u16, &'a Field, &'a Class, Type)> {
         match self {
-            Self::Field(index, f, owner) => Ok((index, f, owner)),
+            Self::Field(index, f, owner, ty) => Ok((index, f, owner, ty)),
             Self::ArrayLength => Err("array length is read-only".into()),
         }
     }
@@ -521,7 +521,7 @@ impl<'a, 'p> Context<'a, 'p> {
             return Err("this requires an instance".into());
         }
         self.code.op(0x2a, 1);
-        Ok(Type::Object(self.class.name.clone()))
+        Ok(generics::declaration_type(self.class))
     }
     fn checked_expr(&mut self, expr: &Expr, ty: &Type) -> Result<()> {
         let actual = self.target_expr(expr, ty)?;
@@ -658,8 +658,15 @@ impl<'a, 'p> Context<'a, 'p> {
             let idx = self
                 .pool
                 .field(&owner.name, &field.name, &field.ty.descriptor());
-            return Ok(Member::Field(idx, field, owner));
+            let ty = generics::field_type(
+                self.classes,
+                owner,
+                &generics::declaration_type(scoped.receiver),
+                field,
+            )?;
+            return Ok(Member::Field(idx, field, owner, ty));
         }
+        let mut receiver_type = None;
         let (owner, qualified, loaded) = match receiver {
             None if let Some(owner) = self.imported_field_owner(name)? => (owner, true, false),
             None => (self.class, false, false),
@@ -669,7 +676,9 @@ impl<'a, 'p> Context<'a, 'p> {
                 if matches!(ty, Type::Array(_)) && name == "length" {
                     return Ok(Member::ArrayLength);
                 }
-                (self.object(ty)?, false, true)
+                let owner = self.object(ty.clone())?;
+                receiver_type = Some(ty);
+                (owner, false, true)
             }
         };
         let (owner, field) = self
@@ -686,7 +695,11 @@ impl<'a, 'p> Context<'a, 'p> {
             self.load_this()?;
         }
         let index = self.pool.field(&owner.name, name, &field.ty.descriptor());
-        Ok(Member::Field(index, field, owner))
+        let ty = match receiver_type {
+            Some(actual) => generics::field_type(self.classes, owner, &actual, field)?,
+            None => field.ty.clone(),
+        };
+        Ok(Member::Field(index, field, owner, ty))
     }
     fn check_forward_read(&self, field: &Field) -> Result<()> {
         if let Some(initializer) = self.initializing_field
@@ -703,7 +716,7 @@ impl<'a, 'p> Context<'a, 'p> {
         Ok(())
     }
     fn read_field(&mut self, receiver: Option<&Expr>, name: &str) -> Result<Type> {
-        let Member::Field(index, field, _) = self.field_access(receiver, name)? else {
+        let Member::Field(index, field, _, ty) = self.field_access(receiver, name)? else {
             self.code.op(0xbe, 0);
             return Ok(Type::Int);
         };
@@ -740,7 +753,11 @@ impl<'a, 'p> Context<'a, 'p> {
         } else {
             self.code.indexed(0xb4, index, field.ty.width() - 1);
         }
-        Ok(field.ty.clone())
+        let result = ty.read_type();
+        if result.descriptor() != field.ty.descriptor() {
+            self.checkcast(&result)?;
+        }
+        Ok(result)
     }
     fn access(&self, owner: &Class, flags: u16, name: &str) -> Result<()> {
         self.classes.check_access(self.class, owner, flags, name)
@@ -929,6 +946,9 @@ impl<'a, 'p> Context<'a, 'p> {
                     .static_members
                     .get(name)
                     .is_some_and(|s| s == &scope.name && scope.name != self.class.name);
+                if !imported {
+                    receiver_type = Some(generics::declaration_type(scope));
+                }
                 (scope, imported.then_some(false))
             }
             Some(base) if let Some(owner) = self.class_qualifier(base)? => (owner, Some(false)),
@@ -993,7 +1013,6 @@ impl<'a, 'p> Context<'a, 'p> {
             }
             (None, false) => {
                 self.load_lexical_this(owner)?;
-                receiver_type = Some(Type::Object(owner.name.clone()));
             }
             _ => {}
         }
@@ -1525,7 +1544,7 @@ impl<'a, 'p> Context<'a, 'p> {
             Expr::Field(receiver, name) => (Some(receiver.as_ref()), name),
             _ => return Err("expected local or field on left side of assignment".into()),
         };
-        let (index, field, owner) = self.field_access(receiver, name)?.writable()?;
+        let (index, field, owner, value_type) = self.field_access(receiver, name)?.writable()?;
         if field.flags & FINAL != 0
             && !(self.initializes_final(field)
                 && !self.conditional
@@ -1540,7 +1559,7 @@ impl<'a, 'p> Context<'a, 'p> {
             let ty = Type::Object(owner.name.clone());
             let slot = self.declare(&format!("<field receiver:{}>", self.locals.len()), &ty)?;
             self.code.store(slot, &ty)?;
-            self.checked_expr(rhs, &field.ty)?;
+            self.checked_expr(rhs, &value_type)?;
             self.code.load(slot, &ty)?;
             if field.ty.width() == 2 {
                 self.code.op(0x5b, 1);
@@ -1550,7 +1569,7 @@ impl<'a, 'p> Context<'a, 'p> {
             }
             self.locals.pop();
         } else {
-            self.checked_expr(rhs, &field.ty)?;
+            self.checked_expr(rhs, &value_type)?;
         }
         if field.flags & FINAL != 0 {
             self.finals.record(name);
@@ -1572,7 +1591,7 @@ impl<'a, 'p> Context<'a, 'p> {
         } else {
             self.code.indexed(0xb5, index, -field.ty.width() - 1);
         }
-        Ok(field.ty.clone())
+        Ok(value_type.read_type())
     }
     fn block(&mut self, statements: &[Stmt]) -> Result<bool> {
         let scope = self.locals.len();
@@ -2151,7 +2170,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.store_local(local, &ty, init.is_some())?;
             }
             Stmt::InitStatic(name, expr) => {
-                let (index, field, _) = self.field_access(None, name)?.writable()?;
+                let (index, field, _, _) = self.field_access(None, name)?.writable()?;
                 if field.constant.get().is_some() {
                     return Ok(true);
                 }
