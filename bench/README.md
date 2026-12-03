@@ -63,7 +63,13 @@ Adapteren sender jtregs kildefiler, kildesøkestier og kompilatorflagg til ravac
 
 Resultatmappen inneholder `report/html/report.html`, `report/text/summary.txt`, en `.jtr` per test i `work/`, adapterens kallogg `calls.jsonl` og `summary.json`. Jtreg returnerer en feilkode når testsuiten har avvik.
 
-Den 3. desember 2026 kjørte jtreg 3 756 tester med ravac `40eb137`. 2 424 bestod, 990 fikk `Failed` og 342 fikk `Error`. Adapteren registrerte ravac-kall for 3 732 tester. 570 tester hadde avvik fra forventet diagnostikk, 333 stoppet med kommandolinjefeil og ni var merket `@ignore`. [Maskinlesbart resultat](openjdk-21-javac.json)
+Den 3. desember 2026 kjørte jtreg 3 756 tester med ravac `0e53fbe`. 2 451 bestod, 963 fikk `Failed` og 342 fikk `Error`. Adapteren registrerte ravac-kall for 3 732 tester. 562 tester hadde avvik fra forventet diagnostikk, 333 stoppet med kommandolinjefeil og ni var merket `@ignore`. [Maskinlesbart resultat](openjdk-21-javac.json)
+
+Alle de 2 424 som bestod med `40eb137`, bestod igjen. Av de 27 nye hadde 16 tidligere kompilert uten forventet avslag, ti hadde avvik i diagnostikken og én hadde fått et feilaktig avslag. Endringene dekker blant annet tilgang ved overstyring, `static`, `final`, kontrollerte unntak og advarsler for generiske returtyper og unntak.
+
+En separat sammenligning mot javac 21 ga samme diagnostikk i 128 kombinasjoner av tilgang og modifikatorer og 192 kombinasjoner av `throws` ved direkte og arvet implementasjon. En JVM-test bekrefter at en anonym klasse kan deklarere og kaste unntak med typeparameter fra den omsluttende metoden.
+
+Med `40eb137` bestod 2 424 tester, 990 fikk `Failed` og 342 fikk `Error`.
 
 Alle de 2 395 som bestod med `95ac721`, bestod igjen. Ravac avviser nå 18 ugyldige programmer som tidligere ble godtatt, og gir forventet diagnostikk i elleve andre tester. Blant dem er `InconsistentReturn` med både `int f()` og `void f()`, og `T7034495` med to grensesnitt som har hvert sitt jokertegn i en typegrense.
 
