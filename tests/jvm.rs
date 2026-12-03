@@ -2290,6 +2290,66 @@ fn annotated_record_components_propagate_to_their_applicable_targets() {
 }
 
 #[test]
+fn boxed_integral_switches_unbox_once_and_route_null_to_its_label() {
+    let source = r#"package demo;
+        class Main {
+            static int calls;
+            static Integer next(Integer n) { calls++; return n; }
+            static int nullable(Integer n) {
+                return switch (next(n)) {
+                    case 8, 12 -> 3;
+                    case null -> 4;
+                    default -> -1;
+                };
+            }
+            static int mixed(Integer n) {
+                return switch (n) {
+                    case 9 -> 2;
+                    case Integer k when k > 5 -> k;
+                    case null, default -> 0;
+                };
+            }
+            static int bytes(Byte b) { return switch (b) { case -128, 127 -> 1; default -> 0; }; }
+            static int shorts(Short s) { return switch (s) { case 32767 -> 6; default -> 0; }; }
+            static int chars(Character c) { return switch (c) { case 'x', 65535 -> 7; default -> 0; }; }
+            public static void main(String[] args) {
+                System.out.println(nullable(12) + nullable(null) + nullable(256));
+                System.out.println(calls);
+                System.out.println(mixed(9) + mixed(8) + mixed(null));
+                System.out.println(bytes((byte)-128) + shorts((short)32767) + chars('x'));
+                try { bytes(null); } catch (NullPointerException e) { System.out.println("null"); }
+            }
+        }"#;
+    assert_eq!(
+        compare_program("boxed-integral-switch", source),
+        b"6\n3\n10\n14\nnull\n"
+    );
+    let workspace = Workspace::new("boxed-switch-range");
+    let file = workspace.0.join("Bad.java");
+    for (ty, label) in [
+        ("Byte", "128"),
+        ("Short", "32768"),
+        ("Character", "-1"),
+        ("Integer", "'a'"),
+    ] {
+        fs::write(&file, format!("class Bad {{ int f({ty} n) {{ return switch(n) {{ case {label} -> 1; default -> 0; }}; }} }}")).unwrap();
+        for mut compiler in [jdk("javac"), Command::new(env!("CARGO_BIN_EXE_ravac"))] {
+            assert!(
+                !compiler
+                    .arg("-d")
+                    .arg(&workspace.0)
+                    .arg(&file)
+                    .output()
+                    .unwrap()
+                    .status
+                    .success(),
+                "{ty} {label}"
+            );
+        }
+    }
+}
+
+#[test]
 fn switch_expressions_match_javac_on_the_verified_jvm() {
     let source = r#"package demo;
     import java.time.DayOfWeek;

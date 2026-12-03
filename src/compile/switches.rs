@@ -102,6 +102,14 @@ impl Context<'_, '_> {
         } else {
             self.constant(value)?
         };
+        let primitive = conversions::unboxed(selector);
+        if primitive == Some(Type::Int)
+            && !matches!(value, Expr::Int(_))
+            && self.type_probe(&mut Pool::default()).expr(value)? != Type::Int
+        {
+            return Err("Integer selector requires an int constant".into());
+        }
+        let selector = primitive.as_ref().unwrap_or(selector);
         match (selector, constant) {
             (Type::Object(n), Some(Constant::Text(s))) if n == "java/lang/String" => {
                 Ok(Key::Text(s))
@@ -128,6 +136,7 @@ impl Context<'_, '_> {
         Ok(match key {
             Key::Null => self.code.jump(0xc6, -1),
             Key::Integer(n) => {
+                self.convert(ty, &Type::Int)?;
                 self.code.integer(*n, self.pool);
                 self.code.jump(0x9f, -2)
             }
@@ -167,7 +176,17 @@ impl Context<'_, '_> {
             .iter()
             .flat_map(|g| &g.labels)
             .any(|l| matches!(l, CaseLabel::Value(Expr::Null)));
-        if ty.reference() && !handles_null {
+        let patterns = switch
+            .groups
+            .iter()
+            .any(|g| matches!(g.labels.first(), Some(CaseLabel::Pattern(_))));
+        let primitive = conversions::unboxed(ty).filter(|p| {
+            !patterns && matches!(p, Type::Int | Type::Short | Type::Byte | Type::Char)
+        });
+        let mut null_jump = None;
+        if ty.reference() && handles_null {
+            null_jump = Some(self.case_jump(&Key::Null, slot, ty)?);
+        } else if ty.reference() && primitive.is_none() {
             self.code.load(slot, ty)?;
             let require = self.pool.method(
                 "java/util/Objects",
@@ -177,6 +196,15 @@ impl Context<'_, '_> {
             self.code.indexed(0xb8, require, 0);
             self.code.op(0x57, -1);
         }
+        let (comparison_slot, comparison_type) = if let Some(primitive) = &primitive {
+            self.code.load(slot, ty)?;
+            self.convert(ty, primitive)?;
+            let temp = self.local_slots();
+            self.code.store(temp, primitive)?;
+            (temp, primitive)
+        } else {
+            (slot, ty)
+        };
         for (index, group) in switch.groups.iter().enumerate() {
             let mut arm = Arm::default();
             let previous_types = dominating_types.len();
@@ -253,7 +281,12 @@ impl Context<'_, '_> {
                     continue;
                 }
                 let key = self.case_key(ty, label)?;
-                arm.jumps.push(self.case_jump(&key, slot, ty)?);
+                let jump = if key == Key::Null {
+                    null_jump.take().ok_or("duplicate null label")?
+                } else {
+                    self.case_jump(&key, comparison_slot, comparison_type)?
+                };
+                arm.jumps.push(jump);
                 if !seen.insert(key) {
                     return Err("duplicate switch label".into());
                 }
@@ -266,10 +299,6 @@ impl Context<'_, '_> {
         if total_pattern && default.is_some() {
             return Err("unconditional pattern and default in the same switch".into());
         }
-        let patterns = switch
-            .groups
-            .iter()
-            .any(|g| matches!(g.labels.first(), Some(CaseLabel::Pattern(_))));
         let legacy_selector = match ty {
             Type::Object(n) => {
                 n == "java/lang/String"
