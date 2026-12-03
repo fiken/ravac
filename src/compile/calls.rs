@@ -110,6 +110,7 @@ impl<'a> Context<'a, '_> {
     pub(super) fn select<'m>(
         &mut self,
         owner: &'a Class,
+        receiver_type: Option<&Type>,
         methods: &'m mut [Candidate<'a>],
         args: &[Expr],
     ) -> Result<&'m Candidate<'a>> {
@@ -118,7 +119,7 @@ impl<'a> Context<'a, '_> {
         let mut code = vec![];
         for (index, arg) in args.iter().enumerate() {
             let ty = if matches!(arg, Expr::MethodReference(..) | Expr::Lambda(_)) {
-                let mut target = None;
+                let mut targets = Vec::new();
                 for param in methods.iter().filter_map(|m| m.params.get(index)) {
                     let Ok(interface) = self.object(param.clone()) else {
                         continue;
@@ -130,21 +131,44 @@ impl<'a> Context<'a, '_> {
                     {
                         continue;
                     }
-                    if target
-                        .replace(param)
-                        .is_some_and(|previous| previous != param)
-                    {
-                        return Err("method reference or lambda with competing functional targets is unsupported".into());
+                    if !targets.contains(&param) {
+                        targets.push(param);
                     }
                 }
-                let param = target.ok_or("no applicable functional parameter")?;
+                if targets.len() > 1 {
+                    targets.retain(|ty| {
+                        self.type_probe(&mut Pool::default())
+                            .checked_expr(arg, ty)
+                            .is_ok()
+                    });
+                }
+                let param = match targets.as_slice() {
+                    [ty] => *ty,
+                    [] => return Err("no applicable functional parameter".into()),
+                    _ => return Err("ambiguous functional argument".into()),
+                };
                 self.checked_expr(arg, param)?;
                 param.clone()
-            } else if let Expr::Call(receiver, name, nested) = arg
-                && let Some(target @ Type::Parameterized(..)) = methods[0].params.get(index)
-                && methods.iter().all(|m| m.params.get(index) == Some(target))
+            } else if matches!(arg, Expr::New(_, _, true))
+                && let Some(expected @ Type::Parameterized(..)) = methods[0].params.get(index)
+                && methods
+                    .iter()
+                    .all(|m| m.params.get(index) == Some(expected))
             {
-                self.target_call(receiver.as_deref(), name, nested, Some(target))?
+                self.checked_expr(arg, expected)?;
+                expected.clone()
+            } else if let Expr::Call(receiver, name, nested) = arg {
+                let context = |m: &Candidate<'a>| {
+                    let param = m.params.get(index)?;
+                    if matches!(param, Type::Parameterized(..)) {
+                        return Some(param.clone());
+                    }
+                    generics::input_context(self.classes, m.owner, receiver_type, m, index)
+                        .filter(|t| matches!(t, Type::Parameterized(..)))
+                };
+                let expected = context(&methods[0])
+                    .filter(|ty| methods[1..].iter().all(|m| context(m).as_ref() == Some(ty)));
+                self.target_call(receiver.as_deref(), name, nested, expected.as_ref())?
             } else {
                 self.expr(arg)?
             };
@@ -153,7 +177,8 @@ impl<'a> Context<'a, '_> {
         }
         self.code = outer;
         for method in methods.iter_mut() {
-            if let Some((params, result)) = generics::from_arguments(self.classes, method, &actual)
+            if let Some((params, result)) =
+                generics::from_arguments(self.classes, method.owner, receiver_type, method, &actual)
                 && method.result == method.ret
             {
                 method.params = params;

@@ -271,14 +271,28 @@ impl<'a> Context<'a, '_> {
         let mut pool = Pool::default();
         let mut probe = self.type_probe(&mut pool);
         let output = match arg {
-            Expr::Lambda(lambda) if let LambdaBody::Value(body) = &lambda.body => {
+            Expr::Lambda(lambda) => {
                 if lambda.params.len() != params.len() {
                     return None;
                 }
                 for (name, input) in lambda.params.iter().zip(params) {
                     probe.declare(name, &input).ok()?;
                 }
-                probe.expr(body).ok()?
+                let result = match &lambda.body {
+                    LambdaBody::Value(body) => body,
+                    LambdaBody::Block(statements) => {
+                        let (Stmt::Return(Some(value)), before) = statements.split_last()? else {
+                            return None;
+                        };
+                        for stmt in before {
+                            if !probe.statement(stmt).ok()? {
+                                return None;
+                            }
+                        }
+                        value
+                    }
+                };
+                probe.expr(result).ok()?
             }
             Expr::MethodReference(base, name) => {
                 let qualifier = self.class_qualifier(base).ok()?;
@@ -310,7 +324,9 @@ impl<'a> Context<'a, '_> {
         else {
             return Ok(());
         };
-        let (_, params, erased_result) = self.functional_signature(&initial.parameter)?;
+        let Ok((_, params, erased_result)) = self.functional_signature(&initial.parameter) else {
+            return Ok(());
+        };
         let Some(output) = self.callback_result(arg, &initial.parameter, &erased_result) else {
             return Ok(());
         };

@@ -145,7 +145,7 @@ fn bind_result<'a>(sig: &mut &'a str, target: &Type, vars: &mut Bindings<'a>) ->
     }
     if let Some(rest) = sig.strip_prefix('T') {
         let (name, tail) = rest.split_once(';')?;
-        if !target.reference() || *target == Type::Wildcard {
+        if !target.reference() {
             return None;
         }
         if let Some(old) = vars.insert(name, target.clone())
@@ -193,6 +193,35 @@ pub(super) fn constructed_type(
     Ok(raw)
 }
 
+fn receiver_bindings<'a>(
+    classes: &Classes<'_>,
+    owner: &'a Class,
+    receiver: Option<&Type>,
+) -> Option<Bindings<'a>> {
+    match receiver {
+        Some(r) => Some(bindings(owner, &as_super(classes, r, &owner.name).ok()??)),
+        None => Some(Bindings::new()),
+    }
+}
+
+pub(super) fn input_context(
+    classes: &Classes<'_>,
+    owner: &Class,
+    receiver: Option<&Type>,
+    method: &Method,
+    index: usize,
+) -> Option<Type> {
+    let (parameters, sig) = formals(method.binary_signature.as_deref()?)?;
+    let mut vars = receiver_bindings(classes, owner, receiver)?;
+    for (name, _) in parameters {
+        vars.insert(name, Type::Wildcard);
+    }
+    let mut sig = sig.strip_prefix('(')?;
+    for _ in 0..index {
+        ty(&mut sig, &vars)?;
+    }
+    ty(&mut sig, &vars)
+}
 pub(super) fn from_target(
     ctx: &Context<'_, '_>,
     owner: &Class,
@@ -204,17 +233,52 @@ pub(super) fn from_target(
     let (parameters, signature) = formals(method.binary_signature.as_deref()?)?;
     let (mut inputs, result) = signature.strip_prefix('(')?.split_once(')')?;
     let classes = ctx.classes;
-    let mut vars = match receiver.and_then(|r| as_super(classes, r, &owner.name).ok().flatten()) {
-        Some(projected) => bindings(owner, &projected),
-        None => Bindings::new(),
-    };
+    let mut vars = receiver_bindings(classes, owner, receiver)?;
     for (name, _) in &parameters {
         vars.remove(name);
     }
-    bind_result(&mut &*result, target, &mut vars)?;
+    let projected;
+    let pattern = if let Type::Parameterized(wanted, _) = target
+        && let Some(raw) = result
+            .strip_prefix('L')
+            .and_then(|s| s.split(['<', ';']).next())
+        && raw != wanted
+    {
+        let mut symbols = vars.clone();
+        for (name, _) in &parameters {
+            symbols.insert(
+                name,
+                Type::Variable(
+                    (*name).into(),
+                    Box::new(Type::Object("java/lang/Object".into())),
+                ),
+            );
+        }
+        let declared = ty(&mut &*result, &symbols)?;
+        projected = as_super(classes, &declared, wanted).ok()??.signature();
+        projected.as_str()
+    } else {
+        result
+    };
+    bind_result(&mut &*pattern, target, &mut vars)?;
+    for (name, bounds) in &parameters {
+        let Some(actual) = vars.get(name).cloned() else {
+            continue;
+        };
+        for bound in bounds {
+            if let Some((supertype, _)) = bound.strip_prefix('L').and_then(|s| s.split_once('<'))
+                && let Some(projected) = as_super(classes, &actual, supertype).ok()?
+            {
+                let mut inferred = vars.clone();
+                if bind_result(&mut &**bound, &projected, &mut inferred).is_some() {
+                    vars = inferred;
+                }
+            }
+        }
+    }
     let unresolved: Vec<_> = parameters
         .iter()
-        .filter(|(name, _)| !vars.contains_key(name))
+        .filter(|(name, _)| vars.get(name).is_none_or(|t| *t == Type::Wildcard))
         .collect();
     for (name, _) in &unresolved {
         vars.insert(
@@ -236,6 +300,15 @@ pub(super) fn from_target(
                 continue;
             }
             if let Some(output) = ctx.callback_result(arg, &formal, marker) {
+                let output = if let Expr::MethodReference(_, member) = arg
+                    && member == "<init>"
+                    && let Type::Object(class) = &output
+                    && let Some(limit) = bounds.first().and_then(|s| ty(&mut &**s, &vars))
+                {
+                    constructed_type(classes, classes.get(class).ok()?, &limit).ok()?
+                } else {
+                    output
+                };
                 inferred = Some(output);
                 break;
             }
@@ -286,12 +359,17 @@ fn check_bounds(
 
 pub(super) fn from_arguments(
     classes: &Classes<'_>,
+    owner: &Class,
+    receiver: Option<&Type>,
     method: &Method,
     actual: &[Type],
 ) -> Option<(Vec<Type>, Type)> {
     let (formals, signature) = formals(method.binary_signature.as_deref()?)?;
     let (parameters, result) = signature.strip_prefix('(')?.split_once(')')?;
-    let mut vars = Bindings::new();
+    let mut vars = receiver_bindings(classes, owner, receiver)?;
+    for (name, _) in &formals {
+        vars.remove(name);
+    }
     let mut rest = parameters;
     for (index, arg) in actual.iter().enumerate() {
         let mut next = rest;

@@ -2325,6 +2325,35 @@ fn final_locals_follow_assignment_and_scope_rules() {
 }
 
 #[test]
+fn chained_collector_and_overloaded_lambda_match_javac() {
+    let source = r#"package demo;
+        import java.util.LinkedList;
+        import java.util.List;
+        import java.util.Set;
+        import java.util.concurrent.Callable;
+        import java.util.concurrent.ConcurrentHashMap;
+        import java.util.stream.Collectors;
+        class Main {
+            static <R> R run(Callable<R> work) throws Exception { return work.call(); }
+            static void run(Runnable work) { work.run(); }
+            public static void main(String[] args) throws Exception {
+                List<String> words = List.of("first", "last");
+                String last = words.stream().collect(Collectors.toCollection(LinkedList::new))
+                    .descendingIterator().next();
+                String value = run(() -> { String text = last.trim(); return text; });
+                run(() -> { System.out.println(value); });
+                Set<String> seen = ConcurrentHashMap.newKeySet();
+                System.out.println(seen.add(value));
+                System.out.println(seen.add(last));
+            }
+        }"#;
+    assert_eq!(
+        compare_program("collector-lambda", source),
+        b"last\ntrue\nfalse\n"
+    );
+}
+
+#[test]
 fn nested_collectors_and_comparators_infer_callback_types() {
     let src = r#"package demo;
         import java.util.Map;

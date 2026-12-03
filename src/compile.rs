@@ -62,11 +62,11 @@ fn assignable(classes: &Classes<'_>, actual: &Type, wanted: &Type) -> Result<boo
     match (actual, wanted) {
         (a, b) if a.numeric() && b.numeric() && a.numeric_kind() < b.numeric_kind() => Ok(true),
         (Type::Byte, Type::Short) | (Type::Byte | Type::Char | Type::Short, Type::Int) => Ok(true),
+        (source, Type::Super(lower)) => assignable(classes, source, lower),
         (Type::Variable(_, bound), wanted) => {
             assignable(classes, &generics::upper_bound(bound, actual), wanted)
         }
         (Type::Null, target) => Ok(target.reference()),
-        (source, Type::Super(lower)) => assignable(classes, source, lower),
         (Type::Parameterized(..) | Type::Object(_), Type::Parameterized(target, args)) => {
             Ok(match generics::as_super(classes, actual, target)? {
                 Some(Type::Parameterized(_, got)) => {
@@ -136,8 +136,8 @@ fn expect(classes: &Classes<'_>, actual: &Type, wanted: &Type) -> Result<()> {
     if !assignable(classes, actual, wanted)? {
         return Err(format!(
             "expected {}, found {}",
-            wanted.descriptor(),
-            actual.descriptor()
+            wanted.signature(),
+            actual.signature()
         ));
     }
     Ok(())
@@ -390,7 +390,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 } else {
                     let owner = self.classes.get(owner_name)?;
                     let mut candidates = self.candidates(owner, None, "<init>", args.len())?;
-                    let target = self.select(owner, &mut candidates, args)?;
+                    let target = self.select(owner, None, &mut candidates, args)?;
                     (target.descriptor(), target.parameter_slots())
                 };
                 self.locals.truncate(scope);
@@ -837,10 +837,10 @@ impl<'a, 'p> Context<'a, 'p> {
             }
         };
         let mut candidates = self.candidates(owner, receiver_type.as_ref(), name, args.len())?;
-        if let [arg @ (Expr::MethodReference(..) | Expr::Lambda(_))] = args
-            && let [candidate] = candidates.as_mut_slice()
-        {
-            self.infer_callback(candidate, receiver_type.as_ref(), arg)?;
+        if let [arg @ (Expr::MethodReference(..) | Expr::Lambda(_))] = args {
+            for candidate in &mut candidates {
+                self.infer_callback(candidate, receiver_type.as_ref(), arg)?;
+            }
         }
         if let Some(target) = target {
             for candidate in &mut candidates {
@@ -895,7 +895,12 @@ impl<'a, 'p> Context<'a, 'p> {
                     probe.declare(&name, &ty)?;
                     names.push(Expr::Name(name));
                 }
-                Some(probe.select(owner, &mut candidates, &names)?.params.clone())
+                Some(
+                    probe
+                        .select(owner, receiver_type.as_ref(), &mut candidates, &names)?
+                        .params
+                        .clone(),
+                )
             }
         } else {
             None
@@ -927,7 +932,7 @@ impl<'a, 'p> Context<'a, 'p> {
         } else {
             args
         };
-        let method = self.select(owner, &mut candidates, args)?;
+        let method = self.select(owner, receiver_type.as_ref(), &mut candidates, args)?;
         self.locals.truncate(scope);
         if super_call && method.flags & ABSTRACT != 0 {
             return Err(format!("cannot call abstract superclass method {name}"));
@@ -975,7 +980,7 @@ impl<'a, 'p> Context<'a, 'p> {
         let mut candidates = self.candidates(owner, None, "<init>", args.len())?;
         self.code.indexed(0xbb, self.pool.class(&owner.name), 1);
         self.code.op(0x59, 1);
-        let method = self.select(owner, &mut candidates, args)?;
+        let method = self.select(owner, None, &mut candidates, args)?;
         let index = self
             .pool
             .method(&owner.name, "<init>", &method.descriptor());
