@@ -84,6 +84,8 @@ fn run() -> Result<ExitCode> {
     while let Some(arg) = args.next() {
         if arg == "-d" {
             dest = args.next().ok_or(USAGE)?.into();
+        } else if arg == "-O" {
+            continue;
         } else if arg == "-Werror" {
             lint.werror = true;
         } else if arg == "-Xlint:strictfp" || arg == "-Xlint:-strictfp" {
