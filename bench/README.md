@@ -61,9 +61,15 @@ Skriptet lager en lokal JDK-visning med ravac som ekstern `bin/javac`. Jtreg tol
 
 Adapteren sender jtregs kildefiler, kildesøkestier og kompilatorflagg til ravac. Den videresender JVM-flagg ved eksplisitt annotasjonsbehandling og filtrerer manglende oppføringer i classpath. JDK-ens JSR 269-motor kjører prosessorrundene. Ved full kompilering bygger ravac deretter kildefilene, inkludert de prosessorene genererte. Med `-XDrawDiagnostics` skriver ravac blant annet kildeposisjon og javac-feilkode ved inkompatible tildelinger, returer, typekonverteringer og sykliske annotasjonselementer. Jtreg rapporterer ukjente kommandolinjevalg som feil også ved `@compile/fail`. Uten en referansefil kan en negativ test bestå med en annen avslagsgrunn enn javac.
 
-Resultatmappen inneholder `report/html/report.html`, `report/text/summary.txt`, en `.jtr` per test i `work/`, adapterens kallogg `calls.jsonl` og `summary.json`. Jtreg returnerer en feilkode når testsuiten har avvik.
+Resultatmappen inneholder `report/html/report.html`, `report/text/summary.txt`, en `.jtr` per test i `work/`, adapterens kallogg `calls.jsonl` og `summary.json`. Feltet `with_ravac_call` teller tester med minst ett registrert ravac-kall per utfall. Jtreg returnerer en feilkode når testsuiten har avvik. Bruk `--run-ignored` for å kjøre tester merket `@ignore`.
 
-Den 3. desember 2026 kjørte jtreg 3 756 tester med ravac `e09d298`. 2 511 bestod, 924 fikk `Failed` og 321 fikk `Error`. Adapteren registrerte ravac-kall for 3 732 tester, hvorav 2 496 bestod. 541 tester hadde avvik fra forventet diagnostikk, 312 stoppet med kommandolinjefeil og ni var merket `@ignore`. [Maskinlesbart resultat](openjdk-21-javac.json)
+Den 3. desember 2026 kjørte jtreg 3 756 tester med ravac `e7914e2`. 2 532 bestod, 904 fikk `Failed` og 320 fikk `Error`. Av 3 732 tester med registrert ravac-kall bestod 2 517. 527 tester hadde avvik fra forventet diagnostikk, 311 stoppet med kommandolinjefeil og ni var merket `@ignore`. [Maskinlesbart resultat](openjdk-21-javac.json)
+
+Alle de 2 511 som bestod med `e09d298`, bestod igjen. 21 nye tester består, blant dem `ExtendsScope`, `LambdaConv18` og `MaxDiagsRecompile`. Ravac rapporterer manglende typer med kildeposisjon og avgrenser utskriften med `-Xmaxerrs`. Av 102 direkte sammenligninger av ugyldige programmer ga 93 identisk diagnostikk med javac 21. Blant avvikene var ukjent returtype for et annotasjonselement og feilrekkefølge når et felt har både ukjent type og ukjent annotasjon.
+
+I en separat kjøring av de ni ignorerte testene bestod `AbsolutePathTest` med begge kompilatorene. Ravac fikk sju `Failed` og én `Error`. JDK 21s javac fikk åtte `Failed`.
+
+Med `e09d298` bestod 2 511 tester, 924 fikk `Failed` og 321 fikk `Error`.
 
 Alle de 2 501 som bestod med `3ba7468`, bestod igjen. Tre tidligere avviste programmer kompilerer og kjører, blant dem `UncommonParamNames`. Sju negative tester får forventet diagnostikk for ulovlige tegn, tegnliteraler og tekstblokker.
 

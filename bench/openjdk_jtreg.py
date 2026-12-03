@@ -62,18 +62,23 @@ def compiler(home, ravac, log, arguments):
     return status
 
 
-def outcomes(results):
+def outcomes(results, log):
     counts = Counter()
     reasons = Counter()
+    invoked = Counter()
+    with log.open() as calls:
+        native_tests = {call["test"] for line in calls if (call := json.loads(line))["event"] == "start"}
     for line in results.read_text().splitlines():
-        _, outcome = line.split(None, 1)
+        name, outcome = line.split(None, 1)
         state, _, reason = outcome.partition(".")
         reason = reason.strip()
         if reason.startswith("Program `") and " timed out (timeout set to " in reason:
             reason = "Program timed out"
         counts[state] += 1
+        if name in native_tests:
+            invoked[state] += 1
         reasons[reason.split(":")[0]] += 1
-    return counts, reasons
+    return counts, reasons, invoked
 
 
 def run(args):
@@ -89,6 +94,7 @@ def run(args):
     for path in (home / "bin").iterdir():
         if path.name != "javac":
             (jdk / "bin" / path.name).symlink_to(path)
+    (work / "calls.jsonl").touch()
     wrapper = jdk / "bin/javac"
     adapter = work / "openjdk_jtreg.py"
     shutil.copyfile(__file__, adapter)
@@ -96,9 +102,10 @@ def run(args):
               work / "calls.jsonl"]
     wrapper.write_text("#!/bin/sh\nexec " + shlex.join(map(str, launch)) + ' "$@"\n')
     wrapper.chmod(0o755)
+    ignore = ["-ignore:run"] if args.run_ignored else []
     command = [home / "bin/java", "-jar", args.jtreg.resolve(), "-othervm",
                f"-jdk:{jdk}", f"-w:{work / 'work'}", f"-r:{work / 'report'}",
-               f"-conc:{args.jobs}", *(suite / t for t in args.tests or ["."])]
+               f"-conc:{args.jobs}", *ignore, *(suite / t for t in args.tests or ["."])]
     jtreg = subprocess.Popen(command, cwd=work, start_new_session=True)
     try:
         code = jtreg.wait()
@@ -111,12 +118,13 @@ def run(args):
         jtreg.wait()
     results = work / "report/text/summary.txt"
     if results.is_file():
-        counts, reasons = outcomes(results)
+        counts, reasons, invoked = outcomes(results, work / "calls.jsonl")
         summary = {
             "openjdk_revision": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=suite, text=True).strip(),
             "ravac_sha256": hashlib.sha256(args.ravac.read_bytes()).hexdigest(),
             "jtreg_sha256": hashlib.sha256(args.jtreg.read_bytes()).hexdigest(),
             "tests": sum(counts.values()), "outcomes": counts, "reasons": reasons,
+            "with_ravac_call": invoked, "run_ignored": args.run_ignored,
         }
         (work / "summary.json").write_text(json.dumps(summary, indent=2, sort_keys=True) + "\n")
     return code
@@ -131,5 +139,6 @@ if __name__ == "__main__":
     parser.add_argument("--jtreg", type=Path, required=True, help="jtreg.jar")
     parser.add_argument("--ravac", type=Path, default=Path(__file__).resolve().parents[1] / "target/release/ravac")
     parser.add_argument("--jobs", type=int, default=6)
+    parser.add_argument("--run-ignored", action="store_true", help="kjør også tester merket @ignore")
     parser.add_argument("--tests", nargs="+", help="stier under tools/javac")
     sys.exit(run(parser.parse_args()))
