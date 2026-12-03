@@ -391,21 +391,28 @@ impl<'a, 'p> Context<'a, 'p> {
                 };
                 let scope = self.locals.len();
                 self.before_super = true;
-                let saved;
-                let args = if args.iter().any(|arg| matches!(arg, Expr::Conditional(..))) {
-                    saved = self.save_constructor_arguments(args)?;
-                    saved.as_slice()
-                } else {
-                    args
-                };
-                self.code.op(0x2a, 1);
                 let (desc, arity) = if owner_name == "java/lang/Object" && args.is_empty() {
+                    self.code.op(0x2a, 1);
                     ("()V".into(), 0)
                 } else {
                     let owner = self.classes.get(owner_name)?;
                     let receiver = generics::declaration_type(self.class);
                     let mut candidates =
                         self.candidates(owner, Some(&receiver), "<init>", args.len())?;
+                    let saved;
+                    let args = if args.iter().any(Expr::branches) {
+                        let params = self.branch_parameter_types(
+                            owner,
+                            Some(&receiver),
+                            &mut candidates,
+                            args,
+                        )?;
+                        saved = self.save_call_arguments(args, &params)?;
+                        saved.as_slice()
+                    } else {
+                        args
+                    };
+                    self.code.op(0x2a, 1);
                     let (target, _) = self.select(owner, Some(&receiver), &mut candidates, args)?;
                     (target.descriptor(), target.parameter_slots())
                 };
@@ -517,49 +524,27 @@ impl<'a, 'p> Context<'a, 'p> {
         Ok(Type::Object(self.class.name.clone()))
     }
     fn checked_expr(&mut self, expr: &Expr, ty: &Type) -> Result<()> {
-        if let Expr::Switch(s) = expr {
-            return self.switch_value(s, Some(ty)).map(|_| ());
-        }
-        if let Expr::Conditional(condition, yes, no) = expr {
-            return self
-                .conditional_value(condition, yes, no, Some(ty))
-                .map(|_| ());
-        }
-        if let Expr::Lambda(lambda) = expr {
-            return self.lambda(lambda, ty);
-        }
-        if let Expr::ArrayConstructor(array) = expr {
-            return self.array_constructor(array, ty);
-        }
-        if let Expr::MethodReference(base, name) = expr {
-            return self.method_reference(base, name, ty);
-        }
-        let actual = if let Expr::Anonymous(name) = expr {
-            self.new_anonymous(name, Some(ty))?
-        } else if let Expr::Call(receiver, name, args, types) = expr {
-            self.target_call(receiver.as_deref(), name, args, types.as_deref(), Some(ty))?
-        } else if let Expr::New(name, args, true) = expr {
-            self.construct(name, args, false, Some(ty))?
-        } else {
-            self.expr(expr)?
-        };
+        let actual = self.target_expr(expr, ty)?;
         self.convert(&actual, ty)
     }
-    fn save_constructor_arguments(&mut self, args: &[Expr]) -> Result<Vec<Expr>> {
-        let mut saved = vec![];
-        for (index, arg) in args.iter().enumerate() {
-            let name = format!("<constructor-arg:{index}>");
-            let slot = self.local_slots();
-            let ty = if let Expr::Conditional(condition, yes, no) = arg {
-                self.conditional_value(condition, yes, no, None)?
-            } else {
-                self.expr(arg)?
-            };
-            self.code.store(slot, &ty)?;
-            self.declare(&name, &ty)?;
-            saved.push(Expr::Name(name));
+    fn target_expr(&mut self, expr: &Expr, ty: &Type) -> Result<Type> {
+        match expr {
+            Expr::Switch(s) => self.switch_value(s, Some(ty)),
+            Expr::Conditional(condition, yes, no) => {
+                self.conditional_value(condition, yes, no, Some(ty))
+            }
+            Expr::Lambda(lambda) => self.lambda(lambda, ty).map(|_| ty.clone()),
+            Expr::ArrayConstructor(array) => self.array_constructor(array, ty).map(|_| ty.clone()),
+            Expr::MethodReference(base, name) => {
+                self.method_reference(base, name, ty).map(|_| ty.clone())
+            }
+            Expr::Anonymous(name) => self.new_anonymous(name, Some(ty)),
+            Expr::Call(receiver, name, args, types) => {
+                self.target_call(receiver.as_deref(), name, args, types.as_deref(), Some(ty))
+            }
+            Expr::New(name, args, true) => self.construct(name, args, false, Some(ty)),
+            _ => self.expr(expr),
         }
-        Ok(saved)
     }
     fn conditional_value(
         &mut self,
@@ -575,34 +560,44 @@ impl<'a, 'p> Context<'a, 'p> {
         let slot = self.local_slots();
         let otherwise = self.condition_with_binding(condition)?;
         let before = self.finals.clone();
-        let ty = if let Some(target) = target {
-            self.checked_expr(yes, target)?;
-            target.clone()
+        let left = if let Some(target) = target {
+            self.target_expr(yes, target)?
         } else {
-            let ty = self.expr(yes)?;
-            if matches!(ty, Type::Void | Type::Null) {
-                return Err("conditional argument requires a concrete value type".into());
-            }
-            ty
+            self.expr(yes)?
         };
+        if left == Type::Void {
+            return Err("conditional arm has no value".into());
+        }
         self.locals.truncate(scope);
         let yes_state = std::mem::replace(&mut self.finals, before);
-        self.code.store(slot, &ty)?;
-        let end = self.code.jump(0xa7, 0);
+        self.code.store(slot, &left)?;
+        let mut end = self.code.jump(0xa7, 0);
         self.land_all(otherwise)?;
-        if target.is_some() {
-            self.checked_expr(no, &ty)?;
+        let right = if let Some(target) = target {
+            self.target_expr(no, target)?
         } else {
-            let other = self.expr(no)?;
-            if other != ty && !(other == Type::Null && ty.reference()) {
-                return Err(
-                    "conditional constructor argument requires matching branch types".into(),
-                );
-            }
-        }
+            self.expr(no)?
+        };
+        let ty = self.conditional_type(&left, yes, &right, no, target)?;
+        self.convert_conditional_arm(&right, &ty, no)?;
         self.finals.merge(yes_state);
         self.code.store(slot, &ty)?;
-        self.declare(&format!("<conditional:{slot}>"), &ty)?;
+        let name = format!("<conditional:{slot}>");
+        if left != ty
+            && (left.reference() != ty.reference()
+                || left.numeric_kind() != ty.numeric_kind()
+                || !assignable(self.classes, &left, &ty)?)
+        {
+            let done = self.code.jump(0xa7, 0);
+            self.declare(&name, &left)?;
+            self.land(end)?;
+            self.code.load(slot, &left)?;
+            self.convert_conditional_arm(&left, &ty, yes)?;
+            self.code.store(slot, &ty)?;
+            self.locals.pop();
+            end = done;
+        }
+        self.declare(&name, &ty)?;
         self.land(end)?;
         self.code.load(slot, &ty)?;
         self.locals.pop();

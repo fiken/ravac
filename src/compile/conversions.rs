@@ -32,6 +32,88 @@ pub(super) fn unboxed(ty: &Type) -> Option<Type> {
 }
 
 impl Context<'_, '_> {
+    fn int_constant_fits(&self, expr: &Expr, ty: &Type) -> Result<bool> {
+        if !matches!(ty, Type::Byte | Type::Short | Type::Char) {
+            return Ok(false);
+        }
+        let Some(crate::constant::Constant::Int(n)) = self.constant(expr)? else {
+            return Ok(false);
+        };
+        Ok(match ty {
+            Type::Byte => i8::try_from(n).is_ok(),
+            Type::Short => i16::try_from(n).is_ok(),
+            _ => u16::try_from(n).is_ok(),
+        })
+    }
+
+    pub(super) fn conditional_type(
+        &self,
+        a: &Type,
+        left: &Expr,
+        b: &Type,
+        right: &Expr,
+        target: Option<&Type>,
+    ) -> Result<Type> {
+        if a == &Type::Void || b == &Type::Void {
+            return Err("conditional expression requires two values".into());
+        }
+        let x = unboxed(a).unwrap_or_else(|| a.clone());
+        let y = unboxed(b).unwrap_or_else(|| b.clone());
+        if let Some(target) = target
+            && !(x.numeric() && y.numeric() || x == Type::Boolean && y == Type::Boolean)
+        {
+            return Ok(target.clone());
+        }
+        if a == b {
+            return Ok(a.clone());
+        }
+        if x == y {
+            return Ok(x);
+        }
+        if x.numeric() && y.numeric() {
+            if matches!(
+                (&x, &y),
+                (Type::Byte, Type::Short) | (Type::Short, Type::Byte)
+            ) {
+                return Ok(Type::Short);
+            }
+            if a == &Type::Int && self.int_constant_fits(left, &y)? {
+                return Ok(y);
+            }
+            if b == &Type::Int && self.int_constant_fits(right, &x)? {
+                return Ok(x);
+            }
+            return Ok([Type::Int, Type::Long, Type::Float, Type::Double]
+                [x.numeric_kind().max(y.numeric_kind()) as usize]
+                .clone());
+        }
+        let boxed =
+            |t: &Type| wrapper(t).map_or_else(|| t.clone(), |(n, _)| Type::Object(n.into()));
+        let a = boxed(a);
+        let b = boxed(b);
+        if assignable(self.classes, &a, &b)? {
+            return Ok(b);
+        }
+        if assignable(self.classes, &b, &a)? {
+            return Ok(a);
+        }
+        Err(format!(
+            "conditional operands {a:?} and {b:?} require a target type"
+        ))
+    }
+
+    pub(super) fn convert_conditional_arm(
+        &mut self,
+        from: &Type,
+        to: &Type,
+        expr: &Expr,
+    ) -> Result<()> {
+        if from == &Type::Int && self.int_constant_fits(expr, to)? {
+            return Ok(());
+        }
+        self.convert(from, to)
+    }
+
     pub(super) fn convertible(&self, from: &Type, to: &Type, loose: bool) -> Result<bool> {
         if assignable(self.classes, from, to)? {
             return Ok(true);

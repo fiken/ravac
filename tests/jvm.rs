@@ -503,6 +503,38 @@ fn generic_array_overloads_preserve_fixed_arity_specificity() {
 }
 
 #[test]
+fn conditional_values_promote_before_boxing_and_preserve_branch_order() {
+    let src = r#"package demo;
+        class Main {
+            long n;
+            Main(boolean b, Integer v) { this(b ? v : 0, later()); }
+            Main(int v, int w) { n = v + w; }
+            static int later() { System.out.println("later"); return 3; }
+            static String select(byte n) { return "byte"; }
+            static String select(int n) { return "int"; }
+            static boolean yes() { return true; }
+            public static void main(String[] args) {
+                var s = yes() ? null : "test";
+                System.out.println(s == null);
+                Number n = yes() ? 4 : 9L;
+                System.out.println(n.getClass().getSimpleName());
+                var small = yes() ? 2 : (byte)7;
+                System.out.println(select(small));
+                Integer missing = null;
+                try { Object val = yes() ? missing : 1; }
+                catch (NullPointerException e) { System.out.println("null"); }
+                try { new Main(true, null); }
+                catch (NullPointerException e) { System.out.println("null"); }
+                System.out.println(new Main(false, null).n);
+            }
+        }"#;
+    assert_eq!(
+        compare_program("conditional-promotion", src),
+        b"true\nLong\nbyte\nnull\nnull\nlater\n3\n"
+    );
+}
+
+#[test]
 fn instance_constants_keep_java_client_and_receiver_semantics() {
     let w = Workspace::new("instance-constants");
     let settings = w.0.join("Settings.java");
