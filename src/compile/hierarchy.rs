@@ -321,6 +321,38 @@ pub(super) fn interfaces<'a>(
     Ok(result)
 }
 
+pub(crate) fn resolve_enum_modifiers(units: &[Class], classes: &Classes<'_>) -> Result<()> {
+    for class in units {
+        if !class.is_enum_declaration()
+            || class.flags & ABSTRACT != 0
+            || class.interfaces.is_empty()
+            || !matches!(class.sealing, Sealing::Sealed(_))
+        {
+            continue;
+        }
+        let supers = classes.superclasses(&class.name)?;
+        let interfaces = interfaces(class, &supers, classes)?;
+        let inherited: Vec<_> = supers.iter().chain(&interfaces).copied().collect();
+        let mut pool = Pool::default();
+        let mut bridges = HashSet::new();
+        for method in &class.methods {
+            overrides(class, method, &inherited, classes, &mut pool, &mut bridges)?;
+        }
+        let flags = check_implementations(
+            class,
+            &supers,
+            &interfaces,
+            &mut bridges,
+            classes,
+            &mut pool,
+        )?;
+        if let Some(sites) = &class.hierarchy_sites {
+            sites.implicit_enum_abstract.set(flags & ABSTRACT != 0);
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn check_implementations(
     class: &Class,
     supers: &[&Class],
@@ -328,9 +360,10 @@ pub(super) fn check_implementations(
     bridges: &mut HashSet<(String, String)>,
     classes: &Classes<'_>,
     pool: &mut Pool,
-) -> Result<()> {
+) -> Result<u16> {
+    let mut flags = class.flags;
     if class.flags & INTERFACE != 0 {
-        return Ok(());
+        return Ok(flags);
     }
     let object = classes.find("java/lang/Object")?;
     for owner in supers.iter().chain(interfaces) {
@@ -376,7 +409,12 @@ pub(super) fn check_implementations(
                 bridges.insert((required.name.clone(), signature));
                 continue;
             }
-            if class.flags & ABSTRACT == 0 {
+            if class.is_enum_declaration()
+                && matches!(&class.sealing, Sealing::Sealed(children)
+                    if children.len() == class.fields.iter().filter(|f| f.flags & ENUM != 0).count())
+            {
+                flags |= ABSTRACT;
+            } else if flags & ABSTRACT == 0 {
                 return Err(format!(
                     "{} must implement {}.{}{}",
                     class.name, owner.name, required.name, signature
@@ -384,7 +422,7 @@ pub(super) fn check_implementations(
             }
         }
     }
-    Ok(())
+    Ok(flags)
 }
 
 fn inherited_default(

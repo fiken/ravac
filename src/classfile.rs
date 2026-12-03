@@ -628,10 +628,11 @@ pub fn encode(
     classes: &Classes<'_>,
 ) -> Result<Vec<u8>> {
     let mut body = vec![];
-    let flags = if class.flags & 0x0200 == 0 {
-        class.flags | 0x20
+    let flags = class.classfile_flags();
+    let access = if flags & 0x0200 == 0 {
+        flags | 0x20
     } else {
-        class.flags
+        flags
     };
     let visibility = if flags & crate::syntax::PROTECTED != 0 {
         crate::syntax::PUBLIC
@@ -640,7 +641,7 @@ pub fn encode(
     };
     u2(
         &mut body,
-        (flags & !(crate::syntax::STATIC | crate::syntax::PRIVATE | crate::syntax::PROTECTED))
+        (access & !(crate::syntax::STATIC | crate::syntax::PRIVATE | crate::syntax::PROTECTED))
             | visibility,
     );
     u2(&mut body, pool.class(&class.name));
@@ -968,13 +969,14 @@ pub fn encode(
             if let Some(simple) = &nested.member_name {
                 u2(&mut entries, pool.class(nested.enclosing.as_ref().unwrap()));
                 u2(&mut entries, pool.utf(simple));
-                u2(&mut entries, nested.flags);
+                u2(&mut entries, nested.classfile_flags());
             } else if let Some(local) = &nested.local {
                 u2(&mut entries, 0);
                 u2(&mut entries, pool.utf(&local.name));
-                u2(&mut entries, nested.flags);
+                u2(&mut entries, nested.classfile_flags());
             } else {
-                entries.extend([0; 6]);
+                entries.extend([0; 4]);
+                u2(&mut entries, nested.flags);
             }
         }
         attribute(&mut data, pool.utf("InnerClasses"), entries)?;

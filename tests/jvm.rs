@@ -1277,6 +1277,57 @@ fn enhanced_for_checks_empty_and_nonempty_arrays() {
 }
 
 #[test]
+fn enum_constant_bodies_dispatch_and_preserve_reflection() {
+    let source = r#"package demo;
+        import java.lang.reflect.Modifier;
+        class Main {
+            interface Value<T> { T value(); }
+            enum Operation implements Value<String> {
+                ADD(3) { public String value() { return name() + (number + 1); } },
+                MUL(2, 4) { public String value() { return name() + number; } };
+                final int number;
+                Operation(int number) { this.number = number; }
+                Operation(int x, int y) { this(x * y); }
+            }
+            enum Mode {
+                NORMAL, SPECIAL { int code() { return super.code() + 7; } };
+                int code() { return ordinal(); }
+            }
+            public static void main(String... args) {
+                for (Operation op : Operation.values()) {
+                    Value<String> value = op;
+                    System.out.println(value.value());
+                    System.out.println(op.getDeclaringClass() == Operation.class);
+                    System.out.println(op.getClass().isAnonymousClass());
+                    System.out.println(Modifier.isFinal(op.getClass().getModifiers()));
+                }
+                System.out.println(Modifier.isAbstract(Operation.class.getModifiers()));
+                System.out.println(Operation.class.getPermittedSubclasses().length);
+                System.out.println(Mode.NORMAL.code() + Mode.SPECIAL.code());
+                System.out.println(Mode.NORMAL.getClass() == Mode.class);
+            }
+        }"#;
+    assert_eq!(
+        compare_program("enum-bodies", source),
+        b"ADD4\ntrue\ntrue\ntrue\nMUL8\ntrue\ntrue\ntrue\ntrue\n2\n8\ntrue\n"
+    );
+    let w = Workspace::new("invalid-enum-bodies");
+    let file = w.0.join("Bad.java");
+    for source in [
+        "enum Bad { A {}, B; abstract int f(); }",
+        "enum Bad implements Runnable { A {} }",
+        "enum Bad { A {}; } class Other extends Bad {}",
+        "enum Bad { A {}; static Bad b = new Bad() {}; }",
+    ] {
+        fs::write(&file, source).unwrap();
+        for mut compiler in [jdk("javac"), Command::new(env!("CARGO_BIN_EXE_ravac"))] {
+            let result = compiler.arg("-d").arg(&w.0).arg(&file).output().unwrap();
+            assert!(!result.status.success(), "{source}");
+        }
+    }
+}
+
+#[test]
 fn enum_constants_are_visible_to_reflection_and_switch() {
     let w = Workspace::new("enum");
     let source = w.0.join("Color.java");
@@ -7180,6 +7231,50 @@ fn inner_members_keep_the_enclosing_instance_across_compilers() {
                 .status
                 .success()
         );
+    }
+}
+
+#[test]
+fn integral_annotation_constants_use_the_element_type() {
+    let source = r#"package demo;
+        import java.lang.annotation.*;
+        @Retention(RetentionPolicy.RUNTIME)
+        @interface Sizes {
+            byte[] bytes() default {-128, 127};
+            short small() default 32767;
+            char letter() default 65;
+            float fraction() default 16777217;
+            double wide() default 4294967297L;
+        }
+        @Sizes(small = Main.VALUE, letter = 'Z')
+        class Main {
+            static final int VALUE = 256;
+            public static void main(String[] args) {
+                Sizes s = Main.class.getAnnotation(Sizes.class);
+                System.out.println(s.bytes()[0] + s.bytes()[1]);
+                System.out.println(s.small());
+                System.out.println(s.letter());
+                System.out.println((long) s.fraction());
+                System.out.println((long) s.wide());
+            }
+        }"#;
+    assert_eq!(
+        compare_program("annotation-integral-types", source),
+        b"-1\n256\nZ\n16777216\n4294967297\n"
+    );
+    let w = Workspace::new("invalid-annotation-integral");
+    let file = w.0.join("Bad.java");
+    for element in [
+        "byte b() default 128",
+        "char c() default -1",
+        "short s() default 3L",
+        "boolean b() default 1",
+    ] {
+        fs::write(&file, format!("@interface Bad {{ {element}; }}")).unwrap();
+        for mut compiler in [jdk("javac"), Command::new(env!("CARGO_BIN_EXE_ravac"))] {
+            let result = compiler.arg("-d").arg(&w.0).arg(&file).output().unwrap();
+            assert!(!result.status.success(), "{element}");
+        }
     }
 }
 

@@ -3,7 +3,7 @@ use crate::annotation::{Annotation, ElementDefault, Retention, TypeTarget, TypeU
 use crate::classpath::Classes;
 use crate::syntax::Result;
 
-use crate::syntax::{Class, ENUM, FINAL, Literal, Method, STATIC, Type};
+use crate::syntax::{Class, ENUM, FINAL, Field, Literal, Method, STATIC, Type};
 
 #[derive(Clone, Copy)]
 pub(crate) struct AnnotationScope<'a> {
@@ -472,6 +472,16 @@ fn annotation_field<'a>(
     Ok((owner, field))
 }
 
+fn field_constant(field: &Field) -> Option<crate::constant::Constant> {
+    use crate::constant::Constant;
+    Some(match field.constant.get()? {
+        Literal::String(s) => Constant::Text(s.clone()),
+        Literal::Long(n) => Constant::Long(*n),
+        Literal::Int(n) if field.ty == Type::Boolean => Constant::Bool(*n != 0),
+        Literal::Int(n) => Constant::Int(*n),
+    })
+}
+
 pub(super) fn encode_value(
     value: &Value,
     ty: &str,
@@ -498,17 +508,29 @@ pub(super) fn encode_value(
             out.push(b'Z');
             u2(out, pool.int(i32::from(*v)));
         }
-        Value::Long(v) if ty == "J" => {
-            out.push(b'J');
-            u2(out, pool.add(super::Constant::Long(*v)));
+        Value::Int(v) => {
+            let index = match ty {
+                "B" if i8::try_from(*v).is_ok() => pool.int(*v),
+                "C" if u16::try_from(*v).is_ok() => pool.int(*v),
+                "S" if i16::try_from(*v).is_ok() => pool.int(*v),
+                "I" => pool.int(*v),
+                "J" => pool.add(super::Constant::Long(i64::from(*v))),
+                "F" => pool.add(super::Constant::Float((*v as f32).to_bits())),
+                "D" => pool.add(super::Constant::Double(f64::from(*v).to_bits())),
+                _ => return Err(format!("annotation value does not match {ty}")),
+            };
+            out.push(ty.as_bytes()[0]);
+            u2(out, index);
         }
-        Value::Int(v) if ty == "J" => {
-            out.push(b'J');
-            u2(out, pool.add(super::Constant::Long(i64::from(*v))));
-        }
-        Value::Int(v) if ty == "I" => {
-            out.push(b'I');
-            u2(out, pool.int(*v));
+        Value::Long(v) => {
+            let index = match ty {
+                "J" => pool.add(super::Constant::Long(*v)),
+                "F" => pool.add(super::Constant::Float((*v as f32).to_bits())),
+                "D" => pool.add(super::Constant::Double((*v as f64).to_bits())),
+                _ => return Err(format!("annotation value does not match {ty}")),
+            };
+            out.push(ty.as_bytes()[0]);
+            u2(out, index);
         }
         Value::String(v) if ty == "Ljava/lang/String;" => {
             out.push(b's');
@@ -526,7 +548,7 @@ pub(super) fn encode_value(
             u2(out, pool.utf(desc));
         }
         Value::Expression(expr) => {
-            use crate::constant::{Constant, evaluate, member};
+            use crate::constant::{evaluate, member};
             let value = evaluate(expr, &|e| {
                 let (qualifier, name) = member(e).ok_or("expected annotation constant")?;
                 let caller = scope.caller;
@@ -538,12 +560,7 @@ pub(super) fn encode_value(
                 if field.flags & FINAL == 0 {
                     return Ok(None);
                 }
-                Ok(field.constant.get().map(|value| match value {
-                    Literal::String(s) => Constant::Text(s.clone()),
-                    Literal::Long(n) => Constant::Long(*n),
-                    Literal::Int(n) if field.ty == Type::Boolean => Constant::Bool(*n != 0),
-                    Literal::Int(n) => Constant::Int(*n),
-                }))
+                Ok(field_constant(field))
             })?
             .ok_or("unsupported annotation constant expression")?;
             encode_value(&value.into(), ty, pool, scope, classes, out)?;
@@ -558,35 +575,10 @@ pub(super) fn encode_value(
                 if field.flags & FINAL == 0 {
                     return Err(format!("{}.{name} is not a constant", owner.name));
                 }
-                let index = match (field.constant.get(), &field.ty, ty) {
-                    (Some(Literal::String(v)), _, "Ljava/lang/String;") => {
-                        out.push(b's');
-                        pool.utf(v)
-                    }
-                    (Some(Literal::Int(v)), t, desc) if desc == t.descriptor() => {
-                        out.push(desc.as_bytes()[0]);
-                        pool.int(*v)
-                    }
-                    (
-                        Some(Literal::Int(v)),
-                        Type::Byte | Type::Char | Type::Short | Type::Int,
-                        "J",
-                    ) => {
-                        out.push(b'J');
-                        pool.add(super::Constant::Long(i64::from(*v)))
-                    }
-                    (Some(Literal::Long(v)), Type::Long, "J") => {
-                        out.push(b'J');
-                        pool.add(super::Constant::Long(*v))
-                    }
-                    _ => {
-                        return Err(format!(
-                            "{}.{name} is not a constant of type {ty}",
-                            owner.name
-                        ));
-                    }
-                };
-                u2(out, index);
+                let value = field_constant(field).ok_or_else(|| {
+                    format!("{}.{name} is not a constant of type {ty}", owner.name)
+                })?;
+                encode_value(&value.into(), ty, pool, scope, classes, out)?;
             }
         }
         Value::Annotation(a) if ty == format!("L{};", a.name) => {

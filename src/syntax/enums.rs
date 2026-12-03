@@ -4,10 +4,15 @@ pub(super) struct Constant {
     name: String,
     annotations: Vec<Annotation>,
     args: Vec<Expr>,
+    subclass: Option<String>,
 }
 
 impl Parser<'_> {
-    pub(super) fn enum_constants(&mut self, names: &mut HashSet<String>) -> Result<Vec<Constant>> {
+    pub(super) fn enum_constants(
+        &mut self,
+        owner: &str,
+        names: &mut HashSet<String>,
+    ) -> Result<Vec<Constant>> {
         let mut constants = vec![];
         while !matches!(self.peek(), ";" | "}") {
             let annotations = self.annotations()?;
@@ -20,10 +25,21 @@ impl Parser<'_> {
             } else {
                 vec![]
             };
+            let subclass = if self.peek() == "{" {
+                Some(self.anonymous_class(
+                    Type::Object(owner.into()),
+                    false,
+                    true,
+                    self.words[self.pos].0,
+                )?)
+            } else {
+                None
+            };
             constants.push(Constant {
                 name,
                 annotations,
                 args,
+                subclass,
             });
             if !self.take(",") {
                 break;
@@ -61,6 +77,20 @@ pub(super) fn lower(
     let own = Type::Object(class.name.clone());
     let array = own.clone().array_of(1);
     let string = Type::Object("java/lang/String".into());
+    let subclasses: Vec<_> = constants
+        .iter()
+        .filter_map(|c| c.subclass.clone())
+        .collect();
+    if class.flags & ABSTRACT != 0 && (constants.is_empty() || subclasses.len() != constants.len())
+    {
+        return Err(
+            "every constant of an abstract enum must implement its abstract methods".into(),
+        );
+    }
+    if !subclasses.is_empty() {
+        class.flags &= !FINAL;
+        class.sealing = Sealing::Sealed(subclasses);
+    }
     for m in &mut class.methods {
         if (m.name == "values" && m.params.is_empty())
             || (m.name == "valueOf" && m.params.len() == 1 && m.params[0].1 == string)
@@ -113,9 +143,11 @@ pub(super) fn lower(
             constant: Default::default(),
             annotations: c.annotations,
         });
-        init.push(
-            Stmt::InitStatic(c.name.clone(), LocatedExpr::synthetic(Expr::EnumNew(args))).into(),
-        );
+        let value = match c.subclass {
+            Some(subclass) => Expr::Anonymous(subclass, args),
+            None => Expr::EnumNew(args),
+        };
+        init.push(Stmt::InitStatic(c.name.clone(), LocatedExpr::synthetic(value)).into());
         names.push(c.name);
     }
     for (before, _) in &mut class.initializer_blocks {

@@ -50,6 +50,9 @@ impl Parser<'_> {
             return Ok(Value::Annotation(Box::new(self.annotation()?)));
         }
         let expr = self.expr(0)?;
+        if let Expr::Char(value) = expr {
+            return Ok(Value::Int(i32::from(value)));
+        }
         if let Expr::ClassLiteral(ty) = &expr {
             return Ok(Value::Class(ty.descriptor()));
         }

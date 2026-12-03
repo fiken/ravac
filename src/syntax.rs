@@ -321,6 +321,7 @@ pub struct SupertypeSite {
 
 #[derive(Default)]
 pub struct HierarchySites {
+    pub implicit_enum_abstract: std::cell::Cell<bool>,
     pub parameterized: bool,
     pub declaration: usize,
     pub parent: Option<SupertypeSite>,
@@ -352,6 +353,22 @@ pub struct Class {
 }
 
 impl Class {
+    pub fn classfile_flags(&self) -> u16 {
+        if self
+            .hierarchy_sites
+            .as_ref()
+            .is_some_and(|sites| sites.implicit_enum_abstract.get())
+        {
+            self.flags | ABSTRACT
+        } else {
+            self.flags
+        }
+    }
+
+    pub fn is_enum_declaration(&self) -> bool {
+        self.flags & ENUM != 0 && self.parent.as_deref() == Some("java/lang/Enum")
+    }
+
     pub fn declaration_type(&self) -> Type {
         let Some(params) = self
             .signature
@@ -1822,6 +1839,98 @@ impl<'a> Parser<'a> {
         })
     }
 
+    fn anonymous_class(
+        &mut self,
+        ty: Type,
+        diamond: bool,
+        enum_constant: bool,
+        class_offset: usize,
+    ) -> Result<String> {
+        let host = self
+            .imports
+            .lexical_owners
+            .last()
+            .ok_or("missing enclosing class")?
+            .clone();
+        let ordinal = self
+            .generated
+            .iter()
+            .filter(|c| c.enclosing.as_ref() == Some(&host) && c.anonymous.is_some())
+            .count()
+            + 1;
+        let nested = format!("{host}${ordinal}");
+        let name = ty
+            .class_name()
+            .ok_or("expected anonymous superclass")?
+            .into_owned();
+        let interface =
+            !enum_constant && (self.lookup.flags)(&name)?.is_some_and(|f| f & INTERFACE != 0);
+        let generic_parent = match ty {
+            Type::Parameterized(..) => ty.into(),
+            _ => Default::default(),
+        };
+        let enclosing_method = self.enclosing_method.take();
+        let variables = self.type_variables.clone();
+        let imports = self.imports.clone();
+        self.imports.lexical_owners.push(nested.clone());
+        let site = SupertypeSite {
+            offset: class_offset,
+            ..Default::default()
+        };
+        let mut sites = HierarchySites {
+            parameterized: self.parameterized_context,
+            declaration: self.words[self.pos].0,
+            ..Default::default()
+        };
+        if interface {
+            sites.interfaces.push(site);
+        } else if !enum_constant {
+            sites.parent = Some(site);
+        }
+        let class = Class {
+            source: None,
+            hierarchy_sites: Some(Box::new(sites)),
+            initializer_blocks: vec![],
+            protected_calls: Default::default(),
+            local: None,
+            sealing: Sealing::Open,
+            anonymous: Some(Box::new(Anonymous {
+                diamond,
+                generic_parent,
+                enclosing_method: if enum_constant {
+                    None
+                } else {
+                    enclosing_method.clone()
+                },
+                ..Default::default()
+            })),
+            components: None,
+            member_name: None,
+            enclosing: Some(host.clone()),
+            nested: vec![],
+            name: nested.clone(),
+            parent: Some(if interface {
+                "java/lang/Object".into()
+            } else {
+                name.clone()
+            }),
+            interfaces: if interface { vec![name] } else { vec![] },
+            signature: None,
+            flags: if enum_constant { ENUM | FINAL } else { 0 },
+            imports: self.imports.clone(),
+            annotations: vec![],
+            definition: None,
+            fields: vec![],
+            methods: vec![],
+        };
+        let class = self.members(class, "<anonymous>")?;
+        self.imports = imports;
+        self.type_variables = variables;
+        self.generated.push(class);
+        self.enclosing_method = enclosing_method;
+        Ok(nested)
+    }
+
     fn members(&mut self, mut class: Class, simple: &str) -> Result<Class> {
         let class_start = self.words[self.pos].0;
         if class.local.is_some() || class.anonymous.is_some() {
@@ -1843,14 +1952,14 @@ impl<'a> Parser<'a> {
         let enclosing_context = std::mem::replace(&mut self.parameterized_context, parameterized);
         let enclosing_assertion = std::mem::take(&mut self.has_assertion);
         let is_interface = class.flags & INTERFACE != 0;
-        let is_enum = class.flags & ENUM != 0;
+        let is_enum = class.is_enum_declaration();
         let class_variables = self.type_variables.clone();
         let mut methods = HashSet::new();
         let mut fields = HashSet::new();
         let mut static_init = vec![];
         self.need("{")?;
         let constants = if is_enum {
-            self.enum_constants(&mut fields)?
+            self.enum_constants(&class.name, &mut fields)?
         } else {
             vec![]
         };
@@ -2168,6 +2277,9 @@ impl<'a> Parser<'a> {
             }
             let body_start = self.words[self.pos].0;
             let mut body = if flags & ABSTRACT != 0 {
+                if is_enum {
+                    class.flags |= ABSTRACT;
+                }
                 if class.flags & ABSTRACT == 0 || flags & (STATIC | PRIVATE | FINAL) != 0 {
                     return Err("invalid abstract method".into());
                 }
@@ -2979,11 +3091,9 @@ impl<'a> Parser<'a> {
                 }
                 self.new_array(base, arguments, annotations)?
             } else {
-                let name = base
-                    .strip_prefix('L')
-                    .and_then(|s| s.strip_suffix(';'))
-                    .ok_or("expected a class to instantiate")?
-                    .to_owned();
+                if !base.starts_with('L') {
+                    return Err("expected a class to instantiate".into());
+                }
                 let ty = finish_type(base, arguments, 0, &self.type_variables)?;
                 let ty = if simple { self.lexical_member(ty)? } else { ty };
                 let args = self.args()?;
@@ -2991,79 +3101,7 @@ impl<'a> Parser<'a> {
                     if !annotations.is_empty() {
                         return Err("annotated anonymous superclass is unsupported".into());
                     }
-                    let host = self
-                        .imports
-                        .lexical_owners
-                        .last()
-                        .ok_or("missing enclosing class")?
-                        .clone();
-                    let ordinal = self
-                        .generated
-                        .iter()
-                        .filter(|c| c.enclosing.as_ref() == Some(&host) && c.anonymous.is_some())
-                        .count()
-                        + 1;
-                    let nested = format!("{host}${ordinal}");
-                    let interface = (self.lookup.flags)(&name)?.is_some_and(|f| f & INTERFACE != 0);
-                    let generic_parent = match ty {
-                        Type::Parameterized(..) => ty.into(),
-                        _ => Default::default(),
-                    };
-                    let enclosing_method = self.enclosing_method.take();
-                    let variables = self.type_variables.clone();
-                    let imports = self.imports.clone();
-                    self.imports.lexical_owners.push(nested.clone());
-                    let site = SupertypeSite {
-                        offset: class_offset,
-                        ..Default::default()
-                    };
-                    let mut sites = HierarchySites {
-                        parameterized: self.parameterized_context,
-                        declaration: self.words[self.pos].0,
-                        ..Default::default()
-                    };
-                    if interface {
-                        sites.interfaces.push(site);
-                    } else {
-                        sites.parent = Some(site);
-                    }
-                    let class = Class {
-                        source: None,
-                        hierarchy_sites: Some(Box::new(sites)),
-                        initializer_blocks: vec![],
-                        protected_calls: Default::default(),
-                        local: None,
-                        sealing: Sealing::Open,
-                        anonymous: Some(Box::new(Anonymous {
-                            diamond,
-                            generic_parent,
-                            enclosing_method: enclosing_method.clone(),
-                            ..Default::default()
-                        })),
-                        components: None,
-                        member_name: None,
-                        enclosing: Some(host.clone()),
-                        nested: vec![],
-                        name: nested.clone(),
-                        parent: Some(if interface {
-                            "java/lang/Object".into()
-                        } else {
-                            name.clone()
-                        }),
-                        interfaces: if interface { vec![name] } else { vec![] },
-                        signature: None,
-                        flags: 0,
-                        imports: self.imports.clone(),
-                        annotations: vec![],
-                        definition: None,
-                        fields: vec![],
-                        methods: vec![],
-                    };
-                    let class = self.members(class, "<anonymous>")?;
-                    self.imports = imports;
-                    self.type_variables = variables;
-                    self.generated.push(class);
-                    self.enclosing_method = enclosing_method;
+                    let nested = self.anonymous_class(ty, diamond, false, class_offset)?;
                     Expr::Anonymous(nested, args)
                 } else {
                     for annotation in &mut annotations {

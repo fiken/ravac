@@ -387,6 +387,7 @@ fn compile_sources(
         return Ok(print_diagnostics(&diagnostics, &errors));
     }
     compile::resolve_constants(&units, &classes)?;
+    compile::resolve_enum_modifiers(&units, &classes)?;
     let mut files = vec![];
     let mut reported = std::collections::HashSet::new();
     for (class, &file) in units.iter().zip(&origins) {

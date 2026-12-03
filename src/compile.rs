@@ -5,7 +5,7 @@ mod enums;
 mod generics;
 pub(crate) use generics::as_super;
 mod hierarchy;
-pub(crate) use hierarchy::{check_inheritance, check_interface_bounds};
+pub(crate) use hierarchy::{check_inheritance, check_interface_bounds, resolve_enum_modifiers};
 mod patterns;
 mod probes;
 mod protected;
@@ -613,7 +613,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 );
                 self.code.indexed(0xb5, field, -2);
             }
-            if self.class.flags & ENUM != 0 && !delegating {
+            if self.class.is_enum_declaration() && !delegating {
                 if matches!(body.first().map(|s| &s.kind), Some(Stmt::Super(..))) {
                     return Err("explicit super(...) in an enum constructor".into());
                 }
