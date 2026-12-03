@@ -99,21 +99,31 @@ pub(super) fn check_implementations(
             if bridges.contains(&(required.name.clone(), signature.clone())) {
                 continue;
             }
-            let matches = |m: &&Method| m.name == required.name && m.descriptor() == signature;
             let declared = std::iter::once(class)
                 .chain(supers.iter().copied())
                 .chain(object)
-                .flat_map(|c| &c.methods)
-                .find(matches);
+                .find_map(|c| {
+                    c.methods
+                        .iter()
+                        .find(|m| m.name == required.name && m.descriptor() == signature)
+                        .map(|m| (c, m))
+                });
             let implemented = match declared {
-                Some(m) => {
+                Some((_, m)) => {
                     m.flags & (STATIC | PRIVATE | ABSTRACT) == 0
                         && (required.flags & PUBLIC == 0 || m.flags & PUBLIC != 0)
                 }
                 None => inherited_default(owner, required, interfaces, classes)?,
             };
-            if implemented
-                || (declared.is_none() && inherited_bridge(owner, required, supers, classes)?)
+            if implemented {
+                continue;
+            }
+            let before_declaration = supers
+                .iter()
+                .copied()
+                .take_while(|p| declared.is_none_or(|(declaring, _)| declaring.name != p.name));
+            if declared.is_none_or(|(c, m)| c.name != class.name && m.flags & ABSTRACT != 0)
+                && inherited_bridge(owner, required, before_declaration, classes)?
             {
                 continue;
             }
@@ -221,10 +231,10 @@ fn inherited_implementation<'a>(
     Ok(None)
 }
 
-fn inherited_bridge(
+fn inherited_bridge<'a>(
     owner: &Class,
     required: &Method,
-    supers: &[&Class],
+    supers: impl Iterator<Item = &'a Class>,
     classes: &Classes<'_>,
 ) -> Result<bool> {
     for parent in supers {
@@ -232,18 +242,21 @@ fn inherited_bridge(
             continue;
         }
         let receiver = parent.declaration_type();
-        let Some((params, ret)) =
-            generics::method_types(classes, owner, Some(&receiver), required)?
-        else {
-            continue;
-        };
+        let (params, ret) = generics::method_types(classes, owner, Some(&receiver), required)?
+            .unwrap_or_else(|| {
+                (
+                    required.params.iter().map(|(_, t)| t.clone()).collect(),
+                    required.ret.clone(),
+                )
+            });
         for m in &parent.methods {
             if m.name == required.name
-                && m.flags & (ABSTRACT | PRIVATE | STATIC) == 0
+                && m.flags & (PRIVATE | STATIC | 0x0040) == 0
                 && m.params.iter().map(|(_, t)| t).eq(&params)
-                && return_substitutable(classes, &m.ret, &ret)?
             {
-                return Ok(true);
+                return Ok(m.flags & ABSTRACT == 0
+                    && (required.flags & PUBLIC == 0 || m.flags & PUBLIC != 0)
+                    && return_substitutable(classes, &m.ret, &ret)?);
             }
         }
     }

@@ -1851,6 +1851,77 @@ fn bridges_dispatch_through_generic_and_parent_descriptors() {
 }
 
 #[test]
+fn subclasses_dispatch_inherited_bridges_for_abstract_superclass_methods() {
+    let w = Workspace::new("inherited-class-bridge");
+    let hierarchy = w.0.join("Base.java");
+    let main = w.0.join("Main.java");
+    let missing = w.0.join("Missing.java");
+    fs::write(
+        &hierarchy,
+        r#"package demo;
+        abstract class Base<T> {
+            protected abstract String format(T value);
+            abstract Object label();
+        }
+        class Middle extends Base<Integer> {
+            protected String format(Integer value) { return "v" + value; }
+            String label() { return "middle"; }
+        }
+        abstract class Again extends Middle { protected abstract String format(Integer value); }
+    "#,
+    )
+    .unwrap();
+    fs::write(
+        &main,
+        r#"package demo;
+        class Main extends Middle {
+            public static void main(String[] args) {
+                Base<Integer> b = new Main();
+                System.out.println(b.format(3));
+                System.out.println(b.label());
+                System.out.println(Main.class.getDeclaredMethods().length);
+            }
+        }
+    "#,
+    )
+    .unwrap();
+    fs::write(&missing, "package demo; class Missing extends Again {}").unwrap();
+    for (dir, javac, binary) in [
+        ("javac", true, false),
+        ("source", false, false),
+        ("binary", false, true),
+    ] {
+        let out = w.0.join(dir);
+        fs::create_dir(&out).unwrap();
+        let compiler = || {
+            if javac {
+                jdk("javac")
+            } else {
+                Command::new(env!("CARGO_BIN_EXE_ravac"))
+            }
+        };
+        let mut build = compiler();
+        let mut reject = compiler();
+        if binary {
+            success(jdk("javac").arg("-d").arg(&out).arg(&hierarchy));
+            build.arg("-cp").arg(&out);
+            reject.arg("-cp").arg(&out);
+        } else {
+            build.arg(&hierarchy);
+            reject.arg(&hierarchy);
+        }
+        success(build.arg("-d").arg(&out).arg(&main));
+        assert_eq!(execute(&out).stdout, b"v3\nmiddle\n1\n");
+        let result = reject.arg("-d").arg(&out).arg(&missing).output().unwrap();
+        assert!(!result.status.success(), "{dir}");
+        assert!(
+            String::from_utf8_lossy(&result.stderr).contains("format"),
+            "{dir}"
+        );
+    }
+}
+
+#[test]
 fn static_and_unbound_references_work_with_unicode_names_and_arrays() {
     let src = r#"package demo;
         import java.util.Arrays; import java.util.Objects; import java.util.List;
