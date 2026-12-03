@@ -8493,3 +8493,29 @@ class Example {
         }
     }
 }
+
+#[test]
+fn nested_lambda_overloads_preserve_bounds_and_run_each_body_once() {
+    let src = r#"package demo;
+        import java.util.function.Supplier;
+        class Main {
+            static int calls;
+            static <T extends Number> T choose(Number n, Supplier<T> f) {
+                calls += 10;
+                return f.get();
+            }
+            static <T> T choose(Object key, Supplier<T> f) {
+                calls++;
+                return f.get();
+            }
+            public static void main(String[] args) {
+                String text = "ok";
+                String s = choose(null, () -> choose(null, () -> text));
+                Integer i = choose(null, () -> choose(null, () -> Integer.valueOf(7)));
+                System.out.println(s);
+                System.out.println(i);
+                System.out.println(calls);
+            }
+        }"#;
+    assert_eq!(compare_program("nested-lambda-bounds", src), b"ok\n7\n22\n");
+}

@@ -1,0 +1,105 @@
+use super::*;
+use std::{
+    cell::{OnceCell, RefCell},
+    rc::Rc,
+};
+
+pub(super) type Shared = OnceCell<Rc<RefCell<LambdaProbes>>>;
+
+#[derive(PartialEq, Eq)]
+pub(super) enum Query {
+    Returns(Vec<Type>, Vec<String>),
+    Accepts(Type),
+}
+
+#[derive(PartialEq, Eq)]
+pub(super) struct ProbeInputs {
+    query: Query,
+    locals: Vec<(String, Type)>,
+    before_super: bool,
+    finals: FinalAssignments,
+    catches: Vec<String>,
+    method_name: String,
+    flags: u16,
+    ret: Type,
+    params: Vec<(String, Type)>,
+    final_params: HashSet<String>,
+    exceptions: Vec<String>,
+}
+
+type Cache<T> = HashMap<usize, Vec<(ProbeInputs, T)>>;
+
+#[derive(Default)]
+pub(super) struct LambdaProbes {
+    pub(super) returns: Cache<Option<Vec<Type>>>,
+    pub(super) accepts: Cache<bool>,
+}
+
+fn contains_capture(ty: &Type) -> bool {
+    match ty {
+        Type::Capture(_) => true,
+        Type::Array(t) | Type::Variable(_, t) | Type::Super(t) | Type::Extends(t) => {
+            contains_capture(t)
+        }
+        Type::Member(owner, t) => contains_capture(owner) || contains_capture(t),
+        Type::Intersection(ts) | Type::Parameterized(_, ts) => ts.iter().any(contains_capture),
+        _ => false,
+    }
+}
+
+impl Context<'_, '_> {
+    pub(super) fn probe_lambda<T: Clone>(
+        &self,
+        lambda: &Lambda,
+        query: Query,
+        cache: fn(&mut LambdaProbes) -> &mut Cache<T>,
+        compute: impl FnOnce() -> T,
+    ) -> T {
+        // Capture identity omits the inferred upper bound, which can differ between probes.
+        let captures = match &query {
+            Query::Returns(params, _) => params.iter().any(contains_capture),
+            Query::Accepts(target) => contains_capture(target),
+        };
+        if captures
+            || contains_capture(&self.method.ret)
+            || self
+                .locals
+                .iter()
+                .chain(&self.method.params)
+                .any(|(_, ty)| contains_capture(ty))
+        {
+            return compute();
+        }
+        let probes = self.probes.get_or_init(Default::default);
+        let key = lambda as *const Lambda as usize;
+        let method = self.method;
+        let inputs = ProbeInputs {
+            query,
+            locals: self.locals.clone(),
+            before_super: self.before_super,
+            finals: self.finals.clone(),
+            catches: self.catches.clone(),
+            method_name: if method.flags & 0x1000 != 0 && method.name.starts_with("lambda$") {
+                "<lambda>".into()
+            } else {
+                method.name.clone()
+            },
+            flags: method.flags,
+            ret: method.ret.clone(),
+            params: method.params.clone(),
+            final_params: method.final_params.clone(),
+            exceptions: method.exceptions.clone(),
+        };
+        if let Some(entries) = cache(&mut probes.borrow_mut()).get(&key)
+            && let Some((_, result)) = entries.iter().find(|(seen, _)| seen == &inputs)
+        {
+            return result.clone();
+        }
+        let result = compute();
+        cache(&mut probes.borrow_mut())
+            .entry(key)
+            .or_default()
+            .push((inputs, result.clone()));
+        result
+    }
+}

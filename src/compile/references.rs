@@ -171,6 +171,7 @@ impl<'a> Context<'a, '_> {
             return Err("too many lambda parameters".into());
         }
         let mut inner = Context::new(self.class, self.classes, &method, self.pool);
+        inner.probes = self.probes.clone();
         if !is_static {
             inner.declare("this", &Type::Object(self.class.name.clone()))?;
         }
@@ -476,30 +477,21 @@ impl<'a> Context<'a, '_> {
         Ok(value)
     }
 
-    pub(super) fn callback_result(
-        &self,
-        method: &Method,
-        arg: &Expr,
-        formal: &Type,
-        variable: &Type,
-    ) -> Option<Type> {
-        let (sam, params, result) = self.functional_signature(formal).ok()?;
-        if !result.signature().contains(&variable.signature())
-            || params.iter().any(|t| t.signature().contains('#'))
-        {
-            return None;
-        }
-        let block_method;
-        let mut pool = Pool::default();
-        let mut probe = self.type_probe(&mut pool);
-        let output = match arg {
-            Expr::Lambda(lambda) => {
+    fn lambda_returns(&self, lambda: &Lambda, params: &[Type], sam: &Method) -> Option<Vec<Type>> {
+        self.probe_lambda(
+            lambda,
+            probes::Query::Returns(params.to_vec(), sam.exceptions.clone()),
+            |p| &mut p.returns,
+            || {
+                let mut pool = Pool::default();
+                let mut probe = self.type_probe(&mut pool);
+                let block_method;
                 probe.catches.clone_from(&sam.exceptions);
                 if lambda.params.len() != params.len() {
                     return None;
                 }
                 for (name, input) in lambda.params.iter().zip(params) {
-                    probe.declare(name, &input).ok()?;
+                    probe.declare(name, input).ok()?;
                 }
                 probe.inferred_returns = Some(vec![]);
                 match &lambda.body {
@@ -520,7 +512,27 @@ impl<'a> Context<'a, '_> {
                         }
                     }
                 }
-                let returns = probe.inferred_returns?;
+                probe.inferred_returns
+            },
+        )
+    }
+
+    pub(super) fn callback_result(
+        &self,
+        method: &Method,
+        arg: &Expr,
+        formal: &Type,
+        variable: &Type,
+    ) -> Option<Type> {
+        let (sam, params, result) = self.functional_signature(formal).ok()?;
+        if !result.signature().contains(&variable.signature())
+            || params.iter().any(|t| t.signature().contains('#'))
+        {
+            return None;
+        }
+        let output = match arg {
+            Expr::Lambda(lambda) => {
+                let returns = self.lambda_returns(lambda, &params, sam)?;
                 if returns.is_empty() {
                     return generics::callback_default(method, variable);
                 }
@@ -537,6 +549,8 @@ impl<'a> Context<'a, '_> {
                 array.clone()
             }
             Expr::MethodReference(base, name) => {
+                let mut pool = Pool::default();
+                let mut probe = self.type_probe(&mut pool);
                 let (owner, qualified) = probe.reference_receiver(base, None).ok()?;
                 self.referenced_method(base, &owner, name, &params, qualified)
                     .ok()?

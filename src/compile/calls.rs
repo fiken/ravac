@@ -64,6 +64,25 @@ impl SelectedCall<'_, '_> {
 }
 
 impl Candidate<'_> {
+    fn generic(&self) -> bool {
+        self.binary_signature
+            .as_ref()
+            .is_some_and(|s| s.starts_with('<'))
+    }
+
+    fn fixed_object_result(&self) -> Option<&Type> {
+        if !matches!(self.result, Type::Object(_)) || self.generic() {
+            return None;
+        }
+        if let Some(sig) = &self.binary_signature {
+            let (_, result) = sig.split_once(')')?;
+            if !result.starts_with(&self.result.descriptor()) {
+                return None;
+            }
+        }
+        Some(&self.result)
+    }
+
     fn erase(&mut self) {
         self.raw_receiver = true;
         self.params = self.declared_params();
@@ -383,46 +402,73 @@ impl<'a> Context<'a, '_> {
         }
     }
 
-    fn needs_overload_target(&self, arg: &Expr) -> Result<bool> {
-        let Expr::Call(receiver, name, args, types, _) = arg else {
-            return Ok(matches!(arg, Expr::New(_, _, true, _)));
-        };
-        if types.is_some() {
-            return Ok(false);
-        }
-        let receiver = receiver.as_deref();
-        let (owner, receiver_type) = match receiver {
-            Some(base) => match self.class_qualifier(base)? {
-                Some(owner) => (Some(owner), None),
-                None => match base {
-                    Expr::Name(n) if let Some((_, ty)) = self.slot(n) => {
-                        (self.object(ty.clone()).ok(), Some(ty))
-                    }
-                    _ => (None, None),
-                },
-            },
-            None => (self.lexical_method_owner(name)?, None),
-        };
-        let candidates = match owner {
-            Some(owner) => {
-                Some(self.lookup_candidates(owner, receiver_type.as_ref(), name, args.len())?)
+    fn known_expression_type(&self, base: &Expr) -> Result<Option<Type>> {
+        match base {
+            Expr::New(ty, _, false, _) | Expr::ReferenceCast(ty, _, _) => Ok(Some(ty.clone())),
+            Expr::Name(name) => Ok(self.slot(name).map(|(_, ty)| ty)),
+            Expr::Call(receiver, name, args, _, _) => {
+                let methods = self.argument_methods(receiver.as_deref(), name, args)?;
+                Ok(methods.as_deref().and_then(|methods| {
+                    let result = methods.first()?.fixed_object_result()?;
+                    methods
+                        .iter()
+                        .all(|m| m.fixed_object_result() == Some(result))
+                        .then(|| result.clone())
+                }))
             }
-            None if receiver.is_none() => Some(self.imported_methods(name, args.len())?),
-            None => None,
+            _ => Ok(None),
+        }
+    }
+
+    fn argument_methods(
+        &self,
+        receiver: Option<&Expr>,
+        name: &str,
+        args: &[Expr],
+    ) -> Result<Option<Vec<Candidate<'a>>>> {
+        let mut methods = match receiver {
+            Some(base) => {
+                if let Some(owner) = self.class_qualifier(base)? {
+                    self.lookup_candidates(owner, None, name, args.len())?
+                } else if let Some(ty) = self.known_expression_type(base)?
+                    && let Ok(owner) = self.object(ty.clone())
+                {
+                    self.lookup_candidates(owner, Some(&ty), name, args.len())?
+                } else {
+                    return Ok(None);
+                }
+            }
+            None => match self.lexical_method_owner(name)? {
+                Some(owner) => {
+                    let ty = generics::instance_type(self.classes, owner)?;
+                    self.lookup_candidates(owner, Some(&ty), name, args.len())?
+                }
+                None => self.imported_methods(name, args.len())?,
+            },
         };
-        let generic = candidates.is_none_or(|mut methods| {
-            self.prune_overloads(&mut methods, args);
-            methods.iter().any(|m| {
-                m.binary_signature
-                    .as_ref()
-                    .is_some_and(|s| s.starts_with('<'))
-            })
-        });
-        Ok(generic
-            && self
+        self.prune_overloads(&mut methods, args);
+        Ok(Some(methods))
+    }
+
+    fn standalone_call(&self, arg: &Expr) -> Result<bool> {
+        let Expr::Call(receiver, name, args, types, _) = arg else {
+            return Ok(false);
+        };
+        Ok(types.is_some()
+            || self
+                .argument_methods(receiver.as_deref(), name, args)?
+                .is_some_and(|methods| !methods.is_empty() && methods.iter().all(|m| !m.generic())))
+    }
+
+    fn needs_overload_target(&self, arg: &Expr) -> bool {
+        match arg {
+            Expr::Call(..) => self
                 .type_probe(&mut Pool::default())
                 .invocation_expr(arg, CallContext::Evidence)
-                .is_ok_and(|t| t.signature().contains("T#")))
+                .is_ok_and(|t| t.signature().contains("T#")),
+            Expr::New(_, _, diamond, _) => *diamond,
+            _ => false,
+        }
     }
     fn most_specific_targets<'m, T: Clone + PartialEq>(
         &self,
@@ -549,11 +595,37 @@ impl<'a> Context<'a, '_> {
                         targets.push(param);
                     }
                 }
+                if targets.len() > 1
+                    && let Expr::Lambda(lambda) = arg
+                    && lambda.params.is_empty()
+                    && let LambdaBody::Value(body) = &lambda.body
+                    && let Some(output) = self.known_expression_type(body)?
+                    && output.reference()
+                {
+                    targets.retain(|target| {
+                        self.functional_signature(target)
+                            .is_ok_and(|(_, _, result)| {
+                                result == Type::Void
+                                    || self.convertible(&output, &result, true).unwrap_or(true)
+                            })
+                    });
+                }
                 if targets.len() > 1 {
                     targets.retain(|ty| {
-                        self.type_probe(&mut Pool::default())
-                            .checked_expr(arg, ty)
-                            .is_ok()
+                        let check = || {
+                            self.type_probe(&mut Pool::default())
+                                .checked_expr(arg, ty)
+                                .is_ok()
+                        };
+                        match arg {
+                            Expr::Lambda(lambda) => self.probe_lambda(
+                                lambda,
+                                probes::Query::Accepts((*ty).clone()),
+                                |p| &mut p.accepts,
+                                check,
+                            ),
+                            _ => check(),
+                        }
                     });
                 }
                 if targets.len() > 1 {
@@ -685,7 +757,9 @@ impl<'a> Context<'a, '_> {
                 let first = argument_target(&methods[0]);
                 let expected = if methods[1..].iter().all(|m| argument_target(m) == first) {
                     first
-                } else if self.needs_overload_target(arg)? {
+                } else if self.standalone_call(arg)? {
+                    None
+                } else if self.needs_overload_target(arg) {
                     let candidates = methods.iter().map(|m| (m, argument_target(m)));
                     let targets = self.most_specific_targets(
                         owner,

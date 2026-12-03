@@ -7,6 +7,7 @@ pub(crate) use generics::as_super;
 mod hierarchy;
 pub(crate) use hierarchy::{check_inheritance, check_interface_bounds};
 mod patterns;
+mod probes;
 mod protected;
 mod references;
 mod resources;
@@ -369,7 +370,7 @@ pub fn compile(
     classfile::encode(class, pool, methods, classes)
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq, Eq)]
 struct FinalAssignments {
     local_writes: HashSet<String>,
     definite: HashSet<String>,
@@ -467,6 +468,7 @@ impl JumpTarget {
 struct Context<'a, 'p> {
     class: &'a Class,
     classes: &'a Classes<'a>,
+    probes: probes::Shared,
     diagnostics: Option<&'p mut Vec<TypeMismatch>>,
     method: &'p Method,
     locals: Vec<(String, Type)>,
@@ -505,6 +507,7 @@ impl<'a, 'p> Context<'a, 'p> {
         Self {
             class,
             classes,
+            probes: Default::default(),
             diagnostics: None,
             method,
             locals: vec![],
@@ -2602,6 +2605,7 @@ impl<'a, 'p> Context<'a, 'p> {
     }
     fn type_probe<'b>(&'b self, pool: &'b mut Pool) -> Context<'a, 'b> {
         let mut probe = Context::new(self.class, self.classes, self.method, pool);
+        probe.probes = self.probes.clone();
         probe.before_super = self.before_super;
         probe.locals.clone_from(&self.locals);
         probe.catches.clone_from(&self.catches);

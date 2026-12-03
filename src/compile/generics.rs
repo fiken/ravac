@@ -677,7 +677,7 @@ fn infer_diamond(
             vars.insert(name, limit);
         }
     }
-    check_bounds(classes, &formals, &vars)?;
+    check_bounds(classes, &formals, &vars, false)?;
     let inner = Type::Parameterized(
         owner.name.clone(),
         formals.iter().map(|(n, _)| vars[n].clone()).collect(),
@@ -1066,6 +1066,7 @@ pub(super) fn argument_context(
             vars.insert(name, inferred);
         }
     }
+    check_bounds(ctx.classes, &formals, &vars, true)?;
     let target = ty(&mut inputs, &vars)?;
     Some(if expanded { target.array_of(1) } else { target })
 }
@@ -1494,7 +1495,7 @@ pub(super) fn from_target(
         vars.remove(*name);
     }
     default_bounds(unconstrained, result, &mut vars);
-    check_bounds(classes, &parameters, &vars)?;
+    check_bounds(classes, &parameters, &vars, false)?;
     let mut params = vec![];
     while !inputs.is_empty() {
         params.push(ty(&mut inputs, &vars)?);
@@ -1533,12 +1534,16 @@ fn check_bounds(
     classes: &Classes<'_>,
     parameters: &[(&str, Vec<&str>)],
     vars: &Bindings<'_>,
+    allow_pending: bool,
 ) -> Option<()> {
     for (name, bounds) in parameters {
         let actual = vars.get(name)?;
-        if *actual != Type::Wildcard {
+        if *actual != Type::Wildcard && !(allow_pending && actual.signature().contains("T#")) {
             for bound in bounds {
                 let limit = ty(&mut &**bound, vars)?;
+                if allow_pending && limit.signature().contains("T#") {
+                    continue;
+                }
                 if !assignable(classes, actual, &limit).ok()? {
                     return None;
                 }
@@ -1572,7 +1577,7 @@ pub(super) fn explicit_arguments(
             .map(|(name, _)| *name)
             .zip(args.iter().cloned()),
     );
-    check_bounds(classes, &formals, &vars)?;
+    check_bounds(classes, &formals, &vars, false)?;
     let (mut inputs, mut result) = signature.strip_prefix('(')?.split_once(')')?;
     let mut params = vec![];
     while !inputs.is_empty() {
@@ -1940,7 +1945,7 @@ pub(super) fn from_arguments(
     if !rest.is_empty() {
         return None;
     }
-    check_bounds(classes, &formals, &vars)?;
+    check_bounds(classes, &formals, &vars, false)?;
     let mut rest = parameters;
     let mut params: Vec<_> = method
         .params
