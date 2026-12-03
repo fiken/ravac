@@ -63,8 +63,8 @@ Adapteren sender jtregs kildefiler, kildesøkestier og kompilatorflagg til ravac
 
 Resultatmappen inneholder `report/html/report.html`, `report/text/summary.txt`, en `.jtr` per test i `work/`, adapterens kallogg `calls.jsonl` og `summary.json`. Jtreg returnerer en feilkode når testsuiten har avvik.
 
-Den 3. desember 2026 registrerte jtreg 3 756 tester mot ravac `8114475`. 1 625 bestod, 1 494 fikk `Failed` og 637 fikk `Error`. Ravac ble kalt for 3 747 tester. Ni var merket `@ignore`.
+Den 3. desember 2026 registrerte jtreg 3 756 tester mot ravac `4b5b8a9`. 1 640 bestod, 1 479 fikk `Failed` og 637 fikk `Error`. Ravac ble kalt for 3 747 tester. Ni var merket `@ignore`.
 
-Siden `7edce3d` gikk 29 tester fra `Failed` til `Passed` og to fra `Error` til `Passed`. Alle 1 594 tidligere beståtte tester bestod igjen. `T6207386` gir nå forventet diagnostikk for rekursive typegrenser. `T8077247`, med ti nøstede kall til en overlastet metode, traff tidligere tidsgrensen på 120 sekunder. Nå tok direkte kompilering 24 ms i median over ti kjøringer med varm filcache.
+Siden `8114475` gikk 15 tester fra `Failed` til `Passed`. Alle 1 625 tidligere beståtte tester bestod igjen. Ravac finner nå arvesykluser gjennom kvalifiserte medlemstyper og på tvers av kildekode og klassefiler. `CyclicInheritance` gir alle åtte forventede feilmeldinger. `CyclicInheritance2` bekrefter at et pakkenavn og en medlemsklasse kan ha samme navn.
 
-Blant de 637 med `Error` hadde 625 kommandolinjefeil, tre traff tidsgrensen og ni var ignorert. Blant testene med `Failed` hadde 744 avvik fra forventet diagnostikk. [Maskinlesbart resultat](openjdk-21-javac.json)
+Av de 637 med `Error` hadde 625 kommandolinjefeil, tre traff tidsgrensen og ni var ignorert. Blant testene med `Failed` hadde 733 avvik fra forventet diagnostikk. [Maskinlesbart resultat](openjdk-21-javac.json)
