@@ -49,43 +49,18 @@ impl Parser<'_> {
         if self.take("@") {
             return Ok(Value::Annotation(Box::new(self.annotation()?)));
         }
-        if self.take("true") {
-            return Ok(Value::Bool(true));
-        }
-        if self.take("false") {
-            return Ok(Value::Bool(false));
-        }
-        if self.peek() == "-"
-            || self.peek() == "("
-            || self.peek().starts_with('"')
-            || self
-                .peek()
-                .as_bytes()
-                .first()
-                .is_some_and(u8::is_ascii_digit)
-        {
-            use crate::constant::{Constant, evaluate};
-            return match evaluate(&self.expr(0)?, &|_| Ok(None))? {
-                Some(Constant::Text(s)) => Ok(Value::String(s)),
-                Some(Constant::Int(i)) => Ok(Value::Int(i)),
-                Some(Constant::Long(i)) => Ok(Value::Long(i)),
-                Some(Constant::Bool(b)) => Ok(Value::Bool(b)),
-                None => Err("unsupported annotation constant".into()),
-            };
-        }
-        if let Some(Expr::ClassLiteral(ty)) = self.type_expression()? {
+        let expr = self.expr(0)?;
+        if let Expr::ClassLiteral(ty) = &expr {
             return Ok(Value::Class(ty.descriptor()));
         }
-        let mut name = self.name()?;
-        while self.take(".") {
-            let member = self.name()?;
-            if self.peek() != "." {
-                return Ok(Value::Member(Some(self.qualified(&name)?), member));
-            }
-            name.push('/');
-            name.push_str(&member);
+        if let Some((qualifier, member)) = crate::constant::member(&expr) {
+            let qualifier = qualifier.map(|q| self.qualified(&q)).transpose()?;
+            return Ok(Value::Member(qualifier, member.into()));
         }
-        Ok(Value::Member(None, name))
+        match crate::constant::evaluate(&expr, &|_| Ok(None))? {
+            Some(value) => Ok(value.into()),
+            None => Ok(Value::Expression(std::rc::Rc::new(expr))),
+        }
     }
     pub(super) fn annotations(&mut self) -> Result<Vec<Annotation>> {
         let mut annotations = vec![];

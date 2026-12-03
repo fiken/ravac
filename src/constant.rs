@@ -32,6 +32,20 @@ fn long_op(a: i64, b: i64, op: BinaryOp) -> Option<Constant> {
     }))
 }
 
+pub fn member(expr: &Expr) -> Option<(Option<String>, &str)> {
+    match expr {
+        Expr::Name(name) => Some((None, name)),
+        Expr::Field(base, name) => {
+            let (prefix, last) = member(base)?;
+            Some((
+                Some(prefix.map_or_else(|| last.to_owned(), |p| format!("{p}/{last}"))),
+                name,
+            ))
+        }
+        _ => None,
+    }
+}
+
 pub fn evaluate(
     expr: &Expr,
     field: &impl Fn(&Expr) -> Result<Option<Constant>>,

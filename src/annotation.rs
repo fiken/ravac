@@ -35,6 +35,7 @@ pub enum TypeTarget {
 
 #[derive(Clone)]
 pub enum Value {
+    Expression(std::rc::Rc<crate::syntax::Expr>),
     String(String),
     Bool(bool),
     Int(i32),
@@ -43,6 +44,18 @@ pub enum Value {
     Class(String),
     Array(Vec<Value>),
     Annotation(Box<Annotation>),
+}
+
+impl From<crate::constant::Constant> for Value {
+    fn from(value: crate::constant::Constant) -> Self {
+        use crate::constant::Constant;
+        match value {
+            Constant::Text(v) => Self::String(v),
+            Constant::Bool(v) => Self::Bool(v),
+            Constant::Int(v) => Self::Int(v),
+            Constant::Long(v) => Self::Long(v),
+        }
+    }
 }
 
 #[derive(Default, PartialEq, Eq, Clone, Copy)]

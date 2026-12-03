@@ -4769,3 +4769,66 @@ fn inner_members_keep_the_enclosing_instance_across_compilers() {
         assert_eq!(execute(&out).stdout, b"19\n16\n14\n16\nQAQ\n2\n");
     }
 }
+
+#[test]
+fn annotation_expressions_resolve_source_and_binary_constants() {
+    let w = Workspace::new("annotation-expressions");
+    let library = w.0.join("Paths.java");
+    let main = w.0.join("Main.java");
+    fs::write(
+        &library,
+        r#"package lib;
+        public class Paths {
+            public static final String ROOT = "/api";
+            public static class Codes { public static final int BASE = 6; }
+        }"#,
+    )
+    .unwrap();
+    fs::write(
+        &main,
+        r#"package demo;
+        import static lib.Paths.ROOT;
+        import java.lang.annotation.*;
+        @Retention(RetentionPolicy.RUNTIME) @interface Route {
+            String[] value();
+            long version() default 2L * lib.Paths.Codes.BASE;
+        }
+        @Route({ROOT + Main.SUFFIX, "v" + (lib.Paths.Codes.BASE + 1)})
+        class Main {
+            static final String SUFFIX = "/account";
+            @Route(SUFFIX + "/" + lib.Paths.Codes.BASE) static class Nested {}
+            public static void main(String[] args) {
+                Route route = Main.class.getAnnotation(Route.class);
+                System.out.println(java.util.Arrays.toString(route.value()));
+                System.out.println(route.version());
+                System.out.println(Nested.class.getAnnotation(Route.class).value()[0]);
+            }
+        }"#,
+    )
+    .unwrap();
+    for (name, binary, reference) in [
+        ("javac", false, true),
+        ("source", false, false),
+        ("binary", true, false),
+    ] {
+        let out = w.0.join(name);
+        fs::create_dir(&out).unwrap();
+        let mut compiler = if reference {
+            jdk("javac")
+        } else {
+            Command::new(env!("CARGO_BIN_EXE_ravac"))
+        };
+        compiler.arg("-d").arg(&out);
+        if binary {
+            success(jdk("javac").arg("-d").arg(&out).arg(&library));
+            compiler.arg("-cp").arg(&out);
+        } else {
+            compiler.arg(&library);
+        }
+        success(compiler.arg(&main));
+        assert_eq!(
+            execute(&out).stdout,
+            b"[/api/account, v7]\n12\n/account/6\n"
+        );
+    }
+}

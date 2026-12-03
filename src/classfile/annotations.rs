@@ -415,6 +415,36 @@ fn encode_one(
     Ok(())
 }
 
+fn annotation_field<'a>(
+    caller: &'a Class,
+    classes: &'a Classes<'_>,
+    qualifier: Option<&str>,
+    name: &str,
+) -> Result<(&'a Class, &'a crate::syntax::Field)> {
+    let mut scope = match qualifier {
+        Some(class) => classes.get(class)?,
+        None => caller,
+    };
+    let (owner, field) = loop {
+        if let Some(found) = classes.find_field(scope, name)? {
+            break found;
+        }
+        if qualifier.is_none()
+            && let Some(outer) = &scope.enclosing
+        {
+            scope = classes.get(outer)?;
+        } else if qualifier.is_none()
+            && let Some(found) = classes.imported_field(caller, name)?
+        {
+            break found;
+        } else {
+            return Err(format!("unknown annotation constant {}.{name}", scope.name));
+        }
+    };
+    classes.check_access(caller, owner, field.flags, name)?;
+    Ok((owner, field))
+}
+
 pub(super) fn encode_value(
     value: &Value,
     ty: &str,
@@ -468,28 +498,30 @@ pub(super) fn encode_value(
             out.push(b'c');
             u2(out, pool.utf(desc));
         }
+        Value::Expression(expr) => {
+            use crate::constant::{Constant, evaluate, member};
+            let value = evaluate(expr, &|e| {
+                let (qualifier, name) = member(e).ok_or("expected annotation constant")?;
+                let package = caller.name.rsplit_once('/').map_or("", |p| p.0);
+                let owner = qualifier
+                    .map(|q| classes.resolve_type(&caller.imports, package, &q))
+                    .transpose()?;
+                let (_, field) = annotation_field(caller, classes, owner.as_deref(), name)?;
+                if field.flags & (STATIC | FINAL) != STATIC | FINAL {
+                    return Ok(None);
+                }
+                Ok(field.constant.get().map(|value| match value {
+                    Literal::String(s) => Constant::Text(s.clone()),
+                    Literal::Long(n) => Constant::Long(*n),
+                    Literal::Int(n) if field.ty == Type::Boolean => Constant::Bool(*n != 0),
+                    Literal::Int(n) => Constant::Int(*n),
+                }))
+            })?
+            .ok_or("unsupported annotation constant expression")?;
+            encode_value(&value.into(), ty, pool, caller, classes, out)?;
+        }
         Value::Member(qualifier, name) => {
-            let mut scope = match qualifier {
-                Some(class) => classes.get(class)?,
-                None => caller,
-            };
-            let (owner, field) = loop {
-                if let Some(found) = classes.find_field(scope, name)? {
-                    break found;
-                }
-                if qualifier.is_none()
-                    && let Some(outer) = &scope.enclosing
-                {
-                    scope = classes.get(outer)?;
-                } else if qualifier.is_none()
-                    && let Some(found) = classes.imported_field(caller, name)?
-                {
-                    break found;
-                } else {
-                    return Err(format!("unknown annotation constant {}.{name}", scope.name));
-                }
-            };
-            classes.check_access(caller, owner, field.flags, name)?;
+            let (owner, field) = annotation_field(caller, classes, qualifier.as_deref(), name)?;
             if field.flags & ENUM != 0 && ty == field.ty.descriptor() {
                 out.push(b'e');
                 u2(out, pool.utf(ty));
