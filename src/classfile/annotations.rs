@@ -543,6 +543,7 @@ fn annotation_field<'a>(
 fn field_constant(field: &Field) -> Option<crate::constant::Constant> {
     use crate::constant::Constant;
     Some(match field.constant.get()? {
+        Literal::Float(_) | Literal::Double(_) => return None,
         Literal::String(s) => Constant::Text(s.clone()),
         Literal::Long(n) => Constant::Long(*n),
         Literal::Int(n) if field.ty == Type::Boolean => Constant::Bool(*n != 0),

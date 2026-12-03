@@ -143,6 +143,7 @@ pub enum DeclarationError {
     RepeatedAnnotationTarget,
     LocalEnum,
     LocalInterface,
+    LocalAnnotation,
     Feature(&'static str, u8, u8),
     CyclicBound(String),
     RepeatedInterface,
@@ -241,6 +242,8 @@ impl DeclarationError {
             (Self::StaticReceiver, false) => "static methods cannot declare a receiver".into(),
             (Self::IllegalModifier(m), true) => format!("compiler.err.mod.not.allowed.here: {m}"),
             (Self::IllegalModifier(m), false) => format!("modifier {m} not allowed here"),
+            (Self::LocalAnnotation, true) => "compiler.err.annotation.decl.not.allowed.here".into(),
+            (Self::LocalAnnotation, false) => "annotation type declaration not allowed here".into(),
             (Self::LocalEnum, true) => "compiler.err.local.enum".into(),
             (Self::LocalEnum, false) => "enum types must not be local".into(),
             (Self::LocalInterface, true) => "compiler.err.intf.not.allowed.here".into(),
@@ -348,6 +351,19 @@ pub enum BodyError {
 }
 
 impl BodyDiagnostic {
+    pub fn requires_flow_analysis(&self) -> bool {
+        matches!(
+            self.kind,
+            BodyError::Assignment(
+                AssignmentError::Uninitialized
+                    | AssignmentError::DefaultConstructor
+                    | AssignmentError::AlreadyAssigned
+                    | AssignmentError::AssignedInLoop,
+                _
+            )
+        )
+    }
+
     pub fn raw_message(&self, classes: &Classes<'_>) -> String {
         let (from, to) = match &self.kind {
             BodyError::MethodDeclaration(message)

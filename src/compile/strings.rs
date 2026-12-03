@@ -108,6 +108,7 @@ impl Context<'_, '_> {
                 }
                 self.access(owner, field.flags, name)?;
                 Ok(Some(match value {
+                    Literal::Float(_) | Literal::Double(_) => return Ok(None),
                     Literal::Long(n) => Long(*n),
                     Literal::String(s) => Text(s.clone()),
                     Literal::Int(n) if field.ty == Type::Boolean => Bool(*n != 0),

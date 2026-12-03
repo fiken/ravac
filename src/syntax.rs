@@ -661,6 +661,8 @@ impl Imports {
 }
 
 pub enum Literal {
+    Float(u32),
+    Double(u64),
     Long(i64),
     Int(i32),
     String(String),
@@ -1226,12 +1228,23 @@ impl<'a> Source<'a> {
 
 #[derive(Default)]
 pub struct SourceChecks {
+    pub inner_statics: Vec<InnerStaticSite>,
     pub missing_types: Vec<missing::MissingType>,
     pub name_parens: std::collections::BTreeMap<usize, unicode::NameParens>,
     pub duplicate_methods: Vec<(String, usize, usize)>,
     pub intersections: Vec<(usize, Vec<Type>, String)>,
     pub annotations: Vec<crate::annotation::UseSite>,
     pub variables: Vec<AnnotatedVariable>,
+}
+
+pub type InnerStaticSite = (String, usize, InnerStatic);
+
+pub enum InnerStatic {
+    Enum,
+    ExplicitType,
+    Annotation { explicit_static: bool },
+    Member,
+    Field(usize),
 }
 
 pub struct AnnotatedVariable {
@@ -2150,6 +2163,8 @@ impl<'a> Parser<'a> {
     }
 
     fn members(&mut self, mut class: Class, simple: &str) -> Result<Class> {
+        let legacy_inner =
+            self.release < 16 && class.enclosing.is_some() && class.flags & STATIC == 0;
         let class_start = class
             .hierarchy_sites
             .as_ref()
@@ -2251,6 +2266,13 @@ impl<'a> Parser<'a> {
             {
                 let missing_start = self.checks.missing_types.len();
                 if flags == STATIC {
+                    if legacy_inner {
+                        self.checks.inner_statics.push((
+                            class.name.clone(),
+                            declaration_start,
+                            InnerStatic::Member,
+                        ));
+                    }
                     static_init.push(Stmt::Block(self.block()?).into());
                 } else if class.components.is_some() {
                     return Err("record cannot declare an instance initializer".into());
@@ -2277,6 +2299,25 @@ impl<'a> Parser<'a> {
             {
                 if flags & (NATIVE | TRANSIENT | VOLATILE | 0x20) != 0 {
                     return Err("invalid nested type modifier".into());
+                }
+                let annotation = self.annotation_declaration();
+                if legacy_inner || annotation && class.enclosing.is_some() {
+                    let kind = match self.peek() {
+                        "enum" => Some(InnerStatic::Enum),
+                        "record" => None,
+                        _ if annotation => Some(InnerStatic::Annotation {
+                            explicit_static: flags & STATIC != 0,
+                        }),
+                        _ if flags & STATIC != 0 => Some(InnerStatic::ExplicitType),
+                        "interface" | "@" if legacy_inner => Some(InnerStatic::Member),
+                        _ => None,
+                    };
+                    if let Some(kind) = kind {
+                        let offset = self.words[self.pos + usize::from(annotation)].0;
+                        self.checks
+                            .inner_statics
+                            .push((class.name.clone(), offset, kind));
+                    }
                 }
                 if is_interface {
                     flags |= PUBLIC | STATIC;
@@ -2463,6 +2504,13 @@ impl<'a> Parser<'a> {
                         &field_annotations,
                         declaration_start..self.words[self.pos].0,
                     );
+                    if legacy_inner && flags & STATIC != 0 {
+                        self.checks.inner_statics.push((
+                            class.name.clone(),
+                            name_offset,
+                            InnerStatic::Field(class.fields.len()),
+                        ));
+                    }
                     class.fields.push(Field {
                         offset: Some(name_offset),
                         binary_signature: None,
@@ -2486,6 +2534,13 @@ impl<'a> Parser<'a> {
                     name = self.name()?;
                 }
                 continue;
+            }
+            if legacy_inner && flags & STATIC != 0 {
+                self.checks.inner_statics.push((
+                    class.name.clone(),
+                    name_offset,
+                    InnerStatic::Member,
+                ));
             }
             if flags & (TRANSIENT | VOLATILE) != 0 {
                 return Err("field modifier on method".into());
@@ -2909,7 +2964,10 @@ impl<'a> Parser<'a> {
             }
             let local_record = matches!(self.words.get(self.pos..self.pos + 3),
                 Some([(_, "record"), (_, name), (_, "(" | "<")]) if type_identifier(name, self.release));
-            if matches!(self.peek(), "class" | "enum" | "interface") || local_record {
+            if matches!(self.peek(), "class" | "enum" | "interface")
+                || local_record
+                || self.annotation_declaration()
+            {
                 self.local_class(flags, annotations)?;
             } else if !annotations.is_empty() || flags != 0 {
                 if flags & (ABSTRACT | STRICTFP) != 0 {
@@ -2939,7 +2997,16 @@ impl<'a> Parser<'a> {
                     .push((self.words[self.pos].0, error));
             }
         }
-        let simple = self.words[self.pos + 1].1.to_owned();
+        let annotation = self.annotation_declaration();
+        if annotation {
+            self.declaration_errors.push((
+                self.words[self.pos + 1].0,
+                DeclarationError::LocalAnnotation,
+            ));
+        }
+        let simple = self.words[self.pos + 1 + usize::from(annotation)]
+            .1
+            .to_owned();
         let host = self
             .imports
             .lexical_owners
@@ -2968,7 +3035,7 @@ impl<'a> Parser<'a> {
             .push((simple.clone(), binary.clone()));
         let imports = self.imports.clone();
         let variables = self.type_variables.clone();
-        if matches!(self.peek(), "record" | "enum" | "interface") {
+        if annotation || matches!(self.peek(), "record" | "enum" | "interface") {
             flags |= STATIC;
             self.type_variables.clear();
         }
@@ -3626,7 +3693,7 @@ impl<'a> Parser<'a> {
                 || matches!(tail, [(_, "["), (_, "]"), ..])
                 || matches!(tail, [(_, ")"), (_, next), ..]
                     if identifier(self.peek()) && (identifier(next)
-                        || matches!(*next, "(" | "new" | "this" | "super" | "null" | "true" | "false" | "!" | "~")
+                        || matches!(*next, "(" | "new" | "switch" | "this" | "super" | "null" | "true" | "false" | "!" | "~")
                         || next.starts_with(['"', char::from(39)]) || numbers::is_literal(next)));
             if is_cast {
                 let mut annotations = vec![];

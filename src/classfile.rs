@@ -703,6 +703,8 @@ pub fn encode(
         )?;
         if let Some(value) = field.constant.get() {
             let index = match value {
+                Literal::Float(bits) => pool.add(Constant::Float(*bits)),
+                Literal::Double(bits) => pool.add(Constant::Double(*bits)),
                 Literal::Int(i) => pool.int(*i),
                 Literal::Long(i) => pool.add(Constant::Long(*i)),
                 Literal::String(s) => pool.string(s),

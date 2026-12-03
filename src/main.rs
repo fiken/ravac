@@ -584,7 +584,12 @@ fn compile_sources(
         }
     }
     drop(sites);
-    drop(source_checks);
+    let inner_statics: Vec<_> = source_checks
+        .into_iter()
+        .enumerate()
+        .filter(|(_, c)| !c.inner_statics.is_empty())
+        .map(|(file, c)| (file, c.inner_statics))
+        .collect();
     if !binary.discovering() {
         annotation::check_containers(&units, &classes, draw_diagnostics, |unit, offset, msg| {
             report(origins[unit], offset, msg)
@@ -619,10 +624,26 @@ fn compile_sources(
     let has_bound_errors = !bound_errors.is_empty();
     diagnostics.append(&mut bound_errors);
     compile::resolve_constants(&units, &classes)?;
+    let mut member_errors = std::collections::HashMap::<_, Vec<_>>::new();
+    compile::check_inner_statics(
+        inner_statics,
+        &classes,
+        draw_diagnostics,
+        |file, pos, msg, host| {
+            let error = located(file, pos, msg);
+            if let Some(host) = host {
+                member_errors.entry(host).or_default().push(error);
+            } else {
+                diagnostics.push(error);
+            }
+        },
+    )?;
     for (file, source) in warnings.iter_mut().enumerate() {
         source.resolve_suppressions(&units, &origins, file, &classes);
     }
     compile::resolve_enum_modifiers(&units, &classes)?;
+    let mut flow_errors = vec![];
+    let mut class_start = diagnostics.len();
     let mut compiled = vec![];
     let mut reported = std::collections::HashSet::new();
     for (class, &file) in units.iter().zip(&origins) {
@@ -653,8 +674,25 @@ fn compile_sources(
                 error.raw_message(&classes)
             );
             if reported.insert((file, message.clone())) {
-                diagnostics.push((file, error.offset, message));
+                let entry = (file, error.offset, message);
+                if error.requires_flow_analysis() {
+                    flow_errors.push(entry);
+                } else {
+                    diagnostics.push(entry);
+                }
             }
+        }
+        if class.enclosing.is_none() {
+            if let Some(mut entries) = member_errors.remove(&class.name) {
+                diagnostics.append(&mut entries);
+                diagnostics[class_start..].sort_by_key(|(_, offset, _)| *offset);
+            }
+            if diagnostics.is_empty() && errors.is_empty() {
+                diagnostics.append(&mut flow_errors);
+            } else {
+                flow_errors.clear();
+            }
+            class_start = diagnostics.len();
         }
     }
     if binary.discovering() {

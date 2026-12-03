@@ -9,7 +9,9 @@ use exceptions::Thrown;
 mod generics;
 pub(crate) use generics::as_super;
 mod hierarchy;
+mod inner_statics;
 pub(crate) use hierarchy::{check_inheritance, check_interface_bounds, resolve_enum_modifiers};
+pub(crate) use inner_statics::check_inner_statics;
 mod patterns;
 mod probes;
 mod protected;
@@ -1433,6 +1435,8 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.code.op(0x57, -1);
             }
             match value {
+                Literal::Float(bits) => self.code.float(f32::from_bits(*bits), self.pool),
+                Literal::Double(bits) => self.code.double(f64::from_bits(*bits), self.pool),
                 Literal::Long(n) => self.code.long(*n, self.pool),
                 Literal::Int(n) => self.code.integer(*n, self.pool),
                 Literal::String(s) => self.code.indexed(0x13, self.pool.string(s), 1),

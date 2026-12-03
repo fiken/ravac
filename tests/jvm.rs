@@ -9777,6 +9777,93 @@ class Main implements Source {
 }
 
 #[test]
+fn legacy_inner_classes_use_constants_from_binary_dependencies() {
+    let w = Workspace::new("inner-constants");
+    let settings = success(jdk("java").args(["-XshowSettings:properties", "-version"]));
+    let settings = String::from_utf8(settings.stderr).unwrap();
+    let home = settings
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("java.home = "))
+        .unwrap();
+    fs::write(
+        w.0.join("Values.java"),
+        r#"class Values {
+        static { System.out.println("initialized"); }
+        static final double D = -0.0;
+        static final float F = 1.5f;
+        static final double runtime = Math.random();
+    }"#,
+    )
+    .unwrap();
+    success(
+        jdk("javac")
+            .current_dir(&w.0)
+            .args(["--release", "15", "Values.java"]),
+    );
+    for (member, valid) in [
+        (
+            "static final double D = Values.D; static final float F = Values.F;",
+            true,
+        ),
+        (
+            "static final double D = Values.runtime; static final float F = 1.5f;",
+            false,
+        ),
+    ] {
+        fs::write(
+            w.0.join("Main.java"),
+            format!(
+                r#"class Main {{
+            class Inner {{ {member} }}
+            public static void main(String[] args) {{
+                System.out.println(1.0 / Inner.D);
+                System.out.println(Inner.F);
+            }}
+        }}"#
+            ),
+        )
+        .unwrap();
+        let mut reference = None;
+        for mut compiler in [jdk("javac"), Command::new(env!("CARGO_BIN_EXE_ravac"))] {
+            let result = compiler
+                .current_dir(&w.0)
+                .env("JAVA_HOME", home)
+                .args([
+                    "--release",
+                    "15",
+                    "-XDrawDiagnostics",
+                    "-cp",
+                    ".",
+                    "Main.java",
+                ])
+                .output()
+                .unwrap();
+            assert_eq!(
+                result.status.success(),
+                valid,
+                "{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+            if valid {
+                assert_eq!(
+                    success(jdk("java").current_dir(&w.0).args([
+                        "-Xverify:all",
+                        "-cp",
+                        ".",
+                        "Main"
+                    ]))
+                    .stdout,
+                    b"-Infinity\n1.5\n"
+                );
+            }
+            if let Some(expected) = reference.replace(result.stderr.clone()) {
+                assert_eq!(result.stderr, expected);
+            }
+        }
+    }
+}
+
+#[test]
 fn debug_options_control_stack_traces_and_variable_tables() {
     let w = Workspace::new("debug-tables");
     let source = r#"class Debug<T> implements Comparable<Debug<T>> {

@@ -55,7 +55,8 @@ impl Parser<'_> {
                     };
                     labels.push(label);
                     if self.peek() == "," {
-                        self.require_feature("multiple.case.labels", self.pos, 14);
+                        let pos = if expression { self.pos } else { self.pos + 1 };
+                        self.require_feature("multiple.case.labels", pos, 14);
                     }
                     if !self.take(",") {
                         break;

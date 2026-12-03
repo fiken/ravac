@@ -773,6 +773,8 @@ impl<'a> Reader<'a> {
 #[derive(Clone, Copy)]
 enum Slot<'a> {
     Other,
+    Float(u32),
+    Double(u64),
     Utf(&'a [u8]),
     Class(u16),
     Package(u16),
@@ -794,7 +796,8 @@ fn pool<'a>(r: &mut Reader<'a>) -> Result<Vec<Slot<'a>>> {
             3 => Slot::Int(r.u4()? as i32),
             7 => Slot::Class(r.u2()?),
             8 => Slot::String(r.u2()?),
-            4 | 9..=12 | 17 | 18 => {
+            4 => Slot::Float(r.u4()?),
+            9..=12 | 17 | 18 => {
                 r.bytes(4)?;
                 Slot::Other
             }
@@ -805,8 +808,9 @@ fn pool<'a>(r: &mut Reader<'a>) -> Result<Vec<Slot<'a>>> {
                 Slot::Other
             }
             6 => {
-                r.bytes(8)?;
-                slots.push(Slot::Other);
+                slots.push(Slot::Double(u64::from_be_bytes(
+                    r.bytes(8)?.try_into().unwrap(),
+                )));
                 Slot::Other
             }
             15 => {
@@ -1085,6 +1089,8 @@ fn decode(bytes: &[u8], expected: &str) -> Result<Class> {
                         Some(Slot::String(i)) => {
                             Some(Literal::String(text(&pool, *i)?.into_owned()))
                         }
+                        Some(Slot::Float(v)) => Some(Literal::Float(*v)),
+                        Some(Slot::Double(v)) => Some(Literal::Double(*v)),
                         Some(Slot::Long(v)) => Some(Literal::Long(*v)),
                         Some(Slot::Int(v)) => Some(Literal::Int(*v)),
                         _ => None,
