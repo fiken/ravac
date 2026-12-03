@@ -800,7 +800,7 @@ pub enum Stmt {
     Resource(Option<LocalDecl>, Expr, Vec<Statement>, usize),
     Super(Option<Expr>, InvocationArgs),
     This(InvocationArgs),
-    EnumArray(String, Vec<String>),
+    EnumArray(Vec<String>),
     EnumValues(String),
     EnumValueOf,
     RecordObjectMethod,
@@ -812,7 +812,7 @@ pub enum Stmt {
     Continue(Option<String>),
     Assign(Expr, LocatedExpr),
     Eval(Expr),
-    InitStatic(String, LocatedExpr),
+    InitStatic(usize, LocatedExpr),
     Return(Option<LocatedExpr>),
     Loop(Option<Expr>, Vec<Statement>, Vec<Statement>),
     DoWhile(Vec<Statement>, Expr),
@@ -2494,7 +2494,8 @@ impl<'a> Parser<'a> {
                         if flags & STATIC == 0 {
                             initializer = Some(expr);
                         } else {
-                            static_init.push(Stmt::InitStatic(name.clone(), expr).at(name_offset));
+                            static_init
+                                .push(Stmt::InitStatic(class.fields.len(), expr).at(name_offset));
                         }
                     }
                     if !fields.insert(name.clone()) {
@@ -2894,7 +2895,7 @@ impl<'a> Parser<'a> {
             static_init.insert(
                 0,
                 Stmt::InitStatic(
-                    ASSERTIONS_DISABLED.into(),
+                    class.fields.len() - 1,
                     LocatedExpr::synthetic(Expr::Not(Box::new(enabled))),
                 )
                 .into(),

@@ -2083,6 +2083,86 @@ fn javac_inlines_ravac_constants_without_initializing_the_owner() {
 }
 
 #[test]
+fn javac_client_reads_numeric_constants_and_runtime_annotations() {
+    let w = Workspace::new("numeric-constants");
+    let settings = success(jdk("java").args(["-XshowSettings:properties", "-version"]));
+    let settings = String::from_utf8(settings.stderr).unwrap();
+    let home = settings
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("java.home = "))
+        .unwrap();
+    fs::write(
+        w.0.join("Numbers.java"),
+        r#"
+        import java.lang.annotation.*;
+        @Retention(RetentionPolicy.RUNTIME)
+        @interface Tag { float value(); double nan() default -Double.NaN; }
+        @Tag(Float.MIN_VALUE)
+        class Numbers {
+            class Inner { static final int KEY = (int) 3.5; }
+            static { System.out.println("initialized"); }
+            static final double ZERO = -0.0;
+            static final float HUGE = 9223372036854775807L + 0f;
+            static final char LETTER = (char)(65.75 + 1);
+            static final String TEXT = "" + LETTER + Float.MIN_VALUE + ":" + Double.MIN_VALUE;
+            static final short NARROW = (short)Double.POSITIVE_INFINITY;
+        }"#,
+    )
+    .unwrap();
+    fs::write(
+        w.0.join("Client.java"),
+        r#"
+        class Client {
+            public static void main(String[] args) {
+                switch (3) { case Numbers.Inner.KEY: System.out.println(Numbers.TEXT); }
+                System.out.println(1.0 / Numbers.ZERO);
+                System.out.println(Numbers.HUGE == 0x1p63f);
+                System.out.println(Numbers.NARROW);
+                Tag t = Numbers.class.getAnnotation(Tag.class);
+                System.out.println(Float.floatToIntBits(t.value()));
+                System.out.println(Long.toHexString(Double.doubleToRawLongBits(t.nan())));
+            }
+        }"#,
+    )
+    .unwrap();
+    for (name, mut cc) in [
+        ("javac", jdk("javac")),
+        ("ravac", Command::new(env!("CARGO_BIN_EXE_ravac"))),
+    ] {
+        let out = w.0.join(name);
+        fs::create_dir(&out).unwrap();
+        success(
+            cc.current_dir(&w.0)
+                .env("JAVA_HOME", home)
+                .args(["--release", "15", "-d"])
+                .arg(&out)
+                .arg("Numbers.java"),
+        );
+        success(
+            jdk("javac")
+                .current_dir(&w.0)
+                .args(["--release", "15", "-sourcepath"])
+                .arg(&out)
+                .arg("-cp")
+                .arg(&out)
+                .arg("-d")
+                .arg(&out)
+                .arg("Client.java"),
+        );
+        let output = success(
+            jdk("java")
+                .args(["-Xverify:all", "-cp"])
+                .arg(&out)
+                .arg("Client"),
+        );
+        assert_eq!(
+            output.stdout,
+            b"B1.4E-45:4.9E-324\n-Infinity\ntrue\n-1\n1\n7ff8000000000000\n"
+        );
+    }
+}
+
+#[test]
 fn long_arithmetic_and_calls_preserve_two_slot_values() {
     let source = r#"package demo; public class Main {
         static final long OFFSET = 5000000000L + 1;

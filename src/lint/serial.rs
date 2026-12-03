@@ -210,7 +210,11 @@ impl Checker<'_> {
                 .body
                 .iter()
                 .find_map(|s| match &s.kind {
-                    Stmt::InitStatic(n, e) if *n == field.name => Some(e),
+                    Stmt::InitStatic(index, e)
+                        if std::ptr::eq(&self.class.fields[*index], field) =>
+                    {
+                        Some(e)
+                    }
                     _ => None,
                 })
         });

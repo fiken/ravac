@@ -163,11 +163,16 @@ pub(super) fn lower(
             Some(subclass) => Expr::Anonymous(subclass, args),
             None => Expr::EnumNew(args),
         };
-        init.push(Stmt::InitStatic(c.name.clone(), LocatedExpr::synthetic(value)).into());
+        init.push(Stmt::InitStatic(i, LocatedExpr::synthetic(value)).into());
         names.push(c.name);
     }
     for (before, _) in &mut class.initializer_blocks {
         *before += fields.len();
+    }
+    for statement in initializers.iter_mut() {
+        if let Stmt::InitStatic(index, _) = &mut statement.kind {
+            *index += fields.len();
+        }
     }
     fields.append(&mut class.fields);
     fields.push(Field {
@@ -181,7 +186,12 @@ pub(super) fn lower(
         annotations: vec![],
     });
     class.fields = fields;
-    init.push(Stmt::EnumArray(backing.clone(), names).into());
+    let helper = "-enum-values";
+    let mut factory = method(helper, vec![], array.clone(), Stmt::EnumArray(names));
+    factory.flags = PRIVATE | STATIC | 0x1000;
+    class.methods.push(factory);
+    let create = Expr::Call(None, helper.into(), vec![], None, None);
+    init.push(Stmt::InitStatic(class.fields.len() - 1, LocatedExpr::synthetic(create)).into());
     init.append(initializers);
     *initializers = init;
     class

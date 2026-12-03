@@ -3,7 +3,7 @@ use crate::annotation::{Annotation, ElementDefault, Retention, TypeTarget, TypeU
 use crate::classpath::Classes;
 use crate::syntax::Result;
 
-use crate::syntax::{Class, ENUM, FINAL, Field, Literal, Method, STATIC, Type};
+use crate::syntax::{Class, ENUM, FINAL, Field, Method, STATIC, Type};
 
 #[derive(Clone, Copy)]
 pub(crate) struct AnnotationScope<'a> {
@@ -542,13 +542,7 @@ fn annotation_field<'a>(
 
 fn field_constant(field: &Field) -> Option<crate::constant::Constant> {
     use crate::constant::Constant;
-    Some(match field.constant.get()? {
-        Literal::Float(_) | Literal::Double(_) => return None,
-        Literal::String(s) => Constant::Text(s.clone()),
-        Literal::Long(n) => Constant::Long(*n),
-        Literal::Int(n) if field.ty == Type::Boolean => Constant::Bool(*n != 0),
-        Literal::Int(n) => Constant::Int(*n),
-    })
+    Some(Constant::from_field(field.constant.get()?, &field.ty))
 }
 
 fn expression_constant(
@@ -629,6 +623,21 @@ pub(super) fn encode_value(
             };
             out.push(ty.as_bytes()[0]);
             u2(out, index);
+        }
+        Value::Float(v) if ty == "F" => {
+            out.push(b'F');
+            u2(out, pool.add(super::Constant::Float(v.to_bits())));
+        }
+        Value::Float(v) if ty == "D" => {
+            out.push(b'D');
+            u2(
+                out,
+                pool.add(super::Constant::Double(f64::from(*v).to_bits())),
+            );
+        }
+        Value::Double(v) if ty == "D" => {
+            out.push(b'D');
+            u2(out, pool.add(super::Constant::Double(v.to_bits())));
         }
         Value::Long(v) => {
             let index = match ty {

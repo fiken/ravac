@@ -84,7 +84,7 @@ impl Context<'_, '_> {
         if !matches!(ty, Type::Byte | Type::Short | Type::Char) {
             return Ok(false);
         }
-        let Some(crate::constant::Constant::Int(n)) = self.constant(expr)? else {
+        let Some(n) = self.constant(expr)?.and_then(|v| v.as_int()) else {
             return Ok(false);
         };
         Ok(match ty {

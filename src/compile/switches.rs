@@ -160,11 +160,7 @@ impl Context<'_, '_> {
             }
             return Err(format!("unknown enum constant {owner}.{name}"));
         }
-        let constant = if let Expr::Char(n) = value {
-            Some(Constant::Int(i32::from(*n)))
-        } else {
-            self.constant(value)?
-        };
+        let constant = self.constant(value)?.map(Constant::unary_promotion);
         let primitive = conversions::unboxed(selector);
         if primitive == Some(Type::Int)
             && !matches!(value, Expr::Int(_))

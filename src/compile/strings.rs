@@ -10,10 +10,9 @@ pub fn resolve_constants<'a>(units: &'a [Class], classes: &Classes<'_>) -> Resul
     for class in units {
         let mut consider = |init, field: &'a Field, expr| {
             if field.flags & FINAL != 0
-                && (matches!(
-                    field.ty,
-                    Type::Int | Type::Byte | Type::Short | Type::Boolean | Type::Long
-                ) || matches!(&field.ty, Type::Object(s) if s == STRING))
+                && (field.ty.numeric()
+                    || field.ty == Type::Boolean
+                    || matches!(&field.ty, Type::Object(s) if s == STRING))
             {
                 pending.push((class, init, field, expr));
             }
@@ -27,9 +26,8 @@ pub fn resolve_constants<'a>(units: &'a [Class], classes: &Classes<'_>) -> Resul
         }
         if let Some(init) = class.methods.iter().find(|m| m.name == "<clinit>") {
             for stmt in &init.body {
-                if let Stmt::InitStatic(name, expr) = &stmt.kind {
-                    let field = class.fields.iter().find(|f| &f.name == name).unwrap();
-                    consider(init, field, &expr.expr);
+                if let Stmt::InitStatic(index, expr) = &stmt.kind {
+                    consider(init, &class.fields[*index], &expr.expr);
                 }
             }
         }
@@ -45,21 +43,8 @@ pub fn resolve_constants<'a>(units: &'a [Class], classes: &Classes<'_>) -> Resul
                 unresolved.push((class, init, field, expr));
                 continue;
             };
-            let value = match (&field.ty, value) {
-                (Type::Long, Constant::Int(n)) => Literal::Long(n.into()),
-                (Type::Long, Constant::Long(n)) => Literal::Long(n),
-                (Type::Int, Constant::Int(n)) => Literal::Int(n),
-                (Type::Byte, Constant::Int(n)) if i8::try_from(n).is_ok() => Literal::Int(n),
-                (Type::Short, Constant::Int(n)) if i16::try_from(n).is_ok() => Literal::Int(n),
-                (Type::Byte | Type::Short, _) => continue,
-                (Type::Boolean, Constant::Bool(b)) => Literal::Int(i32::from(b)),
-                (Type::Object(s), Constant::Text(t)) if s == STRING => Literal::String(t),
-                _ => {
-                    return Err(format!(
-                        "invalid constant initializer for {}.{}",
-                        class.name, field.name
-                    ));
-                }
+            let Some(value) = value.into_field(&field.ty) else {
+                continue;
             };
             let _ = field.constant.set(value);
         }
@@ -73,7 +58,6 @@ pub fn resolve_constants<'a>(units: &'a [Class], classes: &Classes<'_>) -> Resul
 
 impl Context<'_, '_> {
     pub(super) fn constant(&self, expr: &Expr) -> Result<Option<Constant>> {
-        use Constant::*;
         let field = |expr: &Expr| {
             let (owner, name) = match expr {
                 Expr::Name(n, _) if self.slot(n).is_none() => (
@@ -84,14 +68,12 @@ impl Context<'_, '_> {
                     },
                     n,
                 ),
-                Expr::Field(receiver, n, _) => match receiver.as_ref() {
-                    Expr::Name(base, _) if !self.bound_name(base)? => {
-                        let owner = self.named_class(base)?;
-                        self.mark_qualifier(receiver);
-                        (owner, n)
-                    }
-                    _ => return Ok(None),
-                },
+                Expr::Field(receiver, n, _) => {
+                    let Some(owner) = self.class_qualifier(receiver)? else {
+                        return Ok(None);
+                    };
+                    (owner, n)
+                }
                 _ => return Ok(None),
             };
             if let Some((owner, field)) = self.find_field(owner, name)?
@@ -107,13 +89,7 @@ impl Context<'_, '_> {
                     self.check_forward_read(field)?;
                 }
                 self.access(owner, field.flags, name)?;
-                Ok(Some(match value {
-                    Literal::Float(_) | Literal::Double(_) => return Ok(None),
-                    Literal::Long(n) => Long(*n),
-                    Literal::String(s) => Text(s.clone()),
-                    Literal::Int(n) if field.ty == Type::Boolean => Bool(*n != 0),
-                    Literal::Int(n) => Int(*n),
-                }))
+                Ok(Some(Constant::from_field(value, &field.ty)))
             } else {
                 Ok(None)
             }
@@ -132,10 +108,9 @@ impl Context<'_, '_> {
     pub(super) fn add(&mut self, left: &Expr, right: &Expr) -> Result<Type> {
         let string = Type::Object(STRING.into());
         if let (Some(l), Some(r)) = (self.constant(left)?, self.constant(right)?)
-            && (matches!(l, Constant::Text(_)) || matches!(r, Constant::Text(_)))
+            && let Some(text) = l.concat(&r)
         {
-            self.code
-                .indexed(0x13, self.pool.string(&format!("{l}{r}")), 1);
+            self.code.indexed(0x13, self.pool.string(&text), 1);
             return Ok(string);
         }
         let left = if let Expr::Conditional(c, yes, no, offsets) = left

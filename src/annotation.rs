@@ -161,6 +161,8 @@ pub enum TypeTarget {
 
 #[derive(Clone)]
 pub enum Value {
+    Float(f32),
+    Double(f64),
     Expression(std::rc::Rc<crate::syntax::Expr>),
     String(String),
     Bool(bool),
@@ -176,6 +178,11 @@ impl From<crate::constant::Constant> for Value {
     fn from(value: crate::constant::Constant) -> Self {
         use crate::constant::Constant;
         match value {
+            Constant::Float(v) => Self::Float(v),
+            Constant::Double(v) => Self::Double(v),
+            Constant::Byte(v) => Self::Int(i32::from(v)),
+            Constant::Short(v) => Self::Int(i32::from(v)),
+            Constant::Char(v) => Self::Int(i32::from(v)),
             Constant::Text(v) => Self::String(v),
             Constant::Bool(v) => Self::Bool(v),
             Constant::Int(v) => Self::Int(v),

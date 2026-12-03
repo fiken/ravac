@@ -72,6 +72,15 @@ impl Pool {
         self.synthetic_methods.push((method, Some(code)));
     }
     fn add(&mut self, constant: Constant) -> u16 {
+        let constant = match constant {
+            Constant::Float(bits) if f32::from_bits(bits).is_nan() => {
+                Constant::Float(f32::NAN.to_bits())
+            }
+            Constant::Double(bits) if f64::from_bits(bits).is_nan() => {
+                Constant::Double(f64::NAN.to_bits())
+            }
+            value => value,
+        };
         if let Some(index) = self.indices.get(&constant) {
             return *index;
         }

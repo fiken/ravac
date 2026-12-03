@@ -123,9 +123,6 @@ impl Parser<'_> {
             return Ok(Value::Annotation(Box::new(self.annotation(&[], None)?)));
         }
         let expr = self.expr_at(0, offset)?;
-        if let Expr::Char(value) = expr {
-            return Ok(Value::Int(i32::from(value)));
-        }
         if let Expr::ClassLiteral(ty) = &expr {
             return Ok(Value::Class(ty.descriptor()));
         }

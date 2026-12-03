@@ -3359,9 +3359,9 @@ impl<'a, 'p> Context<'a, 'p> {
             Stmt::This(_) | Stmt::Super(..) => {
                 return Err("unexpected constructor invocation".into());
             }
-            Stmt::EnumArray(backing, names) => {
-                self.init_enum_array(backing, names);
-                self.finals.record(backing);
+            Stmt::EnumArray(names) => {
+                self.return_enum_array(names);
+                return Ok(false);
             }
             Stmt::EnumValues(backing) => {
                 self.return_enum_values(backing);
@@ -3476,8 +3476,9 @@ impl<'a, 'p> Context<'a, 'p> {
                 };
                 self.store_local(local, &ty, init.is_some())?;
             }
-            Stmt::InitStatic(name, expr) => {
-                let (index, field, _, _) = self.field_access(None, name, None)?.writable()?;
+            Stmt::InitStatic(index, expr) => {
+                let field = &self.class.fields[*index];
+                let name = &field.name;
                 if field.constant.get().is_some() {
                     if self.classes.lint_cast {
                         self.constant(&expr.expr)?;
@@ -3493,7 +3494,10 @@ impl<'a, 'p> Context<'a, 'p> {
                 if field.flags & FINAL != 0 {
                     self.finals.record(name);
                 }
-                self.emit_field(index, field, true);
+                let reference = self
+                    .pool
+                    .field(&self.class.name, name, &field.ty.descriptor());
+                self.emit_field(FieldRef::Direct(reference), field, true);
             }
             Stmt::Assign(lhs, rhs) => {
                 self.assignment(lhs, rhs, false)?;

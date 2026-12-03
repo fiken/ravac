@@ -14,10 +14,7 @@ impl Context<'_, '_> {
             && (self.class.name == owner.name
                 || self.class.flags & ENUM != 0
                     && self.class.parent.as_deref() == Some(&owner.name))
-            && (field.flags & FINAL == 0
-                || field.flags & ENUM != 0
-                || field.ty.reference()
-                    && !matches!(&field.ty, Type::Object(n) if n == "java/lang/String"))
+            && field.constant.get().is_none()
         {
             BodyError::EnumStaticReference
         } else if field.flags & ENUM != 0
@@ -41,7 +38,7 @@ impl Context<'_, '_> {
         }
     }
 
-    pub(super) fn init_enum_array(&mut self, backing: &str, names: &[String]) {
+    pub(super) fn return_enum_array(&mut self, names: &[String]) {
         let owner = &self.class.name;
         let descriptor = format!("L{owner};");
         self.code.integer(names.len() as i32, self.pool);
@@ -53,11 +50,7 @@ impl Context<'_, '_> {
                 .indexed(0xb2, self.pool.field(owner, name, &descriptor), 1);
             self.code.op(0x53, -3);
         }
-        self.code.indexed(
-            0xb3,
-            self.pool.field(owner, backing, &format!("[{descriptor}")),
-            -1,
-        );
+        self.code.op(0xb0, -1);
     }
     pub(super) fn return_enum_values(&mut self, backing: &str) {
         let array = format!("[L{};", self.class.name);

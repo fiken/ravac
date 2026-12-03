@@ -113,7 +113,9 @@ fn constant_variable<'a>(
     };
     let expr = field.initializer.as_ref().or_else(|| {
         method.body.iter().find_map(|s| match &s.kind {
-            Stmt::InitStatic(name, value) if name == &field.name => Some(value),
+            Stmt::InitStatic(index, value) if std::ptr::eq(&owner.fields[*index], field) => {
+                Some(value)
+            }
             _ => None,
         })
     });
@@ -153,7 +155,8 @@ impl<'a> Context<'a, '_> {
             Expr::Binary(a, op, b) => {
                 if matches!(op, BinaryOp::Div | BinaryOp::Rem)
                     && matches!(
-                        self.constant(b)?,
+                        self.constant(b)?
+                            .map(crate::constant::Constant::unary_promotion),
                         Some(
                             crate::constant::Constant::Int(0) | crate::constant::Constant::Long(0)
                         )

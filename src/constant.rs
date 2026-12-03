@@ -1,21 +1,18 @@
+mod numeric;
+mod text;
+
 use crate::syntax::{BinaryOp, Compare, Expr, Result, Shift, Type};
 
 pub enum Constant {
+    Byte(i8),
+    Short(i16),
+    Char(u16),
+    Float(f32),
+    Double(f64),
     Long(i64),
     Int(i32),
     Bool(bool),
     Text(String),
-}
-
-impl std::fmt::Display for Constant {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Long(n) => n.fmt(f),
-            Self::Int(n) => n.fmt(f),
-            Self::Bool(b) => b.fmt(f),
-            Self::Text(s) => s.fmt(f),
-        }
-    }
 }
 
 fn long_op(a: i64, b: i64, op: BinaryOp) -> Option<Constant> {
@@ -32,16 +29,42 @@ fn long_op(a: i64, b: i64, op: BinaryOp) -> Option<Constant> {
     }))
 }
 
+fn float_op<T>(a: T, b: T, op: BinaryOp) -> Option<T>
+where
+    T: std::ops::Add<Output = T>
+        + std::ops::Sub<Output = T>
+        + std::ops::Mul<Output = T>
+        + std::ops::Div<Output = T>
+        + std::ops::Rem<Output = T>,
+{
+    Some(match op {
+        BinaryOp::Add => a + b,
+        BinaryOp::Sub => a - b,
+        BinaryOp::Mul => a * b,
+        BinaryOp::Div => a / b,
+        BinaryOp::Rem => a % b,
+        _ => return None,
+    })
+}
+
 fn comparison(a: Constant, op: Compare, b: Constant) -> Option<bool> {
     use Constant::*;
     let order = match (a, b) {
         (Bool(a), Bool(b)) if matches!(op, Compare::Eq | Compare::Ne) => a.cmp(&b),
         (Text(a), Text(b)) if matches!(op, Compare::Eq | Compare::Ne) => a.cmp(&b),
-        (Int(a), Int(b)) => a.cmp(&b),
-        (Long(a), Long(b)) => a.cmp(&b),
-        (Int(a), Long(b)) => i64::from(a).cmp(&b),
-        (Long(a), Int(b)) => a.cmp(&i64::from(b)),
-        _ => return None,
+        (a, b) => {
+            let order = match Constant::promote(a, b)? {
+                (Int(a), Int(b)) => Some(a.cmp(&b)),
+                (Long(a), Long(b)) => Some(a.cmp(&b)),
+                (Float(a), Float(b)) => a.partial_cmp(&b),
+                (Double(a), Double(b)) => a.partial_cmp(&b),
+                _ => return None,
+            };
+            let Some(order) = order else {
+                return Some(matches!(op, Compare::Ne));
+            };
+            order
+        }
     };
     Some(match op {
         Compare::Eq => order.is_eq(),
@@ -83,6 +106,9 @@ pub fn evaluate_with_casts(
     use Constant::*;
     match expr {
         Expr::String(s) => Ok(Some(Text(s.clone()))),
+        Expr::Char(n) => Ok(Some(Char(*n))),
+        Expr::Float(n) => Ok(Some(Float(*n))),
+        Expr::Double(n) => Ok(Some(Double(*n))),
         Expr::Long(n) => Ok(Some(Long(*n))),
         Expr::Int(n) => Ok(Some(Int(*n))),
         Expr::Boolean(b) => Ok(Some(Bool(*b))),
@@ -93,22 +119,7 @@ pub fn evaluate_with_casts(
             if annotations.is_empty() {
                 cast(ty, operand, *site);
             }
-            let integer = match value {
-                Int(n) => i64::from(n),
-                Long(n) => n,
-                Bool(_) if *ty == Type::Boolean => return Ok(Some(value)),
-                Text(_) if matches!(ty, Type::Object(n) if n == "java/lang/String") => {
-                    return Ok(Some(value));
-                }
-                _ => return Ok(None),
-            };
-            Ok(match ty {
-                Type::Byte => Some(Int(i32::from(integer as i8))),
-                Type::Short => Some(Int(i32::from(integer as i16))),
-                Type::Int => Some(Int(integer as i32)),
-                Type::Long => Some(Long(integer)),
-                _ => None,
-            })
+            Ok(value.cast(ty))
         }
         Expr::Conditional(condition, yes, no, _) => {
             let Some(Bool(take_yes)) = evaluate(condition)? else {
@@ -117,15 +128,7 @@ pub fn evaluate_with_casts(
             let (Some(yes), Some(no)) = (evaluate(yes)?, evaluate(no)?) else {
                 return Ok(None);
             };
-            Ok(match (yes, no) {
-                (Int(a), Long(b)) => Some(Long(if take_yes { a.into() } else { b })),
-                (Long(a), Int(b)) => Some(Long(if take_yes { a } else { b.into() })),
-                (a @ Int(_), b @ Int(_))
-                | (a @ Long(_), b @ Long(_))
-                | (a @ Bool(_), b @ Bool(_))
-                | (a @ Text(_), b @ Text(_)) => Some(if take_yes { a } else { b }),
-                _ => None,
-            })
+            Ok(Constant::conditional(yes, no, take_yes))
         }
         Expr::Not(e) => Ok(match evaluate(e)? {
             Some(Bool(value)) => Some(Bool(!value)),
@@ -143,15 +146,19 @@ pub fn evaluate_with_casts(
             (Some(a), Some(b)) => comparison(a, *op, b).map(Bool),
             _ => None,
         }),
-        Expr::Plus(e) => Ok(evaluate(e)?.filter(|v| matches!(v, Int(_) | Long(_)))),
-        Expr::Neg(e) => Ok(match evaluate(e)? {
+        Expr::Plus(e) => Ok(evaluate(e)?
+            .map(Constant::unary_promotion)
+            .filter(|v| matches!(v, Int(_) | Long(_) | Float(_) | Double(_)))),
+        Expr::Neg(e) => Ok(match evaluate(e)?.map(Constant::unary_promotion) {
+            Some(Float(n)) => Some(Float(-n)),
+            Some(Double(n)) => Some(Double(-n)),
             Some(Int(n)) => Some(Int(n.wrapping_neg())),
             Some(Long(n)) => Some(Long(n.wrapping_neg())),
             _ => None,
         }),
         Expr::Binary(left, BinaryOp::Shift(op), right) => {
-            let value = evaluate(left)?;
-            let distance = match evaluate(right)? {
+            let value = evaluate(left)?.map(Constant::unary_promotion);
+            let distance = match evaluate(right)?.map(Constant::unary_promotion) {
                 Some(Int(n)) => n as u32,
                 Some(Long(n)) => n as u32,
                 _ => return Ok(None),
@@ -174,7 +181,17 @@ pub fn evaluate_with_casts(
             let (Some(l), Some(r)) = (evaluate(left)?, evaluate(right)?) else {
                 return Ok(None);
             };
-            Ok(match (l, r) {
+            if *op == BinaryOp::Add && (matches!(l, Text(_)) || matches!(r, Text(_))) {
+                return Ok(l.concat(&r).map(Text));
+            }
+            let pair = match (l, r) {
+                pair @ (Bool(_), Bool(_)) => pair,
+                (a, b) => match Constant::promote(a, b) {
+                    Some(pair) => pair,
+                    None => return Ok(None),
+                },
+            };
+            Ok(match pair {
                 (Int(a), Int(b)) => match op {
                     BinaryOp::BitAnd => Some(Int(a & b)),
                     BinaryOp::BitOr => Some(Int(a | b)),
@@ -193,13 +210,8 @@ pub fn evaluate_with_casts(
                     _ => None,
                 },
                 (Long(a), Long(b)) => long_op(a, b, *op),
-                (Int(a), Long(b)) => long_op(i64::from(a), b, *op),
-                (Long(a), Int(b)) => long_op(a, i64::from(b), *op),
-                (l, r)
-                    if *op == BinaryOp::Add && (matches!(l, Text(_)) || matches!(r, Text(_))) =>
-                {
-                    Some(Text(format!("{l}{r}")))
-                }
+                (Float(a), Float(b)) => float_op(a, b, *op).map(Float),
+                (Double(a), Double(b)) => float_op(a, b, *op).map(Double),
                 _ => None,
             })
         }
