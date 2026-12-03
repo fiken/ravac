@@ -244,7 +244,12 @@ pub(super) fn direct_parents(
     Ok(parents
         .enumerate()
         .map(|(i, name)| {
-            let sig = crate::signature::bound(&mut signature);
+            if let Some(parent) = crate::signature::bound(&mut signature)
+                .and_then(|mut sig| ty(&mut sig, &vars))
+                .filter(|t| t.class_name().as_deref() == Some(name))
+            {
+                return parent;
+            }
             let declared = class.hierarchy_sites.as_ref().and_then(|sites| {
                 let site = if i == 0 && class.parent.is_some() {
                     sites.parent.as_ref()
@@ -258,9 +263,7 @@ pub(super) fn direct_parents(
             if let Some(declared) = declared {
                 return map_variables(declared, &|name, _| vars.get(name).cloned());
             }
-            sig.and_then(|mut sig| ty(&mut sig, &vars))
-                .filter(|t| t.class_name().as_deref() == Some(name))
-                .unwrap_or_else(|| Type::Object(name.clone()))
+            Type::Object(name.clone())
         })
         .collect())
 }

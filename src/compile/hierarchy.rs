@@ -442,7 +442,7 @@ fn inherited_implementation<'a>(
     supers: &[&'a Class],
     classes: &Classes<'_>,
 ) -> Result<Option<&'a Method>> {
-    let receiver = class.declaration_type();
+    let receiver = generics::instance_type(classes, class)?;
     let types = |owner: &Class, method: &Method| -> Result<(Vec<Type>, Type)> {
         Ok(
             generics::method_types(classes, owner, Some(&receiver), method)?.unwrap_or_else(|| {
@@ -515,7 +515,7 @@ pub(super) fn overrides(
         return Ok(false);
     }
     let mut found = false;
-    let receiver = class.declaration_type();
+    let receiver = generics::instance_type(classes, class)?;
     for owner in inherited {
         for prior in owner.methods.iter().filter(|m| {
             m.name == method.name
