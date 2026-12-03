@@ -1261,13 +1261,14 @@ fn generic_methods_preserve_annotation_targets_for_java_clients() {
     fs::write(
         &library,
         r#"package demo; public class Library {
+        public static <T> java.util.function.Supplier<T> supply(T value) { return () -> value; }
         public static <T> @Mark T first(@Mark T value, @Mark Object... rest) { return value; }
     }"#,
     )
     .unwrap();
     fs::write(&main, r#"package demo; import java.lang.reflect.*;
         public class Main { public static void main(String[] args) throws Exception {
-            String value = Library.first("abc", 5);
+            String value = Library.supply(Library.first("abc", 5)).get();
             Method m = Library.class.getDeclaredMethod("first", Object.class, Object[].class);
             System.out.println(value + m.getTypeParameters()[0].getName());
             System.out.println(m.getAnnotatedReturnType().isAnnotationPresent(Mark.class));

@@ -672,12 +672,13 @@ pub fn encode(
             attribute(&mut data, pool.utf("AnnotationDefault"), bytes)?;
             n += 1;
         }
-        let params: String = method.params.iter().map(|(_, t)| t.signature()).collect();
-        let sig = method
-            .binary_signature
-            .clone()
-            .unwrap_or_else(|| format!("({params}){}", method.ret.signature()));
-        let n = n + signature(&mut data, &mut pool, sig, &method.descriptor())?;
+        if method.flags & 0x1000 == 0 {
+            let sig = method.binary_signature.clone().unwrap_or_else(|| {
+                let params: String = method.params.iter().map(|(_, t)| t.signature()).collect();
+                format!("({params}){}", method.ret.signature())
+            });
+            n += signature(&mut data, &mut pool, sig, &method.descriptor())?;
+        }
         let canonical = method.name == "<init>"
             && class.components.as_ref().is_some_and(|components| {
                 components
