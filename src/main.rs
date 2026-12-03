@@ -6,6 +6,7 @@ mod constant;
 mod diagnostics;
 mod lint;
 mod output;
+mod processing;
 mod signature;
 mod syntax;
 
@@ -17,7 +18,7 @@ use std::{
 };
 use syntax::{Class, Result};
 
-const USAGE: &str = "usage: ravac [-g|-g:none|-g:lines,vars,source] [-Werror] [-Xlint:unchecked] [-Xlint:rawtypes] [-Xlint:-strictfp] [-parameters] [-XDrawDiagnostics] [-d directory] [-cp classpath] [--source-path path] [-implicit:none|class] [--add-modules modules] [--add-exports module/package=targets] [--system jdk-home | --release 16..21] Class.java [Other.java ...]";
+const USAGE: &str = "usage: ravac [-g|-g:none|-g:lines,vars,source] [-Werror] [-Xlint:unchecked] [-Xlint:rawtypes] [-Xlint:-strictfp] [-parameters] [-processor names] [--processor-path path] [-proc:none|only|full] [-s directory] [-XDrawDiagnostics] [-d directory] [-cp classpath] [--source-path path] [-implicit:none|class] [--add-modules modules] [--add-exports module/package=targets] [--system jdk-home | --release 16..21] Class.java [Other.java ...]";
 
 fn check_filename(path: &Path, class: &Class) -> Result<()> {
     if class.flags & syntax::PUBLIC != 0 || class.name.ends_with("/package-info") {
@@ -63,7 +64,9 @@ fn map_source_files<T: Send>(
 }
 
 fn run() -> Result<ExitCode> {
-    let mut args = env::args_os().skip(1);
+    let arguments: Vec<_> = env::args_os().skip(1).collect();
+    let mut args = arguments.iter();
+    let mut processing = processing::Processing::default();
     let mut dest = PathBuf::from(".");
     let mut inputs = vec![];
     let mut draw_diagnostics = false;
@@ -82,6 +85,7 @@ fn run() -> Result<ExitCode> {
     let mut explicit_system = false;
     let mut platform = env::var_os("JAVA_HOME").map(PathBuf::from);
     while let Some(arg) = args.next() {
+        let start = arguments.len() - args.len() - 1;
         if arg == "-d" {
             dest = args.next().ok_or(USAGE)?.into();
         } else if arg == "-O" {
@@ -97,7 +101,7 @@ fn run() -> Result<ExitCode> {
         } else if arg == "-XDrawDiagnostics" {
             draw_diagnostics = true;
         } else if arg == "-sourcepath" || arg == "--source-path" {
-            source_roots = Some(env::split_paths(&args.next().ok_or(USAGE)?).collect::<Vec<_>>());
+            source_roots = Some(env::split_paths(args.next().ok_or(USAGE)?).collect::<Vec<_>>());
         } else if let Some(path) = arg.to_str().and_then(|s| s.strip_prefix("--source-path=")) {
             source_roots = Some(env::split_paths(path).collect());
         } else if arg == "-implicit:none" || arg == "-implicit:class" {
@@ -109,14 +113,14 @@ fn run() -> Result<ExitCode> {
         } else if arg == "-parameters" {
             emit_parameters = true;
         } else if arg == "-cp" || arg == "-classpath" || arg == "--class-path" {
-            paths = env::split_paths(&args.next().ok_or(USAGE)?).collect();
+            paths = env::split_paths(args.next().ok_or(USAGE)?).collect();
         } else if let Some((option, value)) = arg.to_str().and_then(|s| {
             let (key, value) = s.split_once('=').map_or((s, None), |(k, v)| (k, Some(v)));
             matches!(key, "--add-modules" | "--add-exports").then_some((key, value))
         }) {
             let value = match value {
                 Some(v) => v.to_owned(),
-                None => args.next().ok_or(USAGE)?.into_string().map_err(|_| USAGE)?,
+                None => args.next().ok_or(USAGE)?.to_str().ok_or(USAGE)?.to_owned(),
             };
             if option == "--add-modules" {
                 module_options.roots.push(value);
@@ -126,7 +130,7 @@ fn run() -> Result<ExitCode> {
         } else if arg == "--release" || arg.to_str().is_some_and(|s| s.starts_with("--release=")) {
             let value = match arg.to_str().and_then(|s| s.strip_prefix("--release=")) {
                 Some(s) => s.to_owned(),
-                None => args.next().ok_or(USAGE)?.into_string().map_err(|_| USAGE)?,
+                None => args.next().ok_or(USAGE)?.to_str().ok_or(USAGE)?.to_owned(),
             };
             let Some(version) = value
                 .parse::<u8>()
@@ -143,6 +147,8 @@ fn run() -> Result<ExitCode> {
         } else if arg == "--help" || arg == "-h" {
             println!("{USAGE}");
             return Ok(ExitCode::SUCCESS);
+        } else if processing.option(arg, &mut args)? {
+            continue;
         } else if arg.to_string_lossy().starts_with('-') {
             return Err(format!(
                 "unsupported option '{}'\n{USAGE}",
@@ -150,7 +156,11 @@ fn run() -> Result<ExitCode> {
             ));
         } else {
             inputs.push(PathBuf::from(arg));
+            continue;
         }
+        processing
+            .options
+            .extend(&arguments[start..arguments.len() - args.len()]);
     }
     if inputs.is_empty() {
         return Err(USAGE.into());
@@ -165,6 +175,24 @@ fn run() -> Result<ExitCode> {
         }
     }
     paths.retain(|path| path.exists());
+    let scratch;
+    if processing.enabled() {
+        fs::create_dir_all(&dest).map_err(|e| format!("{}: {e}", dest.display()))?;
+        scratch = processing::Scratch::new()?;
+        let status = processing.run(&inputs, &dest, &scratch)?;
+        if status != ExitCode::SUCCESS || processing.only() {
+            return Ok(status);
+        }
+        inputs.retain(|p| p.extension().is_some_and(|ext| ext == "java"));
+        inputs.extend(scratch.sources()?);
+        if inputs.is_empty() {
+            return Ok(ExitCode::SUCCESS);
+        }
+        let generated = scratch.0.join("classes");
+        if generated.is_dir() {
+            paths.insert(0, generated);
+        }
+    }
     let source_roots = source_roots.unwrap_or_else(|| paths.clone());
     let libraries = classpath::Libraries::new(
         paths,

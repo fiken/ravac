@@ -9474,3 +9474,211 @@ fn invalid_receiver_parameters_are_rejected_by_both_compilers() {
         }
     }
 }
+
+#[test]
+fn annotation_processors_generate_sources_resources_and_binary_dependencies() {
+    let w = Workspace::new("processing-rounds");
+    fs::write(
+        w.0.join("Value.java"),
+        "package dep; public class Value { public static int answer() { return 42; } }",
+    )
+    .unwrap();
+    fs::write(w.0.join("Gen.java"), r#"
+import java.util.Set;
+import javax.annotation.processing.*;
+import javax.lang.model.SourceVersion;
+import javax.lang.model.element.*;
+import javax.tools.StandardLocation;
+@SupportedAnnotationTypes("*")
+@SupportedOptions("label")
+public class Gen extends AbstractProcessor {
+    private int rounds;
+    public SourceVersion getSupportedSourceVersion() { return SourceVersion.latestSupported(); }
+    public boolean process(Set<? extends TypeElement> annotations, RoundEnvironment round) {
+        Filer filer = processingEnv.getFiler();
+        try {
+            if (round.processingOver()) {
+                try (var out = filer.createResource(StandardLocation.CLASS_OUTPUT, "", "result.txt").openWriter()) {
+                    out.write(processingEnv.getOptions().get("label") + ":" + rounds);
+                }
+            } else if (++rounds == 1) {
+                try (var in = getClass().getResourceAsStream("/dep/Value.class");
+                     var out = filer.createClassFile("dep.Value").openOutputStream()) {
+                    in.transferTo(out);
+                }
+                try (var out = filer.createSourceFile("p.First").openWriter()) {
+                    out.write("package p; public class First { public static int f() { return Next.f(); } }");
+                }
+            } else if (rounds == 2) {
+                try (var out = filer.createSourceFile("p.Next").openWriter()) {
+                    out.write("package p; public class Next { public static int f() { return dep.Value.answer(); } }");
+                }
+            }
+        } catch (Exception e) { throw new AssertionError(e); }
+        return true;
+    }
+}
+"#).unwrap();
+    fs::write(w.0.join("Main.java"), "package p; public class Main { public static void main(String[] a) { System.out.println(First.f()); } }").unwrap();
+    success(jdk("javac").current_dir(&w.0).args([
+        "--release",
+        "17",
+        "-proc:none",
+        "-d",
+        "processors",
+        "Gen.java",
+        "Value.java",
+    ]));
+    let services = w.0.join("processors/META-INF/services");
+    fs::create_dir_all(&services).unwrap();
+    fs::write(
+        services.join("javax.annotation.processing.Processor"),
+        "Gen\n",
+    )
+    .unwrap();
+    for (dest, mode, mut compiler) in [
+        (
+            "only",
+            "-proc:only",
+            Command::new(env!("CARGO_BIN_EXE_ravac")),
+        ),
+        (
+            "full",
+            "-proc:full",
+            Command::new(env!("CARGO_BIN_EXE_ravac")),
+        ),
+        ("reference", "-proc:full", jdk("javac")),
+    ] {
+        let generated = w.0.join(dest).join("generated");
+        fs::create_dir_all(&generated).unwrap();
+        fs::write(generated.join("Old.java"), "invalid stale source").unwrap();
+        success(
+            compiler
+                .current_dir(&w.0)
+                .args([
+                    mode,
+                    "--release",
+                    "17",
+                    "--processor-path",
+                    "processors",
+                    "-Alabel=ran",
+                    "-d",
+                    dest,
+                    "-s",
+                ])
+                .arg(&generated)
+                .arg("Main.java"),
+        );
+        let out = w.0.join(dest);
+        assert_eq!(fs::read_to_string(out.join("result.txt")).unwrap(), "ran:3");
+        assert!(out.join("dep/Value.class").exists());
+        assert!(generated.join("p/Next.java").exists());
+        for class in ["Main", "First", "Next"] {
+            assert_eq!(
+                out.join(format!("p/{class}.class")).exists(),
+                mode == "-proc:full"
+            );
+        }
+        if mode == "-proc:full" {
+            assert_eq!(
+                success(
+                    jdk("java")
+                        .args(["-Xverify:all", "-cp"])
+                        .arg(out)
+                        .arg("p.Main")
+                )
+                .stdout,
+                b"42\n"
+            );
+        }
+    }
+    success(
+        Command::new(env!("CARGO_BIN_EXE_ravac"))
+            .current_dir(&w.0)
+            .args([
+                "-proc:none",
+                "-processor",
+                "Missing",
+                "--release",
+                "17",
+                "-d",
+                "direct",
+                "-cp",
+                "full",
+                "Main.java",
+                "full/generated/p/First.java",
+                "full/generated/p/Next.java",
+            ]),
+    );
+    for class in ["Main", "First", "Next"] {
+        let path = format!("p/{class}.class");
+        assert_eq!(
+            fs::read(w.0.join("direct").join(&path)).unwrap(),
+            fs::read(w.0.join("full").join(path)).unwrap()
+        );
+    }
+}
+
+#[test]
+fn processor_failures_stop_compilation_and_preserve_exit_codes() {
+    let w = Workspace::new("processor-errors");
+    fs::write(
+        w.0.join("Check.java"),
+        r#"
+import java.util.Set;
+import javax.annotation.processing.*;
+import javax.lang.model.SourceVersion;
+import javax.lang.model.element.*;
+@SupportedAnnotationTypes("*")
+@SupportedOptions("crash")
+public class Check extends AbstractProcessor {
+    public SourceVersion getSupportedSourceVersion() { return SourceVersion.latestSupported(); }
+    public boolean process(Set<? extends TypeElement> annotations, RoundEnvironment round) {
+        if (!round.processingOver()) {
+            if (processingEnv.getSourceVersion() != SourceVersion.RELEASE_21)
+                throw new AssertionError(processingEnv.getSourceVersion());
+            if (processingEnv.getOptions().containsKey("crash"))
+                throw new IllegalStateException("processor crashed");
+            processingEnv.getMessager().printError("processor rejected source");
+        }
+        return true;
+    }
+}
+"#,
+    )
+    .unwrap();
+    fs::write(w.0.join("App.java"), "class App {}").unwrap();
+    success(
+        jdk("javac")
+            .current_dir(&w.0)
+            .args(["-proc:none", "-d", "processors", "Check.java"]),
+    );
+    for (options, code, diagnostic) in [
+        (&[][..], 1, "processor rejected source"),
+        (&["-Acrash"][..], 3, "processor crashed"),
+    ] {
+        let result = Command::new(env!("CARGO_BIN_EXE_ravac"))
+            .current_dir(&w.0)
+            .args([
+                "-processor",
+                "Check",
+                "--processor-path=processors",
+                "-d",
+                "out",
+            ])
+            .args(options)
+            .arg("App.java")
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert_eq!(result.status.code(), Some(code), "{stderr}");
+        assert!(stderr.contains(diagnostic), "{stderr}");
+        assert!(!w.0.join("out/App.class").exists());
+    }
+    success(
+        Command::new(env!("CARGO_BIN_EXE_ravac"))
+            .current_dir(&w.0)
+            .args(["-proc:full", "-Werror", "-d", "out", "App.java"]),
+    );
+    assert!(w.0.join("out/App.class").exists());
+}

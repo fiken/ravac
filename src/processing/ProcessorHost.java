@@ -1,0 +1,125 @@
+import java.io.*;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.*;
+import java.util.*;
+import javax.tools.*;
+import javax.annotation.processing.Processor;
+
+// The JDK supplies the JSR 269 language model. Only ravac emits compiled source classes.
+class ProcessorHost {
+    static class Output extends ForwardingJavaFileObject<JavaFileObject> {
+        final String binaryName;
+        boolean written;
+
+        Output(JavaFileObject file, String name) {
+            super(file);
+            binaryName = name;
+        }
+
+        @Override
+        public OutputStream openOutputStream() throws IOException {
+            return new FilterOutputStream(super.openOutputStream()) {
+                @Override public void write(byte[] bytes, int off, int len) throws IOException {
+                    out.write(bytes, off, len);
+                }
+                @Override public void close() throws IOException { super.close(); written = true; }
+            };
+        }
+
+        @Override
+        public Writer openWriter() throws IOException {
+            return new FilterWriter(super.openWriter()) {
+                @Override public void close() throws IOException { super.close(); written = true; }
+            };
+        }
+
+        static JavaFileObject original(JavaFileObject file) {
+            return file instanceof Output output ? output.fileObject : file;
+        }
+
+        static FileObject original(FileObject file) {
+            return file instanceof Output output ? output.fileObject : file;
+        }
+    }
+
+    public static void main(String[] args) throws IOException {
+        Path scratch = Path.of(args[0]);
+        boolean only = args[1].equals("only");
+        int end = 3 + Integer.parseInt(args[2]);
+        List<String> options = new ArrayList<>(Arrays.asList(args).subList(3, end));
+        if (Runtime.version().feature() != 21 && options.stream().noneMatch(
+                s -> s.equals("--release") || s.startsWith("--release="))) {
+            options.addAll(List.of("-source", "21", "-Xlint:-options"));
+        }
+        options.add("-proc:only");
+        List<String> classes = new ArrayList<>();
+        List<String> sources = new ArrayList<>();
+        for (int i = end; i < args.length; i++) {
+            (args[i].endsWith(".java") ? sources : classes).add(args[i]);
+        }
+        JavaCompiler compiler = ToolProvider.getSystemJavaCompiler();
+        try (StandardJavaFileManager files = compiler.getStandardFileManager(null, null, null)) {
+            List<Output> generated = new ArrayList<>();
+            var outputs = new ForwardingJavaFileManager<StandardJavaFileManager>(files) {
+                @Override
+                public JavaFileObject getJavaFileForOutput(Location loc, String name,
+                        JavaFileObject.Kind kind, FileObject sibling) throws IOException {
+                    var file = super.getJavaFileForOutput(loc, name, kind, Output.original(sibling));
+                    var output = new Output(file, name);
+                    generated.add(output);
+                    return output;
+                }
+                @Override public boolean isSameFile(FileObject a, FileObject b) {
+                    return files.isSameFile(Output.original(a), Output.original(b));
+                }
+                @Override public String inferBinaryName(Location location, JavaFileObject file) {
+                    return files.inferBinaryName(location, Output.original(file));
+                }
+                @Override public boolean contains(Location location, FileObject file) throws IOException {
+                    return files.contains(location, Output.original(file));
+                }
+                @Override public Location getLocationForModule(Location location, JavaFileObject file) throws IOException {
+                    return files.getLocationForModule(location, Output.original(file));
+                }
+            };
+            var task = compiler.getTask(null, only ? files : outputs, null, options, classes,
+                    files.getJavaFileObjectsFromStrings(sources));
+            boolean run = only || options.contains("-processor") || !classes.isEmpty();
+            if (!run) {
+                var path = files.hasLocation(StandardLocation.ANNOTATION_PROCESSOR_PATH)
+                        ? StandardLocation.ANNOTATION_PROCESSOR_PATH : StandardLocation.CLASS_PATH;
+                try {
+                    run = files.getServiceLoader(path, Processor.class).stream().findFirst().isPresent();
+                } catch (ServiceConfigurationError e) {
+                    run = true;
+                }
+            }
+            if (run) {
+                try {
+                    if (!task.call()) System.exit(1);
+                } catch (RuntimeException e) {
+                    Throwable cause = e.getCause() == null ? e : e.getCause();
+                    cause.printStackTrace(System.err);
+                    System.exit(3);
+                }
+            }
+            try (var manifest = Files.newOutputStream(scratch.resolve("sources"))) {
+                for (Output file : generated) {
+                    if (!file.written) continue;
+                    Path path = Path.of(file.toUri());
+                    if (file.getKind() == JavaFileObject.Kind.SOURCE) {
+                        manifest.write(path.toString().getBytes(StandardCharsets.UTF_8));
+                        manifest.write(0);
+                    } else if (file.getKind() == JavaFileObject.Kind.CLASS) {
+                        Path copy = scratch.resolve("classes").resolve(file.binaryName.replace('.', '/') + ".class");
+                        Files.createDirectories(copy.getParent());
+                        Files.copy(path, copy);
+                    }
+                }
+            }
+        } catch (IllegalArgumentException e) {
+            System.err.println(e.getMessage());
+            System.exit(2);
+        }
+    }
+}
