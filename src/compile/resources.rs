@@ -4,9 +4,36 @@ pub(super) struct Cleanup {
     pub(super) resource_name: Option<String>,
     value: Option<usize>,
     returns: Vec<usize>,
+    branches: Vec<(BranchTarget, usize, FinalAssignments)>,
 }
 
 impl Context<'_, '_> {
+    pub(super) fn branch_to(
+        &mut self,
+        destination: BranchTarget,
+        state: FinalAssignments,
+    ) -> Result<()> {
+        let target = match destination {
+            BranchTarget::Break(i) => &mut self.breaks[i],
+            BranchTarget::Continue(i) => &mut self.loops[i],
+            BranchTarget::Label(i) => &mut self.labels[i].exit,
+        };
+        if target.yields != self.yields.len() {
+            return Err("break or continue cannot exit a switch expression".into());
+        }
+        let edge = self.code.jump(0xa7, 0);
+        if target.resources < self.resources.len() {
+            self.resources
+                .last_mut()
+                .unwrap()
+                .branches
+                .push((destination, edge, state));
+        } else {
+            target.add(edge, &state);
+        }
+        Ok(())
+    }
+
     pub(super) fn emit_return(&mut self) -> Result<()> {
         let ty = &self.method.ret;
         if let Some(resource) = self.resources.last_mut() {
@@ -56,6 +83,7 @@ impl Context<'_, '_> {
             resource_name: name.map(str::to_owned),
             value,
             returns: vec![],
+            branches: vec![],
         });
         Ok(value)
     }
@@ -91,13 +119,13 @@ impl Context<'_, '_> {
         let primary = self.declare(&format!("<exception:{scope}>"), &throwable)?;
         self.code.op(0x01, 1);
         self.code.store(primary, &throwable)?;
-        let returning = self.declare(&format!("<returning:{scope}>"), &Type::Boolean)?;
+        let action = self.declare(&format!("<cleanup-action:{scope}>"), &Type::Int)?;
         self.code.integer(0, self.pool);
-        self.code.store(returning, &Type::Boolean)?;
+        self.code.store(action, &Type::Int)?;
         let before = self.finals.clone();
         let start = self.code.position();
         let normal = self.block(body)?;
-        let exits = self.resources.pop().unwrap().returns;
+        let protected = self.resources.pop().unwrap();
         if start == self.code.position() {
             self.code.op(0x00, 0);
         }
@@ -106,11 +134,17 @@ impl Context<'_, '_> {
         if normal {
             paths.push(self.code.jump(0xa7, 0));
         }
-        let has_return = !exits.is_empty();
+        let has_return = !protected.returns.is_empty();
         if has_return {
-            self.land_all(exits)?;
+            self.land_all(protected.returns)?;
             self.code.integer(1, self.pool);
-            self.code.store(returning, &Type::Boolean)?;
+            self.code.store(action, &Type::Int)?;
+            paths.push(self.code.jump(0xa7, 0));
+        }
+        for (i, (_, edge, _)) in protected.branches.iter().enumerate() {
+            self.land(*edge)?;
+            self.code.integer(i as i32 + 2, self.pool);
+            self.code.store(action, &Type::Int)?;
             paths.push(self.code.jump(0xa7, 0));
         }
         self.code.handler(
@@ -123,18 +157,37 @@ impl Context<'_, '_> {
         self.land_all(paths)?;
         let normal_state = self.finals.clone();
         self.finals.merge(before);
+        for (_, _, state) in &protected.branches {
+            self.finals.merge(state.clone());
+        }
         let cleanup_entry = self.finals.clone();
         let falls = cleanup(self)?;
         if falls {
-            if normal || has_return {
+            if normal || has_return || !protected.branches.is_empty() {
                 self.code.load(primary, &throwable)?;
                 let success = self.code.jump(0xc6, -1);
                 self.code.load(primary, &throwable)?;
                 self.code.op(0xbf, -1);
                 self.land(success)?;
+                let branch_count = protected.branches.len();
+                for (i, (target, _, state)) in protected.branches.into_iter().enumerate() {
+                    let next = if normal || has_return || i + 1 < branch_count {
+                        self.code.load(action, &Type::Int)?;
+                        self.code.integer(i as i32 + 2, self.pool);
+                        Some(self.code.jump(0xa0, -2))
+                    } else {
+                        None
+                    };
+                    let mut after = self.finals.clone();
+                    after.resume_after_cleanup(&state, &cleanup_entry);
+                    self.branch_to(target, after)?;
+                    if let Some(next) = next {
+                        self.land(next)?;
+                    }
+                }
                 if has_return {
                     let continuing = if normal {
-                        self.code.load(returning, &Type::Boolean)?;
+                        self.code.load(action, &Type::Int)?;
                         Some(self.code.jump(0x99, -1))
                     } else {
                         None
@@ -153,10 +206,8 @@ impl Context<'_, '_> {
             }
         }
         if normal {
-            self.finals.definite.extend(normal_state.definite);
-            self.finals.unassigned.retain(|n| {
-                normal_state.unassigned.contains(n) || !cleanup_entry.unassigned.contains(n)
-            });
+            self.finals
+                .resume_after_cleanup(&normal_state, &cleanup_entry);
         }
         self.locals.truncate(scope);
         Ok(normal && falls)
@@ -229,6 +280,12 @@ impl Context<'_, '_> {
         } else {
             None
         };
+
+        for (destination, edge, state) in resource.branches {
+            self.land(edge)?;
+            self.close_resource(slot, name)?;
+            self.branch_to(destination, state)?;
+        }
 
         if !resource.returns.is_empty() {
             self.land_all(resource.returns)?;

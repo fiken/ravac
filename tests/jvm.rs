@@ -2551,6 +2551,50 @@ fn bit_masks_and_radix_literals_match_javac() {
 }
 
 #[test]
+fn loop_exits_run_enclosing_cleanup_in_order() {
+    compare_program(
+        "cleanup-loop-exits",
+        r#"package demo;
+        class Main {
+            static String log = "";
+            record Resource(String name, boolean fail) implements AutoCloseable {
+                public void close() { log += name; if (fail) throw new IllegalStateException(); }
+            }
+            static int run(int mode) {
+                outer: for (int i = 0; i < 3; i++) {
+                    synchronized (Main.class) {
+                        try (var a = new Resource("a", false); var b = new Resource("b", mode == 3)) {
+                            for (int j = 0; j < 2; j++) {
+                                try {
+                                    log += i;
+                                    if (i == 0) continue outer;
+                                    if (mode == 0) break;
+                                    if (mode == 1) break outer;
+                                    return 7;
+                                } finally { log += "f"; }
+                            }
+                            log += "n";
+                        } catch (IllegalStateException e) { log += "x"; }
+                    }
+                }
+                return 9;
+            }
+            static int override() {
+                while (true) { try { break; } finally { return 11; } }
+            }
+            public static void main(String[] args) {
+                for (int mode = 0; mode < 4; mode++) {
+                    log = "";
+                    System.out.println(run(mode));
+                    System.out.println(log);
+                }
+                System.out.println(override());
+            }
+        }"#,
+    );
+}
+
+#[test]
 fn finally_runs_after_normal_return_catch_and_rethrow_paths() {
     let source = r#"package demo; class Main {
         static int sequence;

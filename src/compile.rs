@@ -323,6 +323,12 @@ struct FinalAssignments {
 }
 
 impl FinalAssignments {
+    fn resume_after_cleanup(&mut self, path: &Self, entry: &Self) {
+        self.definite.extend(path.definite.iter().cloned());
+        self.unassigned
+            .retain(|n| path.unassigned.contains(n) || !entry.unassigned.contains(n));
+    }
+
     fn record(&mut self, name: &str) {
         self.definite.insert(name.into());
         self.possible.insert(name.into());
@@ -368,6 +374,13 @@ impl<'a> Member<'a> {
             Self::ArrayLength => Err("array length is read-only".into()),
         }
     }
+}
+
+#[derive(Clone, Copy)]
+enum BranchTarget {
+    Break(usize),
+    Continue(usize),
+    Label(usize),
 }
 
 struct JumpTarget {
@@ -2734,24 +2747,20 @@ impl<'a, 'p> Context<'a, 'p> {
             }
             Stmt::Break(label) => {
                 let target = match label {
-                    Some(name) => {
-                        &mut self
-                            .labels
-                            .iter_mut()
-                            .rev()
-                            .find(|l| &l.name == name)
-                            .ok_or_else(|| format!("unknown break label {name}"))?
-                            .exit
-                    }
-                    None => self
-                        .breaks
-                        .last_mut()
-                        .ok_or("break outside loop or switch")?,
+                    Some(name) => BranchTarget::Label(
+                        self.labels
+                            .iter()
+                            .rposition(|l| &l.name == name)
+                            .ok_or_else(|| format!("unknown break label {name}"))?,
+                    ),
+                    None => BranchTarget::Break(
+                        self.breaks
+                            .len()
+                            .checked_sub(1)
+                            .ok_or("break outside loop or switch")?,
+                    ),
                 };
-                if target.resources != self.resources.len() || target.yields != self.yields.len() {
-                    return Err("break across cleanup or switch expression is unsupported".into());
-                }
-                target.add(self.code.jump(0xa7, 0), &self.finals);
+                self.branch_to(target, self.finals.clone())?;
                 return Ok(false);
             }
             Stmt::Local(local, init) => {
@@ -2806,24 +2815,22 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.assignment(lhs, rhs, false)?;
             }
             Stmt::Continue(label) => {
-                let target = match label {
+                let index = match label {
                     Some(name) => self
                         .labels
                         .iter()
                         .rev()
                         .find(|l| &l.name == name)
                         .and_then(|l| l.loop_index)
-                        .and_then(|index| self.loops.get_mut(index))
+                        .filter(|&i| i < self.loops.len())
                         .ok_or_else(|| format!("invalid continue label {name}"))?,
-                    None => self.loops.last_mut().ok_or("continue outside loop")?,
+                    None => self
+                        .loops
+                        .len()
+                        .checked_sub(1)
+                        .ok_or("continue outside loop")?,
                 };
-                if target.yields != self.yields.len() {
-                    return Err("continue cannot exit a switch expression".into());
-                }
-                if target.resources != self.resources.len() {
-                    return Err("continue across a resource scope is unsupported".into());
-                }
-                target.add(self.code.jump(0xa7, 0), &self.finals);
+                self.branch_to(BranchTarget::Continue(index), self.finals.clone())?;
                 return Ok(false);
             }
             Stmt::Eval(expr) => {
