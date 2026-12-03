@@ -2184,6 +2184,54 @@ fn generic_record_members_are_specialized_in_the_same_compilation() {
 }
 
 #[test]
+fn explicit_record_accessors_support_override() {
+    compare_program(
+        "record-accessor-override",
+        r#"package demo;
+        record Entry<T>(T item, int count) {
+            @Override public T item() { return item; }
+            @Override public int count() { return count + 1; }
+        }
+        class Main {
+            public static void main(String[] args) {
+                Entry<String> e = new Entry<>("ok", 6);
+                System.out.println(e.item());
+                System.out.println(e.count());
+            }
+        }"#,
+    );
+    let w = Workspace::new("invalid-record-accessors");
+    let file = w.0.join("Entry.java");
+    for decl in [
+        "public int count(int n) { return n; }",
+        "public long count() { return 1L; }",
+        "public static int count() { return 1; }",
+        "int count() { return 1; }",
+        "public <T> int count() { return 1; }",
+        "public int count() throws Exception { return 1; }",
+    ] {
+        fs::write(
+            &file,
+            format!("record Entry(int count) {{ @Override {decl} }}"),
+        )
+        .unwrap();
+        for mut compiler in [jdk("javac"), Command::new(env!("CARGO_BIN_EXE_ravac"))] {
+            assert!(
+                !compiler
+                    .arg("-d")
+                    .arg(&w.0)
+                    .arg(&file)
+                    .output()
+                    .unwrap()
+                    .status
+                    .success(),
+                "{decl}"
+            );
+        }
+    }
+}
+
+#[test]
 fn record_components_constructors_and_object_methods_match_javac() {
     let w = Workspace::new("records");
     let record = w.0.join("Entry.java");

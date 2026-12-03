@@ -247,7 +247,23 @@ pub fn compile(class: &Class, classes: &Classes<'_>) -> Result<Vec<u8>> {
             || (class.anonymous.as_ref().is_some_and(|a| a.diamond)
                 && method.flags & PRIVATE == 0
                 && !method.name.starts_with('<'));
-        if requires_override && !object_string && !overrides {
+        let component = class.components.as_ref().and_then(|components| {
+            components
+                .iter()
+                .find(|c| method.params.is_empty() && c.name == method.name)
+        });
+        if let Some(component) = component
+            && (method.ret != component.ty
+                || method.flags & (PUBLIC | STATIC) != PUBLIC
+                || !method.exceptions.is_empty()
+                || method
+                    .binary_signature
+                    .as_ref()
+                    .is_some_and(|s| s.starts_with('<')))
+        {
+            return Err(format!("invalid record accessor {}", method.name));
+        }
+        if requires_override && !object_string && !overrides && component.is_none() {
             return Err(format!(
                 "{} does not override a supported superclass method",
                 method.name
