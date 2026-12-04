@@ -45,3 +45,27 @@ fn class_type_variables_in_static_contexts_match_javac() {
         &[],
     );
 }
+
+#[test]
+fn supertypes_must_be_classes_or_interfaces() {
+    compare_diagnostics(
+        "supertype-kind",
+        &[(
+            "Main.java",
+            r#"import java.lang.annotation.*;
+@Target(ElementType.TYPE_USE) @interface A {}
+class Main<T> extends Object @A [] [] implements T, int, java.util.List<T>[] {
+    Main(int n) { super(n); }
+}
+interface I extends Runnable[], long[] {}
+@interface Bad extends int[], Runnable {}
+"#,
+        )],
+        &[],
+    );
+    compare_diagnostics(
+        "unresolved-array-supertype",
+        &[("Main.java", "class Main extends Missing[][] {}")],
+        &[],
+    );
+}
