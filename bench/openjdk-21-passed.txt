@@ -387,6 +387,9 @@ tools/javac/Paths/WildcardMineField.java
 tools/javac/PrivateLocalConstructor.java
 tools/javac/PrivateUplevelConstant.java
 tools/javac/ProtectedInnerClass/ProtectedInnerClassesTest.java
+tools/javac/QualifiedAccess/QualifiedAccess_1.java
+tools/javac/QualifiedAccess/QualifiedAccess_2.java
+tools/javac/QualifiedAccess/QualifiedAccess_3.java
 tools/javac/QualifiedAccess/QualifiedAccess_4.java
 tools/javac/QualifiedConstant.java
 tools/javac/QualifiedOuterThis.java
@@ -445,6 +448,9 @@ tools/javac/T4965689/ClassLiteralWastesByteTest.java
 tools/javac/T4994049/DeprecatedNOT.java
 tools/javac/T4994049/DeprecatedYES.java
 tools/javac/T4994049/T4994049.java
+tools/javac/T5003235/T5003235a.java
+tools/javac/T5003235/T5003235b.java
+tools/javac/T5003235/T5003235c.java
 tools/javac/T5048776.java
 tools/javac/T5053846/MethodRefDupInConstantPoolTest.java
 tools/javac/T5092545.java
@@ -581,6 +587,7 @@ tools/javac/T8161277/IsSameTypeWildcardTest.java
 tools/javac/T8161383/LookingForOperatorSymbolsAtWrongPlaceTest.java
 tools/javac/T8170667/ParameterProcessor.java
 tools/javac/T8171332/Processor.java
+tools/javac/T8171528/DuplicatedAnnotatedPackagesTest.java
 tools/javac/T8175198/AnnotationsAndFormalParamsTest.java
 tools/javac/T8175235/InferenceRegressionTest01.java
 tools/javac/T8175235/InferenceRegressionTest02.java
@@ -1311,6 +1318,7 @@ tools/javac/defaultMethods/Pos11.java
 tools/javac/defaultMethods/Pos12.java
 tools/javac/defaultMethods/Pos13.java
 tools/javac/defaultMethods/Pos14.java
+tools/javac/defaultMethods/Pos15.java
 tools/javac/defaultMethods/Pos16.java
 tools/javac/defaultMethods/TestDefaultBody.java
 tools/javac/defaultMethods/TestNoBridgeOnDefaults.java
@@ -2045,6 +2053,7 @@ tools/javac/lambda/EffectivelyFinal01.java
 tools/javac/lambda/EffectivelyFinalTest.java
 tools/javac/lambda/EffectivelyFinalThrows.java
 tools/javac/lambda/ExceptionsInLambda.java
+tools/javac/lambda/FunctionalInterfaceAnno.java
 tools/javac/lambda/FunctionalInterfaceAnno02.java
 tools/javac/lambda/FunctionalInterfaceConversionTest.java
 tools/javac/lambda/GenericMethodRefImplClass.java
@@ -2216,6 +2225,7 @@ tools/javac/lambda/NestedCapture03.java
 tools/javac/lambda/NestedCapture04.java
 tools/javac/lambda/NoTargetLambda.java
 tools/javac/lambda/NoWarnOnImplicitParams.java
+tools/javac/lambda/SE5AnnotationsOnLambdaParameters.java
 tools/javac/lambda/SerializableObjectMethods.java
 tools/javac/lambda/SerializedLambdaInInit.java
 tools/javac/lambda/SingleLocalTest.java
@@ -2314,6 +2324,7 @@ tools/javac/lambda/funcInterfaces/LambdaTest1_neg1.java
 tools/javac/lambda/funcInterfaces/LambdaTest1_neg3.java
 tools/javac/lambda/funcInterfaces/LambdaTest2_SAM1.java
 tools/javac/lambda/funcInterfaces/LambdaTest2_SAM3.java
+tools/javac/lambda/funcInterfaces/LambdaTest2_neg1.java
 tools/javac/lambda/funcInterfaces/NonSAM1.java
 tools/javac/lambda/funcInterfaces/NonSAM2.java
 tools/javac/lambda/funcInterfaces/NonSAM3.java
@@ -2677,6 +2688,7 @@ tools/javac/patterns/EnsureTypesOrderTest.java
 tools/javac/patterns/EnumTypeChangesNonPreview.java
 tools/javac/patterns/ExamplesFromProposal.java
 tools/javac/patterns/Exhaustiveness.java
+tools/javac/patterns/GenericRecordDeconstructionPattern.java
 tools/javac/patterns/Guards.java
 tools/javac/patterns/GuardsErrors.java
 tools/javac/patterns/InferenceUnitTest.java
@@ -2696,6 +2708,7 @@ tools/javac/patterns/NullSwitch.java
 tools/javac/patterns/NullsInDeconstructionPatterns.java
 tools/javac/patterns/NullsInDeconstructionPatterns2.java
 tools/javac/patterns/NullsInPatterns.java
+tools/javac/patterns/PatternCaseErrorRecovery.java
 tools/javac/patterns/PatternDesugaring.java
 tools/javac/patterns/PatternMatchPosTest.java
 tools/javac/patterns/PatternTypeTest2.java
@@ -3080,10 +3093,13 @@ tools/javac/switchexpr/ExpressionSwitchToString.java
 tools/javac/switchexpr/ExpressionSwitchUnreachable.java
 tools/javac/switchexpr/LambdaCapture.java
 tools/javac/switchexpr/ParseIncomplete.java
+tools/javac/switchexpr/ParserRecovery.java
 tools/javac/switchexpr/SwitchExpressionIsNotAConstant.java
 tools/javac/switchexpr/SwitchExpressionNoValue.java
 tools/javac/switchexpr/SwitchExpressionScopesIsolated.java
 tools/javac/switchexpr/SwitchExpressionSimpleVisitorTest.java
+tools/javac/switchexpr/TryCatch.java
+tools/javac/switchexpr/TryCatchFinally.java
 tools/javac/switchextra/CaseTest.java
 tools/javac/switchextra/DefiniteAssignment1.java
 tools/javac/switchextra/DefiniteAssignment2.java
@@ -3092,9 +3108,12 @@ tools/javac/switchextra/EnumSwitchQualifiedErrors.java
 tools/javac/switchextra/MultipleLabelsExpression.java
 tools/javac/switchextra/MultipleLabelsStatement.java
 tools/javac/switchextra/RuleParsingTest.java
+tools/javac/switchextra/SwitchArrowBrokenConstant.java
 tools/javac/switchextra/SwitchNoExtraTypes.java
 tools/javac/switchextra/SwitchObject.java
 tools/javac/switchextra/SwitchStatementArrow.java
+tools/javac/switchextra/SwitchStatementBroken.java
+tools/javac/switchextra/SwitchStatementBroken2.java
 tools/javac/switchextra/SwitchStatementScopesIsolated.java
 tools/javac/switchnull/SwitchNull.java
 tools/javac/switchnull/SwitchNullDisabled.java
@@ -3250,6 +3269,7 @@ tools/javac/warnings/suppress/Overridden.java
 tools/javac/warnings/suppress/OverriddenSuppressed.java
 tools/javac/warnings/suppress/PackageInfo.java
 tools/javac/warnings/suppress/SuppressWarningsPackage.java
+tools/javac/warnings/suppress/T6480588.java
 tools/javac/warnings/suppress/T6707032.java
 tools/javac/warnings/suppress/T8021112a.java
 tools/javac/warnings/suppress/T8021112b.java
