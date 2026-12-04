@@ -182,6 +182,10 @@ impl Type {
             _ => 0,
         }
     }
+    /// `byte`, `short`, `char` eller `int`.
+    pub fn int_subrange(&self) -> bool {
+        matches!(self, Self::Char | Self::Byte | Self::Short | Self::Int)
+    }
     pub fn numeric(&self) -> bool {
         matches!(
             self,
@@ -1243,7 +1247,8 @@ pub enum Expr {
     ),
     Neg(Box<Expr>),
     Plus(Box<Expr>),
-    Binary(Box<Expr>, BinaryOp, Box<Expr>, usize),
+    /// Posisjonen til høyre operand, så operatoren.
+    Binary(Box<Expr>, BinaryOp, Box<Expr>, usize, usize),
 }
 
 #[derive(Clone, Copy)]
@@ -1363,7 +1368,7 @@ impl Expr {
             | Self::Not(value) => value.branches(),
             Self::NewArray(_, lengths, _) => lengths.iter().any(|n| n.expr.branches()),
             Self::Assign(lhs, rhs) => lhs.branches() || rhs.expr.branches(),
-            Self::Binary(lhs, _, rhs, _)
+            Self::Binary(lhs, _, rhs, ..)
             | Self::Compound(lhs, _, rhs, _)
             | Self::Index(lhs, rhs) => lhs.branches() || rhs.branches(),
             _ => false,
@@ -4414,6 +4419,7 @@ impl<'a> Parser<'a> {
                 BinaryOp::BitXor,
                 Box::new(Expr::Int(-1)),
                 start,
+                start,
             )
         } else if self.take("!") {
             Expr::Not(Box::new(self.expression(11, &mut 0, mode)?))
@@ -4824,6 +4830,7 @@ impl<'a> Parser<'a> {
                     BinaryOp::from_symbol(op).unwrap(),
                     right,
                     right_offset,
+                    *offset,
                 ),
             };
         }

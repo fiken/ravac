@@ -1,4 +1,5 @@
 use super::*;
+use crate::constant::Constant;
 
 enum UpdateTarget<'a> {
     Local(usize),
@@ -145,14 +146,84 @@ impl<'a> Context<'a, '_> {
         ))
     }
 
+    /// Javacs `LocalItem.incr`: lokale heltall oppdatert med en konstant blir `iinc` når typen
+    /// er `int` og verdien får plass, ellers `iadd`/`isub` med absoluttverdien. `load` laster
+    /// verdien før (`Some(false)`) eller etter (`Some(true)`) oppdateringen.
+    fn local_increment(
+        &mut self,
+        target: &UpdateTarget<'_>,
+        ty: &Type,
+        delta: i32,
+        load: Option<bool>,
+    ) -> Result<bool> {
+        let UpdateTarget::Local(slot) = *target else {
+            return Ok(false);
+        };
+        if !ty.int_subrange() {
+            return Ok(false);
+        }
+        if load == Some(false) {
+            self.code.load(slot, ty)?;
+        }
+        match i16::try_from(delta) {
+            Ok(delta) if *ty == Type::Int => self.code.iinc(slot, delta)?,
+            _ => {
+                self.code.load(slot, ty)?;
+                self.code.integer(delta.unsigned_abs() as i32, self.pool);
+                self.code.op(if delta >= 0 { 0x60 } else { 0x64 }, -1);
+                self.narrow_integer(ty);
+                self.code.store(slot, ty)?;
+            }
+        }
+        if load == Some(true) {
+            self.code.load(slot, ty)?;
+        }
+        Ok(true)
+    }
+
+    /// Konstant `int`-verdi for `+=`/`-=` på en lokal, som javac gjør om til `incr`.
+    fn increment_constant(&mut self, op: BinaryOp, rhs: &Expr) -> Result<Option<i32>> {
+        if !matches!(op, BinaryOp::Add | BinaryOp::Sub) {
+            return Ok(None);
+        }
+        let value = match self.constant(rhs)? {
+            Some(Constant::Byte(v)) => i32::from(v),
+            Some(Constant::Short(v)) => i32::from(v),
+            Some(Constant::Char(v)) => i32::from(v),
+            Some(Constant::Int(v)) => v,
+            _ => return Ok(None),
+        };
+        if !matches!(rhs, Expr::Int(_) | Expr::Char(_)) {
+            // Kompilerer uttrykket for kontrollene og advarslene, men forkaster koden.
+            let outer = std::mem::take(&mut self.code);
+            let checked = self.expr(rhs);
+            self.code = outer;
+            checked?;
+        }
+        Ok(Some(if op == BinaryOp::Add {
+            value
+        } else {
+            value.wrapping_neg()
+        }))
+    }
+
+    /// `discard` betyr at resultatet ikke brukes; da returneres `Type::Void`.
     pub(super) fn compound(
         &mut self,
         place: &Expr,
         op: BinaryOp,
         rhs: &Expr,
         offset: usize,
+        discard: bool,
     ) -> Result<Type> {
         let (target, ty) = self.update_target(place)?;
+        if matches!(target, UpdateTarget::Local(_))
+            && ty.int_subrange()
+            && let Some(delta) = self.increment_constant(op, rhs)?
+            && self.local_increment(&target, &ty, delta, (!discard).then_some(true))?
+        {
+            return Ok(if discard { Type::Void } else { ty });
+        }
         let scope = self.locals.len();
         let saved = if rhs.branches() {
             target.save_address(self, &ty)?
@@ -177,6 +248,10 @@ impl<'a> Context<'a, '_> {
             self.code.load(result_slot, &ty)?;
             self.truncate_locals(scope);
         }
+        if discard {
+            target.store(self, &ty)?;
+            return Ok(Type::Void);
+        }
         target.copy_result(self, &ty);
         target.store(self, &ty)?;
         Ok(ty.read_type())
@@ -191,14 +266,28 @@ impl<'a> Context<'a, '_> {
         }
     }
 
-    pub(super) fn increment(&mut self, place: &Expr, up: bool, prefix: bool) -> Result<Type> {
+    pub(super) fn increment(
+        &mut self,
+        place: &Expr,
+        up: bool,
+        prefix: bool,
+        discard: bool,
+    ) -> Result<Type> {
         let (target, ty) = self.update_target(place)?;
         let number = conversions::unboxed(&ty).unwrap_or_else(|| ty.clone());
         if !number.numeric() {
             return Err("increment requires a numeric variable".into());
         }
+        if self.local_increment(
+            &target,
+            &ty,
+            if up { 1 } else { -1 },
+            (!discard).then_some(prefix),
+        )? {
+            return Ok(if discard { Type::Void } else { ty });
+        }
         target.read(self, &ty, true)?;
-        if !prefix {
+        if !prefix && !discard {
             target.copy_result(self, &ty);
         }
         self.convert(&ty, &number)?;
@@ -211,10 +300,10 @@ impl<'a> Context<'a, '_> {
         self.arithmetic(&number, &number, if up { 0x60 } else { 0x64 })?;
         self.narrow_integer(&number);
         self.convert(&number, &ty.erased())?;
-        if prefix {
+        if prefix && !discard {
             target.copy_result(self, &ty);
         }
         target.store(self, &ty)?;
-        Ok(ty)
+        Ok(if discard { Type::Void } else { ty })
     }
 }

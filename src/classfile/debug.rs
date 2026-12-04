@@ -167,6 +167,9 @@ impl DebugTables {
             lines.push((pc, line));
         }
         self.lines = lines;
+        for (_, var) in &mut self.open {
+            var.start = offsets[var.start];
+        }
         let locals = std::mem::take(&mut self.locals);
         for mut var in locals {
             if let Some(spans) = ranges.get(&(var.start, var.end, var.slot)) {

@@ -156,7 +156,7 @@ pub fn evaluate_with_casts(
             Some(Long(n)) => Some(Long(n.wrapping_neg())),
             _ => None,
         }),
-        Expr::Binary(left, BinaryOp::Shift(op), right, _) => {
+        Expr::Binary(left, BinaryOp::Shift(op), right, ..) => {
             let value = evaluate(left)?.map(Constant::unary_promotion);
             let distance = match evaluate(right)?.map(Constant::unary_promotion) {
                 Some(Int(n)) => n as u32,
@@ -177,7 +177,7 @@ pub fn evaluate_with_casts(
                 _ => None,
             })
         }
-        Expr::Binary(left, op, right, _) => {
+        Expr::Binary(left, op, right, ..) => {
             let (Some(l), Some(r)) = (evaluate(left)?, evaluate(right)?) else {
                 return Ok(None);
             };

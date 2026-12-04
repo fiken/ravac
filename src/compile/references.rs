@@ -269,12 +269,7 @@ impl<'a> Context<'a, '_> {
             captures.push(ty.clone());
             method_params.push((name.clone(), ty.clone()));
         }
-        let mut method = lambda_method(
-            self.pool.lambda_name(self.class),
-            is_static,
-            result.clone(),
-            sam,
-        );
+        let mut method = lambda_method("lambda$".into(), is_static, result.clone(), sam);
         method.flags |= self.method.flags & STRICTFP;
         if let Some(types) = self.functional_throws(target, sam)
             && let Some(names) = generics::exception_names(&types)
@@ -395,7 +390,7 @@ impl<'a> Context<'a, '_> {
             }
         }
         let interface = self.class.flags & INTERFACE != 0;
-        let member = self.synthetic_member(method, code);
+        let member = self.shared_synthetic(std::ptr::from_ref(lambda) as usize, method, code);
         let kind = if is_static {
             6
         } else if self.classes.target_level < 11 {
@@ -975,6 +970,7 @@ impl<'a> Context<'a, '_> {
     }
 
     pub(super) fn array_constructor(&mut self, array: &Type, target: &Type) -> Result<()> {
+        let key = std::ptr::from_ref(array) as usize;
         let (sam, params, result) = self.functional_signature(target)?;
         if params.len() != 1
             || !self.convertible(&params[0], &Type::Int, true)?
@@ -987,7 +983,7 @@ impl<'a> Context<'a, '_> {
             deprecated: false,
             binary_metadata: None,
             source_span: None,
-            name: self.pool.lambda_name(self.class),
+            name: "lambda$".into(),
             flags: PRIVATE | STATIC | 0x1000 | (self.method.flags & STRICTFP),
             params: vec![("length".into(), Type::Int)],
             ret: array.clone(),
@@ -1004,7 +1000,7 @@ impl<'a> Context<'a, '_> {
         code.max_locals = 1;
         code.new_array(&array.descriptor(), self.pool)?;
         code.op(0xb0, -1);
-        let member = self.synthetic_member(method, code);
+        let member = self.shared_synthetic(key, method, code);
         let index = self.pool.lambda_factory(
             &sam.name,
             &descriptor(&[], target),
@@ -1014,6 +1010,22 @@ impl<'a> Context<'a, '_> {
         )?;
         self.code.invoke_dynamic(index, 1);
         Ok(())
+    }
+    fn lambda_name(&mut self) -> String {
+        self.pool.lambda_name(self.class, &self.lexical_method.name)
+    }
+
+    /// Initialiserere og `finally`-blokker kompileres én gang per kopi, men javac lager én
+    /// syntetisk metode per lambda eller metodereferanse. `key` identifiserer kildeuttrykket.
+    fn shared_synthetic(&mut self, key: usize, mut method: Method, code: Code) -> u16 {
+        let signature = format!("{}{}", method.flags & STATIC, method.descriptor());
+        if let Some(member) = self.pool.synthetic_body(key, &signature) {
+            return member;
+        }
+        method.name = self.lambda_name();
+        let member = self.synthetic_member(method, code);
+        self.pool.remember_synthetic_body(key, signature, member);
+        member
     }
     fn synthetic_member(&mut self, method: Method, code: Code) -> u16 {
         let member = if self.class.flags & INTERFACE != 0 {
@@ -1027,8 +1039,10 @@ impl<'a> Context<'a, '_> {
         member
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn reference_adapter(
         &mut self,
+        key: usize,
         target: &calls::Candidate<'_>,
         inputs: &[Type],
         result: &Type,
@@ -1040,8 +1054,7 @@ impl<'a> Context<'a, '_> {
         let constructor = target.name == "<init>";
         let instance = !constructor && target.flags & STATIC == 0;
         let outer = constructor && target.qualifier.outer_instance().is_some();
-        let mut adapter =
-            lambda_method(self.pool.lambda_name(self.class), true, result.clone(), sam);
+        let mut adapter = lambda_method("lambda$".into(), true, result.clone(), sam);
         adapter.flags |= self.method.flags & STRICTFP;
         adapter.params = inputs
             .iter()
@@ -1135,7 +1148,7 @@ impl<'a> Context<'a, '_> {
         }
         inner.emit_return()?;
         let code = inner.code;
-        Ok(self.synthetic_member(adapter, code))
+        Ok(self.shared_synthetic(key, adapter, code))
     }
 
     pub(super) fn reference_receiver(
@@ -1236,6 +1249,7 @@ impl<'a> Context<'a, '_> {
         if !argument && self.report_functional_target(target, offset)? {
             return Ok(());
         }
+        let key = std::ptr::from_ref(base) as usize;
         let (sam, params, result) = self.functional_signature(target)?;
         let (owner_type, qualified, super_target) =
             self.reference_receiver(base, (name == "<init>").then_some(&result))?;
@@ -1398,15 +1412,14 @@ impl<'a> Context<'a, '_> {
             && method.owner.name == "java/lang/Object"
         {
             let array = &method.result;
-            let mut adapter =
-                lambda_method(self.pool.lambda_name(self.class), true, array.clone(), sam);
+            let mut adapter = lambda_method("lambda$".into(), true, array.clone(), sam);
             adapter.exceptions.clear();
             adapter.params.push(("array".into(), array.clone()));
             let mut code = Code::default();
             code.load(0, array)?;
             code.clone_array(array, self.pool);
             code.op(0xb0, -1);
-            (6, self.synthetic_member(adapter, code))
+            (6, self.shared_synthetic(key, adapter, code))
         } else if expand
             || (name == "<init>" && receiver.local_captures().next().is_some())
             || name == "<init>"
@@ -1423,7 +1436,7 @@ impl<'a> Context<'a, '_> {
             let inputs: Vec<_> = captures.iter().chain(&params).cloned().collect();
             (
                 6,
-                self.reference_adapter(&method, &inputs, &result, sam, expand, bridge)?,
+                self.reference_adapter(key, &method, &inputs, &result, sam, expand, bridge)?,
             )
         } else if let Some(index) = bridge {
             (6, index)

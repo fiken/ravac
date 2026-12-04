@@ -1,4 +1,4 @@
-use super::{Code, Result};
+use super::{Code, MAX_CODE, Result};
 use std::collections::{HashMap, HashSet};
 
 type Scope = (usize, usize, usize);
@@ -54,7 +54,9 @@ fn instructions(bytes: &[u8]) -> Option<Vec<Instruction>> {
             | 0xc6..=0xc7 => 3,
             0xc5 => 4,
             0xb9..=0xba => 5,
-            0xa8..=0xab | 0xc4 | 0xc8..=0xff => return None,
+            0xc4 if bytes.get(pc + 1) == Some(&0x84) => 6,
+            0xc4 => 4,
+            0xa8..=0xab | 0xc8..=0xff => return None,
             _ => 1,
         };
         let end = pc + len;
@@ -173,9 +175,10 @@ impl Code {
         self.folded.push((start, jump, taken));
     }
 
-    pub(super) fn compact_branches(&mut self) -> Result<()> {
+    /// Gir `false` uten å endre koden når metoden er for stor selv etter komprimering.
+    pub(super) fn compact_branches(&mut self) -> Result<bool> {
         let Some(mut ops) = instructions(&self.bytes) else {
-            return Ok(());
+            return Ok(true);
         };
         let len = self.bytes.len();
         let mut index = vec![0; len + 1];
@@ -213,6 +216,9 @@ impl Code {
             }
             offsets[op.pc] = size;
         }
+        if size > MAX_CODE {
+            return Ok(false);
+        }
         for offset in &mut offsets {
             *offset = size - *offset;
         }
@@ -226,9 +232,6 @@ impl Code {
             } else {
                 bytes.extend(&self.bytes[op.pc..op.end]);
             }
-        }
-        if size > u16::MAX as usize {
-            return Err("method exceeds JVM code size limit".into());
         }
         let ranges = self
             .blanks
@@ -272,7 +275,7 @@ impl Code {
                 .retain_mut(|a| relocate_annotation(a, &offsets, &live, &handler_indices, &ranges));
         }
         self.bytes = bytes;
-        Ok(())
+        Ok(true)
     }
 }
 

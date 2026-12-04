@@ -371,7 +371,7 @@ impl FreeNames<'_, '_> {
             }
             Expr::Index(a, b)
             | Expr::Compare(a, _, b, _)
-            | Expr::Binary(a, _, b, _)
+            | Expr::Binary(a, _, b, ..)
             | Expr::Compound(a, _, b, _) => {
                 self.expr(a)?;
                 self.expr(b)?;

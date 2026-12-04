@@ -199,11 +199,16 @@ pub(super) fn lower(
         annotations: vec![],
     });
     class.fields = fields;
-    let helper = "-enum-values";
-    let mut factory = method(helper, vec![], array.clone(), Stmt::EnumArray(names));
+    let mut helper = "$values".to_string();
+    while class.fields.iter().any(|f| f.name == helper)
+        || class.methods.iter().any(|m| m.name == helper)
+    {
+        helper.push('$');
+    }
+    let mut factory = method(&helper, vec![], array.clone(), Stmt::EnumArray(names));
     factory.flags = PRIVATE | STATIC | 0x1000;
     class.methods.push(factory);
-    let create = Expr::Call(None, helper.into(), vec![], None, None);
+    let create = Expr::Call(None, helper, vec![], None, None);
     init.push(Stmt::InitStatic(class.fields.len() - 1, LocatedExpr::synthetic(create)).into());
     init.append(initializers);
     *initializers = init;

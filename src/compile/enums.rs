@@ -59,8 +59,7 @@ impl Context<'_, '_> {
         self.code.op(0xb0, -1);
     }
     pub(super) fn return_enum_value_of(&mut self) {
-        self.code
-            .indexed(0x13, self.pool.class(&self.class.name), 1);
+        self.code.ldc(self.pool.class(&self.class.name));
         self.code.op(0x2a, 1);
         self.code.indexed(
             0xb8,

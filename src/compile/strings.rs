@@ -102,6 +102,36 @@ pub fn resolve_constants<'a>(units: &'a [Class], classes: &Classes<'_>) -> Resul
     Ok(())
 }
 
+/// javac avviser strengkonstanter på 65 535 UTF-16-enheter eller mer, men bare før første
+/// grensefeil i kompileringen.
+pub(super) fn check_string_constant(
+    classes: &Classes<'_>,
+    pool: &mut Pool,
+    diagnostics: Option<&mut Vec<BodyDiagnostic>>,
+    text: &str,
+    offset: Option<usize>,
+) -> Result<()> {
+    if text.len() < crate::classfile::MAX_STRING_LENGTH
+        || text.encode_utf16().count() < crate::classfile::MAX_STRING_LENGTH
+        || !pool.emitting
+        || classes.generate_failed.get()
+    {
+        return Ok(());
+    }
+    classes.generate_failed.set(true);
+    pool.long_string_reported = true;
+    match (diagnostics, offset) {
+        (Some(errors), Some(offset)) => {
+            errors.push(BodyDiagnostic {
+                offset,
+                kind: BodyError::MethodDeclaration("compiler.err.limit.string".into()),
+            });
+            Ok(())
+        }
+        _ => Err("constant string too long".into()),
+    }
+}
+
 impl Context<'_, '_> {
     pub(super) fn constant(&self, expr: &Expr) -> Result<Option<Constant>> {
         let field = |expr: &Expr| {
@@ -168,17 +198,32 @@ impl Context<'_, '_> {
         }
     }
 
-    pub(super) fn add(&mut self, left: &Expr, right: &Expr) -> Result<Type> {
+    pub(super) fn check_string_constant(
+        &mut self,
+        text: &str,
+        offset: Option<usize>,
+    ) -> Result<()> {
+        check_string_constant(
+            self.classes,
+            self.pool,
+            self.diagnostics.as_deref_mut(),
+            text,
+            offset,
+        )
+    }
+
+    pub(super) fn add(&mut self, left: &Expr, right: &Expr, offset: usize) -> Result<Type> {
         let string = Type::Object(STRING.into());
         if let (Some(l), Some(r)) = (self.constant(left)?, self.constant(right)?)
             && let Some(text) = l.concat(&r)
         {
-            self.code.indexed(0x13, self.pool.string(&text), 1);
+            self.check_string_constant(&text, Some(offset))?;
+            self.code.ldc(self.pool.string(&text));
             return Ok(string);
         }
         let mut first = left;
         let mut terms = Vec::new();
-        while let Expr::Binary(lhs, BinaryOp::Add, rhs, _) = first {
+        while let Expr::Binary(lhs, BinaryOp::Add, rhs, ..) = first {
             terms.push(rhs.as_ref());
             first = lhs;
         }
@@ -199,7 +244,7 @@ impl Context<'_, '_> {
             if ty == string || matches!(rhs, Expr::String(_)) {
                 return self.concat_from_value(ty, std::iter::once(rhs).chain(terms));
             }
-            ty = self.add_value(ty, rhs)?;
+            ty = self.add_terms(ty, rhs, &mut terms)?;
         }
         Ok(ty)
     }
@@ -238,7 +283,7 @@ impl Context<'_, '_> {
         if self.classes.concat_mode == ConcatMode::IndyWithConstants {
             call.literal(text, self.pool);
         } else if !text.is_empty() {
-            self.code.indexed(0x13, self.pool.string(text), 1);
+            self.code.ldc(self.pool.string(text));
             call.argument(&Type::Object(STRING.into()));
         }
     }
@@ -259,16 +304,7 @@ impl Context<'_, '_> {
     ) -> Result<Type> {
         if self.classes.concat_mode == ConcatMode::Inline {
             self.start_string(&first)?;
-            let builder = Type::Object(BUILDER.into());
-            for expr in terms {
-                let ty = if expr.branches() {
-                    self.with_saved_operand(&builder, |ctx| ctx.string_operand(expr))?
-                } else {
-                    self.string_operand(expr)?
-                };
-                self.append_string(&ty)?;
-            }
-            return Ok(self.finish_string());
+            return self.append_terms(terms);
         }
         let mut call = ConcatCall::default();
         call.argument(&self.concat_type(&first)?);
@@ -320,10 +356,34 @@ impl Context<'_, '_> {
         Ok(string)
     }
 
+    fn append_terms<'e>(&mut self, terms: impl Iterator<Item = &'e Expr>) -> Result<Type> {
+        let builder = Type::Object(BUILDER.into());
+        for expr in terms {
+            let ty = if expr.branches() {
+                self.with_saved_operand(&builder, |ctx| ctx.string_operand(expr))?
+            } else {
+                self.string_operand(expr)?
+            };
+            self.append_string(&ty)?;
+        }
+        Ok(self.finish_string())
+    }
+
     pub(super) fn add_value(&mut self, left: Type, right: &Expr) -> Result<Type> {
+        self.add_terms(left, right, &mut std::iter::empty())
+    }
+
+    /// Legger `right` til verdien på stakken. Blir det strengkonkatenering, inngår resten av
+    /// kjeden i samme konkatenering, som hos javac.
+    fn add_terms<'e>(
+        &mut self,
+        left: Type,
+        right: &'e Expr,
+        rest: &mut dyn Iterator<Item = &'e Expr>,
+    ) -> Result<Type> {
         let string = Type::Object(STRING.into());
         if left == string || matches!(right, Expr::String(_)) {
-            return self.concat_from_value(left, std::iter::once(right));
+            return self.concat_from_value(left, std::iter::once(right).chain(rest));
         }
         let mut concat = false;
         let (lhs, rhs) = self.binary_operands(left, right, |ctx, lhs, rhs| {
@@ -349,15 +409,14 @@ impl Context<'_, '_> {
             let mut call = ConcatCall::default();
             call.argument(&lhs);
             call.argument(&self.concat_type(&rhs)?);
-            call.emit(self)?;
-            return Ok(string);
+            return self.concat_tail(call, rest);
         }
         if lhs.numeric() {
             let rhs = self.unbox_operand(&rhs)?;
             return self.arithmetic(&lhs, &rhs, 0x60);
         }
         self.append_string(&rhs)?;
-        Ok(self.finish_string())
+        self.append_terms(rest)
     }
 
     fn finish_string(&mut self) -> Type {

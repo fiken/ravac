@@ -440,7 +440,8 @@ impl ClassOutput {
             Self::Encoded(bytes) => Ok(bytes),
             Self::Deferred(mut pool, methods) => {
                 protected::emit(class, classes, &mut pool)?;
-                classfile::encode(class, *pool, methods, classes)
+                encode(class, *pool, methods, classes, None)?
+                    .ok_or_else(|| "class file limit exceeded".into())
             }
         }
     }
@@ -561,6 +562,23 @@ pub fn compile(
             field.offset.map(TypeUseSite::At),
             diagnostics.as_deref_mut(),
         )?;
+    }
+    for field in &class.fields {
+        if let (Some(Literal::String(text)), Some(init)) =
+            (field.constant.get(), class.field_initializer(field))
+        {
+            let offset = match &init.expr {
+                Expr::Binary(.., operator) => Some(*operator),
+                _ => init.offset,
+            };
+            strings::check_string_constant(
+                classes,
+                &mut pool,
+                diagnostics.as_deref_mut(),
+                text,
+                offset,
+            )?;
+        }
     }
     let mut anonymous_init = None;
     let class_start = diagnostics.as_ref().map_or(0, |errors| errors.len());
@@ -707,15 +725,63 @@ pub fn compile(
     if !classes.stop.allows(crate::phases::Phase::Generate, false) {
         return Ok(None);
     }
+    let mut oversized = false;
+    for (method, code) in class.methods.iter().zip(&mut methods) {
+        if let Some(code) = code
+            && code.exceeds_size_limit()?
+        {
+            let Some(errors) = diagnostics.as_deref_mut() else {
+                return Err(format!("{}: code too large", method.name));
+            };
+            let offset = method
+                .source_span
+                .map(|s| s.name)
+                .or_else(|| class.hierarchy_sites.as_ref().map(|s| s.declaration))
+                .unwrap_or_default();
+            errors.push(BodyDiagnostic {
+                offset,
+                kind: BodyError::MethodDeclaration("compiler.err.limit.code".into()),
+            });
+            classes.generate_failed.set(true);
+            oversized = true;
+        }
+    }
+    if oversized || pool.long_string_reported {
+        return Ok(None);
+    }
     if classes.policy.is_some()
         || (classes.target_level < 11 && (class.enclosing.is_some() || !class.nested.is_empty()))
     {
         return Ok(Some(ClassOutput::Deferred(Box::new(pool), methods)));
     }
     protected::emit(class, classes, &mut pool)?;
-    Ok(Some(ClassOutput::Encoded(classfile::encode(
-        class, pool, methods, classes,
-    )?)))
+    Ok(encode(class, pool, methods, classes, diagnostics)?.map(ClassOutput::Encoded))
+}
+
+fn encode(
+    class: &Class,
+    mut pool: Pool,
+    methods: Vec<Option<Code>>,
+    classes: &Classes<'_>,
+    diagnostics: Option<&mut Vec<BodyDiagnostic>>,
+) -> Result<Option<Vec<u8>>> {
+    let err = match classfile::encode(class, &mut pool, methods, classes) {
+        Ok(bytes) => return Ok(Some(bytes)),
+        Err(err) => err,
+    };
+    let Some(limit) = pool.exceeded_limit() else {
+        return Err(err);
+    };
+    match (diagnostics, &class.hierarchy_sites) {
+        (Some(errors), Some(sites)) => {
+            errors.push(BodyDiagnostic {
+                offset: sites.declaration,
+                kind: BodyError::MethodDeclaration(limit.message(true)),
+            });
+            Ok(None)
+        }
+        _ => Err(limit.message(false)),
+    }
 }
 
 #[derive(Clone, Default, PartialEq, Eq)]
@@ -2154,6 +2220,9 @@ impl<'a, 'p> Context<'a, 'p> {
                 }
                 self.code.op(0x57, -1);
             }
+            if let Literal::String(text) = value {
+                self.check_string_constant(text, offset)?;
+            }
             self.code.literal(value, self.pool);
         } else {
             self.emit_field(index, field, false);
@@ -3302,7 +3371,7 @@ impl<'a, 'p> Context<'a, 'p> {
             Expr::ClassLiteral(ty) => {
                 check_type(ty, self.classes)?;
                 let argument = if let Some(name) = ty.class_name() {
-                    self.code.indexed(0x13, self.pool.class(&name), 1);
+                    self.code.ldc(self.pool.class(&name));
                     ty.clone()
                 } else {
                     let wrapper = if *ty == Type::Void {
@@ -3371,7 +3440,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     return Err(format!("invalid cast from {actual:?} to {ty:?}"));
                 }
                 if self.pool.emitting && conversions::unchecked_cast(self.classes, &actual, ty)? {
-                    let from = generics::capture_conversion(self.classes, actual, value);
+                    let from = generics::capture_conversion(self.classes, actual.clone(), value);
                     self.classes
                         .warnings
                         .borrow_mut()
@@ -3381,7 +3450,19 @@ impl<'a, 'p> Context<'a, 'p> {
                         });
                 }
                 self.instruction_annotations(annotations)?;
-                self.code.indexed(0xc0, self.pool.class(&name), 0);
+                // Som javac: ingen checkcast når den statiske typen allerede er en subtype.
+                let (from, to) = (actual.erased(), ty.erased());
+                let redundant = from == to
+                    || match (&from, &to) {
+                        (Type::Array(_), Type::Object(to)) => to == "java/lang/Object",
+                        (Type::Object(from), Type::Object(to)) => {
+                            self.classes.is_subtype(from, to)?
+                        }
+                        _ => false,
+                    };
+                if !redundant {
+                    self.code.indexed(0xc0, self.pool.class(&name), 0);
+                }
                 Ok(ty.clone())
             }
             Expr::EnumNew(args) => self.construct(&self.class.name, args, true, None, None),
@@ -3411,7 +3492,7 @@ impl<'a, 'p> Context<'a, 'p> {
             }
             Expr::String(value) => {
                 let constant = self.pool.string(value);
-                self.code.indexed(0x13, constant, 1);
+                self.code.ldc(constant);
                 Ok(Type::Object("java/lang/String".into()))
             }
             Expr::Super(_) => Err("super requires member access".into()),
@@ -3480,8 +3561,10 @@ impl<'a, 'p> Context<'a, 'p> {
             Expr::Conditional(c, y, n, offsets) => {
                 self.conditional_value(c, y, n, Some(offsets), ConditionalContext::Standalone)
             }
-            Expr::Compound(place, op, rhs, offset) => self.compound(place, *op, rhs, *offset),
-            Expr::Increment(place, up, prefix) => self.increment(place, *up, *prefix),
+            Expr::Compound(place, op, rhs, offset) => {
+                self.compound(place, *op, rhs, *offset, false)
+            }
+            Expr::Increment(place, up, prefix) => self.increment(place, *up, *prefix, false),
             Expr::Assign(lhs, rhs) => self.assignment(lhs, rhs, true),
             Expr::InstanceOf(value, ty, annotations, site) => {
                 self.type_test_operand(value, ty, None, *site)?;
@@ -3530,8 +3613,8 @@ impl<'a, 'p> Context<'a, 'p> {
                     ty
                 })
             }
-            Expr::Binary(lhs, BinaryOp::Add, rhs, _) => self.add(lhs, rhs),
-            Expr::Binary(lhs, op, rhs, offset) => {
+            Expr::Binary(lhs, BinaryOp::Add, rhs, _, operator) => self.add(lhs, rhs, *operator),
+            Expr::Binary(lhs, op, rhs, offset, _) => {
                 let lhs = self.expr(lhs)?;
                 self.binary_value(lhs, *op, rhs, *offset)
             }
@@ -4605,6 +4688,20 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         Ok(())
     }
+    fn finally_block(&mut self, cleanup: &[Statement], end: usize) -> Result<bool> {
+        let falls = self.block(cleanup)?;
+        if !falls && self.pool.emitting {
+            self.classes
+                .warnings
+                .borrow_mut()
+                .push(crate::lint::Warning {
+                    offset: end,
+                    kind: crate::lint::WarningKind::AbruptFinally,
+                });
+        }
+        Ok(falls)
+    }
+
     fn type_probe<'b>(&'b self, pool: &'b mut Pool) -> Context<'a, 'b> {
         let mut probe = Context::new(self.class, self.classes, self.method, pool);
         probe.probing_types = true;
@@ -4832,20 +4929,35 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.emit_yield(expr)?;
                 return Ok(false);
             }
+            // Som javacs Lower: en tom finally-blokk eller tom try-blokk gir ingen handler.
+            Stmt::Finally(body, cleanup, _)
+                if cleanup.is_empty()
+                    && !matches!(
+                        body.as_slice(),
+                        [Statement {
+                            kind: Stmt::Try(..),
+                            ..
+                        }]
+                    ) =>
+            {
+                return self.block(body);
+            }
+            Stmt::Finally(body, cleanup, end)
+                if match body.as_slice() {
+                    [] => true,
+                    [
+                        Statement {
+                            kind: Stmt::Try(inner, _),
+                            ..
+                        },
+                    ] => inner.is_empty(),
+                    _ => false,
+                } =>
+            {
+                return self.finally_block(cleanup, *end);
+            }
             Stmt::Finally(body, cleanup, end) => {
-                return self.try_finally(body, |ctx| {
-                    let falls = ctx.block(cleanup)?;
-                    if !falls && ctx.pool.emitting {
-                        ctx.classes
-                            .warnings
-                            .borrow_mut()
-                            .push(crate::lint::Warning {
-                                offset: *end,
-                                kind: crate::lint::WarningKind::AbruptFinally,
-                            });
-                    }
-                    Ok(falls)
-                });
+                return self.try_finally(body, |ctx| ctx.finally_block(cleanup, *end));
             }
             Stmt::Synchronized(monitor, body) => return self.synchronized_block(monitor, body),
             Stmt::Try(body, catches) => return self.try_catch(body, catches),
@@ -5035,7 +5147,15 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.branch_to(target, self.finals.clone())?;
                 return Ok(false);
             }
-            Stmt::Eval(expr) => match self.invocation_expr(expr, CallContext::Discard)?.width() {
+            Stmt::Eval(expr) => match match expr {
+                Expr::Increment(place, up, prefix) => self.increment(place, *up, *prefix, true)?,
+                Expr::Compound(place, op, rhs, offset) => {
+                    self.compound(place, *op, rhs, *offset, true)?
+                }
+                _ => self.invocation_expr(expr, CallContext::Discard)?,
+            }
+            .width()
+            {
                 1 => self.code.op(0x57, -1),
                 2 => self.code.op(0x58, -2),
                 _ => {}

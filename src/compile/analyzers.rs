@@ -99,7 +99,7 @@ fn visit(expr: &mut Expr, f: &mut dyn FnMut(&mut Expr)) {
         | Expr::And(a, b, _)
         | Expr::Or(a, b, _)
         | Expr::Compare(a, _, b, _)
-        | Expr::Binary(a, _, b, _) => {
+        | Expr::Binary(a, _, b, ..) => {
             visit(a, f);
             visit(b, f);
         }

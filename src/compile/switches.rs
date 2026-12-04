@@ -280,7 +280,7 @@ impl Context<'_, '_> {
                 self.code.jump(0x9f, -2)
             }
             Key::Text(s) => {
-                self.code.indexed(0x13, self.pool.string(s), 1);
+                self.code.ldc(self.pool.string(s));
                 self.code.op(0x5f, 0);
                 let equals =
                     self.pool

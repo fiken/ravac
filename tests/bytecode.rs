@@ -1,0 +1,240 @@
+//! Bytekodeform som skal være lik javacs, metode for metode.
+mod common;
+
+use common::{Workspace, execute, jdk, ravac, success};
+use std::{fs, path::Path};
+
+/// `javap -c -p` per metode, med konstantpoolindekser fjernet.
+fn methods(classes: &Path, class: &str) -> Vec<(String, String)> {
+    let output = success(
+        jdk("javap")
+            .args(["-c", "-p", "-cp"])
+            .arg(classes)
+            .arg(class),
+    );
+    let text = String::from_utf8(output.stdout).unwrap();
+    let mut methods = Vec::new();
+    for block in text.split("\n\n") {
+        let mut lines = block.lines().map(str::trim).filter(|line| !line.is_empty());
+        let Some(header) = lines.find(|line| line.ends_with(';') && line.contains('(')) else {
+            continue;
+        };
+        let body = lines
+            .map(|line| {
+                line.split_whitespace()
+                    .filter(|word| !word.starts_with('#'))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        methods.push((header.to_string(), body));
+    }
+    methods
+}
+
+/// Kompilerer `demo.Main` med begge og krever lik bytekode i de navngitte metodene.
+fn compare_methods(name: &str, source: &str, names: &[&str]) {
+    let workspace = Workspace::new(name);
+    let file = workspace.0.join("Main.java");
+    fs::write(&file, source).unwrap();
+    let (ours, reference) = (workspace.0.join("ours"), workspace.0.join("reference"));
+    success(
+        jdk("javac")
+            .args(["--release", "21", "-d"])
+            .arg(&reference)
+            .arg(&file),
+    );
+    success(ravac().arg("-d").arg(&ours).arg(&file));
+    assert_eq!(execute(&ours).stdout, execute(&reference).stdout);
+    let (ours, reference) = (
+        methods(&ours, "demo.Main"),
+        methods(&reference, "demo.Main"),
+    );
+    for name in names {
+        let find = |methods: &[(String, String)]| {
+            methods
+                .iter()
+                .find(|(header, _)| header.contains(&format!(" {name}(")))
+                .unwrap_or_else(|| panic!("mangler {name}"))
+                .clone()
+        };
+        assert_eq!(find(&ours), find(&reference), "{name}");
+    }
+}
+
+#[test]
+fn locals_constants_and_increments_use_javacs_short_forms() {
+    compare_methods(
+        "bytecode-locals",
+        r#"
+package demo;
+
+public class Main {
+    static int sum(int a, long b, double c, Object d, int e) {
+        int i = e;
+        i++;
+        ++i;
+        i += 100;
+        i -= 7;
+        i += 40000;
+        int j = i++ + --i;
+        byte small = 1;
+        small += 2;
+        return i + j + small + (int) b + (int) c + d.hashCode();
+    }
+
+    static int narrow(byte b, short s, char c, int i) {
+        b++;
+        ++s;
+        c--;
+        b += 5;
+        s -= 7;
+        c += 1;
+        int x = b++ + ++s + c-- + (b += 3) + (s -= 1);
+        i -= -32768;
+        i += Integer.MIN_VALUE;
+        i += -40000;
+        i += 'b';
+        return x + (i += 70000) + i++ + --i;
+    }
+
+    static String text() {
+        return "x" + 1.5f + 123456;
+    }
+
+    public static void main(String[] args) {
+        System.out.println(sum(1, 2, 3, "d", 5));
+        System.out.println(narrow((byte) 1, (short) 2, 'a', 3));
+        System.out.println(text());
+    }
+}
+"#,
+        &["sum", "narrow", "text"],
+    );
+}
+
+#[test]
+fn many_locals_use_wide_loads_stores_and_increments() {
+    let declarations: String = (0..300).map(|i| format!("int v{i} = {i};\n")).collect();
+    let source = format!(
+        r#"
+package demo;
+
+public class Main {{
+    static int wide() {{
+        {declarations}
+        v299++;
+        v299 += 1000;
+        return v0 + v299;
+    }}
+
+    public static void main(String[] args) {{
+        System.out.println(wide());
+    }}
+}}
+"#
+    );
+    compare_methods("bytecode-wide", &source, &["wide"]);
+}
+
+#[test]
+fn empty_finally_and_redundant_casts_emit_no_extra_code() {
+    compare_methods(
+        "bytecode-finally-cast",
+        r#"
+package demo;
+
+import java.util.List;
+
+public class Main {
+    static int empty(int x) {
+        try {
+            x++;
+        } finally {
+        }
+        try {
+        } finally {
+            x++;
+        }
+        return x;
+    }
+
+    static Object cast(String s, List<String> list) {
+        Object o = (Object) (CharSequence) s;
+        Object[] array = (Object[]) new String[] {s};
+        return (Object) array.length + list.get(0) + o;
+    }
+
+    public static void main(String[] args) {
+        System.out.println(empty(1));
+        System.out.println(cast("a", List.of("b")));
+    }
+}
+"#,
+        &["empty", "cast"],
+    );
+}
+
+#[test]
+fn lambda_methods_are_named_after_their_enclosing_method() {
+    let workspace = Workspace::new("bytecode-lambdas");
+    let file = workspace.0.join("Main.java");
+    fs::write(
+        &file,
+        r#"
+package demo;
+
+import java.util.function.IntFunction;
+import java.util.function.Supplier;
+
+public class Main {
+    static String run() {
+        Runnable r = () -> {};
+        r.run();
+        Supplier<Supplier<String>> nested = () -> () -> "nested";
+        try {
+            return field.get() + nested.get().get();
+        } finally {
+            Supplier<String> s = () -> "finally";
+            s.get();
+        }
+    }
+
+    public static void main(String[] args) {
+        System.out.println(run() + new Main().instance.get() + new Main(1).arrays.apply(2).length);
+    }
+
+    Main() {}
+
+    Main(int ignored) {}
+
+    Supplier<String> instance = () -> "new";
+    IntFunction<String[]> arrays = String[]::new;
+    static Supplier<String> field = () -> "static";
+}
+"#,
+    )
+    .unwrap();
+    let lambdas = |classes: &Path| {
+        let mut names: Vec<_> = methods(classes, "demo.Main")
+            .into_iter()
+            .filter_map(|(header, _)| {
+                let name = header.split('(').next()?.rsplit(' ').next()?.to_string();
+                name.starts_with("lambda$").then_some(name)
+            })
+            .collect();
+        names.sort();
+        names
+    };
+    let (ours, reference) = (workspace.0.join("ours"), workspace.0.join("reference"));
+    success(
+        jdk("javac")
+            .args(["--release", "21", "-d"])
+            .arg(&reference)
+            .arg(&file),
+    );
+    success(ravac().arg("-d").arg(&ours).arg(&file));
+    assert_eq!(execute(&ours).stdout, execute(&reference).stdout);
+    assert_eq!(lambdas(&ours), lambdas(&reference));
+}

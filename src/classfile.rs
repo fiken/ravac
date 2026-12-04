@@ -9,6 +9,29 @@ use std::collections::{BTreeMap, HashMap};
 
 use crate::syntax::{Class, Literal, Result, Type};
 
+pub(crate) const MAX_CODE: usize = 65535;
+/// Lengste strengkonstant javac godtar, målt i UTF-16-enheter.
+pub const MAX_STRING_LENGTH: usize = 65535;
+
+/// Klassefilgrensen en mislykket koding brøt, med javacs diagnosenøkkel.
+pub enum Limit {
+    Pool,
+    Utf8(String),
+}
+
+impl Limit {
+    pub fn message(&self, raw: bool) -> String {
+        match (self, raw) {
+            (Self::Pool, true) => "compiler.err.limit.pool".into(),
+            (Self::Pool, false) => "too many constants".into(),
+            (Self::Utf8(prefix), true) => format!("compiler.err.limit.string.overflow: {prefix}"),
+            (Self::Utf8(prefix), false) => format!(
+                "UTF8 representation for string \"{prefix}...\" is too long for the constant pool"
+            ),
+        }
+    }
+}
+
 fn u2(out: &mut Vec<u8>, value: u16) {
     out.extend(value.to_be_bytes());
 }
@@ -52,6 +75,8 @@ pub struct Pool {
     lambda_count: usize,
     bridge_annotations: HashMap<(String, String), (u16, Vec<u8>)>,
     synthetic_methods: Vec<(crate::syntax::Method, Option<Code>)>,
+    synthetic_bodies: HashMap<(usize, String), u16>,
+    pub long_string_reported: bool,
     bootstraps: indexmap::IndexSet<(u16, Vec<u16>)>,
     indices: HashMap<Constant, u16>,
 }
@@ -63,14 +88,38 @@ impl Pool {
             ..Self::default()
         }
     }
-    pub fn lambda_name(&mut self, class: &Class) -> String {
+    pub fn lambda_name(&mut self, class: &Class, enclosing: &str) -> String {
+        let enclosing = match enclosing {
+            "<clinit>" => "static",
+            "<init>" => "new",
+            name => name,
+        };
         loop {
-            let name = format!("lambda${}", self.lambda_count);
+            let name = format!("lambda${enclosing}${}", self.lambda_count);
             self.lambda_count += 1;
             if !class.methods.iter().any(|m| m.name == name) {
                 return name;
             }
         }
+    }
+    pub fn synthetic_body(&mut self, key: usize, descriptor: &str) -> Option<u16> {
+        self.synthetic_bodies
+            .get(&(key, descriptor.to_owned()))
+            .copied()
+    }
+    pub fn remember_synthetic_body(&mut self, key: usize, descriptor: String, member: u16) {
+        self.synthetic_bodies.insert((key, descriptor), member);
+    }
+    pub fn exceeded_limit(&self) -> Option<Limit> {
+        if self.items.len() >= usize::from(u16::MAX) {
+            return Some(Limit::Pool);
+        }
+        self.items.iter().find_map(|item| match item {
+            Constant::Utf8(s) if cesu8::to_java_cesu8(s).len() > usize::from(u16::MAX) => {
+                Some(Limit::Utf8(s.chars().take(20).collect()))
+            }
+            _ => None,
+        })
     }
     pub fn add_synthetic(&mut self, method: crate::syntax::Method, code: Code) {
         self.synthetic_methods.push((method, Some(code)));
@@ -347,6 +396,28 @@ impl Code {
         debug_assert!(self.depth >= 0);
         self.max_stack = self.depth.max(self.max_stack);
     }
+    pub fn ldc(&mut self, index: u16) {
+        if let Ok(index) = u8::try_from(index) {
+            self.op(0x12, 1);
+            self.bytes.push(index);
+        } else {
+            self.indexed(0x13, index, 1);
+        }
+    }
+    /// Fjerner død kode og forkorter hopp. Gir `false` når koden fortsatt er for stor.
+    fn compact(&mut self) -> Result<bool> {
+        if !self.folded.is_empty() || !self.blanks.scopes.is_empty() {
+            if !self.compact_branches()? {
+                return Ok(false);
+            }
+            self.folded.clear();
+            self.blanks = Default::default();
+        }
+        Ok(self.bytes.len() <= MAX_CODE)
+    }
+    pub fn exceeds_size_limit(&mut self) -> Result<bool> {
+        Ok(self.bytes.len() > MAX_CODE && !self.compact()?)
+    }
     pub fn indexed(&mut self, opcode: u8, index: u16, delta: i32) {
         self.op(opcode, delta);
         u2(&mut self.bytes, index);
@@ -450,12 +521,42 @@ impl Code {
         Ok(())
     }
     pub fn local(&mut self, opcode: u8, slot: usize, delta: i32) -> Result<()> {
-        if slot > u8::MAX as usize {
-            return Err("more than 256 local slots are unsupported".into());
+        let wide = u16::try_from(slot).map_err(|_| "too many local variables")?;
+        let short = match opcode {
+            0x15..=0x19 => Some(0x1a + (opcode - 0x15) * 4),
+            0x36..=0x3a => Some(0x3b + (opcode - 0x36) * 4),
+            _ => None,
+        };
+        match (short, u8::try_from(slot)) {
+            (Some(base), Ok(slot @ 0..=3)) => self.op(base + slot, delta),
+            (_, Ok(slot)) => {
+                self.op(opcode, delta);
+                self.bytes.push(slot);
+            }
+            (_, Err(_)) => {
+                self.bytes.push(0xc4);
+                self.op(opcode, delta);
+                u2(&mut self.bytes, wide);
+            }
         }
-        self.op(opcode, delta);
-        self.bytes.push(slot as u8);
         self.max_locals = self.max_locals.max(slot + delta.unsigned_abs() as usize);
+        Ok(())
+    }
+    pub fn iinc(&mut self, slot: usize, delta: i16) -> Result<()> {
+        let wide = u16::try_from(slot).map_err(|_| "too many local variables")?;
+        match (u8::try_from(slot), i8::try_from(delta)) {
+            (Ok(slot), Ok(delta)) => {
+                self.op(0x84, 0);
+                self.bytes.extend([slot, delta as u8]);
+            }
+            _ => {
+                self.bytes.push(0xc4);
+                self.op(0x84, 0);
+                u2(&mut self.bytes, wide);
+                self.bytes.extend(delta.to_be_bytes());
+            }
+        }
+        self.max_locals = self.max_locals.max(slot + 1);
         Ok(())
     }
     pub fn literal(&mut self, value: &Literal, pool: &mut Pool) {
@@ -464,11 +565,11 @@ impl Code {
             Literal::Double(bits) => self.double(f64::from_bits(*bits), pool),
             Literal::Long(n) => self.long(*n, pool),
             Literal::Int(n) => self.integer(*n, pool),
-            Literal::String(s) => self.indexed(0x13, pool.string(s), 1),
+            Literal::String(s) => self.ldc(pool.string(s)),
         }
     }
     pub fn float(&mut self, value: f32, pool: &mut Pool) {
-        self.indexed(0x13, pool.add(Constant::Float(value.to_bits())), 1);
+        self.ldc(pool.add(Constant::Float(value.to_bits())));
     }
     pub fn double(&mut self, value: f64, pool: &mut Pool) {
         self.indexed(0x14, pool.add(Constant::Double(value.to_bits())), 2);
@@ -516,7 +617,7 @@ impl Code {
                 self.bytes.push(value as u8);
             }
             -32768..=32767 => self.indexed(0x11, value as u16, 1),
-            _ => self.indexed(0x13, pool.int(value), 1),
+            _ => self.ldc(pool.int(value)),
         }
     }
     pub fn jump(&mut self, opcode: u8, delta: i32) -> usize {
@@ -592,13 +693,11 @@ impl Code {
         self.max_stack = self.max_stack.max(1);
     }
     fn attribute(mut self, pool: &mut Pool) -> Result<Vec<u8>> {
-        if !self.folded.is_empty() || !self.blanks.scopes.is_empty() {
-            self.compact_branches()?;
-        }
+        self.compact()?;
         if !self.distant_jumps.is_empty() {
             return Err("branch exceeds signed 16-bit offset".into());
         }
-        if self.bytes.len() > 65535 {
+        if self.bytes.len() > MAX_CODE {
             return Err("method exceeds JVM code size limit".into());
         }
         debug_assert_eq!(self.depth, 0);
@@ -721,7 +820,7 @@ fn signature(data: &mut Vec<u8>, pool: &mut Pool, sig: String, descriptor: &str)
 
 pub fn encode(
     class: &Class,
-    mut pool: Pool,
+    pool: &mut Pool,
     methods: Vec<Option<Code>>,
     classes: &Classes<'_>,
 ) -> Result<Vec<u8>> {
@@ -776,14 +875,14 @@ pub fn encode(
         let (n, mut data) = annotations::encode(
             &field.annotations,
             annotations::Site::Field(&field.ty),
-            &mut pool,
+            pool,
             AnnotationScope::new(class, field.flags),
             classes,
         )?;
-        let n = n + deprecated_attribute(&mut data, &mut pool, field.deprecated)?;
+        let n = n + deprecated_attribute(&mut data, pool, field.deprecated)?;
         let n = n + signature(
             &mut data,
-            &mut pool,
+            pool,
             field.ty.signature(),
             &field.ty.descriptor(),
         )?;
@@ -855,12 +954,12 @@ pub fn encode(
             annotations::encode(
                 &method.annotations,
                 annotations::Site::Method(method),
-                &mut pool,
+                pool,
                 AnnotationScope::new(class, method.flags),
                 classes,
             )?
         };
-        let mut n = n + deprecated_attribute(&mut data, &mut pool, method.deprecated)?;
+        let mut n = n + deprecated_attribute(&mut data, pool, method.deprecated)?;
         if let Some(element) = class
             .definition
             .as_ref()
@@ -871,7 +970,7 @@ pub fn encode(
             annotations::encode_value(
                 value,
                 &element.descriptor,
-                &mut pool,
+                pool,
                 AnnotationScope::new(class, crate::syntax::STATIC),
                 classes,
                 &mut bytes,
@@ -889,7 +988,7 @@ pub fn encode(
             } else {
                 method.descriptor()
             };
-            n += signature(&mut data, &mut pool, sig, &descriptor)?;
+            n += signature(&mut data, pool, sig, &descriptor)?;
         }
         let canonical = method.name == "<init>"
             && class.components.as_ref().is_some_and(|components| {
@@ -963,7 +1062,7 @@ pub fn encode(
                 code.close_locals(0);
                 code.parameter_ranges(class, method);
             }
-            attribute(&mut body, pool.utf("Code"), code.attribute(&mut pool)?)?;
+            attribute(&mut body, pool.utf("Code"), code.attribute(pool)?)?;
         }
         if !method.exceptions.is_empty() {
             let mut list = vec![];
@@ -981,11 +1080,11 @@ pub fn encode(
     let (mut n, mut data) = annotations::encode(
         &class.annotations,
         annotations::Site::Class,
-        &mut pool,
+        pool,
         header_scope,
         classes,
     )?;
-    n += deprecated_attribute(&mut data, &mut pool, class.deprecated)?;
+    n += deprecated_attribute(&mut data, pool, class.deprecated)?;
     if let Some(file) = class.source.as_ref().and_then(|s| s.file.as_ref()) {
         let index = pool.utf(file);
         attribute(
@@ -1036,11 +1135,11 @@ pub fn encode(
             let (n, mut attributes) = annotations::encode(
                 &component.annotations,
                 annotations::Site::Component(ty),
-                &mut pool,
+                pool,
                 AnnotationScope::new(class, crate::syntax::STATIC),
                 classes,
             )?;
-            let size = n + signature(&mut attributes, &mut pool, ty.signature(), &ty.descriptor())?;
+            let size = n + signature(&mut attributes, pool, ty.signature(), &ty.descriptor())?;
             u2(&mut record, size);
             record.extend(attributes);
         }
