@@ -32,22 +32,8 @@ Bruk `-parameters` når rammeverk leser parameternavn via refleksjon.
 
 Ved eksplisitt annotasjonsbehandling starter ravac en JVM fra `JAVA_HOME` eller `PATH`. Prosessorene bruker JDK-ens JSR 269-implementasjon og språkmodell. Ravac kompilerer deretter de opprinnelige og genererte Java-kildene. `-proc:only` avslutter etter prosessorrundene. Ved vanlige bygg og med `-proc:none` kjører hele kompileringen i Rust.
 
-## Språkstøtte
-
-- Klasser i samme pakke, instansfelt, konstruktører med implisitt `super()`, eksplisitt `super(...)` eller delegering med `this(...)`, statiske metoder og instansmetoder.
-- `int`, `long`, `boolean`, referanser til innsendte klasser, `void` og `String`/`String[]` i eksempelvis `main`.
-- Initialiserte lokale variabler, tilordning, heltallsaritmetikk, `return` og `if`/`else` med heltallssammenligning.
-- Standardbibliotekkallet `System.out.println` støtter heltall, boolske verdier og strenger. Enkelttypeimporter, pakkeimporter, statiske felt og overlasting med referansetyper og varargs støttes. Underklasser kan lese arvede felt, overstyre metoder og deklarere kontrollerte unntak. Parameteriserte felt og metoder beholder JVM-signaturene sine. Kompilatoren støtter også målstyrt `new ArrayList<>()` i typede listefelt.
-
-ravac støtter abstrakte metoder, grensesnitt med abstrakte metoder, `implements`, `super.metode(...)`, enum-konstanter og klassekonstanter. Statiske initialiseringsblokker og konstantfelt støttes. Metodekropper kan bruke strengkonkatenering, kortsluttende betingelser, `switch` over enumverdier, `while`, `for` over arrayer og `try` med én eller flere `catch`-blokker.
-
 ## Verifisering
 
 Kjør `cargo test` med JDK 21 eller nyere på `PATH`, eller sett `JAVA_HOME`. Integrasjonstesten sammenligner standardutdata med `javac --release 21`, kjører begge programmene med `java -Xverify:all` og prøver begge rekkefølger på kildefilene.
 
-## Delmål
-
-1. Kompiler en uendret produksjonsklasse fra den låste commons-asic-revisjonen og kjør den sammen med de eksisterende testene.
-2. Les klassesignaturer fra JDK og modulens classpath. Bygg de genererte JAXB-typene med korrekte annotasjoner og generiske signaturer.
-3. Bygg alle produksjonsklassene fra kilde med ravac og kjør hele commons-asic-testsuiten på en ren byggemappe.
-5. Mål rene og inkrementelle bygg mot referansen, profiler flaskehalsene og verifiser resultat og tester etter hver optimalisering.
+Oppbygningen av kompilatoren er beskrevet i [ARCHITECTURE.md](ARCHITECTURE.md).

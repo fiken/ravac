@@ -55,6 +55,7 @@ def outcomes(results, log):
     counts = Counter()
     reasons = Counter()
     invoked = Counter()
+    passed = []
     with log.open() as calls:
         native_tests = {call["test"] for line in calls if (call := json.loads(line))["event"] == "start"}
     for line in results.read_text().splitlines():
@@ -64,10 +65,12 @@ def outcomes(results, log):
         if reason.startswith("Program `") and " timed out (timeout set to " in reason:
             reason = "Program timed out"
         counts[state] += 1
+        if state == "Passed":
+            passed.append(name)
         if name in native_tests:
             invoked[state] += 1
         reasons[reason.split(":")[0]] += 1
-    return counts, reasons, invoked
+    return counts, reasons, invoked, sorted(passed)
 
 
 def run(args):
@@ -107,7 +110,7 @@ def run(args):
         jtreg.wait()
     results = work / "report/text/summary.txt"
     if results.is_file():
-        counts, reasons, invoked = outcomes(results, work / "calls.jsonl")
+        counts, reasons, invoked, passed = outcomes(results, work / "calls.jsonl")
         summary = {
             "openjdk_revision": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=suite, text=True).strip(),
             "ravac_sha256": hashlib.sha256(args.ravac.read_bytes()).hexdigest(),
@@ -116,6 +119,7 @@ def run(args):
             "with_ravac_call": invoked, "run_ignored": args.run_ignored,
         }
         (work / "summary.json").write_text(json.dumps(summary, indent=2, sort_keys=True) + "\n")
+        (work / "passed.txt").write_text("".join(name + "\n" for name in passed))
     return code
 
 

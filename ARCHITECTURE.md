@@ -1,0 +1,50 @@
+# Arkitektur
+
+Ravac er ett Rust-crate som leser Java-kilder og skriver klassefiler. Dette notatet beskriver flyten slik den er i dag, hva som er kjente svakheter, og hvilken struktur koden skal flyttes mot.
+
+## Flyt i dag
+
+1. **Flagg og oppsett** (`main.rs`, `versions.rs`, `phases.rs`). `run` tolker kommandolinjen og bygger `classpath::Libraries` for JDK-en og classpath.
+2. **Lesing og tokenisering** (`encoding.rs`, `syntax/unicode.rs`, `syntax.rs`). Kildefilene dekodes og tokeniseres, parallelt fra 64 filer. Et token er `(offset, &str)`.
+3. **Parsing** (`syntax.rs`, `syntax/`). `Parser` bygger `Class`, `Method`, `Stmt` og `Expr`. Parseren slår opp typenavn underveis via `Lookup` og `Imports`, og senker enum, record og lokale klasser til syntetiske medlemmer og setninger.
+4. **Klassetabell** (`classpath.rs`, `classpath/`). `Classes` samler kildeklassene og laster klassefiler lat fra kataloger, JAR-er, `jmods` og `ct.sym`. Kildeklasser og innleste klasser deler typen `syntax::Class`.
+5. **Kompilering av klasser** (`compile.rs`, `compile/`). `compile::compile` tar én klasse om gangen. `Context` typesjekker, gjør flytanalyse og skriver bytekode til `classfile::Code` i samme gjennomgang. Lambdaer og overlastvalg avgjøres ved spekulativ kompilering (`compile/probes.rs`). Generisk inferens ligger i `compile/generics.rs`.
+6. **Koding og skriving** (`classfile.rs`, `classfile/`, `output.rs`). Konstantpool, stack map-rammer og attributter kodes. Klassefilene skrives til midlertidige filer og publiseres samlet.
+
+Ved siden av hovedflyten:
+
+- `diagnostics.rs` formaterer javac-kompatible meldinger. `lint.rs` og `lint/` håndterer `-Xlint`-kategorier.
+- `processing.rs` starter en JVM for annotasjonsprosessorer og kompilerer deretter de genererte kildene.
+- `phases/schedule.rs` gjenskaper javacs faserekkefølge for `--should-stop` og kompileringspolicy.
+- `annotation.rs`, `constant.rs` og `signature.rs` er delt mellom parser, klassetabell og kodegenerering.
+
+## Invarianter
+
+- Utdata skal være byteidentisk med javac der det lar seg gjøre, og alltid passere `java -Xverify:all`.
+- Feilmeldinger følger rekkefølgen på kildefilene i argumentlisten, også når lesingen er parallell.
+
+## Kjente svakheter
+
+- Typesjekk, flytanalyse og kodegenerering er ikke adskilte pass. Et uttrykk kan ikke typesjekkes uten å generere kode.
+- Navn og typer er eide strenger (`Type::Object(String)`). Det finnes ingen internering.
+- `Class` og `Classes` bruker `Rc` og `RefCell`, så metodekropper kompileres på én tråd.
+- Feil er `Result<T, String>` med en egen kanal for posisjonerte diagnoser (`BodyDiagnostic`).
+- Flere funksjoner er svært lange: `Parser::members`, `compile_sources`, `Parser::expression`, `Context::statement`.
+
+## Målbilde
+
+Rekkefølgen under er valgt slik at hvert steg gjør det neste mindre.
+
+1. Mekanisk oppdeling: lexer, tre, typer og parser i egne moduler, flaggmodul og driver ut av `main.rs`.
+2. Én diagnostikktype med nøkkel, posisjon og argumenter.
+3. Internerte symboler og typer. Egne typer for kildeklasser og innleste klasser bak et felles oppslag.
+4. Ren parser uten navneoppslag. Navneløsning og senking som egne steg.
+5. Typesjekk, flytanalyse og kodegenerering som egne pass over et typet tre.
+6. Trådsikker klassetabell og parallell kompilering av metodekropper.
+
+## Tester og målinger
+
+- `tests/` har integrasjonstester som sammenligner med javac på JVM-en. Nye tester legges i egne filer per tema og bruker `tests/common/mod.rs`.
+- `bench/openjdk_jtreg.py` kjører OpenJDKs javac-tester. `bench/openjdk-21-passed.txt` lister testene som består, slik at `git diff` viser regresjoner. Den oppdateres bare på `main`.
+- `bench/README.md` beskriver ytelsesmålingene. `cargo build --profile profiling` gir et release-bygg med symboler.
+- `tools/` har versjonerte hjelpeskript. Nedlastinger og kjøringer hører hjemme i `work/`, som er ignorert av Git, ikke i `target/`.
