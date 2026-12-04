@@ -89,6 +89,31 @@ class Main {
 }
 
 #[test]
+fn diamond_recovers_from_speculative_bound_failures() {
+    let output = compare_program(
+        "diamond-speculative-bound",
+        r#"package demo;
+        import java.util.*;
+        import java.util.function.Function;
+        public class Main {
+            record Box<T extends Comparable<T>>(String value) {}
+            record Entry<T>(Class<T> key, Function<String, Collection<T>> lookup) {}
+            static Entry<?> entry(String s) {
+                return new Entry<>(String.class, x -> {
+                    String value = s;
+                    return value == null ? new ArrayList<>() : List.of(value);
+                });
+            }
+            public static void main(String[] args) {
+                Box<?> box = new Box<>("ok");
+                System.out.println(box.value() + entry("value").lookup().apply("").size());
+            }
+        }"#,
+    );
+    assert_eq!(output, b"ok1\n");
+}
+
+#[test]
 fn anonymous_diamond_with_wildcard_target_infers_from_arguments() {
     let output = compare_program(
         "diamond-anonymous-arguments",
