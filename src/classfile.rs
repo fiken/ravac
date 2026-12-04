@@ -500,7 +500,7 @@ impl Code {
             .zip(expression.type_annotations)
         {
             for mut annotation in batch {
-                if !matches!(annotation[0], 0x43 | 0x44 | 0x47 | 0x49) {
+                if !matches!(annotation[0], 0x43..=0x4b) {
                     return Err("unsupported local scope inside call argument".into());
                 }
                 let relative = u16::from_be_bytes([annotation[1], annotation[2]]);
@@ -1064,7 +1064,10 @@ fn signature_classes(sig: &str, out: &mut Vec<String>) {
 fn signature_type(b: &[u8], i: usize, out: &mut Vec<String>) -> usize {
     match b.get(i) {
         Some(b'[' | b'+' | b'-') => signature_type(b, i + 1, out),
-        Some(b'T') => b[i..].iter().position(|&c| c == b';').map_or(b.len(), |p| i + p + 1),
+        Some(b'T') => b[i..]
+            .iter()
+            .position(|&c| c == b';')
+            .map_or(b.len(), |p| i + p + 1),
         Some(b'L') => {
             let mut i = i + 1;
             let mut name = String::new();

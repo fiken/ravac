@@ -89,31 +89,34 @@ fn type_location(position: &TypeUse, site: Site<'_>) -> Result<Vec<u8>> {
             let [hi, lo] = index.to_be_bytes();
             vec![tag, hi, lo]
         }
-        TypeTarget::New | TypeTarget::InstanceOf => {
+        TypeTarget::New
+        | TypeTarget::InstanceOf
+        | TypeTarget::Reference { .. }
+        | TypeTarget::Invocation(_)
+        | TypeTarget::ConstructorInvocation(_)
+        | TypeTarget::ReferenceArgument { .. }
+        | TypeTarget::Cast(_) => {
             let Site::Instruction(offset) = site else {
                 return Err("missing instruction offset".into());
             };
             let [hi, lo] = offset.to_be_bytes();
-            vec![
-                if position.target == TypeTarget::New {
-                    0x44
-                } else {
-                    0x43
-                },
-                hi,
-                lo,
-            ]
-        }
-        TypeTarget::Invocation(_) | TypeTarget::Cast(_) => {
-            let Site::Instruction(offset) = site else {
-                return Err("missing instruction offset".into());
-            };
-            let [hi, lo] = offset.to_be_bytes();
-            match position.target {
-                TypeTarget::Invocation(index) => vec![0x49, hi, lo, index],
-                TypeTarget::Cast(index) => vec![0x47, hi, lo, index],
+            let (tag, index) = match position.target {
+                TypeTarget::InstanceOf => (0x43, None),
+                TypeTarget::New => (0x44, None),
+                TypeTarget::Reference { constructor } => {
+                    (if constructor { 0x45 } else { 0x46 }, None)
+                }
+                TypeTarget::Cast(index) => (0x47, Some(index)),
+                TypeTarget::ConstructorInvocation(index) => (0x48, Some(index)),
+                TypeTarget::Invocation(index) => (0x49, Some(index)),
+                TypeTarget::ReferenceArgument { constructor, index } => {
+                    (if constructor { 0x4a } else { 0x4b }, Some(index))
+                }
                 _ => unreachable!(),
-            }
+            };
+            let mut location = vec![tag, hi, lo];
+            location.extend(index);
+            location
         }
         TypeTarget::Parameter { method, index } => vec![u8::from(method), index],
         TypeTarget::Bound {
@@ -318,11 +321,21 @@ impl super::Code {
         scope: AnnotationScope<'_>,
         classes: &Classes<'_>,
     ) -> Result<()> {
+        self.annotate_instruction_at(self.position(), annotations, pool, scope, classes)
+    }
+    /// Som [`Self::annotate_instruction`], for uttrykket som startet ved `position`.
+    pub fn annotate_instruction_at(
+        &mut self,
+        position: usize,
+        annotations: &[Annotation],
+        pool: &mut Pool,
+        scope: AnnotationScope<'_>,
+        classes: &Classes<'_>,
+    ) -> Result<()> {
         if annotations.is_empty() {
             return Ok(());
         }
-        let offset =
-            u16::try_from(self.position()).map_err(|_| "instruction exceeds JVM code limit")?;
+        let offset = u16::try_from(position).map_err(|_| "instruction exceeds JVM code limit")?;
         self.annotate_code(annotations, Site::Instruction(offset), pool, scope, classes)
     }
     pub fn annotate_catch(

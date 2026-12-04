@@ -326,6 +326,16 @@ pub enum TypeTarget {
     },
     Throws(u16),
     Invocation(u8),
+    ConstructorInvocation(u8),
+    /// Typen foran `::`.
+    Reference {
+        constructor: bool,
+    },
+    /// Eksplisitt typeargument etter `::`.
+    ReferenceArgument {
+        constructor: bool,
+        index: u8,
+    },
     Receiver,
     /// Komponentindeks i et krysningskast.
     Cast(u8),

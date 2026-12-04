@@ -1,6 +1,6 @@
 mod common;
 
-use common::{Workspace, compare_program, ravac};
+use common::{Workspace, compare_diagnostics, compare_program, ravac};
 use std::fs;
 
 #[test]
@@ -60,4 +60,25 @@ fn abstract_method_left_open_by_a_generic_superclass_is_still_required() {
     assert!(!output.status.success());
     let message = String::from_utf8_lossy(&output.stderr);
     assert!(message.contains("must implement"), "{message}");
+}
+
+#[test]
+fn missing_methods_are_printed_as_members_of_the_class() {
+    let source = r#"
+class C implements Comparable<String> { }
+abstract class B<X> { abstract void m(X x, java.util.List<X> l); }
+class D extends B<Integer> { }
+class E extends B { }
+interface Sup<X> { boolean m(X x); }
+interface Sub<X> extends Sup<String> { boolean m(String s); }
+class F implements Sub { public boolean m(String o) { return true; } }
+class G<T> extends B<T> { }
+abstract class N<X> { abstract <Y extends X> Y n(Y y, X[] x); }
+abstract class Mid<T> extends N<java.util.List<T>> { }
+class E1 extends Mid<String> { }
+class E2 extends Mid { }
+interface GI<X> { <Z> void q(Z z, X x); }
+class E7 implements GI<String> { }
+"#;
+    compare_diagnostics("missing-member-methods", &[("C.java", source)], &[]);
 }

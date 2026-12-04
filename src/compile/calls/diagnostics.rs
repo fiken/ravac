@@ -81,7 +81,9 @@ impl Context<'_, '_> {
             .map(|(i, expr)| {
                 let offset = match expr {
                     Expr::Lambda(lambda) => Some(lambda.offset),
-                    Expr::MethodReference(_, _, pos) | Expr::ArrayConstructor(_, pos) => Some(*pos),
+                    Expr::MethodReference(_, _, pos, _) | Expr::ArrayConstructor(_, pos) => {
+                        Some(*pos)
+                    }
                     _ => None,
                 };
                 let column = |pos: usize| {
@@ -225,11 +227,15 @@ impl Context<'_, '_> {
             if let Ok(interface) = self.object(to.clone())
                 && interface.flags & INTERFACE != 0
             {
-                return references::functional_problem(self.classes, interface);
+                return references::functional_problem(
+                    self.classes,
+                    interface,
+                    references::raw_use(to, interface),
+                );
             }
             return Ok(Some(format!("(compiler.misc.not.a.functional.intf: {ty})")));
         };
-        if let Some(Expr::MethodReference(base, name, _)) = arg.expr
+        if let Some(Expr::MethodReference(base, name, _, _)) = arg.expr
             && name == "<init>"
             && let Ok((ty, true, _)) = self
                 .type_probe(&mut Pool::default())
@@ -241,8 +247,9 @@ impl Context<'_, '_> {
             return Ok(Some(reason));
         }
         let from = match arg.expr {
-            Some(Expr::MethodReference(base, name, _)) => {
-                match self.reference_return_type(base, name, &params, &result) {
+            Some(Expr::MethodReference(base, name, _, types)) => {
+                let explicit = types.as_deref().and_then(InvocationTypes::explicit);
+                match self.reference_return_type(base, name, explicit, &params, &result) {
                     Ok(ty) => Some(ty),
                     Err(references::ReferenceError::Invalid(reason)) => return Ok(Some(reason)),
                     Err(_) => None,
@@ -326,7 +333,7 @@ impl Context<'_, '_> {
         for (i, (arg, to)) in args.iter().zip(params).enumerate() {
             if let Some((site, why)) = self.argument_mismatch(i, arg, &to)? {
                 let (why, deferred) = match arg.expr {
-                    Some(Expr::MethodReference(base, name, _))
+                    Some(Expr::MethodReference(base, name, _, _))
                         if self.inexact_reference(base, name) =>
                     {
                         match self.reference_shape_error(base, name, &to) {
@@ -470,7 +477,7 @@ impl<'a> Context<'a, '_> {
         // Et argument som er en referanse til et ukjent navn, er feilen javac melder.
         let mut unknown = false;
         for arg in args {
-            if let Expr::MethodReference(base, name, site) = arg
+            if let Expr::MethodReference(base, name, site, _) = arg
                 && let Some(message) = self.erroneous_reference(base, name)
             {
                 self.case_error(*site, BodyError::Invocation(message))?;

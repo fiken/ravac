@@ -1171,7 +1171,7 @@ impl<'e> Solver<'_, '_, 'e> {
         // its own declared parameter types.
         let mut exact = false;
         if !inputs.is_empty()
-            && let Expr::MethodReference(base, name, _) = arg
+            && let Expr::MethodReference(base, name, _, _) = arg
             && let Some(declared) = ctx.reference_inputs(base, name, params.len())
             && declared.len() == params.len()
         {
@@ -1258,12 +1258,21 @@ impl<'e> Solver<'_, '_, 'e> {
                     }
                 }
             }
-            Expr::MethodReference(base, name, _) => {
+            Expr::MethodReference(base, name, _, types) => {
                 let mut pool = Pool::default();
                 let mut probe = ctx.type_probe(&mut pool);
                 let (owner, qualified, super_target) = probe.reference_receiver(base, None).ok()?;
+                let explicit = types.as_deref().and_then(InvocationTypes::explicit);
                 let (call, _) = ctx
-                    .referenced_method(base, &owner, name, &params, qualified, super_target)
+                    .referenced_method(
+                        base,
+                        &owner,
+                        name,
+                        explicit,
+                        &params,
+                        qualified,
+                        super_target,
+                    )
                     .ok()?;
                 if call.result == Type::Void {
                     return None;

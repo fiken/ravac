@@ -726,7 +726,7 @@ pub fn compile(
         .iter()
         .find(|a| a.type_use.is_none() && a.name == "java/lang/FunctionalInterface")
         && class.flags & (INTERFACE | ANNOTATION) == INTERFACE
-        && let Some(problem) = references::functional_problem(classes, class)?
+        && let Some(problem) = references::functional_problem(classes, class, false)?
     {
         let Some(errors) = diagnostics.as_deref_mut() else {
             return Err(format!(
@@ -1366,6 +1366,9 @@ impl<'a, 'p> Context<'a, 'p> {
                 };
                 let scope = self.locals.len();
                 self.before_super = true;
+                if let Some(types) = explicit {
+                    self.instruction_annotations(&types.annotations)?;
+                }
                 let (desc, arity) =
                     if owner_name == "java/lang/Object" && args.is_empty() && qualifier.is_none() {
                         self.code.op(0x2a, 1);
@@ -1904,10 +1907,11 @@ impl<'a, 'p> Context<'a, 'p> {
                         return Ok(ty.clone());
                     }
                 }
-                self.array_constructor(array, ty, *offset).map(|_| ty.clone())
+                self.array_constructor(array, ty, *offset)
+                    .map(|_| ty.clone())
             }
-            Expr::MethodReference(base, name, offset) => self
-                .method_reference(base, name, ty, *offset, false)
+            Expr::MethodReference(base, name, offset, types) => self
+                .method_reference(base, name, types.as_deref(), ty, *offset, false)
                 .map(|_| ty.clone()),
             Expr::Anonymous(name, args) => self.new_anonymous(name, args, Some(ty)),
             Expr::Call(receiver, name, args, types, offset) => self.target_call(
@@ -2158,7 +2162,7 @@ impl<'a, 'p> Context<'a, 'p> {
             Expr::Call(_, _, _, _, Some(site)) => Some(site.selector),
             Expr::Binary(.., site) => Some(site.operator),
             Expr::Lambda(lambda) => Some(lambda.offset),
-            Expr::MethodReference(_, _, offset) | Expr::ArrayConstructor(_, offset) => {
+            Expr::MethodReference(_, _, offset, _) | Expr::ArrayConstructor(_, offset) => {
                 Some(*offset)
             }
             _ => expr.member_offset(),
@@ -3518,6 +3522,9 @@ impl<'a, 'p> Context<'a, 'p> {
         };
         check_type(&qualified, self.classes)?;
         let expected = (!matches!(qualified, Type::Object(_))).then_some(&qualified);
+        if let Some(types) = &args.constructor_types {
+            self.instruction_annotations(&types.annotations)?;
+        }
         if !annotations.is_empty() {
             let mut depth = 0;
             let mut class = inner;
@@ -3644,12 +3651,10 @@ impl<'a, 'p> Context<'a, 'p> {
             }
             _ => return Err("expected a class to instantiate".into()),
         };
-        self.code.annotate_instruction(
-            annotations,
-            self.pool,
-            AnnotationScope::new(self.class, self.method.flags),
-            self.classes,
-        )?;
+        if let Some(types) = &args.constructor_types {
+            self.instruction_annotations(&types.annotations)?;
+        }
+        self.instruction_annotations(annotations)?;
         let constructed = self.construct(&name, args, false, expected, None)?;
         if self.observe == Some(args.offset) {
             self.observed = Some(constructed.clone());
@@ -4069,7 +4074,7 @@ impl<'a, 'p> Context<'a, 'p> {
             Expr::Lambda(_) | Expr::MethodReference(..) | Expr::ArrayConstructor(..) => {
                 let (offset, kind) = match expr {
                     Expr::Lambda(lambda) => (lambda.offset, "lambda"),
-                    Expr::MethodReference(_, _, offset) | Expr::ArrayConstructor(_, offset) => {
+                    Expr::MethodReference(_, _, offset, _) | Expr::ArrayConstructor(_, offset) => {
                         (*offset, "mref")
                     }
                     _ => unreachable!(),

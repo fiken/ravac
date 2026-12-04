@@ -126,3 +126,30 @@ fn duplicate_package_infos_are_reported_like_javac() {
         &[],
     );
 }
+
+#[test]
+fn raw_functional_interfaces_need_one_erased_method() {
+    let source = r#"
+import java.util.function.*;
+class R {
+    interface Sup<X> { boolean m(X x); }
+    interface Sub<X> extends Sup<String> { boolean m(String s); }
+    @FunctionalInterface
+    interface Thrower<T> extends BiConsumer<T, Consumer<Throwable>> {
+        default void accept(T elem, Consumer<Throwable> handler) { }
+        void acceptThrows(T elem) throws Throwable;
+    }
+    static boolean check(Object o) { return true; }
+    void raw() {
+        Sub s1 = c -> true;
+        Sub s2 = R::check;
+        Thrower t = e -> { };
+    }
+    void generic() {
+        Sub<Integer> s1 = c -> true;
+        Thrower<String> t = e -> { };
+    }
+}
+"#;
+    compare_diagnostics("raw-functional-interfaces", &[("R.java", source)], &[]);
+}

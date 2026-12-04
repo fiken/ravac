@@ -496,6 +496,46 @@ pub(super) fn field_type(
     Ok(field.ty.clone())
 }
 
+/// Parametrene til `method` som medlem av `receiver` (javacs `memberType`); metodens egne
+/// typevariabler står urørt.
+pub(super) fn member_parameters(
+    classes: &Classes<'_>,
+    owner: &Class,
+    receiver: &Type,
+    method: &Method,
+) -> Result<Option<Vec<Type>>> {
+    let Some(signature) = method.binary_signature.as_deref() else {
+        return Ok(None);
+    };
+    let mut vars = Bindings::new();
+    if let Some(actual) = as_super(classes, receiver, &owner.name)? {
+        vars = bindings(classes, owner, &actual)?;
+    }
+    let mut rest = signature;
+    if signature.starts_with('<') {
+        let enclosing = |name: &str| vars.get(name).cloned();
+        let (Some(own), Some((_, tail))) = (
+            crate::signature::scoped_parameters(signature, &enclosing),
+            formals(signature),
+        ) else {
+            return Ok(None);
+        };
+        vars.extend(own);
+        rest = tail;
+    }
+    let Some(mut rest) = rest.strip_prefix('(') else {
+        return Ok(None);
+    };
+    let mut params = vec![];
+    while !rest.starts_with(')') {
+        let Some(param) = ty(&mut rest, &vars) else {
+            return Ok(None);
+        };
+        params.push(param);
+    }
+    Ok((params.len() == method.params.len()).then_some(params))
+}
+
 pub(super) fn method_types(
     classes: &Classes<'_>,
     owner: &Class,
@@ -1170,7 +1210,7 @@ pub(super) fn argument_context(
             Expr::Lambda(lambda) if !lambda.explicit_types.is_empty() => {
                 Some(lambda.explicit_types.clone())
             }
-            Expr::MethodReference(base, name, _)
+            Expr::MethodReference(base, name, _, _)
                 if params.iter().any(|t| t.signature().contains('#')) =>
             {
                 ctx.reference_inputs(base, name, params.len())
@@ -1689,7 +1729,7 @@ pub(super) fn from_target(
                 .callback_result(method, arg, &formal, marker)
                 .or_else(|| callback_exception_bound(ctx, inputs, args, &vars, marker))
             {
-                let output = if let Expr::MethodReference(_, member, _) = arg
+                let output = if let Expr::MethodReference(_, member, _, _) = arg
                     && member == "<init>"
                     && let Type::Object(class) = &output
                     && let Some(limit) = bounds.first().and_then(|s| ty(&mut &**s, &vars))

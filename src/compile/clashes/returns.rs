@@ -269,6 +269,39 @@ pub(in crate::compile) fn class_label(classes: &Classes<'_>, class: &Class, raw:
     }
 }
 
+/// `method` skrevet som medlem av `class` (javacs `memberType`): slettet, uten typeparametre,
+/// gjennom en rå supertype.
+fn member_symbol(
+    classes: &Classes<'_>,
+    class: &Class,
+    declaring: &Class,
+    method: &Method,
+) -> Result<Option<String>> {
+    let site = generics::instance_type(classes, class)?;
+    let generic = declaring
+        .signature
+        .as_deref()
+        .is_some_and(|s| s.starts_with('<'));
+    if generic
+        && matches!(
+            generics::as_super(classes, &site, &declaring.name)?,
+            Some(Type::Object(_))
+        )
+    {
+        let params: Vec<_> = method.params.iter().map(|(_, t)| t.erased()).collect();
+        return Ok(Some(format!(
+            "{}({})",
+            method.name,
+            crate::diagnostics::print_types(classes, &params)
+        )));
+    }
+    Ok(
+        generics::member_parameters(classes, declaring, &site, method)?.map(|params| {
+            crate::diagnostics::instantiated_method_symbol(classes, method, &method.name, &params)
+        }),
+    )
+}
+
 pub(in crate::compile) fn missing_method(
     classes: &Classes<'_>,
     class: &Class,
@@ -278,7 +311,10 @@ pub(in crate::compile) fn missing_method(
 ) -> String {
     let owner = class_label(classes, class, raw);
     let other = class_label(classes, declaring, raw);
-    let name = symbol(classes, method);
+    let name = match member_symbol(classes, class, declaring, method) {
+        Ok(Some(name)) => name,
+        _ => symbol(classes, method),
+    };
     if raw {
         format!("compiler.err.does.not.override.abstract: {owner}, {name}, {other}")
     } else {

@@ -63,8 +63,8 @@ public class Main {
     Object member() { return new Main.@A Plain(); }
 }"#;
 
-/// `NEW`- og `CLASS_EXTENDS`-annotasjoner i alle klassefiler, uten bytekodeposisjon.
-fn instruction_annotations(dir: &std::path::Path) -> Vec<String> {
+/// Typeannotasjoner av gitte slag i alle klassefiler, uten bytekodeposisjon.
+fn instruction_annotations(dir: &std::path::Path, kinds: &[&str]) -> Vec<String> {
     let mut classes: Vec<_> = std::fs::read_dir(dir.join("demo"))
         .unwrap()
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())
@@ -76,35 +76,94 @@ fn instruction_annotations(dir: &std::path::Path) -> Vec<String> {
         let listing = success(jdk("javap").args(["-v", "-p", "-cp"]).arg(dir).arg(&name));
         for line in String::from_utf8(listing.stdout).unwrap().lines() {
             if let Some((_, rest)) = line.split_once("(): ")
-                && (rest.starts_with("NEW") || rest.starts_with("CLASS_EXTENDS"))
+                && kinds.iter().any(|kind| rest.starts_with(kind))
             {
-                let rest = rest.split_once(", location").map_or("", |(_, l)| l);
-                let kind = if line.contains("NEW") {
-                    "NEW"
-                } else {
-                    "CLASS_EXTENDS"
-                };
-                lines.push(format!("{name} {kind}{rest}"));
+                let parts: Vec<_> = rest
+                    .split(", ")
+                    .filter(|part| !part.starts_with("offset="))
+                    .collect();
+                lines.push(format!("{name} {}", parts.join(", ")));
             }
         }
     }
     lines
 }
 
+/// Kompilerer `source` med javac og ravac og gir annotasjonene av `kinds` fra hver.
+fn compiled_annotations(name: &str, source: &str, kinds: &[&str]) -> [Vec<String>; 2] {
+    let workspace = Workspace::new(name);
+    let dir = &workspace.0;
+    let path = dir.join("Main.java");
+    std::fs::write(&path, source).unwrap();
+    [("javac", jdk("javac")), ("ravac", ravac())].map(|(name, mut compiler)| {
+        let out = dir.join(name);
+        success(compiler.arg("-d").arg(&out).arg(&path));
+        instruction_annotations(&out, kinds)
+    })
+}
+
 #[test]
 fn type_annotations_on_allocations_match_javac() {
-    let workspace = Workspace::new("allocation-type-annotations");
-    let dir = &workspace.0;
-    let source = dir.join("Main.java");
-    std::fs::write(&source, NESTED).unwrap();
-    let mut listings = vec![];
-    for (name, mut compiler) in [("javac", jdk("javac")), ("ravac", ravac())] {
-        let out = dir.join(name);
-        success(compiler.arg("-d").arg(&out).arg(&source));
-        listings.push(instruction_annotations(&out));
+    let [javac, ravac] = compiled_annotations(
+        "allocation-type-annotations",
+        NESTED,
+        &["NEW", "CLASS_EXTENDS"],
+    );
+    assert!(javac.len() > 15, "{javac:?}");
+    assert_eq!(javac, ravac);
+}
+
+const REFERENCES: &str = r#"package demo;
+import java.lang.annotation.*;
+import java.util.function.*;
+@Target(ElementType.TYPE_USE) @interface A {}
+@Target(ElementType.TYPE_USE) @interface B {}
+public class Main {
+    final String name;
+    <T> Main(T t) { name = "main " + t; }
+    Main() { this("plain"); }
+    class Inner<T> { final Object value; <U> Inner(U u) { value = u; } }
+    static <T> Object f(Object o) { return "f " + o; }
+    static <T extends Number> Object g(T t) { return "g " + t; }
+    static Function<Object, Object> id(Function<Object, Object> f) { return f; }
+    Function<Object, Object> a() { return @A Main::<@B Integer>f; }
+    Function<String, Object> b() { return Main::<@A String>new; }
+    Function<Integer, Object> c() { return @A Inner<@B String>::<@A Integer>new; }
+    Supplier<Object> d() { return @A Main::new; }
+    Function<Integer, Object> e() { return Main::<@A Integer>g; }
+    Object h() { return new <@A String> Main("h"); }
+    Object i() { return id(id(@A Main::<@B Integer>f)); }
+    public String toString() { return name; }
+    public static void main(String[] args) {
+        Main m = new Main();
+        System.out.println(m.a().apply(1));
+        System.out.println(m.b().apply("2"));
+        System.out.println(((Inner<?>) m.c().apply(3)).value);
+        System.out.println(m.d().get());
+        System.out.println(m.e().apply(4));
+        System.out.println(m.h());
+        System.out.println(((Function<Object, Object>) m.i()).apply(5));
     }
-    assert!(listings[0].len() > 15, "{:?}", listings[0]);
-    assert_eq!(listings[0], listings[1]);
+}"#;
+
+#[test]
+fn method_references_with_type_annotations_and_type_arguments_match_javac() {
+    let output = compare_program("annotated-method-references", REFERENCES);
+    assert_eq!(
+        String::from_utf8(output).unwrap(),
+        "f 1\nmain 2\n3\nmain plain\ng 4\nmain h\nf 5\n"
+    );
+    let [javac, ravac] = compiled_annotations(
+        "annotated-method-reference-attributes",
+        REFERENCES,
+        &[
+            "METHOD_REFERENCE",
+            "CONSTRUCTOR_REFERENCE",
+            "CONSTRUCTOR_INVOCATION",
+        ],
+    );
+    assert!(javac.len() >= 10, "{javac:?}");
+    assert_eq!(javac, ravac);
 }
 
 #[test]
@@ -121,6 +180,46 @@ fn annotated_class_literals_are_rejected_like_javac() {
                 Object b = String @A [] @B(0) [].class;
                 Object c = @A java.util.List.class;
                 Object d = int[].class;
+            }"#,
+        )],
+        &[],
+    );
+}
+
+#[test]
+fn malformed_annotated_method_references_are_rejected_like_javac() {
+    compare_diagnostics(
+        "malformed-annotated-references",
+        &[(
+            "R.java",
+            r#"import java.lang.annotation.*;
+            @Target(ElementType.TYPE_USE) @interface A {}
+            class R {
+                void f(Object o) { }
+                void m(int x) {
+                    int y = @A x;
+                    f(@A 1);
+                    f(@A this);
+                }
+            }"#,
+        )],
+        &[],
+    );
+    compare_diagnostics(
+        "raw-constructor-reference-type-arguments",
+        &[(
+            "S.java",
+            r#"import java.lang.annotation.*;
+            import java.util.*;
+            import java.util.function.*;
+            @Target(ElementType.TYPE_USE) @interface A {}
+            class S {
+                static class Box<T> { <U> Box(U u) { } }
+                void m() {
+                    Supplier<List<String>> s = ArrayList::<String>new;
+                    Function<String, Box<Integer>> b = @A Box::<String>new;
+                    Function<String, Box<Integer>> c = Box<Integer>::<String>new;
+                }
             }"#,
         )],
         &[],

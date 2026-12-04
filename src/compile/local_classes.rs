@@ -425,7 +425,7 @@ impl FreeNames<'_, '_> {
                 self.expr(b)?;
                 self.expr(c)?;
             }
-            Expr::MethodReference(receiver, member, _) => {
+            Expr::MethodReference(receiver, member, _, _) => {
                 if member == "<init>"
                     && let Expr::LocalQualifier(_, binary, _) = receiver.as_ref()
                 {

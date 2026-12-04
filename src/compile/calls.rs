@@ -1223,11 +1223,11 @@ impl<'a> Context<'a, '_> {
                 // og melder den uten argumenttyper. Konstruktørfeil meldes alltid slik.
                 if (targets.len() > 1
                     || methods.iter().any(|m| m.inferred_parameter(index))
-                    || matches!(arg, Expr::MethodReference(_, name, _) if name == "<init>"))
+                    || matches!(arg, Expr::MethodReference(_, name, _, _) if name == "<init>"))
                     && !targets.is_empty()
                     && self.diagnostics.is_some()
                     && !self.probing_types
-                    && let Expr::MethodReference(base, name, site) = arg
+                    && let Expr::MethodReference(base, name, site, _) = arg
                     && let Some(message) = self.erroneous_reference(base, name)
                 {
                     self.case_error(*site, BodyError::Invocation(message))?;
@@ -1240,7 +1240,7 @@ impl<'a> Context<'a, '_> {
                 // funksjonstype mer spesifikk enn en annen (JLS 15.12.2.5).
                 if targets.len() > 1
                     && args.len() == 1
-                    && let Expr::MethodReference(base, name, _) = arg
+                    && let Expr::MethodReference(base, name, _, _) = arg
                     && self.inexact_reference(base, name)
                 {
                     let potential: Vec<&Type> = targets
@@ -1324,8 +1324,8 @@ impl<'a> Context<'a, '_> {
                     [] => return Err("no applicable functional parameter".into()),
                     _ => return Err("ambiguous functional argument".into()),
                 };
-                if let Expr::MethodReference(base, name, site) = arg {
-                    self.method_reference(base, name, param, *site, true)?;
+                if let Expr::MethodReference(base, name, site, types) = arg {
+                    self.method_reference(base, name, types.as_deref(), param, *site, true)?;
                 } else if let Expr::ArrayConstructor(array, site) = arg {
                     self.array_constructor(array, param, *site)?;
                 } else {

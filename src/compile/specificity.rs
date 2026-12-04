@@ -82,10 +82,12 @@ impl Context<'_, '_> {
         }
         let exact_result = match arg {
             Expr::Lambda(l) if l.params.is_empty() || !l.explicit_types.is_empty() => None,
-            Expr::MethodReference(base, name, _) => match self.exact_reference_result(base, name) {
-                Some(t) => Some(t),
-                None => return false,
-            },
+            Expr::MethodReference(base, name, _, _) => {
+                match self.exact_reference_result(base, name) {
+                    Some(t) => Some(t),
+                    None => return false,
+                }
+            }
             Expr::ArrayConstructor(t, _) => Some(t.clone()),
             _ => return false,
         };

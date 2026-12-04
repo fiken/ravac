@@ -1138,10 +1138,17 @@ pub struct CallSite {
     pub last: usize,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct InvocationTypes {
     pub args: Vec<Type>,
     pub annotations: Vec<Annotation>,
+}
+
+impl InvocationTypes {
+    /// De eksplisitte typeargumentene; en metodereferanse kan ha bare annotasjoner.
+    pub fn explicit(&self) -> Option<&[Type]> {
+        (!self.args.is_empty()).then_some(self.args.as_slice())
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1294,7 +1301,8 @@ pub enum Expr {
     EnclosingThis(String),
     Index(Box<Expr>, Box<Expr>),
     MemberNew(Box<Expr>, Box<QualifiedNew>),
-    MethodReference(Box<Expr>, String, usize),
+    /// Siste felt: eksplisitte typeargumenter og typeannotasjoner (`@A T::<@B U>m`).
+    MethodReference(Box<Expr>, String, usize, Option<Box<InvocationTypes>>),
     ArrayConstructor(Type, usize),
     /// Posisjoner: start, grenstarter, `?` og javacs posisjon for hver gren.
     Conditional(Box<Expr>, Box<Expr>, Box<Expr>, [usize; 6]),
@@ -4676,7 +4684,9 @@ impl<'a> Parser<'a> {
             && self.words.get(end + 1).map(|t| t.1) == Some("(")
         {
             self.pos += 1;
-            Some(Box::new(self.invocation_types()?))
+            Some(Box::new(
+                self.invocation_types(TypeTarget::ConstructorInvocation)?,
+            ))
         } else {
             None
         };
@@ -5387,6 +5397,7 @@ impl<'a> Parser<'a> {
         }
         // Like javac, a lambda is a primary that operators may follow; only a
         // block body leaves anything for them.
+        let mut reference_annotations = vec![];
         let mut expr = if mode != ExpressionMode::SwitchLabel && self.lambda_head() {
             self.lambda()?
         } else if self.take("switch") {
@@ -5528,7 +5539,9 @@ impl<'a> Parser<'a> {
                 }
                 Some(_) => {
                     self.pos += 1;
-                    Some(Box::new(self.invocation_types()?))
+                    Some(Box::new(
+                        self.invocation_types(TypeTarget::ConstructorInvocation)?,
+                    ))
                 }
                 None => None,
             };
@@ -5640,6 +5653,28 @@ impl<'a> Parser<'a> {
                 *offset = self.words[self.pos - 2].0;
             }
             expr
+        } else if self.peek() == "@" {
+            // Ellers kan bare en metodereferanse starte med en typeannotasjon.
+            let target = TypeTarget::Reference { constructor: false };
+            let mut leading = self.type_annotations(target)?;
+            if !identifier(self.peek()) && !primitive_keyword(self.peek()) {
+                return Err(self.syntax_failure(start, DeclarationError::MissingExpression));
+            }
+            let ty = self.positioned_type(&mut reference_annotations, target, false)?;
+            if self.peek() != "::" {
+                return Err(self.syntax_failure(start, DeclarationError::MissingExpression));
+            }
+            if matches!(ty, Type::Array(_)) {
+                return Err("annotated array constructor references are not supported".into());
+            }
+            // javac annoterer hele det kvalifiserte navnet, altså den innerste klassen.
+            let depth = match ty.class_name() {
+                Some(binary) => self.inner_type_depth(&binary)?,
+                None => 0,
+            };
+            prepend(&mut leading, [1, 0], depth);
+            reference_annotations.splice(0..0, leading);
+            Expr::TypeQualifier(ty, start)
         } else if self.take("super") {
             self.variable_use("this");
             Expr::Super(None)
@@ -5721,7 +5756,9 @@ impl<'a> Parser<'a> {
             if self.take("new") {
                 *offset = self.words[self.pos - 1].0;
                 let constructor_types = if self.take("<") {
-                    Some(Box::new(self.invocation_types()?))
+                    Some(Box::new(
+                        self.invocation_types(TypeTarget::ConstructorInvocation)?,
+                    ))
                 } else {
                     None
                 };
@@ -5775,7 +5812,7 @@ impl<'a> Parser<'a> {
                 continue;
             }
             let types = if self.take("<") {
-                Some(Box::new(self.invocation_types()?))
+                Some(Box::new(self.invocation_types(TypeTarget::Invocation)?))
             } else {
                 None
             };
@@ -5821,6 +5858,14 @@ impl<'a> Parser<'a> {
         }
         if self.take("::") {
             *offset = start;
+            let mut types = if self.take("<") {
+                self.invocation_types(|index| TypeTarget::ReferenceArgument {
+                    constructor: false,
+                    index,
+                })?
+            } else {
+                InvocationTypes::default()
+            };
             let name = if self.take("new") {
                 self.variable_use("this");
                 if let Expr::LocalQualifier(_, binary, _) = &expr {
@@ -5830,7 +5875,19 @@ impl<'a> Parser<'a> {
             } else {
                 self.name()?
             };
-            expr = Expr::MethodReference(Box::new(expr), name, start);
+            types.annotations.splice(0..0, reference_annotations);
+            for annotation in &mut types.annotations {
+                if let Some(
+                    TypeTarget::Reference { constructor }
+                    | TypeTarget::ReferenceArgument { constructor, .. },
+                ) = annotation.type_use.as_mut().map(|t| &mut t.target)
+                {
+                    *constructor = name == "<init>";
+                }
+            }
+            let types =
+                (!types.args.is_empty() || !types.annotations.is_empty()).then(|| Box::new(types));
+            expr = Expr::MethodReference(Box::new(expr), name, start, types);
         }
         if matches!(self.peek(), "++" | "--") {
             self.require_variable(&expr, *offset);

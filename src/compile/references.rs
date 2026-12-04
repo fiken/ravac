@@ -116,7 +116,7 @@ pub(super) fn joint_abstract_methods<'a>(
     classes: &'a Classes<'a>,
     interfaces: &[&'a Class],
 ) -> Result<AbstractMethods<'a>> {
-    let Some(candidates) = functional_candidates(classes, interfaces)? else {
+    let Some(candidates) = functional_candidates(classes, interfaces, false)? else {
         return Ok(AbstractMethods::Multiple);
     };
     // javacs `findDescriptorInternal`: en metode faller bort når en tidligere funnet er
@@ -161,6 +161,7 @@ pub(super) fn joint_abstract_methods<'a>(
 fn functional_candidates<'a>(
     classes: &'a Classes<'a>,
     interfaces: &[&'a Class],
+    raw: bool,
 ) -> Result<Option<Vec<SamCandidate<'a>>>> {
     // javacs `membersClosure`: egne medlemmer, så supergrensesnittene baklengs, rekursivt.
     fn visit<'c>(
@@ -184,6 +185,26 @@ fn functional_candidates<'a>(
         visit(interface, &receiver, classes, &mut closure)?;
     }
     let inherited = |method: &Method| method.flags & (STATIC | PRIVATE | 0x0040) == 0;
+    // Parametrene sett fra grensesnittet: metoder med annen erasure kan likevel overstyre
+    // hverandre eller være samme funksjonsmetode (javac lager broer).
+    let member_types = |owner: &Class, receiver: &Type, method: &Method| {
+        let declared = || {
+            (
+                method.params.iter().map(|(_, t)| t.clone()).collect(),
+                method.ret.clone(),
+            )
+        };
+        if raw {
+            let (params, ret): (Vec<Type>, Type) = declared();
+            return Ok::<_, String>((params.iter().map(Type::erased).collect(), ret.erased()));
+        }
+        Ok(
+            generics::method_types(classes, owner, Some(receiver), method)?
+                .unwrap_or_else(declared),
+        )
+    };
+    let erased =
+        |types: &[Type]| -> Vec<String> { types.iter().map(|t| t.erased().descriptor()).collect() };
     let mut found: Vec<SamCandidate<'a>> = vec![];
     let mut first_params: Option<Vec<String>> = None;
     for (owner, receiver) in &closure {
@@ -200,31 +221,27 @@ fn functional_candidates<'a>(
             {
                 continue;
             }
+            let (types, ret) = member_types(owner, receiver, method)?;
+            let signature = erased(&types);
             let mut overridden = false;
-            for (other, _) in &closure {
-                if other.name != owner.name
-                    && other.methods.iter().any(|m| {
-                        inherited(m) && m.name == method.name && m.descriptor() == descriptor
-                    })
-                    && classes.is_subtype(&other.name, &owner.name)?
-                {
-                    overridden = true;
-                    break;
+            'closure: for (other, other_receiver) in &closure {
+                if other.name == owner.name || !classes.is_subtype(&other.name, &owner.name)? {
+                    continue;
+                }
+                for m in &other.methods {
+                    if inherited(m)
+                        && m.name == method.name
+                        && m.params.len() == method.params.len()
+                        && erased(&member_types(other, other_receiver, m)?.0) == signature
+                    {
+                        overridden = true;
+                        break 'closure;
+                    }
                 }
             }
             if overridden {
                 continue;
             }
-            // Parametrene sett fra grensesnittet: metoder med annen erasure kan likevel
-            // være samme funksjonsmetode (javac lager broer).
-            let (types, ret) = match generics::method_types(classes, owner, Some(receiver), method)?
-            {
-                Some(types) => types,
-                None => (
-                    method.params.iter().map(|(_, t)| t.clone()).collect(),
-                    method.ret.clone(),
-                ),
-            };
             let params: Vec<String> = types.iter().map(Type::descriptor).collect();
             match (&first_params, found.first()) {
                 (Some(first), Some((_, prior, _)))
@@ -241,10 +258,20 @@ fn functional_candidates<'a>(
     Ok(Some(found))
 }
 
+/// Om `target` er den rå formen av det generiske `interface`.
+pub(super) fn raw_use(target: &Type, interface: &Class) -> bool {
+    matches!(target, Type::Object(_))
+        && interface
+            .signature
+            .as_deref()
+            .is_some_and(|s| s.starts_with('<'))
+}
+
 /// javacs `findDescriptorSymbol`-feil for `interface`, som `compiler.misc`-tekst.
 pub(super) fn functional_problem(
     classes: &Classes<'_>,
     interface: &Class,
+    raw: bool,
 ) -> Result<Option<String>> {
     let symbol =
         crate::diagnostics::TypePrinter::new(classes).print(&Type::Object(interface.name.clone()));
@@ -256,6 +283,13 @@ pub(super) fn functional_problem(
         )));
     }
     let reason = match joint_abstract_methods(classes, &[interface])? {
+        AbstractMethods::One(..)
+            if raw && functional_candidates(classes, &[interface], true)?.is_none() =>
+        {
+            return Ok(Some(format!(
+                "(compiler.misc.no.suitable.functional.intf.inst: {symbol})"
+            )));
+        }
         AbstractMethods::One(..) => return Ok(None),
         AbstractMethods::None => "no.abstracts",
         AbstractMethods::Multiple => "incompatible.abstracts",
@@ -307,8 +341,10 @@ impl<'a> Context<'a, '_> {
         if interface.flags & INTERFACE == 0 {
             return not_functional(target);
         }
-        Ok(functional_problem(self.classes, interface)?
-            .map(|problem| format!("compiler.err.prob.found.req: {problem}")))
+        Ok(
+            functional_problem(self.classes, interface, raw_use(target, interface))?
+                .map(|problem| format!("compiler.err.prob.found.req: {problem}")),
+        )
     }
 
     /// Rapporterer et ugyldig funksjonelt mål som posisjonert diagnostikk og
@@ -336,7 +372,8 @@ impl<'a> Context<'a, '_> {
         interfaces: &[&'a Class],
         sam: &Method,
     ) -> Result<Vec<String>> {
-        let candidates = functional_candidates(self.classes, interfaces)?.unwrap_or_default();
+        let candidates =
+            functional_candidates(self.classes, interfaces, false)?.unwrap_or_default();
         let mut kept: Vec<(&Class, &Method)> = vec![];
         'candidates: for (owner, method, _) in candidates {
             let descriptor = method.descriptor();
@@ -389,12 +426,7 @@ impl<'a> Context<'a, '_> {
     ) -> Result<(&'a Method, Vec<Type>, Type)> {
         let interface = self.object(target.clone())?;
         let (declaring, sam) = self.functional_method(interface)?;
-        if matches!(target, Type::Object(_))
-            && interface
-                .signature
-                .as_deref()
-                .is_some_and(|s| s.starts_with('<'))
-        {
+        if raw_use(target, interface) {
             return Ok((
                 sam,
                 sam.params.iter().map(|(_, ty)| ty.erased()).collect(),
@@ -808,6 +840,7 @@ impl<'a> Context<'a, '_> {
         base: &Expr,
         owner_type: &Type,
         name: &str,
+        explicit: Option<&[Type]>,
         params: &[Type],
         qualified: bool,
         super_target: Option<SuperReceiver<'a>>,
@@ -834,7 +867,7 @@ impl<'a> Context<'a, '_> {
             base,
             (owner, owner_type),
             owner_type,
-            name,
+            (name, explicit),
             params,
             (!static_selector, qualified),
             super_target,
@@ -846,7 +879,7 @@ impl<'a> Context<'a, '_> {
                         base,
                         (owner, owner_type),
                         first,
-                        name,
+                        (name, explicit),
                         rest,
                         (true, qualified),
                         None,
@@ -925,7 +958,7 @@ impl<'a> Context<'a, '_> {
         base: &Expr,
         (owner, owner_type): (&'a Class, &Type),
         receiver: &Type,
-        name: &str,
+        (name, explicit): (&str, Option<&[Type]>),
         args: &[Type],
         (capture, qualified): (bool, bool),
         super_target: Option<SuperReceiver<'a>>,
@@ -951,6 +984,12 @@ impl<'a> Context<'a, '_> {
         };
         let mut candidates = vec![];
         for mut method in methods {
+            if let Some(explicit) = explicit
+                && generics::explicit_arguments(self.classes, Some(receiver), &mut method, explicit)
+                    .is_none()
+            {
+                continue;
+            }
             if !method.fixed_parameters
                 && let Some(call) = generics::from_arguments(
                     self.classes,
@@ -1296,7 +1335,7 @@ impl<'a> Context<'a, '_> {
         if self.reference_named(owner, &owner_type, name).ok()? {
             return None;
         }
-        match self.referenced_method(base, &owner_type, name, &[], qualified, super_target) {
+        match self.referenced_method(base, &owner_type, name, None, &[], qualified, super_target) {
             Err(ReferenceError::Diagnostic(message)) => Some(message),
             _ => None,
         }
@@ -1512,10 +1551,19 @@ impl<'a> Context<'a, '_> {
                     .filter_map(|event| event.ty.class_name().map(|n| n.into_owned()))
                     .collect::<HashSet<_>>()
             }
-            Expr::MethodReference(base, name, _) => {
+            Expr::MethodReference(base, name, _, types) => {
                 let (owner, qualified, super_target) = probe.reference_receiver(base, None).ok()?;
+                let explicit = types.as_deref().and_then(InvocationTypes::explicit);
                 let (m, _) = self
-                    .referenced_method(base, &owner, name, &params, qualified, super_target)
+                    .referenced_method(
+                        base,
+                        &owner,
+                        name,
+                        explicit,
+                        &params,
+                        qualified,
+                        super_target,
+                    )
                     .ok()?;
                 m.inferred_exceptions
                     .as_ref()
@@ -1651,14 +1699,23 @@ impl<'a> Context<'a, '_> {
             {
                 array.clone()
             }
-            Expr::MethodReference(base, name, _) => {
+            Expr::MethodReference(base, name, _, types) => {
                 let mut pool = Pool::default();
                 let mut probe = self.type_probe(&mut pool);
                 let (owner, qualified, super_target) = probe.reference_receiver(base, None).ok()?;
-                self.referenced_method(base, &owner, name, &params, qualified, super_target)
-                    .ok()?
-                    .0
-                    .result
+                let explicit = types.as_deref().and_then(InvocationTypes::explicit);
+                self.referenced_method(
+                    base,
+                    &owner,
+                    name,
+                    explicit,
+                    &params,
+                    qualified,
+                    super_target,
+                )
+                .ok()?
+                .0
+                .result
             }
             _ => return None,
         };
@@ -2151,6 +2208,12 @@ impl<'a> Context<'a, '_> {
                 return Ok((value, false, None));
             }
             check_type(ty, self.classes)?;
+            // En annotert klasse uten typeargumenter (`@A Inner::new`) er som klassenavnet.
+            if let (Type::Object(name), Some(target)) = (ty, constructor_target) {
+                let owner = self.classes.get(name)?;
+                let ty = generics::constructed_type(self.classes, owner, target)?;
+                return Ok((ty, true, None));
+            }
             return Ok((ty.clone(), true, None));
         }
         if let Some(owner) = self.class_qualifier(base)? {
@@ -2192,6 +2255,7 @@ impl<'a> Context<'a, '_> {
         &self,
         base: &Expr,
         name: &str,
+        explicit: Option<&[Type]>,
         params: &[Type],
         result: &Type,
     ) -> std::result::Result<Type, ReferenceError> {
@@ -2199,8 +2263,15 @@ impl<'a> Context<'a, '_> {
         let mut probe = self.type_probe(&mut pool);
         let (owner, qualified, super_target) =
             probe.reference_receiver(base, (name == "<init>").then_some(result))?;
-        let (mut method, _) =
-            self.referenced_method(base, &owner, name, params, qualified, super_target)?;
+        let (mut method, _) = self.referenced_method(
+            base,
+            &owner,
+            name,
+            explicit,
+            params,
+            qualified,
+            super_target,
+        )?;
         let unbound = qualified && method.flags & STATIC == 0 && name != "<init>";
         self.infer_reference_result(&mut method, &owner, &params[usize::from(unbound)..], result);
         Ok(method.result)
@@ -2225,6 +2296,7 @@ impl<'a> Context<'a, '_> {
         &mut self,
         base: &Expr,
         name: &str,
+        types: Option<&InvocationTypes>,
         target: &Type,
         offset: usize,
         argument: bool,
@@ -2232,6 +2304,8 @@ impl<'a> Context<'a, '_> {
         if !argument && self.report_functional_target(target, offset)? {
             return Ok(());
         }
+        // javac plasserer typeannotasjonene der uttrykket starter, før mottakeren.
+        let start = self.code.position();
         let key = std::ptr::from_ref(base) as usize;
         let functional = self.functional_target(target)?;
         let target = &functional.component;
@@ -2245,46 +2319,70 @@ impl<'a> Context<'a, '_> {
             return self.reference_diagnostic(offset, true, format!("compiler.err.type.found.req: (compiler.misc.type.parameter: {var}), (compiler.misc.type.req.class.array)"));
         }
         let receiver = self.reference_class(&owner_type)?;
-        let (mut method, expand) =
-            match self.referenced_method(base, &owner_type, name, &params, qualified, super_target)
-            {
-                Ok(found) => found,
-                Err(error) => {
-                    let report = self.diagnostics.is_some() && !self.probing_types;
-                    let recover = !argument && report;
-                    let reason = match error {
-                        ReferenceError::Invalid(reason) if recover => reason,
-                        // En feil ved selve referansen, ikke ved målet, meldes også i argumenter.
-                        ReferenceError::Diagnostic(message) if report => {
-                            return self.reference_diagnostic(offset, qualified, message);
-                        }
-                        ReferenceError::Other(_)
-                            if recover
-                                && qualified
-                                && name == "<init>"
-                                && receiver.flags & (ABSTRACT | ENUM | INTERFACE) == 0
-                                && let Some(reason) = self.constructor_reference_error(
-                                    receiver,
-                                    &owner_type,
-                                    &params,
-                                    base,
-                                )? =>
-                        {
-                            reason
-                        }
-                        ReferenceError::Other(message)
-                        | ReferenceError::Invalid(message)
-                        | ReferenceError::Diagnostic(message) => {
-                            return Err(message);
-                        }
-                    };
-                    return self.reference_diagnostic(
-                        offset,
-                        qualified,
-                        format!("compiler.err.prob.found.req: {reason}"),
-                    );
-                }
-            };
+        if name == "<init>"
+            && types.and_then(InvocationTypes::explicit).is_some()
+            && !matches!(
+                base,
+                Expr::TypeQualifier(Type::Parameterized(..) | Type::Member(..), _)
+            )
+            && receiver
+                .signature
+                .as_deref()
+                .is_some_and(|s| s.starts_with('<'))
+        {
+            return self.reference_diagnostic(
+                offset,
+                qualified,
+                "compiler.err.invalid.mref: kindname.constructor, (compiler.misc.mref.infer.and.explicit.params)".into(),
+            );
+        }
+        let explicit = types.and_then(InvocationTypes::explicit);
+        let (mut method, expand) = match self.referenced_method(
+            base,
+            &owner_type,
+            name,
+            explicit,
+            &params,
+            qualified,
+            super_target,
+        ) {
+            Ok(found) => found,
+            Err(error) => {
+                let report = self.diagnostics.is_some() && !self.probing_types;
+                let recover = !argument && report;
+                let reason = match error {
+                    ReferenceError::Invalid(reason) if recover => reason,
+                    // En feil ved selve referansen, ikke ved målet, meldes også i argumenter.
+                    ReferenceError::Diagnostic(message) if report => {
+                        return self.reference_diagnostic(offset, qualified, message);
+                    }
+                    ReferenceError::Other(_)
+                        if recover
+                            && qualified
+                            && name == "<init>"
+                            && receiver.flags & (ABSTRACT | ENUM | INTERFACE) == 0
+                            && let Some(reason) = self.constructor_reference_error(
+                                receiver,
+                                &owner_type,
+                                &params,
+                                base,
+                            )? =>
+                    {
+                        reason
+                    }
+                    ReferenceError::Other(message)
+                    | ReferenceError::Invalid(message)
+                    | ReferenceError::Diagnostic(message) => {
+                        return Err(message);
+                    }
+                };
+                return self.reference_diagnostic(
+                    offset,
+                    qualified,
+                    format!("compiler.err.prob.found.req: {reason}"),
+                );
+            }
+        };
         if self.pool.emitting {
             crate::lint::deprecation::method(
                 self.classes,
@@ -2428,9 +2526,11 @@ impl<'a> Context<'a, '_> {
             .serializable()
             .then(|| self.serial_lambda_prefix(sam_owner, &[]));
         let implementation = if polymorphic {
-            let index =
-                self.pool
-                    .method(&method.owner.name, name, &descriptor(actual, &method.result));
+            let index = self.pool.method(
+                &method.owner.name,
+                name,
+                &descriptor(actual, &method.result),
+            );
             (5, index)
         } else if name == "clone"
             && matches!(method.result, Type::Array(_))
@@ -2438,7 +2538,10 @@ impl<'a> Context<'a, '_> {
         {
             // Som javac: mottakeren har SAM-ens slettede parametertype.
             let array = &method.result;
-            let receiver = sam.params.first().map_or(array.clone(), |(_, t)| t.erased());
+            let receiver = sam
+                .params
+                .first()
+                .map_or(array.clone(), |(_, t)| t.erased());
             let mut adapter = lambda_method("lambda$".into(), true, result.clone(), sam);
             adapter.exceptions.clear();
             adapter.params.push(("array".into(), receiver.clone()));
@@ -2482,7 +2585,14 @@ impl<'a> Context<'a, '_> {
                 && package(&method.owner.name) != package(&self.class.name)
             || !self.type_accessible(method.owner)?
         {
-            let inputs = self.adapter_inputs(&captures[usize::from(from_this)..], &method, sam, &params, unbound, expand);
+            let inputs = self.adapter_inputs(
+                &captures[usize::from(from_this)..],
+                &method,
+                sam,
+                &params,
+                unbound,
+                expand,
+            );
             let shape = AdapterShape {
                 expand,
                 bridge,
@@ -2531,6 +2641,15 @@ impl<'a> Context<'a, '_> {
         };
         // javac: en Object-metode arvet av et grensesnitt deserialiseres som Object-metode.
         let object_method = implementation.0 == 9 && method.owner.name == "java/lang/Object";
+        if let Some(types) = types {
+            self.code.annotate_instruction_at(
+                start,
+                &types.annotations,
+                self.pool,
+                AnnotationScope::new(self.class, self.method.flags),
+                self.classes,
+            )?;
+        }
         self.functional_factory(
             &functional,
             sam,
