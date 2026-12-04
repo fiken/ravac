@@ -1493,6 +1493,13 @@ pub struct AnnotatedVariable {
     pub typed: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ExpressionMode {
+    Assignment,
+    Conditional,
+    SwitchLabel,
+}
+
 struct Parser<'a> {
     deprecated_docs: &'a [usize],
     token_ends: &'a std::collections::BTreeMap<usize, usize>,
@@ -1824,6 +1831,16 @@ impl<'a> Parser<'a> {
         self.pos += 1;
         true
     }
+    fn skip_empty_list_comma(&mut self, terminators: &[&str]) {
+        if self.peek() == ","
+            && self
+                .words
+                .get(self.pos + 1)
+                .is_some_and(|t| terminators.contains(&t.1))
+        {
+            self.pos += 1;
+        }
+    }
     fn need(&mut self, s: &str) -> Result<()> {
         if self.take(s) {
             Ok(())
@@ -1939,8 +1956,19 @@ impl<'a> Parser<'a> {
             return None;
         }
         let mut depth = 1;
+        let mut parens = 0;
         for (i, &(_, token)) in self.words.iter().enumerate().skip(start + 1) {
             match token {
+                "(" => parens += 1,
+                ")" if parens > 0 => parens -= 1,
+                _ if parens > 0 => {}
+                "?" if !matches!(
+                    self.words.get(i + 1).map(|t| t.1),
+                    Some("extends" | "super" | "," | ">")
+                ) =>
+                {
+                    break;
+                }
                 "<" => depth += 1,
                 ">" => {
                     depth -= 1;
@@ -1948,7 +1976,7 @@ impl<'a> Parser<'a> {
                         return self.words.get(i + 1).map(|t| t.1);
                     }
                 }
-                ";" | "{" | "}" => break,
+                ":" | "->" | ")" | ";" | "{" | "}" => break,
                 _ => {}
             }
         }
@@ -3801,6 +3829,7 @@ impl<'a> Parser<'a> {
             return Err("expected an array type".into());
         };
         self.need("{")?;
+        self.skip_empty_list_comma(&["}"]);
         let mut values = vec![];
         while !self.take("}") {
             let value = if self.peek() == "{" {
@@ -4016,23 +4045,23 @@ impl<'a> Parser<'a> {
         })
     }
 
-    fn operand(&mut self, min: u8) -> Result<(Expr, usize)> {
+    fn operand(&mut self, min: u8, mode: ExpressionMode) -> Result<(Expr, usize)> {
         let start = self.words[self.pos].0;
         let mut offset = start;
-        let expr = self.expr_at(min, &mut offset)?;
+        let expr = self.expression(min, &mut offset, mode)?;
         if self.last_group == Some((start, self.pos)) {
             offset = start;
         }
         Ok((expr, offset))
     }
     fn expr_at(&mut self, min: u8, offset: &mut usize) -> Result<Expr> {
-        self.expression(min, offset, true)
+        self.expression(min, offset, ExpressionMode::Assignment)
     }
 
-    fn expression(&mut self, min: u8, offset: &mut usize, assignment: bool) -> Result<Expr> {
+    fn expression(&mut self, min: u8, offset: &mut usize, mode: ExpressionMode) -> Result<Expr> {
         let start = self.words[self.pos].0;
         *offset = start;
-        if min == 0 && self.lambda_head() {
+        if min == 0 && mode != ExpressionMode::SwitchLabel && self.lambda_head() {
             return self.lambda();
         }
         if self.peek() == ";" {
@@ -4048,25 +4077,25 @@ impl<'a> Parser<'a> {
                 self.need("--")?;
             }
             let mut operand_site = 0;
-            let operand = self.expr_at(11, &mut operand_site)?;
+            let operand = self.expression(11, &mut operand_site, mode)?;
             self.require_variable(&operand, operand_site);
             Expr::Increment(Box::new(operand), up, true)
         } else if self.take("~") {
             Expr::Binary(
-                Box::new(self.expr(11)?),
+                Box::new(self.expression(11, &mut 0, mode)?),
                 BinaryOp::BitXor,
                 Box::new(Expr::Int(-1)),
                 start,
             )
         } else if self.take("!") {
-            Expr::Not(Box::new(self.expr(11)?))
+            Expr::Not(Box::new(self.expression(11, &mut 0, mode)?))
         } else if self.take("+") {
-            Expr::Plus(Box::new(self.expr(11)?))
+            Expr::Plus(Box::new(self.expression(11, &mut 0, mode)?))
         } else if self.take("-") {
             if numbers::decimal_integer(self.peek()) {
                 self.number(true)
             } else {
-                Expr::Neg(Box::new(self.expr(11)?))
+                Expr::Neg(Box::new(self.expression(11, &mut 0, mode)?))
             }
         } else if self.take("(") {
             let end = self.end_of_name();
@@ -4094,10 +4123,13 @@ impl<'a> Parser<'a> {
                 })?;
                 self.need(")")?;
                 let mut operand_offset = self.words[self.pos].0;
-                let value = if ty.reference() && self.lambda_head() {
+                let value = if ty.reference()
+                    && mode != ExpressionMode::SwitchLabel
+                    && self.lambda_head()
+                {
                     self.lambda()?
                 } else {
-                    self.expr_at(11, &mut operand_offset)?
+                    self.expression(11, &mut operand_offset, mode)?
                 };
                 Expr::ReferenceCast(
                     ty,
@@ -4434,7 +4466,7 @@ impl<'a> Parser<'a> {
                 continue;
             }
             let right_start = self.words[self.pos].0;
-            let (right, right_offset) = self.operand(precedence + 1)?;
+            let (right, right_offset) = self.operand(precedence + 1, mode)?;
             if op == "+"
                 && !left_grouped
                 && self.last_group != Some((right_start, self.pos))
@@ -4469,15 +4501,20 @@ impl<'a> Parser<'a> {
             let yes = self.expr(0)?;
             self.need(":")?;
             let no_start = self.words[self.pos].0;
+            let arm_mode = match mode {
+                ExpressionMode::SwitchLabel => mode,
+                _ => ExpressionMode::Conditional,
+            };
+            let no = self.expression(0, &mut 0, arm_mode)?;
             expr = Expr::Conditional(
                 Box::new(expr),
                 Box::new(yes),
-                Box::new(self.expression(0, &mut 0, false)?),
+                Box::new(no),
                 [start, yes_start, no_start],
             );
         }
         if min == 0
-            && assignment
+            && mode == ExpressionMode::Assignment
             && let Some(op) = self
                 .peek()
                 .strip_suffix('=')
@@ -4486,10 +4523,10 @@ impl<'a> Parser<'a> {
             self.require_variable(&expr, *offset);
             *offset = self.words[self.pos].0;
             self.pos += 1;
-            let (rhs, offset) = self.operand(0)?;
+            let (rhs, offset) = self.operand(0, mode)?;
             return Ok(Expr::Compound(Box::new(expr), op, Box::new(rhs), offset));
         }
-        if min == 0 && assignment && self.take("=") {
+        if min == 0 && mode == ExpressionMode::Assignment && self.take("=") {
             self.require_variable(&expr, *offset);
             *offset = self.words[self.pos - 1].0;
             if let Expr::Name(name, _) = &expr

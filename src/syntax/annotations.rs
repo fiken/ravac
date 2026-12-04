@@ -100,6 +100,7 @@ impl Parser<'_> {
     fn annotation_value_at(&mut self, offset: &mut usize, target_list: bool) -> Result<Value> {
         *offset = self.words[self.pos].0;
         if self.take("{") {
+            self.skip_empty_list_comma(&["}"]);
             let mut values = vec![];
             while !self.take("}") {
                 let mut site = 0;

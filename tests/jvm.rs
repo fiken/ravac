@@ -2461,6 +2461,58 @@ class Main {
 }
 
 #[test]
+fn conditional_case_labels_and_guards_match_javac() {
+    let output = compare_program(
+        "conditional-case-labels",
+        r#"package demo;
+class Main {
+    static final int N = 1;
+    static final String KEY = "key";
+    static int number(String input) {
+        final boolean on = true;
+        return switch (input) {
+            case N < 2 ? (String) "yes" : (String) KEY -> 1;
+            case N < 0 ? N > N ? "never" : "unused" : on ? KEY : "no" -> 2;
+            default -> 3;
+        };
+    }
+    static int guarded(Object o, boolean flag) {
+        switch (o) {
+            case String s when flag ? s.isEmpty() : flag: return 4;
+            default: return 5;
+        }
+    }
+    public static void main(String[] args) {
+        System.out.println(number("yes") + ":" + number("key") + ":" + number("no"));
+        System.out.println(guarded("", true) + ":" + guarded("", false));
+    }
+}"#,
+    );
+    assert_eq!(output, b"1:2:3\n4:5\n");
+}
+
+#[test]
+fn empty_initializers_with_a_comma_match_javac() {
+    let output = compare_program(
+        "empty-initializers",
+        r#"package demo;
+import java.lang.annotation.*;
+@Retention(RetentionPolicy.RUNTIME)
+@interface Tags { int[] value() default {,}; }
+@Tags({,})
+class Main {
+    enum Empty { ,; }
+    public static void main(String[] args) {
+        int[][] rows = {{,}, {1,}};
+        System.out.println(rows[0].length + ":" + rows[1][0] + ":" + new int[]{,}.length);
+        System.out.println(Empty.values().length + ":" + Main.class.getAnnotation(Tags.class).value().length);
+    }
+}"#,
+    );
+    assert_eq!(output, b"0:1:0\n0:0\n");
+}
+
+#[test]
 fn guarded_pattern_and_qualified_enum_constants_cover_sealed_selector() {
     let output = compare_program(
         "qualified-enum-switch",

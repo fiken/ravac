@@ -1,6 +1,19 @@
 use super::*;
 
 impl Parser<'_> {
+    fn case_pattern_start(&self) -> bool {
+        if !identifier(self.peek()) {
+            return false;
+        }
+        let end = self.end_of_name();
+        let next = self.words[end].1;
+        identifier(next)
+            || matches!(next, "_" | "(")
+            || self.after_type_arguments(end).is_some_and(|token| {
+                identifier(token) || matches!(token, "_" | "(" | "." | "[" | "@")
+            })
+    }
+
     pub(super) fn switch(&mut self, expression: bool) -> Result<Switch> {
         let offset = self.words[self.pos - 1].0;
         if expression {
@@ -34,10 +47,7 @@ impl Parser<'_> {
                             return Err("default can only follow case null".into());
                         }
                         CaseLabel::Default(self.words[self.pos - 1].0)
-                    } else if identifier(self.peek())
-                        && (identifier(self.words[self.end_of_name()].1)
-                            || matches!(self.words[self.end_of_name()].1, "_" | "<" | "("))
-                    {
+                    } else if self.case_pattern_start() {
                         self.require_feature("pattern.switch", self.pos, 21);
                         let type_start = self.pos;
                         let ty = self.locate_type_arguments(
@@ -66,7 +76,7 @@ impl Parser<'_> {
                     } else {
                         let start = self.words[self.pos].0;
                         let mut offset = start;
-                        let expr = self.expr_at(1, &mut offset)?;
+                        let expr = self.expression(0, &mut offset, ExpressionMode::SwitchLabel)?;
                         CaseLabel::Value {
                             expr,
                             start,
@@ -93,7 +103,7 @@ impl Parser<'_> {
                 return Err("a case with several patterns requires unnamed patterns".into());
             }
             let guard = if patterns && self.take("when") {
-                Some(self.operand(1)?)
+                Some(self.operand(0, ExpressionMode::SwitchLabel)?)
             } else {
                 None
             };

@@ -15,6 +15,7 @@ impl Parser<'_> {
         names: &mut HashSet<String>,
     ) -> Result<Vec<Constant>> {
         let mut constants = vec![];
+        self.skip_empty_list_comma(&[";", "}"]);
         while !matches!(self.peek(), ";" | "}") {
             let start = self.words[self.pos].0;
             let annotations = self.annotations()?;
