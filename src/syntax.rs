@@ -245,34 +245,48 @@ impl Type {
         (0..dimensions).fold(self, |t, _| Self::Array(Box::new(t)))
     }
     pub fn upward_projection(&self) -> Option<Type> {
-        match self {
-            Self::Capture(c) => Some(
-                c.upper
-                    .upward_projection()
-                    .unwrap_or_else(|| c.upper.clone()),
-            ),
-            Self::Array(t) => Some(t.upward_projection()?.array_of(1)),
+        self.project(true).ok().flatten()
+    }
+
+    // An unchanged projection is None; a downward projection can also be undefined.
+    fn project(&self, upwards: bool) -> std::result::Result<Option<Type>, ()> {
+        let projected = match self {
+            Self::Capture(c) => {
+                let bound = if upwards {
+                    &c.upper
+                } else if let Self::Super(lower) = &c.wildcard {
+                    lower
+                } else {
+                    return Err(());
+                };
+                Some(bound.project(upwards)?.unwrap_or_else(|| bound.clone()))
+            }
+            Self::Array(t) => t.project(upwards)?.map(|element| element.array_of(1)),
             Self::Parameterized(name, args) => {
                 let mut projected = None;
                 for (i, arg) in args.iter().enumerate() {
-                    let bound = match arg {
-                        Self::Capture(c) => c.wildcard.clone(),
-                        Self::Extends(t) => Self::Extends(Box::new(match t.upward_projection() {
-                            Some(upper) => upper,
-                            None => continue,
-                        })),
-                        Self::Super(t) if t.upward_projection().is_some() => Self::Wildcard,
-                        t => match t.upward_projection() {
-                            Some(upper) => Self::Extends(Box::new(upper)),
-                            None => continue,
+                    let replacement = match arg {
+                        Self::Extends(t) => t.project(upwards)?.map(|ty| Self::Extends(ty.into())),
+                        Self::Super(t) => match t.project(!upwards) {
+                            Ok(t) => t.map(|ty| Self::Super(ty.into())),
+                            Err(()) => Some(Self::Wildcard),
+                        },
+                        Self::Capture(c) if upwards => Some(c.wildcard.clone()),
+                        t => match t.project(upwards)? {
+                            None => None,
+                            Some(t) if upwards => Some(Self::Extends(t.into())),
+                            Some(_) => return Err(()),
                         },
                     };
-                    projected.get_or_insert_with(|| args.clone())[i] = bound;
+                    if let Some(ty) = replacement {
+                        projected.get_or_insert_with(|| args.clone())[i] = ty;
+                    }
                 }
-                Some(Self::Parameterized(name.clone(), projected?))
+                projected.map(|args| Self::Parameterized(name.clone(), args))
             }
             _ => None,
-        }
+        };
+        Ok(projected)
     }
     pub fn captures_from(&self, expr: &Expr) -> bool {
         match self {

@@ -105,3 +105,62 @@ fn var_locals_run_like_javac() {
     "#,
     );
 }
+
+#[test]
+fn nested_wildcard_projections_match_javac() {
+    let workspace = Workspace::new("var-projections");
+    let source = r#"class Main {
+        static class Box<T> { }
+        <T> Box<? super T> box(T value) { return null; }
+        <T> Box<? super T> empty() { return null; }
+        <T> Box<? super T> widen(Box<T> box) { return null; }
+        <T> Box<? super Box<? extends T>> upper(Box<? super T> b) { return null; }
+        <T> Box<? super Box<? super T>> lower(Box<? super T> b) { return null; }
+        void test() {
+            var a = upper(box(10));
+            var b = lower(box(10));
+            Box<? super Box<? extends Integer>> x = a;
+            Box<? super Box<Object>> y = b;
+            var c = widen(empty());
+        }
+    }"#;
+    std::fs::write(workspace.0.join("Main.java"), source).unwrap();
+    let mut tables = vec![];
+    for (mut compiler, out) in [(jdk("javac"), "reference"), (ravac(), "ours")] {
+        success(compiler.current_dir(&workspace.0).args([
+            "--release",
+            "21",
+            "-g",
+            "-d",
+            out,
+            "Main.java",
+        ]));
+        let dump = javap(&workspace.0.join(out), "Main");
+        let locals: Vec<_> = dump
+            .split_once("void test();")
+            .unwrap()
+            .1
+            .lines()
+            .filter(|l| l.contains(" LMain$Box<"))
+            .map(str::to_owned)
+            .collect();
+        assert_eq!(locals.len(), 5);
+        tables.push(locals);
+    }
+    assert_eq!(tables[0], tables[1]);
+}
+
+#[test]
+fn unconstrained_capture_keeps_its_identity() {
+    let source = r#"class Main {
+        static class Box<T> { }
+        <T> Box<? super T> source() { return null; }
+        <U> Box<U[]> array(Box<? super U> source) { return null; }
+        void test() {
+            var value = array(source());
+            Box<Object[]> invalid = value;
+        }
+    }"#;
+    let errors = compare_diagnostics("var-unconstrained-capture", &[("Main.java", source)], &[]);
+    assert!(errors.contains("compiler.misc.inconvertible.types"));
+}
