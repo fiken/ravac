@@ -62,6 +62,7 @@ impl Parser<'_> {
 
     pub(super) fn type_parameters(
         &mut self,
+        owner: &str,
         method: bool,
         annotations: &mut Vec<Annotation>,
     ) -> Result<String> {
@@ -115,7 +116,7 @@ impl Parser<'_> {
         let mut variable_bounds = Vec::new();
         let mut problems = Vec::new();
         loop {
-            let index = u8::try_from(names.len()).map_err(|_| "too many type parameters")?;
+            let index = u8::try_from(declarations.len()).map_err(|_| "too many type parameters")?;
             let missing_start = self.checks.enter_issues.len();
             annotations.extend(self.type_annotations(TypeTarget::Parameter { method, index })?);
             for issue in &mut self.checks.enter_issues[missing_start..] {
@@ -125,9 +126,16 @@ impl Parser<'_> {
             }
             let offset = self.words[self.pos].0;
             let name = self.declared_type_name()?;
-            if names.insert(name.clone(), declarations.len()).is_some() {
-                return Err(format!("duplicate type variable {name}"));
-            }
+            let duplicate = match names.entry(name.clone()) {
+                std::collections::hash_map::Entry::Vacant(entry) => {
+                    entry.insert(declarations.len());
+                    false
+                }
+                std::collections::hash_map::Entry::Occupied(_) => {
+                    self.duplicate_type_parameter(offset, &name, owner, method);
+                    true
+                }
+            };
             declarations.push((name.clone(), offset));
             let mut bound_annotations = vec![];
             let bound = if self.take("extends") {
@@ -211,12 +219,14 @@ impl Parser<'_> {
                     self.package.trim_end_matches('/').into(),
                 ));
             }
-            let variable = self
-                .type_variables
-                .get_mut(&name)
-                .ok_or("invalid type parameter declaration")?;
-            variable.bound = Type::from_bounds(bounds).into();
-            variable.bounds_known = true;
+            if !duplicate {
+                let variable = self
+                    .type_variables
+                    .get_mut(&name)
+                    .ok_or("invalid type parameter declaration")?;
+                variable.bound = Type::from_bounds(bounds).into();
+                variable.bounds_known = true;
+            }
             if self.take(">") {
                 break;
             }

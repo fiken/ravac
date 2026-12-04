@@ -134,6 +134,12 @@ pub(crate) fn scoped_parameters<'a>(
 ) -> Option<Vec<(&'a str, Type)>> {
     let (formals, _) = formals(signature)?;
     let mut resolved = resolve_parameters(&formals, Bindings::new(), "", enclosing)?;
+    if formals.len() != resolved.len() {
+        return formals
+            .into_iter()
+            .map(|(name, _)| Some((name, resolved.get(name)?.clone())))
+            .collect();
+    }
     formals
         .into_iter()
         .map(|(name, _)| Some((name, resolved.remove(name)?)))
@@ -149,6 +155,7 @@ pub(crate) fn resolve_parameters<'a>(
     let mut resolver = ParameterResolver {
         declarations: formals
             .iter()
+            .rev()
             .map(|(name, bounds)| (*name, bounds.as_slice()))
             .collect(),
         resolved: initial,

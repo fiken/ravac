@@ -1508,6 +1508,7 @@ fn compile_sources(
                 }
                 Ok(())
             };
+            phases(&mut diagnostics, Phase::Enter)?;
             let before_declarations = diagnostics.len();
             phases(&mut diagnostics, Phase::Declaration)?;
             let declaration_errors = diagnostics.len() - before_declarations;
