@@ -227,6 +227,7 @@ impl Context<'_, '_> {
                 && matches!(
                     error.kind,
                     BodyError::CompletionFailure(_)
+                        | BodyError::VoidTarget(..)
                         | BodyError::BadClass(_)
                         | BodyError::StaticTypeVariable(_)
                         | BodyError::ConstructorQualifier(_)

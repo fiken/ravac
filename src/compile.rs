@@ -44,6 +44,7 @@ use crate::annotation::Annotation;
 use crate::classpath::{Classes, FieldSearch};
 use crate::diagnostics::{
     AssignmentError, BodyDiagnostic, BodyError, DeclarationError, InitializerReference,
+    VoidTargetError,
 };
 use std::collections::{HashMap, HashSet};
 pub use strings::{ConcatMode, resolve_constants};
@@ -6673,7 +6674,7 @@ impl<'a, 'p> Context<'a, 'p> {
         let site = match &stmt.kind {
             Stmt::Local(local, _) => Some(local.name_offset),
             Stmt::InitStatic(index, _) => self.class.fields[*index].offset,
-            Stmt::Return(_) => self.attribution_site,
+            Stmt::Return { .. } => self.attribution_site,
             _ => stmt.offset,
         };
         let start = self.code.position();
@@ -7032,7 +7033,10 @@ impl<'a, 'p> Context<'a, 'p> {
                 2 => self.code.op(0x58, -2),
                 _ => {}
             },
-            Stmt::Return(value) => {
+            Stmt::Return {
+                value,
+                parenthesized,
+            } => {
                 if self.in_initializer_block && self.method.name == "<init>" {
                     return self.invalid_exit(
                         stmt.offset,
@@ -7061,8 +7065,28 @@ impl<'a, 'p> Context<'a, 'p> {
                 let ty = &self.method.ret;
                 match (ty, value) {
                     (Type::Void, None) => {}
-                    (Type::Void, Some(_)) => {
-                        return Err("void method cannot return an expression".into());
+                    (Type::Void, Some(expr)) => {
+                        let Some(offset) = parenthesized.or(expr.offset).or(stmt.offset) else {
+                            return Err("void method cannot return an expression".into());
+                        };
+                        let lambda = matches!(self.capture_context, CaptureKind::Lambda);
+                        self.case_error(
+                            offset,
+                            BodyError::VoidTarget(VoidTargetError::Return, lambda),
+                        )?;
+                        if let Some(why) = self.poly_void_error(&expr.expr) {
+                            if let Some(inner) = expr.offset.filter(|pos| *pos != offset) {
+                                self.case_error(inner, BodyError::VoidTarget(why, lambda))?;
+                            }
+                        } else {
+                            let first = self.diagnostic_count();
+                            let outer = std::mem::take(&mut self.code);
+                            let result = self.located_assignment(expr, ty);
+                            self.code = outer;
+                            result?;
+                            self.wrap_lambda_returns(first);
+                        }
+                        return Ok(false);
                     }
                     (_, None) => return Err("missing return value".into()),
                     (_, Some(expr)) if self.inferred_returns.is_some() => {

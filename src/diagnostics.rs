@@ -834,6 +834,45 @@ pub fn completion_failure(name: &str, raw: bool) -> String {
     }
 }
 
+#[derive(Clone, Copy)]
+pub enum VoidTargetError {
+    Statement,
+    Conditional,
+    Switch,
+    Return,
+}
+
+impl VoidTargetError {
+    pub fn reason(self, lambda: bool) -> String {
+        let key = match self {
+            Self::Statement => return "(compiler.misc.stat.expr.expected)".into(),
+            Self::Conditional => "conditional.target.cant.be.void",
+            Self::Switch => "switch.expression.target.cant.be.void",
+            Self::Return => "unexpected.ret.val",
+        };
+        let fragment = format!("(compiler.misc.{key})");
+        if lambda {
+            format!("(compiler.misc.incompatible.ret.type.in.lambda: {fragment})")
+        } else {
+            fragment
+        }
+    }
+
+    fn plain(self, lambda: bool) -> String {
+        let detail = match self {
+            Self::Statement => return "incompatible types: lambda body is not compatible with a void functional interface\n    (consider using a block lambda body, or use a statement expression instead)".into(),
+            Self::Conditional => "target-type for conditional expression cannot be void",
+            Self::Switch => "target-type for switch expression cannot be void",
+            Self::Return => "unexpected return value",
+        };
+        if lambda {
+            format!("incompatible types: bad return type in lambda expression\n    {detail}")
+        } else {
+            format!("incompatible types: {detail}")
+        }
+    }
+}
+
 pub enum BodyError {
     CompletionFailure(String),
     ConstructorQualifier(&'static str),
@@ -847,7 +886,7 @@ pub enum BodyError {
     InitializerCompletion,
     UnreachableStatement,
     SwitchFlow(&'static str),
-    LambdaStatementExpected,
+    VoidTarget(VoidTargetError, bool),
     InvalidCapture(CaptureKind, String),
     FlowException(String),
     Exception(String),
@@ -909,6 +948,7 @@ impl BodyDiagnostic {
 impl BodyError {
     pub fn plain_message(&self, classes: &Classes<'_>) -> String {
         match self {
+            Self::VoidTarget(error, lambda) => error.plain(*lambda),
             Self::ConstructorQualifier(kind) => {
                 format!("unexpected type\n  required: class\n  found:    {kind}")
             }
@@ -1049,8 +1089,8 @@ impl BodyError {
                 return format!("compiler.err.non-static.cant.be.ref: kindname.method, {symbol}");
             }
             BodyError::Assignment(error, name) => return error.message(name, true),
-            BodyError::LambdaStatementExpected => {
-                return "compiler.err.prob.found.req: (compiler.misc.stat.expr.expected)".into();
+            BodyError::VoidTarget(error, lambda) => {
+                return format!("compiler.err.prob.found.req: {}", error.reason(*lambda));
             }
             BodyError::EnumStaticReference => return "compiler.err.illegal.enum.static.ref".into(),
             BodyError::Dereference(ty) => {

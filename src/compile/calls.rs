@@ -2014,6 +2014,7 @@ impl<'a> Context<'a, '_> {
     ) -> Result<Option<SelectedCall<'m, 'a>>> {
         let receiver_type = receiver.ty();
         let outer = std::mem::take(&mut self.code);
+        let first = self.diagnostic_count();
         let (evaluated, functional_unchecked) = self.track_unchecked(|ctx| {
             ctx.argument_code(owner, receiver_type, methods, args, context, offset, check)
         });
@@ -2034,6 +2035,47 @@ impl<'a> Context<'a, '_> {
                 return Err(error);
             }
         };
+        if !errors.deferred.is_empty()
+            && let Some(diagnostics) = self.diagnostics.as_deref()
+        {
+            let body_errors: Vec<_> = errors
+                .deferred
+                .iter()
+                .cloned()
+                .flatten()
+                .filter(|&index| {
+                    let error = &diagnostics[index];
+                    matches!(error.kind, BodyError::VoidTarget(_, true))
+                        && args.iter().any(|arg| {
+                            let Expr::Lambda(lambda) = arg else {
+                                return false;
+                            };
+                            lambda.statement_error == Some(error.offset)
+                                && (lambda.params.is_empty() || !lambda.explicit_types.is_empty())
+                        })
+                })
+                .collect();
+            let before = diagnostics.len();
+            if !body_errors.is_empty()
+                && (errors.erroneous
+                    || self.report_inapplicable(
+                        owner,
+                        receiver,
+                        RejectedCandidates::Overloads(methods),
+                        args,
+                        Some(&actual),
+                        offset,
+                    )?)
+            {
+                let diagnostics = self.diagnostics.as_deref_mut().unwrap();
+                let added = diagnostics.len() - before;
+                for i in body_errors.into_iter().rev() {
+                    diagnostics.remove(i);
+                }
+                diagnostics[first..].rotate_right(added);
+                return Ok(None);
+            }
+        }
         for method in methods.iter_mut() {
             if method.name == "<init>"
                 && generics::needs_diamond(owner, receiver_type)

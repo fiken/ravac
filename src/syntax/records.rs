@@ -139,11 +139,14 @@ pub(super) fn lower(class: &mut Class) -> Result<()> {
             vec![],
             ty.clone(),
             vec![
-                Stmt::Return(Some(LocatedExpr::synthetic(Expr::Field(
-                    Box::new(Expr::This(0)),
-                    name.clone(),
-                    None,
-                ))))
+                Stmt::Return {
+                    value: Some(LocatedExpr::synthetic(Expr::Field(
+                        Box::new(Expr::This(0)),
+                        name.clone(),
+                        None,
+                    ))),
+                    parenthesized: None,
+                }
                 .into(),
             ],
         ) {
