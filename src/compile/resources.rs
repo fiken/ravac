@@ -77,6 +77,16 @@ impl Context<'_, '_> {
             BranchTarget::Break(i) => &mut self.breaks[i],
             BranchTarget::Continue(i) => &mut self.loops[i],
             BranchTarget::Label(i) => &mut self.labels[i].exit,
+            BranchTarget::Yield(i, value) => {
+                let edge = self.code.jump(0xa7, 0);
+                if self.yields[i].resources < self.resources.len() {
+                    let cleanup = self.resources.last_mut().unwrap();
+                    cleanup.branches.push((destination, edge, state));
+                } else {
+                    self.yields[i].exit_after_cleanup(edge, value, &state);
+                }
+                return Ok(());
+            }
         };
         if target.yields != self.yields.len() && !self.code.empty_stack() {
             return Err("break or continue cannot exit a switch expression".into());

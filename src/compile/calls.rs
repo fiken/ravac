@@ -593,7 +593,8 @@ impl<'a> Context<'a, '_> {
             }
         }
         let mut methods: Vec<Candidate<'a>> = vec![];
-        let mut seen = HashSet::new();
+        // Signatur → om en ikke-abstrakt metode er sett; abstrakte skjuler ikke default-metoder.
+        let mut seen = HashMap::new();
         for declaring in owners {
             for method in declaring.methods.iter().filter(|m| m.name == name) {
                 if method.flags & 0x0040 != 0
@@ -608,7 +609,11 @@ impl<'a> Context<'a, '_> {
                     continue;
                 }
                 let signature: Vec<_> = method.params.iter().map(|(_, t)| t.descriptor()).collect();
-                let fresh = seen.insert(signature);
+                let fresh = !seen.contains_key(&signature);
+                let concrete = seen.entry(signature).or_insert(false);
+                // En default-metode skjules ikke av en arvet abstrakt metode (JLS 8.4.8).
+                let fresh = fresh || !*concrete && method.flags & ABSTRACT == 0;
+                *concrete |= method.flags & ABSTRACT == 0;
                 if fresh || method.flags & ABSTRACT != 0 {
                     let (params, result) =
                         generics::method_types(self.classes, declaring, receiver, method)?
@@ -1519,6 +1524,7 @@ impl<'a> Context<'a, '_> {
                 let maximal = maximally_specific(&applicable, |a, b| {
                     self.at_least_as_specific(a.0, &a.1, b.0, &b.1, expand)
                 })?;
+                let maximal = self.override_equivalent_choice(&applicable, maximal)?;
                 if let [.., previous, last] = maximal.as_slice()
                     && !args
                         .iter()
@@ -1580,6 +1586,54 @@ impl<'a> Context<'a, '_> {
             "no applicable overload of '{}.{}' for {actual:?}",
             owner.name, methods[0].name
         ))
+    }
+    /// JLS 15.12.2.5: blant overstyringsekvivalente metoder vinner den ene konkrete, ellers
+    /// den abstrakte eller default-metoden med mest spesifikk returtype.
+    fn override_equivalent_choice(
+        &self,
+        applicable: &[(&Candidate<'_>, Vec<Type>)],
+        maximal: Vec<usize>,
+    ) -> Result<Vec<usize>> {
+        let erased = |m: &Candidate<'_>| -> Vec<Type> {
+            m.method.params.iter().map(|(_, t)| t.erased()).collect()
+        };
+        let [first, ..] = maximal.as_slice() else {
+            return Ok(maximal);
+        };
+        let signature = erased(applicable[*first].0);
+        if maximal.len() < 2
+            || maximal
+                .iter()
+                .any(|&i| erased(applicable[i].0) != signature)
+        {
+            return Ok(maximal);
+        }
+        let concrete: Vec<usize> = maximal
+            .iter()
+            .copied()
+            .filter(|&i| {
+                let m = applicable[i].0;
+                m.flags & ABSTRACT == 0 && m.owner.flags & INTERFACE == 0
+            })
+            .collect();
+        if !concrete.is_empty() {
+            return Ok(if concrete.len() == 1 {
+                concrete
+            } else {
+                maximal
+            });
+        }
+        for &i in &maximal {
+            let result = &applicable[i].0.result;
+            let mut most = true;
+            for &j in &maximal {
+                most &= assignable(self.classes, result, &applicable[j].0.result)?;
+            }
+            if most {
+                return Ok(vec![i]);
+            }
+        }
+        Ok(maximal)
     }
     pub(super) fn at_least_as_specific(
         &self,

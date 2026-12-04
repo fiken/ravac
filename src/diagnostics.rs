@@ -150,6 +150,7 @@ pub enum DeclarationError {
     RepeatedModifier,
     RecordPatternAnnotation,
     DefaultLabelNotAllowed,
+    SwitchCaseUnexpectedStatement,
     NativeBody,
     StaticReceiver,
     AnnotationMemberType,
@@ -239,6 +240,7 @@ impl DeclarationError {
                 | Self::EnumGeneric
                 | Self::ExtraneousSemicolon
                 | Self::VariableNotAllowed
+                | Self::SwitchCaseUnexpectedStatement
                 | Self::RestrictedType(..)
                 | Self::LambdaParameters(_)
                 | Self::KeywordAsIdentifier(_)
@@ -469,6 +471,13 @@ impl DeclarationError {
             (Self::RepeatedModifier, false) => "repeated modifier".into(),
             (Self::DefaultLabelNotAllowed, true) => "compiler.err.default.label.not.allowed".into(),
             (Self::DefaultLabelNotAllowed, false) => "default label not allowed here".into(),
+            (Self::SwitchCaseUnexpectedStatement, true) => {
+                "compiler.err.switch.case.unexpected.statement".into()
+            }
+            (Self::SwitchCaseUnexpectedStatement, false) => {
+                "unexpected statement in case, expected is an expression, a block or a throw statement"
+                    .into()
+            }
             (Self::RecordPatternAnnotation, true) => {
                 "compiler.err.record.patterns.annotations.not.allowed".into()
             }
@@ -716,6 +725,8 @@ pub enum BodyError {
     Assignment(AssignmentError, String),
     TypeMismatch(Type, Type),
     LambdaReturn(Type, Type),
+    /// Typeavvik i en gren av et poly-uttrykk: `conditional` eller `switch.expression`.
+    ArmMismatch(&'static str, Type, Type),
     Incomparable(Type, Type),
     EnumStaticReference,
     InitializerReference(InitializerReference),
@@ -831,7 +842,9 @@ impl BodyError {
                     printer.print(right)
                 );
             }
-            BodyError::TypeMismatch(from, to) | BodyError::LambdaReturn(from, to) => (from, to),
+            BodyError::TypeMismatch(from, to)
+            | BodyError::LambdaReturn(from, to)
+            | BodyError::ArmMismatch(_, from, to) => (from, to),
         };
         let key = if from.numeric() && to.numeric() {
             "possible.loss.of.precision"
@@ -847,7 +860,11 @@ impl BodyError {
             printer.print(from),
             printer.print(to)
         );
-        if matches!(self, BodyError::LambdaReturn(..)) {
+        if let BodyError::ArmMismatch(kind, ..) = self {
+            format!(
+                "compiler.err.prob.found.req: (compiler.misc.incompatible.type.in.{kind}: {mismatch})"
+            )
+        } else if matches!(self, BodyError::LambdaReturn(..)) {
             format!(
                 "compiler.err.prob.found.req: (compiler.misc.incompatible.ret.type.in.lambda: {mismatch})"
             )

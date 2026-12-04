@@ -959,6 +959,8 @@ enum BranchTarget {
     Break(usize),
     Continue(usize),
     Label(usize),
+    /// `yield` gjennom en opprydning: switch-uttrykket og indeksen til verdien i `crossing`.
+    Yield(usize, usize),
 }
 
 struct HiddenBinding {
@@ -5403,7 +5405,7 @@ impl<'a, 'p> Context<'a, 'p> {
                         "no.switch.expression",
                         "yield outside switch expression",
                     )?;
-                    let ty = self.expr(expr)?;
+                    let ty = self.expr(&expr.expr)?;
                     if ty.width() > 0 {
                         self.code
                             .op(if ty.width() == 2 { 0x58 } else { 0x57 }, -ty.width());
@@ -5539,7 +5541,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     match target {
                         BranchTarget::Break(i) => self.breaks[i].reachable_break = true,
                         BranchTarget::Label(i) => self.labels[i].exit.reachable_break = true,
-                        BranchTarget::Continue(_) => {}
+                        BranchTarget::Continue(_) | BranchTarget::Yield(..) => {}
                     }
                 }
                 self.branch_to(target, self.finals.clone())?;

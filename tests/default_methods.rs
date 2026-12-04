@@ -27,3 +27,22 @@ fn illegal_interface_super_and_static_calls_report_like_javac() {
         );
     }
 }
+
+#[test]
+fn default_method_beats_inherited_abstract_method_like_javac() {
+    compare_program(
+        "default-vs-abstract",
+        r#"package demo;
+        public class Main {
+            interface A { default String m() { return "a"; } }
+            static abstract class B { abstract public Object m(); }
+            static abstract class C extends B implements A {
+                int test() { return m().length(); }
+            }
+            public static void main(String[] args) {
+                System.out.println(new C() { public String m() { return "abcd"; } }.test());
+            }
+        }
+    "#,
+    );
+}

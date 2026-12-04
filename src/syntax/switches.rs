@@ -11,7 +11,6 @@ impl Parser<'_> {
         self.need(")")?;
         self.need("{")?;
         let mut groups = vec![];
-        let mut arrow_style = None;
         while !self.take("}") {
             let group_offset = self.words[self.pos].0;
             let mut labels = vec![];
@@ -73,12 +72,6 @@ impl Parser<'_> {
             if arrow {
                 self.require_feature("switch.rules", self.pos - 1, 14);
             }
-            if arrow_style
-                .replace(arrow)
-                .is_some_and(|prior| prior != arrow)
-            {
-                return Err("mixed switch label styles".into());
-            }
             let mut body = vec![];
             let block = arrow && self.peek() == "{";
             if arrow {
@@ -86,18 +79,38 @@ impl Parser<'_> {
                     body = self.block()?;
                 } else if self.peek() == "throw" {
                     body.push(self.statement()?);
-                } else {
+                } else if expression {
                     let offset = self.words[self.pos].0;
-                    let stmt = if expression {
-                        Stmt::Yield(self.expr(0)?)
-                    } else {
-                        self.parse_statement_expression()?
-                    };
+                    let stmt = Stmt::Yield(self.located_expr()?);
                     self.end_statement();
                     body.push(stmt.at(offset));
+                } else {
+                    // javacs `parseStatementAsBlock`: bare uttrykkssetninger er lov her.
+                    body = self.arm()?;
+                    if let Some(stmt) = body.first()
+                        && !matches!(
+                            stmt.kind,
+                            Stmt::Eval(_)
+                                | Stmt::Assign(..)
+                                | Stmt::This(_)
+                                | Stmt::Super(..)
+                                | Stmt::Local(..)
+                                | Stmt::Locals(_)
+                        )
+                    {
+                        self.declaration_errors.push((
+                            stmt.offset.unwrap_or(group_offset),
+                            DeclarationError::SwitchCaseUnexpectedStatement,
+                        ));
+                    }
                 }
             } else {
-                self.need(":")?;
+                // Som javacs `accept`: feilen meldes, og gruppens setninger parses videre.
+                if !self.take(":") {
+                    let end = self.previous_end();
+                    let expected = vec![":".into(), "->".into()];
+                    self.report_syntax_error(end, DeclarationError::Expected(expected));
+                }
                 let scope = self.imports.local_types.len();
                 let mut last_error = None;
                 while !matches!(self.peek(), "case" | "default" | "}" | "")

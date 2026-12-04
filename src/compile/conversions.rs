@@ -261,6 +261,24 @@ impl Context<'_, '_> {
         }
     }
 
+    /// Pakker typeavvik i en gren av et poly-uttrykk inn slik javac gjør.
+    pub(super) fn wrap_arm_mismatches(
+        &mut self,
+        first: usize,
+        offset: Option<usize>,
+        kind: &'static str,
+    ) {
+        if let Some(errors) = self.diagnostics.as_deref_mut() {
+            for error in errors.iter_mut().skip(first) {
+                if let BodyError::TypeMismatch(from, to) = &error.kind
+                    && Some(error.offset) == offset
+                {
+                    error.kind = BodyError::ArmMismatch(kind, from.clone(), to.clone());
+                }
+            }
+        }
+    }
+
     pub(super) fn diagnostic_count(&self) -> usize {
         self.diagnostics.as_ref().map_or(0, |d| d.len())
     }

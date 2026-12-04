@@ -170,3 +170,33 @@ fn binding_clashes_and_modifiers_report_like_javac() {
         );
     }
 }
+
+#[test]
+fn record_patterns_infer_from_bounds_and_wildcards_like_javac() {
+    compare_program(
+        "record-pattern-bounds",
+        r#"package demo;
+        public class Main {
+            sealed interface I<T> {}
+            record Box<V>(V v) implements I<V> {}
+            record Num<V extends Number>(V v) implements I<V> {}
+            static <Z extends I<String>> int bound(Z b) {
+                return b instanceof Box(var s) ? s.length() : -1;
+            }
+            static <B extends CharSequence & Runnable, Z extends I<B>> int both(Z b) {
+                return b instanceof Box(var s) ? s.length() : -1;
+            }
+            static int lower(I<? super String> b) {
+                return b instanceof Box(var v) ? v.toString().length() : -1;
+            }
+            static int any(I<?> b) {
+                return b instanceof Num(var v) ? v.intValue() : -1;
+            }
+            public static void main(String[] args) {
+                System.out.println(bound(new Box<>("abc")) + " " + lower(new Box<>(new StringBuilder("xy")))
+                    + " " + any(new Num<>(5L)));
+            }
+        }
+    "#,
+    );
+}

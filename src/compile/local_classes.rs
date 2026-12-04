@@ -245,8 +245,8 @@ impl FreeNames<'_, '_> {
                 }
                 Stmt::Switch(s) => self.switch(s)?,
                 Stmt::InitStatic(_, v) => self.expr(&v.expr)?,
-                Stmt::Yield(e) | Stmt::Throw(e) | Stmt::Eval(e) => self.expr(e)?,
-                Stmt::Return(Some(v)) => self.expr(&v.expr)?,
+                Stmt::Throw(e) | Stmt::Eval(e) => self.expr(e)?,
+                Stmt::Yield(v) | Stmt::Return(Some(v)) => self.expr(&v.expr)?,
                 Stmt::Assign(e, v) => {
                     self.expr(e)?;
                     self.expr(&v.expr)?;

@@ -1060,7 +1060,7 @@ pub enum Stmt {
     Assert(Expr, Option<Expr>),
     Synchronized(Expr, Vec<Statement>),
     Switch(Switch),
-    Yield(Expr),
+    Yield(LocatedExpr),
     Try(Vec<Statement>, Vec<Catch>),
     Finally(Vec<Statement>, Vec<Statement>, usize),
     Resource(Option<LocalDecl>, Expr, Vec<Statement>, ResourceSite),
@@ -4527,7 +4527,7 @@ impl<'a> Parser<'a> {
         Ok(deferred)
     }
 
-    fn arm(&mut self) -> Result<Vec<Statement>> {
+    pub(super) fn arm(&mut self) -> Result<Vec<Statement>> {
         if self.peek() == "{" {
             let offset = self.words[self.pos].0;
             let body = self.block()?;
@@ -4684,7 +4684,7 @@ impl<'a> Parser<'a> {
             return Ok(Stmt::Switch(self.switch(false)?));
         }
         if self.take("yield") {
-            let value = self.expr(0)?;
+            let value = self.located_expr()?;
             self.need(";")?;
             return Ok(Stmt::Yield(value));
         }
@@ -5457,7 +5457,10 @@ impl<'a> Parser<'a> {
                 )
             } else {
                 let inside = self.expr_at(0, offset)?;
-                self.need(")")?;
+                if !self.take(")") {
+                    let end = self.previous_end();
+                    self.report_syntax_error(end, DeclarationError::Expected(vec![")".into()]));
+                }
                 self.last_group = Some((start, self.pos));
                 if matches!(
                     inside,

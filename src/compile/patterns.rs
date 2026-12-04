@@ -245,7 +245,14 @@ impl Context<'_, '_> {
                 owner.name
             ));
         }
-        let inferred = generics::constructed_type(self.classes, owner, source)?;
+        let mut inferred = Type::Object(owner.name.clone());
+        for bound in source_bounds(source) {
+            let ty = generics::constructed_type(self.classes, owner, &bound)?;
+            if !matches!(ty, Type::Object(_)) {
+                inferred = ty;
+                break;
+            }
+        }
         let target = if matches!(declared, Type::Object(_)) {
             &inferred
         } else {
@@ -418,4 +425,24 @@ fn covers_rows(
     }
     sealed.pop();
     Ok(exhaustive)
+}
+
+/// Typene en mønsterkilde avgrenses av: typevariabler og fangster gir sine øvre grenser.
+fn source_bounds(source: &Type) -> Vec<Type> {
+    match source {
+        Type::Variable(_, bound) => source_bounds(&bound.resolved()),
+        Type::Capture(c) => source_bounds(&c.upper),
+        Type::Intersection(bounds) => bounds.iter().flat_map(source_bounds).collect(),
+        // Et `? super`-argument gir ingen øvre grense for komponenten.
+        Type::Parameterized(name, args) => vec![Type::Parameterized(
+            name.clone(),
+            args.iter()
+                .map(|arg| match arg {
+                    Type::Super(_) => Type::Wildcard,
+                    arg => arg.clone(),
+                })
+                .collect(),
+        )],
+        other => vec![other.clone()],
+    }
 }

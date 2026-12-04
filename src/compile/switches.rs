@@ -13,12 +13,17 @@ pub(super) enum YieldContext {
 
 pub(super) struct YieldTarget {
     slot: usize,
+    /// Typen til en egen resultatslot; ellers deler resultatet slot med selektoren.
+    result: Option<Type>,
+    /// Verdier fra `yield` gjennom en opprydning: lagret type og eventuell int-konstant
+    /// (i betingelseskontekst 1 for tatt gren, 0 for gjennomfall).
+    crossing: Vec<(Type, Option<i32>)>,
     context: YieldContext,
     exits: Vec<YieldExit>,
     state: Option<FinalAssignments>,
     taken: Vec<usize>,
     taken_state: Option<FinalAssignments>,
-    resources: usize,
+    pub(super) resources: usize,
 }
 
 enum SwitchOutcome {
@@ -31,6 +36,24 @@ struct YieldExit {
     jump: usize,
     ty: Type,
     int_constant: Option<i32>,
+}
+
+/// javacs `hasTry`: en unntaksbehandler i kroppen ser selektorslotten med selektortypen, så en
+/// `yield` der kan ikke lagre resultatet i den.
+fn has_handler(body: &[Statement]) -> bool {
+    body.iter().any(|statement| match &statement.kind {
+        Stmt::Try(..) | Stmt::Finally(..) | Stmt::Resource(..) | Stmt::Synchronized(..) => true,
+        Stmt::Block(body)
+        | Stmt::Locals(body)
+        | Stmt::For(body)
+        | Stmt::Labeled(_, _, body)
+        | Stmt::ForEach(_, _, body)
+        | Stmt::DoWhile(body, _) => has_handler(body),
+        Stmt::Loop(_, body, update, _) => has_handler(body) || has_handler(update),
+        Stmt::If(_, yes, no) => has_handler(yes) || has_handler(no),
+        Stmt::Switch(switch) => switch.groups.iter().any(|g| has_handler(&g.body)),
+        _ => false,
+    })
 }
 
 fn switch_result(classes: &Classes<'_>, exits: &[YieldExit]) -> Result<Type> {
@@ -111,6 +134,28 @@ struct Dispatch {
     exhaustive: bool,
     enhanced: bool,
     invalid_labels: bool,
+}
+
+impl YieldTarget {
+    pub(super) fn exit_after_cleanup(
+        &mut self,
+        jump: usize,
+        value: usize,
+        state: &FinalAssignments,
+    ) {
+        let (ty, int_constant) = self.crossing[value].clone();
+        if matches!(self.context, YieldContext::Condition(_)) && int_constant == Some(1) {
+            self.taken.push(jump);
+            merge_state(&mut self.taken_state, state);
+            return;
+        }
+        self.exits.push(YieldExit {
+            jump,
+            ty,
+            int_constant,
+        });
+        merge_state(&mut self.state, state);
+    }
 }
 
 fn merge_state(join: &mut Option<FinalAssignments>, state: &FinalAssignments) {
@@ -578,17 +623,33 @@ impl Context<'_, '_> {
         })
     }
 
-    pub(super) fn emit_yield(&mut self, expr: &Expr) -> Result<()> {
+    pub(super) fn emit_yield(&mut self, value: &LocatedExpr) -> Result<()> {
+        let expr = &value.expr;
         let entry = self
             .yields
             .last()
             .ok_or("yield outside switch expression")?;
-        if entry.resources != self.resources.len() {
-            return Err("yield across a cleanup scope is unsupported".into());
-        }
+        let crossing = entry.resources != self.resources.len();
         let slot = entry.slot;
         if let YieldContext::Condition(when_true) = entry.context {
             let branch = self.condition_jumps(expr, when_true)?;
+            if crossing {
+                // Hver gren går gjennom opprydningen for seg; 1 markerer den tatte.
+                let index = self.yields.len() - 1;
+                let entry = self.yields.last_mut().unwrap();
+                entry.crossing.push((Type::Boolean, Some(0)));
+                let value = entry.crossing.len() - 1;
+                self.branch_to(BranchTarget::Yield(index, value), self.finals.clone())?;
+                if branch.jumps.is_empty() {
+                    return Ok(());
+                }
+                self.land_all(branch.jumps)?;
+                self.finals = branch.taken;
+                let entry = self.yields.last_mut().unwrap();
+                entry.crossing.push((Type::Boolean, Some(1)));
+                let value = entry.crossing.len() - 1;
+                return self.branch_to(BranchTarget::Yield(index, value), self.finals.clone());
+            }
             let entry = self.yields.last_mut().unwrap();
             entry.exits.push(YieldExit {
                 jump: self.code.jump(0xa7, 0),
@@ -604,9 +665,11 @@ impl Context<'_, '_> {
         let ty = match entry.context.clone() {
             YieldContext::Assignment(expected) => {
                 self.own_result = matches!(expr, Expr::Call(..));
-                let checked = self.checked_assignment(expr, &expected);
+                let first = self.diagnostic_count();
+                let checked = self.located_assignment(value, &expected);
                 self.own_result = false;
                 checked?;
+                self.wrap_arm_mismatches(first, value.offset, "switch.expression");
                 expected
             }
             YieldContext::ReturnEvidence => self.probe_return(expr)?,
@@ -624,8 +687,21 @@ impl Context<'_, '_> {
         } else {
             None
         };
-        let entry = self.yields.last_mut().unwrap();
+        let ty = match self.yields.last().unwrap().result.clone() {
+            Some(result) => {
+                self.convert_assignment(&ty, &result, expr)?;
+                result
+            }
+            None => ty,
+        };
         self.code.store(slot, &ty)?;
+        let index = self.yields.len() - 1;
+        let entry = self.yields.last_mut().unwrap();
+        if crossing {
+            entry.crossing.push((ty, int_constant));
+            let target = BranchTarget::Yield(index, entry.crossing.len() - 1);
+            return self.branch_to(target, self.finals.clone());
+        }
         entry.exits.push(YieldExit {
             jump: self.code.jump(0xa7, 0),
             ty,
@@ -810,6 +886,30 @@ impl Context<'_, '_> {
             return Err("switch requires an empty operand stack".into());
         }
         let scope = self.locals.len();
+        let result = match &context {
+            Some(context @ (YieldContext::Standalone | YieldContext::Assignment(_)))
+                if !self.probing_types && switch.groups.iter().any(|g| has_handler(&g.body)) =>
+            {
+                // Feiler proben, melder den egentlige kompileringen feilen.
+                let ty = match context {
+                    YieldContext::Assignment(ty) => Some(ty.clone()),
+                    _ => self
+                        .type_probe(&mut Pool::default())
+                        .switch_value(switch, YieldContext::Standalone)
+                        .ok(),
+                };
+                match ty {
+                    Some(ty) => {
+                        let slot = self.declare(&format!("<switch-result:{scope}>"), &ty)?;
+                        self.code.default_value(&ty);
+                        self.code.store(slot, &ty)?;
+                        Some((slot, ty))
+                    }
+                    None => None,
+                }
+            }
+            _ => None,
+        };
         let ty = self.expr(&switch.selector)?;
         if ty == Type::Void
             || self.classes.source_level < 21
@@ -821,6 +921,7 @@ impl Context<'_, '_> {
         let selector_name = format!("<switch:{scope}>");
         let slot = self.declare(&selector_name, &ty)?;
         self.code.store(slot, &ty)?;
+        let cases = self.locals.len();
         let dispatch = self.switch_dispatch(switch, &Expr::Name(selector_name, None), slot, &ty)?;
         if !expression {
             self.breaks.push(JumpTarget {
@@ -840,7 +941,9 @@ impl Context<'_, '_> {
         }
         if let Some(context) = context {
             self.yields.push(YieldTarget {
-                slot,
+                slot: result.as_ref().map_or(slot, |(slot, _)| *slot),
+                result: result.map(|(_, ty)| ty),
+                crossing: vec![],
                 context,
                 exits: vec![],
                 state: None,
@@ -856,6 +959,7 @@ impl Context<'_, '_> {
         let mut joined = None;
         let mut falls = false;
         let mut previous_nonempty = false;
+        let mut mixed = false;
         for (index, (group, arm)) in switch.groups.iter().zip(dispatch.groups).enumerate() {
             if falls && previous_nonempty && self.pool.emitting {
                 self.classes
@@ -872,9 +976,17 @@ impl Context<'_, '_> {
             } else {
                 self.finals = direct.clone();
             }
+            // Som javacs Attr: blandede case-former meldes én gang, ved første avvik.
+            if !mixed && group.arrow != switch.groups[0].arrow {
+                mixed = true;
+                self.case_error(
+                    group.offset,
+                    BodyError::MethodDeclaration("compiler.err.switch.mixing.case.types".into()),
+                )?;
+            }
             self.check_case_structure(&switch.groups, index, falls)?;
             let previous = self.locals.len();
-            self.enter_case(scope + 1, arm, falls, group.body.is_empty())?;
+            self.enter_case(cases, arm, falls, group.body.is_empty())?;
             if group.arrow {
                 let start = if group.block {
                     self.locals.len()
@@ -936,8 +1048,8 @@ impl Context<'_, '_> {
             }
             merge_state(&mut joined, &self.finals);
         }
-        self.close_scoped_locals(scope + 1)?;
-        self.truncate_locals(scope + 1);
+        self.close_scoped_locals(cases)?;
+        self.truncate_locals(cases);
         if let Some(edge) = dispatch.unmatched {
             if expression || dispatch.enhanced {
                 if falls {
@@ -999,6 +1111,7 @@ impl Context<'_, '_> {
                 }));
             }
             let result = switch_result(self.classes, &target.exits)?;
+            let slot = target.slot;
             let mut done = vec![];
             for exit in target.exits {
                 if exit.ty == result
