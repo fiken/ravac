@@ -407,6 +407,7 @@ fn generic_parameter_signatures_survive_separate_compilation() {
         "import java.util.*; import java.util.function.*; class Test {
             Integer f(Both b, List<String> l) { return b.f(l); }
             Function<List<String>, Integer> ref(BothBound b) { return b::f; }
+            Integer bounded(BothBound b, List<String> l) { return b.f(l); }
             Integer scalar(Numbers x, Integer i) { return x.scalar(i); }
          }",
     );

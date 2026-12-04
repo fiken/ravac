@@ -1801,8 +1801,10 @@ impl<'a> Context<'a, '_> {
             {
                 method.params = params;
             }
-            if !method.fixed_parameters
-                && let Some(call) = infer::from_arguments(
+            let inferred = if method.fixed_parameters {
+                None
+            } else {
+                infer::from_arguments(
                     self.classes,
                     method.owner,
                     receiver_type,
@@ -1810,6 +1812,19 @@ impl<'a> Context<'a, '_> {
                     &actual,
                     context,
                 )
+            };
+            if inferred.is_none()
+                && !method.fixed_parameters
+                && !method.raw_receiver
+                && method.generic()
+                && method.owner.hierarchy_sites.is_none()
+                && let Some(receiver) = receiver_type
+                && let Some(params) =
+                    generics::member_parameters(self.classes, method.owner, receiver, method)?
+            {
+                method.params = params;
+            }
+            if let Some(call) = inferred
                 && (method.result == method.ret
                     || self.convertible(
                         &call.result,
