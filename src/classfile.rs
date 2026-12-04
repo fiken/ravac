@@ -473,6 +473,7 @@ struct Handler {
 pub struct Code {
     debug: debug::DebugTables,
     folded: Vec<(usize, usize, bool)>,
+    labeled_goto: bool,
     distant_jumps: Vec<(usize, usize)>,
     blanks: branches::BlankLocals,
     type_annotations: [Vec<Vec<u8>>; 2],
@@ -546,11 +547,12 @@ impl Code {
     }
     /// Fjerner død kode og forkorter hopp. Gir `false` når koden fortsatt er for stor.
     fn compact(&mut self) -> Result<bool> {
-        if !self.folded.is_empty() || !self.blanks.scopes.is_empty() {
+        if self.labeled_goto || !self.folded.is_empty() || !self.blanks.scopes.is_empty() {
             if !self.compact_branches()? {
                 return Ok(false);
             }
             self.folded.clear();
+            self.labeled_goto = false;
             self.blanks = Default::default();
         }
         Ok(self.bytes.len() <= MAX_CODE)
@@ -762,6 +764,9 @@ impl Code {
     }
     pub fn jump(&mut self, opcode: u8, delta: i32) -> usize {
         let pos = self.bytes.len();
+        if opcode == 0xa7 && !self.labeled_goto {
+            self.labeled_goto = self.frames.contains_key(&pos);
+        }
         self.indexed(opcode, 0, delta);
         pos
     }

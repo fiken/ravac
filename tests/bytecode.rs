@@ -139,6 +139,29 @@ public class Main {{
 }
 
 #[test]
+fn loop_branches_skip_intermediate_jumps() {
+    compare_methods(
+        "bytecode-loop-jumps",
+        r#"package demo;
+        public class Main {
+            static void loop(boolean flag) {
+                outer: while (true) { if (flag); else break outer; }
+            }
+            static int folded(boolean b, int n) {
+                if (b) n++; else if (true) n--;
+                while (n > 0) { if (b) n--; else break; }
+                return n;
+            }
+            public static void main(String[] args) {
+                loop(false);
+                System.out.println(folded(false, 2) + folded(true, 2));
+            }
+        }"#,
+        &["loop"],
+    );
+}
+
+#[test]
 fn empty_finally_and_redundant_casts_emit_no_extra_code() {
     compare_methods(
         "bytecode-finally-cast",
