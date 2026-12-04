@@ -107,11 +107,31 @@ impl<'a> Context<'a, '_> {
             self.capture_access(c, place.member_offset(), true, true);
         }
         let (index, field, owner, ty) = member.writable()?;
-        if capture.is_none() && field.flags & FINAL != 0 {
-            return Err(format!("cannot update final field {name}"));
-        }
-        if receiver.is_none() {
-            self.check_forward_read(field)?;
+        let offset = place.member_offset();
+        if self.check_initializer_read(field, offset, receiver.is_some())?
+            && capture.is_none()
+            && field.flags & FINAL != 0
+        {
+            if self.initializes_final(field)
+                && matches!(receiver, None | Some(Expr::This))
+                && self.class.fields.iter().any(|f| std::ptr::eq(f, field))
+                && self.class.field_initializer(field).is_none()
+            {
+                if !self.finals.definite.contains(name) {
+                    self.assignment_error(AssignmentError::Uninitialized, name, offset)?;
+                }
+                if self.finals.possible.contains(name) {
+                    self.assignment_error(AssignmentError::AlreadyAssigned, name, offset)?;
+                }
+                self.finals.record(name);
+            } else {
+                let kind = if field.flags & STATIC != 0 {
+                    AssignmentError::FinalStatic
+                } else {
+                    AssignmentError::FinalLocal
+                };
+                self.assignment_error(kind, name, offset)?;
+            }
         }
         Ok((
             UpdateTarget::Field {

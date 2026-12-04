@@ -10079,6 +10079,56 @@ fn formal_bounds_and_generic_throwables_match_javac() {
 }
 
 #[test]
+fn initializer_references_match_javac() {
+    let w = Workspace::new("initializer-references");
+    for code in [
+        "class Q { Runnable r=()->{Runnable inner=()->r.run();}; static {int x=y;} static int y; }",
+        "class Q { static int x=Q.x; static final int a=Q.b,b=42; int n=this.n; }",
+        "class Q { static int f=y++; static final int y=1; }",
+        "enum Q {A(Q.B), B(null); Q(Q q){} }",
+        "class Q { Runnable r; void f(){ final Runnable r=()->System.out.println(r); } }",
+    ] {
+        fs::write(w.0.join("Q.java"), code).unwrap();
+        for flags in [
+            &[][..],
+            &["-XDuseBeforeDeclarationWarning"],
+            &["--should-stop=ifNoError=ATTR"],
+        ] {
+            let compile = |mut cmd: Command| {
+                let output = cmd
+                    .current_dir(&w.0)
+                    .arg("-XDrawDiagnostics")
+                    .args(flags)
+                    .arg("Q.java")
+                    .output()
+                    .unwrap();
+                (
+                    output.status.code(),
+                    String::from_utf8(output.stderr).unwrap(),
+                )
+            };
+            assert_eq!(
+                compile(Command::new(env!("CARGO_BIN_EXE_ravac"))),
+                compile(jdk("javac")),
+                "{code}, {flags:?}"
+            );
+        }
+    }
+
+    let program = r#"package demo;
+        class Main {
+            static int f(boolean b) {
+                int x = (b ? (x=4) : (x=7)) + x++;
+                return x;
+            }
+            public static void main(String[] args) {
+                System.out.println(f(true) + f(false));
+            }
+        }"#;
+    assert_eq!(compare_program("local-initializer", program), b"22\n");
+}
+
+#[test]
 fn captured_locals_match_javac_across_nested_scopes_and_phases() {
     let w = Workspace::new("capture-phases");
     for body in [

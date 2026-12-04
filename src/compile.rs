@@ -27,7 +27,7 @@ use switches::YieldContext;
 mod updates;
 use crate::annotation::Annotation;
 use crate::classpath::Classes;
-use crate::diagnostics::{AssignmentError, BodyDiagnostic, BodyError};
+use crate::diagnostics::{AssignmentError, BodyDiagnostic, BodyError, InitializerReference};
 use std::collections::{HashMap, HashSet};
 pub use strings::{ConcatMode, resolve_constants};
 
@@ -680,7 +680,7 @@ struct Context<'a, 'p> {
     scoped_locals: Vec<ScopedLocal>,
     initializing: Option<String>,
     initializing_field: Option<&'a Field>,
-    initializer_block_before: Option<usize>,
+    in_initializer_block: bool,
     before_super: bool,
     resources: Vec<resources::Cleanup>,
     loops: Vec<JumpTarget>,
@@ -702,7 +702,7 @@ struct Context<'a, 'p> {
     capture_context: CaptureKind,
     lambda_inputs: HashMap<String, CaptureSites>,
     capture_uses: HashMap<String, CaptureSites>,
-    blank_final_static: Option<bool>,
+    initializer_static: Option<bool>,
     reassigned: HashSet<String>,
     forbidden_locals: HashSet<String>,
     conditional: bool,
@@ -727,7 +727,7 @@ impl<'a, 'p> Context<'a, 'p> {
             scoped_locals: vec![],
             initializing: None,
             initializing_field: None,
-            initializer_block_before: None,
+            in_initializer_block: false,
             before_super: false,
             resources: vec![],
             loops: vec![],
@@ -749,7 +749,7 @@ impl<'a, 'p> Context<'a, 'p> {
             capture_context: CaptureKind::InnerClass,
             lambda_inputs: HashMap::new(),
             capture_uses: HashMap::new(),
-            blank_final_static: match method.name.as_str() {
+            initializer_static: match method.name.as_str() {
                 "<init>" => Some(false),
                 "<clinit>" => Some(true),
                 _ => None,
@@ -1008,9 +1008,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 let mut blocks = self.class.initializer_blocks.iter().peekable();
                 for index in 0..=self.class.fields.len() {
                     while let Some(block) = blocks.next_if(|b| b.before_field == index) {
-                        self.initializer_block_before = Some(index);
                         self.initializer(&block.body, block.offset)?;
-                        self.initializer_block_before = None;
                     }
                     let Some(field) = self.class.fields.get(index) else {
                         break;
@@ -1454,27 +1452,71 @@ impl<'a, 'p> Context<'a, 'p> {
         };
         Ok(Member::Field(reference, field, address_type, ty, None))
     }
-    fn check_forward_read(&self, field: &Field) -> Result<()> {
-        if let Some(before) = self.initializer_block_before
-            && field.flags & STATIC == 0
-            && self.class.fields[before..]
-                .iter()
-                .any(|f| std::ptr::eq(f, field))
+    fn initializer_reference(
+        &self,
+        field: &Field,
+        offset: Option<usize>,
+    ) -> Option<InitializerReference> {
+        if self.initializing_field.is_none() && !self.in_initializer_block
+            || self.initializer_static != Some(field.flags & STATIC != 0)
         {
-            return Err(format!("illegal forward reference to {}", field.name));
+            return None;
         }
-        if let Some(initializer) = self.initializing_field
-            && initializer.flags & STATIC == field.flags & STATIC
-            && self
-                .class
-                .fields
-                .iter()
-                .skip_while(|f| !std::ptr::eq(*f, initializer))
-                .any(|f| std::ptr::eq(f, field))
+        if self
+            .initializing_field
+            .is_some_and(|f| std::ptr::eq(f, field))
         {
-            return Err(format!("illegal forward reference to {}", field.name));
+            return Some(InitializerReference::SameField);
         }
-        Ok(())
+        (field.offset? > offset? && self.class.fields.iter().any(|f| std::ptr::eq(f, field)))
+            .then_some(InitializerReference::LaterField)
+    }
+
+    fn warn_initializer_read(
+        &self,
+        kind: InitializerReference,
+        field: &Field,
+        offset: Option<usize>,
+    ) {
+        if self.classes.warn_forward_reference
+            && self.pool.emitting
+            && let Some(offset) = offset
+        {
+            self.classes
+                .warnings
+                .borrow_mut()
+                .push(crate::lint::Warning {
+                    offset,
+                    kind: crate::lint::WarningKind::InitializerReference(kind, field.name.clone()),
+                });
+        }
+    }
+
+    fn check_initializer_read(
+        &mut self,
+        field: &Field,
+        offset: Option<usize>,
+        qualified: bool,
+    ) -> Result<bool> {
+        let Some(kind) = self.initializer_reference(field, offset) else {
+            return Ok(true);
+        };
+        if qualified
+            && !(self.class.is_enum_declaration()
+                && field.flags & STATIC != 0
+                && field.constant.get().is_none())
+        {
+            self.warn_initializer_read(kind, field, offset);
+            return Ok(true);
+        } else if let Some((errors, offset)) = self.diagnostics.as_deref_mut().zip(offset) {
+            errors.push(BodyDiagnostic {
+                offset,
+                kind: BodyError::InitializerReference(kind),
+            });
+        } else {
+            return Err(kind.description(&field.name));
+        }
+        Ok(false)
     }
     fn read_field(
         &mut self,
@@ -1506,10 +1548,8 @@ impl<'a, 'p> Context<'a, 'p> {
         if let Some(c) = capture {
             self.capture_access(c, offset, false, true);
         }
-        if receiver.is_none() {
-            self.check_forward_read(field)?;
-        }
-        if self.blank_final_static == Some(field.flags & STATIC != 0)
+        self.check_initializer_read(field, offset, receiver.is_some())?;
+        if self.initializer_static == Some(field.flags & STATIC != 0)
             && field.flags & FINAL != 0
             && field.constant.get().is_none()
             && self.class.fields.iter().any(|f| std::ptr::eq(f, field))
@@ -2711,6 +2751,16 @@ impl<'a, 'p> Context<'a, 'p> {
     }
     fn store_local(&mut self, local: &LocalDecl, ty: &Type, initialized: bool) -> Result<()> {
         let slot = self.declare_local(local, ty, initialized)?;
+        self.store_declared_local(local, ty, initialized, slot)
+    }
+
+    fn store_declared_local(
+        &mut self,
+        local: &LocalDecl,
+        ty: &Type,
+        initialized: bool,
+        slot: usize,
+    ) -> Result<()> {
         self.code.store(slot, ty)?;
         if initialized && self.classes.debug.vars {
             self.code
@@ -3011,7 +3061,9 @@ impl<'a, 'p> Context<'a, 'p> {
         Ok(value_type.read_type())
     }
     fn initializer(&mut self, body: &[Statement], offset: usize) -> Result<bool> {
+        self.in_initializer_block = true;
         let normal = self.block(body)?;
+        self.in_initializer_block = false;
         if !normal {
             self.flow_issue(Some(offset), BodyError::InitializerCompletion, || {
                 "initializer must complete normally".into()
@@ -3698,21 +3750,28 @@ impl<'a, 'p> Context<'a, 'p> {
                 return Ok(false);
             }
             Stmt::Local(local, init) => {
+                let mut reserved = None;
                 let ty = match (&local.ty, init) {
-                    (declared, Some(expr)) => {
+                    (Some(ty), Some(expr)) => {
+                        if local.name_in_initializer {
+                            let slot = self.declare_local(local, ty, true)?;
+                            self.finals.unassigned.insert(local.name.clone());
+                            self.finals.local_writes.insert(local.name.clone());
+                            self.code.default_value(ty);
+                            self.code.store(slot, ty)?;
+                            reserved = Some(slot);
+                        }
+                        self.located_assignment(expr, ty)?;
+                        ty.clone()
+                    }
+                    (None, Some(expr)) => {
                         self.initializing = Some(local.name.clone());
-                        let ty = if let Some(ty) = declared {
-                            self.located_assignment(expr, ty)?;
-                            ty.clone()
-                        } else {
-                            let ty = self.invocation_expr(&expr.expr, CallContext::Standalone)?;
-                            if matches!(ty, Type::Null | Type::Void) {
-                                return Err("var requires a concrete value type".into());
-                            }
-                            ty.upward_projection().unwrap_or(ty)
-                        };
+                        let ty = self.invocation_expr(&expr.expr, CallContext::Standalone)?;
                         self.initializing = None;
-                        ty
+                        if matches!(ty, Type::Null | Type::Void) {
+                            return Err("var requires a concrete value type".into());
+                        }
+                        ty.upward_projection().unwrap_or(ty)
                     }
                     (Some(ty), None) => {
                         self.code.default_value(ty);
@@ -3730,7 +3789,12 @@ impl<'a, 'p> Context<'a, 'p> {
                 } else {
                     None
                 };
-                self.store_local(local, &ty, init.is_some())?;
+                if let Some(slot) = reserved {
+                    self.finals.unassigned.remove(&local.name);
+                    self.store_declared_local(local, &ty, true, slot)?;
+                } else {
+                    self.store_local(local, &ty, init.is_some())?;
+                }
                 if let Some(value) = constant {
                     self.local_constants.insert(local.name.clone(), value);
                 }
@@ -3739,8 +3803,10 @@ impl<'a, 'p> Context<'a, 'p> {
                 let field = &self.class.fields[*index];
                 let name = &field.name;
                 if field.constant.get().is_some() {
-                    if self.classes.lint_cast {
+                    if self.classes.lint_cast || self.classes.warn_forward_reference {
+                        self.initializing_field = Some(field);
                         self.constant(&expr.expr)?;
+                        self.initializing_field = None;
                     }
                     return Ok(true);
                 }
@@ -3793,7 +3859,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 _ => {}
             },
             Stmt::Return(value) => {
-                if self.initializer_block_before.is_some() {
+                if self.in_initializer_block && self.method.name == "<init>" {
                     return self.invalid_exit(
                         stmt.offset,
                         "ret.outside.meth",

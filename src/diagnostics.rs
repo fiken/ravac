@@ -383,6 +383,30 @@ impl CaptureKind {
     }
 }
 
+#[derive(Clone, Copy)]
+pub enum InitializerReference {
+    SameField,
+    LaterField,
+}
+
+impl InitializerReference {
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::SameField => "self.ref",
+            Self::LaterField => "forward.ref",
+        }
+    }
+
+    pub fn description(self, field: &str) -> String {
+        match self {
+            Self::SameField => format!("self-reference in initializer of variable '{field}'"),
+            Self::LaterField => {
+                format!("reference to variable '{field}' before it has been initialized")
+            }
+        }
+    }
+}
+
 pub enum BodyError {
     MissingReturn,
     InitializerCompletion,
@@ -397,7 +421,7 @@ pub enum BodyError {
     Assignment(AssignmentError, String),
     TypeMismatch(Type, Type),
     EnumStaticReference,
-    SelfReference,
+    InitializerReference(InitializerReference),
 }
 
 impl BodyDiagnostic {
@@ -433,7 +457,9 @@ impl BodyDiagnostic {
                 return "compiler.err.prob.found.req: (compiler.misc.stat.expr.expected)".into();
             }
             BodyError::EnumStaticReference => return "compiler.err.illegal.enum.static.ref".into(),
-            BodyError::SelfReference => return "compiler.err.illegal.self.ref".into(),
+            BodyError::InitializerReference(kind) => {
+                return format!("compiler.err.illegal.{}", kind.key());
+            }
             BodyError::TypeMismatch(from, to) => (from, to),
         };
         let key = if from.numeric() && to.numeric() {

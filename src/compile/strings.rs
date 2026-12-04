@@ -144,8 +144,11 @@ impl Context<'_, '_> {
                         && self.classes.is_subtype(&self.class.name, &owner.name)?)
                 && let Some(value) = field.constant.get()
             {
-                if matches!(expr, Expr::Name(_, _)) {
-                    self.check_forward_read(field)?;
+                if let Some(kind) = self.initializer_reference(field, expr.member_offset()) {
+                    if matches!(expr, Expr::Name(_, _)) {
+                        return Ok(None);
+                    }
+                    self.warn_initializer_read(kind, field, expr.member_offset());
                 }
                 self.access(owner, field.flags, name)?;
                 Ok(Some(Constant::from_field(value, &field.ty)))

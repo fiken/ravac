@@ -432,6 +432,19 @@ impl Class {
         )
     }
 
+    pub fn field_initializer<'a>(&'a self, field: &'a Field) -> Option<&'a LocatedExpr> {
+        if field.flags & STATIC == 0 {
+            return field.initializer.as_ref();
+        }
+        let init = self.methods.iter().find(|m| m.name == "<clinit>")?;
+        init.body.iter().find_map(|s| match &s.kind {
+            Stmt::InitStatic(index, value) if std::ptr::eq(&self.fields[*index], field) => {
+                Some(value)
+            }
+            _ => None,
+        })
+    }
+
     pub fn has_instance_initializers(&self) -> bool {
         !self.initializer_blocks.is_empty() || self.fields.iter().any(|f| f.initializer.is_some())
     }
@@ -773,6 +786,7 @@ pub struct SwitchGroup {
 
 #[derive(Clone)]
 pub struct LocalDecl {
+    pub name_in_initializer: bool,
     pub name_offset: usize,
     pub annotations: Vec<Annotation>,
     pub name: String,
@@ -1319,6 +1333,7 @@ struct Parser<'a> {
     enclosing_method: Option<(String, String)>,
     type_variables: HashMap<String, Type>,
     lambda_names: Vec<HashSet<String>>,
+    local_initializers: Vec<(String, bool)>,
     catch_writes: Vec<(String, bool)>,
     lookup: &'a Lookup<'a>,
     index_local: &'a dyn Fn(&Class),
@@ -1456,6 +1471,7 @@ impl<'a> Source<'a> {
             enclosing_method: None,
             type_variables: HashMap::new(),
             lambda_names: vec![],
+            local_initializers: vec![],
             catch_writes: vec![],
             index_local,
             words: &self.words,
@@ -1587,7 +1603,9 @@ impl<'a> Parser<'a> {
         if self.take("_") {
             Ok(format!("<unnamed:{}>", self.pos))
         } else {
-            self.name()
+            let name = self.name()?;
+            self.note_initializer_name(&name);
+            Ok(name)
         }
     }
     fn restricted_type_warning(&mut self, pos: usize) {
@@ -3357,6 +3375,7 @@ impl<'a> Parser<'a> {
         let name = self.binding_name()?;
         self.variable_annotations(&annotations, &name, "LOCAL_VARIABLE", ty.is_some());
         Ok(Some(LocalDecl {
+            name_in_initializer: false,
             name_offset: self.words[self.pos - 1].0,
             annotations,
             name,
@@ -3382,7 +3401,12 @@ impl<'a> Parser<'a> {
             let begin = self.words[self.pos].0;
             let init = if let Some(ty) = &local.ty {
                 if self.take("=") {
-                    Some(self.located_initializer(ty)?)
+                    self.local_initializers
+                        .push((std::mem::take(&mut local.name), false));
+                    let value = self.located_initializer(ty);
+                    (local.name, local.name_in_initializer) =
+                        self.local_initializers.pop().unwrap();
+                    Some(value?)
                 } else if local.name.starts_with("<unnamed:") {
                     return Err("unnamed local requires an initializer".into());
                 } else {
@@ -3586,7 +3610,16 @@ impl<'a> Parser<'a> {
         }))
     }
 
+    fn note_initializer_name(&mut self, name: &str) {
+        for (declared, used) in &mut self.local_initializers {
+            if declared == name {
+                *used = true;
+            }
+        }
+    }
+
     fn variable_use(&mut self, name: &str) {
+        self.note_initializer_name(name);
         for names in &mut self.lambda_names {
             names.insert(name.into());
         }

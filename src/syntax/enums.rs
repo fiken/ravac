@@ -157,7 +157,7 @@ pub(super) fn lower(
             values: args,
         };
         fields.push(Field {
-            offset: None,
+            offset: Some(c.args.offset),
             binary_signature: None,
             name: c.name.clone(),
             flags: PUBLIC | STATIC | FINAL | ENUM,

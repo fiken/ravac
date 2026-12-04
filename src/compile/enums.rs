@@ -10,25 +10,19 @@ impl Context<'_, '_> {
         if field.flags & STATIC == 0 || !owner.is_enum_declaration() {
             return Ok(());
         }
-        let kind = if self.method.name == "<init>"
-            && (self.class.name == owner.name
+        if self.initializer_static != Some(false)
+            || !(self.class.name == owner.name
                 || self.class.flags & ENUM != 0
                     && self.class.parent.as_deref() == Some(&owner.name))
-            && field.constant.get().is_none()
+            || field.constant.get().is_some()
         {
-            BodyError::EnumStaticReference
-        } else if field.flags & ENUM != 0
-            && self.method.name == "<clinit>"
-            && self
-                .initializing_field
-                .is_some_and(|f| std::ptr::eq(f, field))
-        {
-            BodyError::SelfReference
-        } else {
             return Ok(());
-        };
+        }
         if let (Some(errors), Some(offset)) = (&mut self.diagnostics, offset) {
-            errors.push(BodyDiagnostic { offset, kind });
+            errors.push(BodyDiagnostic {
+                offset,
+                kind: BodyError::EnumStaticReference,
+            });
             Ok(())
         } else {
             Err(format!(

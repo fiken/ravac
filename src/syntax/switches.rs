@@ -47,6 +47,7 @@ impl Parser<'_> {
                         } else {
                             self.raw_type_use(type_start, &ty);
                             ComponentPattern::Bind(LocalDecl {
+                                name_in_initializer: false,
                                 name_offset: self.words[self.pos].0,
                                 name: if self.take("_") {
                                     "_".into()

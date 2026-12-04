@@ -111,15 +111,9 @@ fn constant_variable<'a>(
     let Some(method) = owner.methods.iter().find(|m| m.name == init) else {
         return Ok(false);
     };
-    let expr = field.initializer.as_ref().or_else(|| {
-        method.body.iter().find_map(|s| match &s.kind {
-            Stmt::InitStatic(index, value) if std::ptr::eq(&owner.fields[*index], field) => {
-                Some(value)
-            }
-            _ => None,
-        })
-    });
-    let Some(expr) = expr else { return Ok(false) };
+    let Some(expr) = owner.field_initializer(field) else {
+        return Ok(false);
+    };
     let key = (owner.name.as_str(), field.name.as_str());
     if let Some(value) = constants.get(&key) {
         return Ok(*value);

@@ -17,6 +17,7 @@ pub(crate) struct Lint {
     pub quiet: bool,
     pub overrides: bool,
     pub cast: bool,
+    pub warn_forward_reference: bool,
     pub serial: bool,
     pub rawtypes: bool,
     pub strictfp: Option<bool>,
@@ -50,6 +51,7 @@ impl Warning {
 }
 
 pub(crate) enum WarningKind {
+    InitializerReference(crate::diagnostics::InitializerReference, String),
     Serial(serial::Diagnostic),
     UnreachableCatch(Vec<Type>),
     InexactVarargs(Type),
@@ -165,6 +167,7 @@ impl SourceWarnings {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Category {
+    InitializerReference,
     DepAnn,
     Cast,
     Overrides,
@@ -181,6 +184,13 @@ impl WarningKind {
     fn message(&self, classes: &Classes<'_>, raw: bool) -> Option<String> {
         let mut printer = TypePrinter::new(classes);
         let (source, target, key, label) = match self {
+            Self::InitializerReference(kind, field) => {
+                return Some(if raw {
+                    format!("compiler.warn.{}: {field}", kind.key())
+                } else {
+                    format!("warning: {}", kind.description(field))
+                });
+            }
             Self::MissingDeprecatedAnnotation(_) => {
                 return Some(
                     if raw {
@@ -426,6 +436,7 @@ impl Lint {
             source.events.sort_by_key(Warning::order);
             for event in &source.events {
                 let category = match event.kind {
+                    WarningKind::InitializerReference(..) => Category::InitializerReference,
                     WarningKind::InexactVarargs(_) => Category::InexactVarargs,
                     WarningKind::UnreachableCatch(_) => Category::UnreachableCatch,
                     WarningKind::RestrictedType(_) => Category::RestrictedType,
@@ -458,7 +469,8 @@ impl Lint {
                     continue;
                 }
                 if match category {
-                    Category::UnreachableCatch
+                    Category::InitializerReference
+                    | Category::UnreachableCatch
                     | Category::RestrictedType
                     | Category::InexactVarargs => true,
                     Category::Serial => self.serial,

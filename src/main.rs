@@ -154,6 +154,11 @@ fn run() -> Result<ExitCode> {
                     return Ok(ExitCode::from(2));
                 }
             });
+        } else if arg
+            .to_str()
+            .is_some_and(|s| s.split('=').next() == Some("-XDuseBeforeDeclarationWarning"))
+        {
+            lint.warn_forward_reference = true;
         } else if arg == "-parameters" {
             emit_parameters = true;
         } else if arg == "-cp" || arg == "-classpath" || arg == "--class-path" {
@@ -404,6 +409,7 @@ fn compile_sources(
     libraries.rawtypes = lint.rawtypes;
     libraries.overrides = lint.overrides;
     libraries.lint_cast = lint.cast;
+    libraries.warn_forward_reference = lint.warn_forward_reference;
     let release = binary.source_level;
     let names = elsa::sync::FrozenVec::new();
     let (sources, declarations): (Vec<_>, Vec<_>) = map_source_files(inputs.len(), |i| {
@@ -700,6 +706,7 @@ fn compile_sources(
     let mut flow_errors = vec![];
     let mut capture_errors = vec![];
     let mut class_start = diagnostics.len();
+    let mut sort_class_diagnostics = false;
     let mut compiled = vec![];
     let mut reported = std::collections::HashSet::new();
     for (class, &file) in units.iter().zip(&origins) {
@@ -729,6 +736,8 @@ fn compile_sources(
             }
         }
         for error in mismatches {
+            sort_class_diagnostics |=
+                matches!(error.kind, diagnostics::BodyError::InitializerReference(_));
             let (line, column) = texts[file].position(error.offset);
             let basename = path.file_name().unwrap_or_default().to_string_lossy();
             let message = format!(
@@ -749,6 +758,10 @@ fn compile_sources(
         if class.enclosing.is_none() {
             if let Some(mut entries) = member_errors.remove(&class.name) {
                 diagnostics.append(&mut entries);
+                sort_class_diagnostics = true;
+            }
+            if sort_class_diagnostics {
+                sort_class_diagnostics = false;
                 diagnostics[class_start..].sort_by_key(|(_, offset, _)| *offset);
             }
             if binary

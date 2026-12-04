@@ -197,8 +197,10 @@ impl<'a> Context<'a, '_> {
         }
         inner.probing_types = self.probing_types;
         inner.capture_context = CaptureKind::Lambda;
-        inner.blank_final_static = self.blank_final_static;
-        if inner.blank_final_static.is_some() {
+        inner.initializer_static = self.initializer_static;
+        inner.initializing_field = self.initializing_field;
+        inner.in_initializer_block = self.in_initializer_block;
+        if inner.initializer_static.is_some() {
             inner.finals.definite.clone_from(&self.finals.definite);
         }
         for (name, _) in &method.params[..capture_count] {
