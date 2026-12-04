@@ -168,6 +168,7 @@ pub enum DeclarationError {
     MissingExpression,
     /// Manglende uttrykk som parseren erstatter med et feiltre, så attribueringen kan fortsette.
     ErroneousExpression,
+    InvalidYield,
     /// `T<>` i en type; typen brukes rå videre.
     EmptyTypeArguments,
     /// Manglende `:` eller `->` etter case-etikettene; gruppen parses videre.
@@ -259,12 +260,14 @@ impl DeclarationError {
         matches!(
             self,
             Self::MissingSemicolon
+                | Self::InvalidYield
                 | Self::RestrictedType(_, RestrictedUse::Here)
                 | Self::DefaultLabelNotAllowed
                 | Self::ErroneousExpression
                 | Self::EmptyTypeArguments
                 | Self::CaseLabelEnd
-        ) || matches!(self, Self::Feature(feature, ..) if *feature != "records")
+        ) || matches!(self, Self::RestrictedType(name, RestrictedUse::Declaration(_)) if name == "yield")
+            || matches!(self, Self::Feature(feature, ..) if *feature != "records")
             || self.semantic()
     }
 
@@ -273,6 +276,7 @@ impl DeclarationError {
         matches!(
             self,
             Self::MissingSemicolon
+                | Self::InvalidYield
                 | Self::MissingImportDot
                 | Self::MissingBracket
                 | Self::MissingIdentifier
@@ -616,6 +620,8 @@ impl DeclarationError {
                     format!("compiler.err.restricted.type.not.allowed.compound: {name}")
                 }
             },
+            (Self::InvalidYield, true) => "compiler.err.invalid.yield".into(),
+            (Self::InvalidYield, false) => "invalid use of a restricted identifier 'yield'\n  (to invoke a method called yield, qualify the yield with a receiver or type name)".into(),
             (Self::KeywordAsIdentifier(keyword), true) => {
                 format!("compiler.err.{keyword}.as.identifier")
             }
@@ -811,7 +817,7 @@ pub enum BodyError {
     InitializerReference(InitializerReference),
     Operator(&'static str, Vec<Type>),
     VoidNotAllowed,
-    NullDereference,
+    Dereference(Type),
     /// Superklassen er en indre klasse uten omsluttende instans (javacs `encl.class.required`).
     EnclosingInstanceRequired(String),
     /// `this`, `super` eller et medlem brukt før superkonstruktøren er kalt (`cant.ref.before.ctor.called`).
@@ -861,7 +867,11 @@ impl BodyError {
                     _ => unreachable!(),
                 }
             }
-            Self::NullDereference => "<nulltype> cannot be dereferenced".into(),
+            Self::Dereference(Type::Null) => "<nulltype> cannot be dereferenced".into(),
+            Self::Dereference(ty) => format!(
+                "{} cannot be dereferenced",
+                TypePrinter::new(classes).print(ty)
+            ),
             Self::VoidNotAllowed => "'void' type not allowed here".into(),
             Self::BeforeConstructor(name) => {
                 format!("cannot reference {name} before supertype constructor has been called")
@@ -927,8 +937,11 @@ impl BodyError {
                 return "compiler.err.prob.found.req: (compiler.misc.stat.expr.expected)".into();
             }
             BodyError::EnumStaticReference => return "compiler.err.illegal.enum.static.ref".into(),
-            BodyError::NullDereference => {
-                return "compiler.err.cant.deref: compiler.misc.type.null".into();
+            BodyError::Dereference(ty) => {
+                return format!(
+                    "compiler.err.cant.deref: {}",
+                    TypePrinter::new(classes).print(ty)
+                );
             }
             BodyError::VoidNotAllowed => return "compiler.err.void.not.allowed.here".into(),
             BodyError::BeforeConstructor(name) => {

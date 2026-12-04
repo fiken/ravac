@@ -573,3 +573,77 @@ fn enum_map_uses_live_switches_in_lowering_order() {
         assert_eq!(execute(&out).stdout, b"ABSN\n");
     }
 }
+
+#[test]
+fn yield_names_follow_the_source_release() {
+    let methods = "class T { int yield(int i){return i;} void f(){yield(1); yield(1,2);} }";
+    let types = "class T<yield> { yield id(yield x){return x;} }";
+    for src in [methods, types] {
+        for release in ["13", "14", "21"] {
+            compare_diagnostics("yield-names", &[("T.java", src)], &["--release", release]);
+        }
+    }
+    let switches = "class T { int f(int x){return switch(x){default: yield(x);};} }";
+    compare_diagnostics(
+        "yield-switch-source",
+        &[("T.java", switches)],
+        &["--release", "13"],
+    );
+    let warnings = "class T {class yield{} yield f(yield p){return new yield();}}";
+    for flags in [
+        vec!["--release", "13", "-Werror"],
+        vec!["--release", "13", "-Werror", "-XDshould-stop.ifError=ATTR"],
+    ] {
+        compare_diagnostics("yield-werror", &[("T.java", warnings)], &flags);
+    }
+}
+
+#[test]
+fn yield_names_and_switches_run_like_javac() {
+    let src = r#"package demo;
+        class Main {
+            static int[] yield = {2};
+            static int yield(int n) { return n + 30; }
+            static int f(int n) {
+                return switch(n) {
+                    case 0 -> { yield[0]++; yield yield[0]; }
+                    case 1 -> { yield ++yield[0]; }
+                    default -> { yield (yield[0]); }
+                };
+            }
+            public static void main(String[] args) {
+                int yield = f(0) * 100 + f(1) * 10 + f(2);
+                yield: for (;;) { yield++; break yield; }
+                java.util.function.IntUnaryOperator fn = Main::yield;
+                System.out.println(fn.applyAsInt(yield));
+            }
+        }"#;
+    assert_eq!(compare_program("yield-names-switches", src), b"375\n");
+}
+
+#[test]
+fn yield_named_binary_classes_follow_the_consumers_release() {
+    let lib = Workspace::new("yield-classpath");
+    let file = lib.0.join("Lib.java");
+    std::fs::write(&file, "package p; public class Lib { public static class yield { public static int v; public static class N {} } }").unwrap();
+    success(
+        jdk("javac")
+            .args(["--release", "13", "-nowarn", "-d"])
+            .arg(&lib.0)
+            .arg(&file),
+    );
+    for src in [
+        "import p.Lib.yield.N; class T { N n; }",
+        "import static p.Lib.yield.v; class T { int i=v; }",
+        "class T { int i=p.Lib.yield.v; }",
+        "class T { java.util.function.Supplier<?> s=p.Lib.yield::<Integer>new; }",
+    ] {
+        for release in ["13", "21"] {
+            compare_diagnostics(
+                "yield-binary-use",
+                &[("T.java", src)],
+                &["--release", release, "-cp", lib.0.to_str().unwrap()],
+            );
+        }
+    }
+}

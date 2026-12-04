@@ -1181,7 +1181,10 @@ pub enum Stmt {
     Assert(Expr, Option<Expr>),
     Synchronized(Expr, Vec<Statement>),
     Switch(Switch),
-    Yield(LocatedExpr),
+    Yield {
+        value: LocatedExpr,
+        parenthesized: bool,
+    },
     Try(Vec<Statement>, Vec<Catch>),
     Finally(Vec<Statement>, Vec<Statement>, usize),
     Resource(Option<LocalDecl>, Expr, Vec<Statement>, ResourceSite),
@@ -1693,12 +1696,12 @@ fn identifier(word: &str) -> bool {
             | "false"
             | "null"
             | "_"
-            | "yield"
     )
 }
 
 fn type_identifier(word: &str, release: u8) -> bool {
-    (identifier(word) || release < 14 && word == "yield")
+    identifier(word)
+        && (release < 14 || word != "yield")
         && (word != "var" || release < 10)
         && (word != "record" || release < 16)
         && (release < 17 || !matches!(word, "sealed" | "permits"))
@@ -1901,6 +1904,7 @@ pub struct SourceChecks {
     pub inner_statics: Vec<InnerStaticSite>,
     pub member_type_errors: Vec<(usize, DeclarationError, Option<String>)>,
     pub enter_issues: Vec<missing::EnterIssue>,
+    pub yield_syntax: Vec<(usize, crate::lint::YieldWarning)>,
     pub name_parens: std::collections::BTreeMap<usize, unicode::NameParens>,
     /// javacs posisjon for hvert argument i metodekall, etter posisjonen til `(`.
     pub call_arguments: std::collections::HashMap<usize, std::rc::Rc<[usize]>>,
@@ -1945,7 +1949,8 @@ struct Parser<'a> {
     locate_bounds: bool,
     in_supertype: bool,
     /// javac godtar typen `var` i et nøstet postmønster og avviser den først i attribueringen.
-    var_type_allowed: bool,
+    allow_restricted_type: bool,
+    allow_yield_statement: bool,
     type_applications: Option<Vec<TypeApplication>>,
     release: u8,
     strict_context: bool,
@@ -2097,7 +2102,7 @@ impl<'a> Source<'a> {
                     if scopes.last().is_none_or(Option::is_some) =>
                 {
                     if let Some(&(_, simple)) = words.get(i + 1)
-                        && type_identifier(simple, release)
+                        && (type_identifier(simple, release) || simple == "yield")
                     {
                         let binary = match scopes.last() {
                             Some(Some((owner, interface))) => {
@@ -2154,7 +2159,8 @@ impl<'a> Source<'a> {
             raw_argument_depth: 0,
             locate_bounds: false,
             in_supertype: false,
-            var_type_allowed: false,
+            allow_restricted_type: false,
+            allow_yield_statement: self.release >= 14,
             type_applications: None,
             release: self.release,
             strict_context: false,
@@ -2405,13 +2411,6 @@ impl<'a> Parser<'a> {
         self.pos += 1;
         Ok(name.into())
     }
-    fn member_name(&mut self) -> Result<String> {
-        if self.take("yield") {
-            Ok("yield".into())
-        } else {
-            self.name()
-        }
-    }
     /// Melder at et av `tokens` manglet, ved slutten av forrige token som javac gjør.
     /// Returnerer meldingen parseren avbryter med.
     fn expected(&mut self, tokens: &[&str]) -> String {
@@ -2474,9 +2473,12 @@ impl<'a> Parser<'a> {
     }
     fn restricted_type_warning(&mut self, pos: usize) {
         let (offset, name) = self.words[pos];
-        if self.release < 17 && matches!(name, "sealed" | "permits")
+        if name == "yield" && self.release < 14 {
+            self.checks
+                .yield_syntax
+                .push((offset, crate::lint::YieldWarning::TypeName));
+        } else if self.release < 17 && matches!(name, "sealed" | "permits")
             || self.release < 16 && name == "record"
-            || self.release < 14 && name == "yield"
             || self.release < 10 && name == "var"
         {
             self.warnings.events.push(crate::lint::Warning {
@@ -2596,7 +2598,7 @@ impl<'a> Parser<'a> {
                                     | "float"
                                     | "double"
                             )
-                            || next.starts_with(['"', char::from(39)])
+                            || next.starts_with(['"', '\''])
                             || numbers::is_literal(next)
                     });
                 }
@@ -2704,10 +2706,16 @@ impl<'a> Parser<'a> {
             end += 2;
         }
         let reference = self.words.get(end).is_some_and(|t| t.1 == "::");
-        let array_constructor =
-            reference && end != type_end && self.words.get(end + 1).is_some_and(|t| t.1 == "new");
+        let class_constructor = reference
+            && end == type_end
+            && self
+                .words
+                .get(self.type_arguments_end(end + 1).unwrap_or(end + 1))
+                .is_some_and(|t| t.1 == "new");
+        let array_constructor = reference && end != type_end && self.words[end + 1].1 == "new";
         let primitive = self.peek() != "void" && primitive_keyword(self.peek());
-        if reference && (end != name_end || primitive) && !array_constructor {
+        if reference && (end != name_end || primitive || class_constructor) && !array_constructor {
+            self.allow_restricted_type = self.peek() == "yield";
             return Ok(Some(Expr::TypeQualifier(self.ty()?, start)));
         }
         if !array_constructor
@@ -2719,6 +2727,7 @@ impl<'a> Parser<'a> {
         let ty = if self.take("void") {
             Type::Void
         } else {
+            self.allow_restricted_type = self.peek() == "yield";
             self.ty()?
         };
         let mut element = &ty;
@@ -3771,7 +3780,7 @@ impl<'a> Parser<'a> {
                     self.pos += 1;
                     continue;
                 }
-                (ty, self.member_name()?)
+                (ty, self.name()?)
             };
             let name_offset = self.words[self.pos - 1].0;
             if self.skip_illegal_tokens() {
@@ -3943,7 +3952,7 @@ impl<'a> Parser<'a> {
                     }
                     name_offset = self.words[self.pos].0;
                     self.copy_type_arguments(first_name, name_offset);
-                    name = self.member_name()?;
+                    name = self.name()?;
                 }
                 continue;
             }
@@ -4189,6 +4198,7 @@ impl<'a> Parser<'a> {
                     let index = u16::try_from(exceptions.len())
                         .map_err(|_| "too many declared exceptions")?;
                     let target = TypeTarget::Throws(index);
+                    self.allow_restricted_type = self.peek() == "yield";
                     let exception = if index == 0 && class.definition.is_some() {
                         let (exception, site) = self.located_bound(&mut annotations, target)?;
                         self.declaration_errors
@@ -5013,7 +5023,9 @@ impl<'a> Parser<'a> {
         if self.take("switch") {
             return Ok(Stmt::Switch(self.switch(false)?));
         }
-        if self.take("yield") {
+        if self.peek() == "yield" && self.starts_yield_statement() {
+            self.pos += 1;
+            let start = self.words[self.pos].0;
             let value = if self.peek() == ";" {
                 // Som javac: feilen meldes, og verdien blir et feiluttrykk.
                 let offset = self.words[self.pos].0;
@@ -5026,8 +5038,12 @@ impl<'a> Parser<'a> {
             } else {
                 self.located_expr()?
             };
+            let parenthesized = self.last_group == Some((start, self.pos));
             self.need(";")?;
-            return Ok(Stmt::Yield(value));
+            return Ok(Stmt::Yield {
+                value,
+                parenthesized,
+            });
         }
         if self.take("try") {
             let try_offset = self.words[self.pos - 1].0;
@@ -5195,6 +5211,43 @@ impl<'a> Parser<'a> {
         self.end_statement();
         Ok(stmt)
     }
+    fn starts_yield_statement(&self) -> bool {
+        if !self.allow_yield_statement {
+            return false;
+        }
+        let tail = &self.words[self.pos + 1..];
+        let next = tail[0].1;
+        match next {
+            "(" => {
+                let mut depth = 0;
+                let mut comma = false;
+                for (i, (_, token)) in tail.iter().enumerate() {
+                    match *token {
+                        "(" => depth += 1,
+                        ")" => {
+                            depth -= 1;
+                            if depth == 0 {
+                                return (!comma && i != 1)
+                                    || tail.get(i + 1).is_some_and(|t| t.1 == "->");
+                            }
+                        }
+                        "," if depth == 1 => comma = true,
+                        _ => {}
+                    }
+                }
+                true
+            }
+            "++" | "--" => tail.get(1).is_none_or(|t| t.1 != ";"),
+            ";" | "+" | "-" | "!" | "~" | "new" | "switch" | "this" | "super" | "true"
+            | "false" | "null" => true,
+            _ => {
+                identifier(next)
+                    || numbers::is_literal(next)
+                    || next.starts_with(['"', char::from(39)])
+            }
+        }
+    }
+
     fn local_declaration_start(&self) -> bool {
         let end = self.annotated_name_end(self.end_of_name());
         let after = &self.words[end..];
@@ -5269,6 +5322,7 @@ impl<'a> Parser<'a> {
     ) -> Result<Option<LocalDecl>> {
         let type_start = self.words[self.pos].0;
         let warnings = self.warnings.events.len();
+        let yield_warnings = self.checks.yield_syntax.len();
         let var = self.release >= 10 && self.peek() == "var";
         let ty = if var
             && self
@@ -5317,6 +5371,11 @@ impl<'a> Parser<'a> {
                 && matches!(&warning.kind, crate::lint::WarningKind::RestrictedType(n) if n == "var")
             {
                 warning.offset = name_offset;
+            }
+        }
+        for (offset, _) in &mut self.checks.yield_syntax[yield_warnings..] {
+            if *offset == type_start {
+                *offset = name_offset;
             }
         }
         self.warnings
@@ -5928,7 +5987,7 @@ impl<'a> Parser<'a> {
             let issues = self.declaration_errors.len();
             let mut annotated_names = vec![];
             // javac sjekker ikke begrensede typenavn i `new`.
-            self.var_type_allowed = true;
+            self.allow_restricted_type = true;
             let mut base = self.annotated_base_at(&mut annotations, None, &mut annotated_names)?;
             if let Some(variable) = base
                 .strip_prefix('T')
@@ -6068,6 +6127,16 @@ impl<'a> Parser<'a> {
                     names.insert(format!("<call>{name}"));
                 }
                 let selector = self.words[self.pos - 1].0;
+                if name == "yield" {
+                    if self.allow_yield_statement {
+                        self.declaration_errors
+                            .push((selector, DeclarationError::InvalidYield));
+                    } else {
+                        self.checks
+                            .yield_syntax
+                            .push((selector, crate::lint::YieldWarning::Invocation));
+                    }
+                }
                 let args = self.args(*offset)?;
                 let site = CallSite {
                     selector,
@@ -6232,7 +6301,7 @@ impl<'a> Parser<'a> {
                 expr = Expr::SuperConstructor(Box::new(expr), args);
                 continue;
             }
-            let name = self.member_name()?;
+            let name = self.name()?;
             let types = match types {
                 // javac flytter typeargumentene til neste ledd, der nye typeargumenter erstatter dem.
                 Some(_) if self.peek() == "." && self.words[self.pos + 1].1 == "<" => None,
@@ -6281,7 +6350,7 @@ impl<'a> Parser<'a> {
                 }
                 "<init>".into()
             } else {
-                self.member_name()?
+                self.name()?
             };
             types.annotations.splice(0..0, reference_annotations);
             for annotation in &mut types.annotations {
