@@ -220,6 +220,7 @@ pub enum DeclarationError {
     Expected(Vec<String>),
     PrematureEof,
     ExpectedTopLevel(u8),
+    ExpectedTypeOrMember,
     IllegalStartOfType,
     ElseWithoutIf,
     ExtraneousSemicolon,
@@ -290,6 +291,7 @@ impl DeclarationError {
                 | Self::Expected(_)
                 | Self::PrematureEof
                 | Self::ExpectedTopLevel(_)
+                | Self::ExpectedTypeOrMember
                 | Self::IllegalStartOfType
                 | Self::EmptyTypeArguments
                 | Self::CaseLabelEnd
@@ -337,10 +339,10 @@ impl DeclarationError {
             }
             (Self::PrematureEof, true) => "compiler.err.premature.eof".into(),
             (Self::PrematureEof, false) => "reached end of file while parsing".into(),
-            (Self::ExpectedTopLevel(25..), true) => {
+            (Self::ExpectedTypeOrMember, true) => {
                 "compiler.err.class.method.or.field.expected".into()
             }
-            (Self::ExpectedTopLevel(25..), false) => {
+            (Self::ExpectedTypeOrMember, false) => {
                 "class, interface, annotation type, enum, record, method or field expected".into()
             }
             (Self::ExpectedTopLevel(release), _) => {

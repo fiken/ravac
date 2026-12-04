@@ -3024,7 +3024,19 @@ impl<'a> Parser<'a> {
     }
     fn compilation_unit(&mut self) -> Result<Vec<Class>> {
         let mut result = vec![];
-        if let Some(start) = self.import_declarations()? {
+        let annotated_package = loop {
+            match self.import_declarations() {
+                Ok(package) => break package,
+                Err(_) if !self.compact_unit_allowed() && self.recover_syntax_error() => {
+                    self.skip_top_level(true);
+                    if !matches!(self.peek(), "import" | ";") {
+                        break None;
+                    }
+                }
+                Err(error) => return Err(error),
+            }
+        };
+        if let Some(start) = annotated_package {
             let after_imports = self.pos;
             self.warnings.deferred_type_uses.push(Deferral::new(
                 0..self.words[start].0,
@@ -3055,7 +3067,9 @@ impl<'a> Parser<'a> {
             }
             self.imports.clone_from(&imports);
             self.type_variables.clear();
-            let mut class = self.top_level_type()?;
+            let Some(mut class) = self.top_level_type()? else {
+                continue;
+            };
             let simple = class.name.rsplit('/').next().unwrap();
             if let Some(single) = self.imports.file.singles.get(simple)
                 && single.binary != class.name
@@ -3071,6 +3085,25 @@ impl<'a> Parser<'a> {
         }
         sealed::infer_permits(&mut result)?;
         Ok(result)
+    }
+
+    fn skip_top_level(&mut self, before_types: bool) {
+        loop {
+            match self.peek() {
+                ";" => {
+                    self.pos += 1;
+                    return;
+                }
+                "" | "@" | "class" | "enum" | "interface" | "public" | "final" | "abstract" => {
+                    return;
+                }
+                "import" if before_types => return,
+                _ => self.pos += 1,
+            }
+        }
+    }
+    fn compact_unit_allowed(&self) -> bool {
+        self.release >= 25 && self.source.package_offset().is_none()
     }
     fn strictfp_warning(&mut self, offset: usize) {
         if self.release < 17 {
@@ -3106,7 +3139,7 @@ impl<'a> Parser<'a> {
         true
     }
 
-    fn top_level_type(&mut self) -> Result<Class> {
+    fn top_level_type(&mut self) -> Result<Option<Class>> {
         let start = self.words[self.pos].0;
         let mut annotations = annotations::ModifierAnnotations::default();
         let mut flags = 0;
@@ -3167,14 +3200,18 @@ impl<'a> Parser<'a> {
             if identifier_token(word) {
                 self.pos += 1;
             }
-            let error = if self.peek().is_empty() {
-                DeclarationError::PrematureEof
-            } else {
-                DeclarationError::ExpectedTopLevel(self.release)
-            };
-            return Err(self.syntax_failure(offset, error));
+            if self.peek().is_empty() {
+                return Err(self.syntax_failure(offset, DeclarationError::PrematureEof));
+            }
+            if self.compact_unit_allowed() {
+                return Err(self.syntax_failure(offset, DeclarationError::ExpectedTypeOrMember));
+            }
+            self.report_syntax_error(offset, DeclarationError::ExpectedTopLevel(self.release));
+            self.skip_top_level(false);
+            return Ok(None);
         }
         self.type_declaration(start, None, flags, annotations, sealing)
+            .map(Some)
     }
 
     fn type_declaration(

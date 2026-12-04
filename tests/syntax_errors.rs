@@ -75,6 +75,32 @@ fn missing_tokens_are_reported_where_javac_reports_them() {
 }
 
 #[test]
+fn header_recovery_resumes_at_imports_and_type_declarations() {
+    for (name, source) in [
+        (
+            "annotated_header",
+            "import java.@A util.List; import @A java.util.Map; class X {}",
+        ),
+        (
+            "bad_package",
+            "package p. ; import java.util.Map; class X {}",
+        ),
+        (
+            "bad_import_before_semicolons",
+            "import static java.util.Map.; ;;import java.util.List; class X {}",
+        ),
+        ("top_level_items", "bogus; class X {} more;"),
+    ] {
+        compare(
+            name,
+            "X.java",
+            source,
+            &["--release", "21", "-XDrawDiagnostics"],
+        );
+    }
+}
+
+#[test]
 fn void_parameters_and_varargs_are_diagnosed() {
     compare(
         "void_parameters",
