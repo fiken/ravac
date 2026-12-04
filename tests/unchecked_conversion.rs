@@ -164,3 +164,28 @@ fn unchecked_method_invocations_warn_like_javac() {
         &["-Xlint:unchecked"],
     );
 }
+
+#[test]
+fn raw_supertypes_remain_erased_across_non_generic_classes() {
+    let diagnostics = compare_diagnostics(
+        "transitively-erased-supertypes",
+        &[(
+            "Test.java",
+            r#"class Test {
+            interface Parent<P> {}
+            static class Base implements Parent<Integer> {}
+            interface Other extends Parent<Double> {}
+            static class Source<T> extends Base {}
+            interface Target<T> extends Other {}
+            static class Raw extends Source {}
+            static class Fixed extends Source<Byte> {}
+            Target<?> raw(Source s) { return (Target<?>)s; }
+            Other inherited(Raw s) { return (Other)s; }
+            Source<?> reverse(Target t) { return (Source<?>)t; }
+            Other invalid(Fixed s) { return (Other)s; }
+        }"#,
+        )],
+        &[],
+    );
+    assert!(diagnostics.contains("compiler.misc.inconvertible.types: Test.Fixed, Test.Other"));
+}
