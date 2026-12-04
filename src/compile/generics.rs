@@ -1947,11 +1947,38 @@ pub(super) fn explicit_arguments(
     Some(())
 }
 
+fn mentions_cast_variable(ty: &Type, variable: &Type) -> bool {
+    match ty {
+        Type::Variable(..) => same_type_reference(ty, variable),
+        Type::Array(t) | Type::Super(t) | Type::Extends(t) => mentions_cast_variable(t, variable),
+        Type::Parameterized(_, args) | Type::Intersection(args) => {
+            args.iter().any(|t| mentions_cast_variable(t, variable))
+        }
+        Type::Member(owner, inner) => {
+            mentions_cast_variable(owner, variable) || mentions_cast_variable(inner, variable)
+        }
+        _ => false,
+    }
+}
+
+#[derive(Clone, Copy)]
+enum CastVariables<'a> {
+    Preserve,
+    Rewrite,
+    Expanding(&'a Type, &'a CastVariables<'a>),
+}
+
+impl CastVariables<'_> {
+    fn expanding(&self, variable: &Type) -> bool {
+        matches!(self, Self::Expanding(current, parent) if same_type_reference(current, variable) || parent.expanding(variable))
+    }
+}
+
 // javac checks disjointness with both the high and low forms of captured wildcards.
-fn cast_projection(ty: &Type, high: bool) -> Option<Type> {
+fn cast_projection(ty: &Type, high: bool, variables: CastVariables<'_>) -> Option<Type> {
     fn wildcard(ty: &Type, bound: Type, high: bool) -> Type {
         match (ty, high) {
-            (Type::Extends(_), true) => match bound.read_type() {
+            (Type::Variable(..) | Type::Extends(_), true) => match bound.read_type() {
                 Type::Object(n) if n == "java/lang/Object" => Type::Wildcard,
                 t => Type::Extends(t.into()),
             },
@@ -1964,28 +1991,47 @@ fn cast_projection(ty: &Type, high: bool) -> Option<Type> {
         }
     }
     match ty {
+        Type::Variable(_, bound) => {
+            if matches!(variables, CastVariables::Preserve) {
+                return None;
+            }
+            if !high {
+                return Some(Type::Wildcard);
+            }
+            let bound = bound.resolved();
+            let upper = if variables.expanding(ty) || mentions_cast_variable(&bound, ty) {
+                bound.erased()
+            } else {
+                cast_projection(&bound, high, CastVariables::Expanding(ty, &variables))
+                    .unwrap_or_else(|| (*bound).clone())
+            };
+            Some(wildcard(ty, upper, high))
+        }
         Type::Capture(c) => Some(match &c.wildcard {
             Type::Extends(t) | Type::Super(t) => wildcard(
                 &c.wildcard,
-                cast_projection(t, high).unwrap_or_else(|| (**t).clone()),
+                cast_projection(t, high, variables).unwrap_or_else(|| (**t).clone()),
                 high,
             ),
             _ => Type::Wildcard,
         }),
         Type::Extends(t) | Type::Super(t) => {
-            cast_projection(t, high).map(|b| wildcard(ty, b, high))
+            cast_projection(t, high, variables).map(|b| wildcard(ty, b, high))
         }
         Type::Parameterized(name, args) => {
             let mut projected = None;
             for (i, arg) in args.iter().enumerate() {
-                if let Some(t) = cast_projection(arg, high) {
+                if let Some(t) = cast_projection(arg, high, variables) {
                     projected.get_or_insert_with(|| args.clone())[i] = t;
                 }
             }
             projected.map(|args| Type::Parameterized(name.clone(), args))
         }
         Type::Member(owner, inner) => {
-            match (cast_projection(owner, high), cast_projection(inner, high)) {
+            match (
+                cast_projection(owner, high, variables),
+                cast_projection(inner, high, variables),
+            ) {
                 (None, None) => None,
                 (outer, member) => Some(Type::Member(
                     outer.map(Box::new).unwrap_or_else(|| owner.clone()),
@@ -1999,10 +2045,10 @@ fn cast_projection(ty: &Type, high: bool) -> Option<Type> {
 
 fn cast_argument_forms(arg: &Type) -> impl Iterator<Item = std::borrow::Cow<'_, Type>> {
     use std::borrow::Cow;
-    let high = cast_projection(arg, true);
+    let high = cast_projection(arg, true, CastVariables::Preserve);
     let low = high
         .as_ref()
-        .and_then(|h| cast_projection(arg, false).filter(|l| l != h));
+        .and_then(|h| cast_projection(arg, false, CastVariables::Preserve).filter(|l| l != h));
     std::iter::once(high.map_or(Cow::Borrowed(arg), Cow::Owned)).chain(low.map(Cow::Owned))
 }
 
@@ -2095,6 +2141,27 @@ pub(super) fn same_class_cast_arguments(
     }
 }
 
+fn projected_supertype_cast(classes: &Classes<'_>, source: &Type, target: &Type) -> Result<bool> {
+    let (sub, sup, name) = match (source, target) {
+        (Type::Object(name), _) => (source, target, name),
+        (_, Type::Object(name)) => (target, source, name),
+        _ => return Ok(false),
+    };
+    // With no subtype arguments to infer, asSub only needs to check the projected supertype.
+    if !matches!(instance_type(classes, classes.get(name)?)?, Type::Object(_)) {
+        return Ok(false);
+    }
+    for high in [true, false] {
+        let Some(bound) = cast_projection(sup, high, CastVariables::Rewrite) else {
+            return Ok(false);
+        };
+        if !assignable(classes, sub, &bound)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 pub(super) fn compatible_cast_arguments(
     classes: &Classes<'_>,
     source: &Type,
@@ -2123,7 +2190,7 @@ pub(super) fn compatible_cast_arguments(
             }
             for (a, b) in a.iter().zip(&b) {
                 if !cast_arguments_overlap(classes, a, b)? {
-                    return Ok(false);
+                    return projected_supertype_cast(classes, source, target);
                 }
             }
         }
