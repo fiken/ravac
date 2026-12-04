@@ -1045,20 +1045,22 @@ impl<'a> Context<'a, '_> {
             }
             if constructor {
                 method.result = owner_type.clone();
-                if !args.is_empty()
-                    && matches!(owner_type, Type::Object(_))
-                    && let Some(inferred) = generics::diamond_from_arguments(
+                if !method.fixed_parameters
+                    && raw_use(owner_type, owner)
+                    && let Some(call) = infer::from_arguments(
                         self.classes,
                         owner,
                         Some(receiver),
                         &method,
                         args,
+                        CallContext::ReferenceResult(&Type::Void),
                     )
-                    && let Some((parameters, _)) =
-                        generics::method_types(self.classes, owner, Some(&inferred), &method)?
                 {
-                    method.params = parameters;
-                    method.result = inferred;
+                    method.params = call.params;
+                    method.result = call.result;
+                    if call.exceptions.is_some() {
+                        method.inferred_exceptions = call.exceptions;
+                    }
                 }
             }
             candidates.push(method);
@@ -1284,7 +1286,7 @@ impl<'a> Context<'a, '_> {
     ) -> Option<(Vec<calls::Candidate<'a>>, Type, bool)> {
         let mut pool = Pool::default();
         let mut probe = self.type_probe(&mut pool);
-        let (owner_type, qualified, super_target) = probe.reference_receiver(base, None).ok()?;
+        let (owner_type, qualified, super_target) = probe.reference_receiver(base, false).ok()?;
         if !single_class_receiver(&owner_type) {
             return None;
         }
@@ -1388,7 +1390,7 @@ impl<'a> Context<'a, '_> {
         }
         let mut pool = Pool::default();
         let mut probe = self.type_probe(&mut pool);
-        let (owner_type, qualified, super_target) = probe.reference_receiver(base, None).ok()?;
+        let (owner_type, qualified, super_target) = probe.reference_receiver(base, false).ok()?;
         if !single_class_receiver(&owner_type) {
             return None;
         }
@@ -1645,7 +1647,8 @@ impl<'a> Context<'a, '_> {
                     .collect::<HashSet<_>>()
             }
             Expr::MethodReference(base, name, _, types) => {
-                let (owner, qualified, super_target) = probe.reference_receiver(base, None).ok()?;
+                let (owner, qualified, super_target) =
+                    probe.reference_receiver(base, false).ok()?;
                 let explicit = types.as_deref().and_then(InvocationTypes::explicit);
                 let (m, _) = self
                     .referenced_method(
@@ -1795,7 +1798,8 @@ impl<'a> Context<'a, '_> {
             Expr::MethodReference(base, name, _, types) => {
                 let mut pool = Pool::default();
                 let mut probe = self.type_probe(&mut pool);
-                let (owner, qualified, super_target) = probe.reference_receiver(base, None).ok()?;
+                let (owner, qualified, super_target) =
+                    probe.reference_receiver(base, false).ok()?;
                 let explicit = types.as_deref().and_then(InvocationTypes::explicit);
                 self.referenced_method(
                     base,
@@ -1826,7 +1830,7 @@ impl<'a> Context<'a, '_> {
     pub(super) fn exact_reference_result(&self, base: &Expr, name: &str) -> Option<Type> {
         let (ty, qualified, super_target) = self
             .type_probe(&mut Pool::default())
-            .reference_receiver(base, None)
+            .reference_receiver(base, false)
             .ok()?;
         let owner = self.reference_class(&ty).ok()?;
         if name == "<init>"
@@ -1876,7 +1880,7 @@ impl<'a> Context<'a, '_> {
     ) -> Option<Vec<Type>> {
         let (ty, qualified, super_target) = self
             .type_probe(&mut Pool::default())
-            .reference_receiver(base, None)
+            .reference_receiver(base, false)
             .ok()?;
         let owner = self.reference_class(&ty).ok()?;
         let mut found = None;
@@ -1919,7 +1923,7 @@ impl<'a> Context<'a, '_> {
     pub(super) fn exact_reference(&self, base: &Expr, name: &str) -> bool {
         let Ok((ty, _, None)) = self
             .type_probe(&mut Pool::default())
-            .reference_receiver(base, None)
+            .reference_receiver(base, false)
         else {
             return false;
         };
@@ -2284,7 +2288,7 @@ impl<'a> Context<'a, '_> {
     pub(super) fn reference_receiver(
         &mut self,
         base: &Expr,
-        constructor_target: Option<&Type>,
+        constructor: bool,
     ) -> Result<(Type, bool, Option<SuperReceiver<'a>>)> {
         if let Expr::Super(qualifier) = base {
             // javac gjør `super::m` om til en instans-lambda som henter mottakeren selv.
@@ -2294,26 +2298,17 @@ impl<'a> Context<'a, '_> {
         }
         if let Expr::TypeQualifier(ty, offset) = base {
             if let Type::Variable(name, _) = ty
-                && constructor_target.is_none()
+                && !constructor
                 && self.bound_name(name)?
             {
                 let value = self.expr(&Expr::Name(name.clone(), Some(*offset)))?;
                 return Ok((value, false, None));
             }
             check_type(ty, self.classes)?;
-            // En annotert klasse uten typeargumenter (`@A Inner::new`) er som klassenavnet.
-            if let (Type::Object(name), Some(target)) = (ty, constructor_target) {
-                let owner = self.classes.get(name)?;
-                let ty = generics::constructed_type(self.classes, owner, target)?;
-                return Ok((ty, true, None));
-            }
             return Ok((ty.clone(), true, None));
         }
         if let Some(owner) = self.class_qualifier(base)? {
-            let ty = match constructor_target {
-                Some(target) => generics::constructed_type(self.classes, owner, target)?,
-                None => Type::Object(owner.name.clone()),
-            };
+            let ty = Type::Object(owner.name.clone());
             Ok((ty, true, None))
         } else {
             Ok((self.expr(base)?, false, None))
@@ -2325,10 +2320,10 @@ impl<'a> Context<'a, '_> {
         owner_type: &Type,
         actual: &[Type],
         result: &Type,
-    ) {
+    ) -> Option<String> {
         if !method.fixed_parameters
-            && method.name != "<init>"
-            && let Some(call) = generics::from_arguments(
+            && (method.name != "<init>" || raw_use(owner_type, method.owner))
+            && let Some(call) = infer::from_arguments(
                 self.classes,
                 method.owner,
                 Some(owner_type),
@@ -2337,11 +2332,16 @@ impl<'a> Context<'a, '_> {
                 CallContext::ReferenceResult(result),
             )
         {
+            method.params = call.params;
             method.result = call.result;
             method.inferred_exceptions = call
                 .exceptions
                 .or_else(|| method.inferred_exceptions.take());
+            return call
+                .target_error
+                .map(|why| format!("(compiler.misc.incompatible.ret.type.in.lambda: {why})"));
         }
+        None
     }
 
     pub(super) fn reference_return_type(
@@ -2354,8 +2354,7 @@ impl<'a> Context<'a, '_> {
     ) -> std::result::Result<Type, ReferenceError> {
         let mut pool = Pool::default();
         let mut probe = self.type_probe(&mut pool);
-        let (owner, qualified, super_target) =
-            probe.reference_receiver(base, (name == "<init>").then_some(result))?;
+        let (owner, qualified, super_target) = probe.reference_receiver(base, name == "<init>")?;
         let (mut method, _) = self.referenced_method(
             base,
             &owner,
@@ -2366,7 +2365,14 @@ impl<'a> Context<'a, '_> {
             super_target,
         )?;
         let unbound = qualified && method.flags & STATIC == 0 && name != "<init>";
-        self.infer_reference_result(&mut method, &owner, &params[usize::from(unbound)..], result);
+        if let Some(why) = self.infer_reference_result(
+            &mut method,
+            &owner,
+            &params[usize::from(unbound)..],
+            result,
+        ) {
+            return Err(ReferenceError::Invalid(why));
+        }
         Ok(method.result)
     }
 
@@ -2411,7 +2417,7 @@ impl<'a> Context<'a, '_> {
         let (sam, params, result) =
             self.descriptor_signature(&functional.descriptor, functional.descriptor.component)?;
         let (owner_type, qualified, super_target) =
-            self.reference_receiver(base, (name == "<init>").then_some(&result))?;
+            self.reference_receiver(base, name == "<init>")?;
         if qualified && !owner_type.reference() {
             let message = self.primitive_reference_error(&owner_type, name, types, &params);
             return self.reference_diagnostic(offset, true, message);
@@ -2529,7 +2535,17 @@ impl<'a> Context<'a, '_> {
         if polymorphic && matches!(&method.ret, Type::Object(n) if n == "java/lang/Object") {
             method.result = result.clone();
         }
-        self.infer_reference_result(&mut method, &owner_type, actual, &result);
+        if let Some(reason) = self.infer_reference_result(&mut method, &owner_type, actual, &result)
+        {
+            if !argument && !self.probing_types && self.diagnostics.is_some() {
+                return self.reference_diagnostic(
+                    offset,
+                    qualified,
+                    format!("compiler.err.prob.found.req: {reason}"),
+                );
+            }
+            return Err(reason);
+        }
         if result != Type::Void && !self.convertible(&method.result, &result, true)? {
             if !argument
                 && !self.probing_types

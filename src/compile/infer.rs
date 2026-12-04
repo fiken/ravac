@@ -989,19 +989,33 @@ fn invocation(
     receiver: Option<&Type>,
     method: &Method,
     actual: &[Type],
-    target: Option<&Type>,
+    context: CallContext,
 ) -> Option<generics::InferredCall> {
     let mut solver = Solver::new(classes);
+    let target = match context {
+        CallContext::Target(t) | CallContext::ReferenceResult(t) => Some(t),
+        _ => None,
+    };
+    let reference_constructor =
+        matches!(context, CallContext::ReferenceResult(_)) && method.name == "<init>";
     let MethodType {
         params,
         result: result_type,
         thrown,
-    } = solver.method_type(owner, receiver, method)?;
+    } = if reference_constructor {
+        solver.constructor_type(owner, Some(method))?
+    } else {
+        solver.method_type(owner, receiver, method)?
+    };
     let hidden = generics::hidden_parameters(owner, method);
     if params.len() + hidden != method.params.len() {
         return None;
     }
-    let actual = actual.get(hidden..)?;
+    let actual = if reference_constructor {
+        actual
+    } else {
+        actual.get(hidden..)?
+    };
     let varargs = method.flags & VARARGS != 0;
     // Applicability by strict/loose invocation, then by variable arity.
     let mut applicable = None;
@@ -1161,12 +1175,11 @@ pub(super) fn from_arguments(
     actual: &[Type],
     context: CallContext,
 ) -> Option<generics::InferredCall> {
+    if method.name == "<init>" && matches!(context, CallContext::ReferenceResult(_)) {
+        return invocation(classes, owner, receiver, method, actual, context);
+    }
     if !matches!(context, CallContext::Evidence) {
-        let target = match context {
-            CallContext::Target(t) => Some(t),
-            _ => None,
-        };
-        if let Some(call) = invocation(classes, owner, receiver, method, actual, target) {
+        if let Some(call) = invocation(classes, owner, receiver, method, actual, context) {
             return Some(call);
         }
     }
@@ -1440,7 +1453,8 @@ impl<'e> Solver<'_, '_, 'e> {
             Expr::MethodReference(base, name, _, types) => {
                 let mut pool = Pool::default();
                 let mut probe = ctx.type_probe(&mut pool);
-                let (owner, qualified, super_target) = probe.reference_receiver(base, None).ok()?;
+                let (owner, qualified, super_target) =
+                    probe.reference_receiver(base, false).ok()?;
                 let explicit = types.as_deref().and_then(InvocationTypes::explicit);
                 let (call, _) = ctx
                     .referenced_method(
@@ -1923,7 +1937,11 @@ fn diamond_uncached(
                 continue;
             }
             let mut solver = Solver::new(ctx.classes);
-            let (mut params, class_type) = solver.constructor_type(owner, Some(ctor))?;
+            let MethodType {
+                mut params,
+                result: class_type,
+                ..
+            } = solver.constructor_type(owner, Some(ctor))?;
             if variable_arity {
                 let Type::Array(component) = params.pop()? else {
                     return None;
@@ -1984,43 +2002,41 @@ impl<'e> Solver<'_, '_, 'e> {
     /// Introduces inference variables for the type parameters of `owner` and of
     /// `ctor`, viewed as a generic method returning `owner<P1..Pn>` (JLS 15.9.3),
     /// and returns its parameter types and that class type.
-    fn constructor_type(
-        &mut self,
-        owner: &Class,
-        ctor: Option<&Method>,
-    ) -> Option<(Vec<Type>, Type)> {
+    fn constructor_type(&mut self, owner: &Class, ctor: Option<&Method>) -> Option<MethodType> {
         let (class_formals, _) = formals(owner.signature.as_deref()?)?;
-        let mut all = class_formals.clone();
-        let mut inputs = None;
-        if let Some(sig) = ctor.and_then(|c| c.binary_signature.as_deref()) {
-            if let Some((own, rest)) = formals(sig) {
-                all.extend(own);
-                inputs = rest.strip_prefix('(');
-            } else {
-                inputs = sig.strip_prefix('(');
-            }
-        }
-        let vars = self.fresh(&all, &Bindings::new())?;
-        let mut params = vec![];
-        match (inputs, ctor) {
-            (Some(mut rest), _) => {
-                while !rest.starts_with(')') {
-                    params.push(ty(&mut rest, &vars)?);
-                }
-            }
-            (None, Some(ctor)) => {
-                let hidden = generics::hidden_parameters(owner, ctor);
-                for (_, t) in &ctor.params[hidden..] {
-                    params.push(map_variables(t, &|name, _| vars.get(name).cloned()));
-                }
-            }
-            (None, None) => {}
-        }
-        let class_type = Type::Parameterized(
+        let class_vars = self.fresh(&class_formals, &Bindings::new())?;
+        let result = Type::Parameterized(
             owner.name.clone(),
-            class_formals.iter().map(|(n, _)| vars[n].clone()).collect(),
+            class_formals
+                .iter()
+                .map(|(n, _)| class_vars[n].clone())
+                .collect(),
         );
-        Some((params, class_type))
+        let mut params = vec![];
+        let mut thrown = vec![];
+        if let Some(sig) = ctor.and_then(|c| c.binary_signature.as_deref()) {
+            let (own, signature) = formals(sig).unwrap_or((vec![], sig));
+            let vars = self.fresh(&own, &class_vars)?;
+            let (mut rest, output) = signature.strip_prefix('(')?.split_once(')')?;
+            while !rest.is_empty() {
+                params.push(ty(&mut rest, &vars)?);
+            }
+            for mut exception in output.split('^').skip(1) {
+                let t = ty(&mut exception, &vars)?;
+                self.mark_throws(&t);
+                thrown.push(t);
+            }
+        } else if let Some(ctor) = ctor {
+            let hidden = generics::hidden_parameters(owner, ctor);
+            for (_, t) in &ctor.params[hidden..] {
+                params.push(map_variables(t, &|name, _| class_vars.get(name).cloned()));
+            }
+        }
+        Some(MethodType {
+            params,
+            result,
+            thrown,
+        })
     }
 
     /// Adds the inference variables and argument constraints of a nested diamond
@@ -2036,7 +2052,11 @@ impl<'e> Solver<'_, '_, 'e> {
             [] if owner.flags & INTERFACE != 0 && args.is_empty() => None,
             _ => return None,
         };
-        let (params, class_type) = self.constructor_type(owner, ctor)?;
+        let MethodType {
+            params,
+            result: class_type,
+            ..
+        } = self.constructor_type(owner, ctor)?;
         self.lift_arguments(ctx, args, &params)?;
         Some(class_type)
     }

@@ -39,6 +39,61 @@ fn reference_searches_pick_static_and_instance_methods() {
 }
 
 #[test]
+fn generic_references_infer_from_parameters_and_return_target() {
+    let output = compare_program(
+        "mref-target-inference",
+        r#"package demo;
+        import java.io.IOException;
+        import java.util.function.*;
+        public class Main {
+            static class Parent<T> {}
+            static class Box<T extends Number> extends Parent<T> { Box(T n) {} }
+            static <T extends Number> Box<T> box(T n) { return new Box<>(n); }
+            static class Scoped<T extends Number> { <T extends CharSequence> Scoped(T t) {} }
+            static class Many<T> {
+                @SafeVarargs Many(T... ts) { System.out.println(ts.getClass().getComponentType()); }
+            }
+            interface Factory<T> { T make() throws IOException; }
+            static class Failing<E extends Exception> { Failing() throws E {} }
+            public static void main(String[] args) throws IOException {
+                Function<Integer, Box<?>> a = Box::new;
+                Function<Integer, Parent<Integer>> b = Main::box;
+                Function<String, Scoped<Integer>> c = Scoped::new;
+                BiFunction<String, Integer, Many<Object>> d = Many::new;
+                Factory<Failing<IOException>> e = Failing::new;
+                System.out.println(a.apply(1).getClass() == b.apply(2).getClass());
+                System.out.println(c.apply("x") != null && d.apply("y", 3) != null && e.make() != null);
+            }
+        }"#,
+    );
+    assert_eq!(output, b"true\nclass java.lang.Object\ntrue\n");
+}
+
+#[test]
+fn generic_references_report_incompatible_return_bounds() {
+    compare_diagnostics(
+        "mref-target-bounds",
+        &[(
+            "Main.java",
+            r#"import java.util.function.Supplier;
+            class Main {
+                static class Parent<T> {}
+                static class Box<T extends Number> extends Parent<T> {}
+                static <T extends Number> Box<T> box() { return new Box<>(); }
+                static void accept(Supplier<Parent<String>> f) {}
+                void test() {
+                    accept(Box::new);
+                    accept(Main::box);
+                    Supplier<Parent<String>> a = Box::new;
+                    Supplier<Parent<String>> b = Main::box;
+                }
+            }"#,
+        )],
+        &[],
+    );
+}
+
+#[test]
 fn invalid_method_references_report_javac_reasons() {
     compare_diagnostics(
         "mref-invalid",
