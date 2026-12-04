@@ -17,6 +17,13 @@ fn illegal_interface_super_and_static_calls_report_like_javac() {
          interface K extends I {}
          static abstract class A implements J {}
          static class C extends A implements K { Runnable r() { return K.super::m; } }",
+        "interface I { boolean equals(Object o); }
+         interface C extends I {
+             default boolean eq(Object x) { return I.super.equals(x); }
+             default java.util.function.Predicate<Object> ref() { return I.super::equals; }
+         }",
+        "interface I {}
+         interface C extends I { default Object f() throws Exception { return I.super.clone(); } }",
         "interface I { static void s() {} }
          void f(I i) { I.s(); i.s(); }",
         "interface I { boolean equals(Object o); }
@@ -93,5 +100,30 @@ public class Main {
 }"#,
         )],
         &["demo.Child"],
+    );
+}
+
+#[test]
+fn interface_super_calls_inherited_object_methods() {
+    compare_program(
+        "interface-super-object",
+        r#"package demo;
+import java.util.function.Predicate;
+interface Parent {}
+interface Eq { boolean equals(Object o); }
+interface Child extends Parent, Eq {
+    default Runnable action() {
+        return () -> System.out.println(Parent.super.getClass() == Child.this.getClass());
+    }
+    default Predicate<Object> identity() { return Parent.super::equals; }
+}
+public class Main implements Child {
+    public boolean equals(Object o) { return false; }
+    public static void main(String[] args) {
+        Main m = new Main();
+        m.action().run();
+        System.out.println(m.identity().test(m));
+    }
+}"#,
     );
 }
