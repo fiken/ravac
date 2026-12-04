@@ -417,3 +417,36 @@ public class Main {
         assert_eq!(javap(&ours, class), javap(&reference, class), "{class}");
     }
 }
+
+#[test]
+fn yield_is_a_member_name_in_calls_and_method_references() {
+    let output = compare_program(
+        "mref-yield",
+        r#"package demo;
+        import java.util.function.Supplier;
+        public class Main {
+            static int x, yield = 42;
+            String yield() { return "method"; }
+            static String pick(Runnable r) { r.run(); return "void"; }
+            static String pick(Supplier<?> s) { return s.get().toString(); }
+            public static void main(String[] args) {
+                Main m = new Main();
+                System.out.println(Main.yield);
+                System.out.println(pick(Thread::yield));
+                System.out.println(pick(m::yield));
+                System.out.println(pick(() -> m.yield()));
+                System.out.println(pick(() -> { m.yield(); }));
+                System.out.println(pick(() -> { return m.yield(); }));
+            }
+        }"#,
+    );
+    assert_eq!(output, b"42\nvoid\nmethod\nmethod\nvoid\nmethod\n");
+    compare_diagnostics(
+        "mref-void-yield-value",
+        &[(
+            "T.java",
+            "class T { java.util.function.Supplier<Void> s = Thread::yield; }",
+        )],
+        &[],
+    );
+}

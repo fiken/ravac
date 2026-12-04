@@ -2312,6 +2312,13 @@ impl<'a> Parser<'a> {
         self.pos += 1;
         Ok(name.into())
     }
+    fn member_name(&mut self) -> Result<String> {
+        if self.take("yield") {
+            Ok("yield".into())
+        } else {
+            self.name()
+        }
+    }
     /// Melder at et av `tokens` manglet, ved slutten av forrige token som javac gjør.
     /// Returnerer meldingen parseren avbryter med.
     fn expected(&mut self, tokens: &[&str]) -> String {
@@ -3666,7 +3673,7 @@ impl<'a> Parser<'a> {
                     self.pos += 1;
                     continue;
                 }
-                (ty, self.name()?)
+                (ty, self.member_name()?)
             };
             let name_offset = self.words[self.pos - 1].0;
             if self.skip_illegal_tokens() {
@@ -3837,7 +3844,7 @@ impl<'a> Parser<'a> {
                     }
                     name_offset = self.words[self.pos].0;
                     self.copy_type_arguments(first_name, name_offset);
-                    name = self.name()?;
+                    name = self.member_name()?;
                 }
                 continue;
             }
@@ -5993,7 +6000,7 @@ impl<'a> Parser<'a> {
                 expr = Expr::SuperConstructor(Box::new(expr), args);
                 continue;
             }
-            let name = self.name()?;
+            let name = self.member_name()?;
             let types = match types {
                 // javac flytter typeargumentene til neste ledd, der nye typeargumenter erstatter dem.
                 Some(_) if self.peek() == "." && self.words[self.pos + 1].1 == "<" => None,
@@ -6042,7 +6049,7 @@ impl<'a> Parser<'a> {
                 }
                 "<init>".into()
             } else {
-                self.name()?
+                self.member_name()?
             };
             types.annotations.splice(0..0, reference_annotations);
             for annotation in &mut types.annotations {
