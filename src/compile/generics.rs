@@ -1709,6 +1709,9 @@ pub(super) fn from_target(
                         partial.entry(name).or_insert(Type::Wildcard);
                     }
                     match ty(&mut &*formal, &partial) {
+                        Some(Type::Parameterized(..)) if ctx.method_variable_result(arg) => {
+                            probe.invocation_expr(arg, CallContext::Evidence)
+                        }
                         Some(t @ Type::Parameterized(..)) => probe.target_expr(arg, &t),
                         _ => probe.expr(arg),
                     }
