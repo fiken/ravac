@@ -631,7 +631,7 @@ impl<'a> Context<'a, '_> {
     pub(super) fn lookup_lexical_field(
         &self,
         name: &str,
-        denied: &mut Option<&'a Class>,
+        denied: &mut Option<(&'a Class, &'a Field)>,
     ) -> Result<Option<ScopedField<'a>>> {
         let mut scope = self.class;
         loop {
@@ -639,8 +639,8 @@ impl<'a> Context<'a, '_> {
                 match self.classes.search_field_from(scope, name, self.class)? {
                     FieldSearch::Found(owner, field) => (Some((owner, field)), None),
                     FieldSearch::Ambiguous([first, (second, _)]) => (Some(first), Some(second)),
-                    FieldSearch::PackageAccess(owner) => {
-                        denied.get_or_insert(owner);
+                    FieldSearch::Inaccessible(owner, field) => {
+                        denied.get_or_insert((owner, field));
                         (None, None)
                     }
                     FieldSearch::Missing => (None, None),

@@ -388,3 +388,80 @@ fn switch_arguments_reject_assignment_only_conversions() {
         &[],
     );
 }
+
+#[test]
+fn switches_survive_separately_recompiled_enums() {
+    let workspace = Workspace::new("switch-enum-evolution");
+    let root = &workspace.0;
+    std::fs::write(root.join("Gone.java"), "package demo; enum Gone { A }").unwrap();
+    std::fs::write(
+        root.join("E.java"),
+        "package demo; enum E { A { public int value() { return 1; } }, B, C }",
+    )
+    .unwrap();
+    std::fs::write(root.join("Other.java"), "package demo; enum Other { A }").unwrap();
+    std::fs::write(
+        root.join("Main.java"),
+        r#"package demo;
+        class Main {
+            static int exact(E e) {
+                return switch (e) { case null -> -1; case B -> 2; case A -> 1; case C -> 3; };
+            }
+            static int mixed(Object e) {
+                return switch (e) {
+                    case null -> -1;
+                    case Gone.A -> 10;
+                    case E.B -> 2;
+                    case E c when c.name().equals("C") -> 3;
+                    case Other.A -> 11;
+                    case E.A -> 1;
+                    default -> 0;
+                };
+            }
+            public static void main(String[] args) {
+                for (E e : E.values()) {
+                    try { System.out.println(exact(e)); }
+                    catch (MatchException ex) { System.out.println("new"); }
+                    System.out.println(mixed(e));
+                }
+                System.out.println(mixed(Other.A) + ":" + exact(null) + ":" + mixed(null));
+            }
+        }"#,
+    )
+    .unwrap();
+    for (mut compiler, dir) in [(jdk("javac"), "reference"), (ravac(), "ours")] {
+        success(compiler.current_dir(root).args([
+            "--release",
+            "21",
+            "-d",
+            dir,
+            "E.java",
+            "Gone.java",
+            "Other.java",
+            "Main.java",
+        ]));
+    }
+    let reference = root.join("reference");
+    let ours = root.join("ours");
+    assert_eq!(execute(&ours).stdout, execute(&reference).stdout);
+    std::fs::write(
+        root.join("E.java"),
+        r#"package demo; enum E {
+        C, D, A { public String toString() { return "different"; } }
+    }"#,
+    )
+    .unwrap();
+    for out in [&reference, &ours] {
+        std::fs::remove_file(out.join("demo/Gone.class")).unwrap();
+        success(
+            jdk("javac")
+                .current_dir(root)
+                .arg("-d")
+                .arg(out)
+                .arg("E.java"),
+        );
+    }
+    let result = execute(&reference).stdout;
+    assert_eq!(execute(&ours).stdout, result);
+    assert_eq!(result, b"3\n3\nnew\n0\n1\n1\n11:-1:-1\n");
+}

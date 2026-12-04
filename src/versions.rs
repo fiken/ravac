@@ -223,9 +223,11 @@ impl<'a> VersionOptions<'a> {
         }
         if target < 9 {
             for (option, present) in [
+                ("--module-path", !modules.module_path.is_empty()),
                 ("--system", system),
                 ("--add-modules", !modules.roots.is_empty()),
                 ("--add-exports", !modules.exports.is_empty()),
+                ("--add-reads", !modules.reads.is_empty()),
             ] {
                 if present {
                     let t = name(target);

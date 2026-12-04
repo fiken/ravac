@@ -324,7 +324,9 @@ impl<'a> Schedule<'a> {
         compiled: Vec<(&Class, ClassOutput)>,
         classes: &Classes<'_>,
         dest: &Path,
+        reported_errors: usize,
     ) -> Result<(usize, usize)> {
+        self.errors += reported_errors;
         let mut outputs = compiled
             .into_iter()
             .map(|(c, o)| (c.name.as_str(), o))

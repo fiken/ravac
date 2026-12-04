@@ -3,8 +3,10 @@ mod bridge;
 mod debug;
 pub(crate) use debug::DebugOptions;
 mod annotations;
+mod module;
 use crate::classpath::Classes;
 pub(crate) use annotations::{AnnotationScope, LocalTarget};
+pub(crate) use module::{ACC_TRANSITIVE, ModuleOutput, encode_module};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::syntax::{Class, Literal, Result, Type};
@@ -65,7 +67,10 @@ enum Constant {
     InterfaceMethod(u16, u16),
     Handle(u8, u16),
     MethodType(u16),
+    InvokeDynamic(u16, u16),
     Dynamic(u16, u16),
+    Module(u16),
+    Package(u16),
 }
 
 /// `LambdaMetafactory.altMetafactory`: serialiserbar, markørgrensesnitt og broer med annen
@@ -330,7 +335,7 @@ impl Pool {
             }
         }
         self.bootstrap_phase = false;
-        self.dynamic(name, factory, (handle, args))
+        self.dynamic(name, factory, (handle, args), Constant::InvokeDynamic)
     }
     pub fn string_concat(
         &mut self,
@@ -356,7 +361,7 @@ impl Pool {
         let method = self.method(FACTORY, name, bootstrap);
         let handle = self.add(Constant::Handle(6, method));
         self.bootstrap_phase = false;
-        self.dynamic(name, descriptor, (handle, args))
+        self.dynamic(name, descriptor, (handle, args), Constant::InvokeDynamic)
     }
     pub fn record_method(&mut self, class: &Class, method: &crate::syntax::Method) -> Result<u16> {
         self.bootstrap_phase = true;
@@ -375,14 +380,84 @@ impl Pool {
         }
         self.bootstrap_phase = false;
         let descriptor = format!("(L{};{}", class.name, &method.descriptor()[1..]);
-        self.dynamic(&method.name, &descriptor, (handle, args))
+        self.dynamic(
+            &method.name,
+            &descriptor,
+            (handle, args),
+            Constant::InvokeDynamic,
+        )
     }
-    fn dynamic(&mut self, name: &str, factory: &str, bootstrap: (u16, Vec<u16>)) -> Result<u16> {
+    pub fn enum_label(&mut self, owner: &str, name: &str, exact: bool) -> Result<u16> {
+        self.bootstrap_phase = true;
+        let label = if exact {
+            Ok(self.string(name))
+        } else {
+            self.enum_desc(owner, name)
+        };
+        self.bootstrap_phase = false;
+        label
+    }
+
+    pub fn enum_switch(&mut self, selector: Option<&str>, labels: Vec<u16>) -> Result<u16> {
+        let (method, descriptor) = match selector {
+            Some(name) => ("enumSwitch", format!("(L{name};I)I")),
+            None => ("typeSwitch", "(Ljava/lang/Object;I)I".into()),
+        };
+        self.bootstrap_phase = true;
+        let bootstrap = self.method("java/lang/runtime/SwitchBootstraps", method, "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;[Ljava/lang/Object;)Ljava/lang/invoke/CallSite;");
+        let handle = self.add(Constant::Handle(6, bootstrap));
+        self.bootstrap_phase = false;
+        self.dynamic(
+            method,
+            &descriptor,
+            (handle, labels),
+            Constant::InvokeDynamic,
+        )
+    }
+
+    fn enum_desc(&mut self, owner: &str, name: &str) -> Result<u16> {
+        let invoke = self.method("java/lang/invoke/ConstantBootstraps", "invoke", "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/Class;Ljava/lang/invoke/MethodHandle;[Ljava/lang/Object;)Ljava/lang/Object;");
+        let invoke = self.add(Constant::Handle(6, invoke));
+        let class_desc = self.interface_method(
+            "java/lang/constant/ClassDesc",
+            "of",
+            "(Ljava/lang/String;)Ljava/lang/constant/ClassDesc;",
+        );
+        let class_desc = self.add(Constant::Handle(6, class_desc));
+        let binary_name = self.string(&owner.replace('/', "."));
+        let declaring = self.dynamic(
+            "invoke",
+            "Ljava/lang/constant/ClassDesc;",
+            (invoke, vec![class_desc, binary_name]),
+            Constant::Dynamic,
+        )?;
+        let enum_desc = self.method(
+            "java/lang/Enum$EnumDesc",
+            "of",
+            "(Ljava/lang/constant/ClassDesc;Ljava/lang/String;)Ljava/lang/Enum$EnumDesc;",
+        );
+        let enum_desc = self.add(Constant::Handle(6, enum_desc));
+        let name = self.string(name);
+        self.dynamic(
+            "invoke",
+            "Ljava/lang/Enum$EnumDesc;",
+            (invoke, vec![enum_desc, declaring, name]),
+            Constant::Dynamic,
+        )
+    }
+
+    fn dynamic(
+        &mut self,
+        name: &str,
+        descriptor: &str,
+        bootstrap: (u16, Vec<u16>),
+        kind: fn(u16, u16) -> Constant,
+    ) -> Result<u16> {
         let (index, _) = self.bootstraps.insert_full(bootstrap);
         let name = self.utf(name);
-        let desc = self.descriptor(factory);
+        let desc = self.descriptor(descriptor);
         let ty = self.add(Constant::NameType(name, desc));
-        Ok(self.add(Constant::Dynamic(
+        Ok(self.add(kind(
             u16::try_from(index).map_err(|_| "too many bootstrap methods")?,
             ty,
         )))
@@ -408,6 +483,14 @@ impl Pool {
                 }
                 Constant::MethodType(index) => {
                     out.push(16);
+                    u2(out, *index);
+                }
+                Constant::Module(index) | Constant::Package(index) => {
+                    out.push(if matches!(item, Constant::Module(_)) {
+                        19
+                    } else {
+                        20
+                    });
                     u2(out, *index);
                 }
                 Constant::Float(v) => {
@@ -438,13 +521,15 @@ impl Pool {
                 Constant::Field(a, b)
                 | Constant::Method(a, b)
                 | Constant::InterfaceMethod(a, b)
+                | Constant::InvokeDynamic(a, b)
                 | Constant::Dynamic(a, b)
                 | Constant::NameType(a, b) => {
                     out.push(match item {
                         Constant::Field(..) => 9,
                         Constant::Method(..) => 10,
                         Constant::InterfaceMethod(..) => 11,
-                        Constant::Dynamic(..) => 18,
+                        Constant::Dynamic(..) => 17,
+                        Constant::InvokeDynamic(..) => 18,
                         _ => 12,
                     });
                     u2(out, *a);
@@ -1483,7 +1568,7 @@ pub fn encode(
     }
     let header_scope = match class.enclosing.as_deref() {
         Some(outer) => AnnotationScope::new(classes.get(outer)?, 0),
-        None => AnnotationScope::new(class, crate::syntax::STATIC),
+        None => AnnotationScope::package(class),
     };
     let (mut n, annotation_data) = annotations::encode(
         &class.annotations,

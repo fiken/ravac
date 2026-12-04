@@ -9,6 +9,7 @@ use crate::syntax::{Class, ENUM, FINAL, Field, Method, STATIC, Type};
 pub(crate) struct AnnotationScope<'a> {
     caller: &'a Class,
     has_instance: bool,
+    package_only: bool,
 }
 
 impl<'a> AnnotationScope<'a> {
@@ -16,6 +17,14 @@ impl<'a> AnnotationScope<'a> {
         Self {
             caller,
             has_instance: flags & STATIC == 0,
+            package_only: false,
+        }
+    }
+    pub(crate) fn package(caller: &'a Class) -> Self {
+        Self {
+            caller,
+            has_instance: false,
+            package_only: true,
         }
     }
 }
@@ -538,7 +547,17 @@ fn annotation_field<'a>(
         None => caller,
     };
     let (owner, field) = loop {
-        if let Some(found) = classes.find_field(scope, name)? {
+        let search = if context.package_only {
+            if qualifier.is_none() {
+                break classes
+                    .imported_field(caller, name)?
+                    .ok_or_else(|| format!("unknown annotation constant {name}"))?;
+            }
+            classes.search_package_field(scope, name, caller)?
+        } else {
+            classes.search_field_from(scope, name, caller)?
+        };
+        if let Some(found) = search.unique(name)? {
             break found;
         }
         if qualifier.is_none()
@@ -563,7 +582,9 @@ fn annotation_field<'a>(
     if field.flags & STATIC == 0 && !instance {
         return Err(format!("{}.{} requires an instance", owner.name, name));
     }
-    classes.check_access(caller, owner, field.flags, name)?;
+    if field.flags & crate::syntax::PRIVATE != 0 {
+        classes.check_access(caller, owner, field.flags, name)?;
+    }
     Ok((owner, field))
 }
 

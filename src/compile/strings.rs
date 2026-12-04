@@ -186,7 +186,7 @@ impl Context<'_, '_> {
 
     pub(super) fn constant(&self, expr: &Expr) -> Result<Option<Constant>> {
         let field = |expr: &Expr| {
-            let (owner, name) = match expr {
+            let search = match expr {
                 Expr::Name(n, _) if self.initializing.as_ref() == Some(n) => return Ok(None),
                 Expr::Name(n, _) if let Some((_, ty)) = self.slot(n) => {
                     if self.finals.unassigned.contains(n) {
@@ -197,35 +197,25 @@ impl Context<'_, '_> {
                         .get(n)
                         .map(|v| Constant::from_field(v, &ty)));
                 }
-                Expr::Name(n, _) => (
-                    match self.lexical_field(n)? {
-                        Some(found) if found.capture.is_some() => {
-                            return Ok(self
-                                .capture_constant(&found)?
-                                .map(|v| Constant::from_field(v, &found.field.ty)));
-                        }
-                        Some(found) if found.ambiguous_with.is_some() => return Ok(None),
-                        Some(found) => found.owner,
-                        None => match self.classes.search_imported_field(self.class, n)? {
-                            FieldSearch::Found(owner, _) => owner,
-                            FieldSearch::Missing => self.class,
-                            FieldSearch::Ambiguous(_) | FieldSearch::PackageAccess(_) => {
-                                return Ok(None);
-                            }
-                        },
-                    },
-                    n,
-                ),
+                Expr::Name(n, _) => match self.lexical_field(n)? {
+                    Some(found) if found.capture.is_some() => {
+                        return Ok(self
+                            .capture_constant(&found)?
+                            .map(|v| Constant::from_field(v, &found.field.ty)));
+                    }
+                    Some(found) if found.ambiguous_with.is_some() => return Ok(None),
+                    Some(found) => FieldSearch::Found(found.owner, found.field),
+                    None => self.classes.search_imported_field(self.class, n)?,
+                },
                 Expr::Field(receiver, n, _) => {
                     let Some(owner) = self.class_qualifier(receiver)? else {
                         return Ok(None);
                     };
-                    (owner, n)
+                    self.classes.search_field_from(owner, n, self.class)?
                 }
                 _ => return Ok(None),
             };
-            if let FieldSearch::Found(owner, field) =
-                self.classes.search_field_from(owner, name, self.class)?
+            if let FieldSearch::Found(owner, field) = search
                 && field.flags & FINAL != 0
                 && (field.flags & STATIC != 0
                     || matches!(expr, Expr::Name(_, _))
@@ -240,7 +230,9 @@ impl Context<'_, '_> {
                     }
                     self.warn_initializer_read(kind, field, expr.member_offset());
                 }
-                self.access(owner, field.flags, name)?;
+                if field.flags & PRIVATE != 0 {
+                    self.access(owner, field.flags, &field.name)?;
+                }
                 Ok(Some(Constant::from_field(value, &field.ty)))
             } else {
                 Ok(None)

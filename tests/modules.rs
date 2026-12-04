@@ -1,0 +1,766 @@
+//! Kompilering av `module-info.java` og oppslag mot modulstien, sammenlignet med javac.
+mod common;
+
+use common::{Workspace, jdk, ravac, success};
+use std::fs;
+use std::path::Path;
+use std::process::Command;
+
+fn write(root: &Path, file: &str, text: &str) {
+    let path = root.join(file);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, text).unwrap();
+}
+
+/// Fjerner indeksene i konstanttabellen fra javap-utdata, siden rekkefølgen der er fri.
+fn without_pool_indices(text: &str) -> String {
+    let mut result = String::new();
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '#' && chars.peek().is_some_and(char::is_ascii_digit) {
+            while chars
+                .peek()
+                .is_some_and(|c| c.is_ascii_hexdigit() || *c == ',')
+            {
+                chars.next();
+            }
+        } else {
+            result.push(c);
+        }
+    }
+    result
+}
+
+/// Modulbeskrivelsen i `out` slik javap viser den, og klassefilene som ble skrevet.
+fn described(out: &Path) -> String {
+    let mut files: Vec<_> = walk(out);
+    files.sort();
+    let mut text = files.join("\n");
+    let descriptor = out.join("module-info.class");
+    if descriptor.is_file() {
+        let javap = success(jdk("javap").arg("-v").arg(&descriptor));
+        let listing = String::from_utf8(javap.stdout).unwrap();
+        let keep = |line: &&str| line.starts_with("module ") || line.contains("major version");
+        text.extend(listing.lines().filter(keep).map(|l| format!("\n{l}")));
+        let attributes = listing.find("\nSourceFile:").or(listing.find("\nModule:"));
+        // Kolonnene i javap-utdata følger bredden på indeksene.
+        for line in without_pool_indices(&listing[attributes.unwrap()..]).lines() {
+            text.push('\n');
+            text.push_str(&line.split_whitespace().collect::<Vec<_>>().join(" "));
+        }
+    }
+    text
+}
+
+fn walk(directory: &Path) -> Vec<String> {
+    let mut files = vec![];
+    for entry in fs::read_dir(directory).into_iter().flatten().flatten() {
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if path.is_dir() {
+            files.extend(walk(&path).into_iter().map(|f| format!("{name}/{f}")));
+        } else {
+            files.push(name);
+        }
+    }
+    files
+}
+
+/// Kompilerer med javac og ravac i `w` og krever samme status, diagnostikk og utdata.
+fn compare(w: &Workspace, name: &str, arguments: &[&str]) -> (bool, String) {
+    let mut results = vec![];
+    for tool in ["javac", "ravac"] {
+        let out = w.0.join(format!("{name}-{tool}"));
+        let mut command = if tool == "javac" {
+            jdk("javac")
+        } else {
+            ravac()
+        };
+        let compiled = command
+            .current_dir(&w.0)
+            .args(["-XDrawDiagnostics", "-d"])
+            .arg(&out)
+            .args(arguments)
+            .output()
+            .unwrap();
+        let mut text = String::from_utf8(compiled.stderr).unwrap();
+        text.push_str(&described(&out));
+        results.push((compiled.status.success(), text));
+    }
+    assert_eq!(results[0], results[1], "{name} {arguments:?}");
+    results.remove(0)
+}
+
+fn accepted(w: &Workspace, name: &str, arguments: &[&str]) {
+    let (ok, output) = compare(w, name, arguments);
+    assert!(ok, "{name}: {output}");
+}
+
+fn rejected(w: &Workspace, name: &str, arguments: &[&str]) -> String {
+    let (ok, output) = compare(w, name, arguments);
+    assert!(!ok, "{name}: {output}");
+    output
+}
+
+/// Pakker som ikke er synlige, melder ravac ennå som fritekst. Begge kompilatorene skal avvise.
+fn invisible(w: &Workspace, arguments: &[&str], reason: &str) {
+    let run = |mut command: Command| {
+        command
+            .current_dir(&w.0)
+            .args(["-d", "invisible"])
+            .args(arguments)
+            .output()
+            .unwrap()
+    };
+    let reference = run(jdk("javac"));
+    let ours = run(ravac());
+    assert!(!reference.status.success(), "{arguments:?}");
+    assert!(!ours.status.success(), "{arguments:?}");
+    let message = String::from_utf8_lossy(&ours.stderr);
+    assert!(message.contains(reason), "{arguments:?}: {message}");
+    assert!(
+        String::from_utf8_lossy(&reference.stderr).contains(reason),
+        "{arguments:?}"
+    );
+}
+
+/// Bygger modulstien `mp` med javac: den eksplisitte modulen `lib.mod` og to automatiske moduler.
+fn module_path(w: &Workspace) {
+    let root = &w.0;
+    write(
+        root,
+        "lib/module-info.java",
+        "module lib.mod { exports lib.api; exports lib.friend to my.mod; requires transitive java.logging; requires java.xml; }",
+    );
+    write(
+        root,
+        "lib/lib/api/Api.java",
+        "package lib.api; public class Api { public static int f() { return 1; } }",
+    );
+    write(
+        root,
+        "lib/lib/internal/Hidden.java",
+        "package lib.internal; public class Hidden {}",
+    );
+    write(
+        root,
+        "lib/lib/friend/Friend.java",
+        "package lib.friend; public class Friend {}",
+    );
+    write(
+        root,
+        "auto/auto/pkg/Auto.java",
+        "package auto.pkg; public class Auto {}",
+    );
+    write(
+        root,
+        "other/other/pkg/Other.java",
+        "package other.pkg; public class Other {}",
+    );
+    write(
+        root,
+        "other.mf",
+        "Automatic-Module-Name: named.by.manifest\n",
+    );
+    let javac = |out: &str, sources: &[&str]| {
+        success(
+            jdk("javac")
+                .current_dir(root)
+                .args(["-d", out])
+                .args(sources),
+        );
+    };
+    javac(
+        "lib-out",
+        &[
+            "lib/module-info.java",
+            "lib/lib/api/Api.java",
+            "lib/lib/internal/Hidden.java",
+            "lib/lib/friend/Friend.java",
+        ],
+    );
+    javac("auto-out", &["auto/auto/pkg/Auto.java"]);
+    javac("other-out", &["other/other/pkg/Other.java"]);
+    fs::create_dir(root.join("mp")).unwrap();
+    let jar = |arguments: &[&str]| {
+        success(jdk("jar").current_dir(root).arg("--create").args(arguments));
+    };
+    jar(&["--file", "mp/lib-mod.jar", "-C", "lib-out", "."]);
+    jar(&["--file", "mp/auto-lib-1.2.3.jar", "-C", "auto-out", "."]);
+    jar(&[
+        "--file",
+        "mp/whatever_9.jar",
+        "--manifest",
+        "other.mf",
+        "-C",
+        "other-out",
+        ".",
+    ]);
+}
+
+#[test]
+fn module_descriptor_matches_javac_and_runs() {
+    let w = Workspace::new("module-descriptor");
+    module_path(&w);
+    write(
+        &w.0,
+        "src/module-info.java",
+        "import java.sql.Driver;
+import java.util.spi.*;
+/** Dokumentert. */
+open module my.mod {
+    requires transitive java.sql;
+    requires static java.compiler;
+    requires static transitive java.xml;
+    requires lib.mod;
+    exports app;
+    exports app.spi to lib.mod, java.sql;
+    uses Driver;
+    uses ToolProvider;
+    uses app.spi.Service;
+    uses app.Main.Nested;
+    provides app.spi.Service with app.Main, app.Main.Nested;
+    provides Runnable with app.Main.Task;
+}",
+    );
+    write(
+        &w.0,
+        "src/app/spi/Service.java",
+        "package app.spi; public interface Service { String name(); }",
+    );
+    write(
+        &w.0,
+        "src/app/Main.java",
+        "package app;
+import app.spi.Service;
+import java.util.ServiceLoader;
+public class Main implements Service {
+    public String name() { return \"main\" + lib.api.Api.f(); }
+    public static class Nested {
+        public static Service provider() { return () -> \"nested\"; }
+    }
+    public static class Task implements Runnable {
+        public void run() {}
+    }
+    public static void main(String[] args) {
+        for (Service service : ServiceLoader.load(Service.class)) {
+            System.out.println(service.name());
+        }
+        System.out.println(Main.class.getModule().getDescriptor().toNameAndVersion());
+        java.util.logging.Logger.getGlobal();
+    }
+}",
+    );
+    let sources = [
+        "src/module-info.java",
+        "src/app/spi/Service.java",
+        "src/app/Main.java",
+    ];
+    let mut arguments = vec!["-p", "mp", "--module-version", "3.4-beta"];
+    arguments.extend(sources);
+    accepted(&w, "full", &arguments);
+    let run = |tool: &str| {
+        let path = format!("full-{tool}{}mp", if cfg!(windows) { ";" } else { ":" });
+        let output = success(jdk("java").current_dir(&w.0).args([
+            "-Xverify:all",
+            "-p",
+            &path,
+            "-m",
+            "my.mod/app.Main",
+        ]));
+        String::from_utf8(output.stdout).unwrap()
+    };
+    assert_eq!(run("ravac"), "main1\nnested\nmy.mod@3.4-beta\n");
+    assert_eq!(run("ravac"), run("javac"));
+
+    // Uten feilsøkingsinformasjon og for en eldre utgave.
+    let mut arguments = vec!["-p", "mp", "-g:none", "--release", "17"];
+    arguments.extend(sources);
+    accepted(&w, "release", &arguments);
+    // Bare moduldeklarasjonen: klassene finnes fra før i utkatalogen.
+    for tool in ["javac", "ravac"] {
+        let out = w.0.join(format!("alone-{tool}"));
+        fs::create_dir_all(out.join("app/spi")).unwrap();
+        for class in [
+            "app/Main.class",
+            "app/Main$Nested.class",
+            "app/Main$Task.class",
+            "app/spi/Service.class",
+        ] {
+            fs::copy(w.0.join("full-javac").join(class), out.join(class)).unwrap();
+        }
+    }
+    accepted(&w, "alone", &["-p", "mp", "src/module-info.java"]);
+}
+
+#[test]
+fn module_directive_errors_match_javac() {
+    let w = Workspace::new("module-errors");
+    write(
+        &w.0,
+        "a/b/C.java",
+        "package a.b; public class C implements Runnable { public void run() {} }",
+    );
+    write(
+        &w.0,
+        "a/c/Abs.java",
+        "package a.c; public abstract class Abs implements Runnable {}",
+    );
+    write(
+        &w.0,
+        "a/d/NoCtor.java",
+        "package a.d; public class NoCtor implements Runnable {
+    public NoCtor(int x) {}
+    public void run() {}
+    class Inner implements Runnable { public void run() {} }
+}",
+    );
+    write(
+        &w.0,
+        "a/d/Hidden.java",
+        "package a.d; class Hidden implements Runnable { public void run() {} }",
+    );
+    write(&w.0, "a/d/E.java", "package a.d; public enum E { A }");
+    let classes = [
+        "a/b/C.java",
+        "a/c/Abs.java",
+        "a/d/NoCtor.java",
+        "a/d/Hidden.java",
+        "a/d/E.java",
+    ];
+    let check = |name: &str, declaration: &str, options: &[&str]| {
+        let file = format!("{name}/module-info.java");
+        write(&w.0, &file, declaration);
+        let mut arguments = options.to_vec();
+        arguments.push(&file);
+        arguments.extend(classes);
+        rejected(&w, name, &arguments)
+    };
+    let graph = check(
+        "graph",
+        "module my.mod {
+    requires foo;
+    requires java.sql;
+    requires java.sql;
+    requires transitive static java.logging;
+    requires my.mod;
+    uses a.b.Nope;
+}",
+        &[],
+    );
+    assert!(graph.contains("compiler.err.module.not.found: foo"));
+    assert!(graph.contains("compiler.err.duplicate.requires: java.sql"));
+    assert!(graph.contains("compiler.err.cyclic.requires: my.mod"));
+    let packages = check(
+        "packages",
+        "open module my.mod {
+    opens a.b;
+    exports a.b to foo, java.sql, java.sql;
+    exports a.c;
+    exports a.c;
+}",
+        &[],
+    );
+    assert!(packages.contains("compiler.err.no.opens.unless.strong"));
+    assert!(packages.contains("compiler.err.conflicting.exports.to.module: java.sql"));
+    assert!(packages.contains("compiler.err.conflicting.exports: a.c"));
+    let services = check(
+        "services",
+        "module my.mod {
+    requires java.sql;
+    exports a.zzz;
+    exports a.b to nomod;
+    provides Runnable with a.c.Abs, a.d.NoCtor, a.d.NoCtor.Inner, a.d.Hidden, java.lang.Thread, a.b.C, a.b.C;
+    provides java.sql.Driver with a.b.C;
+    provides Runnable with a.b.C;
+    uses a.d.E;
+    uses nope.Nope;
+    uses a.b.Nope;
+    uses Nope;
+    uses a.b.C;
+    uses a.b.C;
+    opens a.b to java.sql;
+    opens a.yyy;
+}",
+        &[],
+    );
+    for expected in [
+        "compiler.warn.module.not.found: nomod",
+        "compiler.err.package.empty.or.not.found: a.zzz",
+        "compiler.err.service.implementation.is.abstract: a.c.Abs",
+        "compiler.err.service.implementation.doesnt.have.a.no.args.constructor: a.d.NoCtor",
+        "compiler.err.not.def.public: a.d.Hidden, a.d",
+        "compiler.err.duplicate.provides: java.lang.Runnable, a.b.C",
+        "compiler.err.service.implementation.must.be.subtype.of.service.interface",
+        "compiler.err.repeated.provides.for.service: java.lang.Runnable",
+        "compiler.err.service.definition.is.enum: a.d.E",
+        "compiler.err.duplicate.uses: a.b.C",
+        "compiler.err.service.implementation.not.in.right.module: java.base",
+        "compiler.warn.package.empty.or.not.found: a.yyy",
+    ] {
+        assert!(services.contains(expected), "{expected}\n{services}");
+    }
+    check(
+        "unused-service-wrong-provider",
+        "module my.mod { provides a.b.C with a.d.NoCtor, a.d.NoCtor, a.d.Hidden; }",
+        &[],
+    );
+    check("syntax", "module my.mod { requires java.sql }", &[]);
+    check(
+        "illegal-import",
+        "import Unqualified; module my.mod { uses Unqualified; }",
+        &[],
+    );
+    check(
+        "non-readable-service",
+        "module my.mod { uses java.sql.Driver; }",
+        &[],
+    );
+    check(
+        "unexported-service",
+        "module my.mod { uses jdk.internal.misc.Unsafe; }",
+        &[],
+    );
+    check(
+        "base-static",
+        "module my.mod { requires static java.base; }",
+        &[],
+    );
+    check(
+        "base-transitive",
+        "module my.mod { requires transitive java.base; }",
+        &["--release", "21"],
+    );
+    check(
+        "error-limit",
+        "module my.mod { requires x; requires y; }",
+        &["-Xmaxerrs", "1"],
+    );
+    check(
+        "eof",
+        "module my.mod {
+",
+        &[],
+    );
+    check("unexpected-token", "module my.mod { ; }", &[]);
+    check("extra-package", "package p; module my.mod {}", &[]);
+    check("bad-directive", "module my.mod { foobar p; }", &[]);
+    check("trailing", "module my.mod { } class X {}", &[]);
+    let old = check("old", "module my.mod { }", &["--release", "8"]);
+    assert!(old.contains("compiler.misc.feature.modules"));
+
+    write(&w.0, "one/module-info.java", "module my.mod { }");
+    write(&w.0, "two/module-info.java", "module my.mod { }");
+    let duplicate = rejected(
+        &w,
+        "duplicate",
+        &["one/module-info.java", "two/module-info.java"],
+    );
+    assert!(duplicate.contains("compiler.err.duplicate.module: my.mod"));
+}
+
+#[test]
+fn module_warnings_follow_lint_options() {
+    let w = Workspace::new("module-warnings");
+    module_path(&w);
+    write(
+        &w.0,
+        "module-info.java",
+        "module my.mod { requires transitive auto.lib; opens zz; exports p to nomod; }",
+    );
+    write(&w.0, "p/U.java", "package p; public class U {}");
+    let sources = ["module-info.java", "p/U.java"];
+    let check = |name: &str, options: &[&str]| {
+        let mut arguments = vec!["-p", "mp"];
+        arguments.extend(options);
+        arguments.extend(sources);
+        compare(&w, name, &arguments)
+    };
+    let (ok, output) = check("default", &[]);
+    assert!(ok);
+    assert!(output.contains("compiler.warn.requires.transitive.automatic"));
+    assert!(output.contains("3 warnings"));
+    assert!(!check("werror", &["-Werror"]).0);
+    assert!(!check("nowarn", &["-nowarn"]).1.contains("compiler.warn"));
+    let (_, output) = check("disabled", &["-Xlint:-opens,-module"]);
+    assert!(output.contains("1 warning"), "{output}");
+    check("all", &["-Xlint:all"]);
+    check("none", &["-Xlint:none"]);
+    write(
+        &w.0,
+        "p/U.java",
+        "package p; import java.util.function.*;
+         public interface U { void f(IntConsumer op); void f(Consumer<Integer> op); }",
+    );
+    check("combined-werror", &["-Xlint:overloads", "-Werror"]);
+    for policy in ["simple", "byfile", "bytodo"] {
+        check(
+            policy,
+            &[
+                &format!("-XDcompilePolicy={policy}"),
+                "-Xlint:overloads",
+                "-Werror",
+            ],
+        );
+    }
+}
+
+#[test]
+fn module_readability_matches_javac() {
+    let w = Workspace::new("module-readability");
+    module_path(&w);
+    let user = |body: &str| {
+        write(
+            &w.0,
+            "p/U.java",
+            &format!("package p; public class U {{ {body} }}"),
+        )
+    };
+    let module = |declaration: &str| write(&w.0, "module-info.java", declaration);
+    let sources = ["module-info.java", "p/U.java"];
+    let with = |options: &[&'static str]| {
+        let mut arguments = options.to_vec();
+        arguments.extend(sources);
+        arguments
+    };
+
+    // Avhengigheter, transitive avhengigheter, kvalifisert eksport og automatiske moduler.
+    module("module my.mod { requires lib.mod; requires auto.lib; }");
+    user(
+        "int a = lib.api.Api.f(); java.util.logging.Logger l; lib.friend.Friend f;
+        auto.pkg.Auto x; other.pkg.Other o;",
+    );
+    accepted(&w, "reads", &with(&["-p", "mp"]));
+    accepted(&w, "single-jar", &with(&["--module-path=mp"]));
+
+    user("javax.xml.XMLConstants c;");
+    invisible(&w, &with(&["-p", "mp"]), "does not read it");
+    user("lib.internal.Hidden h;");
+    invisible(&w, &with(&["-p", "mp"]), "does not export it");
+    module("module other.mod { requires lib.mod; }");
+    user("lib.friend.Friend f;");
+    invisible(
+        &w,
+        &with(&["-p", "mp"]),
+        "does not export it to module other.mod",
+    );
+    user("lib.friend.Friend f; lib.internal.Hidden h;");
+    accepted(
+        &w,
+        "add-exports",
+        &with(&[
+            "-p",
+            "mp",
+            "--add-exports",
+            "lib.mod/lib.friend=other.mod",
+            "--add-exports=lib.mod/lib.internal=other.mod",
+        ]),
+    );
+
+    // En modul i grafen leses ikke uten requires eller --add-reads.
+    module("module my.mod { requires lib.mod; }");
+    user("auto.pkg.Auto a;");
+    let added = ["-p", "mp", "--add-modules", "auto.lib"];
+    invisible(&w, &with(&added), "does not read it");
+    let mut reads = added.to_vec();
+    reads.extend(["--add-reads", "my.mod=auto.lib"]);
+    accepted(&w, "add-reads", &with(&reads));
+
+    // Klassestien er den unavngitte modulen, som en navngitt modul ikke leser.
+    fs::create_dir(w.0.join("cp")).unwrap();
+    fs::copy(w.0.join("mp/auto-lib-1.2.3.jar"), w.0.join("cp/plain.jar")).unwrap();
+    let on_class_path = with(&["-p", "mp/lib-mod.jar", "-cp", "cp/plain.jar"]);
+    let run = |mut command: Command| {
+        let output = command
+            .current_dir(&w.0)
+            .args(["-d", "unnamed"])
+            .args(&on_class_path)
+            .output()
+            .unwrap();
+        output.status.success()
+    };
+    assert!(!run(jdk("javac")));
+    assert!(!run(ravac()));
+    accepted(
+        &w,
+        "read-unnamed",
+        &with(&[
+            "-p",
+            "mp/lib-mod.jar",
+            "-cp",
+            "cp/plain.jar",
+            "--add-reads",
+            "my.mod=ALL-UNNAMED",
+        ]),
+    );
+}
+
+#[test]
+fn unnamed_module_reads_resolved_modules_on_the_module_path() {
+    let w = Workspace::new("module-unnamed");
+    module_path(&w);
+    write(
+        &w.0,
+        "p/W.java",
+        "package p; public class W { other.pkg.Other o; auto.pkg.Auto a; }",
+    );
+    accepted(
+        &w,
+        "automatic",
+        &["-p", "mp", "--add-modules", "auto.lib", "p/W.java"],
+    );
+    accepted(
+        &w,
+        "all",
+        &["-p", "mp", "--add-modules=ALL-MODULE-PATH", "p/W.java"],
+    );
+    write(
+        &w.0,
+        "p/W.java",
+        "package p; public class W { int a = lib.api.Api.f(); java.util.logging.Logger l; }",
+    );
+    accepted(
+        &w,
+        "explicit",
+        &["-p", "mp", "--add-modules", "lib.mod", "p/W.java"],
+    );
+    invisible(&w, &["-p", "mp", "p/W.java"], "lib.api");
+}
+
+#[test]
+fn module_descriptors_are_found_as_javac_finds_them() {
+    let w = Workspace::new("module-locations");
+    module_path(&w);
+    write(&w.0, "src/module-info.java", "module my.mod { exports q; }");
+    write(&w.0, "src/q/Q.java", "package q; public class Q {}");
+    write(&w.0, "src/p/P.java", "package p; public class P { q.Q q; }");
+    write(
+        &w.0,
+        "src/p/R.java",
+        "package p; public class R { java.sql.Connection c; }",
+    );
+    // Moduldeklarasjonen på en eksplisitt kildesti kompileres med.
+    accepted(&w, "implicit", &["--source-path", "src", "src/p/P.java"]);
+    assert!(w.0.join("implicit-ravac/module-info.class").is_file());
+    invisible(
+        &w,
+        &["--source-path", "src", "src/p/R.java"],
+        "does not read it",
+    );
+    // En ferdig kompilert moduldeklarasjon i utkatalogen gjelder for senere kompileringer.
+    let compiled = w.0.join("implicit-javac/module-info.class");
+    fs::create_dir(w.0.join("invisible")).unwrap();
+    fs::copy(&compiled, w.0.join("invisible/module-info.class")).unwrap();
+    invisible(&w, &["src/p/R.java"], "does not read it");
+    // Uten kildesti ses bare kildene på kommandolinjen.
+    rejected(
+        &w,
+        "no-source-path",
+        &["src/module-info.java", "src/p/P.java"],
+    );
+
+    for tool in ["javac", "ravac"] {
+        let out = w.0.join(format!("old-{tool}"));
+        fs::create_dir_all(&out).unwrap();
+        fs::copy(&compiled, out.join("module-info.class")).unwrap();
+    }
+    accepted(
+        &w,
+        "old",
+        &["--release", "8", "--source-path", "src", "src/p/R.java"],
+    );
+    write(&w.0, "ordinary/module-info.java", "class Ordinary {}");
+    accepted(&w, "ordinary", &["ordinary/module-info.java"]);
+    accepted(
+        &w,
+        "twice",
+        &[
+            "src/module-info.java",
+            "src/module-info.java",
+            "src/q/Q.java",
+        ],
+    );
+
+    write(
+        &w.0,
+        "service/module-info.java",
+        "module my.mod { provides p.Outer.Service with p.Provider.Impl; }",
+    );
+    write(
+        &w.0,
+        "service/p/Outer.java",
+        "package p; public class Outer { public interface Service {} }",
+    );
+    write(
+        &w.0,
+        "service/p/Provider.java",
+        "package p; public class Provider { public static class Impl implements Outer.Service {} }",
+    );
+    accepted(
+        &w,
+        "nested-service",
+        &["--source-path", "service", "service/module-info.java"],
+    );
+
+    // Modulbeskrivelsen i en flerversjons-JAR ligger under META-INF/versions.
+    let root = &w.0;
+    success(jdk("javac").current_dir(root).args([
+        "--release",
+        "9",
+        "-d",
+        "v9",
+        "lib/module-info.java",
+        "lib/lib/api/Api.java",
+        "lib/lib/internal/Hidden.java",
+        "lib/lib/friend/Friend.java",
+    ]));
+    fs::create_dir_all(root.join("base")).unwrap();
+    fs::rename(root.join("v9/lib"), root.join("base/lib")).unwrap();
+    fs::create_dir(root.join("mr")).unwrap();
+    success(jdk("jar").current_dir(root).args([
+        "--create",
+        "--file",
+        "mr/lib.jar",
+        "-C",
+        "base",
+        ".",
+        "--release",
+        "9",
+        "-C",
+        "v9",
+        ".",
+    ]));
+    write(
+        root,
+        "use/module-info.java",
+        "module my.mod { requires lib.mod; }",
+    );
+    write(
+        root,
+        "use/p/U.java",
+        "package p; public class U { int a = lib.api.Api.f(); }",
+    );
+    let sources = ["use/module-info.java", "use/p/U.java"];
+    let with = |options: &[&'static str]| {
+        let mut arguments = options.to_vec();
+        arguments.extend(sources);
+        arguments
+    };
+    accepted(&w, "multi-release", &with(&["-p", "mr"]));
+    accepted(&w, "older", &with(&["--release", "11", "-p", "mr"]));
+
+    // En utpakket modul i en modulkatalog må ligge i en katalog med modulens navn.
+    let copy = |target: &str| {
+        for file in walk(&root.join("lib-out")) {
+            let to = root.join(target).join(&file);
+            fs::create_dir_all(to.parent().unwrap()).unwrap();
+            fs::copy(root.join("lib-out").join(&file), to).unwrap();
+        }
+    };
+    copy("exploded/lib.mod");
+    copy("misnamed/libmod");
+    accepted(&w, "exploded", &with(&["-p", "exploded"]));
+    accepted(&w, "exploded-module", &with(&["-p", "misnamed/libmod"]));
+    let missing = rejected(&w, "misnamed", &with(&["-p", "misnamed"]));
+    assert!(missing.contains("compiler.err.module.not.found: lib.mod"));
+}

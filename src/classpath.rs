@@ -1,5 +1,6 @@
 mod archive;
 mod image;
+mod module_path;
 mod modules;
 mod releases;
 mod source_path;
@@ -19,8 +20,8 @@ use elsa::FrozenMap;
 
 use crate::annotation::{Definition, Element, ElementDefault, Retention};
 use crate::syntax::{
-    Class, Declaration, Field, Imports, Literal, Lookup, Method, PRIVATE, PROTECTED, PUBLIC,
-    Result, STATIC, Type,
+    Class, Declaration, Field, INTERFACE, Imports, Literal, Lookup, Method, PRIVATE, PROTECTED,
+    PUBLIC, Result, STATIC, Type,
 };
 
 pub(crate) fn check_search_path(
@@ -425,16 +426,34 @@ impl Libraries {
         };
         let mut entries = system;
         let system_count = entries.len();
+        let (located, located_entries): (Vec<_>, Vec<_>) =
+            module_path::locate(&options.module_path, versions.target)?
+                .into_iter()
+                .unzip();
+        let located_names: Vec<_> = located.iter().map(|d| d.name.clone()).collect();
         let modules = if let Some(descriptors) = descriptors {
-            OnceCell::from(SystemModules::from_descriptors(descriptors, options, raw)?)
+            let modules = SystemModules::from_descriptors(descriptors, located, options, raw)?;
+            OnceCell::from(modules)
         } else if !options.roots.is_empty()
             || !options.exports.is_empty()
             || !options.patches.is_empty()
+            || options.module.is_some()
         {
-            OnceCell::from(SystemModules::resolve(&mut entries, options, raw)?)
+            OnceCell::from(SystemModules::resolve(&mut entries, located, options, raw)?)
         } else {
             OnceCell::new()
         };
+        // Bare modulene i modulgrafen bidrar med klasser.
+        if let Some(modules) = modules.get() {
+            let mut seen = HashSet::new();
+            entries.extend(
+                located_entries
+                    .into_iter()
+                    .zip(&located_names)
+                    .filter(|(_, name)| modules.resolved(name) && seen.insert(*name))
+                    .map(|(entry, _)| entry),
+            );
+        }
         entries.extend(paths.into_iter().map(|p| Entry::new(p, versions.target)));
         let binary_count = entries.len();
         let sources = SourcePath::new(&mut entries, source_roots, prefer_source, versions.target);
@@ -471,16 +490,21 @@ impl Libraries {
         if self.source_level < 9 {
             return Ok(());
         }
+        self.system_modules()?.check_package(package)
+    }
+
+    pub fn system_modules(&self) -> Result<&SystemModules> {
         if self.modules.get().is_none() {
             let mut path = self.path.borrow_mut();
             let modules = SystemModules::resolve(
                 &mut path.entries[..self.system_count],
+                vec![],
                 ModuleOptions::default(),
                 false,
             )?;
             self.modules.get_or_init(|| modules);
         }
-        self.modules.get().unwrap().check_package(package)
+        Ok(self.modules.get().unwrap())
     }
 
     pub fn module_warnings(&self) -> impl Iterator<Item = &String> {
@@ -516,7 +540,7 @@ impl Libraries {
 
 pub enum FieldSearch<'b> {
     Missing,
-    PackageAccess(&'b Class),
+    Inaccessible(&'b Class, &'b Field),
     Found(&'b Class, &'b Field),
     /// De to første feltene i javacs rekkefølge, med klassen som deklarerer dem.
     Ambiguous([(&'b Class, &'b Field); 2]),
@@ -526,7 +550,7 @@ impl<'b> FieldSearch<'b> {
     fn or(self, other: Self) -> Self {
         match (self, other) {
             (Self::Missing, other) => other,
-            (Self::PackageAccess(_), other @ (Self::Found(..) | Self::Ambiguous(..))) => other,
+            (Self::Inaccessible(..), other @ (Self::Found(..) | Self::Ambiguous(..))) => other,
             (Self::Found(a, f), Self::Found(b, g)) if !std::ptr::eq(f, g) => {
                 Self::Ambiguous([(a, f), (b, g)])
             }
@@ -537,7 +561,7 @@ impl<'b> FieldSearch<'b> {
 
     pub fn unique(self, name: &str) -> Result<Option<(&'b Class, &'b Field)>> {
         match self {
-            Self::Missing | Self::PackageAccess(_) => Ok(None),
+            Self::Missing | Self::Inaccessible(..) => Ok(None),
             Self::Found(owner, field) => Ok(Some((owner, field))),
             Self::Ambiguous(_) => Err(format!("reference to {name} is ambiguous")),
         }
@@ -992,6 +1016,27 @@ impl<'a> Classes<'a> {
         }
     }
 
+    pub fn protected_scope<'b>(
+        &'b self,
+        mut scope: &'b Class,
+        owner: &Class,
+        flags: u16,
+        qualifier: &Class,
+    ) -> Result<Option<&'b Class>> {
+        loop {
+            if scope.flags & INTERFACE == 0
+                && self.is_subtype(&scope.name, &owner.name)?
+                && (flags & STATIC != 0 || self.is_subtype(&qualifier.name, &scope.name)?)
+            {
+                return Ok(Some(scope));
+            }
+            let Some(parent) = &scope.enclosing else {
+                return Ok(None);
+            };
+            scope = self.get(parent)?;
+        }
+    }
+
     pub fn check_access(
         &self,
         caller: &Class,
@@ -1030,7 +1075,25 @@ impl<'a> Classes<'a> {
         name: &str,
         caller: &Class,
     ) -> Result<FieldSearch<'b>> {
-        self.search_inherited_field(owner, name, caller, true, 0)
+        self.search_inherited_field(owner, name, caller, Some(owner), true, 0)
+    }
+
+    pub fn search_package_field<'b>(
+        &'b self,
+        owner: &'b Class,
+        name: &str,
+        caller: &Class,
+    ) -> Result<FieldSearch<'b>> {
+        self.search_inherited_field(owner, name, caller, None, true, 0)
+    }
+
+    pub fn search_super_field<'b>(
+        &'b self,
+        owner: &'b Class,
+        name: &str,
+        host: &Class,
+    ) -> Result<FieldSearch<'b>> {
+        self.search_inherited_field(owner, name, host, Some(host), true, 0)
     }
 
     fn search_inherited_field<'b>(
@@ -1038,6 +1101,7 @@ impl<'a> Classes<'a> {
         class: &'b Class,
         name: &str,
         caller: &Class,
+        qualifier: Option<&Class>,
         same_package_path: bool,
         depth: usize,
     ) -> Result<FieldSearch<'b>> {
@@ -1045,15 +1109,27 @@ impl<'a> Classes<'a> {
             return Err(format!("cyclic inheritance involving {}", class.name));
         }
         if let Some(field) = class.fields.iter().find(|f| f.name == name) {
-            return Ok(if depth > 0 && field.flags & PRIVATE != 0 {
-                FieldSearch::Missing
-            } else if field.flags & (PUBLIC | PROTECTED | PRIVATE) == 0
-                && (!same_package_path
-                    || ArchiveIndex::package(&caller.name) != ArchiveIndex::package(&class.name))
-            {
-                FieldSearch::PackageAccess(class)
-            } else {
+            let visible = match field.flags & (PUBLIC | PROTECTED | PRIVATE) {
+                PRIVATE if depth > 0 => return Ok(FieldSearch::Missing),
+                PROTECTED => {
+                    ArchiveIndex::package(&caller.name) == ArchiveIndex::package(&class.name)
+                        || if let Some(site) = qualifier {
+                            self.protected_scope(caller, class, field.flags, site)?
+                                .is_some()
+                        } else {
+                            false
+                        }
+                }
+                0 => {
+                    same_package_path
+                        && ArchiveIndex::package(&caller.name) == ArchiveIndex::package(&class.name)
+                }
+                _ => true,
+            };
+            return Ok(if visible {
                 FieldSearch::Found(class, field)
+            } else {
+                FieldSearch::Inaccessible(class, field)
             });
         }
         let search = |parent: &str| -> Result<FieldSearch<'b>> {
@@ -1062,7 +1138,14 @@ impl<'a> Classes<'a> {
             }
             let same_package = same_package_path
                 && ArchiveIndex::package(&class.name) == ArchiveIndex::package(parent);
-            self.search_inherited_field(self.get(parent)?, name, caller, same_package, depth + 1)
+            self.search_inherited_field(
+                self.get(parent)?,
+                name,
+                caller,
+                qualifier,
+                same_package,
+                depth + 1,
+            )
         };
         let mut best = match &class.parent {
             Some(parent) => search(parent)?,
@@ -1107,7 +1190,7 @@ impl<'a> Classes<'a> {
                 let Some(import) = self.find(owner)? else {
                     continue;
                 };
-                let candidate = match self.search_field_from(import, name, caller)? {
+                let candidate = match self.search_package_field(import, name, caller)? {
                     FieldSearch::Found(declaring, field) => (declaring, field),
                     FieldSearch::Ambiguous([first, second]) if importable(&first) => {
                         let pair = match best {
@@ -1844,6 +1927,20 @@ pub(crate) fn auxiliary_source(class: &str, file: &str) -> bool {
 /// Feature version of the JDK at `home`, from its `release` file.
 pub fn platform_version(home: &Path) -> Option<u8> {
     releases::version(home).ok()
+}
+
+/// The module whose descriptor is already compiled into `output`, with the modules it requires.
+pub(crate) fn compiled_module(output: &Path) -> Result<Option<(String, Vec<String>)>> {
+    let path = output.join("module-info.class");
+    match fs::read(&path) {
+        Ok(bytes) => {
+            let descriptor = modules::Descriptor::decode(&bytes)
+                .map_err(|e| format!("{}: {e}", path.display()))?;
+            Ok(Some((descriptor.name, descriptor.requires)))
+        }
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("{}: {e}", path.display())),
+    }
 }
 
 /// The system modules of the JDK at `home`: one entry per module of the

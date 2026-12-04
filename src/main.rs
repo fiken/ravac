@@ -8,6 +8,7 @@ mod constant;
 mod diagnostics;
 mod encoding;
 mod lint;
+mod module;
 mod output;
 mod phases;
 mod processing;
@@ -24,7 +25,7 @@ use std::{
 };
 use syntax::{Class, Result};
 
-const USAGE: &str = "usage: ravac [-g|-g:none|-g:lines,vars,source] [-Werror] [-nowarn] [-Xlint|-Xlint:all|-Xlint:none|-Xlint:category,...] [-Xmaxerrs number] [-Xmaxwarns number] [-Xlint:unchecked] [-Xlint:rawtypes] [-Xlint:serial] [-Xlint:overrides] [-Xlint:cast] [-Xlint:dep-ann] [-deprecation|-Xlint:deprecation] [-Xlint:removal] [-Xlint:-strictfp] [-parameters] [-encoding charset] [-processor names] [--processor-path path] [-proc:none|only|full] [-s directory] [-XDrawDiagnostics] [-d directory] [-cp classpath] [--source-path path] [-implicit:none|class] [--add-modules modules] [--add-exports module/package=targets] [--enable-preview] [--release 8..25 | [-source 8..25] [-target 8..25] [--system jdk-home]] Class.java [Other.java ...]";
+const USAGE: &str = "usage: ravac [-g|-g:none|-g:lines,vars,source] [-Werror] [-nowarn] [-Xlint|-Xlint:all|-Xlint:none|-Xlint:category,...] [-Xmaxerrs number] [-Xmaxwarns number] [-Xlint:unchecked] [-Xlint:rawtypes] [-Xlint:serial] [-Xlint:overrides] [-Xlint:cast] [-Xlint:dep-ann] [-deprecation|-Xlint:deprecation] [-Xlint:removal] [-Xlint:-strictfp] [-parameters] [-encoding charset] [-processor names] [--processor-path path] [-proc:none|only|full] [-s directory] [-XDrawDiagnostics] [-d directory] [-cp classpath] [--source-path path] [-implicit:none|class] [-p|--module-path path] [--module-version version] [--add-modules modules] [--add-exports module/package=targets] [--add-reads module=modules] [--enable-preview] [--release 8..25 | [-source 8..25] [-target 8..25] [--system jdk-home]] Class.java [Other.java ...]";
 
 fn map_source_files<T: Send>(
     count: usize,
@@ -96,6 +97,7 @@ fn run() -> Result<ExitCode> {
     let mut optimize_outer_this = false;
     let mut platform = env::var_os("JAVA_HOME").map(PathBuf::from);
     let mut analyzers = compile::Analyzers::default();
+    let mut module_version = None;
     while let Some(arg) = args.next() {
         let start = arguments.len() - args.len() - 1;
         if arg == "-d" {
@@ -266,14 +268,29 @@ fn run() -> Result<ExitCode> {
             module_options.patches.push(patch.to_owned());
         } else if arg == "-XDforcePreview" {
             lint.force_preview = true;
-        } else if arg == "--add-reads" {
-            // Lesekanter mellom moduler påvirker ikke oppslag i ravac.
-            args.next().ok_or(USAGE)?;
+        } else if let Some((option, inline)) = arg.to_str().and_then(|s| {
+            let (k, v) = s.split_once('=').map_or((s, None), |(k, v)| (k, Some(v)));
+            (matches!(k, "--module-path" | "--module-version" | "--add-reads")
+                || v.is_none() && k == "-p")
+                .then_some((k, v))
+        }) {
+            let value = match inline {
+                Some(v) => v,
+                None => args.next().ok_or(USAGE)?.to_str().ok_or(USAGE)?,
+            };
+            match option {
+                "--module-version" => {
+                    if !module::valid_version(value) {
+                        eprintln!("error: bad value for --module-version option: '{value}'");
+                        return Ok(ExitCode::from(2));
+                    }
+                    module_version = Some(value.to_owned());
+                }
+                "--add-reads" => module_options.reads.push(value.to_owned()),
+                _ => module_options.module_path = env::split_paths(value).collect(),
+            }
         } else if arg.to_str().is_some_and(|s| {
-            s.starts_with("--add-reads=")
-                || s == "-Xdoclint"
-                || s.starts_with("-Xdoclint:")
-                || s.starts_with("-Xdoclint/package:")
+            s == "-Xdoclint" || s.starts_with("-Xdoclint:") || s.starts_with("-Xdoclint/package:")
         }) {
             // ravac kjører ikke doclint, så valget har ingen virkning.
         } else if let Some(kinds) = arg
@@ -390,6 +407,57 @@ fn run() -> Result<ExitCode> {
             paths.insert(0, generated);
         }
     }
+    let load = |path: &Path, bytes| -> Result<_> {
+        Ok(match encoding.decode(bytes, error_limit) {
+            Ok(text) => Ok(syntax::unicode::translate(text)
+                .map_err(|err| format!("{}: {err}", path.display()))?),
+            Err(invalid) => Err(invalid),
+        })
+    };
+    let load_module = |path: &Path| -> Result<_> {
+        let bytes = fs::read(path).map_err(|err| format!("{}: {err}", path.display()))?;
+        load(path, bytes)?.map_err(|_| {
+            format!(
+                "{}: unmappable character for encoding {encoding_name}",
+                path.display()
+            )
+        })
+    };
+    let module = match module::ModuleUnit::locate(
+        &mut inputs,
+        source_roots.as_deref(),
+        load_module,
+        versions,
+        draw_diagnostics,
+    )? {
+        Ok(module) => module,
+        Err(error) => {
+            let status = module::Report::failure(error).print(&mut lint);
+            lint.print_counts();
+            return Ok(status);
+        }
+    };
+    module_options.module = match &module {
+        Some(unit) => Some(unit.dependences()),
+        None if versions.source >= 9 => classpath::compiled_module(&dest)?,
+        None => None,
+    };
+    if let Some((reader, _)) = &module_options.module {
+        let reads_unnamed = module_options
+            .reads
+            .iter()
+            .filter_map(|option| option.split_once('='))
+            .any(|(module, targets)| {
+                module == reader && targets.split(',').any(|t| t == "ALL-UNNAMED")
+            });
+        if !reads_unnamed {
+            paths.clear();
+        }
+        if dest.is_dir() {
+            paths.insert(0, dest.clone());
+        }
+        source_roots.get_or_insert_with(Vec::new);
+    }
     let mut path_warnings = Vec::new();
     let mut check = |paths: &mut Vec<PathBuf>| {
         classpath::check_search_path(
@@ -410,6 +478,7 @@ fn run() -> Result<ExitCode> {
             check(roots);
         }
     }
+    check(&mut module_options.module_path);
     let source_roots = source_roots.unwrap_or_else(|| paths.clone());
     let mut libraries = classpath::Libraries::new(
         paths,
@@ -426,6 +495,22 @@ fn run() -> Result<ExitCode> {
     libraries.policy = policy;
     libraries.package_info_always = package_info_always;
     libraries.dump_modifiers = dump_modifiers;
+    let mut graph_warnings = vec![];
+    if let Some(unit) = &module {
+        let report = unit.check_graph(libraries.system_modules()?, &lint, draw_diagnostics);
+        if !report.errors.is_empty() {
+            let status = report.print(&mut lint);
+            lint.print_counts();
+            return Ok(status);
+        }
+        graph_warnings = report.warnings;
+    }
+    let module = module.as_ref().map(|unit| module::Compilation {
+        unit,
+        version: module_version.as_deref(),
+        source_roots: &source_roots,
+        warned: !graph_warnings.is_empty(),
+    });
     let mut option_warnings = lint.warning_count;
     if !lint.quiet {
         for message in path_warnings.iter().chain(libraries.module_warnings()) {
@@ -445,13 +530,11 @@ fn run() -> Result<ExitCode> {
         lint.print_counts();
         return Ok(ExitCode::FAILURE);
     }
-    let load = |path: &Path, bytes| -> Result<_> {
-        Ok(match encoding.decode(bytes, error_limit) {
-            Ok(text) => Ok(syntax::unicode::translate(text)
-                .map_err(|err| format!("{}: {err}", path.display()))?),
-            Err(invalid) => Err(invalid),
-        })
-    };
+    // Varsler fra moduldeklarasjonen stopper ikke kompileringen før resten av den er sjekket.
+    for message in &graph_warnings {
+        eprintln!("{message}");
+    }
+    option_warnings += graph_warnings.len();
     let sources = map_source_files(inputs.len(), |i| {
         let path = &inputs[i];
         let bytes = fs::read(path).map_err(|err| format!("{}: {err}", path.display()))?;
@@ -496,6 +579,7 @@ fn run() -> Result<ExitCode> {
             &mut lint,
             &mut qualified_parents,
             &[],
+            module.as_ref(),
         );
         if qualified_parents.len() != resolved {
             continue;
@@ -549,6 +633,7 @@ fn compile_sources(
     lint: &mut lint::Lint,
     qualified_parents: &mut std::collections::HashMap<String, Option<syntax::Type>>,
     duplicates: &[class_names::Duplicate],
+    module: Option<&module::Compilation<'_>>,
 ) -> Result<ExitCode> {
     let mut libraries = classpath::Classes::new(binary);
     libraries.lint_divzero = lint.enabled(lint::Category::DivZero, false);
@@ -1017,6 +1102,7 @@ fn compile_sources(
             lint,
             qualified_parents,
             &rejected,
+            module,
         );
     }
     let mut classes = libraries.bind(&units)?;
@@ -1053,6 +1139,20 @@ fn compile_sources(
         name_errors.sort_by_key(|(file, offset, _)| (*file, *offset));
         diagnostics.append(&mut name_errors);
     }
+    let module = module
+        .map(|module| {
+            let own = units.iter().map(|c| c.name.as_str()).collect();
+            module.check(
+                &classes,
+                own,
+                dest,
+                binary.system_modules()?,
+                lint,
+                draw_diagnostics,
+            )
+        })
+        .transpose()?;
+    let module_report = module.as_ref().map(|m| &m.report);
     if draw_diagnostics {
         classes.diagnostic_sources.extend(
             units
@@ -1174,7 +1274,8 @@ fn compile_sources(
         if missing_types {
             if !recoverable && !binary.policy.is_some_and(|p| p.attributes_after_error()) {
                 diagnostics.append(&mut import_errors);
-                return Ok(print_diagnostics(&diagnostics, &[], &[], lint));
+                let module_errors = module_report.map_or(&[][..], |r| &r.errors);
+                return Ok(print_diagnostics(&diagnostics, module_errors, &[], lint));
             }
             if binary.policy.is_some_and(|p| p.attributes_after_error()) {
                 recoverable = true;
@@ -1529,11 +1630,17 @@ fn compile_sources(
         }
     }
     let has_paren_errors = diagnostics.len() != before_parens;
+    let module_errors = module_report.map_or(0, module::Report::error_count);
     let before = lint.warning_count;
     binary.report_preview_classes(draw_diagnostics, lint, |message| {
         diagnostics.push((0, 0, message))
     });
-    if lint.werror && lint.warning_count > before && diagnostics.is_empty() && errors.is_empty() {
+    if lint.werror
+        && module_errors == 0
+        && lint.warning_count > before
+        && diagnostics.is_empty()
+        && errors.is_empty()
+    {
         diagnostics.push((
             0,
             0,
@@ -1551,6 +1658,7 @@ fn compile_sources(
     let count = report.warnings.len();
     if schedule.is_none()
         && lint.werror
+        && module_errors == 0
         && errors.is_empty()
         && let Some((file, pos, _)) = report.warnings.first()
     {
@@ -1584,7 +1692,11 @@ fn compile_sources(
         lint.warning_count -= report.warnings.len() + report.flow_warnings.len();
         schedule.messages(report.warnings, &warnings, false, false);
         schedule.messages(report.flow_warnings, &warnings, true, false);
-        let (errors_seen, warnings_seen) = schedule.publish(compiled, &classes, dest)?;
+        if let Some(report) = module_report {
+            report.print(lint);
+        }
+        let (errors_seen, warnings_seen) =
+            schedule.publish(compiled, &classes, dest, module_errors)?;
         lint.error_count = errors_seen;
         lint.warning_count += warnings_seen;
         for message in errors {
@@ -1596,14 +1708,14 @@ fn compile_sources(
         for note in report.notes {
             eprintln!("{}", lint.unpositioned(&note, draw_diagnostics));
         }
-        return Ok(if lint.error_count == 0 {
-            ExitCode::SUCCESS
-        } else {
-            ExitCode::FAILURE
-        });
+        if lint.error_count != 0 {
+            return Ok(ExitCode::FAILURE);
+        }
+        if let Some(module) = module {
+            output::write_classes(&[module.class_file(binary, dest)?])?;
+        }
+        return Ok(ExitCode::SUCCESS);
     }
-    let error_count = diagnostics.len() + errors.len();
-    let has_located_errors = !diagnostics.is_empty();
     let attr_start = if count > 0 && before_attr > 0 {
         let early = &mut diagnostics[..before_attr];
         early.sort_by_key(|(file, pos, _)| (attr_checks.contains(&(*file, *pos)), *file, *pos));
@@ -1611,6 +1723,8 @@ fn compile_sources(
     } else {
         0
     };
+    let error_count = diagnostics.len() + errors.len() + module_errors;
+    let has_located_errors = !diagnostics.is_empty() || module_errors != 0;
     if error_count > lint.error_limit.0 {
         if count > 0 || has_bound_errors || has_paren_errors {
             diagnostics[attr_start..].sort_by_key(|(file, offset, _)| (*file, *offset));
@@ -1626,8 +1740,16 @@ fn compile_sources(
         diagnostics[attr_start..].sort_by_key(|(file, offset, _)| (*file, *offset));
     }
     lint.preview.flush_warnings();
-    for (_, _, message) in diagnostics {
+    // javac sjekker moduldeklarasjonen etter klassehodene og før kroppene.
+    let module_position = entered_issues.min(diagnostics.len());
+    for (i, (_, _, message)) in diagnostics.iter().enumerate() {
+        if let Some(report) = module_report.filter(|_| i == module_position) {
+            report.print(lint);
+        }
         eprintln!("{message}");
+    }
+    if let Some(report) = module_report.filter(|_| module_position == diagnostics.len()) {
+        report.print(lint);
     }
     if has_located_errors {
         for message in &errors {
@@ -1691,6 +1813,9 @@ fn compile_sources(
             };
             eprint!("{}", output::dump_modifiers(kinds, &name, &files[index].1)?);
         }
+    }
+    if let Some(module) = module {
+        files.push(module.class_file(binary, dest)?);
     }
     output::write_classes(&files)?;
     Ok(ExitCode::SUCCESS)
