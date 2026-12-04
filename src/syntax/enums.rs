@@ -40,7 +40,7 @@ impl Parser<'_> {
                     Type::Object(owner.into()),
                     false,
                     true,
-                    self.words[self.pos].0,
+                    offset,
                     vec![],
                 )?)
             } else {
@@ -100,11 +100,14 @@ pub(super) fn lower(
         .iter()
         .filter_map(|c| c.subclass.clone())
         .collect();
-    if class.flags & ABSTRACT != 0 && (constants.is_empty() || subclasses.len() != constants.len())
-    {
-        return Err(
-            "every constant of an abstract enum must implement its abstract methods".into(),
-        );
+    // Som hos javac er en enum med abstrakte metoder bare abstrakt når en konstant har kropp.
+    if !subclasses.is_empty() && class.methods.iter().any(|m| m.flags & ABSTRACT != 0) {
+        if subclasses.len() != constants.len() {
+            return Err(
+                "every constant of an abstract enum must implement its abstract methods".into(),
+            );
+        }
+        class.flags |= ABSTRACT;
     }
     if !subclasses.is_empty() {
         class.flags &= !FINAL;

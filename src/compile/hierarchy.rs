@@ -389,7 +389,7 @@ pub(super) enum Implementations<'a> {
 }
 
 pub(super) fn check_implementations<'a>(
-    class: &Class,
+    class: &'a Class,
     supers: &[&'a Class],
     interfaces: &[&'a Class],
     bridges: &mut HashSet<(String, String)>,
@@ -399,6 +399,11 @@ pub(super) fn check_implementations<'a>(
     let mut flags = class.flags;
     if class.flags & INTERFACE != 0 {
         return Ok(Implementations::Complete(flags));
+    }
+    if flags & ABSTRACT == 0
+        && let Some(own) = class.methods.iter().rfind(|m| m.flags & ABSTRACT != 0)
+    {
+        return Ok(Implementations::Missing(class, own));
     }
     let object = classes.find("java/lang/Object")?;
     let receiver = generics::instance_type(classes, class)?;

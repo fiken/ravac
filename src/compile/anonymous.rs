@@ -131,6 +131,10 @@ impl<'a> Context<'a, '_> {
                     "anonymous interface implementation cannot take constructor arguments".into(),
                 );
             }
+            // En probe kan mangle målet den endelige kompileringen får; da venter vi på målet.
+            if anon.diamond && inferred.is_none() && !self.probing_types {
+                inferred = generics::diamond_from_bounds(parent);
+            }
             self.code.indexed(0xbb, self.pool.class(binary), 1);
             self.code.op(0x59, 1);
             if anon.has_outer.get() {

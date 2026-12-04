@@ -1466,13 +1466,25 @@ impl<'a> Context<'a, '_> {
                 }
             }
         }
+        // Som javacs feiltype passer et argument som alt har gitt feil, til alle parametre.
+        let erroneous: Vec<bool> = args
+            .iter()
+            .zip(&actual)
+            .map(|(arg, ty)| erroneous_value(arg, ty))
+            .collect();
         for (loose, expand) in [(false, false), (true, false), (true, true)] {
             let mut applicable = vec![];
             for method in methods.iter() {
                 let Some(params) = method.parameters_for(actual.len(), expand)? else {
                     continue;
                 };
-                if self.compatible(&actual, &params, loose)? {
+                let checked: Vec<Type> = actual
+                    .iter()
+                    .zip(&params)
+                    .zip(&erroneous)
+                    .map(|((ty, param), &erroneous)| if erroneous { param } else { ty }.clone())
+                    .collect();
+                if self.compatible(&checked, &params, loose)? {
                     applicable.push((method, params));
                 }
             }
@@ -1508,6 +1520,15 @@ impl<'a> Context<'a, '_> {
                         unchecked_inference = true;
                         break;
                     }
+                }
+            }
+            let (mut actual, mut code) = (actual, code);
+            for (i, (param, &erroneous)) in params.iter().zip(&erroneous).enumerate() {
+                if erroneous {
+                    let outer = std::mem::take(&mut self.code);
+                    self.code.default_value(param);
+                    code[i] = std::mem::replace(&mut self.code, outer);
+                    actual[i] = param.clone();
                 }
             }
             return Ok(Some(SelectedCall {

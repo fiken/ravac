@@ -1,4 +1,4 @@
-use crate::diagnostics::{DeclarationError, LexicalError};
+use crate::diagnostics::{DeclarationError, LexicalError, RestrictedUse};
 mod annotations;
 mod declared_types;
 use declared_types::prepend;
@@ -1533,6 +1533,56 @@ fn type_identifier(word: &str, release: u8) -> bool {
         && (release < 17 || !matches!(word, "sealed" | "permits"))
 }
 
+/// Utgaven javac oppgir når `word` er et begrenset typenavn i `release`.
+fn restricted_type(word: &str, release: u8) -> Option<u8> {
+    match word {
+        "var" if release >= 10 => Some(10),
+        "yield" if release >= 14 => Some(14),
+        "record" if release >= 16 => Some(14),
+        "sealed" | "permits" if release >= 17 => Some(15),
+        _ => None,
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum LambdaParameterKind {
+    Implicit,
+    Explicit,
+    Var,
+}
+
+/// javacs `LambdaClassifier`: lambdaparametre må alle være implisitte, eksplisitte eller `var`.
+#[derive(Default)]
+struct LambdaParameterKinds {
+    first: Option<LambdaParameterKind>,
+    mixed: bool,
+    fragment: Option<&'static str>,
+    var_names: Vec<usize>,
+}
+
+impl LambdaParameterKinds {
+    fn add(&mut self, kind: LambdaParameterKind, name: usize, release: u8) {
+        use LambdaParameterKind::*;
+        if kind == Var {
+            self.var_names.push(name);
+        }
+        let Some(first) = self.first else {
+            self.first = Some(kind);
+            return;
+        };
+        if first == kind || self.mixed {
+            return;
+        }
+        self.mixed = true;
+        self.fragment = match (first, kind) {
+            (Var, _) | (_, Var) if release < 11 => None,
+            (Var, Implicit) | (Implicit, Var) => Some("var.and.implicit.not.allowed"),
+            (Var, Explicit) | (Explicit, Var) => Some("var.and.explicit.not.allowed"),
+            _ => Some("implicit.and.explicit.not.allowed"),
+        };
+    }
+}
+
 const ILLEGAL_TOKEN: &str = "<illegal character>";
 
 fn deprecated_doc(comment: &str) -> bool {
@@ -1704,6 +1754,8 @@ struct Parser<'a> {
     raw_argument_depth: usize,
     locate_bounds: bool,
     in_supertype: bool,
+    /// javac godtar typen `var` i et nøstet postmønster og avviser den først i attribueringen.
+    var_type_allowed: bool,
     type_applications: Option<Vec<TypeApplication>>,
     release: u8,
     strict_context: bool,
@@ -1890,6 +1942,7 @@ impl<'a> Source<'a> {
             raw_argument_depth: 0,
             locate_bounds: false,
             in_supertype: false,
+            var_type_allowed: false,
             type_applications: None,
             release: self.release,
             strict_context: false,
@@ -2107,6 +2160,17 @@ impl<'a> Parser<'a> {
     }
     fn name(&mut self) -> Result<String> {
         let name = self.peek();
+        // javac gjenoppretter overalt; vi gjør det bare der navnet avslutter en deklarator.
+        if let Some(keyword) = ["enum", "assert"].into_iter().find(|k| *k == name)
+            && matches!(self.words[self.pos + 1].1, "=" | ";" | "," | ")" | "[")
+        {
+            self.declaration_errors.push((
+                self.words[self.pos].0,
+                DeclarationError::KeywordAsIdentifier(keyword),
+            ));
+            self.pos += 1;
+            return Ok(format!("<error:{}>", self.pos));
+        }
         if !identifier(name) {
             return Err(self.expected(&["<identifier>"]));
         }
@@ -2184,6 +2248,27 @@ impl<'a> Parser<'a> {
                 kind: crate::lint::WarningKind::RestrictedType(name.into()),
             });
         }
+    }
+    /// Navnet til en type eller typeparameter som deklareres. javac avviser begrensede
+    /// typenavn med feil og parser videre.
+    fn declared_type_name(&mut self) -> Result<String> {
+        let (offset, name) = self.words[self.pos];
+        let Some(since) = restricted_type(name, self.release) else {
+            return self.type_identifier();
+        };
+        self.declaration_errors.push((
+            offset,
+            DeclarationError::RestrictedType(name.into(), RestrictedUse::Declaration(since)),
+        ));
+        self.pos += 1;
+        Ok(name.into())
+    }
+    /// javacs feil for `var` brukt der typen ikke kan utledes, ved ordet på `pos`.
+    fn var_type_error(&mut self, pos: usize, usage: RestrictedUse) {
+        self.declaration_errors.push((
+            self.words[pos].0,
+            DeclarationError::RestrictedType("var".into(), usage),
+        ));
     }
     fn type_identifier(&mut self) -> Result<String> {
         self.restricted_type_warning(self.pos);
@@ -2673,7 +2758,7 @@ impl<'a> Parser<'a> {
         } else {
             self.need("class")?;
         }
-        let simple = self.type_identifier()?;
+        let simple = self.declared_type_name()?;
         let name = binary.unwrap_or_else(|| match owner {
             Some(owner) => format!("{owner}${simple}"),
             None => format!("{}{simple}", self.package),
@@ -2912,7 +2997,12 @@ impl<'a> Parser<'a> {
         let mut sites = HierarchySites {
             strict_context: self.strict_context,
             parameterized: self.parameterized_context,
-            declaration: self.words[self.pos].0,
+            // javac posisjonerer en konstantkropp ved konstantnavnet.
+            declaration: if enum_constant {
+                class_offset
+            } else {
+                self.words[self.pos].0
+            },
             ..Default::default()
         };
         if interface {
@@ -3718,10 +3808,7 @@ impl<'a> Parser<'a> {
                 }
                 vec![]
             } else if flags & ABSTRACT != 0 {
-                if is_enum {
-                    class.flags |= ABSTRACT;
-                }
-                if class.flags & ABSTRACT == 0 || flags & (STATIC | PRIVATE | FINAL) != 0 {
+                if flags & (STATIC | PRIVATE | FINAL) != 0 {
                     return Err("invalid abstract method".into());
                 }
                 if is_interface && self.peek() == "{" {
@@ -4565,14 +4652,23 @@ impl<'a> Parser<'a> {
         resource: bool,
     ) -> Result<Option<LocalDecl>> {
         let type_start = self.words[self.pos].0;
-        let ty = if self.release >= 10
-            && self.peek() == "var"
+        let warnings = self.warnings.events.len();
+        let var = self.release >= 10 && self.peek() == "var";
+        let ty = if var
             && self
                 .words
                 .get(self.pos + 1)
                 .is_some_and(|t| identifier(t.1) || t.1 == "_")
         {
             self.pos += 1;
+            None
+        } else if var
+            && matches!(self.words[self.pos + 1].1, "[" | "@")
+            && (!annotations.is_empty() || readonly || self.local_declaration_start())
+        {
+            let var = self.pos;
+            self.pos += 1;
+            self.var_dimensions(var, &mut annotations)?;
             None
         } else if !annotations.is_empty() || readonly || self.local_declaration_start() {
             Some(self.locate_type_arguments(None, |p| {
@@ -4586,27 +4682,53 @@ impl<'a> Parser<'a> {
             return Ok(None);
         }
         let name = self.binding_name()?;
+        let name_offset = self.words[self.pos - 1].0;
+        // javac advarer om typen `var` før Java 10 ved navnet til den lokale variabelen.
+        for warning in &mut self.warnings.events[warnings..] {
+            if warning.offset == type_start
+                && matches!(&warning.kind, crate::lint::WarningKind::RestrictedType(n) if n == "var")
+            {
+                warning.offset = name_offset;
+            }
+        }
         self.warnings
             .scope(&annotations, type_start..self.words[self.pos].0);
         self.variable_annotations(&annotations, &name, "LOCAL_VARIABLE", ty.is_some());
         Ok(Some(LocalDecl {
             name_in_initializer: false,
-            name_offset: self.words[self.pos - 1].0,
+            name_offset,
             annotations,
             name,
             ty,
             readonly,
         }))
     }
+    /// Dimensjoner på en `var`-lokal. javac avviser dem bare når de er uten typeannotasjoner.
+    fn var_dimensions(&mut self, var: usize, annotations: &mut Vec<Annotation>) -> Result<()> {
+        let before = annotations.len();
+        self.declared_dimensions(annotations, false)?;
+        if annotations.len() == before {
+            self.var_type_error(var, RestrictedUse::Array);
+        }
+        Ok(())
+    }
     fn local_declarations(&mut self, base: LocalDecl, for_loop: bool) -> Result<Stmt> {
         let mut locals = vec![];
         let mut local = base.clone();
+        let var = base.ty.is_none().then(|| {
+            self.words
+                .partition_point(|&(offset, _)| offset < base.name_offset)
+                - 1
+        });
         loop {
             if matches!(self.peek(), "[" | "@") {
-                let ty = local.ty.take().ok_or("var cannot have array dimensions")?;
-                let site = self.words[self.pos - 1].0;
-                let (dims, _) = self.declared_dimensions(&mut local.annotations, false)?;
-                local.ty = Some(self.array_type(ty, dims, site));
+                if let Some(ty) = local.ty.take() {
+                    let site = self.words[self.pos - 1].0;
+                    let (dims, _) = self.declared_dimensions(&mut local.annotations, false)?;
+                    local.ty = Some(self.array_type(ty, dims, site));
+                } else {
+                    self.var_dimensions(var.unwrap(), &mut local.annotations)?;
+                }
             }
             if for_loop && locals.is_empty() && self.take(":") {
                 let iterable = self.expr(0)?;
@@ -4628,11 +4750,23 @@ impl<'a> Parser<'a> {
                     None
                 }
             } else {
-                self.need("=")?;
-                let init = self.located_expr()?;
-                self.warnings
-                    .scope(&local.annotations, begin..self.words[self.pos].0);
-                return Ok(Stmt::Local(local, Some(init)));
+                let init = if !self.take("=") {
+                    None
+                } else if self.peek() == "{" {
+                    let any = Type::Object("java/lang/Object".into()).array_of(1);
+                    Some(self.located_initializer(&any)?)
+                } else {
+                    Some(self.located_expr()?)
+                };
+                if locals.is_empty() && self.peek() != "," {
+                    self.warnings
+                        .scope(&local.annotations, begin..self.words[self.pos].0);
+                    return Ok(Stmt::Local(local, init));
+                }
+                if let Some(var) = var.filter(|_| locals.is_empty()) {
+                    self.var_type_error(var, RestrictedUse::Compound);
+                }
+                init
             };
             self.warnings
                 .scope(&local.annotations, begin..self.words[self.pos].0);
@@ -4789,29 +4923,67 @@ impl<'a> Parser<'a> {
         let mut parameter_annotations = vec![];
         if self.take("(") {
             if !self.take(")") {
-                let explicit = !matches!(self.words[self.pos + 1].1, "," | ")");
-                let mut inferred = None;
+                let mut next = self.pos;
+                let explicit = loop {
+                    let (name, delimiter) = (self.words[next].1, self.words[next + 1].1);
+                    match delimiter {
+                        _ if name != "_" && !identifier(name) => break true,
+                        "," => next += 2,
+                        ")" => break false,
+                        _ => break true,
+                    }
+                };
+                let mut kinds = LambdaParameterKinds::default();
                 loop {
+                    let mut kind = LambdaParameterKind::Implicit;
                     if explicit {
                         let mut annotations = self.annotations()?;
                         self.take("final");
                         self.extend_annotations(&mut annotations)?;
-                        let var = self.release >= 11 && self.take("var");
-                        if inferred.replace(var).is_some_and(|prev| prev != var) {
-                            return Err("cannot mix var and explicit lambda parameter types".into());
-                        }
-                        if !var {
+                        if matches!(self.words[self.pos + 1].1, "," | ")") {
+                        } else if self.release >= 10
+                            && self.peek() == "var"
+                            && self.words[self.pos + 1].1 != "."
+                        {
+                            kind = LambdaParameterKind::Var;
+                            self.pos += 1;
+                        } else {
+                            kind = LambdaParameterKind::Explicit;
                             explicit_types
                                 .push(self.declared_type(&mut annotations, TypeTarget::Declared)?);
                         }
                         parameter_annotations.push(annotations);
                     }
+                    let name = self.pos;
                     parameter_offsets.push(self.words[self.pos].0);
                     params.push(self.binding_name()?);
+                    let dimensions = matches!(self.peek(), "[" | "@");
+                    if kind == LambdaParameterKind::Var && dimensions {
+                        self.declared_dimensions(&mut vec![], false)?;
+                        if !kinds.mixed {
+                            let usage = if self.release >= 11 {
+                                RestrictedUse::Array
+                            } else {
+                                RestrictedUse::Here
+                            };
+                            self.var_type_error(name, usage);
+                        }
+                    }
+                    kinds.add(kind, name, self.release);
+                    if kind == LambdaParameterKind::Var && dimensions {
+                        kinds.var_names.pop();
+                    }
                     if self.take(")") {
                         break;
                     }
                     self.need(",")?;
+                }
+                if let Some(fragment) = kinds.fragment {
+                    self.declaration_errors
+                        .push((offset, DeclarationError::LambdaParameters(fragment)));
+                }
+                for name in kinds.var_names {
+                    self.require_feature("var.syntax.in.implicit.lambda", name, 11);
                 }
             }
         } else {
@@ -5087,6 +5259,8 @@ impl<'a> Parser<'a> {
             let class_offset = self.words[if simple { self.pos } else { end - 2 }].0;
             let issues = self.declaration_errors.len();
             let mut annotated_names = vec![];
+            // javac sjekker ikke begrensede typenavn i `new`.
+            self.var_type_allowed = true;
             let base = self.annotated_base_at(&mut annotations, None, &mut annotated_names)?;
             let angle_offset = self.words[self.pos].0;
             let angle = self.take("<");

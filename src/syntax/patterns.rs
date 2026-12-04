@@ -222,6 +222,7 @@ impl Parser<'_> {
         let ty = if inferred {
             None
         } else {
+            self.var_type_allowed = nested && self.peek() == "var";
             Some(self.locate_type_arguments(None, |p| {
                 p.positioned_type(&mut annotations, TypeTarget::Declared, false)
             })?)

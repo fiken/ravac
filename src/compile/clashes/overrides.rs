@@ -1,4 +1,4 @@
-use super::returns::{can_return, trivial_result};
+use super::returns::{can_return, class_label, trivial_result};
 use super::*;
 
 pub(super) fn symbol(classes: &Classes<'_>, method: &Method) -> String {
@@ -38,14 +38,7 @@ impl OverrideProblem {
         p: &Member<'_>,
         raw: bool,
     ) -> String {
-        let owner = if raw && m.owner.anonymous.is_some() {
-            format!(
-                "compiler.misc.anonymous.class: {}",
-                m.owner.name.replace('/', ".")
-            )
-        } else {
-            classes.qualified_name(&m.owner.name)
-        };
+        let owner = class_label(classes, m.owner, raw);
         let other = classes.qualified_name(&p.owner.name);
         let name = symbol(classes, m.method);
         if matches!(self, Self::DefaultObject) {

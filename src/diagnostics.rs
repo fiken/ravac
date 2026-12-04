@@ -185,6 +185,9 @@ pub enum DeclarationError {
     VariableNotAllowed,
     /// En parameter med typen `void`. Parameteren får typen `Object` videre.
     VoidParameter,
+    RestrictedType(String, RestrictedUse),
+    LambdaParameters(&'static str),
+    KeywordAsIdentifier(&'static str),
 }
 
 /// Et token slik javacs `TokenKind.toString` viser det i diagnoser.
@@ -194,6 +197,16 @@ fn token_name(token: &str, raw: bool) -> String {
         "." | "," | ";" | "(" | ")" | "[" | "]" | "{" | "}" => format!("'{token}'"),
         _ => token.into(),
     }
+}
+
+/// Hvor javac avviser et begrenset typenavn som `var`.
+#[derive(Clone, Copy)]
+pub enum RestrictedUse {
+    /// Navnet til en type eller typeparameter; tallet er utgaven navnet ble begrenset i.
+    Declaration(u8),
+    Here,
+    Array,
+    Compound,
 }
 
 impl DeclarationError {
@@ -223,6 +236,9 @@ impl DeclarationError {
                 | Self::EnumGeneric
                 | Self::ExtraneousSemicolon
                 | Self::VariableNotAllowed
+                | Self::RestrictedType(..)
+                | Self::LambdaParameters(_)
+                | Self::KeywordAsIdentifier(_)
         )
     }
 
@@ -486,6 +502,56 @@ impl DeclarationError {
             (Self::VariableAsInterface(name), false) => {
                 format!("type variable {name} cannot be used as an interface bound")
             }
+            (Self::RestrictedType(name, usage), true) => match usage {
+                RestrictedUse::Declaration(since) => {
+                    format!("compiler.err.restricted.type.not.allowed: {name}, {since}")
+                }
+                RestrictedUse::Here => {
+                    format!("compiler.err.restricted.type.not.allowed.here: {name}")
+                }
+                RestrictedUse::Array => {
+                    format!("compiler.err.restricted.type.not.allowed.array: {name}")
+                }
+                RestrictedUse::Compound => {
+                    format!("compiler.err.restricted.type.not.allowed.compound: {name}")
+                }
+            },
+            (Self::KeywordAsIdentifier(keyword), true) => {
+                format!("compiler.err.{keyword}.as.identifier")
+            }
+            (Self::KeywordAsIdentifier(keyword), false) => {
+                let release = if *keyword == "enum" { "5" } else { "1.4" };
+                format!(
+                    "as of release {release}, '{keyword}' is a keyword, and may not be used as an identifier"
+                )
+            }
+            (Self::LambdaParameters(fragment), true) => format!(
+                "compiler.err.invalid.lambda.parameter.declaration: (compiler.misc.{fragment})"
+            ),
+            (Self::LambdaParameters(fragment), false) => {
+                let reason = match *fragment {
+                    "var.and.implicit.not.allowed" => {
+                        "cannot mix 'var' and implicitly-typed parameters"
+                    }
+                    "var.and.explicit.not.allowed" => {
+                        "cannot mix 'var' and explicitly-typed parameters"
+                    }
+                    _ => "cannot mix implicitly-typed and explicitly-typed parameters",
+                };
+                format!("invalid lambda parameter declaration\n  ({reason})")
+            }
+            (Self::RestrictedType(name, usage), false) => match usage {
+                RestrictedUse::Declaration(since) => format!(
+                    "'{name}' not allowed here\n  as of release {since}, '{name}' is a restricted type name and cannot be used for type declarations"
+                ),
+                RestrictedUse::Here => format!("'{name}' is not allowed here"),
+                RestrictedUse::Array => {
+                    format!("'{name}' is not allowed as an element type of an array")
+                }
+                RestrictedUse::Compound => {
+                    format!("'{name}' is not allowed in a compound declaration")
+                }
+            },
         }
     }
 }

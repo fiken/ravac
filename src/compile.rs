@@ -13,6 +13,7 @@ mod exceptions;
 use exceptions::Thrown;
 mod generics;
 mod infer;
+mod inferred_locals;
 pub(crate) use generics::{as_super, direct_parents};
 mod hierarchy;
 mod inner_statics;
@@ -980,6 +981,7 @@ struct Context<'a, 'p> {
     locals: Vec<(String, Type)>,
     scoped_locals: Vec<ScopedLocal>,
     initializing: Option<String>,
+    inferring: Option<inferred_locals::InferredLocal>,
     initializing_field: Option<&'a Field>,
     in_initializer_block: bool,
     before_super: bool,
@@ -1015,6 +1017,8 @@ struct Context<'a, 'p> {
     match_bindings: HashSet<usize>,
     /// Hvor javacs innerste skop starter i `locals`: blokk, bindingsmiljø, `for`, `case` eller recordmønster.
     binding_scope: usize,
+    /// Indeksene i `locals` til `var`-lokaler med javacs feiltype.
+    erroneous_locals: HashSet<usize>,
     /// Navneposisjonene til bindinger som har gitt `match.binding.exists` (javacs `CLASH`).
     clashed_bindings: HashSet<usize>,
     conditional: bool,
@@ -1046,6 +1050,7 @@ impl<'a, 'p> Context<'a, 'p> {
             locals: vec![],
             scoped_locals: vec![],
             initializing: None,
+            inferring: None,
             initializing_field: None,
             in_initializer_block: false,
             before_super: false,
@@ -1081,6 +1086,7 @@ impl<'a, 'p> Context<'a, 'p> {
             forbidden_locals: HashSet::new(),
             match_bindings: HashSet::new(),
             binding_scope: 0,
+            erroneous_locals: HashSet::new(),
             clashed_bindings: HashSet::new(),
             dead_code: false,
             guard_locals: None,
@@ -1615,7 +1621,9 @@ impl<'a, 'p> Context<'a, 'p> {
         binding: bool,
     ) -> Result<()> {
         let existing = self.locals.iter().rposition(|(n, _)| n == name);
-        if existing.is_none() && !self.forbidden_locals.contains(name) {
+        if existing.is_none() && !self.forbidden_locals.contains(name)
+            || existing.is_some_and(|index| self.erroneous_locals.contains(&index))
+        {
             return Ok(());
         }
         let Some(offset) = offset else {
@@ -1636,6 +1644,7 @@ impl<'a, 'p> Context<'a, 'p> {
     }
     fn push_local(&mut self, name: &str, ty: &Type) -> usize {
         self.match_bindings.remove(&self.locals.len());
+        self.erroneous_locals.remove(&self.locals.len());
         self.reassigned.remove(name);
         self.capture_uses.remove(name);
         self.final_locals.remove(name);
@@ -1933,6 +1942,16 @@ impl<'a, 'p> Context<'a, 'p> {
             return Ok(Qualifier::Value);
         };
         if self.bound_name(first)? {
+            return Ok(Qualifier::Value);
+        }
+        // Selvreferansen i en `var`-initialisering rapporteres når navnet kompileres som verdi.
+        if components.is_empty()
+            && self.slot(first).is_none()
+            && self
+                .inferring
+                .as_ref()
+                .is_some_and(|local| local.name() == first)
+        {
             return Ok(Qualifier::Value);
         }
         let first = match root {
@@ -3598,6 +3617,11 @@ impl<'a, 'p> Context<'a, 'p> {
                 Ok(Type::Object(name.clone()))
             }
             Expr::Name(name, _) | Expr::LocalQualifier(name, ..) => {
+                if self.slot(name).is_none() && self.inferring_reference(name)? {
+                    self.failed_value_site = expr.member_offset();
+                    self.code.op(0x01, 1);
+                    return Ok(Type::Null);
+                }
                 if self.initializing.as_ref() == Some(name) {
                     return Err(format!("local '{name}' used in its initializer"));
                 }
@@ -3619,6 +3643,10 @@ impl<'a, 'p> Context<'a, 'p> {
                     }
                     self.guard_reference(name, expr.member_offset())?;
                     self.code.load(slot, &ty)?;
+                    if self.erroneous_local(name) {
+                        self.failed_value_site = expr.member_offset();
+                        return Ok(Type::Null);
+                    }
                     return Ok(ty);
                 }
                 if self.before_super
@@ -4057,6 +4085,17 @@ impl<'a, 'p> Context<'a, 'p> {
             }
             self.code.array_store(&element);
             return Ok(element);
+        }
+        if let Expr::Name(name, _) = lhs
+            && self.slot(name).is_none()
+            && self.inferring_reference(name)?
+        {
+            let ty = self.expr(&rhs.expr)?;
+            if !keep && ty.width() > 0 {
+                self.code
+                    .op(if ty.width() == 2 { 0x58 } else { 0x57 }, -ty.width());
+            }
+            return Ok(ty);
         }
         self.guard_assignment(lhs)?;
         let (receiver, name) = match lhs {
@@ -4840,6 +4879,7 @@ impl<'a, 'p> Context<'a, 'p> {
         probe.locals.clone_from(&self.locals);
         probe.match_bindings.clone_from(&self.match_bindings);
         probe.binding_scope = self.binding_scope;
+        probe.erroneous_locals.clone_from(&self.erroneous_locals);
         probe.local_constants.clone_from(&self.local_constants);
         probe.catches.clone_from(&self.catches);
         probe.finals.clone_from(&self.finals);
@@ -5214,6 +5254,7 @@ impl<'a, 'p> Context<'a, 'p> {
             }
             Stmt::Local(local, init) => {
                 let mut reserved = None;
+                let mut erroneous = false;
                 let ty = match (&local.ty, init) {
                     (Some(ty), Some(expr)) => {
                         if local.name_in_initializer {
@@ -5227,20 +5268,18 @@ impl<'a, 'p> Context<'a, 'p> {
                         self.located_assignment(expr, ty)?;
                         ty.clone()
                     }
-                    (None, Some(expr)) => {
+                    (None, init) => {
                         self.initializing = Some(local.name.clone());
-                        let ty = self.invocation_expr(&expr.expr, CallContext::Standalone)?;
+                        let inferred = self.inferred_local_type(local, init.as_ref());
                         self.initializing = None;
-                        if matches!(ty, Type::Null | Type::Void) {
-                            return Err("var requires a concrete value type".into());
-                        }
-                        ty.upward_projection().unwrap_or(ty)
+                        let ty;
+                        (ty, erroneous) = inferred?;
+                        ty
                     }
                     (Some(ty), None) => {
                         self.code.default_value(ty);
                         ty.clone()
                     }
-                    (None, None) => return Err("var requires an initializer".into()),
                 };
                 let constant = if local.readonly
                     && let Some(init) = init
@@ -5257,6 +5296,9 @@ impl<'a, 'p> Context<'a, 'p> {
                     self.store_declared_local(local, &ty, true, slot)?;
                 } else {
                     self.store_local(local, &ty, init.is_some())?;
+                }
+                if erroneous {
+                    self.erroneous_locals.insert(self.locals.len() - 1);
                 }
                 if let Some(value) = constant {
                     self.local_constants.insert(local.name.clone(), value);

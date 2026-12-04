@@ -77,7 +77,10 @@ impl Parser<'_> {
                 "<" => depth += 1,
                 ">" if depth > 0 => depth -= 1,
                 "extends" | "," | ">" if depth == 0 => {
-                    if !in_bound && type_identifier(previous, self.release) {
+                    if !in_bound
+                        && (type_identifier(previous, self.release)
+                            || restricted_type(previous, self.release).is_some())
+                    {
                         self.type_variables.insert(
                             previous.into(),
                             TypeVariable {
@@ -114,7 +117,7 @@ impl Parser<'_> {
                 }
             }
             let offset = self.words[self.pos].0;
-            let name = self.type_identifier()?;
+            let name = self.declared_type_name()?;
             if names.insert(name.clone(), declarations.len()).is_some() {
                 return Err(format!("duplicate type variable {name}"));
             }
@@ -838,6 +841,28 @@ impl Parser<'_> {
         let start = self.pos;
         let end = self.end_of_name();
         self.restricted_type_warning(end - 1);
+        let var_allowed = std::mem::take(&mut self.var_type_allowed);
+        // javac avviser også `yield`, `record`, `sealed` og `permits` her, men ravac godtar dem
+        // fortsatt som typenavn fra biblioteker.
+        if end == start + 1
+            && !var_allowed
+            && self.words[end].1 != "<"
+            && self.peek() == "var"
+            && self.release >= 10
+        {
+            // javac peker på typetreet: `[` når typen er en tabell.
+            let tree = if self.words[start + 1].1 == "[" {
+                start + 1
+            } else {
+                start
+            };
+            self.declaration_errors.push((
+                self.words[tree].0,
+                DeclarationError::RestrictedType("var".into(), RestrictedUse::Here),
+            ));
+            self.pos += 1;
+            return Ok("Ljava/lang/Object;".into());
+        }
         if let Some(site) = site.as_deref_mut() {
             site.offset = self.words[if end > start + 1 { end - 2 } else { start }].0;
         }

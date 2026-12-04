@@ -1,0 +1,103 @@
+use super::*;
+use std::cell::Cell;
+use std::rc::Rc;
+
+/// En `var`-lokal som får typen sin fra initialiseringen som kompileres nå.
+#[derive(Clone)]
+pub(super) struct InferredLocal {
+    name: String,
+    offset: usize,
+    /// javac gir lokalen feiltype ved første selvreferanse og rapporterer bare den.
+    reported: Rc<Cell<bool>>,
+}
+
+impl InferredLocal {
+    pub(super) fn name(&self) -> &str {
+        &self.name
+    }
+}
+
+impl Context<'_, '_> {
+    /// Typen til en `var`-lokal, med javacs `cant.infer.local.var.type` når den ikke kan utledes.
+    pub(super) fn inferred_local_type(
+        &mut self,
+        local: &LocalDecl,
+        init: Option<&LocatedExpr>,
+    ) -> Result<(Type, bool)> {
+        let reason = match init.map(|init| &init.expr) {
+            None => "local.missing.init",
+            Some(Expr::Lambda(_)) => "local.lambda.missing.target",
+            Some(Expr::MethodReference(..)) => "local.mref.missing.target",
+            Some(Expr::ArrayInit(.., false)) => "local.array.missing.target",
+            Some(expr) => {
+                let reported = Rc::new(Cell::new(false));
+                let outer = self.inferring.replace(InferredLocal {
+                    name: local.name.clone(),
+                    offset: local.name_offset,
+                    reported: reported.clone(),
+                });
+                let failed = self.failed_value_site;
+                let ty = self.invocation_expr(expr, CallContext::Standalone);
+                self.inferring = outer;
+                let ty = ty?;
+                // En verdi som alt har gitt feil, har javacs feiltype og gir ingen ny feil.
+                let erroneous = ty == Type::Null && self.failed_value_site != failed;
+                let reason = match ty {
+                    _ if reported.get() || erroneous => None,
+                    Type::Null => Some("local.cant.infer.null"),
+                    Type::Void => Some("local.cant.infer.void"),
+                    _ => return Ok((ty.upward_projection().unwrap_or(ty), false)),
+                };
+                if ty.width() > 0 {
+                    self.code
+                        .op(if ty.width() == 2 { 0x58 } else { 0x57 }, -ty.width());
+                }
+                let Some(reason) = reason else {
+                    self.code.op(0x01, 1);
+                    return Ok((erroneous_local(), true));
+                };
+                reason
+            }
+        };
+        if !self.probing_types {
+            self.case_error(
+                local.name_offset,
+                BodyError::MethodDeclaration(format!(
+                    "compiler.err.cant.infer.local.var.type: {}, (compiler.misc.{reason})",
+                    local.name
+                )),
+            )?;
+        }
+        self.code.op(0x01, 1);
+        Ok((erroneous_local(), true))
+    }
+
+    /// Om `name` er en `var`-lokal med feiltype: bruken gir ingen følgefeil.
+    pub(super) fn erroneous_local(&self, name: &str) -> bool {
+        self.locals
+            .iter()
+            .rposition(|(n, _)| n == name)
+            .is_some_and(|index| self.erroneous_locals.contains(&index))
+    }
+
+    /// Om `name` er `var`-lokalen som utledes nå. Første referanse gir javacs `local.self.ref`.
+    pub(super) fn inferring_reference(&mut self, name: &str) -> Result<bool> {
+        let Some(local) = self.inferring.clone().filter(|local| local.name == name) else {
+            return Ok(false);
+        };
+        if !self.probing_types && !local.reported.replace(true) {
+            self.case_error(
+                local.offset,
+                BodyError::MethodDeclaration(format!(
+                    "compiler.err.cant.infer.local.var.type: {name}, (compiler.misc.local.self.ref)"
+                )),
+            )?;
+        }
+        Ok(true)
+    }
+}
+
+/// Stedfortreder for javacs feiltype på en `var`-lokal som ikke kunne utledes.
+fn erroneous_local() -> Type {
+    Type::Object("java/lang/Object".into())
+}

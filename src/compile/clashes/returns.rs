@@ -257,6 +257,18 @@ impl Inheritance<'_> {
     }
 }
 
+/// Klassenavnet javac bruker i diagnostikk; anonyme klasser er egne fragmenter i råformat.
+pub(in crate::compile) fn class_label(classes: &Classes<'_>, class: &Class, raw: bool) -> String {
+    if raw && class.anonymous.is_some() {
+        format!(
+            "compiler.misc.anonymous.class: {}",
+            class.name.replace('/', ".")
+        )
+    } else {
+        classes.qualified_name(&class.name)
+    }
+}
+
 pub(in crate::compile) fn missing_method(
     classes: &Classes<'_>,
     class: &Class,
@@ -264,8 +276,8 @@ pub(in crate::compile) fn missing_method(
     method: &Method,
     raw: bool,
 ) -> String {
-    let owner = classes.qualified_name(&class.name);
-    let other = classes.qualified_name(&declaring.name);
+    let owner = class_label(classes, class, raw);
+    let other = class_label(classes, declaring, raw);
     let name = symbol(classes, method);
     if raw {
         format!("compiler.err.does.not.override.abstract: {owner}, {name}, {other}")

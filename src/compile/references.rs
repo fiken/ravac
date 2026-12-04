@@ -235,7 +235,13 @@ impl<'a> Context<'a, '_> {
             );
         }
         for (name, offset) in lambda.params.iter().zip(&lambda.parameter_offsets) {
-            if self.slot(name).is_some() || self.forbidden_locals.contains(name) {
+            if self.slot(name).is_some() && !self.erroneous_local(name)
+                || self.forbidden_locals.contains(name)
+                || self
+                    .inferring
+                    .as_ref()
+                    .is_some_and(|local| local.name() == name)
+            {
                 self.duplicate_local(name, *offset)?;
             }
         }
@@ -285,6 +291,12 @@ impl<'a> Context<'a, '_> {
         if method.parameter_slots() + i32::from(!is_static) > 255 {
             return Err("too many lambda parameters".into());
         }
+        let erroneous_captures: Vec<String> = method.params[..capture_count]
+            .iter()
+            .map(|(name, _)| name)
+            .filter(|name| self.erroneous_local(name))
+            .cloned()
+            .collect();
         let mut inner = Context::new(self.class, self.classes, &method, self.pool);
         if self.classes.lint_try {
             for (name, _) in &method.params[..capture_count] {
@@ -302,10 +314,16 @@ impl<'a> Context<'a, '_> {
         for (n, t) in &method.params {
             inner.declare(n, t)?;
         }
+        for name in &erroneous_captures {
+            if let Some(index) = inner.locals.iter().rposition(|(n, _)| n == name) {
+                inner.erroneous_locals.insert(index);
+            }
+        }
         inner.probing_types = self.probing_types;
         inner.capture_context = CaptureKind::Lambda;
         inner.initializer_static = self.initializer_static;
         inner.initializing_field = self.initializing_field;
+        inner.inferring.clone_from(&self.inferring);
         inner.in_initializer_block = self.in_initializer_block;
         if inner.initializer_static.is_some() {
             inner.finals.definite.clone_from(&self.finals.definite);

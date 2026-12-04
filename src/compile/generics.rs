@@ -756,6 +756,24 @@ pub(super) fn diamond_from_arguments(
     infer_diamond(classes, owner, receiver, ctor, actual, None)
 }
 
+/// Diamant uten konstruktørargumenter og uten mål: hver typeparameter blir grensen sin.
+/// En snittgrense kan ikke være typeargument; javac avviser den.
+pub(super) fn diamond_from_bounds(owner: &Class) -> Option<Type> {
+    let (formals, _) = formals(owner.signature.as_deref()?)?;
+    let mut vars = Bindings::new();
+    for (name, bounds) in &formals {
+        let [mut bound] = bounds[..] else {
+            return None;
+        };
+        let limit = ty(&mut bound, &vars)?;
+        vars.insert(name, limit);
+    }
+    Some(Type::Parameterized(
+        owner.name.clone(),
+        formals.iter().map(|(n, _)| vars[n].clone()).collect(),
+    ))
+}
+
 fn infer_diamond(
     classes: &Classes<'_>,
     owner: &Class,
