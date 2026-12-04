@@ -768,26 +768,23 @@ pub fn compile(
             )),
         });
     }
-    if let hierarchy::Implementations::Missing(owner, method) = hierarchy::check_implementations(
+    if let hierarchy::Implementations::Invalid(message) = hierarchy::check_implementations(
         class,
         &supers,
         &interfaces,
         &mut bridges,
         classes,
         &mut pool,
+        raw,
     )? {
         if let (Some(sites), Some(errors)) = (&class.hierarchy_sites, diagnostics) {
             errors.push(BodyDiagnostic {
                 offset: sites.declaration,
-                kind: BodyError::MethodDeclaration(clashes::missing_method(
-                    classes, class, owner, method, true,
-                )),
+                kind: BodyError::MethodDeclaration(message),
             });
             return Ok(None);
         }
-        return Err(clashes::missing_method(
-            classes, class, owner, method, false,
-        ));
+        return Err(message);
     }
     for start in delegates.keys() {
         let mut seen = HashSet::new();

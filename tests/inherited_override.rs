@@ -1,6 +1,6 @@
 mod common;
 
-use common::{Workspace, compare_diagnostics, compare_program, ravac};
+use common::{Workspace, compare_class_files, compare_diagnostics, compare_program, ravac};
 use std::fs;
 
 #[test]
@@ -31,6 +31,98 @@ fn override_declared_in_a_generic_superclass_implements_for_subclasses() {
         }"#,
     );
     assert_eq!(output, b"abc!\n");
+}
+
+#[test]
+fn specialization_implements_abstract_overloads_and_bridges_the_erased_call() {
+    let source = r#"package demo;
+abstract class Base<T> {
+    public abstract CharSequence f(T value);
+    public String f(String value) { return value; }
+}
+class Direct extends Base<String> {}
+class Grandchild extends Direct {}
+abstract class Reverse<T> {
+    protected String f(T value) { return "reverse"; }
+    protected abstract String f(String value);
+}
+class Reversed extends Reverse<String> {}
+public class Main {
+    static <T> CharSequence call(Base<T> base, T value) { return base.f(value); }
+    static <T> String call(Reverse<T> base) { return base.f(""); }
+    public static void main(String[] args) {
+        System.out.println(call(new Grandchild(), "direct") + call(new Reversed()));
+    }
+}"#;
+    compare_class_files(
+        "specialized-abstract-overloads",
+        &[("demo/Main.java", source)],
+        &["demo.Direct", "demo.Grandchild", "demo.Reversed"],
+    );
+}
+
+#[test]
+fn package_gap_prevents_a_bridge_for_a_package_private_abstract_method() {
+    compare_class_files(
+        "specialized-abstract-package-gap",
+        &[
+            (
+                "p/Base.java",
+                "package p; public abstract class Base<T> { public String f(String s) { return s; } abstract String f(T x); }",
+            ),
+            (
+                "q/Mid.java",
+                "package q; public abstract class Mid<T> extends p.Base<T> {}",
+            ),
+            (
+                "p/Child.java",
+                "package p; public class Child extends q.Mid<String> {}",
+            ),
+            (
+                "demo/Main.java",
+                "package demo; public class Main { public static void main(String[] args) { new p.Child(); } }",
+            ),
+        ],
+        &["p.Child"],
+    );
+}
+
+#[test]
+fn specialized_abstract_overloads_respect_shadowing_and_modifiers() {
+    compare_diagnostics(
+        "specialized-abstract-invalid",
+        &[(
+            "C.java",
+            r#"abstract class A<T> { public abstract void f(T t); public void f(String s) {} }
+abstract class M<T> extends A<T> { public abstract void f(T t); }
+class Child extends M<String> {}
+abstract class B<T> { public abstract void f(T t); protected void f(String s) {} }
+class Weak extends B<String> {}
+abstract class C<T> { public abstract void f(T t); public static void f(String s) {} }
+class Static extends C<String> {}
+abstract class D<T> { public abstract void f(T t); public void f(String s) throws Exception {} }
+class Throws extends D<String> {}
+abstract class Multi<A extends CharSequence, B extends java.io.Serializable> {
+    String m(A a) { return ""; }
+    String m(String s) { return s; }
+    abstract String m(B b);
+}
+class Conflict extends Multi<String,String> {}"#,
+        )],
+        &[],
+    );
+}
+
+#[test]
+fn specialized_unchecked_implementation_warns_at_the_subclass() {
+    compare_diagnostics(
+        "specialized-abstract-unchecked",
+        &[(
+            "C.java",
+            "import java.util.*; abstract class C<T> { abstract List<String> f(T x); List f(String s) { return null; } } class D extends C<String> {}",
+        )],
+        &["-Xlint:unchecked", "-Werror"],
+    );
 }
 
 #[test]

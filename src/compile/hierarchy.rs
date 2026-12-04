@@ -410,14 +410,11 @@ pub(crate) fn resolve_enum_modifiers(units: &[Class], classes: &Classes<'_>) -> 
             &mut bridges,
             classes,
             &mut pool,
+            false,
         )?;
         let flags = match outcome {
             Implementations::Complete(flags) => flags,
-            Implementations::Missing(owner, method) => {
-                return Err(clashes::missing_method(
-                    classes, class, owner, method, false,
-                ));
-            }
+            Implementations::Invalid(message) => return Err(message),
         };
         if let Some(sites) = &class.hierarchy_sites {
             sites.implicit_enum_abstract.set(flags & ABSTRACT != 0);
@@ -426,9 +423,9 @@ pub(crate) fn resolve_enum_modifiers(units: &[Class], classes: &Classes<'_>) -> 
     Ok(())
 }
 
-pub(super) enum Implementations<'a> {
+pub(super) enum Implementations {
     Complete(u16),
-    Missing(&'a Class, &'a Method),
+    Invalid(String),
 }
 
 pub(super) fn check_implementations<'a>(
@@ -438,7 +435,8 @@ pub(super) fn check_implementations<'a>(
     bridges: &mut HashSet<(String, String)>,
     classes: &Classes<'_>,
     pool: &mut Pool,
-) -> Result<Implementations<'a>> {
+    raw: bool,
+) -> Result<Implementations> {
     let mut flags = class.flags;
     if class.flags & INTERFACE != 0 {
         return Ok(Implementations::Complete(flags));
@@ -449,7 +447,9 @@ pub(super) fn check_implementations<'a>(
             .iter()
             .rfind(|m| m.flags & (ABSTRACT | PRIVATE) == ABSTRACT)
     {
-        return Ok(Implementations::Missing(class, own));
+        return Ok(Implementations::Invalid(clashes::missing_method(
+            classes, class, class, own, raw,
+        )));
     }
     let object = classes.find("java/lang/Object")?;
     let receiver = generics::instance_type(classes, class)?;
@@ -510,12 +510,40 @@ pub(super) fn check_implementations<'a>(
             {
                 continue;
             }
-            if declared.is_none()
-                && owner.flags & INTERFACE != 0
+            if declared.is_none_or(|(_, method)| std::ptr::eq(method, required))
+                && method_in_scope(required, owner, class)
                 && let Some((declaring, target)) =
-                    inherited_implementation(class, owner, required, supers, classes)?
+                    inherited_implementation(class, &receiver, owner, required, supers, classes)
             {
-                bridge(class, declaring, target, required, classes, pool)?;
+                if let Some(problem) = clashes::inherited_override_problem(
+                    classes,
+                    &receiver,
+                    class.hierarchy_sites.as_ref().map(|s| s.declaration),
+                    (declaring, target),
+                    (owner, required),
+                    raw,
+                ) {
+                    return Ok(Implementations::Invalid(problem));
+                }
+                let parent = supers[0];
+                let inherited = required.flags & (PUBLIC | PROTECTED) != 0
+                    || supers
+                        .iter()
+                        .take_while(|p| p.name != owner.name)
+                        .all(|p| package(&p.name) == package(&owner.name));
+                if inherited
+                    && (!classes.is_subtype(&parent.name, &owner.name)?
+                        || !clashes::adapted_return(
+                            classes,
+                            &generics::instance_type(classes, parent)?,
+                            declaring,
+                            target,
+                            owner,
+                            required,
+                        ))
+                {
+                    bridge(class, declaring, target, required, classes, pool)?;
+                }
                 bridges.insert((required.name.clone(), signature));
                 continue;
             }
@@ -525,7 +553,9 @@ pub(super) fn check_implementations<'a>(
             {
                 flags |= ABSTRACT;
             } else if flags & ABSTRACT == 0 {
-                return Ok(Implementations::Missing(owner, required));
+                return Ok(Implementations::Invalid(clashes::missing_method(
+                    classes, class, owner, required, raw,
+                )));
             }
         }
     }
@@ -635,38 +665,36 @@ fn return_substitutable(classes: &Classes<'_>, actual: &Type, required: &Type) -
 
 fn inherited_implementation<'a>(
     class: &Class,
-    interface: &Class,
+    receiver: &Type,
+    owner: &Class,
     required: &Method,
     supers: &[&'a Class],
     classes: &Classes<'_>,
-) -> Result<Option<(&'a Class, &'a Method)>> {
-    let receiver = generics::instance_type(classes, class)?;
-    let types = |owner: &Class, method: &Method| -> Result<(Vec<Type>, Type)> {
-        Ok(
-            generics::method_types(classes, owner, Some(&receiver), method)?.unwrap_or_else(|| {
-                (
-                    method.params.iter().map(|(_, t)| t.clone()).collect(),
-                    method.ret.clone(),
-                )
-            }),
-        )
-    };
-    let (params, result) = types(interface, required)?;
-    for parent in supers {
-        for candidate in parent
-            .methods
-            .iter()
-            .filter(|m| m.name == required.name && m.flags & (STATIC | PRIVATE | 0x0040) == 0)
-        {
-            let (inputs, output) = types(parent, candidate)?;
-            if inputs == params {
-                return Ok((candidate.flags & (PUBLIC | ABSTRACT) == PUBLIC
-                    && return_substitutable(classes, &output, &result)?)
-                .then_some((*parent, candidate)));
+) -> Option<(&'a Class, &'a Method)> {
+    let mut same_package = true;
+    for &parent in supers {
+        same_package &= package(&class.name) == package(&parent.name);
+        // En konkret overlasting kan implementere kravet i samme klasse etter spesialisering.
+        let mut abstract_here = false;
+        for candidate in &parent.methods {
+            if candidate.name != required.name
+                || candidate.params.len() != required.params.len()
+                || candidate.flags & (PRIVATE | 0x0040) != 0
+                || !same_package && candidate.flags & (PUBLIC | PROTECTED) == 0
+                || !clashes::adapted_return(classes, receiver, parent, candidate, owner, required)
+            {
+                continue;
             }
+            if candidate.flags & ABSTRACT == 0 {
+                return Some((parent, candidate));
+            }
+            abstract_here = true;
+        }
+        if abstract_here || parent.name == owner.name {
+            break;
         }
     }
-    Ok(None)
+    None
 }
 
 fn inherited_bridge<'a>(
@@ -783,12 +811,20 @@ fn bridge(
 ) -> Result<()> {
     let inherited = declaring.name != class.name;
     let mut code = Code::default();
+    code.mark_line(
+        class
+            .source
+            .as_ref()
+            .and_then(|source| source.line(class.hierarchy_sites.as_ref()?.declaration)),
+    );
     code.op(0x2a, 1);
     let mut slot = 1;
     for ((_, from), (_, to)) in erased.params.iter().zip(&target.params) {
         code.load(slot, from)?;
         slot += from.width() as usize;
-        if from.descriptor() != to.descriptor() {
+        if from.descriptor() != to.descriptor()
+            && !assignable(classes, &from.erased(), &to.erased())?
+        {
             let name = to.class_name().ok_or("unsupported bridge conversion")?;
             code.indexed(0xc0, pool.class(&name), 0);
         }
