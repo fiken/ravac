@@ -350,3 +350,53 @@ public class Main {
         &[],
     );
 }
+
+#[test]
+fn anonymous_constructors_throw_what_their_initializers_throw() {
+    compare_classes(
+        "anonymous-initializer-throws",
+        r#"
+package demo;
+
+import java.io.*;
+
+public class Main {
+    static class Base {
+        Base() throws InterruptedException, CloneNotSupportedException, IOException {}
+    }
+    static int read() throws FileNotFoundException { return 1; }
+    static Object make(boolean fail) throws Exception {
+        return new Base() {
+            { if (fail) throw new IOException("init"); }
+            int x = read();
+        };
+    }
+    public static void main(String[] args) throws Exception {
+        boolean empty = args.length < 1;
+        try {
+            new Object() { { if (empty) throw new IOException("caught"); } };
+        } catch (IOException e) {
+            System.out.println(e.getMessage());
+        }
+        System.out.println(make(false).getClass().getName());
+        Object plain = new Base() {};
+        Object generic = new Generic(IOException.class) { { read(); } };
+        Object bound = new Bound<RuntimeException>() { { read(); } };
+        Object nested = new Object() { { new Object() { { read(); } }; } };
+        Object unchecked = new Unchecked() {};
+    }
+    static class Generic {
+        <E extends Exception> Generic(Class<E> type) throws E {}
+    }
+    static class Bound<E extends Exception> {
+        Bound() throws E {}
+    }
+    static class Unchecked {
+        Unchecked() throws IllegalStateException, IOException, Error {}
+    }
+}
+"#,
+        &["1", "2", "3", "4", "5", "6", "6$1", "7"],
+        &[],
+    );
+}

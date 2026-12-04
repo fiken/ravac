@@ -207,3 +207,35 @@ class Fallback { <D extends AR & B & W> Object f(D d) { return d.m(""); } }
     );
     assert!(text.contains("compiler.err.ref.ambiguous"));
 }
+
+#[test]
+fn super_calls_prefer_object_methods_over_abstract_interface_methods() {
+    compare_diagnostics(
+        "super-object-methods",
+        &[(
+            "S.java",
+            r#"import java.util.*;
+
+abstract class S extends AbstractCollection<String> {
+    public boolean eq(Object x) {
+        return super.equals(x) && super.hashCode() == 0;
+    }
+    public String text() {
+        return super.toString();
+    }
+}
+
+interface J {
+    boolean equals(Object o);
+}
+
+abstract class T implements J {
+    boolean eq(Object o) {
+        return super.equals(o);
+    }
+}
+"#,
+        )],
+        &[],
+    );
+}
