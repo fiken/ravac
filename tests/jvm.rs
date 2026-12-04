@@ -305,6 +305,45 @@ fn compare_program(name: &str, source: &str) -> Vec<u8> {
 }
 
 #[test]
+fn bounded_unboxing_and_reference_equality_match_javac() {
+    compare_program(
+        "bounded-unboxing",
+        r#"package demo;
+        import java.util.*;
+        class Main {
+            interface A {}
+            interface B {}
+            static class Both implements A, B {}
+            static boolean same(A a, B b) { return a == b; }
+            static long widen(long x) { return x; }
+            static <T extends Integer, U extends T> long sum(List<U> values) {
+                long total = 0;
+                for (long x : values) total += x;
+                return total + widen(values.get(0)) + (values.get(0) + 1);
+            }
+            static <T extends Boolean> boolean flag(T b) { return b ? b : false; }
+            static <T extends Long> T next(T n) { return ++n; }
+            static <T extends Integer> T previous(T[] a) { return a[0]--; }
+            static int read(List<? extends Integer> values) { return values.get(0); }
+            public static void main(String[] args) {
+                Both both = new Both();
+                System.out.println(same(both, both));
+                System.out.println(same(both, new Both()));
+                System.out.println(sum(Arrays.asList(2, 3)));
+                System.out.println(flag(true));
+                System.out.println(next(20L));
+                Integer[] numbers = { 42 };
+                System.out.println(previous(numbers));
+                System.out.println(numbers[0]);
+                System.out.println(read(Arrays.asList(7)));
+                try { read(Arrays.asList((Integer) null)); }
+                catch (NullPointerException e) { System.out.println("null"); }
+            }
+        }"#,
+    );
+}
+
+#[test]
 fn conditional_stream_arguments_infer_from_siblings_and_evaluated_arms() {
     compare_program(
         "conditional-stream-arguments",

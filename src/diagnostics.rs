@@ -451,6 +451,7 @@ pub enum BodyError {
     Invocation(String),
     Assignment(AssignmentError, String),
     TypeMismatch(Type, Type),
+    Incomparable(Type, Type),
     EnumStaticReference,
     InitializerReference(InitializerReference),
 }
@@ -490,6 +491,14 @@ impl BodyDiagnostic {
             BodyError::EnumStaticReference => return "compiler.err.illegal.enum.static.ref".into(),
             BodyError::InitializerReference(kind) => {
                 return format!("compiler.err.illegal.{}", kind.key());
+            }
+            BodyError::Incomparable(left, right) => {
+                let mut printer = TypePrinter::new(classes);
+                return format!(
+                    "compiler.err.incomparable.types: {}, {}",
+                    printer.print(left),
+                    printer.print(right)
+                );
             }
             BodyError::TypeMismatch(from, to) => (from, to),
         };

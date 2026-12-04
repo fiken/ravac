@@ -208,7 +208,7 @@ impl<'a> Context<'a, '_> {
         }
         self.arithmetic(&number, &number, if up { 0x60 } else { 0x64 })?;
         self.narrow_integer(&number);
-        self.convert(&number, &ty)?;
+        self.convert(&number, &ty.erased())?;
         if prefix {
             target.copy_result(self, &ty);
         }

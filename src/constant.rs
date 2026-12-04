@@ -142,7 +142,7 @@ pub fn evaluate_with_casts(
             })),
             _ => None,
         }),
-        Expr::Compare(a, op, b) => Ok(match (evaluate(a)?, evaluate(b)?) {
+        Expr::Compare(a, op, b, _) => Ok(match (evaluate(a)?, evaluate(b)?) {
             (Some(a), Some(b)) => comparison(a, *op, b).map(Bool),
             _ => None,
         }),

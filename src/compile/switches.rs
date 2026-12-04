@@ -157,7 +157,7 @@ impl Context<'_, '_> {
             return Ok(None);
         }
         let constant = self.constant(expr)?;
-        let primitive = conversions::unboxed(selector);
+        let primitive = conversions::wrapper_primitive(selector);
         let target = primitive.as_ref().unwrap_or(selector);
         let text = matches!(selector, Type::Object(n) if n == "java/lang/String");
         if text && let Some(Constant::Text(s)) = constant {
@@ -267,7 +267,7 @@ impl Context<'_, '_> {
             .groups
             .iter()
             .any(|g| matches!(g.labels.first(), Some(CaseLabel::Pattern(..))));
-        let primitive = conversions::unboxed(ty).filter(|p| {
+        let primitive = conversions::wrapper_primitive(ty).filter(|p| {
             !patterns && matches!(p, Type::Int | Type::Short | Type::Byte | Type::Char)
         });
         let mut null_jump = None;

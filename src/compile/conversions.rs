@@ -15,6 +15,15 @@ pub(super) fn wrapper(ty: &Type) -> Option<(&'static str, &'static str)> {
 }
 
 pub(super) fn unboxed(ty: &Type) -> Option<Type> {
+    match ty {
+        Type::Variable(_, upper) => unboxed(upper),
+        Type::Capture(c) => unboxed(&c.upper),
+        Type::Intersection(bounds) => bounds.iter().find_map(unboxed),
+        _ => wrapper_primitive(ty),
+    }
+}
+
+pub(super) fn wrapper_primitive(ty: &Type) -> Option<Type> {
     let Type::Object(name) = ty else {
         return None;
     };
@@ -105,8 +114,8 @@ impl Context<'_, '_> {
         if a == &Type::Void || b == &Type::Void {
             return Err("conditional expression requires two values".into());
         }
-        let x = unboxed(a).unwrap_or_else(|| a.clone());
-        let y = unboxed(b).unwrap_or_else(|| b.clone());
+        let x = wrapper_primitive(a).unwrap_or_else(|| a.clone());
+        let y = wrapper_primitive(b).unwrap_or_else(|| b.clone());
         if let ConditionalContext::Argument(target) = context
             && a == b
             && a.reference()
@@ -172,7 +181,7 @@ impl Context<'_, '_> {
         offset: Option<usize>,
     ) -> Result<()> {
         if matches!(from, Type::Byte | Type::Short | Type::Char | Type::Int) {
-            let unboxed = unboxed(to);
+            let unboxed = wrapper_primitive(to);
             let narrow = unboxed.as_ref().unwrap_or(to);
             if self.int_constant_fits(expr, narrow)? {
                 return self.convert(narrow, to);
@@ -265,6 +274,11 @@ impl Context<'_, '_> {
             && let Some(primitive) = unboxed(from)
         {
             let (class, method) = wrapper(&primitive).unwrap();
+            if from.intersection_bounds().is_some()
+                && from.erased().class_name().as_deref() != Some(class)
+            {
+                self.checkcast(&Type::Object(class.into()))?;
+            }
             let sig = format!("(){}", primitive.descriptor());
             self.code.indexed(
                 0xb6,

@@ -2831,8 +2831,8 @@ impl<'a, 'p> Context<'a, 'p> {
                 if from.numeric() && ty.numeric() {
                     self.convert_numeric(&from, ty);
                     self.narrow_integer(ty);
-                } else if from == *ty || conversions::unboxed(&from.erased()).is_some() {
-                    self.convert(&from.erased(), ty)?;
+                } else if from == *ty || conversions::unboxed(&from).is_some() {
+                    self.convert(&from, ty)?;
                 } else {
                     let (name, _) = conversions::wrapper(ty).unwrap();
                     let boxed = Type::Object(name.into());
@@ -3860,7 +3860,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 }
                 return Ok(result);
             }
-            Expr::Compare(a, op, b) => {
+            Expr::Compare(a, op, b, offset) => {
                 let test = if when_true {
                     match op {
                         Compare::Eq => Compare::Ne,
@@ -3879,6 +3879,7 @@ impl<'a, 'p> Context<'a, 'p> {
                         &test,
                         b,
                         matches!(op, Compare::Lt | Compare::Le),
+                        *offset,
                     )?],
                     true,
                 )
@@ -3902,7 +3903,7 @@ impl<'a, 'p> Context<'a, 'p> {
         {
             let mut known = constant;
             if known.is_none()
-                && let Expr::Compare(a, op @ (Compare::Eq | Compare::Ne), b) = expr
+                && let Expr::Compare(a, op @ (Compare::Eq | Compare::Ne), b, _) = expr
             {
                 let other = match (&**a, &**b) {
                     (Expr::Null, x) | (x, Expr::Null) => Some(x),
@@ -3995,6 +3996,7 @@ impl<'a, 'p> Context<'a, 'p> {
         op: &Compare,
         rhs: &Expr,
         nan_high: bool,
+        offset: usize,
     ) -> Result<usize> {
         let equality = matches!(op, Compare::Eq | Compare::Ne);
         let lhs = self.expr(lhs)?;
@@ -4026,11 +4028,13 @@ impl<'a, 'p> Context<'a, 'p> {
             };
             return Ok(self.code.jump(inverse, -1));
         }
-        let inverse = if left.reference()
-            && right.reference()
-            && (assignable(self.classes, &left, &right)?
-                || assignable(self.classes, &right, &left)?)
-        {
+        let inverse = if left.reference() && right.reference() {
+            if equality
+                && !reference_cast(self.classes, &left, &right)?
+                && !reference_cast(self.classes, &right, &left)?
+            {
+                self.case_error(offset, BodyError::Incomparable(left, right))?;
+            }
             match op {
                 Compare::Eq => 0xa6,
                 Compare::Ne => 0xa5,
