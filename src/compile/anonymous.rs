@@ -100,6 +100,15 @@ impl<'a> Context<'a, '_> {
             return Ok(Type::Null);
         }
         let parent = self.classes.get(class.anonymous_parent())?;
+        // javac mister disse annotasjonene når klassen opprettes i en lambdakropp.
+        if !self.method.name.starts_with("lambda$") {
+            self.code.annotate_instruction(
+                &anon.new_annotations,
+                self.pool,
+                AnnotationScope::new(self.class, self.method.flags),
+                self.classes,
+            )?;
+        }
         if anon.diamond && self.classes.source_level < 9 {
             let Some((errors, offset)) = self.diagnostics.as_deref_mut().zip(args.diamond) else {
                 return Err("diamond with an anonymous class requires Java 9".into());

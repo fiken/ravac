@@ -570,7 +570,11 @@ impl Parser<'_> {
                 let depth = self.inner_type_depth(&member.class_name().unwrap())?;
                 prepend(&mut annotations[before..], [1, 0], depth);
             }
-            value = self.member_of(&value, member, Some(dot), application)?;
+            // javac kontrollerer ikke statisk medlem av parameterisert type når medlemmet er
+            // annotert og har typeargumenter.
+            let annotated = before != annotations.len();
+            let selection = (!annotated || application.is_none()).then_some(dot);
+            value = self.member_of(&value, member, selection, application)?;
             self.record_application(&value, positions);
             if application.is_some() {
                 let count = self.declaration_errors.len() - argument_issues;
@@ -1037,7 +1041,7 @@ fn receiver_uses_parameter(ty: &Type, name: &str) -> bool {
     }
 }
 
-fn prepend(annotations: &mut [Annotation], step: [u8; 2], count: usize) {
+pub(super) fn prepend(annotations: &mut [Annotation], step: [u8; 2], count: usize) {
     for position in annotations.iter_mut().filter_map(|a| a.type_use.as_mut()) {
         position.path.splice(0..0, std::iter::repeat_n(step, count));
     }

@@ -64,6 +64,10 @@ impl StopPolicy {
         phase <= limit
     }
 
+    pub fn attributes_after_error(self) -> bool {
+        self.at.is_none_or(|at| at >= Phase::Attr)
+    }
+
     pub fn defer_flow(self) -> bool {
         self.if_ok < Phase::Flow || self.allows(Phase::Flow, true)
     }

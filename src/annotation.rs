@@ -253,6 +253,8 @@ pub struct Definition {
     pub container: Option<String>,
     pub targets: Option<std::collections::HashSet<String>>,
     pub elements: HashMap<String, Element>,
+    pub type_parameters: Option<usize>,
+    pub supertype: Option<usize>,
 }
 
 pub struct Element {

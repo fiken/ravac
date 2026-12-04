@@ -86,7 +86,11 @@ fn visit(expr: &mut Expr, f: &mut dyn FnMut(&mut Expr)) {
         Expr::ArrayInit(_, values, ..) => values.iter_mut().for_each(|v| visit(v, f)),
         Expr::NewArray(_, dims, _) => dims.iter_mut().for_each(|d| visit(&mut d.expr, f)),
         Expr::Anonymous(_, a) | Expr::EnumNew(a) | Expr::New(_, a, ..) => args(a, f),
-        Expr::MemberNew(base, _, _, _, a) | Expr::SuperConstructor(base, a) => {
+        Expr::MemberNew(base, new) => {
+            visit(base, f);
+            args(&mut new.args, f);
+        }
+        Expr::SuperConstructor(base, a) => {
             visit(base, f);
             args(a, f);
         }

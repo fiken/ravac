@@ -148,6 +148,11 @@ pub enum DeclarationError {
     AnnotationParameters,
     AnnotationTypeParameters,
     AnnotationThrows,
+    GenericAnnotation(String),
+    AnnotationExtends,
+    DefaultOutsideAnnotation,
+    InterfaceMethodBody,
+    AnnotatedClassLiteral,
     RepeatedAnnotationTarget,
     LocalEnum,
     LocalInterface,
@@ -161,6 +166,16 @@ pub enum DeclarationError {
 }
 
 impl DeclarationError {
+    /// Feil javac kan attribuere videre etter når stoppolicyen tillater det.
+    pub fn recoverable(&self) -> bool {
+        matches!(self, Self::MissingSemicolon) || self.semantic()
+    }
+
+    /// Feil javac gir i `Check` og ikke i parseren; de stopper ikke attribueringen.
+    pub fn semantic(&self) -> bool {
+        matches!(self, Self::IllegalModifier(_))
+    }
+
     pub fn message(&self, raw: bool) -> String {
         match (self, raw) {
             (Self::Number(e), _) => e.message(raw),
@@ -233,6 +248,30 @@ impl DeclarationError {
             }
             (Self::AnnotationThrows, false) => {
                 "annotation elements cannot declare exceptions".into()
+            }
+            (Self::GenericAnnotation(name), true) => {
+                format!("compiler.err.intf.annotation.cant.have.type.params: {name}")
+            }
+            (Self::GenericAnnotation(name), false) => {
+                format!("annotation interface {name} cannot be generic")
+            }
+            (Self::AnnotationExtends, true) => "compiler.err.cant.extend.intf.annotation".into(),
+            (Self::AnnotationExtends, false) => "'extends' not allowed for @interfaces".into(),
+            (Self::DefaultOutsideAnnotation, true) => {
+                "compiler.err.default.allowed.in.intf.annotation.member".into()
+            }
+            (Self::DefaultOutsideAnnotation, false) => {
+                "default value only allowed in an annotation interface declaration".into()
+            }
+            (Self::AnnotatedClassLiteral, true) => {
+                "compiler.err.no.annotations.on.dot.class".into()
+            }
+            (Self::AnnotatedClassLiteral, false) => {
+                "no annotations are allowed in the type of a class literal".into()
+            }
+            (Self::InterfaceMethodBody, true) => "compiler.err.intf.meth.cant.have.body".into(),
+            (Self::InterfaceMethodBody, false) => {
+                "interface abstract methods cannot have body".into()
             }
             (Self::ArrayDimensions, true) => "compiler.err.limit.dimensions".into(),
             (Self::ArrayDimensions, false) => "array exceeds JVM dimension limit".into(),

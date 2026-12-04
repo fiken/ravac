@@ -347,7 +347,11 @@ impl FreeNames<'_, '_> {
                 self.exprs(args)?;
             }
             Expr::EnumNew(args) => self.exprs(&args.values)?,
-            Expr::MemberNew(r, _, _, _, args) | Expr::SuperConstructor(r, args) => {
+            Expr::MemberNew(r, new) => {
+                self.expr(r)?;
+                self.exprs(&new.args.values)?;
+            }
+            Expr::SuperConstructor(r, args) => {
                 self.expr(r)?;
                 self.exprs(&args.values)?;
             }

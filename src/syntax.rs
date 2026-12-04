@@ -1,6 +1,7 @@
 use crate::diagnostics::{DeclarationError, LexicalError};
 mod annotations;
 mod declared_types;
+use declared_types::prepend;
 mod enums;
 mod identifiers;
 pub(crate) mod imports;
@@ -385,6 +386,9 @@ pub struct Anonymous {
     pub generic_parent: std::cell::OnceCell<Type>,
     pub super_constructor: std::cell::OnceCell<SuperConstructor>,
     pub enclosing_method: Option<(String, String)>,
+    /// Annotasjonene på superklassens bladtype; javac legger dem på `new`-instruksjonen i den
+    /// omsluttende metoden, med stien til den anonyme klassen som indre type.
+    pub new_annotations: Vec<Annotation>,
     pub bindings: std::cell::OnceCell<Vec<Capture>>,
     pub constructor: std::cell::OnceCell<Method>,
     pub bytecode: std::cell::OnceCell<std::cell::RefCell<Option<crate::compile::ClassOutput>>>,
@@ -881,6 +885,8 @@ pub struct MethodSpan {
     pub name: usize,
     pub body: usize,
     pub end: usize,
+    /// `default`-verdi utenfor annotasjonsgrensesnitt; javac avviser den i Attr.
+    pub default_value: bool,
 }
 
 pub struct Method {
@@ -1163,6 +1169,16 @@ pub struct TypeTestSite {
     pub operator: usize,
 }
 
+/// `outer.new Inner(..)`.
+#[derive(Clone)]
+pub struct QualifiedNew {
+    pub member: String,
+    pub name_site: usize,
+    pub types: Option<Vec<Type>>,
+    pub args: InvocationArgs,
+    pub annotations: Vec<Annotation>,
+}
+
 #[derive(Clone)]
 pub enum Expr {
     Switch(Switch),
@@ -1176,7 +1192,7 @@ pub enum Expr {
     Anonymous(String, InvocationArgs),
     EnclosingThis(String),
     Index(Box<Expr>, Box<Expr>),
-    MemberNew(Box<Expr>, String, usize, Option<Vec<Type>>, InvocationArgs),
+    MemberNew(Box<Expr>, Box<QualifiedNew>),
     MethodReference(Box<Expr>, String, usize),
     ArrayConstructor(Type, usize),
     Conditional(Box<Expr>, Box<Expr>, Box<Expr>, [usize; 3]),
@@ -1287,8 +1303,8 @@ impl Expr {
             Self::Call(receiver, _, args, ..) => {
                 receiver.as_deref().is_some_and(Self::branches) || args.iter().any(Self::branches)
             }
-            Self::MemberNew(base, _, _, _, args) => {
-                base.branches() || args.values.iter().any(Self::branches)
+            Self::MemberNew(base, new) => {
+                base.branches() || new.args.values.iter().any(Self::branches)
             }
             Self::New(_, args, _, _) | Self::Anonymous(_, args) | Self::EnumNew(args) => {
                 args.values.iter().any(Self::branches)
@@ -1574,8 +1590,11 @@ struct Parser<'a> {
     checks: SourceChecks,
     header_errors: Vec<(usize, DeclarationError)>,
     declaration_errors: Vec<(usize, DeclarationError)>,
+    /// Feil javac først finner når klassen attribueres.
     generic_owners: Vec<Type>,
     static_boundary: usize,
+    /// Antall omsluttende klasser med instans for hver klasse i `generic_owners`.
+    inner_depths: Vec<usize>,
     has_assertion: bool,
     generated: Vec<Class>,
     enclosing_method: Option<(String, String)>,
@@ -1750,6 +1769,7 @@ impl<'a> Source<'a> {
             declaration_errors: vec![],
             generic_owners: vec![],
             static_boundary: 0,
+            inner_depths: vec![],
             has_assertion: false,
             generated: vec![],
             enclosing_method: None,
@@ -1984,14 +2004,6 @@ impl<'a> Parser<'a> {
         }
         Ok(ty)
     }
-    fn type_arguments(&mut self) -> Result<Vec<Type>> {
-        let mut annotations = vec![];
-        let args = self.declared_arguments(&mut annotations, false)?;
-        if !annotations.is_empty() {
-            return Err("type annotations in this expression are unsupported".into());
-        }
-        Ok(args)
-    }
     fn dimensions(&mut self) -> Result<usize> {
         let mut n = 0;
         while self.take("[") {
@@ -2097,6 +2109,78 @@ impl<'a> Parser<'a> {
         } else {
             Expr::ClassLiteral(ty)
         }))
+    }
+    /// `@A int.class` og `String @A [].class`: javac avviser annotasjonene, men leser literalen.
+    fn annotated_class_literal(&mut self) -> Result<Option<Expr>> {
+        let words = self.words;
+        let word = |i: usize| words.get(i).map_or("", |w| w.1);
+        let mut annotated = false;
+        let mut skip_annotations = |i: &mut usize| {
+            while word(*i) == "@" && word(*i + 1) != "interface" {
+                annotated = true;
+                *i += 2;
+                while word(*i) == "." && identifier(word(*i + 1)) {
+                    *i += 2;
+                }
+                if word(*i) == "(" {
+                    let mut depth = 0usize;
+                    while !word(*i).is_empty() {
+                        match word(*i) {
+                            "(" => depth += 1,
+                            ")" => depth -= 1,
+                            _ => {}
+                        }
+                        *i += 1;
+                        if depth == 0 {
+                            break;
+                        }
+                    }
+                }
+            }
+        };
+        let mut i = self.pos;
+        skip_annotations(&mut i);
+        let base = i;
+        let primitive = matches!(
+            word(i),
+            "void" | "boolean" | "byte" | "char" | "short" | "int" | "long" | "float" | "double"
+        );
+        if !identifier(word(i)) && !primitive {
+            return Ok(None);
+        }
+        i += 1;
+        while word(i) == "." && identifier(word(i + 1)) {
+            i += 2;
+        }
+        let mut dimensions = 0;
+        loop {
+            skip_annotations(&mut i);
+            if word(i) == "[" && word(i + 1) == "]" {
+                dimensions += 1;
+                i += 2;
+            } else {
+                break;
+            }
+        }
+        if !annotated || word(i) != "." || word(i + 1) != "class" {
+            return Ok(None);
+        }
+        // javac godtar bare `.class` som siste selektor etter typeannotasjoner.
+        let error = if word(i + 2) == "." {
+            (words[self.pos].0, DeclarationError::MissingExpression)
+        } else {
+            (words[i + 2].0, DeclarationError::AnnotatedClassLiteral)
+        };
+        self.declaration_errors.push(error);
+        self.pos = base;
+        let ty = if self.take("void") {
+            Type::Void
+        } else {
+            let base = self.type_base()?;
+            finish_type(base, vec![], dimensions, &self.type_variables)?
+        };
+        self.pos = i + 2;
+        Ok(Some(Expr::ClassLiteral(ty)))
     }
     fn type_name(&mut self) -> Result<String> {
         let start = self.pos;
@@ -2289,7 +2373,7 @@ impl<'a> Parser<'a> {
             declaration: self.words[self.pos].0,
             ..Default::default()
         };
-        let definition = if self.annotation_declaration() {
+        let mut definition = if self.annotation_declaration() {
             self.pos += 1;
             flags |= ANNOTATION;
             Some(Definition::from_annotations(&annotations)?)
@@ -2340,8 +2424,10 @@ impl<'a> Parser<'a> {
             Some(owner) => format!("{owner}${simple}"),
             None => format!("{}{simple}", self.package),
         });
-        if definition.is_some() && self.peek() == "<" {
-            return Err("annotation types cannot be generic".into());
+        if let Some(definition) = &mut definition
+            && self.peek() == "<"
+        {
+            definition.type_parameters = Some(self.words[self.pos + 1].0);
         }
         let header_start = self.header_errors.len();
         let missing_start = self.checks.missing_types.len();
@@ -2383,7 +2469,18 @@ impl<'a> Parser<'a> {
         let mut signature = class_formals + &parent_type.signature();
         let mut generic = signature != parent_type.descriptor();
         let mut interfaces = vec![];
-        if definition.is_some() {
+        if let Some(definition) = &mut definition {
+            if self.take("extends") {
+                loop {
+                    let (_, site) = self.supertype(&mut annotations, 0)?;
+                    definition
+                        .supertype
+                        .get_or_insert(site.application.unwrap_or(site.offset));
+                    if !self.take(",") {
+                        break;
+                    }
+                }
+            }
             interfaces.push("java/lang/annotation/Annotation".into());
         } else if self.take(if is_interface {
             "extends"
@@ -2444,6 +2541,7 @@ impl<'a> Parser<'a> {
         diamond: bool,
         enum_constant: bool,
         class_offset: usize,
+        mut annotations: Vec<Annotation>,
     ) -> Result<String> {
         let host = self
             .imports
@@ -2464,6 +2562,32 @@ impl<'a> Parser<'a> {
             .into_owned();
         let interface =
             !enum_constant && (self.lookup.flags)(&name)?.is_some_and(|f| f & INTERFACE != 0);
+        let leaf = vec![
+            [1, 0];
+            if enum_constant {
+                0
+            } else {
+                self.inner_type_depth(&name)?
+            }
+        ];
+        let depth = 1 + self.inner_depths.last().copied().unwrap_or(0);
+        let new_annotations = annotations
+            .iter()
+            .filter(|a| a.type_use.as_ref().is_some_and(|t| t.path == leaf))
+            .map(|a| {
+                let mut a = a.clone();
+                a.type_use = Some(TypeUse {
+                    target: TypeTarget::New,
+                    path: vec![[1, 0]; depth],
+                });
+                a
+            })
+            .collect();
+        for annotation in &mut annotations {
+            if let Some(type_use) = &mut annotation.type_use {
+                type_use.target = TypeTarget::Supertype(if interface { 0 } else { u16::MAX });
+            }
+        }
         let generic_parent = match ty {
             Type::Parameterized(..) | Type::Member(..) => ty.into(),
             _ => Default::default(),
@@ -2503,6 +2627,7 @@ impl<'a> Parser<'a> {
                 } else {
                     enclosing_method.clone()
                 },
+                new_annotations,
                 ..Default::default()
             })),
             components: None,
@@ -2519,7 +2644,7 @@ impl<'a> Parser<'a> {
             signature: None,
             flags: if enum_constant { ENUM | FINAL } else { 0 },
             imports: self.imports.clone(),
-            annotations: vec![],
+            annotations,
             definition: None,
             fields: vec![],
             methods: vec![],
@@ -2556,6 +2681,13 @@ impl<'a> Parser<'a> {
         {
             declared = Type::Member(Box::new(parent.clone()), Box::new(declared));
         }
+        let inner = if class.local.is_some() || class.anonymous.is_some() {
+            class.flags & ENUM == 0 && self.static_boundary < self.generic_owners.len()
+        } else {
+            class.enclosing.is_some() && class.flags & STATIC == 0
+        };
+        let depth = self.inner_depths.last().copied().unwrap_or(0);
+        self.inner_depths.push(if inner { depth + 1 } else { 0 });
         let enclosing_boundary = self.static_boundary;
         self.generic_owners.push(declared);
         let parameterized = class
@@ -3146,6 +3278,13 @@ impl<'a> Parser<'a> {
                     self.annotation_element(&ty, return_offset, name_offset)?,
                 );
             }
+            let default_value = class.definition.is_none() && self.take("default");
+            if default_value {
+                self.annotation_value_at(&mut 0, false)?;
+                if self.peek() != ";" {
+                    self.need(";")?;
+                }
+            }
             let body_start = self.words[self.pos].0;
             if flags & (NATIVE | ABSTRACT) == NATIVE | ABSTRACT {
                 self.declaration_errors.push((
@@ -3169,7 +3308,11 @@ impl<'a> Parser<'a> {
                 if class.flags & ABSTRACT == 0 || flags & (STATIC | PRIVATE | FINAL) != 0 {
                     return Err("invalid abstract method".into());
                 }
-                self.need(";")?;
+                if is_interface && self.peek() == "{" {
+                    self.block()?;
+                } else {
+                    self.need(";")?;
+                }
                 vec![]
             } else if self.take(";") {
                 vec![]
@@ -3249,6 +3392,7 @@ impl<'a> Parser<'a> {
                     name: name_offset,
                     body: body_start,
                     end: self.words[self.pos - 1].0,
+                    default_value,
                 }),
                 parameter_annotations,
                 annotations,
@@ -3378,6 +3522,7 @@ impl<'a> Parser<'a> {
         self.warnings
             .scope(&class.annotations, class_start..self.words[self.pos].0);
         self.generic_owners.pop();
+        self.inner_depths.pop();
         self.static_boundary = enclosing_boundary;
         Ok(class)
     }
@@ -4320,6 +4465,7 @@ impl<'a> Parser<'a> {
         } else if self.take("new") {
             self.variable_use("this");
             let mut annotations = self.type_annotations(TypeTarget::New)?;
+            let leading = annotations.len();
             let type_start = self.pos;
             let end = self.end_of_name();
             let simple = end == self.pos + 1;
@@ -4333,11 +4479,24 @@ impl<'a> Parser<'a> {
                 return Err("type arguments require a class or interface".into());
             }
             let diamond = angle && self.take(">");
+            let arguments_start = annotations.len();
             let arguments = if angle && !diamond {
                 self.declared_arguments(&mut annotations, base == "Ljava/lang/Class;")?
             } else {
                 vec![]
             };
+            let depth = match base.strip_prefix('L').and_then(|b| b.strip_suffix(';')) {
+                Some(class) => self.inner_type_depth(class)?,
+                None => 0,
+            };
+            prepend(&mut annotations[arguments_start..], [1, 0], depth);
+            if self.words[type_start + 1].1 == "." {
+                let first = self.qualified(self.words[type_start].1).ok();
+                let depth = first.map(|n| self.inner_type_depth(&n)).transpose()?;
+                prepend(&mut annotations[..leading], [1, 0], depth.unwrap_or(0));
+            } else {
+                prepend(&mut annotations[..leading], [1, 0], depth);
+            }
             let ty = finish_type(base, arguments, 0, &self.type_variables)?;
             let ty = self.named_member(
                 type_start,
@@ -4380,10 +4539,8 @@ impl<'a> Parser<'a> {
                 args.diamond = diamond_site;
                 args.type_arguments = (angle && !diamond).then_some(angle_offset);
                 if self.peek() == "{" {
-                    if !annotations.is_empty() {
-                        return Err("annotated anonymous superclass is unsupported".into());
-                    }
-                    let nested = self.anonymous_class(ty, diamond, false, class_offset)?;
+                    let nested =
+                        self.anonymous_class(ty, diamond, false, class_offset, annotations)?;
                     Expr::Anonymous(nested, args)
                 } else {
                     for annotation in &mut annotations {
@@ -4392,7 +4549,10 @@ impl<'a> Parser<'a> {
                     Expr::New(ty, args, diamond, annotations)
                 }
             }
-        } else if let Some(expr) = self.type_expression()? {
+        } else if let Some(expr) = match self.annotated_class_literal()? {
+            None => self.type_expression()?,
+            literal => literal,
+        } {
             if matches!(expr, Expr::ClassLiteral(_)) {
                 *offset = self.words[self.pos - 2].0;
             }
@@ -4469,6 +4629,7 @@ impl<'a> Parser<'a> {
             }
             if self.take("new") {
                 *offset = self.words[self.pos - 1].0;
+                let mut annotations = self.type_annotations(TypeTarget::New)?;
                 let name_site = self.words[self.pos].0;
                 let member = self.name()?;
                 let angle = self.words[self.pos].0;
@@ -4476,14 +4637,28 @@ impl<'a> Parser<'a> {
                     Some(if self.take(">") {
                         vec![]
                     } else {
-                        self.type_arguments()?
+                        self.declared_arguments(&mut annotations, false)?
                     })
                 } else {
                     None
                 };
+                for annotation in &mut annotations {
+                    if let Some(type_use) = &mut annotation.type_use {
+                        type_use.target = TypeTarget::New;
+                    }
+                }
                 let mut args = self.args(*offset)?;
                 args.diamond = (types.as_deref() == Some(&[])).then_some(angle);
-                expr = Expr::MemberNew(Box::new(expr), member, name_site, types, args);
+                expr = Expr::MemberNew(
+                    Box::new(expr),
+                    Box::new(QualifiedNew {
+                        member,
+                        name_site,
+                        types,
+                        args,
+                        annotations,
+                    }),
+                );
                 continue;
             }
             if self.take("this") {

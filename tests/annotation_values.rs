@@ -113,3 +113,22 @@ fn element_values_see_record_members_and_local_names() {
     );
     assert!(output.contains("compiler.misc.type.null"), "{output}");
 }
+
+#[test]
+fn malformed_annotation_declarations_are_reported_like_javac() {
+    compare_diagnostics(
+        "annotation-declarations",
+        &[(
+            "Shapes.java",
+            r#"interface Base {}
+            @interface Generic<T> { int a(); }
+            @interface Extending extends Base {}
+            @interface WithBody { default int m() { return 0; } }
+            interface Plain { int value() default 1; int body() { return 0; } }
+            class Holder { int value() default 1; void m() { int x = "s"; } }
+            @interface Both<T> extends java.lang.annotation.Annotation {}
+            class Outer { @interface Inner<T> {} }"#,
+        )],
+        &[],
+    );
+}

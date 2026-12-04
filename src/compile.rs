@@ -32,7 +32,9 @@ use switches::YieldContext;
 mod updates;
 use crate::annotation::Annotation;
 use crate::classpath::Classes;
-use crate::diagnostics::{AssignmentError, BodyDiagnostic, BodyError, InitializerReference};
+use crate::diagnostics::{
+    AssignmentError, BodyDiagnostic, BodyError, DeclarationError, InitializerReference,
+};
 use std::collections::{HashMap, HashSet};
 pub use strings::{ConcatMode, resolve_constants};
 
@@ -438,6 +440,21 @@ impl ClassOutput {
     }
 }
 
+fn declaration_error(
+    diagnostics: &mut Option<&mut Vec<BodyDiagnostic>>,
+    offset: usize,
+    error: &DeclarationError,
+) -> Result<()> {
+    let Some(errors) = diagnostics else {
+        return Err(error.message(false));
+    };
+    errors.push(BodyDiagnostic {
+        offset,
+        kind: BodyError::MethodDeclaration(error.message(true)),
+    });
+    Ok(())
+}
+
 pub fn compile(
     class: &Class,
     classes: &Classes<'_>,
@@ -456,10 +473,25 @@ pub fn compile(
         inherited.push(object);
     }
     let raw = diagnostics.is_some();
+    if let Some(definition) = &class.definition {
+        let misuses = [
+            definition
+                .supertype
+                .map(|offset| (offset, DeclarationError::AnnotationExtends)),
+            definition.type_parameters.map(|offset| {
+                let name = classes.qualified_name(&class.name);
+                (offset, DeclarationError::GenericAnnotation(name))
+            }),
+        ];
+        for (offset, error) in misuses.into_iter().flatten() {
+            declaration_error(&mut diagnostics, offset, &error)?;
+        }
+    }
     let mut issues = clashes::check(class, &inherited, classes, raw)?;
     for method in &class.methods {
         if let Some(span) = method.source_span
             && span.body == span.end
+            && !span.default_value
             && method.flags & (NATIVE | ABSTRACT) == 0
             && !issues.iter().any(|(pos, _)| *pos == span.name)
         {
@@ -556,10 +588,18 @@ pub fn compile(
         {
             return Err(format!("invalid record accessor {}", method.name));
         }
-        if requires_override && !object_string && !overrides && component.is_none() {
+        let static_override = method.override_site.is_some() && method.flags & STATIC != 0;
+        if static_override
+            || requires_override && !object_string && !overrides && component.is_none()
+        {
             if let (Some(errors), Some(span)) = (diagnostics.as_deref_mut(), method.source_span) {
                 let (offset, message) = if let Some(offset) = method.override_site {
-                    (offset, "compiler.err.method.does.not.override.superclass")
+                    let key = if static_override {
+                        "compiler.err.static.methods.cannot.be.annotated.with.override"
+                    } else {
+                        "compiler.err.method.does.not.override.superclass"
+                    };
+                    (offset, key)
                 } else {
                     (
                         span.name,
@@ -575,6 +615,17 @@ pub fn compile(
                     "{} does not override a supported superclass method",
                     method.name
                 ));
+            }
+        }
+        if let Some(span) = method.source_span {
+            if span.default_value {
+                let error = DeclarationError::DefaultOutsideAnnotation;
+                declaration_error(&mut diagnostics, span.name, &error)?;
+            }
+            if method.flags & ABSTRACT != 0 && class.flags & INTERFACE != 0 && span.body != span.end
+            {
+                let error = DeclarationError::InterfaceMethodBody;
+                declaration_error(&mut diagnostics, span.body, &error)?;
             }
         }
         let method_start = diagnostics.as_ref().map_or(0, |errors| errors.len());
@@ -1530,9 +1581,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 *offset,
                 CallContext::Target(ty),
             ),
-            Expr::MemberNew(base, name, name_site, types, args) => {
-                self.member_new(base, name, *name_site, types.as_deref(), args, Some(ty))
-            }
+            Expr::MemberNew(base, new) => self.member_new(base, new, Some(ty)),
             Expr::New(owner, args, true, annotations) => {
                 self.new_object(owner, args, Some(ty), annotations)
             }
@@ -2777,12 +2826,17 @@ impl<'a, 'p> Context<'a, 'p> {
     fn member_new(
         &mut self,
         base: &Expr,
-        member: &str,
-        name_site: usize,
-        types: Option<&[Type]>,
-        args: &InvocationArgs,
+        new: &QualifiedNew,
         target: Option<&Type>,
     ) -> Result<Type> {
+        let QualifiedNew {
+            member,
+            name_site,
+            types,
+            args,
+            annotations,
+        } = new;
+        let (name_site, types) = (*name_site, types.as_deref());
         let receiver = self.expr(base)?;
         let owner = self.object(receiver.clone())?;
         let binary = self
@@ -2807,10 +2861,7 @@ impl<'a, 'p> Context<'a, 'p> {
             && let Some(Type::Object(owner)) = &parent
             && self.classes.class_parameters(owner)? != ClassParameters::None
         {
-            Some((
-                args.offset,
-                crate::diagnostics::DeclarationError::RawEnclosingType,
-            ))
+            Some((args.offset, DeclarationError::RawEnclosingType))
         } else if types.is_none()
             && matches!(receiver, Type::Parameterized(..) | Type::Member(..))
             && inner
@@ -2818,10 +2869,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 .as_deref()
                 .is_some_and(|s| s.starts_with('<'))
         {
-            Some((
-                name_site,
-                crate::diagnostics::DeclarationError::MissingMemberArguments,
-            ))
+            Some((name_site, DeclarationError::MissingMemberArguments))
         } else {
             None
         };
@@ -2862,6 +2910,26 @@ impl<'a, 'p> Context<'a, 'p> {
         };
         check_type(&qualified, self.classes)?;
         let expected = (!matches!(qualified, Type::Object(_))).then_some(&qualified);
+        if !annotations.is_empty() {
+            let mut depth = 0;
+            let mut class = inner;
+            while let Some(outer) = class.outer_instance() {
+                depth += 1;
+                class = self.classes.get(outer)?;
+            }
+            let mut annotations = annotations.to_vec();
+            for type_use in annotations.iter_mut().filter_map(|a| a.type_use.as_mut()) {
+                type_use
+                    .path
+                    .splice(0..0, std::iter::repeat_n([1, 0], depth));
+            }
+            self.code.annotate_instruction(
+                &annotations,
+                self.pool,
+                AnnotationScope::new(self.class, self.method.flags),
+                self.classes,
+            )?;
+        }
         let result = self.construct(&binary, args, false, expected, Some(slot))?;
         self.truncate_locals(scope);
         Ok(result)
@@ -3076,9 +3144,7 @@ impl<'a, 'p> Context<'a, 'p> {
     fn expr(&mut self, expr: &Expr) -> Result<Type> {
         match expr {
             Expr::Anonymous(name, args) => self.new_anonymous(name, args, None),
-            Expr::MemberNew(base, name, name_site, types, args) => {
-                self.member_new(base, name, *name_site, types.as_deref(), args, None)
-            }
+            Expr::MemberNew(base, new) => self.member_new(base, new, None),
             Expr::Index(base, index) => {
                 let element = self.array_index(base, index)?;
                 self.code.array_load(&element);
@@ -4097,12 +4163,8 @@ impl<'a, 'p> Context<'a, 'p> {
             let reported = &self.classes.reported_pattern_features;
             if self.pool.emitting && reported.get() & bit == 0 {
                 reported.set(reported.get() | bit);
-                let msg = crate::diagnostics::DeclarationError::Feature(
-                    feature,
-                    self.classes.source_level,
-                    since,
-                )
-                .message(true);
+                let msg = DeclarationError::Feature(feature, self.classes.source_level, since)
+                    .message(true);
                 self.case_error(site.operator, BodyError::MethodDeclaration(msg))?;
             }
         } else if conversions::unchecked_cast(self.classes, &source, ty)? {

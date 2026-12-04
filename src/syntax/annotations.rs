@@ -79,6 +79,12 @@ impl Parser<'_> {
                     break;
                 }
                 self.need(",")?;
+                if self.peek() == ")" {
+                    self.declaration_errors
+                        .push((self.words[self.pos].0, DeclarationError::MissingExpression));
+                    self.pos += 1;
+                    break;
+                }
             }
         }
         if arguments.len() > 1 && arguments.iter().any(|arg| arg.name.is_none()) {
@@ -115,7 +121,7 @@ impl Parser<'_> {
     fn lexical_class(&self) -> Option<String> {
         self.imports.lexical_owners.last().cloned()
     }
-    fn annotation_value_at(
+    pub(super) fn annotation_value_at(
         &mut self,
         offset: &mut usize,
         target_list: bool,

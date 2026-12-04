@@ -587,6 +587,7 @@ fn compile_sources(
     let mut errors = Vec::new();
     let mut diagnostics = Vec::new();
     let mut recoverable = binary.stop.allows(Phase::Attr, true);
+    let mut semantic_errors = 0;
     let has_lexical_errors = sources.iter().any(|s| !s.lexical_errors.is_empty());
 
     let index_local = |class: &Class, members| libraries.index_local_parents(class, members);
@@ -612,7 +613,8 @@ fn compile_sources(
                 draw_diagnostics,
                 &mut warnings[i],
                 |offset, issue| {
-                    recoverable &= matches!(issue, diagnostics::DeclarationError::MissingSemicolon);
+                    recoverable &= issue.recoverable();
+                    semantic_errors += usize::from(issue.semantic());
                     diagnostics.push(located(i, offset, issue.message(draw_diagnostics)))
                 },
             )
@@ -724,6 +726,10 @@ fn compile_sources(
         diagnostics.sort_by_key(|(file, offset, _)| (*file, *offset));
         return Ok(print_diagnostics(&diagnostics, &[], &[], lint));
     }
+    // javac attribuerer etter feil som ikke er syntaksfeil, men hopper over flytanalysen.
+    recoverable |= semantic_errors > 0
+        && semantic_errors == diagnostics.len()
+        && binary.stop.attributes_after_error();
     let missing_types = (diagnostics.is_empty() || recoverable)
         && source_checks.iter().any(|c| !c.missing_types.is_empty());
     if !errors.is_empty() && !missing_types {
