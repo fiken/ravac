@@ -239,7 +239,15 @@ impl Context<'_, '_> {
                 .borrow_mut()
                 .push(crate::lint::Warning {
                     offset,
-                    kind: crate::lint::WarningKind::Assignment(from.clone(), to.clone()),
+                    kind: crate::lint::WarningKind::Assignment(
+                        from.clone(),
+                        to.clone(),
+                        match expr {
+                            Expr::New(_, args, ..) => args.end,
+                            Expr::MemberNew(_, new) => new.args.end,
+                            _ => offset,
+                        },
+                    ),
                 });
         }
         self.convert_at(from, to, offset)

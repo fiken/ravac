@@ -948,7 +948,7 @@ impl Code {
         self.depth = 1;
         self.max_stack = self.max_stack.max(1);
     }
-    fn attribute(mut self, pool: &mut Pool) -> Result<Vec<u8>> {
+    fn attribute(mut self, pool: &mut Pool, coverage: bool) -> Result<Vec<u8>> {
         self.compact()?;
         if !self.distant_jumps.is_empty() {
             return Err("branch exceeds signed 16-bit offset".into());
@@ -962,7 +962,7 @@ impl Code {
         count(&mut out, self.max_stack.max(store_stack) as usize)?;
         count(&mut out, self.max_locals)?;
         u4(&mut out, self.bytes.len() as u32);
-        let debug = self.debug.encode(self.bytes.len(), pool)?;
+        let debug = self.debug.encode(self.bytes.len(), pool, coverage)?;
         out.extend(self.bytes);
         count(&mut out, self.handlers.len())?;
         for h in self.handlers {
@@ -1344,6 +1344,18 @@ fn supertype_signature<'a>(
     Some(sig.into())
 }
 
+fn coverage_ids(out: &mut Vec<u8>, pool: &mut Pool, source_id: i128) -> Result<u16> {
+    let compiled = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as i128;
+    for (name, value) in [("SourceID", source_id), ("CompilationID", compiled)] {
+        let id = pool.utf(&value.to_string());
+        attribute(out, pool.utf(name), id.to_be_bytes().to_vec())?;
+    }
+    Ok(2)
+}
+
 pub fn encode(
     class: &Class,
     pool: &mut Pool,
@@ -1490,7 +1502,11 @@ pub fn encode(
             if classes.debug.vars {
                 code.close_method_locals(class, method, classes)?;
             }
-            attribute(&mut head, pool.utf("Code"), code.attribute(pool)?)?;
+            attribute(
+                &mut head,
+                pool.utf("Code"),
+                code.attribute(pool, classes.debug.coverage)?,
+            )?;
             n += 1;
         }
         if !method.exceptions.is_empty() {
@@ -1654,6 +1670,9 @@ pub fn encode(
             index.to_be_bytes().to_vec(),
         )?;
         n += 1;
+    }
+    if let Some(info) = class.source.as_ref().and_then(|s| s.coverage.as_ref()) {
+        n += coverage_ids(&mut source_file, pool, info.source_id)?;
     }
     let mut class_signature = vec![];
     if let Some(sig) = supertype_signature(class, classes) {

@@ -189,8 +189,13 @@ fn run() -> Result<ExitCode> {
             emit_implicit = arg == "-implicit:class";
         } else if arg == "-Xprefer:source" || arg == "-Xprefer:newer" {
             prefer_source = arg == "-Xprefer:source";
+        } else if arg == "-Xjcov" {
+            debug.coverage = true;
         } else if let Some(options) = arg.to_str().and_then(classfile::DebugOptions::parse) {
-            debug = options;
+            debug = classfile::DebugOptions {
+                coverage: debug.coverage,
+                ..options
+            };
         } else if let Some(mode) = arg
             .to_str()
             .and_then(|s| s.strip_prefix("-XDstringConcat="))
@@ -797,7 +802,10 @@ fn compile_sources(
     let package_info_always = libraries.package_info_always;
     let mut enter_warnings = vec![];
     for (i, source) in sources.into_iter().enumerate() {
-        source_checks.push(syntax::SourceChecks::default());
+        source_checks.push(syntax::SourceChecks {
+            coverage_sites: binary.debug.coverage.then(Default::default),
+            ..Default::default()
+        });
         warnings.push(lint::SourceWarnings::new(
             lint.enabled(lint::Category::Rawtypes, false),
             lint.enabled(lint::Category::Serial, false),
@@ -962,6 +970,7 @@ fn compile_sources(
                 // -XDforcePreview merker klassefilene som om kilden brukte en forhåndsfunksjon.
                 let uses_preview = uses_preview || lint.force_preview && binary.preview;
                 if uses_preview
+                    || binary.debug.coverage
                     || binary.debug.source
                     || binary.debug.lines
                     || !source_checks[i].type_applications.is_empty()
@@ -970,6 +979,10 @@ fn compile_sources(
                 {
                     let source = std::rc::Rc::new(syntax::unicode::SourceInfo {
                         preview: uses_preview,
+                        coverage: source_checks[i]
+                            .coverage_sites
+                            .take()
+                            .map(|sites| Box::new(texts[i].coverage(sites, path))),
                         type_applications: std::mem::take(&mut source_checks[i].type_applications),
                         name_parens: std::mem::take(&mut source_checks[i].name_parens),
                         call_arguments: std::mem::take(&mut source_checks[i].call_arguments),

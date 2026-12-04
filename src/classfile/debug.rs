@@ -4,6 +4,7 @@ use crate::syntax::{Class, Method, STATIC, Type};
 #[derive(Clone, Copy)]
 pub(crate) struct DebugOptions {
     pub source: bool,
+    pub coverage: bool,
     pub lines: bool,
     pub vars: bool,
 }
@@ -12,6 +13,7 @@ impl Default for DebugOptions {
     fn default() -> Self {
         Self {
             source: true,
+            coverage: false,
             lines: true,
             vars: false,
         }
@@ -22,6 +24,7 @@ impl DebugOptions {
     pub fn parse(arg: &str) -> Option<Self> {
         let mut options = Self {
             source: false,
+            coverage: false,
             lines: false,
             vars: false,
         };
@@ -50,6 +53,7 @@ impl DebugOptions {
 #[derive(Default)]
 pub(super) struct DebugTables {
     lines: Vec<(usize, u16)>,
+    coverage: Vec<(usize, usize, u32, u32, u16)>,
     locals: Vec<LocalRange>,
     open: Vec<(usize, LocalRange)>,
 }
@@ -116,6 +120,16 @@ impl Code {
         Ok(())
     }
 
+    pub fn cover(&mut self, start: usize, source: Option<(u32, u32)>, flags: u16) {
+        if let Some((lo, hi)) = source
+            && start < self.position()
+        {
+            self.debug
+                .coverage
+                .push((start, self.position(), lo, hi, flags));
+        }
+    }
+
     pub fn mark_line(&mut self, line: Option<u16>) {
         let Some(line) = line else { return };
         // Som javacs `Code.addLineNumber`.
@@ -177,6 +191,10 @@ impl Code {
 
 impl DebugTables {
     pub(super) fn relocate(&mut self, offsets: &[usize], ranges: &super::branches::LocalRanges) {
+        for (start, end, ..) in &mut self.coverage {
+            *start = offsets[*start];
+            *end = offsets[*end];
+        }
         let mut lines = Vec::new();
         for (pc, line) in self.lines.drain(..) {
             let pc = offsets[pc];
@@ -210,6 +228,12 @@ impl DebugTables {
     }
 
     pub(super) fn append(&mut self, other: Self, base: usize) {
+        self.coverage.extend(
+            other
+                .coverage
+                .into_iter()
+                .map(|(start, end, lo, hi, flags)| (start + base, end + base, lo, hi, flags)),
+        );
         for (pc, line) in other.lines {
             add_line(&mut self.lines, base + pc, line);
         }
@@ -225,7 +249,12 @@ impl DebugTables {
         }));
     }
 
-    pub(super) fn encode(mut self, len: usize, pool: &mut Pool) -> Result<(usize, Vec<u8>)> {
+    pub(super) fn encode(
+        mut self,
+        len: usize,
+        pool: &mut Pool,
+        coverage: bool,
+    ) -> Result<(usize, Vec<u8>)> {
         let mut out = Vec::new();
         let mut n = 0;
         self.lines.retain(|&(pc, _)| pc < len);
@@ -237,6 +266,21 @@ impl DebugTables {
                 u2(&mut table, line);
             }
             attribute(&mut out, pool.utf("LineNumberTable"), table)?;
+            n += 1;
+        }
+        if coverage {
+            self.coverage
+                .retain(|&(start, end, ..)| start < end && end <= len);
+            let mut table = Vec::new();
+            count(&mut table, self.coverage.len())?;
+            for (start, end, lo, hi, flags) in self.coverage {
+                count(&mut table, start)?;
+                count(&mut table, end - 1)?;
+                super::u4(&mut table, lo);
+                super::u4(&mut table, hi);
+                u2(&mut table, flags);
+            }
+            attribute(&mut out, pool.utf("CharacterRangeTable"), table)?;
             n += 1;
         }
         if self.locals.is_empty() {

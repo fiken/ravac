@@ -69,6 +69,7 @@ impl Warning {
             WarningKind::MissingDeprecatedAnnotation(end) => (*end, self.offset, 0),
             WarningKind::Serial(w) => (w.class_end, w.member, 0),
             WarningKind::UnusedResource(_, site) => (site.body_end, self.offset, 0),
+            WarningKind::Assignment(_, _, end) => (*end, self.offset, 0),
             WarningKind::RedundantCast(_, end) => (*end, usize::MAX - self.offset, 0),
             WarningKind::Overload { class, .. } => (*class, *class, 0),
             WarningKind::EqualsWithoutHash { end, .. } => (*end, self.offset, 0),
@@ -122,7 +123,7 @@ pub(crate) enum WarningKind {
     RawType(String),
     Cast(Type, Type),
     RedundantCast(Type, usize),
-    Assignment(Type, Type),
+    Assignment(Type, Type, usize),
     Varargs(Type),
     Array(Type),
     UnsafeVarargsUse(String),
@@ -757,7 +758,9 @@ impl WarningKind {
                 });
             }
             Self::Cast(source, target) => (source, target, "unchecked.cast.to.type", "cast"),
-            Self::Assignment(source, target) => (source, target, "unchecked.assign", "conversion"),
+            Self::Assignment(source, target, _) => {
+                (source, target, "unchecked.assign", "conversion")
+            }
         };
         let from = printer.print(source);
         let to = printer.print(target);

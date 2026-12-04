@@ -189,3 +189,27 @@ fn raw_supertypes_remain_erased_across_non_generic_classes() {
     );
     assert!(diagnostics.contains("compiler.misc.inconvertible.types: Test.Fixed, Test.Other"));
 }
+
+#[test]
+fn raw_constructor_warning_precedes_assignment_conversion() {
+    let sources = [(
+        "Test.java",
+        "import java.util.*; class Test { List<Integer> f() { List<Integer> x = new ArrayList(); return x; } }",
+    )];
+    for policy in ["simple", "bytodo"] {
+        common::compare_diagnostics(
+            "raw-constructor-order",
+            &sources,
+            &[
+                &format!("-XDcompilePolicy={policy}"),
+                "-Xlint:rawtypes,unchecked",
+                "-Werror",
+            ],
+        );
+    }
+    common::compare_diagnostics(
+        "raw-constructor-order",
+        &sources,
+        &["-Xlint:rawtypes,unchecked", "-Werror"],
+    );
+}

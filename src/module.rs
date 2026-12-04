@@ -380,6 +380,10 @@ impl Checked<'_> {
             classes,
             crate::classfile::ModuleOutput {
                 target: libraries.target_level,
+                coverage_source: libraries
+                    .debug
+                    .coverage
+                    .then(|| syntax::unicode::source_id(&self.compilation.unit.path)),
                 source_file: libraries.debug.source.then_some(SOURCE),
                 version: self.compilation.version,
                 annotations: self.annotations.as_ref(),

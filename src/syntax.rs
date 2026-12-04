@@ -1246,6 +1246,7 @@ pub struct InvocationArgs {
     pub constructor_types: Option<Box<InvocationTypes>>,
     /// Posisjonen til `.` i `q.super(...)`, der javac plasserer diagnoser for kallet.
     pub qualified_at: Option<usize>,
+    pub end: usize,
     pub last: usize,
     /// javacs posisjon for hvert argument, som i diagnoser om argumentet.
     pub positions: std::rc::Rc<[usize]>,
@@ -1897,6 +1898,7 @@ pub struct HeaderType {
 
 #[derive(Default)]
 pub struct SourceChecks {
+    pub coverage_sites: Option<HashMap<usize, unicode::CoverageSite>>,
     pub header_types: Vec<HeaderType>,
     pub type_applications: TypeApplications,
     pub unnamed_variables: Vec<usize>,
@@ -2239,6 +2241,7 @@ impl<'a> Source<'a> {
         let mut parser = self.parser(lookup, index_local);
         parser.qualified_parents = Some(qualified_parents);
         parser.locate_bounds = locate_bounds;
+        parser.checks.coverage_sites = checks.coverage_sites.take();
         if self
             .lexical_errors
             .iter()
@@ -4728,8 +4731,10 @@ impl<'a> Parser<'a> {
             let local = self
                 .local_after_modifiers(annotations.parsed, flags == FINAL, false)?
                 .ok_or("expected local variable")?;
-            statements.push(self.local_declarations(local, false)?.at(offset));
+            let kind = self.local_declarations(local, false)?;
             self.need(";")?;
+            self.cover_statement(offset, &kind, 1);
+            statements.push(kind.at(offset));
         } else {
             statements.push(self.statement()?);
         }
@@ -4863,11 +4868,12 @@ impl<'a> Parser<'a> {
         if self.peek() == "{" {
             let offset = self.words[self.pos].0;
             let body = self.block()?;
-            return Ok(if body.is_empty() {
-                body
-            } else {
-                vec![Stmt::Block(body).at(offset)]
-            });
+            if body.is_empty() {
+                return Ok(vec![]);
+            }
+            let block = Stmt::Block(body);
+            self.cover_statement(offset, &block, 3);
+            return Ok(vec![block.at(offset)]);
         }
         let stmt = self.statement()?;
         let first = match &stmt.kind {
@@ -4937,7 +4943,43 @@ impl<'a> Parser<'a> {
     }
     fn statement(&mut self) -> Result<Statement> {
         let offset = self.words[self.pos].0;
-        Ok(self.statement_kind()?.at(offset))
+        let block = self.peek() == "{";
+        let kind = self.statement_kind()?;
+        self.cover_statement(offset, &kind, if block { 3 } else { 1 });
+        Ok(kind.at(offset))
+    }
+
+    fn cover_statement(&mut self, start: usize, kind: &Stmt, flags: u16) {
+        if self.checks.coverage_sites.is_none() {
+            return;
+        }
+        let end = self.previous_end();
+        let sites = self.checks.coverage_sites.as_mut().unwrap();
+        if let Stmt::Locals(locals) = kind {
+            for local in locals {
+                if let Stmt::Local(local, _) = &local.kind
+                    && let Some(site) = sites.get_mut(&local.name_offset)
+                {
+                    site.start = start;
+                }
+            }
+        } else {
+            sites.insert(start, unicode::CoverageSite { start, end, flags });
+        }
+    }
+
+    fn flow_arm(&mut self) -> Result<Vec<Statement>> {
+        let start = self.words[self.pos].0;
+        let body = self.arm()?;
+        if let Some(site) = self
+            .checks
+            .coverage_sites
+            .as_mut()
+            .and_then(|s| s.get_mut(&start))
+        {
+            site.flags |= 0x10;
+        }
+        Ok(body)
     }
     fn statement_kind(&mut self) -> Result<Stmt> {
         let orphan = match self.peek() {
@@ -5142,12 +5184,12 @@ impl<'a> Parser<'a> {
             };
             self.need(")")?;
             let body_offset = self.words[self.pos].0;
-            let lp = Stmt::Loop(condition, self.arm()?, updates, body_offset);
+            let lp = Stmt::Loop(condition, self.flow_arm()?, updates, body_offset);
             scoped.push(lp.into());
             return Ok(Stmt::For(scoped));
         }
         if self.take("do") {
-            let body = self.arm()?;
+            let body = self.flow_arm()?;
             self.need("while")?;
             self.need("(")?;
             let condition = self.expr(0)?;
@@ -5163,7 +5205,7 @@ impl<'a> Parser<'a> {
             self.need(")")?;
             let body_offset = self.words[self.pos].0;
             let empty = self.peek() == ";";
-            let yes = self.arm()?;
+            let yes = self.flow_arm()?;
             if is_loop {
                 return Ok(Stmt::Loop(Some(condition), yes, vec![], body_offset));
             }
@@ -5174,7 +5216,7 @@ impl<'a> Parser<'a> {
                 });
             }
             let no = if self.take("else") {
-                self.arm()?
+                self.flow_arm()?
             } else {
                 vec![]
             };
@@ -5421,7 +5463,7 @@ impl<'a> Parser<'a> {
             if for_loop && locals.is_empty() && self.take(":") {
                 let iterable = self.expr(0)?;
                 self.need(")")?;
-                return Ok(Stmt::ForEach(local, iterable, self.arm()?));
+                return Ok(Stmt::ForEach(local, iterable, self.flow_arm()?));
             }
             let begin = self.words[self.pos].0;
             let init = if let Some(ty) = &local.ty {
@@ -5458,6 +5500,18 @@ impl<'a> Parser<'a> {
             };
             self.warnings
                 .scope(&local.annotations, begin..self.words[self.pos].0);
+            if let Some(sites) = self.checks.coverage_sites.as_mut() {
+                let (pos, token) = self.words[self.pos];
+                let start = local.name_offset;
+                sites.insert(
+                    start,
+                    unicode::CoverageSite {
+                        start,
+                        end: pos + token.len(),
+                        flags: 1,
+                    },
+                );
+            }
             locals.push(Stmt::Local(local, init).into());
             if !self.take(",") {
                 return Ok(Stmt::Locals(locals));
@@ -5584,6 +5638,7 @@ impl<'a> Parser<'a> {
             qualified_at: None,
             values: args,
             offset,
+            end: self.previous_end(),
             last,
             positions: positions.into(),
         })

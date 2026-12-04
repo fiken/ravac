@@ -209,7 +209,7 @@ impl SelectedCall<'_, '_> {
             if conversions::unchecked_warning(classes, actual, param).unwrap_or(false) {
                 warnings.push(Warning {
                     offset: position,
-                    kind: WarningKind::Assignment(shown_argument(actual), formal),
+                    kind: WarningKind::Assignment(shown_argument(actual), formal, position),
                 });
             }
         }
