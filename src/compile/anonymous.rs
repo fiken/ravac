@@ -103,7 +103,7 @@ pub(super) struct Qualifier<'q> {
     pub site: usize,
     pub invalid_enclosing: Option<&'q Type>,
     pub parent: &'q Type,
-    pub constructor: Option<infer::DiamondConstructor>,
+    pub constructor: Option<&'q infer::DiamondConstructor>,
 }
 
 impl<'a> Context<'a, '_> {
@@ -190,11 +190,12 @@ impl<'a> Context<'a, '_> {
         };
         let mut diamond_arguments = None;
         let qualified_diamond = qualifier.filter(|_| anon.diamond).and_then(|q| {
-            matches!(q.parent, Type::Parameterized(..) | Type::Member(..))
-                .then_some(q.parent)
-                .or_else(|| anon.generic_parent.get())
+            (matches!(q.parent, Type::Parameterized(..) | Type::Member(..))
+                || q.constructor.is_some_and(|d| d.unchecked_params.is_some()))
+            .then_some(q.parent)
+            .or_else(|| anon.generic_parent.get())
         });
-        let mut constructor = qualifier.and_then(|q| q.constructor);
+        let mut constructor = qualifier.and_then(|q| q.constructor.cloned());
         let mut inferred = if let Some(ty) = qualified_diamond {
             Some(match ty {
                 Type::Member(_, leaf) => (**leaf).clone(),
@@ -225,6 +226,9 @@ impl<'a> Context<'a, '_> {
         } else {
             None
         };
+        let unchecked_params = constructor
+            .as_ref()
+            .and_then(|d| d.unchecked_params.clone());
         if !class.interfaces.is_empty()
             || parent.name == "java/lang/Object" && args.values.is_empty()
         {
@@ -246,13 +250,13 @@ impl<'a> Context<'a, '_> {
             let member = anon
                 .diamond_outer
                 .as_ref()
-                .zip(inferred.as_ref())
+                .zip(inferred.as_ref().filter(|_| unchecked_params.is_none()))
                 .map(|(outer, inner)| Type::Member(outer.clone(), Box::new(inner.clone())));
             let receiver = qualified_diamond
                 .or(member.as_ref())
                 .or(inferred
                     .as_ref()
-                    .filter(|t| matches!(t, Type::Parameterized(..))))
+                    .filter(|t| unchecked_params.is_some() || matches!(t, Type::Parameterized(..))))
                 .or_else(|| anon.generic_parent.get())
                 .or(anon.diamond.then_some(&Type::Wildcard));
             let mut lookup = Context::new(class, self.classes, self.method, self.pool);
@@ -270,7 +274,7 @@ impl<'a> Context<'a, '_> {
                 check_enclosing(self)?;
                 return Ok(Type::Object(binary.into()));
             };
-            if let Some(choice) = constructor {
+            if let Some(choice) = &constructor {
                 self.select_diamond_constructor(
                     parent,
                     &mut candidates,
@@ -278,6 +282,20 @@ impl<'a> Context<'a, '_> {
                     class.hierarchy_sites.as_ref().map(|s| s.declaration),
                     args.offset,
                 )?;
+            }
+            if let (Some(params), [candidate]) =
+                (unchecked_params.as_deref(), candidates.as_slice())
+                && !self.check_erased_anonymous_arguments(
+                    candidate,
+                    params,
+                    args,
+                    class.hierarchy_sites.as_ref().map(|s| s.declaration),
+                    qualifier.map(|q| q.receiver),
+                    constructor.as_ref().is_some_and(|c| c.varargs),
+                )?
+            {
+                self.code.op(0x01, 1);
+                return Ok(Type::Null);
             }
             let outer = AllocationOuter::Anonymous {
                 enclosing: anon.has_outer.get(),
@@ -334,7 +352,10 @@ impl<'a> Context<'a, '_> {
                     class.hierarchy_sites.as_ref().map(|s| s.declaration),
                 );
             }
-            if anon.diamond && !matches!(inferred, Some(Type::Parameterized(..))) {
+            if anon.diamond
+                && unchecked_params.is_none()
+                && !matches!(inferred, Some(Type::Parameterized(..)))
+            {
                 inferred =
                     generics::diamond_from_arguments(self.classes, parent, None, method, &actual);
             } else if self.observe == Some(args.offset) {
@@ -351,7 +372,7 @@ impl<'a> Context<'a, '_> {
                 .or(diamond_arguments);
         }
         check_enclosing(self)?;
-        if anon.diamond {
+        if anon.diamond && unchecked_params.is_none() {
             let mut invalid_arguments = Vec::new();
             if let Some(enclosing) = qualifier.and_then(|q| q.invalid_enclosing) {
                 invalid_type_arguments(enclosing, &mut invalid_arguments);

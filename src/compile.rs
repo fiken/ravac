@@ -4241,7 +4241,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 &args.values,
                 anonymous_diamond,
             );
-            let constructor = inferred.as_ref().and_then(|d| d.constructor);
+            let constructor = inferred.as_ref().and_then(|d| d.constructor.clone());
             let leaf = inferred
                 .map(|d| d.ty)
                 .or_else(|| {
@@ -4263,7 +4263,13 @@ impl<'a, 'p> Context<'a, 'p> {
             .filter(|ty| anonymous.is_some() && !self.probing_types && !anonymous::denotable(ty))
             .cloned();
         let qualified = match parent {
-            _ if variable_qualifier => leaf,
+            _ if variable_qualifier
+                || constructor
+                    .as_ref()
+                    .is_some_and(|d| d.unchecked_params.is_some()) =>
+            {
+                leaf
+            }
             _ if types.is_none()
                 && inner
                     .signature
@@ -4343,7 +4349,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     slot,
                     receiver: &receiver,
                     parent: &qualified,
-                    constructor,
+                    constructor: constructor.as_ref(),
                     site: *base_site,
                     invalid_enclosing: invalid_enclosing.as_ref(),
                 }),
@@ -4421,7 +4427,7 @@ impl<'a, 'p> Context<'a, 'p> {
         } else {
             None
         };
-        let constructor = diamond.as_ref().and_then(|d| d.constructor);
+        let constructor = diamond.as_ref().and_then(|d| d.constructor.clone());
         let inferred;
         let expected = match owner {
             Type::Object(_) => {
@@ -4558,7 +4564,7 @@ impl<'a, 'p> Context<'a, 'p> {
             return Ok(inferred.unwrap_or_else(|| Type::Object(name.into())));
         };
         if let Some(choice) = constructor {
-            self.select_diamond_constructor(owner, &mut candidates, choice, None, args.offset)?;
+            self.select_diamond_constructor(owner, &mut candidates, &choice, None, args.offset)?;
         }
         let Some((method, actual)) = self.allocation_arguments(
             &owner.name,

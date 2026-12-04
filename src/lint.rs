@@ -70,6 +70,7 @@ impl Warning {
             WarningKind::Serial(w) => (w.class_end, w.member, 0),
             WarningKind::UnusedResource(_, site) => (site.body_end, self.offset, 0),
             WarningKind::Assignment(_, _, end) => (*end, self.offset, 0),
+            WarningKind::Array(_, end) => (*end, self.offset, 0),
             WarningKind::RedundantCast(_, end) => (*end, usize::MAX - self.offset, 0),
             WarningKind::Overload { class, .. } => (*class, *class, 0),
             WarningKind::EqualsWithoutHash { end, .. } => (*end, self.offset, 0),
@@ -125,7 +126,7 @@ pub(crate) enum WarningKind {
     RedundantCast(Type, usize),
     Assignment(Type, Type, usize),
     Varargs(Type),
-    Array(Type),
+    Array(Type, usize),
     UnsafeVarargsUse(String),
     /// Statisk medlem valgt gjennom et uttrykk: `kindname` og eieren, `None` for en anonym klasse.
     StaticByExpression(&'static str, Option<String>),
@@ -135,6 +136,7 @@ pub(crate) enum WarningKind {
         owner: String,
         formals: String,
         params: Vec<Type>,
+        varargs: bool,
     },
     UncheckedCall {
         name: String,
@@ -681,7 +683,7 @@ impl WarningKind {
                     )
                 });
             }
-            Self::Array(ty) => {
+            Self::Array(ty, _) => {
                 let ty = printer.print(ty);
                 return Some(if raw {
                     format!("compiler.warn.unchecked.generic.array.creation: {ty}")
@@ -696,11 +698,27 @@ impl WarningKind {
                 owner,
                 formals,
                 params,
+                varargs,
             } => {
                 let owner = classes.qualified_name(owner);
+                let name = if name == "<init>" {
+                    owner.as_str()
+                } else {
+                    name
+                };
                 let params = params
                     .iter()
-                    .map(|t| printer.print(t))
+                    .enumerate()
+                    .map(|(i, ty)| {
+                        if *varargs
+                            && i + 1 == params.len()
+                            && let Type::Array(element) = ty
+                        {
+                            format!("{}...", printer.print(element))
+                        } else {
+                            printer.print(ty)
+                        }
+                    })
                     .collect::<Vec<_>>()
                     .join(",");
                 return Some(if raw {

@@ -128,19 +128,13 @@ impl SelectedCall<'_, '_> {
         offset: usize,
         positions: &[usize],
     ) {
-        use crate::lint::{Warning, WarningKind};
         self.method.report_raw_call(classes, offset);
         self.report_unchecked(classes, offset, positions);
         let method = self.method;
         if self.expand
-            && let Some(array) = method.params.last()
-            && !array.reifiable()
-            && !safe_varargs::trusted(classes, method.method)
+            && let Some(Type::Array(element)) = method.params.last()
         {
-            classes.warnings.borrow_mut().push(Warning {
-                offset,
-                kind: WarningKind::Array(array.clone()),
-            });
+            method.warn_varargs_array(classes, offset, offset, element);
         }
     }
 
@@ -183,61 +177,20 @@ impl SelectedCall<'_, '_> {
         offset: usize,
         positions: &[usize],
     ) {
-        use crate::lint::{Warning, WarningKind};
         let method = self.method;
-        if self.unchecked.is_none() || method.name == "<init>" && method.owner.flags & ENUM != 0 {
-            return;
-        }
-        let declared: Vec<Type> = method
-            .binary_signature
-            .as_deref()
-            .and_then(crate::signature::warning_parameters)
-            .map(|(_, params)| params)
-            .filter(|params| params.len() == method.method.params.len())
-            .unwrap_or_else(|| {
-                method
-                    .method
-                    .params
-                    .iter()
-                    .map(|(_, t)| t.clone())
-                    .collect()
-            });
-        let actual = &self.actual;
-        let params = &method.params;
-        let mut warnings = classes.warnings.borrow_mut();
-        warnings.push(Warning {
-            offset,
-            kind: WarningKind::UncheckedCall {
-                name: method.name.clone(),
-                formals: declared.clone(),
-                actuals: actual.iter().map(shown_argument).collect(),
-                owner: method.owner.name.clone(),
-                kind: if method.owner.flags & INTERFACE != 0 {
-                    "interface"
-                } else if method.owner.flags & ENUM != 0 {
-                    "enum"
-                } else if method.owner.parent.as_deref() == Some("java/lang/Record") {
-                    "record"
+        if self.unchecked.is_some() && !(method.name == "<init>" && method.owner.flags & ENUM != 0)
+        {
+            method.warn_unchecked_arguments(classes, &self.actual, offset, positions, |i| {
+                let params = &method.params;
+                if self.expand && i + 1 >= params.len() {
+                    if let Some(Type::Array(element)) = params.last() {
+                        return Some((element.as_ref(), true));
+                    }
+                    None
                 } else {
-                    "class"
-                },
-            },
-        });
-        for (i, (actual, &position)) in actual.iter().zip(positions).enumerate() {
-            let (param, formal) = if self.expand && i + 1 >= params.len() {
-                let Some(Type::Array(element)) = params.last() else {
-                    break;
-                };
-                (element.as_ref(), element.as_ref())
-            } else {
-                (&params[i], &declared[i])
-            };
-            if conversions::unchecked_warning(classes, actual, param).unwrap_or(false) {
-                warnings.push(Warning {
-                    offset: position,
-                    kind: WarningKind::Assignment(shown_argument(actual), formal.clone(), position),
-                });
-            }
+                    params.get(i).map(|p| (p, false))
+                }
+            });
         }
     }
 
@@ -446,6 +399,82 @@ impl<'a> Candidate<'a> {
         self.exception_types(self.inferred_exceptions.as_deref())
     }
 
+    pub(super) fn warn_unchecked_arguments<'p>(
+        &self,
+        classes: &Classes<'_>,
+        actual: &[Type],
+        offset: usize,
+        positions: &[usize],
+        parameter: impl Fn(usize) -> Option<(&'p Type, bool)>,
+    ) {
+        use crate::lint::{Warning, WarningKind};
+        let method = self;
+        let declared: Vec<Type> = method
+            .binary_signature
+            .as_deref()
+            .and_then(crate::signature::warning_parameters)
+            .map(|(_, params)| params)
+            .filter(|params| params.len() == method.method.params.len())
+            .unwrap_or_else(|| {
+                method
+                    .method
+                    .params
+                    .iter()
+                    .map(|(_, t)| t.clone())
+                    .collect()
+            });
+        let mut warnings = classes.warnings.borrow_mut();
+        warnings.push(Warning {
+            offset,
+            kind: WarningKind::UncheckedCall {
+                name: method.name.clone(),
+                formals: declared.clone(),
+                actuals: actual.iter().map(shown_argument).collect(),
+                owner: method.owner.name.clone(),
+                kind: if method.owner.flags & INTERFACE != 0 {
+                    "interface"
+                } else if method.owner.flags & ENUM != 0 {
+                    "enum"
+                } else if method.owner.parent.as_deref() == Some("java/lang/Record") {
+                    "record"
+                } else {
+                    "class"
+                },
+            },
+        });
+        for (i, (actual, &position)) in actual.iter().zip(positions).enumerate() {
+            let Some((param, vararg)) = parameter(i) else {
+                break;
+            };
+            let formal = if vararg {
+                param
+            } else {
+                declared.get(i).unwrap_or(param)
+            };
+            if conversions::unchecked_warning(classes, actual, param).unwrap_or(false) {
+                warnings.push(Warning {
+                    offset: position,
+                    kind: WarningKind::Assignment(shown_argument(actual), formal.clone(), position),
+                });
+            }
+        }
+    }
+
+    pub(super) fn warn_varargs_array(
+        &self,
+        classes: &Classes<'_>,
+        offset: usize,
+        end: usize,
+        element: &Type,
+    ) {
+        if !element.reifiable() && !safe_varargs::trusted(classes, self.method) {
+            classes.warnings.borrow_mut().push(crate::lint::Warning {
+                offset,
+                kind: crate::lint::WarningKind::Array(Type::Array(Box::new(element.clone())), end),
+            });
+        }
+    }
+
     pub(super) fn report_raw_call(&self, classes: &Classes<'_>, offset: usize) {
         use crate::lint::{Warning, WarningKind};
         if self.raw_receiver
@@ -460,6 +489,7 @@ impl<'a> Candidate<'a> {
                     name: self.name.clone(),
                     formals,
                     params,
+                    varargs: self.flags & VARARGS != 0,
                 },
             });
         }
@@ -1219,7 +1249,7 @@ impl<'a> Context<'a, '_> {
         &mut self,
         owner: &Class,
         methods: &mut Vec<Candidate<'_>>,
-        choice: infer::DiamondConstructor,
+        choice: &infer::DiamondConstructor,
         super_site: Option<usize>,
         offset: usize,
     ) -> Result<()> {

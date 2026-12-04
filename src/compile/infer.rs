@@ -1640,8 +1640,9 @@ impl ReturnedDiamond {
             true,
             &candidates,
         )?;
-        if let Some(signature) =
-            constructor.and_then(|c| owner.methods[c.index].binary_signature.as_deref())
+        if let Some(signature) = constructor
+            .as_ref()
+            .and_then(|c| owner.methods[c.index].binary_signature.as_deref())
             && signature.starts_with('<')
             && crate::signature::declaration_parameters(signature).is_none()
         {
@@ -1660,7 +1661,7 @@ impl ReturnedDiamond {
         let owner = solver.classes.get(&self.owner).ok()?;
         let mut signature = solver.constructor_type(
             owner,
-            self.constructor.map(|c| &owner.methods[c.index]),
+            self.constructor.as_ref().map(|c| &owner.methods[c.index]),
             self.enclosing.as_ref(),
         )?;
         if self.constructor.is_some_and(|c| c.varargs) {
@@ -1669,9 +1670,19 @@ impl ReturnedDiamond {
         if self.arguments.len() != signature.params.len() {
             return None;
         }
-        for (arg, param) in self.arguments.iter().zip(&signature.params) {
-            let arg = solver.lift(arg)?;
-            solver.compatible(&arg, param).ok()?;
+        let unchecked = std::mem::take(&mut solver.unchecked);
+        let compatible =
+            self.arguments
+                .iter()
+                .zip(&signature.params)
+                .try_for_each(|(arg, param)| {
+                    let arg = solver.lift(arg)?;
+                    solver.compatible(&arg, param).ok()
+                });
+        let raw = std::mem::replace(&mut solver.unchecked, unchecked);
+        compatible?;
+        if raw {
+            return Some(signature.result.erased());
         }
         Some(match self.enclosing {
             Some(outer @ (Type::Parameterized(..) | Type::Member(..))) => {
@@ -1727,6 +1738,16 @@ impl<'e> Solver<'_, '_, 'e> {
             // A reference conditional pushes its target to both operands (JLS 18.2.1).
             let mut attempt = self.clone();
             if attempt.operand(ctx, yes, f).is_some() && attempt.operand(ctx, no, f).is_some() {
+                *self = attempt;
+                return Some(None);
+            }
+        }
+        if let Expr::Switch(switch) = arg {
+            let mut attempt = self.clone();
+            let results = specificity::switch_results(switch);
+            if results.iter().any(|r| poly(r))
+                && results.iter().all(|r| attempt.operand(ctx, r, f).is_some())
+            {
                 *self = attempt;
                 return Some(None);
             }
@@ -2092,11 +2113,12 @@ pub(super) struct Diamond {
     pub constructor: Option<DiamondConstructor>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(super) struct DiamondConstructor {
     pub index: usize,
-    varargs: bool,
     pub ambiguous: Option<(usize, usize)>,
+    pub varargs: bool,
+    pub unchecked_params: Option<std::rc::Rc<[Type]>>,
 }
 
 pub(super) fn diamond(
@@ -2178,7 +2200,11 @@ fn diamond_uncached(
             }
             if args.iter().zip(&sig.params).all(|(arg, p)| {
                 (!matches!(arg, Expr::Null) || p.reference())
-                    && (poly(arg) || solver.argument(ctx, arg, p).is_some())
+                    && (if poly(arg) {
+                        !matches!(p, Type::Array(_))
+                    } else {
+                        solver.argument(ctx, arg, p).is_some()
+                    })
             }) {
                 candidates.push((index, solver, sig));
             }
@@ -2223,18 +2249,29 @@ fn diamond_uncached(
             _ => None,
         };
         let (index, mut solver, sig) = candidates.swap_remove(maximal[0]);
-        let contextual = target.and_then(|target| {
+        let raw = anonymous && solver.unchecked;
+        let contextual = target.filter(|_| !raw).and_then(|target| {
             let mut attempt = solver.clone();
             attempt.compatible(&sig.result, target).ok()?;
             attempt.diamond_solution(ctx, args, &sig.params)
         });
         let values = contextual.or_else(|| solver.diamond_solution(ctx, args, &sig.params))?;
         return Some(Diamond {
-            ty: Solver::apply(&sig.result, &values),
+            ty: if raw {
+                sig.result.erased()
+            } else {
+                Solver::apply(&sig.result, &values)
+            },
             constructor: Some(DiamondConstructor {
                 index,
                 ambiguous,
                 varargs: expand,
+                unchecked_params: raw.then(|| {
+                    sig.params
+                        .iter()
+                        .map(|p| Solver::apply(p, &values))
+                        .collect()
+                }),
             }),
         });
     }
@@ -2315,6 +2352,7 @@ fn lifted_constructor(
             index: *index,
             ambiguous: None,
             varargs: false,
+            unchecked_params: None,
         })),
         [] if owner.flags & INTERFACE != 0 && args.is_empty() => Some(None),
         _ => {

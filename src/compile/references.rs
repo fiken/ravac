@@ -2621,6 +2621,12 @@ impl<'a> Context<'a, '_> {
             }
             return Err(reason);
         }
+        if self.pool.emitting
+            && expand
+            && let Some(Type::Array(element)) = method.params.last()
+        {
+            method.warn_varargs_array(self.classes, offset, offset, element);
+        }
         if result != Type::Void && !self.convertible(&method.result, &result, true)? {
             if !argument
                 && !self.probing_types
