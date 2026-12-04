@@ -525,6 +525,152 @@ impl<'a> Context<'a, '_> {
         Ok(true)
     }
 
+    pub(in crate::compile) fn check_erased_anonymous_arguments(
+        &mut self,
+        candidate: &Candidate<'a>,
+        params: &[Type],
+        args: &InvocationArgs,
+        super_site: Option<usize>,
+        enclosing: Option<&Type>,
+        expand: bool,
+    ) -> Result<bool> {
+        let erased = candidate
+            .parameters_for(args.values.len(), expand)?
+            .ok_or("invalid anonymous constructor arity")?;
+        let mut actual = Vec::with_capacity(args.values.len());
+        let mut mismatch = None;
+        for (i, (arg, param)) in args.values.iter().zip(params).enumerate() {
+            let target = self.type_probe(&mut Pool::default()).expr(arg).ok();
+            actual.push(target.unwrap_or_else(|| match arg {
+                Expr::Lambda(_) | Expr::MethodReference(..) | Expr::ArrayConstructor(..) => {
+                    Self::ground_target(param)
+                }
+                _ => param.clone(),
+            }));
+            if mismatch.is_none()
+                && let Some(why) = self.erased_callback_mismatch(arg, param, &erased[i])?
+            {
+                mismatch = Some((i, why));
+            }
+        }
+        if self.pool.emitting {
+            candidate.warn_unchecked_arguments(
+                self.classes,
+                &actual,
+                args.offset,
+                &args.positions,
+                |i| {
+                    params
+                        .get(i)
+                        .map(|p| (p, expand && i + 1 >= candidate.params.len()))
+                },
+            );
+            if expand && let Some(element) = params.last() {
+                candidate.warn_varargs_array(self.classes, args.offset, args.end, element);
+            }
+            if let Some(site) = super_site {
+                candidate.report_raw_call(self.classes, site);
+            }
+        }
+        let Some((i, why)) = mismatch else {
+            return Ok(true);
+        };
+        let (site, message) = if self.classes.compact_method_diagnostics {
+            self.classes.compressed_diagnostics.set(true);
+            (
+                args.positions[i],
+                format!("compiler.err.prob.found.req: {why}"),
+            )
+        } else {
+            let actual = self
+                .diagnostic_arguments(&args.values, Some(&actual))
+                .map(|a| argument_types(&mut TypePrinter::new(self.classes), &a))
+                .unwrap_or_default();
+            let enclosing = enclosing
+                .map(|t| format!("{},", TypePrinter::new(self.classes).print(t)))
+                .unwrap_or_default();
+            let owner =
+                TypePrinter::new(self.classes).print(&Type::Object(candidate.owner.name.clone()));
+            let formals = print_types(self.classes, &candidate.params);
+            let key = if expand && i + 1 >= candidate.params.len() {
+                "varargs.argument.mismatch"
+            } else {
+                "no.conforming.assignment.exists"
+            };
+            (
+                args.offset,
+                format!(
+                    "compiler.err.cant.apply.symbol: kindname.constructor, , {enclosing}{formals}, {enclosing}{actual}, kindname.class, compiler.misc.anonymous.class: {owner}, (compiler.misc.{key}: {why})"
+                ),
+            )
+        };
+        self.case_error(
+            site,
+            BodyError::AnonymousConstructor {
+                message,
+                after_super: super_site.unwrap_or(args.end) + 1,
+            },
+        )?;
+        Ok(false)
+    }
+
+    fn erased_callback_mismatch(
+        &self,
+        expr: &Expr,
+        original: &Type,
+        erased: &Type,
+    ) -> Result<Option<String>> {
+        match expr {
+            Expr::Conditional(_, yes, no, _) => {
+                for part in [yes, no] {
+                    if let Some(why) = self.erased_callback_mismatch(part, original, erased)? {
+                        return Ok(Some(format!(
+                            "(compiler.misc.incompatible.type.in.conditional: {why})"
+                        )));
+                    }
+                }
+                Ok(None)
+            }
+            Expr::Switch(switch) => {
+                for part in specificity::switch_results(switch) {
+                    if let Some(why) = self.erased_callback_mismatch(part, original, erased)? {
+                        return Ok(Some(format!(
+                            "(compiler.misc.incompatible.type.in.switch.expression: {why})"
+                        )));
+                    }
+                }
+                Ok(None)
+            }
+            Expr::Lambda(lambda) => {
+                if !lambda.params.is_empty()
+                    && self.functional_signature(original)?.1
+                        != self.functional_signature(erased)?.1
+                {
+                    return Ok(Some(
+                        "(compiler.misc.incompatible.arg.types.in.lambda)".into(),
+                    ));
+                }
+                self.plain_argument_mismatch(
+                    &Argument {
+                        expr: Some(expr),
+                        ty: None,
+                        display: None,
+                    },
+                    erased,
+                )
+            }
+            Expr::MethodReference(..) | Expr::ArrayConstructor(..) => self.plain_argument_mismatch(
+                &Argument {
+                    expr: Some(expr),
+                    ty: None,
+                    display: None,
+                },
+                erased,
+            ),
+            _ => Ok(None),
+        }
+    }
+
     pub(in crate::compile) fn report_inapplicable(
         &mut self,
         owner: &'a Class,

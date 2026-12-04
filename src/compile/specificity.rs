@@ -227,22 +227,35 @@ impl Context<'_, '_> {
 }
 
 pub(super) fn return_expressions<'a>(statements: &'a [Statement], out: &mut Vec<&'a Expr>) {
+    exit_expressions(statements, out, false);
+}
+
+pub(super) fn switch_results(switch: &Switch) -> Vec<&Expr> {
+    let mut out = vec![];
+    for arm in &switch.groups {
+        exit_expressions(&arm.body, &mut out, true);
+    }
+    out
+}
+
+fn exit_expressions<'a>(statements: &'a [Statement], out: &mut Vec<&'a Expr>, yields: bool) {
     for statement in statements {
         match &statement.kind {
-            Stmt::Return(Some(value)) => out.push(&value.expr),
+            Stmt::Return(Some(value)) if !yields => out.push(&value.expr),
+            Stmt::Yield { value, .. } if yields => out.push(&value.expr),
             Stmt::If(_, a, b) | Stmt::Finally(a, b, _) | Stmt::Loop(_, a, b, _) => {
-                return_expressions(a, out);
-                return_expressions(b, out);
+                exit_expressions(a, out, yields);
+                exit_expressions(b, out, yields);
             }
             Stmt::Try(body, catches) => {
-                return_expressions(body, out);
+                exit_expressions(body, out, yields);
                 for c in catches {
-                    return_expressions(&c.body, out);
+                    exit_expressions(&c.body, out, yields);
                 }
             }
             Stmt::Switch(s) => {
                 for arm in &s.groups {
-                    return_expressions(&arm.body, out);
+                    exit_expressions(&arm.body, out, yields);
                 }
             }
             Stmt::Block(body)
@@ -251,7 +264,7 @@ pub(super) fn return_expressions<'a>(statements: &'a [Statement], out: &mut Vec<
             | Stmt::Labeled(_, _, body)
             | Stmt::ForEach(_, _, body)
             | Stmt::DoWhile(body, _)
-            | Stmt::Resource(_, _, body, _) => return_expressions(body, out),
+            | Stmt::Resource(_, _, body, _) => exit_expressions(body, out, yields),
             _ => {}
         }
     }

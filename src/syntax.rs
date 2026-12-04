@@ -4247,7 +4247,7 @@ impl<'a> Parser<'a> {
                                 .push((param_site, DeclarationError::VarargsNotLast));
                         } else {
                             flags |= VARARGS;
-                            vararg_site = Some(param_site);
+                            vararg_site = first_parameter;
                         }
                     }
                     if !matches!(self.peek(), "," | ")")

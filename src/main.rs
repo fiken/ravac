@@ -1892,7 +1892,11 @@ fn compile_sources(
                 );
             }
             if reported_positions.insert((file, error.offset)) {
-                let entry = (file, error.offset, message);
+                let sort_offset = match error.kind {
+                    diagnostics::BodyError::AnonymousConstructor { after_super, .. } => after_super,
+                    _ => error.offset,
+                };
+                let entry = (file, sort_offset, message);
                 if matches!(error.kind, diagnostics::BodyError::InvalidCapture(..)) {
                     capture_errors.push(entry);
                 } else if error.requires_flow_analysis() {

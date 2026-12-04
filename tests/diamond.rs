@@ -504,3 +504,65 @@ class Outer<T> {
         assert_eq!(output.status.code(), Some(1));
     }
 }
+
+#[test]
+fn unchecked_anonymous_constructors_retarget_functional_arguments() {
+    let src = r#"import java.util.*;
+class D {
+    interface I<V> { Integer apply(V v); }
+    interface J<V> { int apply(V v); }
+    static class Box<A> {
+        <V> Box(I<V> f, List<A> a) {}
+        <V extends Number> Box(J<Integer> f, List<V> a) {}
+    }
+    static class Outer<T> {
+        class Inner<A> { <V> Inner(J<List<Integer>> j, List<V> a) {} }
+    }
+    static class Varargs<A> {
+        <V> Varargs(List<V> list, J<? super Integer>... operations) {}
+    }
+    interface Op extends J<Integer> {}
+    static class Bounded<A extends J<Integer>> {
+        <V> Bounded(A a, A b, List<V> list) {}
+    }
+    static int onlyInteger(Integer n) { return 1; }
+    void test(Outer<String> outer, int n) {
+        Box<Integer> a = new Box<>(D::onlyInteger, new ArrayList()) {};
+        Object c = outer.new Inner<>(x -> 1, new ArrayList()) {};
+        Object b = new Bounded<>((Op)D::onlyInteger, x -> 1, new ArrayList()) {};
+        Object d = new Box<>(switch(n) { default -> D::onlyInteger; }, new ArrayList()) {};
+        Object v = new Varargs<>(new ArrayList(), D::onlyInteger) {};
+    }
+}"#;
+    for flags in [vec![], vec!["-Xlint:unchecked"]] {
+        compare_diagnostics("anonymous-unchecked-callback", &[("D.java", src)], &flags);
+    }
+}
+
+#[test]
+fn unchecked_anonymous_constructors_erase_the_generic_superclass() {
+    let out = compare_program(
+        "anonymous-unchecked-parent",
+        r#"package demo;
+import java.util.*;
+public class Main<T> {
+    interface J<T> { int apply(T x); }
+    static class Box<A> { <V> Box(J<Integer> f, List<V> xs) { System.out.print(f.apply(2)); } }
+    class Inner<A> { <V> Inner(J<Integer> f, List<V> xs) { System.out.print(f.apply(3)); } }
+    static int integer(Integer n) { return n; }
+    static int object(Object o) { return 4; }
+    public static void main(String[] args) {
+        Main<String> o = new Main<>();
+        Object[] all = {
+            new Box<>(Main::object, new ArrayList()) {},
+            o.new Inner<>(Main::object, new ArrayList()) {},
+            new Box<Integer>(Main::integer, new ArrayList()) {},
+            new Box<>(Main::integer, new ArrayList<String>()),
+            new Box<>(Main::integer, new ArrayList())
+        };
+        for (Object b : all) System.out.println(b.getClass().getGenericSuperclass().getTypeName());
+    }
+}"#,
+    );
+    assert!(out.starts_with(b"44222demo.Main$Box\n"));
+}

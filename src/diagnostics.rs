@@ -806,6 +806,10 @@ pub enum BodyError {
     Exception(String),
     MethodDeclaration(String),
     Invocation(String),
+    AnonymousConstructor {
+        message: String,
+        after_super: usize,
+    },
     NonStaticMethod(String),
     Assignment(AssignmentError, String),
     TypeMismatch(Type, Type),
@@ -936,6 +940,7 @@ impl BodyError {
             BodyError::UnreachableStatement => return "compiler.err.unreachable.stmt".into(),
             BodyError::MethodDeclaration(message)
             | BodyError::Invocation(message)
+            | BodyError::AnonymousConstructor { message, .. }
             | BodyError::FlowException(message)
             | BodyError::Exception(message) => {
                 return message.clone();
