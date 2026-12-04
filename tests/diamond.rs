@@ -339,3 +339,115 @@ public class Main<T> {
 }"#,
     );
 }
+
+#[test]
+fn diamond_selects_the_constructor_before_using_the_target() {
+    compare_program(
+        "diamond-constructor-selection",
+        r#"package demo;
+        public class Main<U> {
+            class Box<T> {
+                Box(T value) { System.out.print("T"); }
+                Box(String value) { System.out.print("S"); }
+            }
+            static class Spread<T> {
+                Spread(T... values) { System.out.print("T"); }
+                Spread(String... values) { System.out.print("S"); }
+            }
+            static class Functions<T> {
+                Functions(java.util.function.Function<String,Integer> f) { System.out.print("boxed"); }
+                Functions(java.util.function.ToIntFunction<String> f) { System.out.print("int"); }
+            }
+            void run(Main<U> other) {
+                new Functions<>((String s) -> s.length());
+                Spread<Integer> spread = new Spread<>() {};
+                java.util.TreeSet<String> sorted = new java.util.TreeSet<>((l, r) -> l.compareTo(r));
+                sorted.add("a");
+                System.out.println(spread.getClass().getGenericSuperclass());
+                Box<? super Integer> a = new Box<>(null);
+                Box<String> b = other.new Box<>(null);
+                Box<? super Integer> c = new Box<>(null) {};
+                Box<Number> d = other.new Box<>(null) {};
+                System.out.println(c.getClass().getGenericSuperclass());
+                System.out.println(d.getClass().getGenericSuperclass());
+            }
+            public static void main(String[] args) {
+                Main<Long> m = new Main<>(); m.run(m);
+            }
+        }"#,
+    );
+}
+
+#[test]
+fn diamond_target_cannot_disambiguate_constructors() {
+    compare_diagnostics(
+        "diamond-constructor-ambiguity",
+        &[(
+            "Main.java",
+            r#"class Main<T> {
+            Main(T a, String b) {} Main(Integer a, Object b) {}
+            static Main<Integer> test() { return new Main<>(null, null); }
+            class Box<V> { Box(V v) {} Box(String s) {} }
+            Box<String> testSuper(Main<T> m) { return m.new Box<>(null) {}; }
+        }"#,
+        )],
+        &[],
+    );
+}
+
+#[test]
+fn diamond_overloads_from_a_binary_enclosing_class() {
+    use common::{Workspace, javap, jdk, ravac, success};
+    use std::fs;
+    let workspace = Workspace::new("diamond-binary-constructors");
+    let root = &workspace.0;
+    fs::write(
+        root.join("Outer.java"),
+        r#"package api;
+        public class Outer<T> {
+            public class Box<V> {
+                public Box(V v) { System.out.print("V"); }
+                protected Box(String s) { System.out.print("S"); }
+            }
+        }"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("Main.java"),
+        r#"package demo;
+        import api.Outer;
+        public class Main {
+            public static void main(String[] args) {
+                Outer<String> o = new Outer<>();
+                Outer<String>.Box<? super Integer> a = o.new Box<>(null);
+                Outer<String>.Box<? super Integer> b = o.new Box<>(null) {};
+                System.out.print(b.getClass().getGenericSuperclass());
+            }
+        }"#,
+    )
+    .unwrap();
+    let compile = |mut compiler: std::process::Command, out: &str| {
+        success(
+            jdk("javac")
+                .current_dir(root)
+                .args(["--release", "21", "-d", out, "Outer.java"]),
+        );
+        success(compiler.current_dir(root).args([
+            "--release",
+            "21",
+            "-cp",
+            out,
+            "-d",
+            out,
+            "Main.java",
+        ]));
+        let classes = root.join(out);
+        let signature: Vec<String> = javap(&classes, "demo.Main$1")
+            .lines()
+            .filter(|line| line.starts_with("Signature:") || line.starts_with("descriptor:"))
+            .map(str::to_owned)
+            .collect();
+        (common::execute(&classes).stdout, signature)
+    };
+    assert_eq!(compile(ravac(), "ours"), compile(jdk("javac"), "reference"));
+}

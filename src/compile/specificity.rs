@@ -162,7 +162,7 @@ impl Context<'_, '_> {
             || self.classes.is_subtype(&b, &a).unwrap_or(true)
     }
 
-    fn functional_preference(&self, left: &Type, right: &Type, arg: &Expr) -> bool {
+    pub(super) fn functional_preference(&self, left: &Type, right: &Type, arg: &Expr) -> bool {
         if let Expr::Conditional(_, yes, no, _) = arg {
             return self.functional_preference(left, right, yes)
                 && self.functional_preference(left, right, no);

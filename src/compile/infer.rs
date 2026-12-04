@@ -995,20 +995,32 @@ pub(super) fn more_specific(
     expand: bool,
 ) -> Option<bool> {
     let mut solver = Solver::new(classes);
-    let MethodType { mut params, .. } = solver.method_type(right.owner, receiver, right)?;
+    let MethodType { params, .. } = solver.method_type(right.owner, receiver, right)?;
     let left = left.get(generics::hidden_parameters(right.owner, right)..)?;
-    if expand {
-        calls::expand_varargs(&mut params, left.len())?;
-    } else if left.len() != params.len() {
-        return None;
-    }
-    for (i, b) in params.iter().enumerate() {
-        let a = left.get(i).or_else(|| left.last())?;
-        if solver.subtype(a, b).is_err() {
-            return Some(false);
+    solver.parameters_more_specific(left, params, expand, |_, _, _| false)
+}
+
+impl Solver<'_, '_, '_> {
+    fn parameters_more_specific(
+        &mut self,
+        left: &[Type],
+        mut params: Vec<Type>,
+        expand: bool,
+        preference: impl Fn(usize, &Type, &Type) -> bool,
+    ) -> Option<bool> {
+        if expand {
+            calls::expand_varargs(&mut params, left.len())?;
+        } else if left.len() != params.len() {
+            return None;
         }
+        for (i, b) in params.iter().enumerate() {
+            let a = left.get(i).or_else(|| left.last())?;
+            if !preference(i, a, b) && self.subtype(a, b).is_err() {
+                return Some(false);
+            }
+        }
+        Some(!self.unchecked && self.solve().is_some())
     }
-    Some(!solver.unchecked && solver.solve().is_some())
 }
 
 /// Invocation type inference for a generic method whose arguments all have
@@ -1953,29 +1965,41 @@ fn uncapture(t: &Type, arg: &Expr) -> Type {
     }
 }
 
-/// Infers the class type arguments of `new C<>(args)` (JLS 18.5.2 applied to the
-/// constructor viewed as a generic method returning `C<P1..Pn>`, per 15.9.3).
+#[derive(Clone)]
+pub(super) struct Diamond {
+    pub ty: Type,
+    pub constructor: Option<DiamondConstructor>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct DiamondConstructor {
+    pub index: usize,
+    pub ambiguous: Option<(usize, usize)>,
+}
+
 pub(super) fn diamond(
     ctx: &Context<'_, '_>,
     owner: &Class,
     enclosing: Option<&Type>,
     target: Option<&Type>,
     args: &[Expr],
-) -> Option<Type> {
-    let site = if args.is_empty() {
-        std::ptr::from_ref(args) as *const u8 as usize
-    } else {
-        args.as_ptr() as usize
-    };
+    anonymous: bool,
+) -> Option<Diamond> {
     if args.is_empty() {
-        return diamond_uncached(ctx, owner, enclosing, target, args);
+        return diamond_uncached(ctx, owner, enclosing, target, args, anonymous);
     }
-    ctx.memo(
-        site,
-        &format!("diamond {}", owner.name),
+    let key = ctx.memo_key(
+        args.as_ptr() as usize,
+        &format!("diamond {} {anonymous}", owner.name),
         &[enclosing, target],
-        || diamond_uncached(ctx, owner, enclosing, target, args),
-    )
+    );
+    let probes = ctx.probes.get_or_init(Default::default);
+    if let Some(cached) = probes.borrow().diamonds.get(&key) {
+        return cached.clone();
+    }
+    let result = diamond_uncached(ctx, owner, enclosing, target, args, anonymous);
+    probes.borrow_mut().diamonds.insert(key, result.clone());
+    result
 }
 
 fn diamond_uncached(
@@ -1984,7 +2008,8 @@ fn diamond_uncached(
     enclosing: Option<&Type>,
     target: Option<&Type>,
     args: &[Expr],
-) -> Option<Type> {
+    anonymous: bool,
+) -> Option<Diamond> {
     if owner.flags & INTERFACE != 0 && args.is_empty() {
         let mut solver = Solver::new(ctx.classes);
         let result = solver.constructor_type(owner, None, enclosing)?.result;
@@ -1992,64 +2017,133 @@ fn diamond_uncached(
             solver.compatible(&result, target).ok()?;
         }
         let values = solver.solve()?;
-        return Some(Solver::apply(&result, &values));
+        return Some(Diamond {
+            ty: Solver::apply(&result, &values),
+            constructor: None,
+        });
     }
-    for variable_arity in [false, true] {
-        let mut inferred: Option<Type> = None;
-        for ctor in owner.methods.iter().filter(|m| m.name == "<init>") {
+    let accessible = |ctor: &Method| {
+        anonymous && ctor.flags & PROTECTED != 0
+            || ctx
+                .classes
+                .member_accessible(ctx.class, owner, ctor.flags & !PROTECTED)
+                .unwrap_or(false)
+    };
+    for expand in [false, true] {
+        let mut candidates = vec![];
+        for (index, ctor) in owner
+            .methods
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| m.name == "<init>")
+        {
             let arity = ctor.params.len() - generics::hidden_parameters(owner, ctor);
-            if variable_arity {
-                if ctor.flags & VARARGS == 0 || args.len() + 1 < arity {
-                    continue;
-                }
-            } else if args.len() != arity {
+            let matches = if expand {
+                ctor.flags & VARARGS != 0 && args.len() + 1 >= arity
+            } else {
+                args.len() == arity
+            };
+            if !matches || !accessible(ctor) {
                 continue;
             }
             let mut solver = Solver::new(ctx.classes);
-            let MethodType {
-                mut params,
-                result: class_type,
-                ..
-            } = solver.constructor_type(owner, Some(ctor), enclosing)?;
-            if variable_arity {
-                let Type::Array(component) = params.pop()? else {
-                    return None;
-                };
-                params.resize(args.len(), *component);
+            let mut sig = solver.constructor_type(owner, Some(ctor), enclosing)?;
+            if expand {
+                calls::expand_varargs(&mut sig.params, args.len())?;
             }
-            if args
-                .iter()
-                .zip(&params)
-                .any(|(arg, param)| !poly(arg) && solver.argument(ctx, arg, param).is_none())
-            {
-                continue;
+            if args.iter().zip(&sig.params).all(|(arg, p)| {
+                (!matches!(arg, Expr::Null) || p.reference())
+                    && (poly(arg) || solver.argument(ctx, arg, p).is_some())
+            }) {
+                candidates.push((index, solver, sig));
             }
-            if let Some(target) = target {
+        }
+        if candidates.len() > 1 {
+            candidates.retain(|(_, solver, sig)| {
                 let mut attempt = solver.clone();
-                if attempt.compatible(&class_type, target).is_ok() {
-                    solver = attempt;
-                }
-            }
-            solver.reduce_deferred(ctx);
-            for (arg, param) in args.iter().zip(&params) {
-                if poly(arg) {
-                    solver.functional(ctx, arg, param)?;
-                }
-            }
-            let Some(values) = solver.solve() else {
-                continue;
+                attempt.diamond_solution(ctx, args, &sig.params).is_some()
+            });
+        }
+        if candidates.is_empty() {
+            continue;
+        }
+        if candidates.len() > 1 && !expand {
+            let strict = |sig: &MethodType| {
+                args.iter().zip(&sig.params).all(|(arg, p)| {
+                    poly(arg)
+                        || ctx
+                            .evidence(arg)
+                            .is_some_and(|a| a.reference() == p.reference())
+                })
             };
-            let result = Solver::apply(&class_type, &values);
-            if inferred.as_ref().is_some_and(|t| *t != result) {
-                return None;
+            if candidates.iter().any(|(_, _, sig)| strict(sig)) {
+                candidates.retain(|(_, _, sig)| strict(sig));
             }
-            inferred = Some(result);
         }
-        if inferred.is_some() {
-            return inferred;
-        }
+        let maximal = calls::maximally_specific(&candidates, |a, b| {
+            Ok(diamond_more_specific(
+                ctx,
+                owner,
+                enclosing,
+                &owner.methods[a.0],
+                &owner.methods[b.0],
+                args,
+                expand,
+            )
+            .unwrap_or(false))
+        })
+        .ok()?;
+        let ambiguous = match maximal.as_slice() {
+            [.., first, second] => Some((candidates[*first].0, candidates[*second].0)),
+            _ => None,
+        };
+        let (index, mut solver, sig) = candidates.swap_remove(maximal[0]);
+        let contextual = target.and_then(|target| {
+            let mut attempt = solver.clone();
+            attempt.compatible(&sig.result, target).ok()?;
+            attempt.diamond_solution(ctx, args, &sig.params)
+        });
+        let values = contextual.or_else(|| solver.diamond_solution(ctx, args, &sig.params))?;
+        return Some(Diamond {
+            ty: Solver::apply(&sig.result, &values),
+            constructor: Some(DiamondConstructor { index, ambiguous }),
+        });
     }
     None
+}
+
+fn diamond_more_specific(
+    ctx: &Context<'_, '_>,
+    owner: &Class,
+    enclosing: Option<&Type>,
+    left: &Method,
+    right: &Method,
+    args: &[Expr],
+    expand: bool,
+) -> Option<bool> {
+    let classes = ctx.classes;
+    let receiver = match enclosing {
+        Some(outer) => Type::Member(outer.clone().into(), owner.declaration_type().into()),
+        None => owner.declaration_type(),
+    };
+    let mut left = generics::member_parameters(classes, owner, &receiver, left)
+        .ok()?
+        .unwrap_or_else(|| {
+            left.params
+                .iter()
+                .skip(generics::hidden_parameters(owner, left))
+                .map(|(_, t)| t.clone())
+                .collect()
+        });
+    if expand {
+        calls::expand_varargs(&mut left, args.len())?;
+    }
+    let mut solver = Solver::new(classes);
+    let signature = solver.constructor_type(owner, Some(right), enclosing)?;
+    solver.parameters_more_specific(&left, signature.params, expand, |i, a, b| {
+        args.get(i)
+            .is_some_and(|arg| ctx.functional_preference(a, b, arg))
+    })
 }
 
 /// The constructors of `owner` that a diamond allocation with `arity` arguments
@@ -2070,6 +2164,21 @@ fn diamond_constructors(owner: &Class, arity: usize) -> Option<Vec<&Method>> {
 }
 
 impl<'e> Solver<'_, '_, 'e> {
+    fn diamond_solution(
+        &mut self,
+        ctx: &Context<'_, '_>,
+        args: &'e [Expr],
+        params: &[Type],
+    ) -> Option<Vec<Type>> {
+        self.reduce_deferred(ctx);
+        for (arg, param) in args.iter().zip(params) {
+            if poly(arg) {
+                self.functional(ctx, arg, param)?;
+            }
+        }
+        self.solve()
+    }
+
     /// Introduces inference variables for the type parameters of `owner` and of
     /// `ctor`, viewed as a generic method returning `owner<P1..Pn>` (JLS 15.9.3),
     /// and returns its parameter types and that class type.
@@ -2146,13 +2255,7 @@ impl<'e> Solver<'_, '_, 'e> {
 }
 
 impl Context<'_, '_> {
-    fn memo(
-        &self,
-        site: usize,
-        salt: &str,
-        types: &[Option<&Type>],
-        compute: impl FnOnce() -> Option<Type>,
-    ) -> Option<Type> {
+    fn memo_key(&self, site: usize, salt: &str, types: &[Option<&Type>]) -> (usize, u64) {
         use std::hash::{Hash, Hasher};
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         salt.hash(&mut hasher);
@@ -2162,7 +2265,16 @@ impl Context<'_, '_> {
             ty.hash(&mut hasher);
         }
         types.hash(&mut hasher);
-        let key = (site, hasher.finish());
+        (site, hasher.finish())
+    }
+    fn memo(
+        &self,
+        site: usize,
+        salt: &str,
+        types: &[Option<&Type>],
+        compute: impl FnOnce() -> Option<Type>,
+    ) -> Option<Type> {
+        let key = self.memo_key(site, salt, types);
         let probes = self.probes.get_or_init(Default::default);
         if let Some(cached) = probes.borrow().evidence.get(&key) {
             return cached.clone();

@@ -1,13 +1,5 @@
 use super::*;
 
-#[derive(Clone, Copy)]
-pub(super) struct Qualifier<'a> {
-    pub slot: usize,
-    pub ty: &'a Type,
-    pub site: usize,
-    pub invalid_enclosing: Option<&'a Type>,
-}
-
 pub(super) struct ScopedField<'a> {
     pub receiver: &'a Class,
     pub owner: &'a Class,
@@ -104,6 +96,16 @@ impl Anonymous {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct Qualifier<'q> {
+    pub slot: usize,
+    pub receiver: &'q Type,
+    pub site: usize,
+    pub invalid_enclosing: Option<&'q Type>,
+    pub parent: &'q Type,
+    pub constructor: Option<infer::DiamondConstructor>,
+}
+
 impl<'a> Context<'a, '_> {
     pub(super) fn capture_binding(&self, local: &str, ty: &Type, field_name: String) -> Capture {
         Capture {
@@ -187,29 +189,35 @@ impl<'a> Context<'a, '_> {
             Ok(())
         };
         let mut diamond_arguments = None;
-        let qualified_diamond = qualifier
-            .and(anon.generic_parent.get())
-            .filter(|_| anon.diamond);
+        let qualified_diamond = qualifier.filter(|_| anon.diamond).and_then(|q| {
+            matches!(q.parent, Type::Parameterized(..) | Type::Member(..))
+                .then_some(q.parent)
+                .or_else(|| anon.generic_parent.get())
+        });
+        let mut constructor = qualifier.and_then(|q| q.constructor);
         let mut inferred = if let Some(ty) = qualified_diamond {
             Some(match ty {
                 Type::Member(_, leaf) => (**leaf).clone(),
                 _ => ty.clone(),
             })
         } else if anon.diamond {
-            let wildcards = |t: &Type| {
-                matches!(t, Type::Parameterized(_, ts)
-                    if ts.iter().any(|t| matches!(t, Type::Wildcard | Type::Extends(_) | Type::Super(_))))
-            };
             let enclosing = anon.diamond_outer.as_deref();
-            let jls = if !class.interfaces.is_empty() || enclosing.is_some() {
-                infer::diamond(self, parent, enclosing, target, &args.values)
-            } else {
-                target
-                    .filter(|t| !args.values.is_empty() && wildcards(t))
-                    .and_then(|t| infer::diamond(self, parent, None, Some(t), &args.values))
-            };
+            let constructor_arguments = !args.values.is_empty()
+                || parent
+                    .methods
+                    .iter()
+                    .any(|m| m.name == "<init>" && m.flags & VARARGS != 0 && m.params.len() == 1);
+            let jls =
+                if !class.interfaces.is_empty() || enclosing.is_some() || constructor_arguments {
+                    infer::diamond(self, parent, enclosing, target, &args.values, true)
+                } else {
+                    None
+                };
             match jls {
-                Some(t) => Some(t),
+                Some(d) => {
+                    constructor = d.constructor;
+                    Some(d.ty)
+                }
                 None => target
                     .map(|t| generics::constructed_type(self.classes, parent, t))
                     .transpose()?,
@@ -262,6 +270,15 @@ impl<'a> Context<'a, '_> {
                 check_enclosing(self)?;
                 return Ok(Type::Object(binary.into()));
             };
+            if let Some(choice) = constructor {
+                self.select_diamond_constructor(
+                    parent,
+                    &mut candidates,
+                    choice,
+                    class.hierarchy_sites.as_ref().map(|s| s.declaration),
+                    args.offset,
+                )?;
+            }
             let outer = AllocationOuter::Anonymous {
                 enclosing: anon.has_outer.get(),
                 qualifier: qualifier.map(|q| q.slot),
@@ -275,7 +292,7 @@ impl<'a> Context<'a, '_> {
             if !self.probing_types {
                 let bridge = protected::constructor_bridge(class, parent, method, self.classes)?;
                 let super_init = anon.super_constructor.get_or_init(|| SuperConstructor {
-                    qualifier: qualifier.map(|q| q.ty.clone()),
+                    qualifier: qualifier.map(|q| q.receiver.clone()),
                     bridge,
                     descriptor: parent.binary_descriptor(method),
                     params: (**method)

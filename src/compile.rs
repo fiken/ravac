@@ -3935,12 +3935,22 @@ impl<'a, 'p> Context<'a, 'p> {
             }
         }
         let anonymous_diamond = diamond && anonymous.is_some();
-        let leaf = if diamond {
+        let (leaf, constructor) = if diamond {
             let target = match target {
                 Some(Type::Member(_, leaf)) => Some(leaf.as_ref()),
                 other => other,
             };
-            infer::diamond(self, inner, parent.as_ref(), target, &args.values)
+            let inferred = infer::diamond(
+                self,
+                inner,
+                parent.as_ref(),
+                target,
+                &args.values,
+                anonymous_diamond,
+            );
+            let constructor = inferred.as_ref().and_then(|d| d.constructor);
+            let leaf = inferred
+                .map(|d| d.ty)
                 .or_else(|| {
                     target
                         .filter(|t| {
@@ -3950,9 +3960,10 @@ impl<'a, 'p> Context<'a, 'p> {
                 })
                 .or_else(|| generics::diamond_context(self, inner, &Type::Wildcard, &args.values))
                 .or_else(|| generics::diamond_from_bounds(inner))
-                .unwrap_or(leaf)
+                .unwrap_or(leaf);
+            (leaf, constructor)
         } else {
-            leaf
+            (leaf, None)
         };
         let invalid_enclosing = parent
             .as_ref()
@@ -4037,13 +4048,15 @@ impl<'a, 'p> Context<'a, 'p> {
                 target,
                 Some(anonymous::Qualifier {
                     slot,
-                    ty: &receiver,
+                    receiver: &receiver,
+                    parent: &qualified,
+                    constructor,
                     site: *base_site,
                     invalid_enclosing: invalid_enclosing.as_ref(),
                 }),
             )?
         } else {
-            self.construct(&binary, args, false, expected, Some(slot))?
+            self.construct(&binary, args, false, expected, Some(slot), constructor)?
         };
         self.truncate_locals(scope);
         Ok(result)
@@ -4104,14 +4117,21 @@ impl<'a, 'p> Context<'a, 'p> {
             self.code.op(0x01, 1);
             return Ok(target.filter(|t| t.reference()).unwrap_or(owner).clone());
         }
+        let diamond = if args.diamond.is_some() {
+            let class = self.classes.get(&name)?;
+            let enclosing = match owner {
+                Type::Member(outer, _) => Some(outer.as_ref()),
+                _ => None,
+            };
+            let target = target.filter(|t| **t != Type::Wildcard && t.reference());
+            infer::diamond(self, class, enclosing, target, &args.values, false)
+        } else {
+            None
+        };
+        let constructor = diamond.as_ref().and_then(|d| d.constructor);
         let inferred;
         let expected = match owner {
             Type::Object(_) => {
-                let jls = target.and_then(|t| {
-                    let class = self.classes.get(&name).ok()?;
-                    let target = Some(t).filter(|t| **t != Type::Wildcard && t.reference());
-                    infer::diamond(self, class, None, target, &args.values)
-                });
                 let target = target.map(|t| match t {
                     Type::Member(..) => t,
                     Type::Parameterized(_, args) if args.iter().all(|arg| {
@@ -4120,7 +4140,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     Type::Parameterized(..) => t,
                     _ => &Type::Wildcard,
                 });
-                inferred = jls.or_else(|| {
+                inferred = diamond.map(|d| d.ty).or_else(|| {
                     generics::diamond_context(
                         self,
                         self.classes.get(&name).ok()?,
@@ -4131,9 +4151,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 inferred.as_ref().or(target)
             }
             Type::Member(outer, _) if args.diamond.is_some() => {
-                let class = self.classes.get(&name)?;
-                inferred = infer::diamond(self, class, Some(outer), target, &args.values)
-                    .map(|leaf| Type::Member(outer.clone(), Box::new(leaf)));
+                inferred = diamond.map(|d| Type::Member(outer.clone(), Box::new(d.ty)));
                 inferred
                     .as_ref()
                     .or_else(|| {
@@ -4154,7 +4172,7 @@ impl<'a, 'p> Context<'a, 'p> {
             self.instruction_annotations(&types.annotations)?;
         }
         self.instruction_annotations(annotations)?;
-        let constructed = self.construct(&name, args, false, expected, None)?;
+        let constructed = self.construct(&name, args, false, expected, None, constructor)?;
         if self.observe == Some(args.offset) {
             self.observed = Some(constructed.clone());
         }
@@ -4191,6 +4209,7 @@ impl<'a, 'p> Context<'a, 'p> {
         enum_constant: bool,
         target: Option<&Type>,
         outer_slot: Option<usize>,
+        constructor: Option<infer::DiamondConstructor>,
     ) -> Result<Type> {
         let owner = self.named_class(name)?;
         if owner.flags & 0x0600 != 0 || (owner.flags & ENUM != 0 && !enum_constant) {
@@ -4245,6 +4264,9 @@ impl<'a, 'p> Context<'a, 'p> {
             self.code.op(0x01, 1);
             return Ok(inferred.unwrap_or_else(|| Type::Object(name.into())));
         };
+        if let Some(choice) = constructor {
+            self.select_diamond_constructor(owner, &mut candidates, choice, None, args.offset)?;
+        }
         let Some((method, actual)) = self.allocation_arguments(
             &owner.name,
             owner,
@@ -4501,7 +4523,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 }
                 Ok(ty.clone())
             }
-            Expr::EnumNew(args) => self.construct(&self.class.name, args, true, None, None),
+            Expr::EnumNew(args) => self.construct(&self.class.name, args, true, None, None, None),
             Expr::Boolean(v) => {
                 self.code.integer(i32::from(*v), self.pool);
                 Ok(Type::Boolean)
