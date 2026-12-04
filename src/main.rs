@@ -1,3 +1,5 @@
+#[macro_use]
+mod console;
 mod annotation;
 mod arguments;
 mod class_names;
@@ -25,7 +27,17 @@ use std::{
 };
 use syntax::{Class, Result};
 
-const USAGE: &str = "usage: ravac [-g|-g:none|-g:lines,vars,source] [-Werror] [-nowarn] [-Xlint|-Xlint:all|-Xlint:none|-Xlint:category,...] [-Xmaxerrs number] [-Xmaxwarns number] [-Xlint:unchecked] [-Xlint:rawtypes] [-Xlint:serial] [-Xlint:overrides] [-Xlint:cast] [-Xlint:dep-ann] [-deprecation|-Xlint:deprecation] [-Xlint:removal] [-Xlint:-strictfp] [-parameters] [-encoding charset] [-processor names] [--processor-path path] [-proc:none|only|full] [-s directory] [-XDrawDiagnostics] [-d directory] [-cp classpath] [--source-path path | --module-source-path path] [-implicit:none|class] [-p|--module-path path] [--module-version version] [--add-modules modules] [--add-exports module/package=targets] [--add-reads module=modules] [--enable-preview] [--release 8..25 | [-source 8..25] [-target 8..25] [--system jdk-home]] Class.java [Other.java ...]";
+const USAGE: &str = "usage: ravac [-g|-g:none|-g:lines,vars,source]
+             [-Werror] [-nowarn] [-Xlint|-Xlint:all|-Xlint:none|-Xlint:category,...] [-Xmaxerrs number] [-Xmaxwarns number]
+             [-Xlint:unchecked] [-Xlint:rawtypes] [-Xlint:serial] [-Xlint:overrides] [-Xlint:cast]
+             [-Xlint:dep-ann] [-deprecation|-Xlint:deprecation] [-Xlint:removal] [-Xlint:-strictfp]
+             [-parameters] [-encoding charset] [-processor names] [--processor-path path]
+             [-proc:none|only|full] [-s directory] [-XDrawDiagnostics] [-d directory]
+             [-cp classpath] [--source-path path | --module-source-path path]
+             [-implicit:none|class] [-p|--module-path path] [--module-version version]
+             [--add-modules modules] [--add-exports module/package=targets] [--add-reads module=modules]
+             [--enable-preview] [--release 8..25 | [-source 8..25] [-target 8..25] [--system jdk-home]]
+             Class.java [Other.java ...]";
 
 fn map_source_files<T: Send>(
     count: usize,
@@ -61,12 +73,12 @@ fn map_source_files<T: Send>(
 }
 
 fn run() -> Result<ExitCode> {
-    let arguments = match arguments::read() {
+    let (arguments, vm) = match arguments::read() {
         Ok(args) => args,
         Err(code) => return Ok(code),
     };
     let mut args = arguments.iter();
-    let mut processing = processing::Processing::default();
+    let mut processing = processing::Processing::new(vm);
     let mut encoding_name = "UTF-8";
     let mut explicit_dest = false;
     let mut dest = PathBuf::from(".");
@@ -202,7 +214,7 @@ fn run() -> Result<ExitCode> {
                 .get_or_insert_with(Default::default)
                 .add(value)
             {
-                eprintln!(
+                diagnosticln!(
                     "error: {message}\nUsage: javac <options> <source files>\nuse --help for a list of possible options"
                 );
                 return Ok(ExitCode::from(2));
@@ -233,7 +245,7 @@ fn run() -> Result<ExitCode> {
                 "indy" => compile::ConcatMode::Indy,
                 "indyWithConstants" => compile::ConcatMode::IndyWithConstants,
                 _ => {
-                    eprintln!("error: unknown string concatenation mode: {mode}");
+                    diagnosticln!("error: unknown string concatenation mode: {mode}");
                     return Ok(ExitCode::from(2));
                 }
             });
@@ -254,7 +266,7 @@ fn run() -> Result<ExitCode> {
                 "always" => true,
                 "legacy" | "nonempty" => false,
                 _ => {
-                    eprintln!("error: invalid argument for -Xpkginfo option: {mode}");
+                    diagnosticln!("error: invalid argument for -Xpkginfo option: {mode}");
                     return Ok(ExitCode::from(2));
                 }
             };
@@ -290,14 +302,14 @@ fn run() -> Result<ExitCode> {
                 None => args.next().ok_or(USAGE)?.to_str().ok_or(USAGE)?,
             };
             if let Err(error) = versions.set(option, value) {
-                eprintln!("error: {error}");
+                diagnosticln!("error: {error}");
                 return Ok(ExitCode::from(2));
             }
         } else if arg == "--system" {
             explicit_system = true;
             platform = Some(PathBuf::from(args.next().ok_or(USAGE)?));
         } else if arg == "--help" || arg == "-h" {
-            println!("{USAGE}");
+            console::usage();
             return Ok(ExitCode::SUCCESS);
         } else if arg.to_str().is_some_and(|arg| lint.categories(arg)) {
             processing.options.push(arg);
@@ -329,7 +341,7 @@ fn run() -> Result<ExitCode> {
             match option {
                 "--module-version" => {
                     if !module::valid_version(value) {
-                        eprintln!("error: bad value for --module-version option: '{value}'");
+                        diagnosticln!("error: bad value for --module-version option: '{value}'");
                         return Ok(ExitCode::from(2));
                     }
                     module_version = Some(value.to_owned());
@@ -352,6 +364,12 @@ fn run() -> Result<ExitCode> {
         {
             // Som javac godtar ravac vilkårlige -XD-nøkler og skjulte feilsøkingsflagg.
             // Nøkler ravac ikke kjenner, har ingen virkning.
+        } else if arg.as_encoded_bytes().starts_with(b"-J") {
+            diagnosticln!(
+                "error: invalid flag: {}\nUsage: javac <options> <source files>\nuse --help for a list of possible options",
+                arg.to_string_lossy()
+            );
+            return Ok(ExitCode::from(2));
         } else if arg.to_string_lossy().starts_with('-') {
             return Err(format!(
                 "unsupported option '{}'\n{USAGE}",
@@ -366,17 +384,20 @@ fn run() -> Result<ExitCode> {
             .extend(&arguments[start..arguments.len() - args.len()]);
     }
     if inputs.is_empty() {
-        if !processing.plugins.is_empty() {
-            eprintln!("error: no source files");
-            return Ok(ExitCode::from(2));
-        }
-        return Err(USAGE.into());
+        let message = match (draw_diagnostics, processing.accepts_class_names()) {
+            (true, true) => "- compiler.err.no.source.files.classes",
+            (true, false) => "- compiler.err.no.source.files",
+            (false, true) => "error: no source files or class names",
+            (false, false) => "error: no source files",
+        };
+        diagnosticln!("{message}");
+        return Ok(ExitCode::from(2));
     }
     lint.analyzers = analyzers;
     let patches = match module_options.patch_paths() {
         Ok(patches) => patches,
         Err(error) => {
-            eprintln!("error: {error}");
+            diagnosticln!("error: {error}");
             return Ok(ExitCode::from(2));
         }
     };
@@ -397,7 +418,7 @@ fn run() -> Result<ExitCode> {
     );
     if resolved.is_err() || !processing.only() || !processing.plugins.is_empty() {
         for message in messages {
-            eprintln!("{message}");
+            diagnosticln!("{message}");
         }
     }
     let versions = match resolved {
@@ -408,11 +429,11 @@ fn run() -> Result<ExitCode> {
     if let Some(layout) = &module_options.module_source_path {
         if let Some(name) = layout.invalid_mapping() {
             if draw_diagnostics {
-                eprintln!(
+                diagnosticln!(
                     "- compiler.err.illegal.argument.for.option: --module-source-path, cannot set path for module {name}"
                 );
             } else {
-                eprintln!(
+                diagnosticln!(
                     "error: illegal argument for --module-source-path: cannot set path for module {name}"
                 );
             }
@@ -432,9 +453,9 @@ fn run() -> Result<ExitCode> {
         ] {
             if present {
                 if draw_diagnostics {
-                    eprintln!("- compiler.err.{key}");
+                    diagnosticln!("- compiler.err.{key}");
                 } else {
-                    eprintln!("error: {message}");
+                    diagnosticln!("error: {message}");
                 }
                 invalid = true;
             }
@@ -442,17 +463,19 @@ fn run() -> Result<ExitCode> {
     }
     if explicit_dest && dest.exists() && !dest.is_dir() {
         if draw_diagnostics {
-            eprintln!("- compiler.err.file.not.directory: {}", dest.display());
+            diagnosticln!("- compiler.err.file.not.directory: {}", dest.display());
         } else {
-            eprintln!("error: not a directory: {}", dest.display());
+            diagnosticln!("error: not a directory: {}", dest.display());
         }
         invalid = true;
     }
     if processing.conflicting_paths() {
         if draw_diagnostics {
-            eprintln!("- compiler.err.processorpath.no.processormodulepath");
+            diagnosticln!("- compiler.err.processorpath.no.processormodulepath");
         } else {
-            eprintln!("error: illegal combination of -processorpath and --processor-module-path");
+            diagnosticln!(
+                "error: illegal combination of -processorpath and --processor-module-path"
+            );
         }
         invalid = true;
     }
@@ -461,7 +484,7 @@ fn run() -> Result<ExitCode> {
     }
     let concat_mode = match (versions.target, concat_mode) {
         (8, Some(compile::ConcatMode::Indy | compile::ConcatMode::IndyWithConstants)) => {
-            eprintln!("error: invokedynamic string concatenation requires target 9 or later");
+            diagnosticln!("error: invokedynamic string concatenation requires target 9 or later");
             return Ok(ExitCode::from(2));
         }
         (8, _) => compile::ConcatMode::Inline,
@@ -479,7 +502,7 @@ fn run() -> Result<ExitCode> {
     inputs.retain(|path| !is_source(path) || known_paths.insert(source_identity(path)));
     if !processing.plugins.is_empty() {
         if let Some(file) = inputs.iter().find(|path| is_source(path) && !path.exists()) {
-            eprintln!(
+            diagnosticln!(
                 "error: file not found: {}\nUsage: javac <options> <source files>\nuse --help for a list of possible options",
                 file.display()
             );
@@ -492,9 +515,9 @@ fn run() -> Result<ExitCode> {
         let sources: std::collections::HashSet<_> = inputs.iter().collect();
         for _ in 0..sources.len().min(error_limit.0) {
             if draw_diagnostics {
-                eprintln!("- compiler.err.unsupported.encoding: {encoding_name}");
+                diagnosticln!("- compiler.err.unsupported.encoding: {encoding_name}");
             } else {
-                eprintln!("error: unsupported encoding: {encoding_name}");
+                diagnosticln!("error: unsupported encoding: {encoding_name}");
             }
         }
         lint.error_count = sources.len();
@@ -691,13 +714,13 @@ fn run() -> Result<ExitCode> {
     if !lint.quiet {
         for message in path_warnings.iter().chain(libraries.module_warnings()) {
             if option_warnings < lint.warning_limit.0 {
-                eprintln!("{}", lint.unpositioned(message, draw_diagnostics));
+                diagnosticln!("{}", lint.unpositioned(message, draw_diagnostics));
             }
             option_warnings += 1;
         }
     }
     if option_warnings != 0 && lint.werror {
-        eprintln!(
+        diagnosticln!(
             "{}",
             lint.unpositioned(lint::warnings_error(draw_diagnostics), draw_diagnostics)
         );
@@ -712,7 +735,7 @@ fn run() -> Result<ExitCode> {
         .is_some_and(|m| !m.unit.declaration.annotated)
     {
         for message in &graph_warnings {
-            eprintln!("{message}");
+            diagnosticln!("{message}");
         }
         option_warnings += graph_warnings.len();
     }
@@ -798,10 +821,10 @@ fn print_diagnostics(
         .chain(errors)
         .take(lint.error_limit.0)
     {
-        eprintln!("{message}");
+        diagnosticln!("{message}");
     }
     for (_, _, message) in warnings {
-        eprintln!("{message}");
+        diagnosticln!("{message}");
     }
     lint.error_count = diagnostics.len() + errors.len();
     ExitCode::FAILURE
@@ -2163,12 +2186,12 @@ fn compile_sources(
         lint.warning_count += warnings_seen;
         for message in errors {
             if lint.error_count < lint.error_limit.0 {
-                eprintln!("ravac: {message}");
+                diagnosticln!("ravac: {message}");
             }
             lint.error_count += 1;
         }
         for note in report.notes {
-            eprintln!("{}", lint.unpositioned(&note, draw_diagnostics));
+            diagnosticln!("{}", lint.unpositioned(&note, draw_diagnostics));
         }
         if lint.error_count != 0 {
             return Ok(ExitCode::FAILURE);
@@ -2214,23 +2237,23 @@ fn compile_sources(
         if let Some(report) = module_report.filter(|_| i == module_position) {
             report.print(lint);
         }
-        eprintln!("{message}");
+        diagnosticln!("{message}");
     }
     if let Some(report) = module_report.filter(|_| module_position == diagnostics.len()) {
         report.print(lint);
     }
     if has_located_errors {
         for message in &errors {
-            eprintln!("{message}");
+            diagnosticln!("{message}");
         }
     } else if !errors.is_empty() {
-        eprintln!("ravac: {}", errors.join("\n"));
+        diagnosticln!("ravac: {}", errors.join("\n"));
     }
     for note in report.notes {
-        eprintln!("{}", lint.unpositioned(&note, draw_diagnostics));
+        diagnosticln!("{}", lint.unpositioned(&note, draw_diagnostics));
     }
     if classes.compressed_diagnostics.get() {
-        eprintln!(
+        diagnosticln!(
             "{}",
             if draw_diagnostics {
                 "- compiler.note.compressed.diags"
@@ -2282,7 +2305,10 @@ fn compile_sources(
             } else {
                 classes.qualified_name(&class.name)
             };
-            eprint!("{}", output::dump_modifiers(kinds, &name, &files[index].1)?);
+            eprint!(
+                "{}",
+                console::text(&output::dump_modifiers(kinds, &name, &files[index].1)?)
+            );
         }
     }
     if let Some(module) = module.filter(|_| emit_descriptor) {
@@ -2372,7 +2398,7 @@ fn main() -> ExitCode {
     match run() {
         Ok(code) => code,
         Err(error) => {
-            eprintln!("ravac: {error}");
+            diagnosticln!("ravac: {error}");
             ExitCode::FAILURE
         }
     }

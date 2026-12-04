@@ -113,7 +113,7 @@ impl<'a> Encoding<'a> {
                         col + 1
                     }
                 });
-                eprintln!(
+                diagnosticln!(
                     "{}:{line}:{col}: compiler.err.illegal.char.for.encoding: {hex}, {}",
                     path.display(),
                     self.name
@@ -124,7 +124,7 @@ impl<'a> Encoding<'a> {
                     .encode_utf16()
                     .map(|c| if c == 9 { '\t' } else { ' ' })
                     .collect();
-                eprintln!(
+                diagnosticln!(
                     "{}:{line}: error: unmappable character (0x{hex}) for encoding {}\n{source}\n{caret}^",
                     path.display(),
                     self.name

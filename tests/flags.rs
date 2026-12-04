@@ -363,3 +363,66 @@ public class Provider implements Plugin {
     }
     assert!(!w.0.join("T.class").exists());
 }
+
+#[test]
+fn launcher_line_separator_applies_to_help_and_diagnostics() {
+    let workspace = Workspace::new("launcher-line-separator");
+    fs::write(workspace.0.join("T.java"), "class T { Missing value; }").unwrap();
+    fs::write(workspace.0.join("empty.args"), "").unwrap();
+    fs::write(
+        workspace.0.join("launcher.args"),
+        "-J-Dline.separator=other",
+    )
+    .unwrap();
+    for compiler in [common::ravac, || jdk("javac")] {
+        let run = |args: &[&str]| {
+            compiler()
+                .current_dir(&workspace.0)
+                .env_remove("JDK_JAVAC_OPTIONS")
+                .args(args)
+                .output()
+                .unwrap()
+        };
+        let help = run(&["--help"]);
+        let usage = run(&["-J-Xmx64m"]);
+        assert!(help.status.success());
+        assert_eq!(usage.status.code(), Some(2));
+        assert!(usage.stderr.is_empty());
+        assert_eq!(help.stdout, usage.stdout);
+        let standard = String::from_utf8(help.stdout).unwrap();
+        assert!(standard.lines().count() > 1);
+        for marker in ["@", "", "<br>"] {
+            let option = format!("-J-Dline.separator={marker}");
+            let usage = run(&["-J-Dline.separator=first", &option]);
+            assert_eq!(usage.status.code(), Some(2));
+            assert_eq!(
+                String::from_utf8(usage.stdout).unwrap(),
+                standard.replace(if cfg!(windows) { "\r\n" } else { "\n" }, marker)
+            );
+        }
+        let standard_error = String::from_utf8(run(&["T.java"]).stderr).unwrap();
+        assert_eq!(
+            String::from_utf8(run(&["-J-Dline.separator=@", "T.java"]).stderr).unwrap(),
+            standard_error.replace(if cfg!(windows) { "\r\n" } else { "\n" }, "@")
+        );
+    }
+
+    for args in [
+        vec!["-J-Dline.separator=@", "@empty.args"],
+        vec!["-J-Dline.separator=@", "@launcher.args"],
+        vec!["-g", "-J-Dline.separator=@"],
+        vec!["-XDrawDiagnostics", "-proc:only", "-J-Dline.separator=@"],
+        vec!["@missing", "-J-Dline.separator=@"],
+        vec!["-XDrawDiagnostics", "-J-Dline.separator=@", "T.java"],
+    ] {
+        let run = |mut command: Command| {
+            let out = command
+                .current_dir(&workspace.0)
+                .args(&args)
+                .output()
+                .unwrap();
+            (out.status.code(), out.stdout, out.stderr)
+        };
+        assert_eq!(run(common::ravac()), run(jdk("javac")), "{args:?}");
+    }
+}

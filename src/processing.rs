@@ -8,7 +8,7 @@ use std::process::{Command, ExitCode};
 pub(crate) struct Processing<'a> {
     pub options: Vec<&'a OsString>,
     pub plugins: Vec<&'a str>,
-    vm: Vec<&'a str>,
+    vm: Vec<OsString>,
     mode: Option<&'a str>,
     requested: bool,
     processor_path: bool,
@@ -17,6 +17,17 @@ pub(crate) struct Processing<'a> {
 }
 
 impl<'a> Processing<'a> {
+    pub fn new(vm: Vec<OsString>) -> Self {
+        Self {
+            vm,
+            ..Self::default()
+        }
+    }
+
+    pub fn accepts_class_names(&self) -> bool {
+        self.print || self.requested || matches!(self.mode, Some("-proc:only" | "-proc:full"))
+    }
+
     pub fn option(
         &mut self,
         arg: &'a OsString,
@@ -57,7 +68,6 @@ impl<'a> Processing<'a> {
                 self.requested = true;
                 self.options.push(arg);
             }
-            s if s.starts_with("-J") && s.len() > 2 => self.vm.push(&s[2..]),
             _ => return Ok(false),
         }
         Ok(true)
@@ -106,7 +116,7 @@ impl<'a> Processing<'a> {
             fs::read_to_string(scratch.0.join("plugin-errors")).map_err(|e| e.to_string())?;
         for error in errors.split_terminator('\0') {
             if lint.error_count < lint.error_limit.0 {
-                eprintln!("{error}");
+                diagnosticln!("{error}");
             }
             lint.error_count += 1;
         }

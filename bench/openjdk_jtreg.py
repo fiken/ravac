@@ -32,14 +32,8 @@ def compiler(home, ravac, log, arguments):
         dest = Path(arguments[arguments.index("-d") + 1]).resolve()
         if dest.parent == infrastructure:
             return subprocess.run([Path(home) / "bin/javac", *original]).returncode
-    uses_jvm = any(a in ("-processor", "-processorpath", "--processor-path", "--processor-module-path",
-                         "-proc:only", "-proc:full")
-                   or a.startswith(("--processor-path=", "--processor-module-path=", "-Xplugin:"))
-                   for a in arguments)
-    translated = [arg for arg in arguments if uses_jvm or not arg.startswith("-J")]
-
-    record(log, event="start", test=test, args=translated)
-    result = subprocess.run([ravac, *translated], env={**os.environ, "JAVA_HOME": str(home)}, stderr=subprocess.PIPE)
+    record(log, event="start", test=test, args=arguments)
+    result = subprocess.run([ravac, *arguments], env={**os.environ, "JAVA_HOME": str(home)}, stderr=subprocess.PIPE)
     sys.stderr.buffer.write(result.stderr)
     diagnostic = result.stderr.decode(errors="replace")
     status = result.returncode
