@@ -505,7 +505,6 @@ pub struct LocalParents {
 }
 
 pub struct Classes<'a> {
-    pub method_indices: FrozenMap<String, Box<crate::compile::MethodIndex>>,
     pub diagnostic_sources: HashMap<&'a str, &'a crate::syntax::unicode::Translated>,
     pub recover_missing: bool,
     pub reported_pattern_features: std::cell::Cell<u8>,
@@ -538,7 +537,6 @@ impl<'a> Classes<'a> {
     pub fn new(libraries: &'a Libraries) -> Self {
         Self {
             libraries,
-            method_indices: FrozenMap::new(),
             diagnostic_sources: Default::default(),
             recover_missing: false,
             reported_pattern_features: Default::default(),
@@ -747,7 +745,6 @@ impl<'a> Classes<'a> {
             h.class.take();
         }
         self.local_parents = FrozenMap::new();
-        self.method_indices = FrozenMap::new();
         self.source = source;
         Ok(self)
     }
