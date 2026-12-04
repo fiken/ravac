@@ -42,18 +42,15 @@ impl Context<'_, '_> {
     }
     fn exception_error(
         &mut self,
-        offset: Option<usize>,
-        diagnostic: String,
+        offset: usize,
+        kind: BodyError,
         description: impl FnOnce() -> String,
     ) -> Result<()> {
         if self.probing_types {
             return Ok(());
         }
-        if let (Some(errors), Some(offset)) = (&mut self.diagnostics, offset) {
-            errors.push(BodyDiagnostic {
-                offset,
-                kind: BodyError::Exception(diagnostic),
-            });
+        if let Some(errors) = &mut self.diagnostics {
+            errors.push(BodyDiagnostic { offset, kind });
             Ok(())
         } else {
             Err(description())
@@ -95,13 +92,29 @@ impl Context<'_, '_> {
         let outer = self.catches.len();
         let mut invalid = false;
         let mut common_types = vec![];
+        let mut rejected = vec![];
         for catch in catches {
             let group = self.catches.len();
-            let mut common = catch.alternatives[0].name.as_str();
+            let first_diagnostic = self.diagnostic_count();
+            let mut common = None;
             for alternative in &catch.alternatives {
                 let exception = &alternative.name;
-                if !self.classes.is_subtype(exception, "java/lang/Throwable")? {
-                    return Err(format!("{exception} is not throwable"));
+                let missing =
+                    self.classes.recover_missing && self.classes.find(exception)?.is_none();
+                if missing || !self.classes.is_subtype(exception, "java/lang/Throwable")? {
+                    if !missing {
+                        self.exception_error(
+                            alternative.offset,
+                            BodyError::TypeMismatch(
+                                Type::Object(exception.clone()),
+                                Type::Object("java/lang/Throwable".into()),
+                            ),
+                            || format!("{exception} is not throwable"),
+                        )?;
+                    }
+                    invalid = true;
+                    rejected.push(alternative.offset);
+                    continue;
                 }
                 for index in outer..self.catches.len() {
                     let previous = &self.catches[index];
@@ -117,9 +130,11 @@ impl Context<'_, '_> {
                             self.classes.qualified_name(small),
                             self.classes.qualified_name(large)
                         );
-                        self.exception_error(Some(alternative.offset), msg, || {
-                            format!("overlapping catch types for {exception}")
-                        })?;
+                        self.exception_error(
+                            alternative.offset,
+                            BodyError::Exception(msg),
+                            || format!("overlapping catch types for {exception}"),
+                        )?;
                         invalid = true;
                         break;
                     } else if sub {
@@ -136,17 +151,23 @@ impl Context<'_, '_> {
                         break;
                     }
                 }
-                while !self.classes.is_subtype(exception, common)? {
-                    common = self
+                let mut parent = common.unwrap_or(exception.as_str());
+                while !self.classes.is_subtype(exception, parent)? {
+                    parent = self
                         .classes
-                        .get(common)?
+                        .get(parent)?
                         .parent
                         .as_deref()
                         .ok_or("invalid exception hierarchy")?;
                 }
+                common = Some(parent);
                 self.catches.push(exception.clone());
             }
-            common_types.push(common.to_owned());
+            let diagnostics = self
+                .diagnostics
+                .as_mut()
+                .map(|d| d.split_off(first_diagnostic));
+            common_types.push((common, diagnostics));
         }
         let before = self.conditional;
         let initial = self.finals.clone();
@@ -169,12 +190,22 @@ impl Context<'_, '_> {
         let mut joined = normal.then(|| self.finals.clone());
         self.conditional = true;
         let outer_events = self.thrown.replace(vec![]);
-        for (i, (catch, common)) in catches.iter().zip(common_types).enumerate() {
+        for (i, (catch, (common, pending))) in catches.iter().zip(common_types).enumerate() {
+            if let (Some(errors), Some(pending)) = (&mut self.diagnostics, pending) {
+                errors.extend(pending);
+            }
             self.finals = initial.clone();
             self.finals.possible.extend(writes.possible.iter().cloned());
             self.finals
                 .local_writes
                 .extend(writes.local_writes.iter().cloned());
+            let valid = || {
+                catch
+                    .alternatives
+                    .iter()
+                    .filter(|a| !rejected.contains(&a.offset))
+            };
+            let frame_type = common.unwrap_or("java/lang/Throwable");
             self.code.annotate_catch(
                 &catch.alternatives,
                 self.pool,
@@ -182,27 +213,22 @@ impl Context<'_, '_> {
                 self.classes,
             )?;
             self.code.handlers(
-                catch
-                    .alternatives
-                    .iter()
-                    .map(|alternative| (start, end, alternative.name.as_str())),
-                &common,
+                valid().map(|alternative| (start, end, alternative.name.as_str())),
+                frame_type,
                 self.locals.iter().map(|(_, t)| t.clone()).collect(),
             );
-            let alternatives: Vec<_> = catch
-                .alternatives
-                .iter()
-                .map(|a| Type::Object(a.name.clone()))
-                .collect();
-            let ty = match &alternatives[..] {
-                [_, _, ..] => generics::common_reference_type(self.classes, &alternatives)
-                    .filter(|t| t.erased() == Type::Object(common.clone())),
-                _ => None,
-            }
-            .unwrap_or(Type::Object(common));
+            let alternatives: Vec<_> = valid().map(|a| Type::Object(a.name.clone())).collect();
+            let ty = match alternatives.as_slice() {
+                [] if catch.alternatives.len() > 1 => Type::Null,
+                [] => Type::Object(catch.alternatives[0].name.clone()),
+                [single] => single.clone(),
+                _ => generics::common_reference_type(self.classes, &alternatives)
+                    .filter(|t| t.erased().declared_name() == common)
+                    .unwrap_or_else(|| Type::Object(frame_type.into())),
+            };
             let slot = self.declare_validated_at(&catch.name, &ty, Some(catch.name_offset))?;
             let mut caught = vec![];
-            for alternative in &catch.alternatives {
+            for alternative in valid() {
                 let name = &alternative.name;
                 let mut matched = vec![];
                 let start = caught.len();

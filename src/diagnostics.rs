@@ -768,6 +768,7 @@ pub enum BodyError {
     InitializerReference(InitializerReference),
     Operator(&'static str, Vec<Type>),
     VoidNotAllowed,
+    NullDereference,
     /// Superklassen er en indre klasse uten omsluttende instans (javacs `encl.class.required`).
     EnclosingInstanceRequired(String),
     /// `this`, `super` eller et medlem brukt før superkonstruktøren er kalt (`cant.ref.before.ctor.called`).
@@ -816,6 +817,7 @@ impl BodyError {
                     _ => unreachable!(),
                 }
             }
+            Self::NullDereference => "<nulltype> cannot be dereferenced".into(),
             Self::VoidNotAllowed => "'void' type not allowed here".into(),
             Self::BeforeConstructor(name) => {
                 format!("cannot reference {name} before supertype constructor has been called")
@@ -857,6 +859,9 @@ impl BodyError {
                 return "compiler.err.prob.found.req: (compiler.misc.stat.expr.expected)".into();
             }
             BodyError::EnumStaticReference => return "compiler.err.illegal.enum.static.ref".into(),
+            BodyError::NullDereference => {
+                return "compiler.err.cant.deref: compiler.misc.type.null".into();
+            }
             BodyError::VoidNotAllowed => return "compiler.err.void.not.allowed.here".into(),
             BodyError::BeforeConstructor(name) => {
                 return format!("compiler.err.cant.ref.before.ctor.called: {name}");

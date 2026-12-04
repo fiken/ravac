@@ -2292,6 +2292,13 @@ impl<'a, 'p> Context<'a, 'p> {
                     if self.discard_failed_value(base, &ty) {
                         return Ok(Member::Missing);
                     }
+                    if ty == Type::Null
+                        && let Some(offset) = offset
+                    {
+                        self.case_error(offset, BodyError::NullDereference)?;
+                        self.code.op(0x57, -1);
+                        return Ok(Member::Missing);
+                    }
                     if let Some(offset) = offset
                         && let Some(location) = self.inaccessible_site(&ty, name)?
                     {
@@ -2881,6 +2888,23 @@ impl<'a, 'p> Context<'a, 'p> {
                     let ty = self.invocation_expr(expr, CallContext::Standalone)?;
                     if self.discard_failed_value(expr, &ty) {
                         return Ok(self.failed_call_value(context, &Type::Null, site, None));
+                    }
+                    if ty == Type::Null
+                        && let Some(site) = site
+                    {
+                        self.unresolved_call_receiver(
+                            BodyDiagnostic {
+                                offset: site.selector,
+                                kind: BodyError::NullDereference,
+                            },
+                            args,
+                        )?;
+                        return Ok(self.failed_call_value(
+                            context,
+                            &Type::Null,
+                            Some(site),
+                            Some(true),
+                        ));
                     }
                     let ty = generics::capture_conversion(self.classes, ty, expr);
                     let owner = if matches!(ty, Type::Array(_)) {
