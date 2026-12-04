@@ -5938,6 +5938,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 let field = &self.class.fields[*index];
                 let name = &field.name;
                 if field.constant.get().is_some() {
+                    self.record_constant_classes(&expr.expr, true)?;
                     if self.classes.lint_cast || self.classes.warn_forward_reference {
                         self.initializing_field = Some(field);
                         self.constant(&expr.expr)?;

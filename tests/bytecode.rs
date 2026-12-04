@@ -278,3 +278,79 @@ public class Main {
         &["cast", "both"],
     );
 }
+
+#[test]
+fn folded_constants_retain_their_qualifying_classes() {
+    let w = Workspace::new("folded-constant-classes");
+    let dir = w.0.join("p");
+    fs::create_dir(&dir).unwrap();
+    fs::write(dir.join("Parent.java"), "package p; public class Parent { public static final int N = 4; public static final String S = \"ok\"; public static final boolean B = false; }").unwrap();
+    let mut library = jdk("javac");
+    library
+        .current_dir(&w.0)
+        .args(["--release", "21", "-d", "lib", "p/Parent.java"]);
+    for name in [
+        "Qualified",
+        "Imported",
+        "Discarded",
+        "Selected",
+        "Condition",
+        "PrunedCondition",
+        "PrunedImport",
+        "Right",
+    ] {
+        let file = dir.join(format!("{name}.java"));
+        fs::write(
+            &file,
+            format!("package p; public class {name} extends Parent {{}}"),
+        )
+        .unwrap();
+        library.arg(file);
+    }
+    success(&mut library);
+    fs::write(
+        w.0.join("Main.java"),
+        "package demo; import static p.Imported.N; import static p.PrunedImport.B; public class Main {
+        static final int VALUE = (int)(N + p.Qualified.N);
+        static final boolean IMPORTED = B || p.Selected.B;
+        static final boolean FLAG = (p.PrunedCondition.B ? p.Discarded.B : !p.Discarded.B) && p.Right.B;
+        static final String TEXT = p.Condition.B ? p.Discarded.S : (p.Selected.S + \"!\");
+        public static void main(String[] args) { System.out.print(TEXT + VALUE); }
+    }",
+    )
+    .unwrap();
+    for (mut compiler, out) in [(jdk("javac"), "reference"), (ravac(), "ours")] {
+        success(compiler.current_dir(&w.0).args([
+            "--release",
+            "21",
+            "-cp",
+            "lib",
+            "-d",
+            out,
+            "Main.java",
+        ]));
+        let classes = w.0.join(out);
+        assert_eq!(execute(&classes).stdout, b"ok!8");
+        let dump = success(jdk("javap").arg("-v").arg(classes.join("demo/Main.class")));
+        let dump = String::from_utf8(dump.stdout).unwrap();
+        let mut owners: Vec<_> = dump
+            .lines()
+            .filter(|l| l.contains("= Class "))
+            .filter_map(|l| l.split_once("// p/").map(|(_, name)| name.trim()))
+            .collect();
+        owners.sort_unstable();
+        assert_eq!(
+            owners,
+            [
+                "Condition",
+                "Imported",
+                "PrunedCondition",
+                "PrunedImport",
+                "Qualified",
+                "Right",
+                "Selected"
+            ],
+            "{out}"
+        );
+    }
+}
