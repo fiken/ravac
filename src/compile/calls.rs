@@ -292,7 +292,7 @@ impl<'a> Candidate<'a> {
 
     /// Whether the type of parameter `index` mentions the method's own type
     /// parameters, so that only the invocation's inference determines it.
-    fn inferred_parameter(&self, index: usize) -> bool {
+    pub(super) fn inferred_parameter(&self, index: usize) -> bool {
         let Some(signature) = self
             .binary_signature
             .as_deref()
@@ -1137,6 +1137,72 @@ impl<'a> Context<'a, '_> {
                             })
                     });
                 }
+                // javac velger ikke mål for en referanse til et ukjent navn når målet er usikkert,
+                // og melder den uten argumenttyper. Konstruktørfeil meldes alltid slik.
+                if (targets.len() > 1
+                    || methods.iter().any(|m| m.inferred_parameter(index))
+                    || matches!(arg, Expr::MethodReference(_, name, _) if name == "<init>"))
+                    && !targets.is_empty()
+                    && self.diagnostics.is_some()
+                    && !self.probing_types
+                    && let Expr::MethodReference(base, name, site) = arg
+                    && let Some(message) = self.erroneous_reference(base, name)
+                {
+                    self.case_error(*site, BodyError::Invocation(message))?;
+                    self.code.op(0x01, 1);
+                    actual.push(targets[0].clone());
+                    code.push(std::mem::take(&mut self.code));
+                    continue;
+                }
+                // En ueksakt referanse avgjør ikke anvendelighet (JLS 15.12.2.2), og gjør ingen
+                // funksjonstype mer spesifikk enn en annen (JLS 15.12.2.5).
+                if targets.len() > 1
+                    && args.len() == 1
+                    && let Expr::MethodReference(base, name, _) = arg
+                    && self.inexact_reference(base, name)
+                {
+                    let potential: Vec<&Type> = targets
+                        .iter()
+                        .copied()
+                        .filter(|t| self.potentially_compatible(base, name, t))
+                        .collect();
+                    // Variabel aritet prøves først når ingen fast aritet passer.
+                    let fixed: Vec<&Type> = potential
+                        .iter()
+                        .copied()
+                        .filter(|t| {
+                            methods.iter().any(|m| {
+                                m.params.get(index) == Some(*t)
+                                    && (m.flags & VARARGS == 0 || index + 1 < m.params.len())
+                            })
+                        })
+                        .collect();
+                    let potential = if fixed.is_empty() { potential } else { fixed };
+                    let mut maximal = vec![];
+                    for &target in &potential {
+                        let mut beaten = false;
+                        for &other in &potential {
+                            if other != target {
+                                beaten |= assignable(self.classes, other, target)?;
+                            }
+                        }
+                        if !beaten {
+                            maximal.push(target);
+                        }
+                    }
+                    if let [.., previous, last] = maximal.as_slice() {
+                        let method = |t: &Type| {
+                            methods
+                                .iter()
+                                .find(|m| m.functional_parameter(index) == Some(t))
+                                .unwrap()
+                        };
+                        self.ambiguous_call(offset, method(previous), method(last))?;
+                        targets = vec![*previous];
+                    } else if !maximal.is_empty() {
+                        targets = maximal;
+                    }
+                }
                 if targets.len() > 1 {
                     targets.retain(|ty| {
                         let check = || {
@@ -1178,6 +1244,8 @@ impl<'a> Context<'a, '_> {
                 };
                 if let Expr::MethodReference(base, name, site) = arg {
                     self.method_reference(base, name, param, *site, true)?;
+                } else if let Expr::ArrayConstructor(array, _) = arg {
+                    self.array_constructor(array, param)?;
                 } else {
                     self.checked_expr(arg, param)?;
                 }

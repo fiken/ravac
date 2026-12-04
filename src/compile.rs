@@ -1043,6 +1043,8 @@ struct Context<'a, 'p> {
     probing_types: bool,
     /// javacs posisjoner for argumentene i kallene som løses, innerst sist.
     argument_positions: Vec<std::rc::Rc<[usize]>>,
+    /// `(` i kallet som løses, der javac melder feil som først oppdages ved sjekken etter valget.
+    call_parens: Vec<Option<usize>>,
     missing_return_fields: Vec<(String, Option<usize>)>,
     next_loop: usize,
     final_write_sites: Vec<FinalWriteSite>,
@@ -1114,6 +1116,7 @@ impl<'a, 'p> Context<'a, 'p> {
             local_constants: HashMap::new(),
             probing_types: false,
             argument_positions: vec![],
+            call_parens: vec![],
             missing_return_fields: vec![],
             next_loop: 0,
             final_write_sites: vec![],
@@ -1424,7 +1427,7 @@ impl<'a, 'p> Context<'a, 'p> {
                         let mut source_types = Vec::new();
                         let args = if args.iter().any(Expr::branches) {
                             let Some(params) =
-                                self.with_argument_positions(positions.clone(), |this| {
+                                self.with_argument_positions((positions.clone(), None), |this| {
                                     this.branch_parameters(
                                         owner,
                                         Some(&receiver),
@@ -1448,16 +1451,17 @@ impl<'a, 'p> Context<'a, 'p> {
                         } else if owner.outer_instance().is_some() {
                             self.load_enclosing_instance(owner)?;
                         }
-                        let Some(call) = self.with_argument_positions(positions, |this| {
-                            this.select(
-                                owner,
-                                Some(&receiver),
-                                &mut candidates,
-                                args,
-                                CallContext::Infer,
-                                constructor_site.or(access_site),
-                            )
-                        })?
+                        let Some(call) =
+                            self.with_argument_positions((positions, None), |this| {
+                                this.select(
+                                    owner,
+                                    Some(&receiver),
+                                    &mut candidates,
+                                    args,
+                                    CallContext::Infer,
+                                    constructor_site.or(access_site),
+                                )
+                            })?
                         else {
                             return Ok(None);
                         };
@@ -1836,7 +1840,31 @@ impl<'a, 'p> Context<'a, 'p> {
                 ConditionalContext::Assignment(ty),
             ),
             Expr::Lambda(lambda) => self.lambda(lambda, ty).map(|_| ty.clone()),
-            Expr::ArrayConstructor(array, _) => {
+            Expr::ArrayConstructor(array, offset) => {
+                if self.diagnostics.is_some()
+                    && !self.probing_types
+                    && let Ok((_, params, result)) = self.functional_signature(ty)
+                {
+                    let reason = match self.array_constructor_mismatch(&params)? {
+                        Some(reason) => Some(reason),
+                        None if result != Type::Void
+                            && !self.convertible(array, &result, true)? =>
+                        {
+                            self.conversion_reason(array, &result)?.map(|why| {
+                                format!("(compiler.misc.incompatible.ret.type.in.mref: {why})")
+                            })
+                        }
+                        None => None,
+                    };
+                    if let Some(reason) = reason {
+                        self.case_error(
+                            *offset,
+                            BodyError::Invocation(format!("compiler.err.prob.found.req: {reason}")),
+                        )?;
+                        self.code.op(0x01, 1);
+                        return Ok(ty.clone());
+                    }
+                }
                 self.array_constructor(array, ty).map(|_| ty.clone())
             }
             Expr::MethodReference(base, name, offset) => self
@@ -2676,20 +2704,22 @@ impl<'a, 'p> Context<'a, 'p> {
             let source = self.class.source.as_ref()?;
             source.call_arguments.get(&s.arguments).cloned()
         });
-        self.with_argument_positions(positions, |this| {
+        self.with_argument_positions((positions, site.map(|s| s.arguments)), |this| {
             this.resolve_target_call(receiver, name, args, types, site, context)
         })
     }
     /// Gjør argumentposisjonene kjent for diagnoser mens et kall løses.
     fn with_argument_positions<T>(
         &mut self,
-        positions: Option<std::rc::Rc<[usize]>>,
+        (positions, paren): (Option<std::rc::Rc<[usize]>>, Option<usize>),
         resolve: impl FnOnce(&mut Self) -> T,
     ) -> T {
         self.argument_positions
             .push(positions.unwrap_or_else(|| [].into()));
+        self.call_parens.push(paren);
         let result = resolve(self);
         self.argument_positions.pop();
+        self.call_parens.pop();
         result
     }
     fn resolve_target_call(
@@ -3198,7 +3228,7 @@ impl<'a, 'p> Context<'a, 'p> {
         outer: AllocationOuter,
     ) -> Result<Option<(&'m calls::Candidate<'a>, Vec<Type>)>> {
         let positions = Some(allocation_args.positions.clone());
-        self.with_argument_positions(positions, |this| {
+        self.with_argument_positions((positions, None), |this| {
             this.resolve_allocation_arguments(
                 binary,
                 owner,

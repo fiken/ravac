@@ -11,6 +11,9 @@ struct Argument<'e> {
 struct Inapplicable {
     reason: String,
     arity: bool,
+    /// Kandidaten passer strukturelt, men en ueksakt metodereferanse feiler først ved sjekken
+    /// etter valget.
+    deferred: bool,
     /// Argumentet og årsaken når javacs `-Xdiags:compact` kan skrive feilen om til
     /// `prob.found.req` ved argumentet.
     mismatch: Option<(MismatchSite, String)>,
@@ -21,6 +24,7 @@ impl From<String> for Inapplicable {
         Self {
             reason,
             arity: false,
+            deferred: false,
             mismatch: None,
         }
     }
@@ -33,6 +37,8 @@ enum MismatchSite {
     Argument(usize),
     Branch(usize),
     Call,
+    /// `(` i kallet.
+    Parens,
 }
 
 /// En feil ved et kall, eventuelt flyttet til et argument.
@@ -110,6 +116,29 @@ impl Context<'_, '_> {
                 })
             })
             .collect()
+    }
+
+    /// Hvorfor `T[]::new` ikke tar parametrene til funksjonstypen; javac ser den som en
+    /// konstruktør med én `int`.
+    pub(in crate::compile) fn array_constructor_mismatch(
+        &self,
+        params: &[Type],
+    ) -> Result<Option<String>> {
+        let why = match params {
+            [param] => match self.conversion_reason(param, &Type::Int)? {
+                Some(why) => format!("(compiler.misc.no.conforming.assignment.exists: {why})"),
+                None => return Ok(None),
+            },
+            _ => "(compiler.misc.arg.length.mismatch)".into(),
+        };
+        let actual = if params.is_empty() {
+            "compiler.misc.no.args".into()
+        } else {
+            print_types(self.classes, params)
+        };
+        Ok(Some(format!(
+            "(compiler.misc.invalid.mref: kindname.constructor, (compiler.misc.cant.apply.array.ctor: int, {actual}, {why}))"
+        )))
     }
 
     pub(in crate::compile) fn conversion_reason(
@@ -219,9 +248,10 @@ impl Context<'_, '_> {
                     Err(_) => None,
                 }
             }
-            Some(Expr::ArrayConstructor(array, _))
-                if params.len() == 1 && self.convertible(&params[0], &Type::Int, true)? =>
-            {
+            Some(Expr::ArrayConstructor(array, _)) => {
+                if let Some(reason) = self.array_constructor_mismatch(&params)? {
+                    return Ok(Some(reason));
+                }
                 Some(array.clone())
             }
             _ => None,
@@ -289,11 +319,23 @@ impl Context<'_, '_> {
                 },
                 // javacs `filterCandidates` fjerner bare `arg.length.mismatch` uten argumenter.
                 arity: vars.is_empty(),
+                deferred: false,
                 mismatch: None,
             }));
         };
         for (i, (arg, to)) in args.iter().zip(params).enumerate() {
             if let Some((site, why)) = self.argument_mismatch(i, arg, &to)? {
+                let (why, deferred) = match arg.expr {
+                    Some(Expr::MethodReference(base, name, _))
+                        if self.inexact_reference(base, name) =>
+                    {
+                        match self.reference_shape_error(base, name, &to) {
+                            Some(structural) => (structural, false),
+                            None => (why, true),
+                        }
+                    }
+                    _ => (why, false),
+                };
                 if args.len() == 1
                     && let (Type::Variable(n, _), Some(from)) = (&to, &arg.ty)
                     && let Some((_, bound)) = method
@@ -328,7 +370,7 @@ impl Context<'_, '_> {
                     why.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
                         .any(|word| word == v)
                 });
-                let mismatch = (!varargs && (vars.is_empty() || !mentions_variable))
+                let mismatch = (!varargs && !deferred && (vars.is_empty() || !mentions_variable))
                     .then(|| (site, why.clone()));
                 let reason = if vars.is_empty() {
                     format!("(compiler.misc.{key}: {why})")
@@ -338,6 +380,7 @@ impl Context<'_, '_> {
                 return Ok(Some(Inapplicable {
                     reason,
                     arity: false,
+                    deferred,
                     mismatch,
                 }));
             }
@@ -424,6 +467,19 @@ impl<'a> Context<'a, '_> {
         let Some(pos) = offset.filter(|_| self.diagnostics.is_some() && !self.probing_types) else {
             return Ok(false);
         };
+        // Et argument som er en referanse til et ukjent navn, er feilen javac melder.
+        let mut unknown = false;
+        for arg in args {
+            if let Expr::MethodReference(base, name, site) = arg
+                && let Some(message) = self.erroneous_reference(base, name)
+            {
+                self.case_error(*site, BodyError::Invocation(message))?;
+                unknown = true;
+            }
+        }
+        if unknown {
+            return Ok(true);
+        }
         let Some(arguments) = self.diagnostic_arguments(args, known) else {
             return Ok(false);
         };
@@ -444,7 +500,7 @@ impl<'a> Context<'a, '_> {
         }
         let compact = self.classes.compact_method_diagnostics;
         let Some(message) =
-            self.inapplicable_message(owner, receiver, candidates, &arguments, compact)?
+            self.inapplicable_message(owner, receiver, candidates, &arguments, compact, None)?
         else {
             return Ok(false);
         };
@@ -455,11 +511,13 @@ impl<'a> Context<'a, '_> {
                 .and_then(|positions| positions.get(index).copied())
                 .unwrap_or(pos),
             Some(MismatchSite::Branch(branch)) => branch,
+            Some(MismatchSite::Parens) => self.call_parens.last().copied().flatten().unwrap_or(pos),
             Some(MismatchSite::Call) | None => pos,
         };
         if message.compressed {
             self.classes.compressed_diagnostics.set(true);
         }
+        self.note_compressed_reference(&message.text);
         self.case_error(
             pos,
             BodyError::Invocation(format!("compiler.err.{}", message.text)),
@@ -490,6 +548,7 @@ impl<'a> Context<'a, '_> {
                 RejectedCandidates::Constructors { diamond },
                 &arguments,
                 false,
+                None,
             )?
             .map(|message| {
                 format!(
@@ -499,6 +558,67 @@ impl<'a> Context<'a, '_> {
             }))
     }
 
+    fn selected(text: String, reason: &Inapplicable, compact: bool) -> InapplicableMessage {
+        let mut message = InapplicableMessage::single(text, reason, compact);
+        if reason.deferred {
+            message.argument = Some(MismatchSite::Parens);
+        }
+        message
+    }
+
+    /// En kompakt feil inni en metodereferanse gir javacs merknad om forenklede meldinger
+    /// når feilen faktisk meldes.
+    pub(in crate::compile) fn note_compressed_reference(&self, text: &str) {
+        if text.contains(
+            "(compiler.misc.invalid.mref: kindname.method, (compiler.misc.prob.found.req:",
+        ) {
+            self.classes.compressed_diagnostics.set(true);
+        }
+    }
+
+    /// Hvorfor ingen metode passer en metodereferanse; javac viser alle parametrene til
+    /// funksjonstypen, også mottakeren ved ubundet oppslag.
+    pub(in crate::compile) fn reference_inapplicable(
+        &self,
+        (owner, receiver): (&'a Class, &Type),
+        candidates: &[Candidate<'a>],
+        name: &str,
+        args: &[Type],
+        shown: &str,
+    ) -> Result<Option<String>> {
+        let all;
+        let candidates = if candidates.is_empty() {
+            all = self.lookup_class_methods_from(None, owner, Some(receiver), name, None)?;
+            &all
+        } else {
+            candidates
+        };
+        let arguments = args
+            .iter()
+            .map(|ty| Argument {
+                expr: None,
+                display: TypePrinter::new(self.classes).print(ty),
+                ty: Some(ty.clone()),
+            })
+            .collect::<Vec<_>>();
+        let shown = if shown.is_empty() {
+            "compiler.misc.no.args"
+        } else {
+            shown
+        };
+        let compact = self.classes.compact_method_diagnostics;
+        Ok(self
+            .inapplicable_message(
+                owner,
+                Some(receiver),
+                RejectedCandidates::Overloads(candidates),
+                &arguments,
+                compact,
+                Some(shown),
+            )?
+            .map(|message| message.text))
+    }
+
     fn inapplicable_message(
         &self,
         owner: &'a Class,
@@ -506,8 +626,11 @@ impl<'a> Context<'a, '_> {
         candidates: RejectedCandidates<'_, 'a>,
         arguments: &[Argument],
         compact: bool,
+        shown: Option<&str>,
     ) -> Result<Option<InapplicableMessage>> {
-        let actual = if arguments.is_empty() {
+        let actual = if let Some(shown) = shown {
+            shown.to_string()
+        } else if arguments.is_empty() {
             "compiler.misc.no.args".into()
         } else {
             arguments
@@ -667,7 +790,7 @@ impl<'a> Context<'a, '_> {
                 reason.reason
             );
             if alternatives.len() == 1 {
-                return Ok(Some(InapplicableMessage::single(single, &reason, compact)));
+                return Ok(Some(Self::selected(single, &reason, compact)));
             }
             deferred_access = access && strict && !last_strict_access;
             last_strict_access = access && strict;
@@ -679,6 +802,15 @@ impl<'a> Context<'a, '_> {
         }
         if details.is_empty() {
             return Ok(None);
+        }
+        // javac velger den eneste kandidaten som passer strukturelt, og melder feilen for den.
+        if let [(_, single, reason)] = details
+            .iter()
+            .filter(|(.., r)| r.deferred)
+            .collect::<Vec<_>>()
+            .as_slice()
+        {
+            return Ok(Some(Self::selected(single.clone(), reason, compact)));
         }
         // javac visits declarations in reverse and defers a lone access error until the next candidate.
         if deferred_access && details.len() >= 2 {

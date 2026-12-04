@@ -1,5 +1,13 @@
 use super::*;
 
+/// Mottakere der én klasse gir alle medlemmene; typevariabler og krysninger kan ha flere grenser.
+fn single_class_receiver(ty: &Type) -> bool {
+    matches!(
+        ty,
+        Type::Object(_) | Type::Parameterized(..) | Type::Array(_)
+    )
+}
+
 fn descriptor(params: &[Type], result: &Type) -> String {
     format!(
         "({}){}",
@@ -37,6 +45,42 @@ pub(super) enum ReferenceError {
 impl From<String> for ReferenceError {
     fn from(message: String) -> Self {
         Self::Other(message)
+    }
+}
+
+/// Statiskheten til alle anvendelige metoder i et oppslag, som javacs `StaticKind`.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum StaticKind {
+    Static,
+    Instance,
+    Both,
+}
+
+pub(super) enum ReferenceSearch<'a> {
+    Found(calls::Candidate<'a>, bool, StaticKind),
+    /// To like spesifikke metoder, i deklarasjonsrekkefølge.
+    Ambiguous((calls::Candidate<'a>, calls::Candidate<'a>), StaticKind),
+    /// Bare en beskyttet metode javac ikke gir tilgang til gjennom denne mottakeren.
+    Hidden(calls::Candidate<'a>),
+    /// En passende metode som ikke er tilgjengelig herfra, med javacs årsak.
+    Inaccessible(String),
+    Failed(Vec<calls::Candidate<'a>>),
+}
+
+impl ReferenceSearch<'_> {
+    /// Om den valgte metoden er statisk, og statiskheten til alle som passet, når søket
+    /// fant noe (også når valget er tvetydig).
+    fn outcome(&self) -> Option<(bool, StaticKind)> {
+        match self {
+            Self::Found(m, _, kind) => Some((m.flags & STATIC != 0, *kind)),
+            Self::Ambiguous(_, kind) => Some((false, *kind)),
+            _ => None,
+        }
+    }
+
+    /// javacs `canIgnore`: ukjent navn, eller bare kandidater med feil antall parametre.
+    fn ignorable(&self) -> bool {
+        matches!(self, Self::Failed(candidates) if candidates.is_empty())
     }
 }
 
@@ -755,91 +799,182 @@ impl<'a> Context<'a, '_> {
         let owner = self.reference_class(owner_type)?;
         let constructor = name == "<init>";
         if constructor
+            && qualified
+            && let Some(message) = self
+                .instantiation_error(owner, owner_type)
+                .or_else(|| self.missing_enclosing_instance(owner, owner_type, params))
+        {
+            return Err(ReferenceError::Diagnostic(message));
+        }
+        if constructor
             && (!qualified
                 || matches!(owner_type, Type::Variable(..))
                 || owner.flags & (ABSTRACT | ENUM | INTERFACE) != 0)
         {
             return Err(format!("invalid constructor reference to {}", owner.name).into());
         }
-        let mut possibilities = vec![(qualified && !constructor, owner_type, params)];
-        if qualified
-            && !constructor
-            && let Some((first, rest)) = params.split_first()
-            && assignable(self.classes, first, owner_type)?
-        {
-            possibilities.push((false, first, rest));
-        }
-        let mut candidates = vec![];
-        for (is_static, receiver, args) in possibilities {
-            if is_static && matches!(owner_type, Type::Parameterized(..)) {
-                continue;
+        let static_selector = qualified && !constructor;
+        let bound = self.reference_search(
+            base,
+            (owner, owner_type),
+            owner_type,
+            name,
+            params,
+            (!static_selector, qualified),
+            super_target,
+        )?;
+        let unbound = if static_selector {
+            match params.split_first() {
+                Some((first, rest)) if assignable(self.classes, first, owner_type)? => self
+                    .reference_search(
+                        base,
+                        (owner, owner_type),
+                        first,
+                        name,
+                        rest,
+                        (true, qualified),
+                        None,
+                    )?,
+                _ => ReferenceSearch::Failed(vec![]),
             }
-            let captured;
-            let receiver = if !constructor && !is_static {
-                captured = generics::capture_conversion(self.classes, receiver.clone(), base);
-                &captured
-            } else {
-                receiver
+        } else {
+            ReferenceSearch::Failed(vec![])
+        };
+        // javacs `ReferenceChooser`: det bundne søket skal gi en statisk metode, det ubundne
+        // en instansmetode.
+        let (b, u) = (bound.outcome(), unbound.outcome());
+        let chosen = if constructor {
+            bound
+        } else if !static_selector {
+            match b {
+                Some((true, _)) => return Err(self.bad_reference(&bound, name, false)),
+                _ => bound,
+            }
+        } else if b.is_some_and(|(s, _)| s) && u.is_none_or(|(_, k)| k == StaticKind::Static) {
+            bound
+        } else if u.is_some_and(|(s, _)| !s) && b.is_none_or(|(_, k)| k == StaticKind::Instance) {
+            unbound
+        } else if b.is_some() && u.is_some() {
+            let first = |search: &ReferenceSearch<'a>| match search {
+                ReferenceSearch::Found(m, ..) | ReferenceSearch::Ambiguous((m, _), _) => m.clone(),
+                _ => unreachable!(),
             };
-            let methods = if matches!(owner_type, Type::Array(_)) {
-                self.array_reference_methods(owner_type, name, Some(args.len()))?
-            } else if let Some(target) = super_target {
-                self.lookup_super_methods(target, Some(receiver), name, args.len())?
-            } else if owner_type.intersection_bounds().is_some() {
-                self.lookup_candidates(owner, Some(owner_type), name, Some(args.len()))?
-            } else if qualified {
-                self.lookup_class_methods(owner, Some(receiver), name, args.len())?
-            } else {
-                self.lookup_candidates(owner, Some(receiver), name, Some(args.len()))?
-            };
-            for mut method in methods {
-                if (method.flags & STATIC != 0) == is_static {
-                    if !method.fixed_parameters
-                        && let Some(call) = generics::from_arguments(
-                            self.classes,
-                            method.owner,
-                            Some(receiver),
-                            &method,
-                            args,
-                            CallContext::Infer,
-                        )
-                    {
-                        method.params = call.params;
-                        method.result = call.result;
-                        if call.exceptions.is_some() {
-                            method.inferred_exceptions = call.exceptions;
-                        }
-                    }
-                    if constructor {
-                        method.result = owner_type.clone();
-                        if !args.is_empty()
-                            && matches!(owner_type, Type::Object(_))
-                            && let Some(inferred) = generics::diamond_from_arguments(
-                                self.classes,
-                                owner,
-                                Some(receiver),
-                                &method,
-                                args,
-                            )
-                            && let Some((parameters, _)) = generics::method_types(
-                                self.classes,
-                                owner,
-                                Some(&inferred),
-                                &method,
-                            )?
-                        {
-                            method.params = parameters;
-                            method.result = inferred;
-                        }
-                    }
-                    candidates.push((method, args));
+            return Err(self.ambiguous_reference(name, &first(&bound), &first(&unbound)));
+        } else if b.is_some() {
+            return Err(self.bad_reference(&bound, name, true));
+        } else if u.is_some() {
+            return Err(self.bad_reference(&unbound, name, true));
+        } else if bound.ignorable() && !unbound.ignorable() {
+            return Err(self.reference_failure(
+                unbound,
+                (owner, owner_type),
+                &params[0],
+                name,
+                (&params[1..], params),
+            ));
+        } else {
+            bound
+        };
+        match chosen {
+            ReferenceSearch::Found(mut method, expand, _) => {
+                if method.name == "getClass" && method.owner.name == "java/lang/Object" {
+                    method.result = owner_type.runtime_class_type();
+                    method.fixed_parameters = true;
+                }
+                if let Some(target) = super_target
+                    && let Some(message) = self.check_super_method(target, &method, params.len())?
+                {
+                    return Err(ReferenceError::Diagnostic(message));
+                }
+                Ok((method, expand))
+            }
+            failed if constructor => Err(match failed {
+                ReferenceSearch::Ambiguous(..) => format!("ambiguous method reference {name}"),
+                _ => format!("no compatible method reference {name}"),
+            }
+            .into()),
+            failed => Err(self.reference_failure(
+                failed,
+                (owner, owner_type),
+                owner_type,
+                name,
+                (params, params),
+            )),
+        }
+    }
+
+    /// Ett av javacs to oppslag for en metodereferanse (JLS 15.13.1), uavhengig av statiskhet.
+    fn reference_search(
+        &self,
+        base: &Expr,
+        (owner, owner_type): (&'a Class, &Type),
+        receiver: &Type,
+        name: &str,
+        args: &[Type],
+        (capture, qualified): (bool, bool),
+        super_target: Option<SuperReceiver<'a>>,
+    ) -> Result<ReferenceSearch<'a>> {
+        let constructor = name == "<init>";
+        let captured;
+        let receiver = if !constructor && capture {
+            captured = generics::capture_conversion(self.classes, receiver.clone(), base);
+            &captured
+        } else {
+            receiver
+        };
+        let methods = if matches!(owner_type, Type::Array(_)) {
+            self.array_reference_methods(owner_type, name, Some(args.len()))?
+        } else if let Some(target) = super_target {
+            self.lookup_super_methods(target, Some(receiver), name, args.len())?
+        } else if owner_type.intersection_bounds().is_some() {
+            self.lookup_candidates(owner, Some(owner_type), name, Some(args.len()))?
+        } else if qualified {
+            self.lookup_class_methods(owner, Some(receiver), name, args.len())?
+        } else {
+            self.lookup_candidates(owner, Some(receiver), name, Some(args.len()))?
+        };
+        let mut candidates = vec![];
+        for mut method in methods {
+            if !method.fixed_parameters
+                && let Some(call) = generics::from_arguments(
+                    self.classes,
+                    method.owner,
+                    Some(receiver),
+                    &method,
+                    args,
+                    CallContext::Infer,
+                )
+            {
+                method.params = call.params;
+                method.result = call.result;
+                if call.exceptions.is_some() {
+                    method.inferred_exceptions = call.exceptions;
                 }
             }
+            if constructor {
+                method.result = owner_type.clone();
+                if !args.is_empty()
+                    && matches!(owner_type, Type::Object(_))
+                    && let Some(inferred) = generics::diamond_from_arguments(
+                        self.classes,
+                        owner,
+                        Some(receiver),
+                        &method,
+                        args,
+                    )
+                    && let Some((parameters, _)) =
+                        generics::method_types(self.classes, owner, Some(&inferred), &method)?
+                {
+                    method.params = parameters;
+                    method.result = inferred;
+                }
+            }
+            candidates.push(method);
         }
         let mut hidden = None;
         for (loose, expand) in [(false, false), (true, false), (true, true)] {
             let mut applicable = vec![];
-            for (method, args) in &candidates {
+            for method in &candidates {
                 if let Some(params) = method.parameters_for(args.len(), expand)?
                     && self.compatible(args, &params, loose)?
                 {
@@ -862,6 +997,15 @@ impl<'a> Context<'a, '_> {
             if applicable.is_empty() {
                 continue;
             }
+            let statics = applicable
+                .iter()
+                .filter(|(m, _)| m.flags & STATIC != 0)
+                .count();
+            let kind = match statics {
+                0 => StaticKind::Instance,
+                n if n == applicable.len() => StaticKind::Static,
+                _ => StaticKind::Both,
+            };
             let mut best = None;
             for (method, types) in &applicable {
                 let mut specific = true;
@@ -873,32 +1017,389 @@ impl<'a> Context<'a, '_> {
                         break;
                     }
                 }
-                if specific && best.replace(*method).is_some() {
-                    return Err(format!("ambiguous method reference {name}").into());
+                if specific && let Some(previous) = best.replace(*method) {
+                    return Ok(ReferenceSearch::Ambiguous(
+                        ((*previous).clone(), (*method).clone()),
+                        kind,
+                    ));
                 }
             }
-            let mut method = best
-                .ok_or_else(|| format!("ambiguous method reference {name}"))?
-                .clone();
-            if method.name == "getClass" && method.owner.name == "java/lang/Object" {
-                method.result = owner_type.runtime_class_type();
-                method.fixed_parameters = true;
-            }
-            if let Some(target) = super_target {
-                if let Some(message) = self.check_super_method(target, &method, params.len())? {
-                    return Err(ReferenceError::Diagnostic(message));
-                }
-            }
-            return Ok((method, expand));
+            return Ok(match best {
+                Some(method) => ReferenceSearch::Found(method.clone(), expand, kind),
+                None => ReferenceSearch::Ambiguous(
+                    (
+                        applicable[0].0.clone(),
+                        applicable[applicable.len() - 1].0.clone(),
+                    ),
+                    kind,
+                ),
+            });
         }
         if let Some(method) = hidden {
-            let symbol = crate::diagnostics::method_symbol(self.classes, method, name);
-            let owner = self.classes.qualified_name(&method.owner.name);
-            return Err(ReferenceError::Invalid(format!(
-                "(compiler.misc.invalid.mref: kindname.method, (compiler.misc.report.access: {symbol}, protected, {owner}))"
-            )));
+            return Ok(ReferenceSearch::Hidden(method.clone()));
         }
-        Err(format!("no compatible method reference {name}").into())
+        if candidates.is_empty()
+            && !constructor
+            && let Some(reason) = self.inaccessible_reference(owner, name, args)?
+        {
+            return Ok(ReferenceSearch::Inaccessible(reason));
+        }
+        Ok(ReferenceSearch::Failed(candidates))
+    }
+
+    /// javacs tilgangsfeil når en metode som passer finnes, men ikke er tilgjengelig herfra.
+    fn inaccessible_reference(
+        &self,
+        owner: &'a Class,
+        name: &str,
+        args: &[Type],
+    ) -> Result<Option<String>> {
+        let parents = self.classes.superclasses(&owner.name)?;
+        let interfaces = hierarchy::interfaces(owner, &parents, self.classes)?;
+        for declaring in std::iter::once(owner).chain(parents).chain(interfaces) {
+            for method in declaring.methods.iter().filter(|m| m.name == name) {
+                if (method.flags & PRIVATE != 0 && !std::ptr::eq(declaring, owner))
+                    || self
+                        .classes
+                        .member_accessible(self.class, declaring, method.flags)?
+                {
+                    continue;
+                }
+                let params: Vec<Type> = method.params.iter().map(|(_, t)| t.clone()).collect();
+                if params.len() != args.len() || !self.compatible(args, &params, true)? {
+                    continue;
+                }
+                let symbol = crate::diagnostics::method_symbol(self.classes, method, name);
+                let class = self.classes.qualified_name(&declaring.name);
+                let reason = match method.flags & (PRIVATE | PROTECTED) {
+                    PRIVATE => format!("report.access: {symbol}, private, {class}"),
+                    PROTECTED => format!("report.access: {symbol}, protected, {class}"),
+                    _ => format!("not.def.public.cant.access: {symbol}, {class}"),
+                };
+                return Ok(Some(format!(
+                    "(compiler.misc.invalid.mref: kindname.method, (compiler.misc.{reason}))"
+                )));
+            }
+        }
+        Ok(None)
+    }
+
+    fn ambiguous_reference(
+        &self,
+        name: &str,
+        first: &calls::Candidate,
+        second: &calls::Candidate,
+    ) -> ReferenceError {
+        let symbol = |m: &calls::Candidate| {
+            format!(
+                "kindname.method, {}, {}",
+                crate::diagnostics::method_symbol(self.classes, m, name),
+                self.classes.qualified_name(&m.owner.name)
+            )
+        };
+        ReferenceError::Invalid(format!(
+            "(compiler.misc.invalid.mref: kindname.method, (compiler.misc.ref.ambiguous: {name}, {}, {}))",
+            symbol(first),
+            symbol(second)
+        ))
+    }
+
+    fn bad_reference(&self, search: &ReferenceSearch, name: &str, unbound: bool) -> ReferenceError {
+        let method = match search {
+            ReferenceSearch::Found(m, ..) => m,
+            ReferenceSearch::Ambiguous((a, b), _) => return self.ambiguous_reference(name, a, b),
+            _ => unreachable!(),
+        };
+        let key = match (unbound, method.flags & STATIC != 0) {
+            (false, _) => "bad.static.method.in.bound.lookup",
+            (true, true) => "bad.static.method.in.unbound.lookup",
+            (true, false) => "bad.instance.method.in.unbound.lookup",
+        };
+        let symbol = crate::diagnostics::method_symbol(self.classes, method, name);
+        ReferenceError::Invalid(format!(
+            "(compiler.misc.invalid.mref: kindname.method, (compiler.misc.{key}: kindname.method, {symbol}))"
+        ))
+    }
+
+    /// javacs feil for et mislykket oppslag: ukjent navn er en egen feil, de andre gjelder målet.
+    fn reference_failure(
+        &self,
+        search: ReferenceSearch<'a>,
+        (owner, owner_type): (&'a Class, &Type),
+        receiver: &Type,
+        name: &str,
+        (args, shown): (&[Type], &[Type]),
+    ) -> ReferenceError {
+        let candidates = match search {
+            ReferenceSearch::Found(..) => unreachable!(),
+            ReferenceSearch::Ambiguous((a, b), _) => return self.ambiguous_reference(name, &a, &b),
+            ReferenceSearch::Inaccessible(reason) => return ReferenceError::Invalid(reason),
+            ReferenceSearch::Hidden(method) => {
+                let symbol = crate::diagnostics::method_symbol(self.classes, &method, name);
+                let owner = self.classes.qualified_name(&method.owner.name);
+                return ReferenceError::Invalid(format!(
+                    "(compiler.misc.invalid.mref: kindname.method, (compiler.misc.report.access: {symbol}, protected, {owner}))"
+                ));
+            }
+            ReferenceSearch::Failed(candidates) => candidates,
+        };
+        // Diagnosen bygges bare der den kan meldes, ikke i prober.
+        if self.diagnostics.is_none() {
+            return format!("no compatible method reference {name}").into();
+        }
+        let printed = crate::diagnostics::print_types(self.classes, shown);
+        let fallback = || ReferenceError::from(format!("no compatible method reference {name}"));
+        let named = if single_class_receiver(owner_type) {
+            match self.reference_named(owner, owner_type, name) {
+                Ok(named) => named,
+                Err(_) => return fallback(),
+            }
+        } else {
+            true
+        };
+        if !named {
+            // En anonym klasse har ikke noe navn å vise som sted.
+            let reason = if owner.anonymous.is_some() && !matches!(owner_type, Type::Array(_)) {
+                format!("cant.resolve.args: kindname.method, {name}, , {printed}")
+            } else {
+                let site = crate::diagnostics::TypePrinter::new(self.classes).print(owner_type);
+                let kind = match owner_type {
+                    Type::Object(_) | Type::Parameterized(..) => owner.diagnostic_kind(),
+                    _ => "class",
+                };
+                format!(
+                    "cant.resolve.location.args: kindname.method, {name}, , {printed}, (compiler.misc.location: kindname.{kind}, {site}, null)"
+                )
+            };
+            return ReferenceError::Diagnostic(format!(
+                "compiler.err.invalid.mref: kindname.method, (compiler.misc.{reason})"
+            ));
+        }
+        match self.reference_inapplicable((owner, receiver), &candidates, name, args, &printed) {
+            Ok(Some(reason)) => ReferenceError::Invalid(format!(
+                "(compiler.misc.invalid.mref: kindname.method, (compiler.misc.{reason}))"
+            )),
+            _ => fallback(),
+        }
+    }
+
+    /// Metodene en referanse kan nå uansett antall parametre, med mottakertypen og om
+    /// mottakeren er en type.
+    fn reference_candidates(
+        &self,
+        base: &Expr,
+        name: &str,
+    ) -> Option<(Vec<calls::Candidate<'a>>, Type, bool)> {
+        let mut pool = Pool::default();
+        let mut probe = self.type_probe(&mut pool);
+        let (owner_type, qualified, super_target) = probe.reference_receiver(base, None).ok()?;
+        if !single_class_receiver(&owner_type) {
+            return None;
+        }
+        let owner = self.reference_class(&owner_type).ok()?;
+        let methods = if matches!(owner_type, Type::Array(_)) {
+            self.array_reference_methods(&owner_type, name, None)
+        } else if let Some(target) = super_target {
+            self.lookup_class_methods_from(
+                Some(target.host),
+                target.owner,
+                Some(&owner_type),
+                name,
+                None,
+            )
+        } else {
+            self.lookup_class_methods_from(None, owner, Some(&owner_type), name, None)
+        }
+        .ok()?;
+        Some((methods, owner_type, qualified))
+    }
+
+    /// javacs `checkConstructorRefType`: abstrakte typer og enumer kan ikke konstrueres.
+    fn instantiation_error(&self, owner: &Class, owner_type: &Type) -> Option<String> {
+        if !matches!(owner_type, Type::Object(_) | Type::Parameterized(..)) {
+            return None;
+        }
+        if owner.flags & (ABSTRACT | INTERFACE) != 0 {
+            let name = self.classes.qualified_name(&owner.name);
+            Some(format!(
+                "compiler.err.abstract.cant.be.instantiated: {name}"
+            ))
+        } else if owner.flags & ENUM != 0 {
+            Some("compiler.err.enum.cant.be.instantiated".into())
+        } else {
+            None
+        }
+    }
+
+    /// En indre klasse kan bare konstrueres der en omsluttende instans finnes.
+    fn missing_enclosing_instance(
+        &self,
+        owner: &Class,
+        owner_type: &Type,
+        params: &[Type],
+    ) -> Option<String> {
+        if !matches!(owner_type, Type::Object(_) | Type::Parameterized(..)) {
+            return None;
+        }
+        let outer = owner.outer_instance()?;
+        if self
+            .type_probe(&mut Pool::default())
+            .load_enclosing_instance(owner)
+            .is_ok()
+        {
+            return None;
+        }
+        let qualified = self.classes.qualified_name(&owner.name);
+        let name = qualified.rsplit('.').next().unwrap_or(&qualified);
+        let args = crate::diagnostics::print_types(self.classes, params);
+        let outer = self.classes.qualified_name(outer);
+        Some(format!(
+            "compiler.err.invalid.mref: kindname.constructor, (compiler.misc.cant.access.inner.cls.constr: {name}, {args}, {outer})"
+        ))
+    }
+
+    /// javacs feil ved selve referansen, uavhengig av målet: en type som ikke kan konstrueres,
+    /// eller et navn typen ikke har (uten argumenttyper, slik javac melder det når målet ikke
+    /// kan velges).
+    pub(super) fn erroneous_reference(&self, base: &Expr, name: &str) -> Option<String> {
+        let mut pool = Pool::default();
+        let mut probe = self.type_probe(&mut pool);
+        let (owner_type, qualified, super_target) = probe.reference_receiver(base, None).ok()?;
+        if !single_class_receiver(&owner_type) {
+            return None;
+        }
+        let owner = self.reference_class(&owner_type).ok()?;
+        if name == "<init>" {
+            return qualified
+                .then(|| {
+                    self.instantiation_error(owner, &owner_type)
+                        .or_else(|| self.missing_enclosing_instance(owner, &owner_type, &[]))
+                })
+                .flatten();
+        }
+        if self.reference_named(owner, &owner_type, name).ok()? {
+            return None;
+        }
+        match self.referenced_method(base, &owner_type, name, &[], qualified, super_target) {
+            Err(ReferenceError::Diagnostic(message)) => Some(message),
+            _ => None,
+        }
+    }
+
+    /// Om referansen er ueksakt (JLS 15.13.1), så javac bare sjekker formen ved valg av metode.
+    pub(super) fn inexact_reference(&self, base: &Expr, name: &str) -> bool {
+        let Some((methods, owner_type, qualified)) = self.reference_candidates(base, name) else {
+            return false;
+        };
+        let raw = qualified
+            && matches!(&owner_type, Type::Object(n)
+            if self.classes.get(n).is_ok_and(|c| {
+                c.signature.as_deref().is_some_and(|s| s.starts_with('<'))
+            }));
+        match methods.as_slice() {
+            [method] => method.generic() || method.flags & VARARGS != 0 || raw,
+            _ => true,
+        }
+    }
+
+    /// Om referansen kan passe funksjonstypen etter antall parametre og statiskhet
+    /// (JLS 15.12.2.1).
+    pub(super) fn potentially_compatible(&self, base: &Expr, name: &str, target: &Type) -> bool {
+        let Ok((_, params, _)) = self.functional_signature(target) else {
+            return false;
+        };
+        let arity = params.len();
+        let Some((methods, owner_type, qualified)) = self.reference_candidates(base, name) else {
+            return true;
+        };
+        if matches!(owner_type, Type::Array(_)) && name == "<init>" {
+            return arity == 1;
+        }
+        let fits = |m: &calls::Candidate, n: usize| {
+            m.params.len() == n || (m.flags & VARARGS != 0 && m.params.len() <= n + 1)
+        };
+        let is_static = |m: &calls::Candidate| m.flags & STATIC != 0;
+        if name == "<init>" {
+            methods.iter().any(|m| fits(m, arity))
+        } else if qualified {
+            methods.iter().any(|m| is_static(m) && fits(m, arity))
+                || arity
+                    .checked_sub(1)
+                    .is_some_and(|n| methods.iter().any(|m| !is_static(m) && fits(m, n)))
+        } else {
+            methods.iter().any(|m| !is_static(m) && fits(m, arity))
+        }
+    }
+
+    /// javacs strukturelle sjekk av en ueksakt referanse mot funksjonstypen (JLS 15.12.2.1):
+    /// bare antall parametre og statiskhet. Gir årsaken når den feiler.
+    pub(super) fn reference_shape_error(
+        &self,
+        base: &Expr,
+        name: &str,
+        target: &Type,
+    ) -> Option<String> {
+        if name == "<init>" {
+            return None;
+        }
+        let arity = self.functional_signature(target).ok()?.1.len();
+        let (methods, _, qualified) = self.reference_candidates(base, name)?;
+        let with_arity = |n: usize| {
+            methods
+                .iter()
+                .filter(|m| {
+                    m.params.len() == n || (m.flags & VARARGS != 0 && m.params.len() <= n + 1)
+                })
+                .collect::<Vec<_>>()
+        };
+        let is_static = |m: &&calls::Candidate| m.flags & STATIC != 0;
+        let bound = with_arity(arity);
+        let unbound = match arity.checked_sub(1) {
+            Some(n) if qualified => with_arity(n),
+            _ => vec![],
+        };
+        let wrong = if !qualified {
+            (!bound.is_empty() && bound.iter().all(is_static)).then_some((&bound, false))?
+        } else if bound.iter().any(is_static) || !unbound.iter().all(is_static) {
+            return None;
+        } else if bound.is_empty() {
+            (&unbound, true)
+        } else {
+            (&bound, true)
+        };
+        let [method] = wrong.0.as_slice() else {
+            return None;
+        };
+        let key = match (wrong.1, method.flags & STATIC != 0) {
+            (false, _) => "bad.static.method.in.bound.lookup",
+            (true, true) => "bad.static.method.in.unbound.lookup",
+            (true, false) => "bad.instance.method.in.unbound.lookup",
+        };
+        let symbol = crate::diagnostics::method_symbol(self.classes, method, name);
+        Some(format!("(compiler.misc.{key}: kindname.method, {symbol})"))
+    }
+
+    /// Om typen har en metode med navnet, uansett tilgang og antall parametre.
+    fn reference_named(&self, owner: &'a Class, owner_type: &Type, name: &str) -> Result<bool> {
+        let owner = if matches!(owner_type, Type::Array(_)) {
+            self.classes.get("java/lang/Object")?
+        } else {
+            owner
+        };
+        let parents = self.classes.superclasses(&owner.name)?;
+        let interfaces = hierarchy::interfaces(owner, &parents, self.classes)?;
+        let object = self.classes.find("java/lang/Object")?;
+        // Private metoder i supertyper arves ikke.
+        Ok(owner.methods.iter().any(|m| m.name == name)
+            || parents
+                .into_iter()
+                .chain(interfaces)
+                .chain(object)
+                .any(|c| {
+                    c.methods
+                        .iter()
+                        .any(|m| m.name == name && m.flags & PRIVATE == 0)
+                }))
     }
 
     pub(super) fn functional_throws(&self, target: &Type, sam: &Method) -> Option<Vec<Type>> {
@@ -1583,6 +2084,7 @@ impl<'a> Context<'a, '_> {
         qualified: bool,
         message: String,
     ) -> Result<()> {
+        self.note_compressed_reference(&message);
         self.case_error(offset, BodyError::Invocation(message))?;
         if !qualified {
             self.code.op(0x57, -1);
@@ -1620,10 +2122,12 @@ impl<'a> Context<'a, '_> {
             {
                 Ok(found) => found,
                 Err(error) => {
-                    let recover = !argument && self.diagnostics.is_some() && !self.probing_types;
+                    let report = self.diagnostics.is_some() && !self.probing_types;
+                    let recover = !argument && report;
                     let reason = match error {
                         ReferenceError::Invalid(reason) if recover => reason,
-                        ReferenceError::Diagnostic(message) if recover => {
+                        // En feil ved selve referansen, ikke ved målet, meldes også i argumenter.
+                        ReferenceError::Diagnostic(message) if report => {
                             return self.reference_diagnostic(offset, qualified, message);
                         }
                         ReferenceError::Other(_)

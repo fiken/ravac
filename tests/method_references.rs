@@ -1,0 +1,215 @@
+mod common;
+
+use common::{compare_diagnostics, compare_program};
+
+#[test]
+fn reference_searches_pick_static_and_instance_methods() {
+    let output = compare_program(
+        "mref-searches",
+        r#"package demo;
+        import java.util.function.*;
+        public class Main {
+            String name;
+            Main(String name) { this.name = name; }
+            static String m5(Main m, String s) { return "static5 " + s; }
+            static String m5(String s) { return "static5'"; }
+            String m7(String s) { return name + " m7 " + s; }
+            static String m7(Object o) { return "static7"; }
+            String self() { return name; }
+            static int twice(int i) { return 2 * i; }
+            public static void main(String[] args) {
+                BiFunction<Main, String, String> a = Main::m5;
+                BiFunction<Main, String, String> b = Main::m7;
+                Function<Main, String> c = Main::self;
+                IntUnaryOperator d = Main::twice;
+                Supplier<String> e = new Main("bound")::self;
+                Main m = new Main("x");
+                System.out.println(a.apply(m, "a"));
+                System.out.println(b.apply(m, "b"));
+                System.out.println(c.apply(m) + " " + d.applyAsInt(21) + " " + e.get());
+            }
+        }"#,
+    );
+    assert_eq!(output, b"static5 a\nx m7 b\nx 42 bound\n");
+}
+
+#[test]
+fn invalid_method_references_report_javac_reasons() {
+    compare_diagnostics(
+        "mref-invalid",
+        &[(
+            "demo/Main.java",
+            r#"package demo;
+            import java.util.function.*;
+            class Main {
+                interface I { void m(int i); }
+                interface J { void m(Main rec, String s); }
+                void m1(String s) { }
+                void inst(int i) { }
+                static void st(int i) { }
+                <X extends Number> void gen(X x) { }
+                static void g(Integer i, Number n) { }
+                static void g(Number n, Integer i) { }
+                void m3(Main rec, String s) { }
+                static void m3(String s) { }
+                static void m5(Main rec, String s) { }
+                void m5(String s, int i) { }
+                void test() {
+                    I a = this::unknown;
+                    I b = this::m1;
+                    I c = Main::inst;
+                    I d = this::st;
+                    Consumer<String> e = this::gen;
+                    BiConsumer<Integer, Integer> f = Main::g;
+                    J h = Main::m3;
+                    BiConsumer<Main, Object> k = Main::m5;
+                    Runnable r = new Object() { }::nothing;
+                }
+            }"#,
+        )],
+        &[],
+    );
+}
+
+#[test]
+fn method_references_in_arguments_follow_javac() {
+    compare_diagnostics(
+        "mref-arguments",
+        &[(
+            "demo/Main.java",
+            r#"package demo;
+            class Main {
+                interface SAM1 { void m(String s); }
+                interface SAM2 { void m(Main rec, String s); }
+                interface IntSam { void m(int i); }
+                interface LongSam { void m(long l); }
+                void m1(String s) { }
+                void m1(Main rec, String s) { }
+                void m4(String s) { }
+                static void m4(Main rec, String s) { }
+                static <X extends Number> void gen(X x) { }
+                static void call1(SAM1 s) { }
+                static void call2(SAM2 s) { }
+                static void call3(SAM1 s) { }
+                static void call3(SAM2 s) { }
+                static void over(IntSam s) { }
+                static void over(LongSam s) { }
+                static void one(IntSam s) { }
+                void test() {
+                    call1(Main::m1);
+                    call2(Main::m4);
+                    call3(Main::m4);
+                    call1(Main::gen);
+                    over(this::unknown);
+                    one(this::unknown);
+                }
+            }"#,
+        )],
+        &[],
+    );
+}
+
+#[test]
+fn constructor_references_reject_abstract_types_and_enums() {
+    compare_diagnostics(
+        "mref-instantiation",
+        &[(
+            "demo/Main.java",
+            r#"package demo;
+            import java.util.function.*;
+            class Main {
+                static abstract class A { }
+                interface I { }
+                enum E { X }
+                void test() {
+                    Supplier<A> a = A::new;
+                    Supplier<I> i = I::new;
+                    Supplier<E> e = E::new;
+                }
+            }"#,
+        )],
+        &[],
+    );
+}
+
+#[test]
+fn inaccessible_method_references_report_access() {
+    compare_diagnostics(
+        "mref-access",
+        &[
+            (
+                "p1/C.java",
+                "package p1; public class C { void m() { } private static void p() { } }",
+            ),
+            (
+                "demo/Main.java",
+                r#"package demo;
+                class Main {
+                    void test(p1.C c) {
+                        Runnable r = c::m;
+                    }
+                }"#,
+            ),
+        ],
+        &[],
+    );
+}
+
+#[test]
+fn array_and_inner_class_constructor_references_report_javac_errors() {
+    compare_diagnostics(
+        "mref-constructors",
+        &[(
+            "demo/Main.java",
+            r#"package demo;
+            import java.util.function.*;
+            class Main {
+                class Inner { Inner(String s) { } }
+                interface None<X> { X make(); }
+                interface Two<X> { X make(int a, int b); }
+                interface Text<X> { X make(String s); }
+                static void take(None<int[]> f) { }
+                static void test() {
+                    None<int[]> a = int[]::new;
+                    Two<int[]> b = int[]::new;
+                    Text<int[]> c = int[]::new;
+                    IntFunction<Integer> d = int[]::new;
+                    take(int[]::new);
+                    Function<String, Inner> e = Inner::new;
+                    Consumer<String> f = Inner::new;
+                    java.util.List.of("x").forEach(Inner::new);
+                }
+            }"#,
+        )],
+        &[],
+    );
+}
+
+#[test]
+fn inexact_method_references_do_not_pick_overloads() {
+    compare_diagnostics(
+        "mref-inexact-overloads",
+        &[(
+            "demo/Main.java",
+            r#"package demo;
+            class Main {
+                interface S1 { void m(String s); }
+                interface S2 { void m(Integer i); }
+                interface S3 { void m(Object o); }
+                static <X extends Number> void m(X x) { }
+                static void k(Integer i) { }
+                static void k(String s) { }
+                static void g(S1 s) { }
+                static void g(S2 s) { }
+                static void g(S3 s) { }
+                static void h(S1 s) { }
+                static void h(S2 s) { }
+                void test() {
+                    g(Main::m);
+                    h(Main::k);
+                }
+            }"#,
+        )],
+        &[],
+    );
+}
