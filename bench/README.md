@@ -63,7 +63,11 @@ Adapteren sender jtregs kildefiler, søkestier og kompilatorflagg til ravac. Den
 
 Resultatmappen inneholder `report/html/report.html`, `report/text/summary.txt`, en `.jtr` per test i `work/`, adapterens kallogg `calls.jsonl` og `summary.json`. Feltet `with_ravac_call` teller tester med minst ett registrert ravac-kall per utfall. Jtreg returnerer en feilkode når testsuiten har avvik. Bruk `--run-ignored` for å kjøre tester merket `@ignore`.
 
-Med ravac `d89e8e9` bestod 2 778 av 3 756 tester fra OpenJDK 21 GA. 840 fikk `Failed` og 138 fikk `Error`. Alle de 2 774 som bestod forrige gang, bestod igjen. Av 3 732 tester med et registrert ravac-kall bestod 2 763. De ni testene merket `@ignore` inngår i `Error`. Kjørt separat bestod én. [Maskinlesbart resultat](openjdk-21-javac.json)
+Med ravac `e97432d` bestod 2 786 av 3 756 tester fra OpenJDK 21 GA. 832 fikk `Failed` og 138 fikk `Error`. Av 3 732 tester som kalte ravac, bestod 2 771. De ni testene merket `@ignore` inngår i `Error`. Kjørt separat bestod bare `AbsolutePathTest`. [Maskinlesbart resultat](openjdk-21-javac.json)
+
+Åtte flere tester bestod. Alle de 2 778 som bestod sist, bestod igjen. Begge `Compatibility`-testene finner nå den nestede klassen `Test.Y`. `T6569404c` kompilerer og kjører en indre klasse som arver fra en typeparameters medlemsklasse. Ravac kontrollerer også typeargumenter i generiske grenser og supertyper. I 26 små sammenligninger med javac 21 var alle avslutningskodene like. Diagnostikken samsvarte i 25. Ved en duplisert typeparameter stopper ravac etter første feil.
+
+Med ravac `d89e8e9` bestod 2 778 av 3 756 tester fra OpenJDK 21 GA. 840 fikk `Failed` og 138 fikk `Error`. Alle de 2 774 som bestod forrige gang, bestod igjen. Av 3 732 tester med et registrert ravac-kall bestod 2 763. De ni testene merket `@ignore` inngår i `Error`. Kjørt separat bestod én.
 
 De fire nye beståtte testene var `capture/T6594284`, `generics/typevars/6968793/T6968793`, `patterns/Reifiable` og `patterns/ReifiableOld`. Ravac kontrollerer nå øvre og nedre grenser for wildcard-argumenter og peker på det ugyldige argumentet. I 154 sammenligninger med javac 21 samsvarte avslutningskode og rådiagnostikk. I `generics/typevars/5060485/Compatibility` binder ravac fremdeles `Y` til den ytre typeparameteren der javac velger den nestede klassen `Test.Y`.
 
