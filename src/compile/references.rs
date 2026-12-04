@@ -768,7 +768,8 @@ impl<'a> Context<'a, '_> {
             let Some((slot, ty)) = self.slot(name) else {
                 // Lokal variabel fanget av en omsluttende lokal klasse: javac fanger den
                 // som lambdaparameter (lest fra `val$x` her), ikke via `this`.
-                if let Some(field) = self.lexical_field(name)?
+                if self.lexical_method.flags & STATIC == 0
+                    && let Some(field) = self.lexical_field(name)?
                     && let Some(capture) = field.capture
                 {
                     let ty = capture.field.ty.clone();
