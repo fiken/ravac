@@ -3900,6 +3900,141 @@ fn implicit_source_declarations_reject_duplicate_generic_methods() {
 }
 
 #[test]
+fn public_subclasses_expose_inherited_methods_and_bridge_metadata() {
+    let w = Workspace::new("visibility-bridge");
+    fs::write(w.0.join("Hidden.java"), r#"package lib;
+import java.lang.annotation.*;
+@Retention(RetentionPolicy.RUNTIME) @interface Detail { long[] value(); }
+@Retention(RetentionPolicy.RUNTIME) @Target({ElementType.TYPE_USE, ElementType.METHOD, ElementType.PARAMETER})
+@interface Mark { String value(); Detail detail() default @Detail({}); }
+class Hidden<T> {
+    private static final String TAG = "base";
+    @Mark(value=TAG, detail=@Detail({3L,5L}))
+    public T take(@Mark("arg") final T value, double scale) throws Exception { return value; }
+    public int num(int x){ return x + 1; }
+    public final int fixed(){ return 0; }
+    protected int prot(){ return 0; }
+    public static int stat(){ return 0; }
+}
+class Specialized extends Hidden<String> {
+    public String take(String value, double scale) { return value + scale; }
+}"#).unwrap();
+    fs::write(
+        w.0.join("Open.java"),
+        r#"package lib;
+public class Open extends Hidden<String> {
+    public static class Child extends Open {}
+    public static class SpecializedChild extends Specialized {}
+    public static class Leaf extends SpecializedChild {}
+}"#,
+    )
+    .unwrap();
+    fs::write(w.0.join("Check.java"), r#"import java.lang.reflect.*;
+import java.util.*;
+import lib.Open;
+class Check {
+    public static void main(String[] args) throws Exception {
+        for (Class<?> c : new Class<?>[]{Open.class, Open.Child.class, Open.SpecializedChild.class, Open.Leaf.class}) {
+            List<String> methods = new ArrayList<>();
+            for (Method m : c.getDeclaredMethods()) {
+                methods.add(m + " " + m.isBridge() + " " + Arrays.toString(m.getParameters())
+                    + " " + Arrays.toString(m.getAnnotations()) + " " + m.getAnnotatedReturnType()
+                    + " " + Arrays.deepToString(m.getParameterAnnotations()));
+            }
+            Collections.sort(methods);
+            System.out.println(methods);
+        }
+        System.out.println(Open.class.getMethod("take", Object.class, double.class).invoke(new Open(), "ok", 2.0));
+        System.out.println(Open.SpecializedChild.class.getMethod("take", String.class, double.class)
+            .invoke(new Open.SpecializedChild(), "ok", 2.0));
+    }
+}"#).unwrap();
+    for (mode, parent_options) in [
+        ("source", None),
+        ("binary", Some(vec!["-parameters"])),
+        ("unnamed", Some(vec![])),
+    ] {
+        let mut reference = Vec::new();
+        for (mut compiler, dir) in [
+            (jdk("javac"), "javac"),
+            (Command::new(env!("CARGO_BIN_EXE_ravac")), "ravac"),
+        ] {
+            let out = w.0.join(format!("{mode}-{dir}"));
+            fs::create_dir(&out).unwrap();
+            if let Some(options) = &parent_options {
+                success(
+                    jdk("javac")
+                        .current_dir(&w.0)
+                        .args(options)
+                        .arg("-d")
+                        .arg(&out)
+                        .arg("Hidden.java"),
+                );
+            } else {
+                compiler.arg("Hidden.java");
+            }
+            success(
+                compiler
+                    .current_dir(&w.0)
+                    .arg("-parameters")
+                    .arg("-cp")
+                    .arg(&out)
+                    .arg("-d")
+                    .arg(&out)
+                    .arg("Open.java"),
+            );
+            success(
+                jdk("javac")
+                    .current_dir(&w.0)
+                    .arg("-cp")
+                    .arg(&out)
+                    .arg("-d")
+                    .arg(&out)
+                    .arg("Check.java"),
+            );
+            let actual = success(
+                jdk("java")
+                    .arg("-Xverify:all")
+                    .arg("-cp")
+                    .arg(&out)
+                    .arg("Check"),
+            )
+            .stdout;
+            if dir == "javac" {
+                assert!(actual.ends_with(b"ok\nok2.0\n"));
+                reference = actual;
+            } else {
+                assert_eq!(
+                    String::from_utf8_lossy(&actual),
+                    String::from_utf8_lossy(&reference),
+                    "{mode}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn bridges_cast_the_result_when_method_bounds_change_erasure() {
+    let src = r#"package demo;
+        import java.io.Serializable;
+        class Main {
+            static class Parent {
+                public <T extends Appendable & Serializable> T id(T value) { throw new Error(); }
+            }
+            static class Child extends Parent {
+                @Override public <U extends Serializable & Appendable> U id(U value) { return value; }
+            }
+            public static void main(String[] args) {
+                Parent parent = new Child();
+                StringBuilder value = new StringBuilder();
+                System.out.println(parent.id(value) == value);
+            }
+        }"#;
+    assert_eq!(compare_program("bridge-result-bound", src), b"true\n");
+}
+
+#[test]
 fn bridges_dispatch_through_generic_and_parent_descriptors() {
     let w = Workspace::new("bridges");
     let a = w.0.join("Parent.java");

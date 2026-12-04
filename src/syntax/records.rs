@@ -118,6 +118,7 @@ fn add_method<'a>(
 ) -> Option<&'a mut Method> {
     let mut method = Method {
         deprecated: false,
+        binary_metadata: None,
         source_span: None,
         name: name.into(),
         flags,

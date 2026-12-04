@@ -361,6 +361,10 @@ pub struct Class {
 }
 
 impl Class {
+    pub fn lexically_within(&self, owner: &Class) -> bool {
+        self.imports.lexical_owners.contains(&owner.name)
+    }
+
     pub fn enclosing_method(&self) -> Option<&(String, String)> {
         self.anonymous
             .as_ref()
@@ -692,6 +696,7 @@ pub struct MethodSpan {
 
 pub struct Method {
     pub deprecated: bool,
+    pub binary_metadata: Option<std::num::NonZeroUsize>,
     pub source_span: Option<MethodSpan>,
     pub parameter_annotations: Vec<Vec<Annotation>>,
     pub annotations: Vec<Annotation>,
@@ -2915,6 +2920,7 @@ impl<'a> Parser<'a> {
                     name_offset,
                     name_offset,
                 ),
+                binary_metadata: None,
                 source_span: Some(MethodSpan {
                     first_parameter,
                     name: name_offset,
@@ -2939,6 +2945,7 @@ impl<'a> Parser<'a> {
         } else if !is_interface && !class.methods.iter().any(|m| m.name == "<init>") {
             class.methods.push(Method {
                 deprecated: false,
+                binary_metadata: None,
                 source_span: None,
                 parameter_annotations: vec![],
                 annotations: vec![],
@@ -3001,6 +3008,7 @@ impl<'a> Parser<'a> {
         {
             class.methods.push(Method {
                 deprecated: false,
+                binary_metadata: None,
                 source_span: None,
                 parameter_annotations: vec![],
                 annotations: vec![],

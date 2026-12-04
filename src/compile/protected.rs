@@ -159,6 +159,7 @@ impl<'a> Context<'a, '_> {
                 );
                 let bridge = Method {
                     deprecated: false,
+                    binary_metadata: None,
                     source_span: None,
                     name: format!("-access-{index}"),
                     flags: STATIC
@@ -241,6 +242,7 @@ pub(super) fn constructor_bridge(
         ret: Type::Void,
         flags: 0x1000,
         deprecated: false,
+        binary_metadata: None,
         source_span: None,
         binary_signature: None,
         final_params: Default::default(),

@@ -34,6 +34,7 @@ impl Anonymous {
             .collect();
         Method {
             deprecated: false,
+            binary_metadata: None,
             source_span: None,
             name: "<init>".into(),
             params,

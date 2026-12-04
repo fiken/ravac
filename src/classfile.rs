@@ -1,4 +1,5 @@
 mod branches;
+mod bridge;
 mod debug;
 pub(crate) use debug::DebugOptions;
 mod annotations;
@@ -31,6 +32,7 @@ enum Constant {
     Long(i64),
     Reserved,
     Utf8(String),
+    RawUtf8(Vec<u8>),
     Int(i32),
     Class(u16),
     String(u16),
@@ -48,6 +50,7 @@ pub struct Pool {
     pub emitting: bool,
     items: Vec<Constant>,
     lambda_count: usize,
+    bridge_annotations: HashMap<(String, String), (u16, Vec<u8>)>,
     synthetic_methods: Vec<(crate::syntax::Method, Option<Code>)>,
     bootstraps: indexmap::IndexSet<(u16, Vec<u16>)>,
     indices: HashMap<Constant, u16>,
@@ -207,6 +210,11 @@ impl Pool {
                     let encoded = cesu8::to_java_cesu8(s);
                     count(out, encoded.len())?;
                     out.extend_from_slice(&encoded);
+                }
+                Constant::RawUtf8(bytes) => {
+                    out.push(1);
+                    count(out, bytes.len())?;
+                    out.extend(bytes);
                 }
                 Constant::Handle(kind, index) => {
                     out.extend([15, *kind]);
@@ -828,13 +836,20 @@ pub fn encode(
         u2(&mut body, flags);
         u2(&mut body, pool.utf(&method.name));
         u2(&mut body, pool.utf(&class.binary_descriptor(method)));
-        let (n, mut data) = annotations::encode(
-            &method.annotations,
-            annotations::Site::Method(method),
-            &mut pool,
-            AnnotationScope::new(class, method.flags),
-            classes,
-        )?;
+        let bridge = method.flags & 0x0040 != 0;
+        let (n, mut data) = if bridge {
+            pool.bridge_annotations
+                .remove(&(method.name.clone(), method.descriptor()))
+                .unwrap_or_default()
+        } else {
+            annotations::encode(
+                &method.annotations,
+                annotations::Site::Method(method),
+                &mut pool,
+                AnnotationScope::new(class, method.flags),
+                classes,
+            )?
+        };
         let mut n = n + deprecated_attribute(&mut data, &mut pool, method.deprecated)?;
         if let Some(element) = class
             .definition
@@ -871,7 +886,7 @@ pub fn encode(
         let outer_param = method.name == "<init>" && outer.is_some();
         if canonical
             || classes.emit_parameters
-                && method.flags & 0x1000 == 0
+                && (method.flags & 0x1000 == 0 || bridge)
                 && (outer_param || !method.params.is_empty())
         {
             let count = method.params.len() + usize::from(outer_param);
@@ -907,7 +922,7 @@ pub fn encode(
                     ),
                 };
                 u2(&mut parameters, index);
-                u2(&mut parameters, flags);
+                u2(&mut parameters, flags | if bridge { 0x1000 } else { 0 });
             }
             attribute(&mut data, pool.utf("MethodParameters"), parameters)?;
             n += 1;

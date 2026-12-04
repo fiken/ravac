@@ -242,11 +242,16 @@ impl SearchPath {
         Ok(None)
     }
 
-    fn load(&mut self, name: &str, system_count: usize) -> Result<Option<Class>> {
+    fn read_class<T>(
+        &mut self,
+        name: &str,
+        system_count: usize,
+        read: impl FnOnce(&[u8]) -> Result<T>,
+    ) -> Result<Option<T>> {
         if let Some(signatures) = &mut self.signatures
             && let Some(bytes) = signatures.read(name)?
         {
-            return decode(&bytes, name)
+            return read(&bytes)
                 .map(Some)
                 .map_err(|e| format!("ct.sym ({name}): {e}"));
         }
@@ -263,7 +268,7 @@ impl SearchPath {
         let bytes = entry
             .read(class_file, &jmod_file)?
             .ok_or_else(|| format!("missing {name} in {}", entry.path.display()))?;
-        decode(&bytes, name)
+        read(&bytes)
             .map(Some)
             .map_err(|e| format!("{} ({name}): {e}", entry.path.display()))
     }
@@ -289,6 +294,16 @@ pub struct Libraries {
 }
 
 impl Libraries {
+    pub(crate) fn read_binary<T>(
+        &self,
+        name: &str,
+        read: impl FnOnce(&[u8]) -> Result<T>,
+    ) -> Result<Option<T>> {
+        self.path
+            .borrow_mut()
+            .read_class(name, self.system_count, read)
+    }
+
     pub fn new(
         paths: Vec<PathBuf>,
         platform: (Option<&Path>, crate::versions::Versions),
@@ -754,7 +769,7 @@ impl<'a> Classes<'a> {
         {
             return Err(format!("invalid binary class name '{name}'"));
         }
-        if let Some(class) = self.path.borrow_mut().load(name, self.system_count)? {
+        if let Some(class) = self.read_binary(name, |bytes| decode(bytes, name))? {
             return Ok(Some(self.loaded.insert(name.into(), Box::new(class))));
         }
         self.missing.borrow_mut().insert(name.into());
@@ -762,27 +777,27 @@ impl<'a> Classes<'a> {
     }
 }
 
-struct Reader<'a>(&'a [u8]);
+pub(crate) struct Reader<'a>(pub(crate) &'a [u8]);
 
 impl<'a> Reader<'a> {
-    fn bytes(&mut self, n: usize) -> Result<&'a [u8]> {
+    pub(crate) fn bytes(&mut self, n: usize) -> Result<&'a [u8]> {
         let (head, tail) = self.0.split_at_checked(n).ok_or("truncated class file")?;
         self.0 = tail;
         Ok(head)
     }
-    fn u1(&mut self) -> Result<u8> {
+    pub(crate) fn u1(&mut self) -> Result<u8> {
         Ok(self.bytes(1)?[0])
     }
-    fn u2(&mut self) -> Result<u16> {
+    pub(crate) fn u2(&mut self) -> Result<u16> {
         Ok(u16::from_be_bytes(self.bytes(2)?.try_into().unwrap()))
     }
-    fn u4(&mut self) -> Result<u32> {
+    pub(crate) fn u4(&mut self) -> Result<u32> {
         Ok(u32::from_be_bytes(self.bytes(4)?.try_into().unwrap()))
     }
 }
 
 #[derive(Clone, Copy)]
-enum Slot<'a> {
+pub(crate) enum Slot<'a> {
     Other,
     Float(u32),
     Double(u64),
@@ -795,7 +810,7 @@ enum Slot<'a> {
     Long(i64),
 }
 
-fn pool<'a>(r: &mut Reader<'a>) -> Result<Vec<Slot<'a>>> {
+pub(crate) fn pool<'a>(r: &mut Reader<'a>) -> Result<Vec<Slot<'a>>> {
     let count = usize::from(r.u2()?);
     let mut slots = vec![Slot::Other];
     while slots.len() < count {
@@ -841,7 +856,7 @@ fn pool<'a>(r: &mut Reader<'a>) -> Result<Vec<Slot<'a>>> {
     Ok(slots)
 }
 
-fn text<'a>(pool: &[Slot<'a>], index: u16) -> Result<Cow<'a, str>> {
+pub(crate) fn text<'a>(pool: &[Slot<'a>], index: u16) -> Result<Cow<'a, str>> {
     let Some(Slot::Utf(s)) = pool.get(usize::from(index)) else {
         return Err("invalid UTF-8 constant index".into());
     };
@@ -1055,6 +1070,8 @@ fn decode(bytes: &[u8], expected: &str) -> Result<Class> {
     let mut field_signatures = Vec::new();
     for is_method in [false, true] {
         for _ in 0..r.u2()? {
+            let start = bytes.len() - r.0.len();
+            let mut binary_metadata = None;
             let flags = r.u2()?;
             let name = text(&pool, r.u2()?)?;
             let descriptor = text(&pool, r.u2()?)?;
@@ -1069,6 +1086,9 @@ fn decode(bytes: &[u8], expected: &str) -> Result<Class> {
                 let length = r.u4()? as usize;
                 let data = r.bytes(length)?;
                 let attr = text(&pool, attribute)?;
+                if is_method && (attr.starts_with("Runtime") || attr == "MethodParameters") {
+                    binary_metadata = std::num::NonZeroUsize::new(start);
+                }
                 if attr == "Deprecated" {
                     deprecated = true;
                 } else if attr == "AnnotationDefault" {
@@ -1133,6 +1153,7 @@ fn decode(bytes: &[u8], expected: &str) -> Result<Class> {
                 if let Some((params, ret)) = method_types(&descriptor) {
                     class.methods.push(Method {
                         deprecated,
+                        binary_metadata,
                         source_span: None,
                         parameter_annotations: vec![],
                         annotations,

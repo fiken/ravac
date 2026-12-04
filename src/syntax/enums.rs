@@ -66,6 +66,7 @@ impl Parser<'_> {
 fn method(name: &str, params: Vec<(String, Type)>, ret: Type, body: Stmt) -> Method {
     Method {
         deprecated: false,
+        binary_metadata: None,
         source_span: None,
         parameter_annotations: vec![],
         name: name.into(),

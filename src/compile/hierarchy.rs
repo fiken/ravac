@@ -424,10 +424,10 @@ pub(super) fn check_implementations<'a>(
             }
             if declared.is_none()
                 && owner.flags & INTERFACE != 0
-                && let Some(target) =
+                && let Some((declaring, target)) =
                     inherited_implementation(class, owner, required, supers, classes)?
             {
-                bridge(class, target, required, true, pool)?;
+                bridge(class, declaring, target, required, classes, pool)?;
                 bridges.insert((required.name.clone(), signature));
                 continue;
             }
@@ -441,7 +441,60 @@ pub(super) fn check_implementations<'a>(
             }
         }
     }
+    if class.flags & PUBLIC != 0 && pool.emitting {
+        visibility_bridges(class, supers, bridges, classes, pool)?;
+    }
     Ok(Implementations::Complete(flags))
+}
+
+fn visibility_bridges(
+    class: &Class,
+    supers: &[&Class],
+    bridges: &mut HashSet<(String, String)>,
+    classes: &Classes<'_>,
+    pool: &mut Pool,
+) -> Result<()> {
+    for (index, &owner) in supers.iter().enumerate() {
+        if owner.flags & PUBLIC != 0 {
+            // Source superclasses provide their own bridges after their nested classes are lowered.
+            if owner.hierarchy_sites.is_some() && !class.lexically_within(owner) {
+                break;
+            }
+            continue;
+        }
+        for method in owner.methods.iter().rev().filter(|m| {
+            m.flags & (PUBLIC | FINAL | STATIC | ABSTRACT | 0x1000) == PUBLIC
+                && !m.name.starts_with('<')
+        }) {
+            let key = (method.name.clone(), method.descriptor());
+            if bridges.contains(&key) {
+                continue;
+            }
+            let overridden = std::iter::once(class)
+                .chain(supers[..index].iter().copied())
+                .any(|nearer| {
+                    nearer.methods.iter().any(|m| {
+                        m.name == method.name
+                            && m.params.len() == method.params.len()
+                            && m.flags & (STATIC | PRIVATE) == 0
+                            && (m.descriptor() == key.1
+                                || clashes::adapted_return(
+                                    classes,
+                                    &nearer.declaration_type(),
+                                    nearer,
+                                    m,
+                                    owner,
+                                    method,
+                                ))
+                    })
+                });
+            if !overridden {
+                bridge(class, owner, method, method, classes, pool)?;
+                bridges.insert(key);
+            }
+        }
+    }
+    Ok(())
 }
 
 fn inherited_default(
@@ -498,7 +551,7 @@ fn inherited_implementation<'a>(
     required: &Method,
     supers: &[&'a Class],
     classes: &Classes<'_>,
-) -> Result<Option<&'a Method>> {
+) -> Result<Option<(&'a Class, &'a Method)>> {
     let receiver = generics::instance_type(classes, class)?;
     let types = |owner: &Class, method: &Method| -> Result<(Vec<Type>, Type)> {
         Ok(
@@ -521,7 +574,7 @@ fn inherited_implementation<'a>(
             if inputs == params {
                 return Ok((candidate.flags & (PUBLIC | ABSTRACT) == PUBLIC
                     && return_substitutable(classes, &output, &result)?)
-                .then_some(candidate));
+                .then_some((*parent, candidate)));
             }
         }
     }
@@ -595,19 +648,20 @@ pub(super) fn overrides(
                         prior.ret.clone(),
                     )
                 });
+            let adapted =
+                || clashes::adapted_return(classes, &receiver, class, method, owner, prior);
             if !params
                 .iter()
                 .zip(&method.params)
                 .all(|(a, (_, b))| a.descriptor() == b.descriptor())
+                && (prior.binary_signature.is_none() || !adapted())
             {
                 continue;
             }
             if prior.flags & FINAL != 0 {
                 return Err(format!("cannot override final method {}", prior.name));
             }
-            if !return_substitutable(classes, &method.ret, &ret)?
-                && !clashes::adapted_return(classes, &receiver, class, method, owner, prior)
-            {
+            if !return_substitutable(classes, &method.ret, &ret)? && !adapted() {
                 return Err(format!(
                     "incompatible override return type for {}",
                     method.name
@@ -624,7 +678,7 @@ pub(super) fn overrides(
                 {
                     return Err(format!("bridge method clashes with {}", prior.name));
                 }
-                bridge(class, method, prior, false, pool)?;
+                bridge(class, class, method, prior, classes, pool)?;
             }
         }
     }
@@ -633,11 +687,13 @@ pub(super) fn overrides(
 
 fn bridge(
     class: &Class,
+    declaring: &Class,
     target: &Method,
     erased: &Method,
-    inherited: bool,
+    classes: &Classes<'_>,
     pool: &mut Pool,
 ) -> Result<()> {
+    let inherited = declaring.name != class.name;
     let mut code = Code::default();
     code.op(0x2a, 1);
     let mut slot = 1;
@@ -663,10 +719,9 @@ fn bridge(
         let member = pool.method(owner, &target.name, &target.descriptor());
         code.indexed(opcode, member, delta);
     }
-    if inherited
-        && erased.ret.reference()
+    if erased.ret.reference()
         && erased.ret.descriptor() != target.ret.descriptor()
-        && erased.ret.descriptor() != "Ljava/lang/Object;"
+        && !assignable(classes, &target.ret.erased(), &erased.ret.erased())?
     {
         code.indexed(
             0xc0,
@@ -688,15 +743,27 @@ fn bridge(
         _ => 0xac,
     };
     code.op(op, -erased.ret.width());
-    let bridge = Method {
+    let mut bridge = Method {
         deprecated: false,
+        binary_metadata: None,
         source_span: None,
         name: target.name.clone(),
         flags: (target.flags & (PUBLIC | PROTECTED)) | 0x1040,
         params: erased
             .params
             .iter()
-            .map(|(name, t)| (name.clone(), t.erased()))
+            .zip(&target.params)
+            .enumerate()
+            .map(|(i, ((_, ty), (name, _)))| {
+                (
+                    if name.is_empty() {
+                        format!("arg{i}")
+                    } else {
+                        name.clone()
+                    },
+                    ty.erased(),
+                )
+            })
             .collect(),
         ret: erased.ret.erased(),
         exceptions: erased.exceptions.clone(),
@@ -704,9 +771,10 @@ fn bridge(
         parameter_annotations: vec![],
         body: vec![],
         binary_signature: None,
-        final_params: Default::default(),
+        final_params: target.final_params.clone(),
         override_site: None,
     };
+    pool.copy_bridge_attributes(&mut bridge, declaring, target, classes)?;
     pool.add_synthetic(bridge, code);
     Ok(())
 }
