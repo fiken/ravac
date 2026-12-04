@@ -128,3 +128,82 @@ fn package_private_abstract_methods_need_an_implementation_in_their_package() {
         &[],
     );
 }
+
+#[test]
+fn abstract_overloads_use_the_whole_return_group_and_declared_erasure() {
+    let source = r#"import java.util.*;
+interface J { List<Number> m(); }
+interface K { Collection<Integer> m(); }
+interface L { List m(); }
+abstract class C implements J, K, L {
+    List<String> f() { return m(); }
+}
+interface JL extends J, L {}
+class Bound {
+    <T extends JL & K> List<String> fromBounds(T t) { return t.m(); }
+}
+interface W { List<?> m(); }
+abstract class Wild implements W, L {
+    List<String> fromWildcard() { return m(); }
+}
+interface G<T> { void f(T t); void f(String s); }
+class D { void g(G<String> g) { g.f(""); } }
+"#;
+    let text = compare_diagnostics(
+        "abstract-return-group",
+        &[("C.java", source)],
+        &["-Xlint:unchecked"],
+    );
+    assert!(text.contains("compiler.warn.prob.found.req"));
+    assert!(text.contains("compiler.err.ref.ambiguous"));
+}
+
+#[test]
+fn abstract_methods_choose_the_applicable_signature_for_calls_and_references() {
+    let output = compare_program(
+        "abstract-signature-dispatch",
+        r#"package demo;
+import java.util.*;
+import java.util.function.*;
+interface A { <U> String m(); }
+interface B { <U> String m(); }
+class C implements A, B { public <U> String m() { return "ok"; } }
+interface ArrayA { Collection<Integer> n(String[] values); }
+interface VarB { List<Number> n(String... values); }
+interface RawC { List n(String[] values); }
+interface Combined extends VarB, ArrayA, RawC {}
+abstract class Parent<T> { abstract int count(T t); int count(String s) { return 2; } }
+public class Main {
+    static <T extends A & B> Supplier<String> f(T t) { return t::m; }
+    static int calls(Combined c, Parent<String> p) {
+        Function<String,List<Number>> varargs = c::n;
+        Function<String,Integer> specific = p::count;
+        return c.n("one").size() + varargs.apply("two").size() + specific.apply("") + p.count("");
+    }
+    public static void main(String[] args) {
+        Combined c = new Combined() { public List n(String[] a) { return List.of(a.length); } };
+        Parent p = new Parent<Object>() { int count(Object t) { return 1; } };
+        System.out.println(f(new C()).get() + calls(c,p));
+    }
+}"#,
+    );
+    assert_eq!(output, b"ok6\n");
+}
+
+#[test]
+fn incompatible_varargs_returns_do_not_fall_back_to_wider_parameters() {
+    let source = r#"import java.util.*;
+interface A { Collection<Integer> m(String... args); }
+interface R { List m(String[] args); }
+interface AR extends A, R {}
+interface B { List<Number> m(String... args); }
+interface W { String m(Object... args); }
+class Fallback { <D extends AR & B & W> Object f(D d) { return d.m(""); } }
+"#;
+    let text = compare_diagnostics(
+        "abstract-varargs-ambiguity",
+        &[("Fallback.java", source)],
+        &[],
+    );
+    assert!(text.contains("compiler.err.ref.ambiguous"));
+}

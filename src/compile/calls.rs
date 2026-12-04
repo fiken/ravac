@@ -1,5 +1,7 @@
+mod abstracts;
 mod diagnostics;
 use super::*;
+use abstracts::{AbstractArity, MethodGroups};
 
 #[derive(Clone, Copy)]
 pub(super) enum ConstructorUse {
@@ -16,6 +18,7 @@ pub(super) enum RejectedCandidates<'m, 'a> {
 pub(super) struct Candidate<'a> {
     method: &'a Method,
     raw_receiver: bool,
+    abstract_arity: AbstractArity,
     imported: bool,
     pub(super) fixed_parameters: bool,
     pub(super) inferred_exceptions: Option<Vec<String>>,
@@ -303,36 +306,6 @@ pub(super) fn intersect_throws<T: Eq + Clone>(
 }
 
 impl<'a> Candidate<'a> {
-    fn merge_abstract(&mut self, other: Self, classes: &Classes<'a>) -> Result<()> {
-        let left = self
-            .inferred_exceptions
-            .as_ref()
-            .unwrap_or(&self.exceptions);
-        let right = other
-            .inferred_exceptions
-            .as_ref()
-            .unwrap_or(&other.exceptions);
-        let common = if left == right {
-            None
-        } else {
-            Some(intersect_throws(left, right, |a, b| {
-                classes.is_subtype(a, b)
-            })?)
-        };
-        // javac's `returnTypeSubstitutable` also accepts an unchecked raw return type.
-        if self.result != other.result
-            && (assignable(classes, &other.result, &self.result)?
-                || !assignable(classes, &self.result, &other.result)?
-                    && conversions::unchecked_conversion(classes, &other.result, &self.result)?)
-        {
-            *self = other;
-        }
-        if common.is_some() {
-            self.inferred_exceptions = common;
-        }
-        Ok(())
-    }
-
     pub(super) fn report_raw_call(&self, classes: &Classes<'_>, offset: usize) {
         use crate::lint::{Warning, WarningKind};
         if self.raw_receiver
@@ -427,6 +400,12 @@ impl<'a> Candidate<'a> {
     }
 
     pub(super) fn parameters_for(&self, arity: usize, expand: bool) -> Result<Option<Vec<Type>>> {
+        if matches!(
+            (self.abstract_arity, expand),
+            (AbstractArity::Fixed, true) | (AbstractArity::Variable, false)
+        ) {
+            return Ok(None);
+        }
         if !expand {
             return Ok((self.params.len() == arity).then(|| self.params.clone()));
         }
@@ -619,29 +598,34 @@ impl<'a> Context<'a, '_> {
             && let Some(bounds) = receiver.and_then(Type::intersection_bounds)
             && bounds[0].class_name().as_deref() == Some(&owner.name)
         {
-            let mut group: Vec<Candidate<'a>> = vec![];
+            let mut group = MethodGroups::default();
             for bound in bounds {
                 let class = self.object(bound.clone())?;
-                for candidate in
-                    self.lookup_class_methods_from(None, class, receiver, name, arity)?
-                {
-                    if let Some(prior) = group.iter_mut().find(|m| m.params == candidate.params) {
-                        if prior.flags & candidate.flags & ABSTRACT != 0
-                            && !prior.generic()
-                            && !candidate.generic()
-                        {
-                            prior.merge_abstract(candidate, self.classes)?;
-                        } else if prior.result != candidate.result
+                let members = self.class_method_groups(None, class, receiver, name, arity)?;
+                for candidate in members.declarations() {
+                    if let Some(i) = group
+                        .methods
+                        .iter()
+                        .position(|m| m.same_abstract_signature(&candidate))
+                    {
+                        group.peers.entry(i).or_default().push(candidate);
+                    } else if let Some(prior) = group.methods.iter_mut().find(|m| {
+                        m.params == candidate.params
+                            && (m.flags & candidate.flags & ABSTRACT == 0
+                                || m.generic()
+                                || candidate.generic())
+                    }) {
+                        if prior.result != candidate.result
                             && assignable(self.classes, &candidate.result, &prior.result)?
                         {
                             *prior = candidate;
                         }
                     } else {
-                        group.push(candidate);
+                        group.methods.push(candidate);
                     }
                 }
             }
-            return Ok(group);
+            return group.merged(self.classes);
         }
         self.lookup_class_methods_from(None, owner, receiver, name, arity)
     }
@@ -663,6 +647,18 @@ impl<'a> Context<'a, '_> {
         name: &str,
         arity: Option<usize>,
     ) -> Result<Vec<Candidate<'a>>> {
+        self.class_method_groups(super_host, owner, receiver, name, arity)?
+            .merged(self.classes)
+    }
+
+    fn class_method_groups(
+        &self,
+        super_host: Option<&'a Class>,
+        owner: &'a Class,
+        receiver: Option<&Type>,
+        name: &str,
+        arity: Option<usize>,
+    ) -> Result<MethodGroups<'a>> {
         let scope = super_host.unwrap_or(self.class);
         let mut owners = vec![owner];
         if name != "<init>" {
@@ -680,7 +676,7 @@ impl<'a> Context<'a, '_> {
             }
             owners.extend(interfaces);
         }
-        let mut methods: Vec<Candidate<'a>> = vec![];
+        let mut group = MethodGroups::default();
         // Signatur → om en ikke-abstrakt metode er sett; abstrakte skjuler ikke default-metoder.
         let mut seen = HashMap::new();
         for declaring in owners {
@@ -712,7 +708,7 @@ impl<'a> Context<'a, '_> {
                                 )
                             });
                     let mut overridden = false;
-                    for prior in &methods {
+                    for prior in &group.methods {
                         if prior.owner.name != declaring.name
                             && prior.params == params
                             && self
@@ -728,6 +724,7 @@ impl<'a> Context<'a, '_> {
                     }
                     let mut candidate = Candidate {
                         raw_receiver: false,
+                        abstract_arity: AbstractArity::Both,
                         imported: false,
                         boxed_target: None,
                         inference_target: None,
@@ -778,19 +775,19 @@ impl<'a> Context<'a, '_> {
                         candidate.erase();
                     }
                     if candidate.flags & ABSTRACT != 0
-                        && !candidate.generic()
-                        && let Some(prior) = methods.iter_mut().find(|m| {
-                            m.flags & ABSTRACT != 0 && !m.generic() && m.params == candidate.params
-                        })
+                        && let Some(i) = group
+                            .methods
+                            .iter()
+                            .position(|m| m.same_abstract_signature(&candidate))
                     {
-                        prior.merge_abstract(candidate, self.classes)?;
+                        group.peers.entry(i).or_default().push(candidate);
                     } else if fresh {
-                        methods.push(candidate);
+                        group.methods.push(candidate);
                     }
                 }
             }
         }
-        Ok(methods)
+        Ok(group)
     }
     pub(super) fn polymorphic_call(
         &mut self,
@@ -1836,7 +1833,21 @@ impl<'a> Context<'a, '_> {
         if !self.compatible(params, other_params, false)? {
             return Ok(false);
         }
-        if !expand && params == other_params && !std::ptr::eq(method.method, other.method) {
+        if !expand
+            && params == other_params
+            && !method.generic()
+            && !other.generic()
+            && method.flags & ABSTRACT != 0
+            && other.flags & ABSTRACT == 0
+            && other.owner.flags & INTERFACE == 0
+        {
+            return Ok(false);
+        }
+        if !expand
+            && params == other_params
+            && (method.generic() || other.generic())
+            && !std::ptr::eq(method.method, other.method)
+        {
             for ((_, a), (_, b)) in method.method.params.iter().zip(&other.method.params) {
                 if !assignable(self.classes, &a.erased(), &b.erased())? {
                     return Ok(false);
