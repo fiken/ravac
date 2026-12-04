@@ -64,7 +64,7 @@ Adapteren sender jtregs kildefiler, søkestier og kompilatorflagg til ravac. Den
 
 Resultatmappen inneholder `report/html/report.html`, `report/text/summary.txt`, en `.jtr` per test i `work/`, adapterens kallogg `calls.jsonl` og `summary.json`. Feltet `with_ravac_call` teller tester med minst ett registrert ravac-kall per utfall. Jtreg returnerer en feilkode når testsuiten har avvik. Bruk `--run-ignored` for å kjøre tester merket `@ignore`.
 
-Med ravac `35b1639` besto 3 558 av 3 756 OpenJDK 21-tester. Ni flere besto enn med `19269cc`, uten tap. De nye treffene dekker lambdatyper, konstruktørreferanser, ugyldige annoterte navn og linjeskift. 188 fikk `Failed` og ti fikk `Error`, inkludert ni merket `@ignore`. Alle 620 Cargo-tester besto med JDK 21. [Maskinlesbart resultat](openjdk-21-javac.json)
+Med ravac `35b1639` besto 3 558 av 3 756 OpenJDK 21-tester. Ni flere besto enn med `19269cc`, uten tap. De nye treffene dekker lambdatyper, konstruktørreferanser, ugyldige annoterte navn og linjeskift. 188 fikk `Failed` og ti fikk `Error`, inkludert ni merket `@ignore`. Alle 620 Cargo-tester besto med JDK 21.
 
 Med ravac `224348b` bestod 3 505 av 3 756 tester fra OpenJDK 21 GA, 22 flere enn med `5fb6b69`. Alle tidligere beståtte tester bestod igjen. 234 fikk `Failed` og 17 fikk `Error`, inkludert ni merket `@ignore`. Av 3 732 tester med registrert ravac-kall bestod 3 490. Flere tester for generisk typeinferens, konstruktørreferanser, modulbygg og klassefilattributter består.
 
