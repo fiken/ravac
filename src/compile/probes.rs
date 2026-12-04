@@ -39,9 +39,8 @@ pub(super) struct LambdaProbes {
 fn contains_capture(ty: &Type) -> bool {
     match ty {
         Type::Capture(_) => true,
-        Type::Array(t) | Type::Variable(_, t) | Type::Super(t) | Type::Extends(t) => {
-            contains_capture(t)
-        }
+        Type::Variable(_, t) => contains_capture(t),
+        Type::Array(t) | Type::Super(t) | Type::Extends(t) => contains_capture(t),
         Type::Member(owner, t) => contains_capture(owner) || contains_capture(t),
         Type::Intersection(ts) | Type::Parameterized(_, ts) => ts.iter().any(contains_capture),
         _ => false,

@@ -51,6 +51,29 @@ fn check_declared_type(
     validate_type(ty, classes, &mut sites.iter().peekable(), &mut diagnostics)
 }
 
+pub(crate) fn check_header_types(
+    headers: &[HeaderType],
+    classes: &Classes<'_>,
+    raw: bool,
+    mut report: impl FnMut(usize, String),
+) {
+    let mut errors = Vec::new();
+    for header in headers {
+        let checked = validate_type(
+            &header.ty,
+            classes,
+            &mut header.applications.iter().peekable(),
+            &mut raw.then_some(&mut errors),
+        );
+        for e in errors.drain(..) {
+            report(e.offset, e.raw_message(classes));
+        }
+        if let Err(message) = checked {
+            report(header.offset, message);
+        }
+    }
+}
+
 fn validate_type(
     ty: &Type,
     classes: &Classes<'_>,
@@ -152,6 +175,15 @@ struct BoundCheck<'a> {
     parent: Option<&'a BoundCheck<'a>>,
 }
 
+fn same_type_reference(a: &Type, b: &Type) -> bool {
+    if let (Type::Variable(_, a), Type::Variable(_, b)) = (a, b)
+        && a.same_declaration(b)
+    {
+        return true;
+    }
+    a == b
+}
+
 fn subtype_check(
     classes: &Classes<'_>,
     actual: &Type,
@@ -159,7 +191,7 @@ fn subtype_check(
     active: Option<&BoundCheck<'_>>,
 ) -> Result<bool> {
     let subtype = |from: &Type, to: &Type| subtype_check(classes, from, to, active);
-    if actual == wanted {
+    if same_type_reference(actual, wanted) {
         return Ok(true);
     }
     match (actual, wanted) {
@@ -205,7 +237,7 @@ fn subtype_check(
             };
             subtype_check(
                 classes,
-                &generics::upper_bound(bound, actual),
+                &generics::upper_bound(&bound.resolved(), actual),
                 wanted,
                 Some(&check),
             )
@@ -249,7 +281,7 @@ fn subtype_check(
                         Type::Parameterized(name, _) if matches!(arg, Type::Parameterized(n, _) if n == name) => {
                             subtype(arg, bound)? && subtype(bound, arg)?
                         }
-                        t => arg == t,
+                        t => same_type_reference(arg, t),
                     };
                     if !compatible {
                         return Ok(false);

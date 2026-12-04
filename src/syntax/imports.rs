@@ -411,7 +411,7 @@ pub fn check(
                             describe(other)?
                         )
                     } else {
-                        format!("ambiguous imported type {simple}")
+                        format!("ambiguous type {simple}")
                     }
                 }
             };

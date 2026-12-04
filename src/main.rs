@@ -680,6 +680,7 @@ fn compile_sources(
     let parser_issues = diagnostics.len();
     let mut report = |file, offset, msg| diagnostics.push(located(file, offset, msg));
     let mut classes = libraries.bind(&units)?;
+    let mut header_errors = Vec::new();
     if !missing_types {
         for (file, checks) in source_checks.iter().enumerate() {
             for (owner, first, second) in &checks.duplicate_methods {
@@ -787,8 +788,21 @@ fn compile_sources(
             lint,
         ));
     }
+    if !missing_types {
+        for (file, checks) in source_checks.iter().enumerate() {
+            compile::check_header_types(
+                &checks.header_types,
+                &classes,
+                draw_diagnostics,
+                |offset, msg| {
+                    header_errors.push(located(file, offset, msg));
+                },
+            );
+        }
+    }
     let has_bound_errors = !bound_errors.is_empty();
     diagnostics.append(&mut bound_errors);
+    let body_start = diagnostics.len();
     compile::resolve_constants(&units, &classes)?;
     for (file, checks) in source_checks.iter().enumerate() {
         warnings[file].annotation_members(&checks.annotations, &classes);
@@ -879,10 +893,10 @@ fn compile_sources(
                 sort_class_diagnostics = false;
                 diagnostics[class_start..].sort_by_key(|(_, offset, _)| *offset);
             }
-            if binary
-                .stop
-                .allows(Phase::Flow, !diagnostics.is_empty() || !errors.is_empty())
-            {
+            if binary.stop.allows(
+                Phase::Flow,
+                !diagnostics.is_empty() || !errors.is_empty() || !header_errors.is_empty(),
+            ) {
                 diagnostics.append(&mut flow_errors);
                 capture_errors.sort_by_key(|(f, pos, _)| (*f, *pos));
                 diagnostics.append(&mut capture_errors);
@@ -895,6 +909,17 @@ fn compile_sources(
     }
     if binary.discovering() {
         return Ok(ExitCode::SUCCESS);
+    }
+    if !header_errors.is_empty() {
+        header_errors.sort_by_key(|(file, offset, _)| (*file, *offset));
+        let mut headers = header_errors.into_iter().peekable();
+        for body in diagnostics.split_off(body_start) {
+            while let Some(header) = headers.next_if(|h| (h.0, h.1) <= (body.0, body.1)) {
+                diagnostics.push(header);
+            }
+            diagnostics.push(body);
+        }
+        diagnostics.extend(headers);
     }
     let before_parens = diagnostics.len();
     for (file, source) in grouped_names {

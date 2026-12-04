@@ -118,6 +118,10 @@ impl Parser<'_> {
         Ok(binary)
     }
 
+    pub(super) fn missing_variable_member(&mut self, offset: usize, name: &str, upper: &Type) {
+        self.record_missing_type(offset, name, Location::Enclosing(Some(upper.clone())));
+    }
+
     pub(super) fn missing_type(
         &mut self,
         start: usize,
@@ -151,6 +155,11 @@ impl Parser<'_> {
                 }
             }
         }
+        self.record_missing_type(offset, simple, location);
+        Ok(())
+    }
+
+    fn record_missing_type(&mut self, offset: usize, simple: &str, location: Location) {
         self.checks.missing_types.push(MissingType {
             offset,
             phase: if self.enclosing_method.is_some() {
@@ -161,6 +170,5 @@ impl Parser<'_> {
             name: simple.into(),
             location,
         });
-        Ok(())
     }
 }

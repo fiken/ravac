@@ -139,6 +139,7 @@ pub(crate) fn resolve_parameters<'a>(
             .collect(),
         resolved: initial,
         visiting: Vec::new(),
+        recursive: HashMap::new(),
         prefix,
         enclosing,
     };
@@ -152,6 +153,7 @@ struct ParameterResolver<'a, 'b> {
     declarations: HashMap<&'a str, &'b [&'a str]>,
     resolved: Bindings<'a>,
     visiting: Vec<&'a str>,
+    recursive: HashMap<&'a str, crate::syntax::RecursiveBound>,
     prefix: &'b str,
     enclosing: &'b dyn Fn(&str) -> Option<Type>,
 }
@@ -166,10 +168,11 @@ impl ParameterResolver<'_, '_> {
         };
         let variable = format!("{}{name}", self.prefix);
         if self.visiting.contains(&name) {
-            return Some(Type::Variable(
-                variable,
-                Box::new(self.recursive_erasure(name)?),
-            ));
+            let bound = crate::syntax::VariableBound::recursive(
+                self.recursive_erasure(name)?,
+                self.recursive.entry(name).or_default().clone(),
+            );
+            return Some(Type::Variable(variable, bound));
         }
         self.visiting.push(name);
         let upper = bounds
@@ -177,7 +180,11 @@ impl ParameterResolver<'_, '_> {
             .map(|s| read_type(&mut &**s, &mut |n| self.resolve(n)))
             .collect::<Option<Vec<_>>>()?;
         self.visiting.pop();
-        let result = Type::Variable(variable, Box::new(Type::from_bounds(upper)));
+        let bound = crate::syntax::VariableBound::complete(
+            Type::from_bounds(upper),
+            self.recursive.get(name).cloned(),
+        );
+        let result = Type::Variable(variable, bound);
         self.resolved.insert(name, result.clone());
         Some(result)
     }
@@ -224,7 +231,7 @@ pub(crate) fn warning_parameters(signature: &str) -> Option<(String, Vec<Type>)>
         params.push(read_type(&mut rest, &mut |name| {
             Some(Type::Variable(
                 name.into(),
-                Box::new(Type::Object("java/lang/Object".into())),
+                Type::Object("java/lang/Object".into()).into(),
             ))
         })?);
     }

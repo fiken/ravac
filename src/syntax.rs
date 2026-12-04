@@ -34,7 +34,7 @@ pub enum Type {
     Void,
     Array(Box<Type>),
     Object(String),
-    Variable(String, Box<Type>),
+    Variable(String, VariableBound),
     Capture(Box<CapturedType>),
     Intersection(Vec<Type>),
     Parameterized(String, Vec<Type>),
@@ -43,6 +43,75 @@ pub enum Type {
     Extends(Box<Type>),
     Super(Box<Type>),
     Null,
+}
+
+pub(crate) type RecursiveBound = Rc<std::cell::OnceCell<std::rc::Weak<Type>>>;
+
+#[derive(Clone, Debug)]
+pub struct VariableBound {
+    upper: Rc<Type>,
+    recursive: Option<RecursiveBound>,
+}
+
+impl From<Type> for VariableBound {
+    fn from(upper: Type) -> Self {
+        Self {
+            upper: Rc::new(upper),
+            recursive: None,
+        }
+    }
+}
+
+impl VariableBound {
+    pub(crate) fn recursive(upper: Type, link: RecursiveBound) -> Self {
+        Self {
+            upper: Rc::new(upper),
+            recursive: Some(link),
+        }
+    }
+
+    pub(crate) fn complete(upper: Type, link: Option<RecursiveBound>) -> Self {
+        let bound = Self {
+            upper: Rc::new(upper),
+            recursive: link,
+        };
+        if let Some(link) = &bound.recursive {
+            let _ = link.set(Rc::downgrade(&bound.upper));
+        }
+        bound
+    }
+
+    pub(crate) fn same_declaration(&self, other: &Self) -> bool {
+        matches!((&self.recursive, &other.recursive), (Some(a), Some(b)) if Rc::ptr_eq(a,b))
+    }
+
+    pub fn resolved(&self) -> Rc<Type> {
+        self.recursive
+            .as_ref()
+            .and_then(|link| link.get()?.upgrade())
+            .unwrap_or_else(|| self.upper.clone())
+    }
+}
+
+impl PartialEq for VariableBound {
+    fn eq(&self, other: &Self) -> bool {
+        self.upper == other.upper
+    }
+}
+
+impl Eq for VariableBound {}
+
+impl std::ops::Deref for VariableBound {
+    type Target = Type;
+    fn deref(&self) -> &Type {
+        &self.upper
+    }
+}
+
+impl std::ops::DerefMut for VariableBound {
+    fn deref_mut(&mut self) -> &mut Type {
+        Rc::make_mut(&mut self.upper)
+    }
 }
 
 #[derive(Clone, Debug, Eq)]
@@ -217,7 +286,8 @@ impl Type {
     pub fn erased(&self) -> Self {
         match self {
             Self::Array(element) => Self::Array(Box::new(element.erased())),
-            Self::Variable(_, bound) | Self::Extends(bound) => bound.erased(),
+            Self::Variable(_, bound) => bound.erased(),
+            Self::Extends(bound) => bound.erased(),
             Self::Capture(c) => c.upper.erased(),
             Self::Intersection(bounds) => bounds[0].erased(),
             Self::Member(_, inner) => inner.erased(),
@@ -514,7 +584,23 @@ pub struct Lookup<'a> {
 pub struct Imports {
     file: Rc<FileImports>,
     lexical_owners: Vec<String>,
-    local_types: Vec<(String, String)>,
+    local_types: Vec<LocalType>,
+}
+
+#[derive(Clone)]
+struct LocalType {
+    simple: String,
+    binary: String,
+    owner_depth: usize,
+}
+
+#[derive(Clone)]
+struct TypeVariable {
+    bound: VariableBound,
+    owner_depth: usize,
+    local_count: usize,
+    class_parameter: bool,
+    bounds_known: bool,
 }
 
 #[derive(Default)]
@@ -551,6 +637,36 @@ impl Imports {
         Ok(self.resolve_qualified(package, name, lookup, None)?.0)
     }
 
+    fn lexical_type(
+        &self,
+        name: &str,
+        lookup: &Lookup<'_>,
+        variable: Option<&TypeVariable>,
+    ) -> Result<Option<String>> {
+        let first = variable.map_or(0, |v| v.owner_depth);
+        let locals = self
+            .local_types
+            .iter()
+            .skip(variable.map_or(0, |v| v.local_count));
+        let local = locals.rev().find(|t| t.simple == name);
+        for (index, owner) in self.lexical_owners.iter().enumerate().skip(first).rev() {
+            if let Some(t) = local
+                && t.owner_depth > index
+            {
+                return Ok(Some(t.binary.clone()));
+            }
+            if index == first && variable.is_some_and(|v| v.class_parameter) {
+                let direct = format!("{owner}${name}");
+                if (lookup.flags)(&direct)?.is_some() {
+                    return Ok(Some(direct));
+                }
+            } else if let Some(member) = (lookup.member)(owner, name)? {
+                return Ok(Some(member));
+            }
+        }
+        Ok(local.map(|t| t.binary.clone()))
+    }
+
     fn resolve_qualified(
         &self,
         package: &str,
@@ -566,18 +682,8 @@ impl Imports {
             }
             return Self::binary_name(name, lookup, qualifiers);
         }
-        if let Some((_, binary)) = self
-            .local_types
-            .iter()
-            .rev()
-            .find(|(simple, _)| simple == name)
-        {
-            return Ok((binary.clone(), true));
-        }
-        for owner in self.lexical_owners.iter().rev() {
-            if let Some(member) = (lookup.member)(owner, name)? {
-                return Ok((member, true));
-            }
+        if let Some(binary) = self.lexical_type(name, lookup, None)? {
+            return Ok((binary, true));
         }
         if let Some(binary) = self.file.singles.get(name) {
             return Ok((binary.binary.clone(), true));
@@ -1326,8 +1432,15 @@ impl<'a> Source<'a> {
     }
 }
 
+pub struct HeaderType {
+    pub ty: Type,
+    pub offset: usize,
+    pub applications: Vec<TypeApplication>,
+}
+
 #[derive(Default)]
 pub struct SourceChecks {
+    pub header_types: Vec<HeaderType>,
     pub type_applications: TypeApplications,
     pub unnamed_variables: Vec<usize>,
     pub imports: Vec<(usize, imports::Check)>,
@@ -1365,6 +1478,7 @@ struct Parser<'a> {
     warnings: crate::lint::SourceWarnings,
     raw_argument_depth: usize,
     locate_bounds: bool,
+    in_supertype: bool,
     type_applications: Option<Vec<TypeApplication>>,
     release: u8,
     strict_context: bool,
@@ -1377,7 +1491,7 @@ struct Parser<'a> {
     has_assertion: bool,
     generated: Vec<Class>,
     enclosing_method: Option<(String, String)>,
-    type_variables: HashMap<String, Type>,
+    type_variables: HashMap<String, TypeVariable>,
     lambda_names: Vec<HashSet<String>>,
     local_initializers: Vec<(String, bool)>,
     catch_writes: Vec<(String, bool)>,
@@ -1523,6 +1637,7 @@ impl<'a> Source<'a> {
             warnings: Default::default(),
             raw_argument_depth: 0,
             locate_bounds: false,
+            in_supertype: false,
             type_applications: None,
             release: self.release,
             strict_context: false,
@@ -1605,11 +1720,32 @@ impl<'a> Source<'a> {
     }
 }
 
+pub(crate) fn map_variables(t: &Type, replace: &impl Fn(&str, &Type) -> Option<Type>) -> Type {
+    match t {
+        Type::Variable(n, bound) => replace(n, bound).unwrap_or_else(|| t.clone()),
+        Type::Parameterized(n, args) => Type::Parameterized(
+            n.clone(),
+            args.iter().map(|t| map_variables(t, replace)).collect(),
+        ),
+        Type::Intersection(bounds) => {
+            Type::Intersection(bounds.iter().map(|t| map_variables(t, replace)).collect())
+        }
+        Type::Member(outer, inner) => Type::Member(
+            Box::new(map_variables(outer, replace)),
+            Box::new(map_variables(inner, replace)),
+        ),
+        Type::Array(t) => map_variables(t, replace).array_of(1),
+        Type::Extends(t) => Type::Extends(Box::new(map_variables(t, replace))),
+        Type::Super(t) => Type::Super(Box::new(map_variables(t, replace))),
+        _ => t.clone(),
+    }
+}
+
 fn finish_type(
     base: String,
     args: Vec<Type>,
     dimensions: usize,
-    vars: &HashMap<String, Type>,
+    vars: &HashMap<String, TypeVariable>,
 ) -> Result<Type> {
     if dimensions > 255 {
         return Err("array exceeds JVM dimension limit".into());
@@ -1617,7 +1753,7 @@ fn finish_type(
     let element = if let Some(name) = base.strip_prefix('T').and_then(|s| s.strip_suffix(';')) {
         Type::Variable(
             name.into(),
-            Box::new(vars.get(name).ok_or("unknown type variable")?.clone()),
+            vars.get(name).ok_or("unknown type variable")?.bound.clone(),
         )
     } else if !args.is_empty() {
         Type::Parameterized(base[1..base.len() - 1].into(), args)
@@ -1723,9 +1859,6 @@ impl<'a> Parser<'a> {
         if !primitive.is_empty() {
             self.pos += 1;
             return Ok(primitive.into());
-        }
-        if self.type_variables.contains_key(self.peek()) {
-            return Ok(format!("T{};", self.name()?));
         }
         Ok(format!("L{};", self.type_name()?))
     }
@@ -3153,12 +3286,7 @@ impl<'a> Parser<'a> {
             .last()
             .ok_or("missing enclosing class")?
             .clone();
-        if self
-            .imports
-            .local_types
-            .iter()
-            .any(|(name, _)| name == &simple)
-        {
+        if self.imports.local_types.iter().any(|t| t.simple == simple) {
             return Err(format!("duplicate local class {simple}"));
         }
         let ordinal = 1 + self
@@ -3170,9 +3298,11 @@ impl<'a> Parser<'a> {
             })
             .count();
         let binary = format!("{host}${ordinal}{simple}");
-        self.imports
-            .local_types
-            .push((simple.clone(), binary.clone()));
+        self.imports.local_types.push(LocalType {
+            simple: simple.clone(),
+            binary: binary.clone(),
+            owner_depth: self.imports.lexical_owners.len(),
+        });
         let imports = self.imports.clone();
         let variables = self.type_variables.clone();
         if annotation || matches!(self.peek(), "record" | "enum" | "interface") {
@@ -4061,14 +4191,19 @@ impl<'a> Parser<'a> {
             } else {
                 self.variable_use(&name);
                 if matches!(self.peek(), "." | "::")
-                    && let Some((_, binary)) = self
+                    && let Some(local) = self
                         .imports
                         .local_types
                         .iter()
                         .rev()
-                        .find(|(simple, _)| simple == &name)
+                        .find(|t| t.simple == name)
+                    && self
+                        .imports
+                        .lexical_type(&name, self.lookup, self.type_variables.get(&name))?
+                        .as_ref()
+                        == Some(&local.binary)
                 {
-                    Expr::LocalQualifier(name, binary.clone(), self.words[self.pos - 1].0)
+                    Expr::LocalQualifier(name, local.binary.clone(), self.words[self.pos - 1].0)
                 } else {
                     Expr::Name(name, Some(self.words[self.pos - 1].0))
                 }

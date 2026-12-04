@@ -5764,6 +5764,8 @@ fn generic_bounds_match_javac_across_declarations_and_type_tests() {
             r#"class Bounds<R extends Runnable> {
             static class Box<T extends Number> {}
             static class Pair<X extends Number, Y extends X> {}
+            class BadHeader<X extends Box<String>> {}
+            class BadParent extends Box<String> {}
             Box<? extends String> upper;
             Box<? extends R> incompatibleClassBounds;
             Pair<? extends Integer, ? super Number> incompatibleCapture;
@@ -5780,7 +5782,7 @@ fn generic_bounds_match_javac_across_declarations_and_type_tests() {
         assert!(fs::read_dir(&out).unwrap().next().is_none());
         let errors = String::from_utf8(result.stderr).unwrap();
         if reference {
-            assert_eq!(errors.matches("compiler.err.not.within.bounds").count(), 8);
+            assert_eq!(errors.matches("compiler.err.not.within.bounds").count(), 10);
             expected = Some(errors);
         } else {
             assert_eq!(Some(errors), expected);
@@ -5791,6 +5793,11 @@ fn generic_bounds_match_javac_across_declarations_and_type_tests() {
             r#"class Bounds<A extends Number, B extends Comparable<B>> {
             static class Box<T extends Number> {}
             static class Pair<X extends Number, Y extends X> {}
+            interface Left<X> {}
+            interface Right<X> {}
+            class Mutual<P extends Left<Q> & Right<P>, Q extends Right<P> & Left<Q>> {}
+            class Derived<P extends Left<Q> & Right<P>, Q extends Right<P> & Left<Q>>
+                    extends Mutual<P, Q> {}
             Pair<A, ? super Integer> dependentLowerBound;
             Pair<? super Integer, ? extends Number> compatibleCapture;
             static class Dep<X, Y extends X> {}
@@ -5951,6 +5958,33 @@ fn local_type_annotations_follow_scope_and_type_paths() {
                 && text.contains("RuntimeVisibleTypeAnnotations:")
         );
     }
+}
+
+#[test]
+fn member_types_and_parameters_follow_lexical_scope() {
+    let src = r#"package demo;
+        class Base { static class T {} }
+        class Outer<T> extends Base {
+            T parameter;
+            class Inner extends Base { T inherited; }
+        }
+        class Main<T> {
+            static class T { static class Member {} }
+            T field;
+            <T> T id(T value) { return value; }
+            static <X extends T> X.Member member() { return null; }
+            public static void main(String[] args) throws Exception {
+                System.out.println(Main.class.getDeclaredField("field").getType().getName());
+                System.out.println(Main.class.getDeclaredMethod("id", Object.class).getGenericReturnType());
+                System.out.println(Main.class.getDeclaredMethod("member").getReturnType().getName());
+                System.out.println(Outer.class.getDeclaredField("parameter").getGenericType());
+                System.out.println(Outer.Inner.class.getDeclaredField("inherited").getType().getName());
+            }
+        }"#;
+    assert_eq!(
+        compare_program("lexical-member-types", src),
+        b"demo.Main$T\nT\ndemo.Main$T$Member\nT\ndemo.Base$T\n"
+    );
 }
 
 #[test]

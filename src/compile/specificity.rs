@@ -28,7 +28,7 @@ impl Context<'_, '_> {
                 name,
                 Type::Variable(
                     format!("#sam{i}"),
-                    Box::new(Type::Object("java/lang/Object".into())),
+                    Type::Object("java/lang/Object".into()).into(),
                 ),
             );
         }

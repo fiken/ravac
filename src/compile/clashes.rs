@@ -218,7 +218,7 @@ impl<'a> Member<'a> {
             names.push((*name).into());
             vars.insert(
                 name,
-                Type::Variable(format!("#M{i}#"), Box::new(declared.get(name)?.erased())),
+                Type::Variable(format!("#M{i}#"), declared.get(name)?.erased().into()),
             );
         }
         let mut bounds = vec![];

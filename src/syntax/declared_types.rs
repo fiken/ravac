@@ -6,19 +6,27 @@ impl Parser<'_> {
         site: Option<TypeUseSite>,
         parse: impl FnOnce(&mut Self) -> Result<Type>,
     ) -> Result<Type> {
-        if !self.locate_bounds {
-            return parse(self);
-        }
-        let outer = self.type_applications.replace(Vec::new());
-        let ty = parse(self);
-        let applications = std::mem::replace(&mut self.type_applications, outer).unwrap();
+        let (ty, applications) = self.with_type_applications(parse)?;
         if !applications.is_empty() {
             let site = site.unwrap_or_else(|| TypeUseSite::At(self.words[self.pos].0));
             self.checks
                 .type_applications
                 .insert(site, applications.into());
         }
-        ty
+        Ok(ty)
+    }
+
+    fn with_type_applications<R>(
+        &mut self,
+        parse: impl FnOnce(&mut Self) -> Result<R>,
+    ) -> Result<(R, Vec<TypeApplication>)> {
+        if !self.locate_bounds {
+            return Ok((parse(self)?, vec![]));
+        }
+        let outer = self.type_applications.replace(Vec::new());
+        let parsed = parse(self);
+        let applications = std::mem::replace(&mut self.type_applications, outer).unwrap();
+        Ok((parsed?, applications))
     }
 
     pub(super) fn copy_type_arguments(&mut self, from: usize, to: usize) {
@@ -70,8 +78,16 @@ impl Parser<'_> {
                 ">" if depth > 0 => depth -= 1,
                 "extends" | "," | ">" if depth == 0 => {
                     if !in_bound && type_identifier(previous, self.release) {
-                        self.type_variables
-                            .insert(previous.into(), Type::Object("java/lang/Object".into()));
+                        self.type_variables.insert(
+                            previous.into(),
+                            TypeVariable {
+                                bound: Type::Object("java/lang/Object".into()).into(),
+                                owner_depth: self.imports.lexical_owners.len(),
+                                local_count: self.imports.local_types.len(),
+                                class_parameter: !method,
+                                bounds_known: false,
+                            },
+                        );
                     }
                     if word == ">" {
                         break;
@@ -82,6 +98,7 @@ impl Parser<'_> {
             }
             previous = word;
         }
+        let header_start = self.checks.header_types.len();
         let mut signature = String::from("<");
         let mut names = HashMap::new();
         let mut declarations = Vec::new();
@@ -104,7 +121,8 @@ impl Parser<'_> {
             declarations.push((name.clone(), offset));
             let mut bound_annotations = vec![];
             let bound = if self.take("extends") {
-                self.declared_type(&mut bound_annotations, TypeTarget::Declared)?
+                self.header_type(&mut bound_annotations, TypeTarget::Declared)?
+                    .0
             } else {
                 Type::Object("java/lang/Object".into())
             };
@@ -141,7 +159,7 @@ impl Parser<'_> {
                     break;
                 }
                 let (next, site) =
-                    self.located_bound(&mut bound_annotations, TypeTarget::Declared)?;
+                    self.header_type(&mut bound_annotations, TypeTarget::Declared)?;
                 let offset = site.application.unwrap_or(site.offset);
                 if let Type::Variable(parent, _) = &next {
                     variable_bounds.push((usize::from(index), parent.clone()));
@@ -183,7 +201,12 @@ impl Parser<'_> {
                     self.package.trim_end_matches('/').into(),
                 ));
             }
-            self.type_variables.insert(name, Type::from_bounds(bounds));
+            let variable = self
+                .type_variables
+                .get_mut(&name)
+                .ok_or("invalid type parameter declaration")?;
+            variable.bound = Type::from_bounds(bounds).into();
+            variable.bounds_known = true;
             if self.take(">") {
                 break;
             }
@@ -206,12 +229,13 @@ impl Parser<'_> {
             }
         }
         if !cyclic.is_empty() || self.declaration_errors.len() > previous {
+            self.checks.header_types.truncate(header_start);
             signature.truncate(1);
             for (name, _) in declarations {
                 signature.push_str(&name);
                 signature.push_str(":Ljava/lang/Object;");
-                self.type_variables
-                    .insert(name, Type::Object("java/lang/Object".into()));
+                self.type_variables.get_mut(&name).unwrap().bound =
+                    Type::Object("java/lang/Object".into()).into();
             }
             signature.push('>');
             return Ok(signature);
@@ -220,7 +244,7 @@ impl Parser<'_> {
         let parameters = crate::signature::scoped_parameters(&signature, &|name| {
             Some(Type::Variable(
                 name.into(),
-                Box::new(self.type_variables.get(name)?.clone()),
+                self.type_variables.get(name)?.bound.clone(),
             ))
         })
         .ok_or("invalid or cyclic type variable bound")?;
@@ -228,7 +252,19 @@ impl Parser<'_> {
             let Type::Variable(_, bound) = parameter else {
                 unreachable!()
             };
-            self.type_variables.insert(name.into(), *bound);
+            self.type_variables.get_mut(name).unwrap().bound = bound;
+        }
+        let resolve = |name: &str, _: &Type| {
+            Some(Type::Variable(
+                name.into(),
+                self.type_variables.get(name)?.bound.clone(),
+            ))
+        };
+        for header in &mut self.checks.header_types[header_start..] {
+            header.ty = map_variables(&header.ty, &resolve);
+            for application in &mut header.applications {
+                application.ty = map_variables(&application.ty, &resolve);
+            }
         }
         Ok(signature)
     }
@@ -329,9 +365,29 @@ impl Parser<'_> {
         out: &mut Vec<Annotation>,
         index: u16,
     ) -> Result<(Type, SupertypeSite)> {
-        let (ty, mut site) = self.located_bound(out, TypeTarget::Supertype(index))?;
+        self.in_supertype = true;
+        let result = self.header_type(out, TypeTarget::Supertype(index));
+        self.in_supertype = false;
+        let (ty, mut site) = result?;
         if matches!(ty, Type::Parameterized(..) | Type::Member(..)) {
             site.declared_type = Some(Box::new(ty.clone()));
+        }
+        Ok((ty, site))
+    }
+
+    fn header_type(
+        &mut self,
+        out: &mut Vec<Annotation>,
+        target: TypeTarget,
+    ) -> Result<(Type, SupertypeSite)> {
+        let ((ty, site), applications) =
+            self.with_type_applications(|p| p.located_bound(out, target))?;
+        if matches!(ty, Type::Parameterized(..) | Type::Member(..)) {
+            self.checks.header_types.push(HeaderType {
+                ty: ty.clone(),
+                offset: site.application.unwrap_or(site.offset),
+                applications,
+            });
         }
         Ok((ty, site))
     }
@@ -470,8 +526,24 @@ impl Parser<'_> {
             let before = annotations.len();
             annotations.extend(self.type_annotations(TypeTarget::Declared)?);
             let name = self.type_identifier()?;
-            let binary = (self.lookup.member)(&owner, &name)?
-                .ok_or_else(|| format!("unknown member type {owner}.{name}"))?;
+            let binary = if let Type::Variable(var, upper) = &value {
+                let declared = &self.type_variables[var];
+                if !declared.bounds_known
+                    || self.in_supertype
+                        && declared.class_parameter
+                        && declared.owner_depth == self.imports.lexical_owners.len()
+                {
+                    self.declaration_errors
+                        .push((dot, DeclarationError::TypeVariableDereference));
+                    (self.lookup.member)(&owner, &name)?
+                        .unwrap_or_else(|| "java/lang/Object".into())
+                } else {
+                    self.variable_member(upper, &name, dot)?
+                }
+            } else {
+                (self.lookup.member)(&owner, &name)?
+                    .ok_or_else(|| format!("unknown member type {owner}.{name}"))?
+            };
             self.warnings.use_type(&binary, dot);
             let application = (self.peek() == "<").then(|| self.words[self.pos].0);
             let argument_issues = self.declaration_errors.len();
@@ -509,6 +581,38 @@ impl Parser<'_> {
             }
         }
         Ok(value)
+    }
+
+    fn variable_member(&mut self, upper: &Type, name: &str, offset: usize) -> Result<String> {
+        let bounds = upper
+            .intersection_bounds()
+            .unwrap_or_else(|| std::slice::from_ref(upper));
+        let mut found: Option<String> = None;
+        for bound in bounds {
+            if let Some(owner) = bound.class_name()
+                && let Some(binary) = (self.lookup.member)(&owner, name)?
+            {
+                if let Some(prior) = &found {
+                    if prior != &binary {
+                        self.checks.imports.push((
+                            offset,
+                            imports::Check::Ambiguous {
+                                simple: name.into(),
+                                first: prior.clone(),
+                                other: binary,
+                            },
+                        ));
+                        break;
+                    }
+                } else {
+                    found = Some(binary);
+                }
+            }
+        }
+        Ok(found.unwrap_or_else(|| {
+            self.missing_variable_member(offset, name, upper);
+            "java/lang/Object".into()
+        }))
     }
 
     pub(super) fn named_member(
@@ -661,6 +765,14 @@ impl Parser<'_> {
         self.restricted_type_warning(end - 1);
         if let Some(site) = site.as_deref_mut() {
             site.offset = self.words[if end > start + 1 { end - 2 } else { start }].0;
+        }
+        if let Some(variable) = self.type_variables.get(self.peek())
+            && self
+                .imports
+                .lexical_type(self.peek(), self.lookup, Some(variable))?
+                .is_none()
+        {
+            return Ok(format!("T{};", self.name()?));
         }
         if matches!(self.words.get(end..end + 2), Some([(_, "."), (_, "@")]))
             || (site.is_some() && end > start + 1)

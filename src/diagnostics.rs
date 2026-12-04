@@ -115,6 +115,7 @@ impl NumberError {
 }
 
 pub enum DeclarationError {
+    TypeVariableDereference,
     ReferenceTypeRequired(String),
     Number(NumberError),
     MissingSemicolon,
@@ -258,6 +259,8 @@ impl DeclarationError {
             (Self::ConflictingModifiers(a, b), true) => {
                 format!("compiler.err.illegal.combination.of.modifiers: {a}, {b}")
             }
+            (Self::TypeVariableDereference, true) => "compiler.err.type.var.cant.be.deref".into(),
+            (Self::TypeVariableDereference, false) => "type variable cannot be dereferenced".into(),
             (Self::ReferenceTypeRequired(ty), true) => {
                 format!("compiler.err.type.found.req: {ty}, (compiler.misc.type.req.class.array)")
             }

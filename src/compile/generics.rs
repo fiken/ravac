@@ -148,12 +148,13 @@ fn compatible_upper_bounds(classes: &Classes<'_>, a: &Type, b: &Type) -> Result<
 
 fn relax_type_arguments(ty: &Type) -> Type {
     match ty {
-        Type::Variable(_, upper) | Type::Extends(upper) => {
-            match relax_type_arguments(upper).read_type() {
-                Type::Object(name) if name == "java/lang/Object" => Type::Wildcard,
-                bound => Type::Extends(Box::new(bound)),
-            }
+        Type::Variable(_, upper) => {
+            relax_type_arguments(&Type::Extends(Box::new((**upper).clone())))
         }
+        Type::Extends(upper) => match relax_type_arguments(upper).read_type() {
+            Type::Object(name) if name == "java/lang/Object" => Type::Wildcard,
+            bound => Type::Extends(Box::new(bound)),
+        },
         Type::Super(lower) if relax_type_arguments(lower) != **lower => Type::Wildcard,
         Type::Parameterized(name, args) => Type::Parameterized(
             name.clone(),
@@ -284,27 +285,6 @@ pub(super) fn upper_bound(bound: &Type, variable: &Type) -> Type {
 
 fn replace_variable(bound: &Type, name: &str, replacement: &Type) -> Type {
     map_variables(bound, &|n, _| (n == name).then(|| replacement.clone()))
-}
-
-fn map_variables(t: &Type, replace: &impl Fn(&str, &Type) -> Option<Type>) -> Type {
-    match t {
-        Type::Variable(n, bound) => replace(n, bound).unwrap_or_else(|| t.clone()),
-        Type::Parameterized(n, args) => Type::Parameterized(
-            n.clone(),
-            args.iter().map(|t| map_variables(t, replace)).collect(),
-        ),
-        Type::Intersection(bounds) => {
-            Type::Intersection(bounds.iter().map(|t| map_variables(t, replace)).collect())
-        }
-        Type::Member(outer, inner) => Type::Member(
-            Box::new(map_variables(outer, replace)),
-            Box::new(map_variables(inner, replace)),
-        ),
-        Type::Array(t) => map_variables(t, replace).array_of(1),
-        Type::Extends(t) => Type::Extends(Box::new(map_variables(t, replace))),
-        Type::Super(t) => Type::Super(Box::new(map_variables(t, replace))),
-        _ => t.clone(),
-    }
 }
 
 pub(crate) fn as_super(classes: &Classes<'_>, actual: &Type, target: &str) -> Result<Option<Type>> {
@@ -1043,7 +1023,7 @@ pub(super) fn hidden_parameters(owner: &Class, method: &Method) -> usize {
 
 fn inference_variable(name: &str, bounds: &[&str], vars: &Bindings<'_>) -> Type {
     let upper = bounds.iter().filter_map(|s| ty(&mut &**s, vars)).collect();
-    Type::Variable(format!("#{name}"), Box::new(Type::from_bounds(upper)))
+    Type::Variable(format!("#{name}"), Type::from_bounds(upper).into())
 }
 
 fn defaults_to_runtime(signature: &str, name: &str, bounds: &[&str]) -> bool {
@@ -1456,7 +1436,7 @@ pub(super) fn explicit_lambda_target(
         if matches!(arg, Type::Wildcard | Type::Super(_) | Type::Extends(_)) {
             *arg = Type::Variable(
                 format!("#lambda{i}"),
-                Box::new(Type::Object("java/lang/Object".into())),
+                Type::Object("java/lang/Object".into()).into(),
             );
         }
     }
@@ -1533,7 +1513,7 @@ pub(super) fn from_target(
             name,
             Type::Variable(
                 format!("#{name}"),
-                Box::new(Type::Object("java/lang/Object".into())),
+                Type::Object("java/lang/Object".into()).into(),
             ),
         );
     }
@@ -1826,7 +1806,8 @@ pub(super) fn explicit_arguments(
 
 fn cast_argument_bounds(ty: &Type) -> (Option<&Type>, Option<&Type>) {
     match ty {
-        Type::Extends(t) | Type::Variable(_, t) => (None, Some(t)),
+        Type::Extends(t) => (None, Some(t)),
+        Type::Variable(_, t) => (None, Some(t)),
         Type::Super(t) => (Some(t), None),
         Type::Wildcard => (None, None),
         Type::Capture(c) => (
@@ -2257,7 +2238,7 @@ pub(super) fn callback_call(
     if !limit.is_empty() {
         return Ok(None);
     }
-    let marker = Type::Variable(format!("#{variable}"), Box::new(bound.clone()));
+    let marker = Type::Variable(format!("#{variable}"), bound.clone().into());
     let actual = output.unwrap_or(&marker);
     if !assignable(classes, actual, &bound)? {
         return Ok(None);
