@@ -52,6 +52,55 @@ pub(super) fn order_intersection(classes: &Classes<'_>, bounds: &mut [Type]) {
     });
 }
 
+pub(super) fn glb(classes: &Classes, mut types: Vec<Type>) -> Option<Type> {
+    let subtype = |a: &Type, b: &Type| assignable(classes, a, b).unwrap_or(false);
+    types.dedup();
+    let mut minimal: Vec<Type> = vec![];
+    for t in &types {
+        if types
+            .iter()
+            .any(|o| o != t && subtype(o, t) && !subtype(t, o))
+        {
+            continue;
+        }
+        if minimal.iter().any(|m| m == t || subtype(m, t)) {
+            continue;
+        }
+        minimal.push(t.clone());
+    }
+    match minimal.len() {
+        0 => Some(Type::from_bounds(vec![])),
+        1 => minimal.pop(),
+        _ => {
+            let interface = |t: &Type| {
+                !matches!(t, Type::Variable(..) | Type::Capture(_))
+                    && t.class_name()
+                        .and_then(|n| classes.get(&n).ok())
+                        .is_some_and(|c| c.flags & INTERFACE != 0)
+            };
+            if minimal.iter().filter(|t| !interface(t)).count() > 1 {
+                // As javac does, retry with lower-bounded capture variables
+                // replaced by their lower bounds.
+                let lowered: Vec<Type> = minimal
+                    .iter()
+                    .map(|t| match t {
+                        Type::Capture(c) => match &c.wildcard {
+                            Type::Super(lower) => (**lower).clone(),
+                            _ => t.clone(),
+                        },
+                        _ => t.clone(),
+                    })
+                    .collect();
+                return (lowered != minimal)
+                    .then(|| glb(classes, lowered))
+                    .flatten();
+            }
+            order_intersection(classes, &mut minimal);
+            Some(Type::Intersection(minimal))
+        }
+    }
+}
+
 pub(super) fn capture_conversion(classes: &Classes<'_>, actual: Type, expr: &Expr) -> Type {
     capture_at(classes, actual, std::ptr::from_ref(expr) as usize)
 }

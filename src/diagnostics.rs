@@ -822,6 +822,7 @@ pub fn static_type_variable(name: &str, raw: bool) -> String {
 pub enum BodyError {
     ConstructorQualifier(&'static str),
     GenericArray,
+    InvalidFunctionalGround(Type),
     ExactTypeRequired(Type),
     BadClass(String),
     BadSource(String),
@@ -893,6 +894,10 @@ impl BodyError {
                 format!("unexpected type\n  required: class\n  found:    {kind}")
             }
             Self::GenericArray => DeclarationError::GenericArray.message(false),
+            Self::InvalidFunctionalGround(ty) => format!(
+                "incompatible types: cannot infer functional interface descriptor for {}",
+                TypePrinter::new(classes).qualified(false).print(ty)
+            ),
             Self::ExactTypeRequired(ty) => format!(
                 "unexpected type\n  required: class or interface without bounds\n  found:    {}",
                 TypePrinter::new(classes).qualified(false).print(ty)
@@ -968,6 +973,12 @@ impl BodyError {
             _ => {}
         });
         let (from, to) = match self {
+            Self::InvalidFunctionalGround(ty) => {
+                return format!(
+                    "compiler.err.prob.found.req: (compiler.misc.no.suitable.functional.intf.inst: {})",
+                    TypePrinter::new(classes).print(ty)
+                );
+            }
             Self::ConstructorQualifier(kind) => {
                 return format!("compiler.err.unexpected.type: kindname.class, kindname.{kind}");
             }

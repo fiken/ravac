@@ -28,8 +28,12 @@ impl Context<'_, '_> {
         let (owner, _) = self
             .functional_method(self.object(target.clone()).ok()?)
             .ok()?;
-        let projected =
-            generics::as_super(self.classes, &Self::ground_target(target), &owner.name).ok()??;
+        let projected = generics::as_super(
+            self.classes,
+            self.ground_target(target).ok()?.as_ref(),
+            &owner.name,
+        )
+        .ok()??;
         let mut vars = generics::bindings(self.classes, owner, &projected).ok()?;
         let variables = match variables {
             Some(variables) if variables.len() != parameters.len() => return None,

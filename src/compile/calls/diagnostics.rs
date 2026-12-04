@@ -240,6 +240,9 @@ impl Context<'_, '_> {
             });
         }
         let Ok((_, params, result)) = self.functional_signature(to) else {
+            if let Err(ground) = self.ground_target(to) {
+                return Ok(Some(self.invalid_ground(&ground)));
+            }
             let ty = TypePrinter::new(self.classes).print(to);
             if let Ok(interface) = self.object(to.clone())
                 && interface.flags & INTERFACE != 0
@@ -541,11 +544,15 @@ impl<'a> Context<'a, '_> {
         let mut mismatch = None;
         for (i, (arg, param)) in args.values.iter().zip(params).enumerate() {
             let target = self.type_probe(&mut Pool::default()).expr(arg).ok();
-            actual.push(target.unwrap_or_else(|| match arg {
-                Expr::Lambda(_) | Expr::MethodReference(..) | Expr::ArrayConstructor(..) => {
-                    Self::ground_target(param)
+            actual.push(target.unwrap_or_else(|| {
+                match arg {
+                    Expr::Lambda(_) | Expr::MethodReference(..) | Expr::ArrayConstructor(..) => {
+                        self.ground_target(param)
+                            .map(std::borrow::Cow::into_owned)
+                            .unwrap_or_else(|ground| ground)
+                    }
+                    _ => param.clone(),
                 }
-                _ => param.clone(),
             }));
             if mismatch.is_none()
                 && let Some(why) = self.erased_callback_mismatch(arg, param, &erased[i])?
