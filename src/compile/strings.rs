@@ -158,7 +158,9 @@ impl Context<'_, '_> {
                         None => match self.classes.search_imported_field(self.class, n)? {
                             FieldSearch::Found(owner, _) => owner,
                             FieldSearch::Missing => self.class,
-                            FieldSearch::Ambiguous(_) => return Ok(None),
+                            FieldSearch::Ambiguous(_) | FieldSearch::PackageAccess(_) => {
+                                return Ok(None);
+                            }
                         },
                     },
                     n,
@@ -171,7 +173,8 @@ impl Context<'_, '_> {
                 }
                 _ => return Ok(None),
             };
-            if let FieldSearch::Found(owner, field) = self.classes.search_field(owner, name)?
+            if let FieldSearch::Found(owner, field) =
+                self.classes.search_field_from(owner, name, self.class)?
                 && field.flags & FINAL != 0
                 && (field.flags & STATIC != 0
                     || matches!(expr, Expr::Name(_, _))

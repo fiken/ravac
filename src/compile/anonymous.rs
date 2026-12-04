@@ -490,13 +490,26 @@ impl<'a> Context<'a, '_> {
     }
 
     pub(super) fn lexical_field(&self, name: &str) -> Result<Option<ScopedField<'a>>> {
+        self.lookup_lexical_field(name, &mut None)
+    }
+
+    pub(super) fn lookup_lexical_field(
+        &self,
+        name: &str,
+        denied: &mut Option<&'a Class>,
+    ) -> Result<Option<ScopedField<'a>>> {
         let mut scope = self.class;
         loop {
-            let (found, ambiguous_with) = match self.classes.search_field(scope, name)? {
-                FieldSearch::Found(owner, field) => (Some((owner, field)), None),
-                FieldSearch::Ambiguous([first, (second, _)]) => (Some(first), Some(second)),
-                FieldSearch::Missing => (None, None),
-            };
+            let (found, ambiguous_with) =
+                match self.classes.search_field_from(scope, name, self.class)? {
+                    FieldSearch::Found(owner, field) => (Some((owner, field)), None),
+                    FieldSearch::Ambiguous([first, (second, _)]) => (Some(first), Some(second)),
+                    FieldSearch::PackageAccess(owner) => {
+                        denied.get_or_insert(owner);
+                        (None, None)
+                    }
+                    FieldSearch::Missing => (None, None),
+                };
             if let Some((owner, field)) = found {
                 return Ok(Some(ScopedField {
                     receiver: scope,

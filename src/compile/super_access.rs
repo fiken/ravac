@@ -124,7 +124,14 @@ impl<'a> Context<'a, '_> {
             return Ok(Member::Missing);
         }
         let actual = self.load_super_receiver(target)?;
-        let Some((owner, field)) = self.find_field(target.owner, name)? else {
+        let search = self
+            .classes
+            .search_field_from(target.owner, name, target.host)?;
+        if let FieldSearch::PackageAccess(declaring) = search {
+            self.code.op(0x57, -1);
+            return self.package_field_error(declaring, name, offset);
+        }
+        let Some((owner, field)) = search.unique(name)? else {
             let message =
                 self.missing_variable(name, target.owner, Some(&Expr::Super(None)), Some(&actual));
             self.case_error(

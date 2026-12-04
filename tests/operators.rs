@@ -185,3 +185,58 @@ class Main {
     assert_eq!(reference, [" Field p/Main$C.X:I"]);
     assert_eq!(disassembled(&mut ravac(), "ours"), reference);
 }
+
+#[test]
+fn package_fields_compete_only_when_accessible_and_inherited() {
+    let parent = (
+        "p/A.java",
+        "package p; public class A { static int x = 1; }",
+    );
+    let interface = (
+        "p/I.java",
+        "package p; public interface I { int x = Integer.valueOf(2); }",
+    );
+    let bridge = (
+        "q/B.java",
+        "package q; public class B extends p.A implements p.I { public int read() { return x; } public int local(int x) { class Unused extends p.A {} class L extends p.A { int get() { return x; } } return new L().get(); } }",
+    );
+    common::compare_class_files(
+        "package-field-choice",
+        &[
+            parent,
+            interface,
+            bridge,
+            (
+                "p/C.java",
+                "package p; public class C extends q.B { public int again() { return this.x + q.B.x; } }",
+            ),
+            (
+                "demo/Main.java",
+                "package demo; public class Main { public static void main(String[] args) { p.C c = new p.C(); System.out.println(c.read() + c.again() + c.local(7)); } }",
+            ),
+        ],
+        &[],
+    );
+    let diagnostics = compare_diagnostics(
+        "package-field-errors",
+        &[
+            parent,
+            interface,
+            (
+                "p/Same.java",
+                "package p; class Same extends A implements I { int read() { return x; } }",
+            ),
+            (
+                "q/Other.java",
+                "package q; public class Other extends p.A {}",
+            ),
+            (
+                "p/Back.java",
+                "package p; class Back extends q.Other { int read() { return x; } }",
+            ),
+        ],
+        &[],
+    );
+    assert!(diagnostics.contains("compiler.err.ref.ambiguous"));
+    assert!(diagnostics.contains("compiler.err.not.def.public.cant.access"));
+}
