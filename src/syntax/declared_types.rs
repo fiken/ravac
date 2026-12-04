@@ -360,7 +360,7 @@ impl Parser<'_> {
     }
 
     /// Posisjonen javac melder for et typetre: siste `.` eller `<` på øverste nivå, ellers navnet.
-    fn type_position(&self, start: usize, end: usize) -> usize {
+    pub(super) fn type_position(&self, start: usize, end: usize) -> usize {
         let mut site = None;
         let mut depth = 0usize;
         let mut i = start;
@@ -552,7 +552,12 @@ impl Parser<'_> {
             if let Some(site) = site.as_deref_mut() {
                 site.application = Some(self.words[self.pos - 1].0);
             }
-            self.declared_arguments_at(annotations, base == "Ljava/lang/Class;", &mut positions)?
+            self.declared_arguments_at(
+                annotations,
+                base == "Ljava/lang/Class;",
+                true,
+                &mut positions,
+            )?
         } else {
             vec![]
         };
@@ -631,7 +636,7 @@ impl Parser<'_> {
         mut value: Type,
         annotations: &mut Vec<Annotation>,
         mut site: Option<&mut SupertypeSite>,
-        mut diamond: Option<&mut Option<usize>>,
+        mut creation: Option<&mut CreationSite>,
         issues: usize,
     ) -> Result<Type> {
         while self.peek() == "."
@@ -673,21 +678,25 @@ impl Parser<'_> {
             };
             self.warnings.use_type(&binary, dot);
             let application = (self.peek() == "<").then(|| self.words[self.pos].0);
+            if let Some(c) = creation.as_deref_mut() {
+                c.name = dot;
+                c.arguments = application;
+            }
             let argument_issues = self.declaration_errors.len();
             let mut positions = vec![];
             let member = if self.take("<") {
                 if let Some(site) = site.as_deref_mut() {
                     site.application = Some(self.words[self.pos - 1].0);
                 }
-                if let Some(diamond) = diamond.as_deref_mut()
+                if let Some(c) = creation.as_deref_mut()
                     && self.take(">")
                 {
-                    *diamond = application;
+                    c.diamond = true;
                     Type::Object(binary)
                 } else {
                     Type::Parameterized(
                         binary,
-                        self.declared_arguments_at(annotations, false, &mut positions)?,
+                        self.declared_arguments_at(annotations, false, true, &mut positions)?,
                     )
                 }
             } else {
@@ -707,7 +716,7 @@ impl Parser<'_> {
                 let count = self.declaration_errors.len() - argument_issues;
                 self.declaration_errors[issues..].rotate_right(count);
             }
-            if diamond.as_ref().is_some_and(|d| d.is_some()) && self.peek() == "." {
+            if creation.as_ref().is_some_and(|c| c.diamond) && self.peek() == "." {
                 return Err("diamond requires a constructor invocation".into());
             }
         }
@@ -1074,23 +1083,16 @@ impl Parser<'_> {
         }
     }
 
-    pub(super) fn declared_arguments(
+    pub(super) fn declared_arguments_at(
         &mut self,
         out: &mut Vec<Annotation>,
         class_owner: bool,
-    ) -> Result<Vec<Type>> {
-        self.declared_arguments_at(out, class_owner, &mut vec![])
-    }
-
-    fn declared_arguments_at(
-        &mut self,
-        out: &mut Vec<Annotation>,
-        class_owner: bool,
+        wildcards: bool,
         positions: &mut Vec<usize>,
     ) -> Result<Vec<Type>> {
         let check_raw = !class_owner || self.raw_argument_depth > 0;
         self.raw_argument_depth += 1;
-        let result = self.argument_list(out, check_raw, positions);
+        let result = self.argument_list(out, check_raw, wildcards, positions);
         self.raw_argument_depth -= 1;
         result
     }
@@ -1099,6 +1101,7 @@ impl Parser<'_> {
         &mut self,
         out: &mut Vec<Annotation>,
         check_raw: bool,
+        wildcards: bool,
         positions: &mut Vec<usize>,
     ) -> Result<Vec<Type>> {
         let mut args = vec![];
@@ -1113,6 +1116,9 @@ impl Parser<'_> {
             let mut annotations = self.type_annotations(TypeTarget::Declared)?;
             let mut offset = self.words[self.pos].0;
             let ty = if self.take("?") {
+                if !wildcards {
+                    return Err(self.syntax_failure(offset, DeclarationError::IllegalStartOfType));
+                }
                 let extends = self.take("extends");
                 if extends || self.take("super") {
                     let mut bound = vec![];

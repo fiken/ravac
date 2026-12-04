@@ -4266,17 +4266,7 @@ impl<'a, 'p> Context<'a, 'p> {
             _ => leaf,
         };
         if invalid_arguments {
-            let mut diagnostics = vec![];
-            for arg in &args.values {
-                let mut pool = Pool::default();
-                let mut probe = self.type_probe(&mut pool);
-                probe.probing_types = false;
-                probe.diagnostics = Some(&mut diagnostics);
-                let _ = probe.expr(arg);
-            }
-            if let Some(errors) = &mut self.diagnostics {
-                errors.extend(diagnostics);
-            }
+            self.diagnose_constructor_arguments(args, false);
             self.code.op(0x01, 1);
             self.truncate_locals(scope);
             return Ok(qualified);
@@ -4359,6 +4349,48 @@ impl<'a, 'p> Context<'a, 'p> {
         Ok(true)
     }
 
+    fn diagnose_constructor_arguments(&mut self, args: &InvocationArgs, probing_types: bool) {
+        if self.diagnostics.is_none() {
+            return;
+        }
+        let mut diagnostics = vec![];
+        for arg in &args.values {
+            let mut pool = Pool::default();
+            let mut probe = self.type_probe(&mut pool);
+            probe.probing_types = probing_types;
+            probe.diagnostics = Some(&mut diagnostics);
+            let _ = probe.expr(arg);
+        }
+        if let Some(errors) = &mut self.diagnostics {
+            errors.extend(diagnostics);
+        }
+    }
+
+    fn reject_wildcard_creation(
+        &mut self,
+        ty: &Type,
+        args: &InvocationArgs,
+        anonymous: Option<&Class>,
+    ) -> Result<bool> {
+        let Some((site, wildcard)) = args.type_arguments.zip(ty.direct_wildcard()) else {
+            return Ok(false);
+        };
+        self.report_body_error(site, BodyError::ExactTypeRequired(wildcard.clone()))?;
+        self.diagnose_constructor_arguments(args, true);
+        if let Some(class) = anonymous
+            && let Some(sites) = &class.hierarchy_sites
+        {
+            let error = if class.interfaces.is_empty() {
+                BodyError::ExactTypeRequired(wildcard.clone())
+            } else {
+                BodyError::Invocation("compiler.err.no.intf.expected.here".into())
+            };
+            self.report_body_error(sites.start, error)?;
+        }
+        self.code.op(0x01, 1);
+        Ok(true)
+    }
+
     fn new_object(
         &mut self,
         owner: &Type,
@@ -4369,6 +4401,9 @@ impl<'a, 'p> Context<'a, 'p> {
         let name = owner
             .class_name()
             .ok_or("expected a class to instantiate")?;
+        if self.reject_wildcard_creation(owner, args, None)? {
+            return Ok(Type::Null);
+        }
         if let Some(class) = self.classes.find(&name)?
             && self.reject_explicit_diamond(class, args)?
         {

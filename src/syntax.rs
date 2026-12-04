@@ -203,6 +203,16 @@ impl Type {
         )
     }
 
+    pub(crate) fn direct_wildcard(&self) -> Option<&Type> {
+        match self {
+            Self::Member(_, leaf) => leaf.direct_wildcard(),
+            Self::Parameterized(_, args) => args
+                .iter()
+                .find(|arg| matches!(arg, Self::Wildcard | Self::Extends(_) | Self::Super(_))),
+            _ => None,
+        }
+    }
+
     pub fn declared_name(&self) -> Option<&str> {
         match self {
             Self::Member(_, inner) => inner.declared_name(),
@@ -1289,6 +1299,12 @@ pub struct Lambda {
     /// Navn brukt i kroppen i kildeorden; `<new>X` for `new X` og `<call>m` for ukvalifisert kall.
     pub names: indexmap::IndexSet<String>,
     pub body: LambdaBody,
+}
+
+struct CreationSite {
+    name: usize,
+    arguments: Option<usize>,
+    diamond: bool,
 }
 
 #[derive(Clone)]
@@ -6179,7 +6195,12 @@ impl<'a> Parser<'a> {
             let diamond = angle && self.take(">");
             let arguments_start = annotations.len();
             let arguments = if angle && !diamond {
-                self.declared_arguments(&mut annotations, base == "Ljava/lang/Class;")?
+                self.declared_arguments_at(
+                    &mut annotations,
+                    base == "Ljava/lang/Class;",
+                    true,
+                    &mut vec![],
+                )?
             } else {
                 vec![]
             };
@@ -6206,15 +6227,14 @@ impl<'a> Parser<'a> {
             if diamond && self.peek() == "." {
                 return Err("diamond requires a constructor invocation".into());
             }
-            let mut diamond_site = diamond.then_some(angle_offset);
-            let ty = self.member_type_suffix(
-                ty,
-                &mut annotations,
-                None,
-                Some(&mut diamond_site),
-                issues,
-            )?;
-            let diamond = diamond_site.is_some();
+            let mut creation = CreationSite {
+                name: class_offset,
+                arguments: angle.then_some(angle_offset),
+                diamond,
+            };
+            let ty =
+                self.member_type_suffix(ty, &mut annotations, None, Some(&mut creation), issues)?;
+            let diamond = creation.diamond;
             if !diamond {
                 self.raw_type_use(type_start, &ty);
             }
@@ -6235,13 +6255,13 @@ impl<'a> Parser<'a> {
                     None => self.variable_use("this"),
                 }
                 let mut args = self.args(start)?;
-                args.diamond = diamond_site;
-                args.type_arguments = (angle && !diamond).then_some(angle_offset);
+                args.diamond = creation.arguments.filter(|_| diamond);
+                args.type_arguments = creation.arguments.filter(|_| !diamond);
                 args.constructor_types = constructor_types;
                 if self.peek() == "{" {
                     self.variable_use("this");
                     let nested =
-                        self.anonymous_class(Some(ty), diamond, false, class_offset, annotations)?;
+                        self.anonymous_class(Some(ty), diamond, false, creation.name, annotations)?;
                     Expr::Anonymous(nested, args)
                 } else {
                     for annotation in &mut annotations {
@@ -6398,7 +6418,7 @@ impl<'a> Parser<'a> {
                     Some(if self.take(">") {
                         vec![]
                     } else {
-                        self.declared_arguments(&mut annotations, false)?
+                        self.declared_arguments_at(&mut annotations, false, false, &mut vec![])?
                     })
                 } else {
                     None
@@ -6510,6 +6530,7 @@ impl<'a> Parser<'a> {
             };
         }
         if self.take("::") {
+            let qualifier_end = self.pos - 1;
             *offset = start;
             let mut types = if self.take("<") {
                 self.invocation_types(|index| TypeTarget::ReferenceArgument {
@@ -6520,6 +6541,11 @@ impl<'a> Parser<'a> {
                 InvocationTypes::default()
             };
             let name = if self.take("new") {
+                if let Expr::TypeQualifier(ty, site) = &mut expr
+                    && ty.direct_wildcard().is_some()
+                {
+                    *site = self.type_position(first, qualifier_end);
+                }
                 self.variable_use("this");
                 if let Expr::LocalQualifier(_, binary, _) = &expr {
                     self.note_constructor(binary);

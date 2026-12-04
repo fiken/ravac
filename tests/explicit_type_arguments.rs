@@ -82,3 +82,39 @@ fn array_creation_with_type_arguments_is_a_syntax_error() {
         &[],
     );
 }
+
+#[test]
+fn construction_requires_exact_arguments_on_the_instantiated_class() {
+    compare_diagnostics(
+        "constructor-exact-arguments",
+        &[(
+            "C.java",
+            r#"import java.util.List;
+import java.util.function.Supplier;
+class C<X> {
+    class I<Y> {}
+    interface J<Y> {}
+    C() {}
+    C(int x) {}
+    C(Runnable r) {}
+    void test() {
+        new C<?>();
+        new C<? super String>(missing);
+        new C<?>(() -> {});
+        new C<?>(this::test);
+        new C<String>.I<? extends Number>();
+        new C<?>() {};
+        new J<?>() {};
+        Supplier<?> bad = C<?>::new;
+        Supplier<String> incompatible = C<String>::new;
+        Object noTarget = C<?>::new;
+        Object[] valid = new C<?>[1];
+        new C<List<?>>();
+        new C<?>.I<String>();
+        Supplier<?> ok = C<List<?>>::new;
+    }
+}"#,
+        )],
+        &[],
+    );
+}

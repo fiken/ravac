@@ -810,6 +810,7 @@ impl InitializerReference {
 }
 
 pub enum BodyError {
+    ExactTypeRequired(Type),
     BadClass(String),
     MissingReturn,
     InitializerCompletion,
@@ -870,6 +871,10 @@ impl BodyDiagnostic {
 impl BodyError {
     pub fn plain_message(&self, classes: &Classes<'_>) -> String {
         match self {
+            Self::ExactTypeRequired(ty) => format!(
+                "unexpected type\n  required: class or interface without bounds\n  found:    {}",
+                TypePrinter::new(classes).qualified(false).print(ty)
+            ),
             Self::BadClass(name) => classes.bad_class_message(name, false),
             Self::Operator(op, operands) => {
                 let mut printer = TypePrinter::new(classes);
@@ -939,6 +944,12 @@ impl BodyError {
             _ => {}
         });
         let (from, to) = match self {
+            Self::ExactTypeRequired(ty) => {
+                return format!(
+                    "compiler.err.type.found.req: {}, (compiler.misc.type.req.exact)",
+                    TypePrinter::new(classes).print(ty)
+                );
+            }
             Self::BadClass(name) => {
                 return classes.bad_class_message(name, true);
             }
