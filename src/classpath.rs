@@ -588,6 +588,12 @@ pub struct Classes<'a> {
     pub analyzers: crate::compile::Analyzers,
     pub lint_try: bool,
     pub lint_divzero: bool,
+    pub lint_lossy_conversions: bool,
+    pub lint_auxiliary_class: bool,
+    /// javacs `-Xdiags:compact`: argumentfeil i kall meldes som `prob.found.req` ved argumentet.
+    pub compact_method_diagnostics: bool,
+    /// Om en diagnose er forenklet, så javac legger til `compiler.note.compressed.diags`.
+    pub compressed_diagnostics: std::cell::Cell<bool>,
     pub warn_forward_reference: bool,
     pub warnings: RefCell<Vec<crate::lint::Warning>>,
     libraries: &'a Libraries,
@@ -623,6 +629,10 @@ impl<'a> Classes<'a> {
             analyzers: Default::default(),
             lint_try: false,
             lint_divzero: false,
+            lint_lossy_conversions: false,
+            lint_auxiliary_class: false,
+            compact_method_diagnostics: false,
+            compressed_diagnostics: Default::default(),
             warn_forward_reference: false,
             warnings: Default::default(),
             headers: HashMap::new(),
@@ -1480,6 +1490,7 @@ fn decode(bytes: &[u8], expected: &str) -> Result<Class> {
     let mut class = Class {
         source: None,
         outer_this: Default::default(),
+        auxiliary: None,
         deprecated: false,
         hierarchy_sites: None,
         sealing: crate::syntax::Sealing::Open,
@@ -1637,6 +1648,7 @@ fn decode(bytes: &[u8], expected: &str) -> Result<Class> {
         }
     }
     let mut visible = None;
+    let mut source_file = None;
     for _ in 0..r.u2()? {
         let name = text(&pool, r.u2()?)?;
         let len = r.u4()? as usize;
@@ -1645,6 +1657,8 @@ fn decode(bytes: &[u8], expected: &str) -> Result<Class> {
             class.signature = Some(text(&pool, Reader(data).u2()?)?.into_owned());
         } else if name == "Deprecated" {
             class.deprecated = true;
+        } else if name == "SourceFile" {
+            source_file = Some(text(&pool, Reader(data).u2()?)?.into_owned());
         } else if name == "Record" {
             let mut entries = Reader(data);
             let mut components = vec![];
@@ -1698,6 +1712,9 @@ fn decode(bytes: &[u8], expected: &str) -> Result<Class> {
             }
         }
     }
+    if class.enclosing.is_none() {
+        class.auxiliary = source_file.filter(|f| auxiliary_source(&class.name, f));
+    }
     if class.deprecated
         && let Some(data) = visible
         && let Some(a) = removal_annotation(data, &pool)?
@@ -1735,6 +1752,12 @@ fn decode(bytes: &[u8], expected: &str) -> Result<Class> {
         }
     }
     Ok(class)
+}
+
+/// Om en toppklasse fra `file` er en hjelpeklasse: kildefilen er ikke navngitt etter klassen.
+pub(crate) fn auxiliary_source(class: &str, file: &str) -> bool {
+    let simple = class.rsplit_once('/').map_or(class, |(_, s)| s);
+    file.strip_suffix(".java").is_some_and(|stem| stem != simple)
 }
 
 /// Feature version of the JDK at `home`, from its `release` file.

@@ -32,6 +32,7 @@ impl Parser<'_> {
                     type_arguments: None,
                     offset,
                     last: offset,
+                    positions: [].into(),
                     values: vec![],
                 }
             };
@@ -164,6 +165,10 @@ pub(super) fn lower(
             type_arguments: None,
             offset: c.args.offset,
             last: c.args.last,
+            positions: [c.args.offset; 2]
+                .into_iter()
+                .chain(c.args.positions.iter().copied())
+                .collect(),
             values: args,
         };
         fields.push(Field {

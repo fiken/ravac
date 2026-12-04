@@ -7,6 +7,63 @@ struct Argument<'e> {
     display: String,
 }
 
+/// Hvorfor en kandidat ikke passer, slik javacs `MethodCheckDiag` skiller dem.
+struct Inapplicable {
+    reason: String,
+    arity: bool,
+    /// Argumentet og årsaken når javacs `-Xdiags:compact` kan skrive feilen om til
+    /// `prob.found.req` ved argumentet.
+    mismatch: Option<(MismatchSite, String)>,
+}
+
+impl From<String> for Inapplicable {
+    fn from(reason: String) -> Self {
+        Self {
+            reason,
+            arity: false,
+            mismatch: None,
+        }
+    }
+}
+
+/// Hvor javac melder et argument som ikke passer: argumentet, en gren i et betinget
+/// argument eller selve kallet.
+#[derive(Clone, Copy)]
+enum MismatchSite {
+    Argument(usize),
+    Branch(usize),
+    Call,
+}
+
+/// En feil ved et kall, eventuelt flyttet til et argument.
+struct InapplicableMessage {
+    text: String,
+    argument: Option<MismatchSite>,
+    compressed: bool,
+}
+
+impl InapplicableMessage {
+    fn verbose(text: String) -> Self {
+        Self {
+            text,
+            argument: None,
+            compressed: false,
+        }
+    }
+
+    /// `cant.apply.symbol`, eller i kompakt form `prob.found.req` ved argumentet som ikke passer.
+    fn single(text: String, reason: &Inapplicable, compact: bool) -> Self {
+        match &reason.mismatch {
+            Some((site, why)) if compact => Self {
+                text: format!("prob.found.req: {why}"),
+                argument: Some(*site),
+                compressed: true,
+            },
+            _ => Self::verbose(text),
+        }
+    }
+}
+
 impl Context<'_, '_> {
     fn diagnostic_arguments<'e>(
         &self,
@@ -21,18 +78,29 @@ impl Context<'_, '_> {
                     Expr::MethodReference(_, _, pos) | Expr::ArrayConstructor(_, pos) => Some(*pos),
                     _ => None,
                 };
-                let (ty, display) = if let Some(pos) = offset {
+                let column = |pos: usize| {
                     let text = self
                         .classes
                         .diagnostic_sources
                         .get(self.class.name.as_str())?;
-                    (None, format!("@{}", text.position(pos).1))
+                    Some(format!("@{}", text.position(pos).1))
+                };
+                let (ty, display) = if let Some(pos) = offset {
+                    (None, column(pos)?)
                 } else {
                     let ty = known
                         .and_then(|types| types.get(i))
                         .cloned()
                         .or_else(|| self.type_probe(&mut Pool::default()).expr(expr).ok())?;
-                    let display = TypePrinter::new(self.classes).print(&ty);
+                    // En poly-betinget er utsatt hos javac og vises med posisjonen sin.
+                    let display = match expr {
+                        Expr::Conditional(_, yes, no, [_, _, _, question, ..])
+                            if !super::super::infer::standalone_conditional(self, yes, no) =>
+                        {
+                            column(*question)?
+                        }
+                        _ => TypePrinter::new(self.classes).print(&ty),
+                    };
                     (Some(ty), display)
                 };
                 Some(Argument {
@@ -65,7 +133,56 @@ impl Context<'_, '_> {
         )))
     }
 
-    fn argument_mismatch(&self, arg: &Argument, to: &Type) -> Result<Option<String>> {
+    /// Den første grenen i en poly-betinget som ikke passer målet, med javacs posisjon
+    /// for grenen og årsaken. Nøstede betingede meldes ved den innerste grenen.
+    fn conditional_mismatch(&self, expr: &Expr, to: &Type) -> Result<Option<(usize, String)>> {
+        let Expr::Conditional(_, yes, no, [.., yes_pos, no_pos]) = expr else {
+            return Ok(None);
+        };
+        if super::super::infer::standalone_conditional(self, yes, no) {
+            return Ok(None);
+        }
+        for (branch, pos) in [(yes, *yes_pos), (no, *no_pos)] {
+            let found = match self.conditional_mismatch(branch, to)? {
+                Some(found) => Some(found),
+                None => match self.type_probe(&mut Pool::default()).expr(branch) {
+                    Ok(ty) => self.conversion_reason(&ty, to)?.map(|why| (pos, why)),
+                    Err(_) => return Ok(None),
+                },
+            };
+            if let Some((pos, why)) = found {
+                return Ok(Some((
+                    pos,
+                    format!("(compiler.misc.incompatible.type.in.conditional: {why})"),
+                )));
+            }
+        }
+        Ok(None)
+    }
+
+    fn argument_mismatch(
+        &self,
+        index: usize,
+        arg: &Argument,
+        to: &Type,
+    ) -> Result<Option<(MismatchSite, String)>> {
+        if let Some(expr) = arg.expr
+            && let Some((pos, why)) = self.conditional_mismatch(expr, to)?
+        {
+            return Ok(Some((MismatchSite::Branch(pos), why)));
+        }
+        Ok(self.plain_argument_mismatch(arg, to)?.map(|why| {
+            // javac melder en lambda som ikke passer ved kallet, ikke ved argumentet.
+            let site = if matches!(arg.expr, Some(Expr::Lambda(_))) {
+                MismatchSite::Call
+            } else {
+                MismatchSite::Argument(index)
+            };
+            (site, why)
+        }))
+    }
+
+    fn plain_argument_mismatch(&self, arg: &Argument, to: &Type) -> Result<Option<String>> {
         if let Some(from) = &arg.ty {
             let reason = self.conversion_reason(from, to)?;
             return Ok(if matches!(arg.expr, Some(Expr::Conditional(..))) {
@@ -162,7 +279,7 @@ impl Context<'_, '_> {
         &self,
         method: &Candidate,
         args: &[Argument],
-    ) -> Result<Option<String>> {
+    ) -> Result<Option<Inapplicable>> {
         let variables = method
             .binary_signature
             .as_deref()
@@ -171,14 +288,19 @@ impl Context<'_, '_> {
             .unwrap_or_default();
         let vars = variables.trim_matches(['<', '>']);
         let Some(params) = method.parameters_for(args.len(), method.flags & VARARGS != 0)? else {
-            return Ok(Some(if vars.is_empty() {
-                "(compiler.misc.arg.length.mismatch)".into()
-            } else {
-                format!("(compiler.misc.infer.arg.length.mismatch: {vars})")
+            return Ok(Some(Inapplicable {
+                reason: if vars.is_empty() {
+                    "(compiler.misc.arg.length.mismatch)".into()
+                } else {
+                    format!("(compiler.misc.infer.arg.length.mismatch: {vars})")
+                },
+                // javacs `filterCandidates` fjerner bare `arg.length.mismatch` uten argumenter.
+                arity: vars.is_empty(),
+                mismatch: None,
             }));
         };
         for (i, (arg, to)) in args.iter().zip(params).enumerate() {
-            if let Some(why) = self.argument_mismatch(arg, &to)? {
+            if let Some((site, why)) = self.argument_mismatch(i, arg, &to)? {
                 if args.len() == 1
                     && let (Type::Variable(n, _), Some(from)) = (&to, &arg.ty)
                     && let Some((_, bound)) = method
@@ -195,22 +317,35 @@ impl Context<'_, '_> {
                         .map(|(n, _)| Type::Object(n.into()))
                         .unwrap_or_else(|| from.clone());
                     if !assignable(self.classes, &lower, &Type::Object(upper.clone()))? {
-                        return Ok(Some(format!(
+                        return Ok(Some(Inapplicable::from(format!(
                             "(compiler.misc.incompatible.bounds: {n}, (compiler.misc.upper.bounds: {}), (compiler.misc.lower.bounds: {}))",
                             self.classes.qualified_name(upper),
                             TypePrinter::new(self.classes).print(&lower)
-                        )));
+                        ))));
                     }
                 }
-                let key = if method.flags & VARARGS != 0 && i + 1 >= method.params.len() {
+                let varargs = method.flags & VARARGS != 0 && i + 1 >= method.params.len();
+                let key = if varargs {
                     "varargs.argument.mismatch"
                 } else {
                     "no.conforming.assignment.exists"
                 };
-                return Ok(Some(if vars.is_empty() {
+                // javacs `inferArgMismatchTemplate` krever at årsaken ikke nevner inferensvariablene.
+                let mentions_variable = vars.split(',').any(|v| {
+                    why.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
+                        .any(|word| word == v)
+                });
+                let mismatch = (!varargs && (vars.is_empty() || !mentions_variable))
+                    .then(|| (site, why.clone()));
+                let reason = if vars.is_empty() {
                     format!("(compiler.misc.{key}: {why})")
                 } else {
                     format!("(compiler.misc.infer.{key}: {vars}, {why})")
+                };
+                return Ok(Some(Inapplicable {
+                    reason,
+                    arity: false,
+                    mismatch,
                 }));
             }
         }
@@ -314,13 +449,27 @@ impl<'a> Context<'a, '_> {
         if void_argument {
             return Ok(true);
         }
-        let Some(message) = self.inapplicable_message(owner, receiver, candidates, &arguments)?
+        let compact = self.classes.compact_method_diagnostics;
+        let Some(message) =
+            self.inapplicable_message(owner, receiver, candidates, &arguments, compact)?
         else {
             return Ok(false);
         };
+        let pos = match message.argument {
+            Some(MismatchSite::Argument(index)) => self
+                .argument_positions
+                .last()
+                .and_then(|positions| positions.get(index).copied())
+                .unwrap_or(pos),
+            Some(MismatchSite::Branch(branch)) => branch,
+            Some(MismatchSite::Call) | None => pos,
+        };
+        if message.compressed {
+            self.classes.compressed_diagnostics.set(true);
+        }
         self.case_error(
             pos,
-            BodyError::Invocation(format!("compiler.err.{message}")),
+            BodyError::Invocation(format!("compiler.err.{}", message.text)),
         )?;
         Ok(true)
     }
@@ -347,10 +496,12 @@ impl<'a> Context<'a, '_> {
                 Some(receiver),
                 RejectedCandidates::Constructors { diamond },
                 &arguments,
+                false,
             )?
             .map(|message| {
                 format!(
-                    "(compiler.misc.invalid.mref: kindname.constructor, (compiler.misc.{message}))"
+                    "(compiler.misc.invalid.mref: kindname.constructor, (compiler.misc.{}))",
+                    message.text
                 )
             }))
     }
@@ -361,7 +512,8 @@ impl<'a> Context<'a, '_> {
         receiver: Option<&Type>,
         candidates: RejectedCandidates<'_, 'a>,
         arguments: &[Argument],
-    ) -> Result<Option<String>> {
+        compact: bool,
+    ) -> Result<Option<InapplicableMessage>> {
         let actual = if arguments.is_empty() {
             "compiler.misc.no.args".into()
         } else {
@@ -502,29 +654,35 @@ impl<'a> Context<'a, '_> {
                     format!("report.access: {access_symbol}, {modifier}, {declaring}")
                 };
                 if alternatives.len() == 1 {
-                    return Ok(Some(message));
+                    return Ok(Some(InapplicableMessage::verbose(message)));
                 }
-                format!("(compiler.misc.{message})")
+                Inapplicable::from(format!("(compiler.misc.{message})"))
             } else if let Some(reason) = reason {
                 reason
             } else {
                 return Ok(None);
             };
+            let formal = if params.is_empty() {
+                "compiler.misc.no.args".into()
+            } else {
+                print_types(self.classes, params)
+            };
+            let owner_type = TypePrinter::new(self.classes).print(&m.owner.declaration_type());
+            let owner_kind = m.owner.diagnostic_kind();
+            let single = format!(
+                "cant.apply.symbol: kindname.{kind}, {name}, {formal}, {actual}, kindname.{owner_kind}, {owner_type}, {}",
+                reason.reason
+            );
             if alternatives.len() == 1 {
-                let formal = if params.is_empty() {
-                    "compiler.misc.no.args".into()
-                } else {
-                    print_types(self.classes, params)
-                };
-                let declaring = TypePrinter::new(self.classes).print(&m.owner.declaration_type());
-                let owner_kind = m.owner.diagnostic_kind();
-                return Ok(Some(format!(
-                    "cant.apply.symbol: kindname.{kind}, {name}, {formal}, {actual}, kindname.{owner_kind}, {declaring}, {reason}"
-                )));
+                return Ok(Some(InapplicableMessage::single(single, &reason, compact)));
             }
             deferred_access = access && strict && !last_strict_access;
             last_strict_access = access && strict;
-            details.push(format!("(compiler.misc.inapplicable.method: kindname.{kind}, {declaring}, {symbol}, {reason})"));
+            let detail = format!(
+                "(compiler.misc.inapplicable.method: kindname.{kind}, {declaring}, {symbol}, {})",
+                reason.reason
+            );
+            details.push((detail, single, reason));
         }
         if details.is_empty() {
             return Ok(None);
@@ -534,9 +692,25 @@ impl<'a> Context<'a, '_> {
             let n = details.len();
             details.swap(n - 1, n - 2);
         }
-        Ok(Some(format!(
-            "cant.apply.symbols: kindname.{kind}, {name}, {actual},{{{}}}",
-            details.join(",")
-        )))
+        // Som javacs `filterCandidates`: kompakte diagnoser utelater kandidater med feil antall argumenter.
+        let total = details.len();
+        if compact && details.iter().any(|(_, _, r)| !r.arity) {
+            details.retain(|(_, _, r)| !r.arity);
+        }
+        let compressed = details.len() != total;
+        if let [(_, single, reason)] = details.as_slice() {
+            let mut message = InapplicableMessage::single(single.clone(), reason, compact);
+            message.compressed |= compressed;
+            return Ok(Some(message));
+        }
+        let details: Vec<_> = details.into_iter().map(|(detail, ..)| detail).collect();
+        Ok(Some(InapplicableMessage {
+            text: format!(
+                "cant.apply.symbols: kindname.{kind}, {name}, {actual},{{{}}}",
+                details.join(",")
+            ),
+            argument: None,
+            compressed,
+        }))
     }
 }

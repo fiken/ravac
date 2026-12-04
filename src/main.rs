@@ -239,7 +239,7 @@ fn run() -> Result<ExitCode> {
         } else if let Some(kinds) = arg.to_str().and_then(|s| s.strip_prefix("-XDfind=")) {
             analyzers.set(kinds);
         } else if arg == "-Xdiags:compact" || arg == "-Xdiags:verbose" {
-            // Valget styrer bare detaljnivået i feilmeldinger. ravac skriver alltid full form.
+            lint.compact_diagnostics = Some(arg == "-Xdiags:compact");
         } else if arg == "--patch-module" {
             module_options
                 .patches
@@ -513,11 +513,15 @@ fn compile_sources(
 ) -> Result<ExitCode> {
     let mut libraries = classpath::Classes::new(binary);
     libraries.lint_divzero = lint.enabled(lint::Category::DivZero, false);
+    libraries.lint_lossy_conversions = lint.enabled(lint::Category::LossyConversions, false);
+    libraries.lint_auxiliary_class = lint.enabled(lint::Category::AuxiliaryClass, false);
     libraries.rawtypes = lint.enabled(lint::Category::Rawtypes, false);
     libraries.overrides = lint.enabled(lint::Category::Overrides, false);
     libraries.lint_try = lint.enabled(lint::Category::Try, false);
     libraries.lint_cast = lint.enabled(lint::Category::Cast, false);
     libraries.analyzers = lint.analyzers;
+    // Som javacs `compactMethodDiags`: standard uten rå diagnoser.
+    libraries.compact_method_diagnostics = lint.compact_diagnostics.unwrap_or(!draw_diagnostics);
     libraries.warn_forward_reference = lint.warn_forward_reference;
     let release = binary.source_level;
     let names = elsa::sync::FrozenVec::new();
@@ -716,6 +720,14 @@ fn compile_sources(
                         diagnostics.push(located(i, source.primary_pos(top), msg.into()));
                     }
                 }
+                let file = path.file_name().unwrap_or_default().to_string_lossy();
+                for class in group.iter_mut().filter(|c| {
+                    c.enclosing.is_none()
+                        && c.flags & syntax::PUBLIC == 0
+                        && classpath::auxiliary_source(&c.name, &file)
+                }) {
+                    class.auxiliary = Some(path.display().to_string());
+                }
                 // -XDforcePreview merker klassefilene som om kilden brukte en forhåndsfunksjon.
                 let uses_preview = uses_preview || lint.force_preview && binary.preview;
                 if uses_preview
@@ -723,11 +735,13 @@ fn compile_sources(
                     || binary.debug.lines
                     || !source_checks[i].type_applications.is_empty()
                     || !source_checks[i].name_parens.is_empty()
+                    || !source_checks[i].call_arguments.is_empty()
                 {
                     let source = std::rc::Rc::new(syntax::unicode::SourceInfo {
                         preview: uses_preview,
                         type_applications: std::mem::take(&mut source_checks[i].type_applications),
                         name_parens: std::mem::take(&mut source_checks[i].name_parens),
+                        call_arguments: std::mem::take(&mut source_checks[i].call_arguments),
                         file: binary.debug.source.then(|| {
                             path.file_name()
                                 .unwrap_or_default()
@@ -1018,7 +1032,7 @@ fn compile_sources(
         },
     )?;
     for (file, source) in warnings.iter_mut().enumerate() {
-        source.check_deprecated_types(&classes);
+        source.check_used_types(&classes);
         source.resolve_suppressions(&units, &origins, file, &classes);
     }
     compile::resolve_enum_modifiers(&units, &classes)?;
@@ -1254,6 +1268,16 @@ fn compile_sources(
     }
     for note in report.notes {
         eprintln!("{note}");
+    }
+    if classes.compressed_diagnostics.get() {
+        eprintln!(
+            "{}",
+            if draw_diagnostics {
+                "- compiler.note.compressed.diags"
+            } else {
+                "Note: Some messages have been simplified; recompile with -Xdiags:verbose to get full output"
+            }
+        );
     }
     if error_count > 0 {
         if has_located_errors || error_count > lint.error_limit.0 {

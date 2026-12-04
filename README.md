@@ -18,7 +18,9 @@ Java-identifikatorer følger tegntabellen i JDK 21. For eksempel er `€pris` et
 
 Ravac inkluderer kildefilnavn og linjenumre som standard. Bruk `-g` for lokale variabler og generiske signaturer, `-g:vars,lines,source` for å velge opplysninger, eller `-g:none` for å slå dem av.
 
-`-Xlint:cast` varsler om overflødige casts. `-Xlint:overrides` varsler når en klasse overstyrer `equals` uten en egen eller arvet `hashCode`, og når metoder endrer mellom array og varargs ved overstyring.
+`-Xlint:cast` varsler om overflødige casts. `-Xlint:overrides` varsler når en klasse overstyrer `equals` uten en egen eller arvet `hashCode`, og når metoder endrer mellom array og varargs ved overstyring. `-Xlint:lossy-conversions` varsler om sammensatte tilordninger med mulig tap av presisjon, og `-Xlint:auxiliaryclass` om hjelpeklasser brukt utenfor sin egen kildefil.
+
+Som javac forkorter ravac feil om metodekall som ikke passer, til en feil ved argumentet. `-Xdiags:verbose` viser full forklaring. Med `-XDrawDiagnostics` er full forklaring standard.
 
 Fra kildeversjon 9 varsler ravac når en deklarasjon har Javadoc-taggen `@deprecated` uten annotasjonen `@Deprecated`. Bruk `-Xlint:dep-ann` for å aktivere varselet på Java 8, eller `@SuppressWarnings("dep-ann")` for å dempe det lokalt.
 

@@ -1003,6 +1003,8 @@ struct Context<'a, 'p> {
     final_locals: HashMap<String, (usize, AssignmentError)>,
     local_constants: HashMap<String, Literal>,
     probing_types: bool,
+    /// javacs posisjoner for argumentene i kallene som løses, innerst sist.
+    argument_positions: Vec<std::rc::Rc<[usize]>>,
     missing_return_fields: Vec<(String, Option<usize>)>,
     next_loop: usize,
     final_write_sites: Vec<FinalWriteSite>,
@@ -1070,6 +1072,7 @@ impl<'a, 'p> Context<'a, 'p> {
             final_locals: HashMap::new(),
             local_constants: HashMap::new(),
             probing_types: false,
+            argument_positions: vec![],
             missing_return_fields: vec![],
             next_loop: 0,
             final_write_sites: vec![],
@@ -1259,7 +1262,7 @@ impl<'a, 'p> Context<'a, 'p> {
                         .map(|span| span.body)
                         .or_else(|| self.class.hierarchy_sites.as_ref().map(|s| s.declaration)),
                 };
-                let (owner_name, qualifier, args, last_arg) = match body {
+                let (owner_name, qualifier, args, last_arg, positions) = match body {
                     [
                         Statement {
                             kind: Stmt::Super(qualifier, args),
@@ -1273,6 +1276,7 @@ impl<'a, 'p> Context<'a, 'p> {
                             qualifier.as_ref(),
                             args.values.as_slice(),
                             Some(args.last),
+                            Some(args.positions.clone()),
                         )
                     }
                     [
@@ -1288,9 +1292,10 @@ impl<'a, 'p> Context<'a, 'p> {
                             None,
                             args.values.as_slice(),
                             Some(args.last),
+                            Some(args.positions.clone()),
                         )
                     }
-                    _ => (parent, None, &[][..], None),
+                    _ => (parent, None, &[][..], None, None),
                 };
                 let scope = self.locals.len();
                 self.before_super = true;
@@ -1338,14 +1343,17 @@ impl<'a, 'p> Context<'a, 'p> {
                         let saved;
                         let mut source_types = Vec::new();
                         let args = if args.iter().any(Expr::branches) {
-                            let Some(params) = self.branch_parameters(
-                                owner,
-                                Some(&receiver),
-                                &mut candidates,
-                                args,
-                                constructor_site,
-                                last_arg,
-                            )?
+                            let Some(params) =
+                                self.with_argument_positions(positions.clone(), |this| {
+                                    this.branch_parameters(
+                                        owner,
+                                        Some(&receiver),
+                                        &mut candidates,
+                                        args,
+                                        constructor_site,
+                                        last_arg,
+                                    )
+                                })?
                             else {
                                 return Ok(None);
                             };
@@ -1360,14 +1368,16 @@ impl<'a, 'p> Context<'a, 'p> {
                         } else if owner.outer_instance().is_some() {
                             self.load_enclosing_instance(owner)?;
                         }
-                        let Some(call) = self.select(
-                            owner,
-                            Some(&receiver),
-                            &mut candidates,
-                            args,
-                            CallContext::Infer,
-                            constructor_site.or(access_site),
-                        )?
+                        let Some(call) = self.with_argument_positions(positions, |this| {
+                            this.select(
+                                owner,
+                                Some(&receiver),
+                                &mut candidates,
+                                args,
+                                CallContext::Infer,
+                                constructor_site.or(access_site),
+                            )
+                        })?
                         else {
                             return Ok(None);
                         };
@@ -1818,7 +1828,7 @@ impl<'a, 'p> Context<'a, 'p> {
         condition: &Expr,
         yes: &Expr,
         no: &Expr,
-        offsets: Option<&[usize; 4]>,
+        offsets: Option<&[usize; 6]>,
         context: ConditionalContext<'_>,
     ) -> Result<Type> {
         if !self.code.empty_stack() {
@@ -2548,6 +2558,35 @@ impl<'a, 'p> Context<'a, 'p> {
         site: Option<CallSite>,
         context: CallContext,
     ) -> Result<Type> {
+        let positions = site.and_then(|s| {
+            let source = self.class.source.as_ref()?;
+            source.call_arguments.get(&s.arguments).cloned()
+        });
+        self.with_argument_positions(positions, |this| {
+            this.resolve_target_call(receiver, name, args, types, site, context)
+        })
+    }
+    /// Gjør argumentposisjonene kjent for diagnoser mens et kall løses.
+    fn with_argument_positions<T>(
+        &mut self,
+        positions: Option<std::rc::Rc<[usize]>>,
+        resolve: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        self.argument_positions
+            .push(positions.unwrap_or_else(|| [].into()));
+        let result = resolve(self);
+        self.argument_positions.pop();
+        result
+    }
+    fn resolve_target_call(
+        &mut self,
+        receiver: Option<&Expr>,
+        name: &str,
+        args: &[Expr],
+        types: Option<&InvocationTypes>,
+        site: Option<CallSite>,
+        context: CallContext,
+    ) -> Result<Type> {
         let own_result = std::mem::take(&mut self.own_result);
         if types.is_none()
             && let Some(Expr::Field(base, field, _)) = receiver
@@ -2985,6 +3024,27 @@ impl<'a, 'p> Context<'a, 'p> {
         Ok(())
     }
     fn allocation_arguments<'m>(
+        &mut self,
+        binary: &str,
+        owner: &'a Class,
+        receiver: Option<&Type>,
+        candidates: &'m mut [calls::Candidate<'a>],
+        allocation_args: &InvocationArgs,
+        outer: AllocationOuter,
+    ) -> Result<Option<(&'m calls::Candidate<'a>, Vec<Type>)>> {
+        let positions = Some(allocation_args.positions.clone());
+        self.with_argument_positions(positions, |this| {
+            this.resolve_allocation_arguments(
+                binary,
+                owner,
+                receiver,
+                candidates,
+                allocation_args,
+                outer,
+            )
+        })
+    }
+    fn resolve_allocation_arguments<'m>(
         &mut self,
         binary: &str,
         owner: &'a Class,

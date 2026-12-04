@@ -23,6 +23,8 @@ pub(crate) struct Lint {
     pub warn_forward_reference: bool,
     pub analyzers: crate::compile::Analyzers,
     pub force_preview: bool,
+    /// `-Xdiags:compact` (`Some(true)`) eller `-Xdiags:verbose`.
+    pub compact_diagnostics: Option<bool>,
     pub werror: bool,
     pub preview: preview::Diagnostics,
     pub warning_count: usize,
@@ -61,6 +63,8 @@ pub(crate) enum WarningKind {
     Fallthrough,
     AbruptFinally,
     DivisionByZero,
+    LossyConversion(Type, Type),
+    AuxiliaryClass(String, String),
     Deprecated(deprecation::Use),
     IneffectiveDeprecated(&'static str),
     InitializerReference(crate::diagnostics::InitializerReference, String),
@@ -187,6 +191,8 @@ pub(crate) enum Category {
     Try,
     Finally,
     DivZero,
+    LossyConversions,
+    AuxiliaryClass,
     Deprecation,
     Removal,
     InitializerReference,
@@ -206,10 +212,8 @@ pub(crate) enum Category {
 
 /// Lint-nøkler i javac 21 som ravac ikke har varsler for.
 const UNIMPLEMENTED: &[&str] = &[
-    "auxiliaryclass",
     "classfile",
     "exports",
-    "lossy-conversions",
     "missing-explicit-ctor",
     "module",
     "opens",
@@ -244,6 +248,8 @@ impl Category {
             "try" => Self::Try,
             "finally" => Self::Finally,
             "divzero" => Self::DivZero,
+            "lossy-conversions" => Self::LossyConversions,
+            "auxiliaryclass" => Self::AuxiliaryClass,
             _ => return None,
         })
     }
@@ -472,6 +478,26 @@ impl WarningKind {
                     "warning: [strictfp] as of release 17, all floating-point expressions are evaluated strictly and 'strictfp' is not required".into()
                 });
             }
+            Self::AuxiliaryClass(class, file) => {
+                return Some(if raw {
+                    let file = file.rsplit_once('/').map_or(file.as_str(), |(_, f)| f);
+                    format!("compiler.warn.auxiliary.class.accessed.from.outside.of.its.source.file: {class}, {file}")
+                } else {
+                    format!(
+                        "warning: auxiliary class {class} in {file} should not be accessed from outside its own source file"
+                    )
+                });
+            }
+            Self::LossyConversion(from, to) => {
+                let (from, to) = (printer.print(from), printer.print(to));
+                return Some(if raw {
+                    format!("compiler.warn.possible.loss.of.precision: {from}, {to}")
+                } else {
+                    format!(
+                        "warning: [lossy-conversions] implicit cast from {from} to {to} in compound assignment is possibly lossy"
+                    )
+                });
+            }
             Self::InexactVarargs(ty) => {
                 let ty = printer.print(ty);
                 return Some(if raw {
@@ -654,6 +680,8 @@ impl Lint {
                     WarningKind::Fallthrough => Category::Fallthrough,
                     WarningKind::AbruptFinally => Category::Finally,
                     WarningKind::DivisionByZero => Category::DivZero,
+                    WarningKind::LossyConversion(..) => Category::LossyConversions,
+                    WarningKind::AuxiliaryClass(..) => Category::AuxiliaryClass,
                     WarningKind::Deprecated(usage) if usage.removal => Category::Removal,
                     WarningKind::Deprecated(_) | WarningKind::IneffectiveDeprecated(_) => {
                         Category::Deprecation

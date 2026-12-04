@@ -480,6 +480,8 @@ pub struct Class {
     pub source: Option<std::rc::Rc<unicode::SourceInfo>>,
     pub outer_this: OuterThis,
     pub deprecated: bool,
+    /// Kildefilen til en toppklasse som ikke er navngitt etter filen (javacs `AUXILIARY`).
+    pub auxiliary: Option<String>,
     pub hierarchy_sites: Option<Box<HierarchySites>>,
     pub initializer_blocks: Vec<InitializerBlock>,
     pub protected_calls: std::cell::RefCell<Vec<ProtectedCall>>,
@@ -1110,6 +1112,8 @@ pub struct InvocationArgs {
     /// Posisjonen til `<` når konstruktørkallet har eksplisitte typeargumenter.
     pub type_arguments: Option<usize>,
     pub last: usize,
+    /// javacs posisjon for hvert argument, som i diagnoser om argumentet.
+    pub positions: std::rc::Rc<[usize]>,
     pub offset: usize,
     pub values: Vec<Expr>,
 }
@@ -1276,7 +1280,8 @@ pub enum Expr {
     MemberNew(Box<Expr>, Box<QualifiedNew>),
     MethodReference(Box<Expr>, String, usize),
     ArrayConstructor(Type, usize),
-    Conditional(Box<Expr>, Box<Expr>, Box<Expr>, [usize; 4]),
+    /// Posisjoner: start, grenstarter, `?` og javacs posisjon for hver gren.
+    Conditional(Box<Expr>, Box<Expr>, Box<Expr>, [usize; 6]),
     InstanceOf(Box<Expr>, Type, Box<[Annotation]>, TypeTestSite),
     Matches(Box<Expr>, Pattern, TypeTestSite),
     Increment(Box<Expr>, bool, bool, usize),
@@ -1714,6 +1719,8 @@ pub struct SourceChecks {
     pub inner_statics: Vec<InnerStaticSite>,
     pub enter_issues: Vec<missing::EnterIssue>,
     pub name_parens: std::collections::BTreeMap<usize, unicode::NameParens>,
+    /// javacs posisjon for hvert argument i metodekall, etter posisjonen til `(`.
+    pub call_arguments: std::collections::HashMap<usize, std::rc::Rc<[usize]>>,
     pub duplicate_methods: Vec<(String, usize, usize)>,
     pub intersections: Vec<(usize, Vec<Type>, String)>,
     pub annotations: Vec<crate::annotation::UseSite>,
@@ -2533,6 +2540,7 @@ impl<'a> Parser<'a> {
             result.push(Class {
                 source: None,
                 outer_this: Default::default(),
+                auxiliary: None,
                 deprecated: false,
                 hierarchy_sites: None,
                 initializer_blocks: vec![],
@@ -2915,6 +2923,7 @@ impl<'a> Parser<'a> {
         Ok(Class {
             source: None,
             outer_this: Default::default(),
+            auxiliary: None,
             deprecated: false,
             hierarchy_sites: Some(Box::new(sites)),
             initializer_blocks: vec![],
@@ -3031,6 +3040,7 @@ impl<'a> Parser<'a> {
         let class = Class {
             source: None,
             outer_this: Default::default(),
+            auxiliary: None,
             deprecated: false,
             hierarchy_sites: Some(Box::new(sites)),
             initializer_blocks: vec![],
@@ -4892,11 +4902,13 @@ impl<'a> Parser<'a> {
     fn args(&mut self, offset: usize) -> Result<InvocationArgs> {
         self.need("(")?;
         let mut args = vec![];
+        let mut positions = vec![];
         let mut last = offset;
         if !self.take(")") {
             loop {
                 let start = self.words[self.pos].0;
                 args.push(self.expr_at(0, &mut last)?);
+                positions.push(last);
                 if self.last_group == Some((start, self.pos)) {
                     last = start;
                 }
@@ -4914,6 +4926,7 @@ impl<'a> Parser<'a> {
             values: args,
             offset,
             last,
+            positions: positions.into(),
         })
     }
     fn lambda_head(&self) -> bool {
@@ -5404,6 +5417,7 @@ impl<'a> Parser<'a> {
                     last: args.last,
                     arguments: *offset,
                 };
+                self.checks.call_arguments.insert(*offset, args.positions);
                 Expr::Call(None, name, args.values, None, Some(site))
             } else {
                 self.variable_use(&name);
@@ -5515,6 +5529,9 @@ impl<'a> Parser<'a> {
                 let selector = *offset;
                 *offset = self.words[self.pos].0;
                 let args = self.args(*offset)?;
+                self.checks
+                    .call_arguments
+                    .insert(*offset, args.positions.clone());
                 Expr::Call(
                     Some(Box::new(expr)),
                     name,
@@ -5617,19 +5634,21 @@ impl<'a> Parser<'a> {
             let question = self.words[self.pos - 1].0;
             *offset = question;
             let yes_start = self.words[self.pos].0;
-            let yes = self.expr(0)?;
+            let mut yes_pos = yes_start;
+            let yes = self.expr_at(0, &mut yes_pos)?;
             self.need(":")?;
             let no_start = self.words[self.pos].0;
             let arm_mode = match mode {
                 ExpressionMode::SwitchLabel => mode,
                 _ => ExpressionMode::Conditional,
             };
-            let no = self.expression(0, &mut 0, arm_mode)?;
+            let mut no_pos = no_start;
+            let no = self.expression(0, &mut no_pos, arm_mode)?;
             expr = Expr::Conditional(
                 Box::new(expr),
                 Box::new(yes),
                 Box::new(no),
-                [start, yes_start, no_start, question],
+                [start, yes_start, no_start, question, yes_pos, no_pos],
             );
         }
         if min == 0

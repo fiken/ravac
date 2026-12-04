@@ -207,6 +207,31 @@ impl<'a> Context<'a, '_> {
         }))
     }
 
+    /// javacs `checkLossOfPrecision` for sammensatt tilordning (`-Xlint:lossy-conversions`).
+    fn warn_lossy_compound(&self, target: &Type, rhs: &Expr, offset: usize) -> Result<()> {
+        if !self.classes.lint_lossy_conversions || !self.pool.emitting || !target.numeric() {
+            return Ok(());
+        }
+        let Ok(found) = self.type_probe(&mut Pool::default()).expr(rhs) else {
+            return Ok(());
+        };
+        if !found.numeric()
+            || self.convertible(&found, target, false)?
+            || (matches!(found, Type::Byte | Type::Short | Type::Char | Type::Int)
+                && self.int_constant_fits(rhs, target)?)
+        {
+            return Ok(());
+        }
+        self.classes
+            .warnings
+            .borrow_mut()
+            .push(crate::lint::Warning {
+                offset,
+                kind: crate::lint::WarningKind::LossyConversion(found, target.clone()),
+            });
+        Ok(())
+    }
+
     /// `discard` betyr at resultatet ikke brukes; da returneres `Type::Void`.
     pub(super) fn compound(
         &mut self,
@@ -217,6 +242,7 @@ impl<'a> Context<'a, '_> {
         discard: bool,
     ) -> Result<Type> {
         let (target, ty) = self.update_target(place)?;
+        self.warn_lossy_compound(&ty, rhs, site.right)?;
         if matches!(target, UpdateTarget::Local(_))
             && ty.int_subrange()
             && let Some(delta) = self.increment_constant(op, rhs)?

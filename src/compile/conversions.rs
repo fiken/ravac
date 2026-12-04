@@ -89,7 +89,7 @@ pub(super) fn unchecked_cast(classes: &Classes<'_>, from: &Type, to: &Type) -> R
 }
 
 impl Context<'_, '_> {
-    fn int_constant_fits(&self, expr: &Expr, ty: &Type) -> Result<bool> {
+    pub(super) fn int_constant_fits(&self, expr: &Expr, ty: &Type) -> Result<bool> {
         if !matches!(ty, Type::Byte | Type::Short | Type::Char) {
             return Ok(false);
         }

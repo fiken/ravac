@@ -266,6 +266,7 @@ pub(super) fn method_in_scope(method: &Method, declaring: &Class, receiver: &Cla
     declaring.name == receiver.name
         || (method.flags & PRIVATE == 0
             && !(declaring.flags & INTERFACE != 0 && method.flags & STATIC != 0)
+            && !(receiver.flags & INTERFACE != 0 && method.flags & PROTECTED != 0)
             && (method.flags & (PUBLIC | PROTECTED) != 0
                 || declaring.name.rsplit_once('/').map(|p| p.0)
                     == receiver.name.rsplit_once('/').map(|p| p.0)))

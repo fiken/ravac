@@ -990,24 +990,22 @@ pub(super) fn from_arguments(
     generics::from_arguments(classes, owner, receiver, method, actual, context)
 }
 
-/// Whether a conditional is a numeric or boolean conditional (JLS 15.25), which
-/// is typed standalone.
-fn standalone_conditional(ctx: &Context<'_, '_>, yes: &Expr, no: &Expr) -> bool {
-    let kind = |e: &Expr| {
+/// javacs `isBooleanOrNumeric`: a conditional whose operands are both boolean,
+/// numeric or `null` is typed standalone (JLS 15.25).
+pub(super) fn standalone_conditional(ctx: &Context<'_, '_>, yes: &Expr, no: &Expr) -> bool {
+    let operand = |e: &Expr| {
+        if matches!(e, Expr::Null) {
+            return true;
+        }
         if poly(e) || ctx.method_variable_result(e) {
-            return None;
+            return false;
         }
-        let t = ctx.evidence(e)?;
-        let t = conversions::wrapper_primitive(&t).unwrap_or(t);
-        if t.numeric() {
-            Some(true)
-        } else if t == Type::Boolean {
-            Some(false)
-        } else {
-            None
-        }
+        ctx.evidence(e).is_some_and(|t| {
+            let t = conversions::wrapper_primitive(&t).unwrap_or(t);
+            t.numeric() || t == Type::Boolean
+        })
     };
-    matches!((kind(yes), kind(no)), (Some(a), Some(b)) if a == b)
+    operand(yes) && operand(no)
 }
 
 fn poly(arg: &Expr) -> bool {

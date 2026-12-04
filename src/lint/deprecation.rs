@@ -131,11 +131,27 @@ impl SourceWarnings {
         }
     }
 
-    pub fn check_deprecated_types(&mut self, classes: &Classes<'_>) {
+    /// Varsler om bruk av utfasede typer og om hjelpeklasser brukt utenfor sin egen kildefil.
+    pub fn check_used_types(&mut self, classes: &Classes<'_>) {
         for (name, offsets) in std::mem::take(&mut self.used_types) {
             let Ok(Some(class)) = classes.find(&name) else {
                 continue;
             };
+            if classes.lint_auxiliary_class
+                && let Some(file) = &class.auxiliary
+                && !self.top_levels.iter().any(|(n, _)| n == &class.name)
+                && self.top_levels.first().is_some_and(|(n, _)| same_package(n, &class.name))
+            {
+                for &offset in &offsets {
+                    self.events.push(Warning {
+                        offset,
+                        kind: WarningKind::AuxiliaryClass(
+                            classes.qualified_name(&class.name),
+                            file.clone(),
+                        ),
+                    });
+                }
+            }
             if !class.deprecated {
                 continue;
             }
@@ -161,6 +177,10 @@ impl SourceWarnings {
             }
         }
     }
+}
+
+fn same_package(a: &str, b: &str) -> bool {
+    a.rsplit_once('/').map(|(p, _)| p) == b.rsplit_once('/').map(|(p, _)| p)
 }
 
 fn class_use(classes: &Classes<'_>, class: &Class) -> Use {
