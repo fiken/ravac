@@ -238,3 +238,43 @@ public class Main {
     assert_eq!(execute(&ours).stdout, execute(&reference).stdout);
     assert_eq!(lambdas(&ours), lambdas(&reference));
 }
+
+#[test]
+fn casts_of_generic_calls_cast_once_to_the_cast_type() {
+    compare_methods(
+        "bytecode-generic-cast",
+        r#"
+package demo;
+
+import java.util.*;
+import java.util.function.*;
+
+public class Main {
+    interface Foo {}
+
+    static class Both implements Foo, Comparable<Both> {
+        public int compareTo(Both other) { return 0; }
+    }
+
+    static String cast(List<Foo> foos, Map<String, Foo> map, Supplier<ArrayList<String>> s) {
+        Object date = (Date) null;
+        Object comparable = (Comparable<?>) foos.get(0);
+        Object object = (Object) foos.get(0);
+        Object mapped = (Comparable<?>) map.get("x");
+        List<String> list = (List<String>) s.get();
+        return "" + date + comparable.equals(object) + mapped + list;
+    }
+
+    static <X extends Runnable & Comparable<X>> Object both(List<X> xs) {
+        return (Runnable & Comparable<X>) xs.get(0);
+    }
+
+    public static void main(String[] args) {
+        List<Foo> foos = List.of(new Both());
+        System.out.println(cast(foos, new HashMap<>(), ArrayList::new));
+    }
+}
+"#,
+        &["cast", "both"],
+    );
+}

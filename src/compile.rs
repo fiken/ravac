@@ -902,13 +902,22 @@ enum ConditionalContext<'a> {
 
 #[derive(Clone, Copy)]
 enum CallContext<'a> {
-    Cast(&'a Type, &'a std::cell::Cell<bool>),
+    Cast(&'a Type, &'a CastOperand),
     Discard,
     Standalone,
     ReferenceResult(&'a Type),
     Evidence,
     Infer,
     Target(&'a Type),
+}
+
+/// Hva et kall gjorde med kastet rundt seg.
+#[derive(Default)]
+struct CastOperand {
+    polymorphic: std::cell::Cell<bool>,
+    /// Erasure av verdien på stakken når kallet overlater kastet til kastuttrykket,
+    /// som javacs `TransTypes`.
+    erased: std::cell::Cell<Option<Type>>,
 }
 
 #[derive(Clone, Copy)]
@@ -1522,7 +1531,8 @@ impl<'a, 'p> Context<'a, 'p> {
                     if let Some(init) = &field.initializer {
                         let before = self.analyzing().then(|| self.snapshot());
                         self.initializing_field = Some(field);
-                        self.source_line(init.offset);
+                        // javac plasserer tilordningen ved feltnavnet.
+                        self.source_line(field.offset.or(init.offset));
                         let receiver_first = !init.expr.branches();
                         if receiver_first {
                             self.load_this()?;
@@ -1562,7 +1572,11 @@ impl<'a, 'p> Context<'a, 'p> {
                 return Ok(None);
             }
             self.check_finals(method.source_span.map(|s| s.end))?;
-            self.source_line(method.source_span.map(|s| s.end));
+            let end = match method.source_span {
+                Some(span) => Some(span.end),
+                None => self.initializer_end(method),
+            };
+            self.source_line(end);
             self.code.op(0xb1, 0);
         }
         for (name, offset) in std::mem::take(&mut self.missing_return_fields) {
@@ -1570,6 +1584,31 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         self.close_scoped_locals(parameter_scope)?;
         Ok(Some(self.code))
+    }
+    /// javacs `TreeInfo.endPos` for siste setning i `<clinit>` og konstruktører uten
+    /// kildekropp: slutten av en initialiseringsblokk, ellers feltets posisjon.
+    fn initializer_end(&self, method: &Method) -> Option<usize> {
+        if method.name == "<clinit>" {
+            let last = method.body.last()?;
+            return match &last.kind {
+                Stmt::StaticBlock(_, end, _) => Some(*end),
+                _ => last.offset,
+            };
+        }
+        if method.name != "<init>" {
+            return None;
+        }
+        let field = self
+            .class
+            .fields
+            .iter()
+            .rposition(|f| f.initializer.is_some());
+        match (self.class.initializer_blocks.last(), field) {
+            (Some(block), Some(index)) if block.before_field > index => Some(block.end),
+            (Some(block), None) => Some(block.end),
+            (_, Some(index)) => self.class.fields[index].offset,
+            (None, None) => None,
+        }
     }
     fn flow_issue(
         &mut self,
@@ -1865,7 +1904,7 @@ impl<'a, 'p> Context<'a, 'p> {
                         return Ok(ty.clone());
                     }
                 }
-                self.array_constructor(array, ty).map(|_| ty.clone())
+                self.array_constructor(array, ty, *offset).map(|_| ty.clone())
             }
             Expr::MethodReference(base, name, offset) => self
                 .method_reference(base, name, ty, *offset, false)
@@ -3164,6 +3203,14 @@ impl<'a, 'p> Context<'a, 'p> {
             );
         }
         if result.descriptor() != method.ret.descriptor() {
+            if let CallContext::Cast(target, operand) = context
+                && !own_result
+                && result.reference()
+                && target.reference()
+            {
+                operand.erased.set(Some(method.ret.erased()));
+                return Ok(result);
+            }
             // Like javac, a generic result is cast to what its context expects
             // rather than to the type inferred for it.
             if let CallContext::Target(target) = context
@@ -3185,6 +3232,18 @@ impl<'a, 'p> Context<'a, 'p> {
             self.checkcast(&result)?;
         }
         Ok(result)
+    }
+    /// Som javacs `TransTypes.coerce` mellom slettede typer: kast bare når `from` ikke er en
+    /// subtype; ellers vanlig konvertering.
+    fn coerce(&mut self, from: &Type, to: &Type) -> Result<()> {
+        if from.reference() && to.reference() {
+            if !self.needless_checkcast(from, to)? {
+                self.checkcast(&to.erased())?;
+            }
+            Ok(())
+        } else {
+            self.convert(from, to)
+        }
     }
     /// Som javac: ingen checkcast når den statiske typen allerede er en subtype.
     fn needless_checkcast(&self, from: &Type, to: &Type) -> Result<bool> {
@@ -3707,17 +3766,17 @@ impl<'a, 'p> Context<'a, 'p> {
         target: &Type,
         site: CastSite,
         annotations: &[Annotation],
-    ) -> Result<Type> {
-        let polymorphic = std::cell::Cell::new(false);
-        let source = self.invocation_expr(expr, CallContext::Cast(target, &polymorphic))?;
+    ) -> Result<(Type, Option<Type>)> {
+        let operand = CastOperand::default();
+        let source = self.invocation_expr(expr, CallContext::Cast(target, &operand))?;
         if self.pool.emitting
             && self.classes.lint_cast
             && annotations.is_empty()
-            && !polymorphic.get()
+            && !operand.polymorphic.get()
         {
             self.redundant_cast(&source, target, site);
         }
-        Ok(source)
+        Ok((source, operand.erased.take()))
     }
 
     fn expr(&mut self, expr: &Expr) -> Result<Type> {
@@ -3819,7 +3878,7 @@ impl<'a, 'p> Context<'a, 'p> {
             Expr::ReferenceCast(ty, value, site, annotations)
                 if ty.numeric() || *ty == Type::Boolean =>
             {
-                let from = self.cast_operand(value, ty, *site, annotations)?;
+                let (from, _) = self.cast_operand(value, ty, *site, annotations)?;
                 if from.numeric() && ty.numeric() {
                     self.convert_numeric(&from, ty);
                     self.narrow_integer(ty);
@@ -3855,7 +3914,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     self.instruction_annotations(annotations)?;
                     return Ok(ty.clone());
                 }
-                let actual = self.cast_operand(value, ty, *site, annotations)?;
+                let (actual, erased) = self.cast_operand(value, ty, *site, annotations)?;
                 if conversions::wrapper(&actual).is_some() && self.convertible(&actual, ty, true)? {
                     self.convert(&actual, ty)?;
                     self.instruction_annotations(annotations)?;
@@ -3880,9 +3939,10 @@ impl<'a, 'p> Context<'a, 'p> {
                         });
                 }
                 self.instruction_annotations(annotations)?;
+                let stack = erased.unwrap_or_else(|| actual.clone());
                 if let Type::Intersection(bounds) = ty {
-                    self.intersection_casts(&actual, bounds)?;
-                } else if !self.needless_checkcast(&actual, ty)? {
+                    self.intersection_casts(&stack, bounds)?;
+                } else if !self.needless_checkcast(&stack, ty)? {
                     self.code.indexed(0xc0, self.pool.class(&name), 0);
                 }
                 Ok(ty.clone())
@@ -5739,7 +5799,7 @@ impl<'a, 'p> Context<'a, 'p> {
             }
             Stmt::Block(body) => return self.scoped(self.locals.len(), |s| s.block(body)),
             Stmt::For(body) => return self.scoped(self.locals.len(), |s| s.for_with_init(body)),
-            Stmt::StaticBlock(offset, body) => return self.initializer(body, *offset),
+            Stmt::StaticBlock(offset, _, body) => return self.initializer(body, *offset),
             Stmt::DoWhile(body, condition) => {
                 let scope = self.locals.len();
                 let head = self

@@ -264,7 +264,7 @@ impl DebugTables {
                 count(&mut table, var.start)?;
                 count(&mut table, var.end - var.start)?;
                 u2(&mut table, pool.utf(&var.name));
-                u2(&mut table, pool.utf(&ty));
+                u2(&mut table, pool.descriptor(&ty));
                 count(&mut table, var.slot)?;
                 entries = entries.checked_add(1).ok_or("too many debug locals")?;
             }

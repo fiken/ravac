@@ -1,6 +1,7 @@
+//! Metodereferanser: oppslag, feilmeldinger og klassefiler som javac.
 mod common;
 
-use common::{compare_diagnostics, compare_program};
+use common::{compare_class_files, compare_diagnostics, compare_program};
 
 #[test]
 fn reference_searches_pick_static_and_instance_methods() {
@@ -211,5 +212,139 @@ fn inexact_method_references_do_not_pick_overloads() {
             }"#,
         )],
         &[],
+    );
+}
+
+const BASE: &str = r#"package pkg;
+public class Base {
+    protected String greet(String s) { return "hei " + s; }
+    protected static String shout(String s) { return s.toUpperCase(); }
+}
+"#;
+
+const HIDDEN: &str = r#"package pkg;
+class Hidden {
+    public static String m() { return "skjult"; }
+}
+"#;
+
+const VISIBLE: &str = r#"package pkg;
+public class Visible extends Hidden {}
+"#;
+
+#[test]
+fn converted_method_references_match_javacs_lambdas() {
+    compare_class_files(
+        "mref-converted",
+        &[
+            ("pkg/Base.java", BASE),
+            ("pkg/Hidden.java", HIDDEN),
+            ("pkg/Visible.java", VISIBLE),
+            (
+                "demo/Main.java",
+                r#"package demo;
+import java.util.function.*;
+
+public class Main extends pkg.Base {
+    static class Parent { String name(int i) { return "forelder" + i; } }
+    static class Child extends Parent {
+        String name(int i) { return "barn"; }
+        IntFunction<String> parent() { return super::name; }
+    }
+    class Inner {
+        final int value;
+        Inner(int value) { this.value = value; }
+    }
+
+    String run(int extra) {
+        Function<String, String> greet = this::greet;
+        UnaryOperator<String> shout = Main::shout;
+        Supplier<String> hidden = pkg.Visible::m;
+        IntFunction<Inner> inner = Inner::new;
+        class Local {
+            final int sum;
+            Local(int x) { sum = x + extra; }
+        }
+        IntFunction<Local> local = Local::new;
+        String text = greet.apply("du") + shout.apply("x") + hidden.get();
+        return text + inner.apply(4).value + local.apply(5).sum + new Child().parent().apply(6);
+    }
+
+    public static void main(String[] args) {
+        System.out.println(new Main().run(1));
+    }
+}
+"#,
+            ),
+        ],
+        &["demo.Main", "demo.Main$Child", "demo.Main$1Local"],
+    );
+}
+
+#[test]
+fn signature_polymorphic_references_use_the_function_descriptor() {
+    compare_class_files(
+        "mref-polymorphic",
+        &[(
+            "demo/Main.java",
+            r#"package demo;
+import java.lang.invoke.*;
+import java.util.*;
+
+public class Main {
+    interface Replace { Object apply(String s, char a, char b) throws Throwable; }
+    interface Add { void apply(List<String> l, int i, Object v) throws Throwable; }
+    interface Get { int get(int[] array, int i) throws Throwable; }
+
+    public static void main(String[] args) throws Throwable {
+        MethodType replaceType = MethodType.methodType(String.class, char.class, char.class);
+        MethodHandle replace = MethodHandles.lookup().findVirtual(String.class, "replace", replaceType);
+        MethodType addType = MethodType.methodType(void.class, int.class, Object.class);
+        MethodHandle add = MethodHandles.lookup().findVirtual(List.class, "add", addType);
+        VarHandle element = MethodHandles.arrayElementVarHandle(int[].class);
+        Replace r = replace::invoke;
+        Add a = add::invokeExact;
+        Get g = element::get;
+        List<String> list = new ArrayList<>();
+        a.apply(list, 0, "x");
+        System.out.println(r.apply("sopp", 'p', 't'));
+        System.out.println(((Replace) replace::invoke).apply("aa", 'a', 'b'));
+        System.out.println(list);
+        System.out.println(g.get(new int[] {7, 8}, 1));
+    }
+}
+"#,
+        )],
+        &["demo.Main"],
+    );
+}
+
+#[test]
+fn generic_varargs_adapters_use_the_instantiated_array_type() {
+    compare_class_files(
+        "mref-generic-varargs",
+        &[(
+            "demo/Main.java",
+            r#"package demo;
+import java.util.function.*;
+
+public class Main {
+    static class Box<T> { T[] last; @SafeVarargs final void add(T... xs) { last = xs; } }
+    static class Gen<T> { T[] xs; @SafeVarargs Gen(T... xs) { this.xs = xs; } }
+    @SafeVarargs static <T> T[] array(T... xs) { return xs; }
+
+    public static void main(String[] args) {
+        Box<String> box = new Box<>();
+        Consumer<String> add = box::add;
+        add.accept("x");
+        Function<String, Gen<String>> gen = Gen::new;
+        Function<String, String[]> array = Main::array;
+        String[] made = array.apply("z");
+        System.out.println(box.last.getClass().getSimpleName() + gen.apply("y").xs.length + made[0]);
+    }
+}
+"#,
+        )],
+        &["demo.Main"],
     );
 }

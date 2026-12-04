@@ -5,7 +5,7 @@ pub(crate) use debug::DebugOptions;
 mod annotations;
 use crate::classpath::Classes;
 pub(crate) use annotations::{AnnotationScope, LocalTarget};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::syntax::{Class, Literal, Result, Type};
 
@@ -103,6 +103,11 @@ pub struct Pool {
     pub deserialize_cases: Vec<DeserializeCase>,
     bootstraps: indexmap::IndexSet<(u16, Vec<u16>)>,
     indices: HashMap<Constant, u16>,
+    /// Utf8-oppføringer brukt som deskriptor eller signatur.
+    descriptors: HashSet<u16>,
+    /// Oppføringer bare brukt av bootstrap-metoder, som javac skriver sist.
+    bootstrap_entries: HashSet<u16>,
+    bootstrap_phase: bool,
 }
 
 impl Pool {
@@ -199,11 +204,17 @@ impl Pool {
             value => value,
         };
         if let Some(index) = self.indices.get(&constant) {
+            if !self.bootstrap_phase {
+                self.bootstrap_entries.remove(index);
+            }
             return *index;
         }
         self.items.push(constant.clone());
         // write() checks the pool size before any class file is published.
         let index = self.items.len() as u16;
+        if self.bootstrap_phase {
+            self.bootstrap_entries.insert(index);
+        }
         if matches!(constant, Constant::Long(_) | Constant::Double(_)) {
             self.items.push(Constant::Reserved);
         }
@@ -212,6 +223,41 @@ impl Pool {
     }
     fn utf(&mut self, value: &str) -> u16 {
         self.add(Constant::Utf8(value.into()))
+    }
+    /// Klasser nevnt av klasseoppføringer og deskriptorer i `range`; `bootstrap` velger
+    /// oppføringene bare bootstrap-metodene bruker.
+    fn referenced_classes(
+        &self,
+        range: std::ops::Range<usize>,
+        bootstrap: bool,
+        out: &mut Vec<String>,
+    ) {
+        for k in range {
+            let index = (k + 1) as u16;
+            if self.bootstrap_entries.contains(&index) != bootstrap {
+                continue;
+            }
+            match &self.items[k] {
+                Constant::Class(name) => {
+                    if let Some(Constant::Utf8(name)) = self.items.get(*name as usize - 1) {
+                        if name.starts_with('[') {
+                            signature_classes(name, out);
+                        } else {
+                            out.push(name.clone());
+                        }
+                    }
+                }
+                Constant::Utf8(text) if self.descriptors.contains(&index) => {
+                    signature_classes(text, out);
+                }
+                _ => {}
+            }
+        }
+    }
+    fn descriptor(&mut self, value: &str) -> u16 {
+        let index = self.utf(value);
+        self.descriptors.insert(index);
+        index
     }
     pub fn class(&mut self, name: &str) -> u16 {
         let index = self.utf(name);
@@ -227,7 +273,7 @@ impl Pool {
     fn member(&mut self, class: &str, name: &str, descriptor: &str) -> (u16, u16) {
         let owner = self.class(class);
         let name = self.utf(name);
-        let descriptor = self.utf(descriptor);
+        let descriptor = self.descriptor(descriptor);
         (owner, self.add(Constant::NameType(name, descriptor)))
     }
     pub fn field(&mut self, owner: &str, name: &str, descriptor: &str) -> u16 {
@@ -243,7 +289,7 @@ impl Pool {
         self.add(Constant::InterfaceMethod(class, ty))
     }
     fn method_type(&mut self, descriptor: &str) -> u16 {
-        let desc = self.utf(descriptor);
+        let desc = self.descriptor(descriptor);
         self.add(Constant::MethodType(desc))
     }
     pub fn lambda_factory(
@@ -255,6 +301,7 @@ impl Pool {
         instantiated: &str,
         alternate: Option<&AlternateFactory>,
     ) -> Result<u16> {
+        self.bootstrap_phase = true;
         let meta = match alternate {
             None => self.method("java/lang/invoke/LambdaMetafactory", "metafactory", "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodHandle;Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/CallSite;"),
             Some(_) => self.method("java/lang/invoke/LambdaMetafactory", "altMetafactory", "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;[Ljava/lang/Object;)Ljava/lang/invoke/CallSite;"),
@@ -282,6 +329,7 @@ impl Pool {
                 args.push(self.method_type(bridge));
             }
         }
+        self.bootstrap_phase = false;
         self.dynamic(name, factory, (handle, args))
     }
     pub fn string_concat(
@@ -304,11 +352,14 @@ impl Pool {
                 vec![],
             )
         };
+        self.bootstrap_phase = true;
         let method = self.method(FACTORY, name, bootstrap);
         let handle = self.add(Constant::Handle(6, method));
+        self.bootstrap_phase = false;
         self.dynamic(name, descriptor, (handle, args))
     }
     pub fn record_method(&mut self, class: &Class, method: &crate::syntax::Method) -> Result<u16> {
+        self.bootstrap_phase = true;
         let bootstrap = self.method("java/lang/runtime/ObjectMethods", "bootstrap", "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/TypeDescriptor;Ljava/lang/Class;Ljava/lang/String;[Ljava/lang/invoke/MethodHandle;)Ljava/lang/Object;");
         let handle = self.add(Constant::Handle(6, bootstrap));
         let components = class.components.as_ref().unwrap();
@@ -322,13 +373,14 @@ impl Pool {
             let field = self.field(&class.name, &component.name, &component.ty.descriptor());
             args.push(self.add(Constant::Handle(1, field)));
         }
+        self.bootstrap_phase = false;
         let descriptor = format!("(L{};{}", class.name, &method.descriptor()[1..]);
         self.dynamic(&method.name, &descriptor, (handle, args))
     }
     fn dynamic(&mut self, name: &str, factory: &str, bootstrap: (u16, Vec<u16>)) -> Result<u16> {
         let (index, _) = self.bootstraps.insert_full(bootstrap);
         let name = self.utf(name);
-        let desc = self.utf(factory);
+        let desc = self.descriptor(factory);
         let ty = self.add(Constant::NameType(name, desc));
         Ok(self.add(Constant::Dynamic(
             u16::try_from(index).map_err(|_| "too many bootstrap methods")?,
@@ -901,11 +953,177 @@ fn attribute(out: &mut Vec<u8>, name: u16, data: Vec<u8>) -> Result<()> {
     Ok(())
 }
 
+/// Flagg tillatt i InnerClasses: synlighet, `static`, `final`, grensesnitt, `abstract`,
+/// `synthetic`, annotasjon og enum.
+const INNER_CLASS_FLAGS: u16 = 0x761F;
+
+/// Nestede klasser i InnerClasses, i javacs rekkefølge (`PoolWriter.enterInner`, ytre
+/// først): det koden nevner, medlemsklasser og lokale klasser baklengs, resten av poolen
+/// og til slutt det bare bootstrap-metodene nevner.
+fn inner_class_list<'c>(
+    class: &Class,
+    pool: &Pool,
+    classes: &'c Classes<'_>,
+    header_end: usize,
+) -> Result<Vec<&'c Class>> {
+    let mut order = vec![];
+    pool.referenced_classes(0..header_end, false, &mut order);
+    for member in [true, false] {
+        for c in directly_nested(class, classes) {
+            if c.member_name.is_some() == member {
+                order.push(c.name.clone());
+            }
+        }
+    }
+    pool.referenced_classes(header_end..pool.items.len(), false, &mut order);
+    pool.referenced_classes(0..pool.items.len(), true, &mut order);
+    let mut seen = HashSet::new();
+    let mut nested = vec![];
+    for name in &order {
+        enter_inner(name, classes, &mut seen, &mut nested);
+    }
+    Ok(nested)
+}
+
+/// Klasser nestet direkte i `class`, baklengs som javacs medlemsscope og `trans_local`.
+fn directly_nested<'c>(class: &Class, classes: &'c Classes<'_>) -> Vec<&'c Class> {
+    let Ok(host) = classes.nest_host(class) else {
+        return vec![];
+    };
+    host.nested
+        .iter()
+        .rev()
+        .filter_map(|name| classes.find(name).ok().flatten())
+        .filter(|c| c.enclosing.as_ref() == Some(&class.name))
+        .collect()
+}
+
+/// NestMembers i javacs rekkefølge (`ClassWriter.listNested`): hver klasse fulgt av sine
+/// medlemsklasser og deretter sine lokale klasser.
+fn list_nested<'c>(class: &Class, classes: &'c Classes<'_>, out: &mut Vec<&'c Class>) {
+    let nested = directly_nested(class, classes);
+    for member in [true, false] {
+        for c in &nested {
+            if c.member_name.is_some() == member {
+                out.push(c);
+                list_nested(c, classes, out);
+            }
+        }
+    }
+}
+
+fn enter_inner<'c>(
+    name: &str,
+    classes: &'c Classes<'_>,
+    seen: &mut HashSet<String>,
+    nested: &mut Vec<&'c Class>,
+) {
+    if seen.contains(name) {
+        return;
+    }
+    let Some(class) = classes.find(name).ok().flatten() else {
+        return;
+    };
+    let Some(outer) = &class.enclosing else {
+        return;
+    };
+    enter_inner(outer, classes, seen, nested);
+    if seen.insert(name.to_owned()) {
+        nested.push(class);
+    }
+}
+
+/// Klassene en deskriptor eller signatur nevner, i rekkefølgen javacs signaturgenerator
+/// melder dem.
+fn signature_classes(sig: &str, out: &mut Vec<String>) {
+    let b = sig.as_bytes();
+    let mut i = 0;
+    if b.first() == Some(&b'<') {
+        i = 1;
+        while i < b.len() && b[i] != b'>' {
+            while i < b.len() && b[i] != b':' {
+                i += 1;
+            }
+            while i < b.len() && b[i] == b':' {
+                i += 1;
+                if i < b.len() && matches!(b[i], b'L' | b'T' | b'[') {
+                    i = signature_type(b, i, out);
+                }
+            }
+        }
+        i += 1;
+    }
+    while i < b.len() {
+        i = match b[i] {
+            b'(' | b')' | b'^' => i + 1,
+            _ => signature_type(b, i, out),
+        };
+    }
+}
+
+fn signature_type(b: &[u8], i: usize, out: &mut Vec<String>) -> usize {
+    match b.get(i) {
+        Some(b'[' | b'+' | b'-') => signature_type(b, i + 1, out),
+        Some(b'T') => b[i..].iter().position(|&c| c == b';').map_or(b.len(), |p| i + p + 1),
+        Some(b'L') => {
+            let mut i = i + 1;
+            let mut name = String::new();
+            let mut arguments = vec![];
+            loop {
+                let start = i;
+                while i < b.len() && !matches!(b[i], b'<' | b'.' | b';') {
+                    i += 1;
+                }
+                if !name.is_empty() {
+                    name.push('$');
+                }
+                name.push_str(&String::from_utf8_lossy(&b[start..i]));
+                if b.get(i) == Some(&b'<') {
+                    let start = i;
+                    let mut depth = 0;
+                    while i < b.len() {
+                        match b[i] {
+                            b'<' => depth += 1,
+                            b'>' => {
+                                depth -= 1;
+                                if depth == 0 {
+                                    break;
+                                }
+                            }
+                            _ => {}
+                        }
+                        i += 1;
+                    }
+                    arguments.push(start + 1..i);
+                    i += 1;
+                }
+                match b.get(i) {
+                    Some(b'.') => i += 1,
+                    _ => break,
+                }
+            }
+            out.push(name);
+            for range in arguments {
+                let mut j = range.start;
+                while j < range.end {
+                    j = match b[j] {
+                        b'*' => j + 1,
+                        _ => signature_type(b, j, out),
+                    };
+                }
+            }
+            i + 1
+        }
+        Some(_) => i + 1,
+        None => b.len(),
+    }
+}
+
 fn signature(data: &mut Vec<u8>, pool: &mut Pool, sig: String, descriptor: &str) -> Result<u16> {
     if sig == descriptor {
         return Ok(0);
     }
-    let index = pool.utf(&sig);
+    let index = pool.descriptor(&sig);
     attribute(data, pool.utf("Signature"), index.to_be_bytes().to_vec())?;
     Ok(1)
 }
@@ -942,6 +1160,7 @@ pub fn encode(
     for interface in &class.interfaces {
         u2(&mut body, pool.class(interface));
     }
+    let header_end = pool.items.len();
     let captures: Vec<_> = class.local_captures().map(|c| &c.field).collect();
     let outer = class.outer_instance();
     let outer_field = classes.emits_outer_this(class)?;
@@ -952,7 +1171,7 @@ pub fn encode(
     for field in class.fields.iter().chain(captures) {
         u2(&mut body, field.flags);
         u2(&mut body, pool.utf(&field.name));
-        u2(&mut body, pool.utf(&field.ty.descriptor()));
+        u2(&mut body, pool.descriptor(&field.ty.descriptor()));
         let (n, mut data) = annotations::encode(
             &field.annotations,
             annotations::Site::Field(&field.ty),
@@ -989,7 +1208,7 @@ pub fn encode(
     if let Some(outer) = outer.filter(|_| outer_field) {
         u2(&mut body, crate::syntax::FINAL | 0x1000);
         u2(&mut body, pool.utf(&classes.outer_field(class)?));
-        u2(&mut body, pool.utf(&format!("L{outer};")));
+        u2(&mut body, pool.descriptor(&format!("L{outer};")));
         u2(&mut body, 0);
     }
     let elide_clinit = class.methods.iter().zip(&methods).any(|(method, code)| {
@@ -1047,7 +1266,7 @@ pub fn encode(
         };
         u2(&mut body, flags);
         u2(&mut body, pool.utf(&method.name));
-        u2(&mut body, pool.utf(&class.binary_descriptor(method)));
+        u2(&mut body, pool.descriptor(&class.binary_descriptor(method)));
         let bridge = method.flags & 0x0040 != 0;
         let mut head = vec![];
         let mut n = 0u16;
@@ -1229,7 +1448,7 @@ pub fn encode(
         });
     let mut class_signature = vec![];
     if let Some(sig) = class.signature.as_ref().or(anonymous_signature.as_ref()) {
-        let index = pool.utf(sig);
+        let index = pool.descriptor(sig);
         attribute(
             &mut class_signature,
             pool.utf("Signature"),
@@ -1260,7 +1479,7 @@ pub fn encode(
         for component in components {
             let ty = &component.ty;
             u2(&mut record, pool.utf(&component.name));
-            u2(&mut record, pool.utf(&ty.descriptor()));
+            u2(&mut record, pool.descriptor(&ty.descriptor()));
             let (n, mut attributes) = annotations::encode(
                 &component.annotations,
                 annotations::Site::Component(ty),
@@ -1275,10 +1494,9 @@ pub fn encode(
         attribute(&mut record_attribute, pool.utf("Record"), record)?;
         n += 1;
     }
-    let (mut enclosing_method, mut nest, mut inner_classes) = (vec![], vec![], vec![]);
+    let (mut enclosing_method, mut nest) = (vec![], vec![]);
     if class.enclosing.is_some() || !class.nested.is_empty() {
         let host = classes.nest_host(class)?;
-        let mut names = vec![];
         if let Some(owner) = &class.enclosing {
             if classes.target_level >= 11 {
                 let index = pool.class(&host.name);
@@ -1317,45 +1535,19 @@ pub fn encode(
                 )?;
                 n += 1;
             }
-            let mut ancestor = class;
-            while let Some(owner) = &ancestor.enclosing {
-                names.push(ancestor);
-                ancestor = classes.get(owner)?;
-            }
         } else if classes.target_level >= 11 {
+            let mut listed = vec![];
+            list_nested(host, classes, &mut listed);
+            let mut seen = HashSet::new();
+            listed.retain(|c| seen.insert(&c.name));
             let mut members = vec![];
-            count(&mut members, host.nested.len())?;
-            for name in &host.nested {
-                u2(&mut members, pool.class(name));
+            count(&mut members, listed.len())?;
+            for nested in listed {
+                u2(&mut members, pool.class(&nested.name));
             }
             attribute(&mut nest, pool.utf("NestMembers"), members)?;
             n += 1;
         }
-        for name in &host.nested {
-            let nested = classes.get(name)?;
-            if nested.enclosing.as_ref() == Some(&class.name) {
-                names.push(nested);
-            }
-        }
-        let mut entries = vec![];
-        count(&mut entries, names.len())?;
-        for nested in names {
-            u2(&mut entries, pool.class(&nested.name));
-            if let Some(simple) = &nested.member_name {
-                u2(&mut entries, pool.class(nested.enclosing.as_ref().unwrap()));
-                u2(&mut entries, pool.utf(simple));
-                u2(&mut entries, nested.classfile_flags());
-            } else if let Some(local) = &nested.local {
-                u2(&mut entries, 0);
-                u2(&mut entries, pool.utf(&local.name));
-                u2(&mut entries, nested.classfile_flags());
-            } else {
-                entries.extend([0; 4]);
-                u2(&mut entries, nested.flags);
-            }
-        }
-        attribute(&mut inner_classes, pool.utf("InnerClasses"), entries)?;
-        n += 1;
     }
     let mut bootstrap_methods = vec![];
     if !pool.bootstraps.is_empty() {
@@ -1369,6 +1561,34 @@ pub fn encode(
             }
         }
         attribute(&mut bootstrap_methods, pool.utf("BootstrapMethods"), table)?;
+        n += 1;
+    }
+    let mut inner_classes = vec![];
+    let nested = inner_class_list(class, pool, classes, header_end)?;
+    if !nested.is_empty() {
+        let mut entries = vec![];
+        count(&mut entries, nested.len())?;
+        for inner in nested {
+            u2(&mut entries, pool.class(&inner.name));
+            let flags = if inner.source.is_some() {
+                inner.classfile_flags()
+            } else {
+                inner.flags & INNER_CLASS_FLAGS
+            };
+            if let Some(simple) = &inner.member_name {
+                u2(&mut entries, pool.class(inner.enclosing.as_ref().unwrap()));
+                u2(&mut entries, pool.utf(simple));
+                u2(&mut entries, flags);
+            } else if let Some(local) = &inner.local {
+                u2(&mut entries, 0);
+                u2(&mut entries, pool.utf(&local.name));
+                u2(&mut entries, flags);
+            } else {
+                entries.extend([0; 4]);
+                u2(&mut entries, inner.flags);
+            }
+        }
+        attribute(&mut inner_classes, pool.utf("InnerClasses"), entries)?;
         n += 1;
     }
     let data = [

@@ -499,7 +499,7 @@ fn encode_one(
             return Err(format!("@{} requires '{key}'", annotation.name));
         }
     }
-    u2(out, pool.utf(&format!("L{};", annotation.name)));
+    u2(out, pool.descriptor(&format!("L{};", annotation.name)));
     count(out, annotation.values.len())?;
     for (name, value) in &annotation.values {
         let element = definition
@@ -675,7 +675,7 @@ pub(super) fn encode_value(
                 classes.get(binary)?;
             }
             out.push(b'c');
-            u2(out, pool.utf(desc));
+            u2(out, pool.descriptor(desc));
         }
         Value::Expression(expr) => {
             let value = expression_constant(expr, scope, classes)?
@@ -686,7 +686,7 @@ pub(super) fn encode_value(
             let (owner, field) = annotation_field(scope, classes, qualifier.as_deref(), name)?;
             if field.flags & ENUM != 0 && ty == field.ty.descriptor() {
                 out.push(b'e');
-                u2(out, pool.utf(ty));
+                u2(out, pool.descriptor(ty));
                 u2(out, pool.utf(name));
             } else {
                 if field.flags & FINAL == 0 {

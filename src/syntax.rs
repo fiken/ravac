@@ -469,6 +469,8 @@ pub struct HierarchySites {
 pub struct InitializerBlock {
     pub before_field: usize,
     pub offset: usize,
+    /// Avsluttende `}`.
+    pub end: usize,
     pub body: Vec<Statement>,
 }
 
@@ -1079,7 +1081,8 @@ pub enum Stmt {
     Assign(Expr, LocatedExpr),
     Eval(Expr),
     InitStatic(usize, LocatedExpr),
-    StaticBlock(usize, Vec<Statement>),
+    /// Start, avsluttende `}` og kropp.
+    StaticBlock(usize, usize, Vec<Statement>),
     Return(Option<LocatedExpr>),
     Loop(Option<Expr>, Vec<Statement>, Vec<Statement>, usize),
     DoWhile(Vec<Statement>, Expr),
@@ -1102,6 +1105,8 @@ pub struct Lambda {
     pub offset: usize,
     pub statement_error: Option<usize>,
     pub body_offset: usize,
+    /// Slutten av kroppen: `}` for en blokk.
+    pub body_end: usize,
     pub parameter_annotations: Vec<Vec<Annotation>>,
     pub explicit_types: Vec<Type>,
     pub params: Vec<String>,
@@ -3405,14 +3410,18 @@ impl<'a> Parser<'a> {
                             InnerStatic::Member,
                         ));
                     }
-                    static_init.push(Stmt::StaticBlock(declaration_start, self.block()?).into());
+                    let body = self.block()?;
+                    let end = self.words[self.pos - 1].0;
+                    static_init.push(Stmt::StaticBlock(declaration_start, end, body).into());
                 } else if class.components.is_some() {
                     return Err("record cannot declare an instance initializer".into());
                 } else {
+                    let body = self.block()?;
                     class.initializer_blocks.push(InitializerBlock {
                         before_field: class.fields.len(),
                         offset: declaration_start,
-                        body: self.block()?,
+                        end: self.words[self.pos - 1].0,
+                        body,
                     });
                 }
                 for issue in &mut self.checks.enter_issues[missing_start..] {
@@ -5251,6 +5260,7 @@ impl<'a> Parser<'a> {
             offset,
             statement_error,
             body_offset,
+            body_end: self.words[self.pos - 1].0,
             parameter_annotations,
             parameter_offsets,
             explicit_types,

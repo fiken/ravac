@@ -712,8 +712,8 @@ impl<'a> Context<'a, '_> {
         context: CallContext<'_>,
     ) -> Result<Type> {
         let polymorphic_result = matches!(&method.ret, Type::Object(n) if n == "java/lang/Object");
-        if let CallContext::Cast(_, used) = context {
-            used.set(true);
+        if let CallContext::Cast(_, operand) = context {
+            operand.polymorphic.set(true);
         }
         let result = match context {
             CallContext::Cast(ty, _) if polymorphic_result => ty.clone(),
@@ -1244,8 +1244,8 @@ impl<'a> Context<'a, '_> {
                 };
                 if let Expr::MethodReference(base, name, site) = arg {
                     self.method_reference(base, name, param, *site, true)?;
-                } else if let Expr::ArrayConstructor(array, _) = arg {
-                    self.array_constructor(array, param)?;
+                } else if let Expr::ArrayConstructor(array, site) = arg {
+                    self.array_constructor(array, param, *site)?;
                 } else {
                     self.checked_expr(arg, param)?;
                 }

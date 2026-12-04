@@ -150,7 +150,7 @@ fn nested_classes(statements: &[Statement], found: &mut Vec<String>) -> Option<(
             | Stmt::Locals(b)
             | Stmt::Block(b)
             | Stmt::For(b)
-            | Stmt::StaticBlock(_, b)
+            | Stmt::StaticBlock(_, _, b)
             | Stmt::Try(b, _) => nested_classes(b, found)?,
             Stmt::Finally(a, b, _) | Stmt::Loop(_, a, b, _) | Stmt::If(_, a, b) => {
                 nested_classes(a, found)?;
@@ -548,6 +548,7 @@ impl<'a> Context<'a, '_> {
                 offset: body,
                 statement_error: None,
                 body_offset: body,
+                body_end: body,
                 parameter_annotations: vec![vec![]; method.params.len()],
                 explicit_types: method.params.iter().map(|(_, t)| t.clone()).collect(),
                 params: method.params.iter().map(|(n, _)| n.clone()).collect(),

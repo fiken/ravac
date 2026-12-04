@@ -2,48 +2,8 @@
 //! fangede variabler, konstruktørparametre, MethodParameters og feltrekkefølge.
 mod common;
 
-use common::{Workspace, execute, jdk, ravac, success};
-use std::{fs, path::Path};
-
-/// `javap -v -p -c` uten konstantpool, filhode og poolindekser. InnerClasses (sist) er utelatt:
-/// javac lister også nøstede klasser som bare refereres, i poolrekkefølge.
-fn javap(classes: &Path, class: &str) -> String {
-    let output = success(
-        jdk("javap")
-            .args(["-v", "-p", "-c", "-cp"])
-            .arg(classes)
-            .arg(class),
-    );
-    let text = String::from_utf8(output.stdout).unwrap();
-    let mut lines = vec![];
-    let mut pool = false;
-    for line in text.lines() {
-        let trimmed = line.trim_start();
-        if ["Classfile ", "Last modified", "SHA-256", "Compiled from"]
-            .iter()
-            .any(|p| trimmed.starts_with(p))
-        {
-            continue;
-        }
-        if line == "Constant pool:" {
-            pool = true;
-            continue;
-        }
-        if pool && line != "{" {
-            continue;
-        }
-        if line == "InnerClasses:" {
-            break;
-        }
-        pool = false;
-        let words: Vec<_> = line
-            .split_whitespace()
-            .filter(|word| !word.starts_with('#'))
-            .collect();
-        lines.push(words.join(" "));
-    }
-    lines.join("\n")
-}
+use common::{Workspace, execute, javap, jdk, ravac, success};
+use std::fs;
 
 /// Kompilerer `demo.Main` med begge, krever lik kjøring og lik klassefil for `classes`.
 fn compare_classes(name: &str, source: &str, classes: &[&str], flags: &[&str]) {

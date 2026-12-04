@@ -8,6 +8,21 @@ fn single_class_receiver(ty: &Type) -> bool {
     )
 }
 
+struct AdapterShape<'a> {
+    expand: bool,
+    bridge: Option<u16>,
+    serial: Option<String>,
+    /// Adapteren er en instansmetode som henter konstruktørens ytre instans eller
+    /// `super`-mottakeren fra `this`.
+    from_this: bool,
+    super_target: Option<SuperReceiver<'a>>,
+    offset: usize,
+}
+
+fn package(class: &str) -> &str {
+    class.rsplit_once('/').map_or("", |p| p.0)
+}
+
 fn descriptor(params: &[Type], result: &Type) -> String {
     format!(
         "({}){}",
@@ -674,6 +689,7 @@ impl<'a> Context<'a, '_> {
                     if result != Type::Void {
                         return Err("lambda can finish without returning a value".into());
                     }
+                    inner.source_line(Some(lambda.body_end));
                     inner.emit_return()?;
                 }
             }
@@ -1806,7 +1822,12 @@ impl<'a> Context<'a, '_> {
         Ok(())
     }
 
-    pub(super) fn array_constructor(&mut self, array: &Type, target: &Type) -> Result<()> {
+    pub(super) fn array_constructor(
+        &mut self,
+        array: &Type,
+        target: &Type,
+        offset: usize,
+    ) -> Result<()> {
         let key = std::ptr::from_ref(array) as usize;
         let functional = self.functional_target(target)?;
         let target = &functional.component;
@@ -1835,6 +1856,7 @@ impl<'a> Context<'a, '_> {
             binary_signature: None,
         };
         let mut code = Code::default();
+        code.mark_line(self.class.source.as_ref().and_then(|s| s.line(offset)));
         code.local(0x15, 0, 1)?;
         code.max_locals = 1;
         code.new_array(&array.descriptor(), self.pool)?;
@@ -1892,7 +1914,8 @@ impl<'a> Context<'a, '_> {
         member
     }
 
-    #[allow(clippy::too_many_arguments)]
+    /// Metodereferanse javac gjør om til lambda. `inputs` er fangster og deretter
+    /// SAM-parametrene.
     fn reference_adapter(
         &mut self,
         key: usize,
@@ -1900,15 +1923,21 @@ impl<'a> Context<'a, '_> {
         inputs: &[Type],
         result: &Type,
         sam: &Method,
-        expand: bool,
-        bridge: Option<u16>,
-        serial: Option<String>,
+        shape: AdapterShape<'a>,
     ) -> Result<u16> {
+        let AdapterShape {
+            expand,
+            bridge,
+            serial,
+            from_this,
+            super_target,
+            offset,
+        } = shape;
         let owner = &target.binary_owner().name;
         let constructor = target.name == "<init>";
         let instance = !constructor && target.flags & STATIC == 0;
         let outer = constructor && target.qualifier.outer_instance().is_some();
-        let mut adapter = lambda_method("lambda$".into(), true, result.clone(), sam);
+        let mut adapter = lambda_method("lambda$".into(), !from_this, result.clone(), sam);
         adapter.flags |= self.method.flags & STRICTFP;
         adapter.params = inputs
             .iter()
@@ -1916,37 +1945,75 @@ impl<'a> Context<'a, '_> {
             .map(|(i, t)| (format!("arg{i}"), t.clone()))
             .collect();
         let mut inner = Context::new(self.class, self.classes, &adapter, self.pool);
+        if from_this {
+            inner.declare("this", &Type::Object(self.class.name.clone()))?;
+        }
+        inner.source_line(Some(offset));
+        let base = usize::from(from_this);
         if constructor {
             inner.code.indexed(0xbb, inner.pool.class(owner), 1);
             inner.code.op(0x59, 1);
-            if outer {
+            if from_this {
+                inner.load_enclosing_instance(target.qualifier)?;
+            } else if outer {
                 inner.code.load(0, &inputs[0])?;
+            }
+        } else if let Some(receiver) = super_target {
+            if bridge.is_some() {
+                inner.load_lexical_this(receiver.host)?;
+            } else {
+                inner.load_this()?;
             }
         } else if instance {
             inner.code.load(0, &inputs[0])?;
-            inner.convert(&inputs[0], &Type::Object(owner.clone()))?;
+            inner.coerce(&inputs[0], &Type::Object(owner.clone()))?;
         }
-        let start = usize::from(instance || outer);
+        let start = usize::from(instance && super_target.is_none() || outer && !from_this);
         let hidden = if constructor {
             target.owner.local_captures().count()
         } else {
             0
         };
         let args = &inputs[start + hidden..];
-        let mut slot = inputs[..start + hidden]
-            .iter()
-            .map(|t| t.width() as usize)
-            .sum();
-        let mut loads = vec![];
-        for arg in args {
-            let mut load = Code::default();
-            load.load(slot, arg)?;
-            loads.push(load);
+        let mut slot = base
+            + inputs[..start + hidden]
+                .iter()
+                .map(|t| t.width() as usize)
+                .sum::<usize>();
+        // Som javacs `convertArgs`: hvert argument tilpasses den slettede parametertypen.
+        let declared: &Method = target;
+        let params: Vec<Type> = declared.params.iter().map(|(_, t)| t.erased()).collect();
+        let fixed = params.len() - usize::from(expand);
+        let mut args = args.iter();
+        for param in &params[..fixed] {
+            let arg = args.next().ok_or("too few method reference arguments")?;
+            inner.code.load(slot, arg)?;
+            inner.coerce(arg, param)?;
             slot += arg.width() as usize;
         }
-        inner.emit_arguments(target, args, loads, expand)?;
+        if expand {
+            // Som javacs `varargsElement`: arrayen får den instansierte elementtypen.
+            let array = target.params.last().map(Type::erased);
+            let Some(array @ Type::Array(element)) = &array else {
+                return Err("invalid varargs descriptor".into());
+            };
+            inner.code.integer(args.len() as i32, inner.pool);
+            inner.code.new_array(&array.descriptor(), inner.pool)?;
+            for (i, arg) in args.enumerate() {
+                inner.code.op(0x59, 1);
+                inner.code.integer(i as i32, inner.pool);
+                inner.code.load(slot, arg)?;
+                inner.coerce(arg, element)?;
+                inner.code.array_store(element);
+                slot += arg.width() as usize;
+            }
+        }
         let interface = target.binary_owner().flags & INTERFACE != 0;
-        let mut capture_slot = start;
+        let mut capture_slot = base
+            + inputs[..start]
+                .iter()
+                .map(|t| t.width() as usize)
+                .sum::<usize>();
         for ty in &inputs[start..start + hidden] {
             inner.code.load(capture_slot, ty)?;
             capture_slot += ty.width() as usize;
@@ -1972,8 +2039,8 @@ impl<'a> Context<'a, '_> {
             - constructor_call.map_or(target.parameter_slots(), |(_, slots)| slots);
         let special = instance
             && bridge.is_none()
-            && self.classes.target_level < 11
-            && target.flags & PRIVATE != 0;
+            && (super_target.is_some()
+                || self.classes.target_level < 11 && target.flags & PRIVATE != 0);
         if interface && instance && !special && bridge.is_none() {
             inner
                 .code
@@ -1994,15 +2061,74 @@ impl<'a> Context<'a, '_> {
                 2 => inner.code.op(0x58, -2),
                 _ => {}
             }
+        } else if constructor {
+            inner.coerce(&Type::Object(owner.clone()), result)?;
+        } else if !result.reference() && target.ret.reference() {
+            // Utpakking: javac kaster først til den instansierte typen.
+            let boxed = target.result.erased();
+            inner.coerce(&target.ret.erased(), &boxed)?;
+            inner.convert(&boxed, result)?;
         } else {
-            if !constructor && target.ret.descriptor() != target.result.descriptor() {
-                inner.checkcast(&target.result)?;
-            }
-            inner.convert(&target.result, result)?;
+            inner.coerce(&target.ret.erased(), result)?;
         }
         inner.emit_return()?;
         let code = inner.code;
         Ok(self.shared_synthetic(key, adapter, code, serial))
+    }
+
+    /// Parametrene javacs `addParametersReturnReceiver` gir lambdaen: fangster, en ubundet
+    /// mottaker med SAM-ens slettede type, så implementasjonens parametertyper (SAM-ens ved
+    /// krysningstyper) og variabelt antall argumenter utflatet.
+    fn adapter_inputs(
+        &self,
+        captures: &[Type],
+        method: &calls::Candidate<'_>,
+        sam: &Method,
+        params: &[Type],
+        unbound: bool,
+        expand: bool,
+    ) -> Vec<Type> {
+        let mut inputs = captures.to_vec();
+        let mut erased = sam.params.iter().map(|(_, t)| t.erased());
+        let mut described = params.iter();
+        if unbound {
+            inputs.extend(erased.next());
+            described.next();
+        }
+        let declared: &Method = method;
+        let fixed = declared.params.len() - usize::from(expand);
+        for (_, ty) in &declared.params[..fixed] {
+            let sam_type = erased.next();
+            let intersection = described.next().is_some_and(|d| match d {
+                Type::Variable(_, bound) => bound.intersection_bounds().is_some(),
+                d => d.intersection_bounds().is_some(),
+            });
+            match sam_type {
+                Some(sam_type) if intersection => inputs.push(sam_type),
+                _ => inputs.push(ty.erased()),
+            }
+        }
+        if expand && let Some(Type::Array(element)) = method.params.last().map(Type::erased) {
+            inputs.extend(described.map(|_| (*element).clone()));
+        }
+        inputs
+    }
+
+    /// Som javac: `::new` på indre eller (indirekte) lokale klasser blir lambda.
+    fn inner_or_local(&self, class: &Class) -> Result<bool> {
+        if class.outer_instance().is_some() {
+            return Ok(true);
+        }
+        let mut current = class;
+        loop {
+            if current.local.is_some() || current.anonymous.is_some() {
+                return Ok(true);
+            }
+            let Some(enclosing) = &current.enclosing else {
+                return Ok(false);
+            };
+            current = self.classes.get(enclosing)?;
+        }
     }
 
     pub(super) fn reference_receiver(
@@ -2011,8 +2137,10 @@ impl<'a> Context<'a, '_> {
         constructor_target: Option<&Type>,
     ) -> Result<(Type, bool, Option<SuperReceiver<'a>>)> {
         if let Expr::Super(qualifier) = base {
+            // javac gjør `super::m` om til en instans-lambda som henter mottakeren selv.
             let target = self.super_receiver(qualifier.as_ref())?;
-            return Ok((self.load_super_receiver(target)?, false, Some(target)));
+            self.load_this()?;
+            return Ok((self.super_receiver_type(target)?, false, Some(target)));
         }
         if let Expr::TypeQualifier(ty, offset) = base {
             if let Type::Variable(name, _) = ty
@@ -2189,6 +2317,16 @@ impl<'a> Context<'a, '_> {
             }
         }
         let actual = &params[usize::from(unbound)..];
+        // Signaturpolymorf metode: javac bruker funksjonsdeskriptoren som metodetype, med
+        // deklarert returtype når den ikke er Object.
+        let polymorphic = matches!(
+            method.owner.name.as_str(),
+            "java/lang/invoke/MethodHandle" | "java/lang/invoke/VarHandle"
+        ) && method.flags & (NATIVE | VARARGS) == NATIVE | VARARGS;
+        let expand = expand && !polymorphic;
+        if polymorphic && matches!(&method.ret, Type::Object(n) if n == "java/lang/Object") {
+            method.result = result.clone();
+        }
         self.infer_reference_result(&mut method, &owner_type, actual, &result);
         if result != Type::Void && !self.convertible(&method.result, &result, true)? {
             if !argument
@@ -2239,11 +2377,30 @@ impl<'a> Context<'a, '_> {
             }
         }
         let mut captures = vec![];
-        if let Some(target) = super_target {
-            captures.push(Type::Object(target.host.name.clone()));
+        // Som javacs lambda for `Indre::new`: en instansmetode som henter den ytre
+        // instansen selv.
+        let outer_from_this = name == "<init>"
+            && receiver.outer_instance().is_some()
+            && !self.before_super
+            && self.method.flags & STATIC == 0;
+        let from_this = outer_from_this || super_target.is_some();
+        if super_target.is_some() {
+            captures.push(Type::Object(self.class.name.clone()));
         } else if !qualified {
-            self.check_not_null();
+            // Som javacs `makeNullCheck`: `this`, `X.this` og `new` er aldri null.
+            if !matches!(
+                base,
+                Expr::This
+                    | Expr::EnclosingThis(_)
+                    | Expr::New(..)
+                    | Expr::MemberNew(..)
+                    | Expr::Anonymous(..)
+            ) {
+                self.check_not_null();
+            }
             captures.push(owner_type);
+        } else if outer_from_this {
+            captures.push(self.load_this()?);
         } else if name == "<init>"
             && let Some(outer) = receiver.outer_instance()
         {
@@ -2258,7 +2415,7 @@ impl<'a> Context<'a, '_> {
         }
         let is_static = method.flags & STATIC != 0;
         let bridge = if let Some(target) = super_target {
-            Some(self.super_call_index(target, &method))
+            (target.host.name != self.class.name).then(|| self.super_call_index(target, &method))
         } else {
             (method.access_from.name != self.class.name).then(|| self.protected_call_index(&method))
         };
@@ -2270,21 +2427,47 @@ impl<'a> Context<'a, '_> {
         let serial = functional
             .serializable()
             .then(|| self.serial_lambda_prefix(sam_owner, &[]));
-        let implementation = if name == "clone"
+        let implementation = if polymorphic {
+            let index =
+                self.pool
+                    .method(&method.owner.name, name, &descriptor(actual, &method.result));
+            (5, index)
+        } else if name == "clone"
             && matches!(method.result, Type::Array(_))
             && method.owner.name == "java/lang/Object"
         {
+            // Som javac: mottakeren har SAM-ens slettede parametertype.
             let array = &method.result;
-            let mut adapter = lambda_method("lambda$".into(), true, array.clone(), sam);
+            let receiver = sam.params.first().map_or(array.clone(), |(_, t)| t.erased());
+            let mut adapter = lambda_method("lambda$".into(), true, result.clone(), sam);
             adapter.exceptions.clear();
-            adapter.params.push(("array".into(), array.clone()));
+            adapter.params.push(("array".into(), receiver.clone()));
             let mut code = Code::default();
-            code.load(0, array)?;
-            code.clone_array(array, self.pool);
-            code.op(0xb0, -1);
+            code.mark_line(self.class.source.as_ref().and_then(|s| s.line(offset)));
+            code.load(0, &receiver)?;
+            if receiver != *array {
+                let name = array.class_name().ok_or("expected array type")?;
+                code.indexed(0xc0, self.pool.class(&name), 0);
+            }
+            let clone = self
+                .pool
+                .method(&array.descriptor(), "clone", "()Ljava/lang/Object;");
+            code.indexed(0xb6, clone, 0);
+            if result == Type::Void {
+                code.op(0x57, -1);
+                code.op(0xb1, 0);
+            } else {
+                if let Some(name) = result.erased().class_name()
+                    && name != "java/lang/Object"
+                {
+                    code.indexed(0xc0, self.pool.class(&name), 0);
+                }
+                code.op(0xb0, -1);
+            }
             (6, self.shared_synthetic(key, adapter, code, serial))
         } else if expand
-            || (name == "<init>" && receiver.local_captures().next().is_some())
+            || super_target.is_some()
+            || name == "<init>" && self.inner_or_local(receiver)?
             || name == "<init>"
                 && self.classes.target_level < 11
                 && method.flags & PRIVATE != 0
@@ -2295,14 +2478,30 @@ impl<'a> Context<'a, '_> {
                 .chain(&params)
                 .chain(std::iter::once(&result))
                 .any(|t| t.intersection_bounds().is_some())
+            || method.flags & PROTECTED != 0
+                && package(&method.owner.name) != package(&self.class.name)
+            || !self.type_accessible(method.owner)?
         {
-            let inputs: Vec<_> = captures.iter().chain(&params).cloned().collect();
-            (
-                6,
-                self.reference_adapter(
-                    key, &method, &inputs, &result, sam, expand, bridge, serial,
-                )?,
-            )
+            let inputs = self.adapter_inputs(&captures[usize::from(from_this)..], &method, sam, &params, unbound, expand);
+            let shape = AdapterShape {
+                expand,
+                bridge,
+                serial,
+                from_this,
+                super_target,
+                offset,
+            };
+            let member = self.reference_adapter(key, &method, &inputs, &result, sam, shape)?;
+            let kind = if !from_this {
+                6
+            } else if self.classes.target_level < 11 {
+                7
+            } else if self.class.flags & INTERFACE != 0 {
+                9
+            } else {
+                5
+            };
+            (kind, member)
         } else if let Some(index) = bridge {
             (6, index)
         } else {

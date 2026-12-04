@@ -67,6 +67,10 @@ impl<'a> Context<'a, '_> {
 
     pub(super) fn load_super_receiver(&mut self, target: SuperReceiver<'a>) -> Result<Type> {
         self.load_lexical_this(target.host)?;
+        self.super_receiver_type(target)
+    }
+
+    pub(super) fn super_receiver_type(&self, target: SuperReceiver<'a>) -> Result<Type> {
         let actual = generics::instance_type(self.classes, target.host)?;
         generics::as_super(self.classes, &actual, &target.owner.name)?.ok_or_else(|| {
             format!(

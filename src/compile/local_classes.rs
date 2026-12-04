@@ -253,7 +253,7 @@ impl FreeNames<'_, '_> {
                 }
                 Stmt::Block(b)
                 | Stmt::For(b)
-                | Stmt::StaticBlock(_, b)
+                | Stmt::StaticBlock(_, _, b)
                 | Stmt::Labeled(_, _, b) => self.block(b)?,
                 Stmt::Locals(b) => self.statements(b)?,
                 Stmt::Loop(e, b, u, _) => {
