@@ -5739,6 +5739,88 @@ fn unnamed_bindings_and_grouped_switch_patterns_match_javac() {
 }
 
 #[test]
+fn generic_bounds_match_javac_across_declarations_and_type_tests() {
+    let w = Workspace::new("generic-bound-diagnostics");
+    let source = w.0.join("Bounds.java");
+    let mut expected = None;
+    for reference in [true, false] {
+        let out = w.0.join(if reference { "javac" } else { "ravac" });
+        fs::create_dir(&out).unwrap();
+        let compile = || {
+            let mut command = if reference {
+                jdk("javac")
+            } else {
+                Command::new(env!("CARGO_BIN_EXE_ravac"))
+            };
+            command
+                .current_dir(&w.0)
+                .args(["--release", "21", "-XDrawDiagnostics", "-d"])
+                .arg(&out)
+                .arg("Bounds.java");
+            command
+        };
+        fs::write(
+            &source,
+            r#"class Bounds<R extends Runnable> {
+            static class Box<T extends Number> {}
+            static class Pair<X extends Number, Y extends X> {}
+            Box<? extends String> upper;
+            Box<? extends R> incompatibleClassBounds;
+            Pair<? extends Integer, ? super Number> incompatibleCapture;
+            Box<String> result(Box<? super String> lower) {
+                Box<Box<String>> nested = null;
+                return null;
+            }
+            boolean test(Object o) { return o instanceof Box<java.lang.String> b; }
+        }"#,
+        )
+        .unwrap();
+        let result = compile().output().unwrap();
+        assert!(!result.status.success());
+        assert!(fs::read_dir(&out).unwrap().next().is_none());
+        let errors = String::from_utf8(result.stderr).unwrap();
+        if reference {
+            assert_eq!(errors.matches("compiler.err.not.within.bounds").count(), 8);
+            expected = Some(errors);
+        } else {
+            assert_eq!(Some(errors), expected);
+        }
+
+        fs::write(
+            &source,
+            r#"class Bounds<A extends Number, B extends Comparable<B>> {
+            static class Box<T extends Number> {}
+            static class Pair<X extends Number, Y extends X> {}
+            Pair<A, ? super Integer> dependentLowerBound;
+            Pair<? super Integer, ? extends Number> compatibleCapture;
+            static class Dep<X, Y extends X> {}
+            Dep<B, ? super String> recursiveLowerBound;
+            static <T extends Number> boolean test(Box<T> value) {
+                Object o = value;
+                return o instanceof Box<?> && value instanceof Box<T>;
+            }
+            public static void main(String[] args) {
+                Box<? super Integer> box = new Box<Number>();
+                System.out.println(test(box));
+            }
+        }"#,
+        )
+        .unwrap();
+        success(&mut compile());
+        assert_eq!(
+            success(
+                jdk("java")
+                    .args(["-Xverify:all", "-cp"])
+                    .arg(&out)
+                    .arg("Bounds")
+            )
+            .stdout,
+            b"true\n"
+        );
+    }
+}
+
+#[test]
 fn nested_record_switch_preserves_component_combinations() {
     let w = Workspace::new("nested-record-coverage");
     let source = w.0.join("Main.java");

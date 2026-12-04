@@ -540,6 +540,7 @@ fn compile_sources(
                 &lookup,
                 &index_local,
                 &mut source_checks[i],
+                draw_diagnostics,
                 &mut warnings[i],
                 |offset, issue| {
                     recoverable &= matches!(issue, diagnostics::DeclarationError::MissingSemicolon);
@@ -613,10 +614,12 @@ fn compile_sources(
                 if uses_preview
                     || binary.debug.source
                     || binary.debug.lines
+                    || !source_checks[i].type_applications.is_empty()
                     || !source_checks[i].name_parens.is_empty()
                 {
                     let source = std::rc::Rc::new(syntax::unicode::SourceInfo {
                         preview: uses_preview,
+                        type_applications: std::mem::take(&mut source_checks[i].type_applications),
                         name_parens: std::mem::take(&mut source_checks[i].name_parens),
                         file: binary.debug.source.then(|| {
                             path.file_name()

@@ -1,6 +1,50 @@
 use super::*;
 
 impl Parser<'_> {
+    pub(super) fn locate_type_arguments(
+        &mut self,
+        site: Option<TypeUseSite>,
+        parse: impl FnOnce(&mut Self) -> Result<Type>,
+    ) -> Result<Type> {
+        if !self.locate_bounds {
+            return parse(self);
+        }
+        let outer = self.type_applications.replace(Vec::new());
+        let ty = parse(self);
+        let applications = std::mem::replace(&mut self.type_applications, outer).unwrap();
+        if !applications.is_empty() {
+            let site = site.unwrap_or_else(|| TypeUseSite::At(self.words[self.pos].0));
+            self.checks
+                .type_applications
+                .insert(site, applications.into());
+        }
+        ty
+    }
+
+    pub(super) fn copy_type_arguments(&mut self, from: usize, to: usize) {
+        if let Some(sites) = self
+            .checks
+            .type_applications
+            .get(&TypeUseSite::At(from))
+            .cloned()
+        {
+            self.checks
+                .type_applications
+                .insert(TypeUseSite::At(to), sites);
+        }
+    }
+
+    fn record_application(&mut self, ty: &Type, arguments: Vec<usize>) {
+        if !arguments.is_empty()
+            && let Some(sites) = &mut self.type_applications
+        {
+            sites.push(TypeApplication {
+                ty: ty.clone(),
+                arguments,
+            });
+        }
+    }
+
     pub(super) fn type_parameters(
         &mut self,
         method: bool,
@@ -247,7 +291,7 @@ impl Parser<'_> {
         check_raw: bool,
     ) -> Result<Type> {
         let mut annotations = self.type_annotations(target)?;
-        let ty = self.declared_value_type(&mut annotations, check_raw)?;
+        let ty = self.declared_value_type(&mut annotations, check_raw, None)?;
         for a in &mut annotations {
             a.type_use.as_mut().unwrap().target = target;
         }
@@ -259,9 +303,20 @@ impl Parser<'_> {
         &mut self,
         annotations: &mut Vec<Annotation>,
         check_raw: bool,
+        position: Option<&mut usize>,
     ) -> Result<Type> {
-        let leaf = self.declared_prefix_at(annotations, None, check_raw)?;
+        let mut site = SupertypeSite::default();
+        let leaf =
+            self.declared_prefix_at(annotations, position.as_ref().map(|_| &mut site), check_raw)?;
+        let dimensions_start = self.words[self.pos].0;
         let (dimensions, _) = self.declared_dimensions(annotations, false)?;
+        if let Some(offset) = position {
+            *offset = if dimensions == 0 {
+                site.application.unwrap_or(site.offset)
+            } else {
+                dimensions_start
+            };
+        }
         Ok(self.array_type(leaf, dimensions, self.words[self.pos].0))
     }
 
@@ -311,11 +366,12 @@ impl Parser<'_> {
             self.annotated_base_at(annotations, site.as_deref_mut(), &mut annotated_names)?;
         let args_start = annotations.len();
         let application = (self.peek() == "<").then(|| self.words[self.pos].0);
+        let mut positions = vec![];
         let args = if self.take("<") {
             if let Some(site) = site.as_deref_mut() {
                 site.application = Some(self.words[self.pos - 1].0);
             }
-            self.declared_arguments(annotations, base == "Ljava/lang/Class;")?
+            self.declared_arguments_at(annotations, base == "Ljava/lang/Class;", &mut positions)?
         } else {
             vec![]
         };
@@ -345,6 +401,7 @@ impl Parser<'_> {
             }
         }
         let value = self.named_member(start, end, &annotated_names, value, application)?;
+        self.record_application(&value, positions);
         let ty = self.member_type_suffix(value, annotations, site, None, issues)?;
         if check_raw {
             self.raw_type_use(start, &ty);
@@ -418,6 +475,7 @@ impl Parser<'_> {
             self.warnings.use_type(&binary, dot);
             let application = (self.peek() == "<").then(|| self.words[self.pos].0);
             let argument_issues = self.declaration_errors.len();
+            let mut positions = vec![];
             let member = if self.take("<") {
                 if let Some(site) = site.as_deref_mut() {
                     site.application = Some(self.words[self.pos - 1].0);
@@ -428,7 +486,10 @@ impl Parser<'_> {
                     *diamond = application;
                     Type::Object(binary)
                 } else {
-                    Type::Parameterized(binary, self.declared_arguments(annotations, false)?)
+                    Type::Parameterized(
+                        binary,
+                        self.declared_arguments_at(annotations, false, &mut positions)?,
+                    )
                 }
             } else {
                 Type::Object(binary)
@@ -438,6 +499,7 @@ impl Parser<'_> {
                 prepend(&mut annotations[before..], [1, 0], depth);
             }
             value = self.member_of(&value, member, Some(dot), application)?;
+            self.record_application(&value, positions);
             if application.is_some() {
                 let count = self.declaration_errors.len() - argument_issues;
                 self.declaration_errors[issues..].rotate_right(count);
@@ -731,17 +793,32 @@ impl Parser<'_> {
         out: &mut Vec<Annotation>,
         class_owner: bool,
     ) -> Result<Vec<Type>> {
+        self.declared_arguments_at(out, class_owner, &mut vec![])
+    }
+
+    fn declared_arguments_at(
+        &mut self,
+        out: &mut Vec<Annotation>,
+        class_owner: bool,
+        positions: &mut Vec<usize>,
+    ) -> Result<Vec<Type>> {
         let check_raw = !class_owner || self.raw_argument_depth > 0;
         self.raw_argument_depth += 1;
-        let result = self.argument_list(out, check_raw);
+        let result = self.argument_list(out, check_raw, positions);
         self.raw_argument_depth -= 1;
         result
     }
 
-    fn argument_list(&mut self, out: &mut Vec<Annotation>, check_raw: bool) -> Result<Vec<Type>> {
+    fn argument_list(
+        &mut self,
+        out: &mut Vec<Annotation>,
+        check_raw: bool,
+        positions: &mut Vec<usize>,
+    ) -> Result<Vec<Type>> {
         let mut args = vec![];
         loop {
             let mut annotations = self.type_annotations(TypeTarget::Declared)?;
+            let mut offset = self.words[self.pos].0;
             let ty = if self.take("?") {
                 let extends = self.take("extends");
                 if extends || self.take("super") {
@@ -758,8 +835,15 @@ impl Parser<'_> {
                     Type::Wildcard
                 }
             } else {
-                self.declared_value_type(&mut annotations, check_raw)?
+                self.declared_value_type(
+                    &mut annotations,
+                    check_raw,
+                    self.type_applications.is_some().then_some(&mut offset),
+                )?
             };
+            if self.type_applications.is_some() {
+                positions.push(offset);
+            }
             if !ty.reference() {
                 return Err("generic arguments must be reference types".into());
             }

@@ -597,7 +597,7 @@ impl Context<'_, '_> {
             self.locals.extend(shared);
         }
         for (name, ty, readonly) in arm.bindings {
-            let slot = self.declare(&name, &ty)?;
+            let slot = self.declare_validated(&name, &ty)?;
             if self.classes.debug.vars {
                 self.code.start_local(self.locals.len(), slot, &name, &ty);
             }

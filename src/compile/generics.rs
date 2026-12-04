@@ -113,6 +113,108 @@ fn capture_upper(
     upper
 }
 
+fn interface_bound(classes: &Classes<'_>, ty: &Type) -> Result<bool> {
+    match ty.declared_name() {
+        Some(name) => Ok(classes.get(name)?.flags & INTERFACE != 0),
+        None => Ok(false),
+    }
+}
+
+fn compatible_upper_bounds(classes: &Classes<'_>, a: &Type, b: &Type) -> Result<bool> {
+    if assignable(classes, a, b)? || assignable(classes, b, a)? {
+        return Ok(true);
+    }
+    if let Type::Intersection(bounds) = a {
+        for bound in bounds {
+            if !compatible_upper_bounds(classes, bound, b)? {
+                return Ok(false);
+            }
+        }
+        return Ok(true);
+    }
+    if let Type::Intersection(_) = b {
+        return compatible_upper_bounds(classes, b, a);
+    }
+    if interface_bound(classes, a)? || interface_bound(classes, b)? {
+        return Ok(true);
+    }
+    if let Type::Capture(c) = a
+        && let Type::Super(lower) = &c.wildcard
+    {
+        return compatible_upper_bounds(classes, lower, b);
+    }
+    Ok(false)
+}
+
+fn relax_type_arguments(ty: &Type) -> Type {
+    match ty {
+        Type::Variable(_, upper) | Type::Extends(upper) => {
+            match relax_type_arguments(upper).read_type() {
+                Type::Object(name) if name == "java/lang/Object" => Type::Wildcard,
+                bound => Type::Extends(Box::new(bound)),
+            }
+        }
+        Type::Super(lower) if relax_type_arguments(lower) != **lower => Type::Wildcard,
+        Type::Parameterized(name, args) => Type::Parameterized(
+            name.clone(),
+            args.iter().map(relax_type_arguments).collect(),
+        ),
+        Type::Member(owner, inner) => Type::Member(
+            Box::new(relax_type_arguments(owner)),
+            Box::new(relax_type_arguments(inner)),
+        ),
+        Type::Intersection(bounds) => {
+            Type::Intersection(bounds.iter().map(relax_type_arguments).collect())
+        }
+        _ => ty.clone(),
+    }
+}
+
+pub(super) fn argument_within_bound(
+    classes: &Classes<'_>,
+    arg: &Type,
+    limit: &Type,
+    captured_limit: impl FnOnce() -> Result<Type>,
+) -> Result<bool> {
+    match arg {
+        Type::Extends(upper) => {
+            let wild = matches!(limit, Type::Wildcard | Type::Extends(_) | Type::Super(_));
+            let from = if wild {
+                &limit.clone().read_type()
+            } else {
+                limit
+            };
+            if !reference_cast(classes, from, upper)? {
+                return Ok(false);
+            }
+            if wild {
+                return compatible_upper_bounds(classes, &captured_limit()?, upper);
+            }
+            compatible_upper_bounds(classes, limit, upper)
+        }
+        Type::Super(lower) => {
+            let mut relaxed = limit;
+            while let Type::Variable(_, upper) = relaxed {
+                relaxed = upper;
+            }
+            let relaxed = if matches!(limit, Type::Variable(..)) {
+                &relax_type_arguments(relaxed)
+            } else {
+                relaxed
+            };
+            if let Type::Variable(_, bound) = lower.as_ref() {
+                if matches!(limit, Type::Wildcard | Type::Extends(_) | Type::Super(_)) {
+                    return Ok(false);
+                }
+                reference_cast(classes, bound, relaxed)
+            } else {
+                assignable(classes, lower, relaxed)
+            }
+        }
+        _ => assignable(classes, arg, limit),
+    }
+}
+
 pub(super) fn bindings<'a>(
     classes: &'a Classes<'_>,
     class: &'a Class,
@@ -931,7 +1033,7 @@ pub(super) fn callback_return_type(classes: &Classes<'_>, mut bounds: Vec<Type>)
     common_reference_type(classes, &bounds)
 }
 
-fn hidden_parameters(owner: &Class, method: &Method) -> usize {
+pub(super) fn hidden_parameters(owner: &Class, method: &Method) -> usize {
     if owner.flags & ENUM != 0 && method.name == "<init>" {
         2
     } else {

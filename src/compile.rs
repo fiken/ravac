@@ -35,8 +35,31 @@ use crate::classfile::{self, AnnotationScope, Code, Pool};
 use crate::syntax::*;
 
 fn check_type(ty: &Type, classes: &Classes<'_>) -> Result<()> {
+    validate_type(ty, classes, &mut [].iter().peekable(), &mut None)
+}
+
+fn check_declared_type(
+    ty: &Type,
+    classes: &Classes<'_>,
+    class: &Class,
+    site: Option<TypeUseSite>,
+    mut diagnostics: Option<&mut Vec<BodyDiagnostic>>,
+) -> Result<()> {
+    let Some(sites) = site.and_then(|k| class.source.as_ref()?.type_applications.get(&k)) else {
+        return check_type(ty, classes);
+    };
+    validate_type(ty, classes, &mut sites.iter().peekable(), &mut diagnostics)
+}
+
+fn validate_type(
+    ty: &Type,
+    classes: &Classes<'_>,
+    sites: &mut std::iter::Peekable<std::slice::Iter<'_, TypeApplication>>,
+    diagnostics: &mut Option<&mut Vec<BodyDiagnostic>>,
+) -> Result<()> {
+    let first = diagnostics.as_ref().map_or(0, |d| d.len());
     let leaf = if let Type::Member(outer, inner) = ty {
-        check_type(outer, classes)?;
+        validate_type(outer, classes, sites, diagnostics)?;
         let member = classes.get(&inner.class_name().ok_or("expected member class")?)?;
         if member.outer_instance() != outer.class_name().as_deref() {
             return Err(format!(
@@ -49,8 +72,8 @@ fn check_type(ty: &Type, classes: &Classes<'_>) -> Result<()> {
     } else {
         ty
     };
-    if let Type::Array(element) = leaf {
-        return check_type(element, classes);
+    if let Type::Array(element) | Type::Extends(element) | Type::Super(element) = leaf {
+        return validate_type(element, classes, sites, diagnostics);
     }
     if let Type::Parameterized(name, args) = leaf {
         let class = classes.get(name)?;
@@ -62,16 +85,51 @@ fn check_type(ty: &Type, classes: &Classes<'_>) -> Result<()> {
         if formals.len() != args.len() {
             return Err(format!("wrong type argument count for {name}"));
         }
+        for arg in args {
+            validate_type(arg, classes, sites, diagnostics)?;
+        }
+        let site = sites.next_if(|application| application.ty == *ty);
         let bindings = generics::bindings(classes, class, ty)?;
-        for ((_, bounds), arg) in formals.iter().zip(args) {
-            check_type(arg, classes)?;
-            if matches!(arg, Type::Wildcard | Type::Extends(_) | Type::Super(_)) {
+        'arguments: for (index, ((_, bounds), arg)) in formals.iter().zip(args).enumerate() {
+            if *arg == Type::Wildcard {
                 continue;
             }
             for sig in bounds {
                 let limit = crate::signature::ty(&mut &**sig, &bindings)
                     .ok_or("unsupported type parameter bound")?;
-                expect(classes, arg, &limit)?;
+                let valid = generics::argument_within_bound(classes, arg, &limit, || {
+                    let captured =
+                        generics::capture_at(classes, ty.clone(), std::ptr::from_ref(ty) as usize);
+                    let bindings = generics::bindings(classes, class, &captured)?;
+                    crate::signature::ty(&mut &**sig, &bindings)
+                        .ok_or_else(|| "unsupported captured parameter bound".into())
+                })?;
+                if !valid {
+                    let (Some(site), Some(errors)) = (site, diagnostics.as_deref_mut()) else {
+                        return Err(format!(
+                            "expected {}, found {}",
+                            limit.signature(),
+                            arg.signature()
+                        ));
+                    };
+                    let before = errors.len();
+                    let printed = crate::diagnostics::TypePrinter::new(classes).print(arg);
+                    for (i, ((formal, _), value)) in formals.iter().zip(args).enumerate() {
+                        if i == index
+                            || matches!(arg, Type::Object(_) | Type::Variable(..)) && arg == value
+                        {
+                            errors.push(BodyDiagnostic {
+                                offset: site.arguments[i],
+                                kind: BodyError::MethodDeclaration(format!(
+                                    "compiler.err.not.within.bounds: {printed}, {formal}"
+                                )),
+                            });
+                        }
+                    }
+                    let count = errors.len() - before;
+                    errors[first..].rotate_right(count);
+                    break 'arguments;
+                }
             }
         }
     }
@@ -391,7 +449,13 @@ pub fn compile(
     let mut methods = vec![];
     let mut delegates = HashMap::new();
     for field in &class.fields {
-        check_type(&field.ty, classes)?;
+        check_declared_type(
+            &field.ty,
+            classes,
+            class,
+            field.offset.map(TypeUseSite::At),
+            diagnostics.as_deref_mut(),
+        )?;
     }
     let mut anonymous_init = None;
     let class_start = diagnostics.as_ref().map_or(0, |errors| errors.len());
@@ -764,7 +828,6 @@ impl<'a, 'p> Context<'a, 'p> {
 
     fn compile_method(mut self, delegates: &mut HashMap<String, String>) -> Result<Option<Code>> {
         let method = self.method;
-        check_type(&method.ret, self.classes)?;
         if method.flags & STATIC == 0 {
             self.declare("this", &Type::Object(self.class.name.clone()))?;
         }
@@ -773,9 +836,20 @@ impl<'a, 'p> Context<'a, 'p> {
         {
             self.declare("<outer>", &Type::Object(outer.into()))?;
         }
-        for (name, ty) in &method.params {
-            self.declare(name, ty)?;
+        let hidden = generics::hidden_parameters(self.class, method);
+        for (index, (name, ty)) in method.params.iter().enumerate() {
+            self.check_declared_type(
+                ty,
+                method
+                    .source_span
+                    .and_then(|s| Some(TypeUseSite::Parameter(s.name, index.checked_sub(hidden)?))),
+            )?;
+            self.declare_validated(name, ty)?;
         }
+        self.check_declared_type(
+            &method.ret,
+            method.source_span.map(|s| TypeUseSite::At(s.name)),
+        )?;
         if self.local_slots() > 255 {
             return Err("too many method parameters".into());
         }
@@ -1156,6 +1230,9 @@ impl<'a, 'p> Context<'a, 'p> {
     }
     fn declare(&mut self, name: &str, ty: &Type) -> Result<usize> {
         check_type(ty, self.classes)?;
+        self.declare_validated(name, ty)
+    }
+    fn declare_validated(&mut self, name: &str, ty: &Type) -> Result<usize> {
         if self.slot(name).is_some() || self.forbidden_locals.contains(name) {
             return Err(format!("duplicate local '{name}'"));
         }
@@ -2534,7 +2611,7 @@ impl<'a, 'p> Context<'a, 'p> {
             }
             Expr::ReferenceCast(ty, value, site, annotations) => {
                 let name = ty.class_name().ok_or("expected reference cast")?;
-                check_type(ty, self.classes)?;
+                self.check_declared_type(ty, Some(TypeUseSite::At(site.cast)))?;
                 if matches!(
                     value.as_ref(),
                     Expr::MethodReference(..) | Expr::ArrayConstructor(_) | Expr::Lambda(_)
@@ -2665,7 +2742,6 @@ impl<'a, 'p> Context<'a, 'p> {
                 let name = ty
                     .class_name()
                     .ok_or("instanceof requires a reference type")?;
-                check_type(ty, self.classes)?;
                 self.instruction_annotations(annotations)?;
                 self.code.indexed(0xc1, self.pool.class(&name), 0);
                 Ok(Type::Boolean)
@@ -2820,7 +2896,8 @@ impl<'a, 'p> Context<'a, 'p> {
         Ok(ty)
     }
     fn declare_local(&mut self, local: &LocalDecl, ty: &Type, initialized: bool) -> Result<usize> {
-        let slot = self.declare(&local.name, ty)?;
+        self.check_declared_type(ty, Some(TypeUseSite::At(local.name_offset)))?;
+        let slot = self.declare_validated(&local.name, ty)?;
         if !initialized {
             self.finals.unassigned.insert(local.name.clone());
         }
@@ -3387,14 +3464,24 @@ impl<'a, 'p> Context<'a, 'p> {
         self.finish_break_target(true)?;
         Ok(())
     }
+    fn check_declared_type(&mut self, ty: &Type, site: Option<TypeUseSite>) -> Result<()> {
+        check_declared_type(
+            ty,
+            self.classes,
+            self.class,
+            site,
+            self.diagnostics.as_deref_mut(),
+        )
+    }
     fn type_test_operand(
         &mut self,
         value: &Expr,
         ty: &Type,
         binding: bool,
-        site: crate::syntax::TypeTestSite,
+        site: TypeTestSite,
     ) -> Result<()> {
         let source = self.expr(value)?;
+        self.check_declared_type(ty, Some(TypeUseSite::At(site.operator)))?;
         if !source.reference() {
             return Err("instanceof requires a reference".into());
         }
@@ -3441,7 +3528,7 @@ impl<'a, 'p> Context<'a, 'p> {
         value: &Expr,
         ty: &Type,
         name: &str,
-        site: crate::syntax::TypeTestSite,
+        site: TypeTestSite,
     ) -> Result<usize> {
         self.type_test_operand(value, ty, true, site)?;
         let class = ty.class_name().ok_or("pattern requires a reference type")?;
@@ -3456,7 +3543,7 @@ impl<'a, 'p> Context<'a, 'p> {
         let no = self.code.jump(0x99, -1);
         self.code.local(0x19, slot, 1)?;
         self.checkcast(ty)?;
-        self.declare(name, ty)?;
+        self.declare_validated(name, ty)?;
         self.code.store(slot, ty)?;
         if self.classes.debug.vars {
             self.code.start_local(self.locals.len(), slot, name, ty);

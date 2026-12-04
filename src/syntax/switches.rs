@@ -40,7 +40,10 @@ impl Parser<'_> {
                     {
                         self.require_feature("pattern.switch", self.pos, 21);
                         let type_start = self.pos;
-                        let ty = self.ty()?;
+                        let ty = self.locate_type_arguments(
+                            Some(TypeUseSite::At(self.words[type_start].0)),
+                            Self::ty,
+                        )?;
                         let pattern = if self.take("(") {
                             self.require_feature("deconstruction.patterns", self.pos - 1, 21);
                             ComponentPattern::Record(ty, self.component_patterns()?)

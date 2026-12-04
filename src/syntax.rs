@@ -960,6 +960,19 @@ impl ComponentPattern {
     }
 }
 
+#[derive(Hash, Eq, PartialEq, Clone, Copy)]
+pub enum TypeUseSite {
+    At(usize),
+    Parameter(usize, usize),
+}
+
+pub type TypeApplications = HashMap<TypeUseSite, std::rc::Rc<[TypeApplication]>>;
+
+pub struct TypeApplication {
+    pub ty: Type,
+    pub arguments: Vec<usize>,
+}
+
 #[derive(Clone, Copy)]
 pub struct TypeTestSite {
     pub value: usize,
@@ -1315,6 +1328,7 @@ impl<'a> Source<'a> {
 
 #[derive(Default)]
 pub struct SourceChecks {
+    pub type_applications: TypeApplications,
     pub unnamed_variables: Vec<usize>,
     pub imports: Vec<(usize, imports::Check)>,
     pub inner_statics: Vec<InnerStaticSite>,
@@ -1350,6 +1364,8 @@ struct Parser<'a> {
     last_group: Option<(usize, usize)>,
     warnings: crate::lint::SourceWarnings,
     raw_argument_depth: usize,
+    locate_bounds: bool,
+    type_applications: Option<Vec<TypeApplication>>,
     release: u8,
     strict_context: bool,
     parameterized_context: bool,
@@ -1506,6 +1522,8 @@ impl<'a> Source<'a> {
             last_group: None,
             warnings: Default::default(),
             raw_argument_depth: 0,
+            locate_bounds: false,
+            type_applications: None,
             release: self.release,
             strict_context: false,
             parameterized_context: false,
@@ -1560,11 +1578,13 @@ impl<'a> Source<'a> {
         lookup: &Lookup<'_>,
         index_local: &dyn Fn(&Class) -> Result<()>,
         checks: &mut SourceChecks,
+        locate_bounds: bool,
         warnings: &mut crate::lint::SourceWarnings,
         mut report: impl FnMut(usize, DeclarationError),
     ) -> Result<Vec<Class>> {
         let source = self.text;
         let mut parser = self.parser(lookup, index_local);
+        parser.locate_bounds = locate_bounds;
         parser.warnings.rawtypes = warnings.rawtypes;
         parser.warnings.serial = warnings.serial;
         let result = parser.compilation_unit();
@@ -2461,7 +2481,9 @@ impl<'a> Parser<'a> {
                     };
                     self.array_type(ty, dims, return_offset)
                 } else {
-                    self.declared_type(&mut annotations, TypeTarget::Declared)?
+                    self.locate_type_arguments(None, |p| {
+                        p.declared_type(&mut annotations, TypeTarget::Declared)
+                    })?
                 };
                 if self.skip_illegal_tokens() {
                     continue;
@@ -2542,6 +2564,7 @@ impl<'a> Parser<'a> {
                     return Err("expected field with a value type".into());
                 }
                 let mut name = name;
+                let first_name = name_offset;
                 let mut name_offset = name_offset;
                 loop {
                     let mut field_annotations = annotations.clone();
@@ -2617,6 +2640,7 @@ impl<'a> Parser<'a> {
                         break;
                     }
                     name_offset = self.words[self.pos].0;
+                    self.copy_type_arguments(first_name, name_offset);
                     name = self.name()?;
                 }
                 continue;
@@ -2660,7 +2684,10 @@ impl<'a> Parser<'a> {
                     self.extend_annotations(&mut modifiers)?;
                     let mut positioned = vec![];
                     let type_start = self.pos;
-                    let parameter = self.declared_prefix(&mut positioned)?;
+                    let parameter = self.locate_type_arguments(
+                        Some(TypeUseSite::Parameter(name_offset, params.len())),
+                        |p| p.declared_prefix(&mut positioned),
+                    )?;
                     let (dims, varargs) = self.declared_dimensions(&mut positioned, true)?;
                     let param_site = self.words[self.pos].0;
                     if class.definition.is_some() && params.is_empty() {
@@ -3465,7 +3492,9 @@ impl<'a> Parser<'a> {
             self.pos += 1;
             None
         } else if !annotations.is_empty() || readonly || self.local_declaration_start() {
-            Some(self.declared_type(&mut annotations, TypeTarget::Declared)?)
+            Some(self.locate_type_arguments(None, |p| {
+                p.declared_type(&mut annotations, TypeTarget::Declared)
+            })?)
         } else {
             return Ok(None);
         };
@@ -3524,6 +3553,7 @@ impl<'a> Parser<'a> {
             if !self.take(",") {
                 return Ok(Stmt::Locals(locals));
             }
+            self.copy_type_arguments(base.name_offset, self.words[self.pos].0);
             local = LocalDecl {
                 name_offset: self.words[self.pos].0,
                 name: self.binding_name()?,
@@ -3867,7 +3897,9 @@ impl<'a> Parser<'a> {
                         || next.starts_with(['"', char::from(39)]) || numbers::is_literal(next)));
             if is_cast {
                 let mut annotations = vec![];
-                let ty = self.positioned_type(&mut annotations, TypeTarget::Cast, false)?;
+                let ty = self.locate_type_arguments(Some(TypeUseSite::At(start)), |p| {
+                    p.positioned_type(&mut annotations, TypeTarget::Cast, false)
+                })?;
                 self.need(")")?;
                 let mut operand_offset = self.words[self.pos].0;
                 let value = if ty.reference() && self.lambda_head() {
@@ -4155,7 +4187,9 @@ impl<'a> Parser<'a> {
                 let left = Box::new(expr);
                 let type_start = self.pos;
                 let mut annotations = vec![];
-                let ty = self.positioned_type(&mut annotations, TypeTarget::InstanceOf, false)?;
+                let ty = self.locate_type_arguments(Some(TypeUseSite::At(*offset)), |p| {
+                    p.positioned_type(&mut annotations, TypeTarget::InstanceOf, false)
+                })?;
                 if self.take("(") {
                     if !annotations.is_empty() {
                         return Err("annotations on a record pattern are unsupported".into());
