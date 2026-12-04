@@ -178,9 +178,16 @@ impl<'a> Context<'a, '_> {
                 matches!(t, Type::Parameterized(_, ts)
                     if ts.iter().any(|t| matches!(t, Type::Wildcard | Type::Extends(_) | Type::Super(_))))
             };
-            let jls = target
-                .filter(|t| !args.values.is_empty() && class.interfaces.is_empty() && wildcards(t))
-                .and_then(|t| infer::diamond(self, parent, Some(t), &args.values));
+            let enclosing = anon.diamond_outer.as_deref();
+            let jls = if enclosing.is_some() {
+                infer::diamond(self, parent, enclosing, target, &args.values)
+            } else {
+                target
+                    .filter(|t| {
+                        !args.values.is_empty() && class.interfaces.is_empty() && wildcards(t)
+                    })
+                    .and_then(|t| infer::diamond(self, parent, None, Some(t), &args.values))
+            };
             match jls {
                 Some(t) => Some(t),
                 None => target
@@ -208,7 +215,13 @@ impl<'a> Context<'a, '_> {
                 self.load_this()?;
             }
         } else {
+            let member = anon
+                .diamond_outer
+                .as_ref()
+                .zip(inferred.as_ref())
+                .map(|(outer, inner)| Type::Member(outer.clone(), Box::new(inner.clone())));
             let receiver = qualified_diamond
+                .or(member.as_ref())
                 .or(inferred
                     .as_ref()
                     .filter(|t| matches!(t, Type::Parameterized(..))))
@@ -389,7 +402,11 @@ impl<'a> Context<'a, '_> {
                     }
                 }
             }
-            if let Some(Type::Member(outer, _)) = qualified_diamond {
+            let outer = match qualified_diamond {
+                Some(Type::Member(outer, _)) => Some(outer),
+                _ => anon.diamond_outer.as_ref(),
+            };
+            if let Some(outer) = outer {
                 inferred = Type::Member(outer.clone(), Box::new(inferred));
             }
             if anon.generic_parent.get_or_init(|| inferred.clone()) != &inferred {

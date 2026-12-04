@@ -132,13 +132,26 @@ fn validate_type(
             for sig in bounds {
                 let limit = crate::signature::ty(&mut &**sig, &bindings)
                     .ok_or("unsupported type parameter bound")?;
-                let valid = generics::argument_within_bound(classes, arg, &limit, || {
-                    let captured =
+                let captured_bound = || {
+                    let mut captured =
                         generics::capture_at(classes, ty.clone(), std::ptr::from_ref(ty) as usize);
+                    // Capture checks the inner formal against the enclosing declaration (Types.capture).
+                    if let Type::Member(outer, _) = &mut captured {
+                        let enclosing =
+                            classes.get(&outer.class_name().ok_or("expected enclosing class")?)?;
+                        **outer = generics::instance_type(classes, enclosing)?;
+                    }
                     let bindings = generics::bindings(classes, class, &captured)?;
                     crate::signature::ty(&mut &**sig, &bindings)
                         .ok_or_else(|| "unsupported captured parameter bound".into())
-                })?;
+                };
+                let valid = generics::argument_within_bound(
+                    classes,
+                    arg,
+                    &limit,
+                    matches!(ty, Type::Member(..)) && sig.starts_with('T'),
+                    captured_bound,
+                )?;
                 if !valid {
                     let (Some(site), Some(errors)) = (site, diagnostics.as_deref_mut()) else {
                         return Err(format!(
@@ -3781,12 +3794,19 @@ impl<'a, 'p> Context<'a, 'p> {
             }
         }
         let anonymous_diamond = diamond && anonymous.is_some();
-        let leaf = if anonymous_diamond {
+        let leaf = if diamond {
             let target = match target {
                 Some(Type::Member(_, leaf)) => Some(leaf.as_ref()),
                 other => other,
             };
-            infer::diamond(self, inner, target, &args.values)
+            infer::diamond(self, inner, parent.as_ref(), target, &args.values)
+                .or_else(|| {
+                    target
+                        .filter(|t| {
+                            !anonymous_diamond && t.class_name().as_deref() == Some(&binary)
+                        })
+                        .cloned()
+                })
                 .or_else(|| generics::diamond_context(self, inner, &Type::Wildcard, &args.values))
                 .or_else(|| generics::diamond_from_bounds(inner))
                 .unwrap_or(leaf)
@@ -3803,19 +3823,11 @@ impl<'a, 'p> Context<'a, 'p> {
                 leaf
             }
             Some(t @ (Type::Parameterized(..) | Type::Member(..))) => {
-                let leaf = match target {
-                    Some(Type::Member(_, inner))
-                        if diamond
-                            && !anonymous_diamond
-                            && inner.class_name().as_deref() == Some(&binary) =>
-                    {
-                        (**inner).clone()
-                    }
-                    _ => leaf,
-                };
                 Type::Member(Box::new(t), Box::new(leaf))
             }
-            _ if diamond && !anonymous_diamond => target.cloned().unwrap_or(Type::Wildcard),
+            _ if diamond && !anonymous_diamond && matches!(leaf, Type::Object(_)) => {
+                target.cloned().unwrap_or(Type::Wildcard)
+            }
             _ => leaf,
         };
         check_type(&qualified, self.classes)?;
@@ -3926,7 +3938,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 let jls = target.and_then(|t| {
                     let class = self.classes.get(&name).ok()?;
                     let target = Some(t).filter(|t| **t != Type::Wildcard && t.reference());
-                    infer::diamond(self, class, target, &args.values)
+                    infer::diamond(self, class, None, target, &args.values)
                 });
                 let target = target.map(|t| match t {
                     Type::Member(..) => t,
@@ -3946,19 +3958,19 @@ impl<'a, 'p> Context<'a, 'p> {
                 });
                 inferred.as_ref().or(target)
             }
-            Type::Member(outer, _)
-                if target.is_some_and(|expected| {
-                    matches!(expected, Type::Member(parent, _) if parent == outer)
-                        && expected.class_name() == owner.class_name()
-                }) =>
-            {
-                target
-            }
-            Type::Member(..)
-                if target.is_none()
-                    && generics::needs_diamond(self.classes.get(&name)?, Some(owner)) =>
-            {
-                None
+            Type::Member(outer, _) if args.diamond.is_some() => {
+                let class = self.classes.get(&name)?;
+                inferred = infer::diamond(self, class, Some(outer), target, &args.values)
+                    .map(|leaf| Type::Member(outer.clone(), Box::new(leaf)));
+                inferred
+                    .as_ref()
+                    .or_else(|| {
+                        target.filter(|t| {
+                            matches!(t, Type::Member(parent, _) if parent == outer)
+                                && t.class_name() == owner.class_name()
+                        })
+                    })
+                    .or(Some(owner))
             }
             Type::Parameterized(..) | Type::Member(..) => {
                 check_type(owner, self.classes)?;

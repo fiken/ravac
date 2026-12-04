@@ -154,3 +154,62 @@ fn anonymous_diamond_requires_accessible_type_arguments() {
     );
     assert!(errors.contains("9 errors"));
 }
+
+#[test]
+fn diamond_on_inner_classes_infers_inside_the_enclosing_type() {
+    compare_program(
+        "diamond-inner-wildcard",
+        r#"package demo;
+        public class Main<T> {
+            class Box<V> {
+                V value;
+                Box(V value) { this.value = value; }
+                <Z> Box(V value, Z z) { this.value = value; }
+            }
+            class Choice<V> {
+                int which;
+                Choice(V value) { which = 1; }
+                Choice(String value) { which = 2; }
+            }
+            void test(Main<String> other) {
+                Choice<?> first = new Choice<>("one");
+                Main<String>.Choice<Number> second = other.new Choice<>("two");
+                System.out.println(first.which + " " + second.which);
+                Box<? extends Number> a = new Box<>(1);
+                Box<?> b = new Main<T>.Box<>(2, "");
+                Main<String>.Box<? super Integer> c = other.new Box<>(3);
+                Box<? extends Number> d = new Box<>(4) {};
+                Box<?> e = new Main<T>.Box<>(5, "") {};
+                Main<String>.Box<? super Integer> f = other.new Box<>(6) {};
+                System.out.println(a.value + " " + b.value + " " + c.value);
+                System.out.println(d.getClass().getGenericSuperclass());
+                System.out.println(e.getClass().getGenericSuperclass());
+                System.out.println(f.getClass().getGenericSuperclass());
+            }
+            public static void main(String[] args) {
+                new Main<Long>().test(new Main<String>());
+            }
+        }"#,
+    );
+}
+
+#[test]
+fn wildcard_capture_checks_the_declared_bound_of_an_inner_class() {
+    let errors = compare_diagnostics(
+        "diamond-inner-capture-bound",
+        &[(
+            "Outer.java",
+            r#"class Outer<T> {
+    class Inner<E extends T> { Inner(E value) {} }
+    static void test(Outer<Number> o) {
+        Outer<Number>.Inner<? extends Number> a = o.new Inner<>(1);
+        Outer<Number>.Inner<? extends Number> b = null;
+        Outer<Number>.Inner<?> c = o.new Inner<>(1);
+        Outer<Number>.Inner<? super Integer> d = o.new Inner<>(1);
+    }
+}"#,
+        )],
+        &[],
+    );
+    assert!(errors.contains("2 errors"));
+}

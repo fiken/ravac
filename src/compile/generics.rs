@@ -198,6 +198,7 @@ pub(super) fn argument_within_bound(
     classes: &Classes<'_>,
     arg: &Type,
     limit: &Type,
+    member_variable: bool,
     captured_limit: impl FnOnce() -> Result<Type>,
 ) -> Result<bool> {
     match arg {
@@ -211,7 +212,7 @@ pub(super) fn argument_within_bound(
             if !reference_cast(classes, from, upper)? {
                 return Ok(false);
             }
-            if wild {
+            if wild || member_variable {
                 return compatible_upper_bounds(classes, &captured_limit()?, upper);
             }
             compatible_upper_bounds(classes, limit, upper)
