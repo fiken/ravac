@@ -143,7 +143,7 @@ impl Parser<'_> {
         Some(pos)
     }
 
-    fn skip_type(&self, pos: usize) -> Option<usize> {
+    pub(super) fn skip_type(&self, pos: usize) -> Option<usize> {
         let mut pos = self.skip_type_annotations(pos)?;
         let word = self.words[pos].1;
         if !identifier(word)

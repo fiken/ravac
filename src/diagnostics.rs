@@ -809,6 +809,14 @@ impl InitializerReference {
     }
 }
 
+pub fn static_type_variable(name: &str, raw: bool) -> String {
+    if raw {
+        format!("compiler.err.non-static.cant.be.ref: kindname.type.variable, {name}")
+    } else {
+        format!("non-static type variable {name} cannot be referenced from a static context")
+    }
+}
+
 pub enum BodyError {
     BadClass(String),
     BadSource(String),
@@ -827,6 +835,7 @@ pub enum BodyError {
         after_super: usize,
     },
     NonStaticMethod(String),
+    StaticTypeVariable(String),
     Assignment(AssignmentError, String),
     TypeMismatch(Type, Type),
     /// An invocation whose inference failed with the target type (`prob.found.req`).
@@ -892,6 +901,7 @@ impl BodyError {
                 }
             }
             Self::BadSource(binary) => classes.bad_sources[binary].message(binary, false),
+            Self::StaticTypeVariable(name) => static_type_variable(name, false),
             Self::Dereference(Type::Null) => "<nulltype> cannot be dereferenced".into(),
             Self::Dereference(ty) => format!(
                 "{} cannot be dereferenced",
@@ -951,6 +961,7 @@ impl BodyError {
             BodyError::BadSource(binary) => {
                 return classes.bad_sources[binary].message(binary, true);
             }
+            BodyError::StaticTypeVariable(name) => return static_type_variable(name, true),
             BodyError::InvalidCapture(kind, name) => return kind.message(name, true),
             BodyError::SwitchFlow(code) => return (*code).into(),
             BodyError::InitializerCompletion => {

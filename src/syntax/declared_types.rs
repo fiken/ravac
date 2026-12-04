@@ -933,16 +933,18 @@ impl Parser<'_> {
         if let Some(site) = site.as_deref_mut() {
             site.offset = self.words[if end > start + 1 { end - 2 } else { start }].0;
         }
-        if let Some(variable) = self.type_variables.get(self.peek())
-            && self
-                .imports
-                .lexical_type(self.peek(), self.lookup, Some(variable))?
-                .is_none()
-        {
-            if self.peek() == "yield" && self.release < 14 {
+        let name = self.peek();
+        if let Some(variable) = self.lexical_type_variable(name)? {
+            let inaccessible = variable.behind_static_boundary(self.static_boundary);
+            self.pos += 1;
+            if inaccessible {
+                self.missing_type(start, name, false, &[])?;
+                return Ok("Ljava/lang/Object;".into());
+            }
+            if name == "yield" && self.release < 14 {
                 self.warn_yield_reference(self.words[start].0);
             }
-            return Ok(format!("T{};", self.name()?));
+            return Ok(format!("T{name};"));
         }
         if matches!(self.words.get(end..end + 2), Some([(_, "."), (_, "@")]))
             || (site.is_some() && end > start + 1)

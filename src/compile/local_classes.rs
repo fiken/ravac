@@ -361,6 +361,7 @@ impl FreeNames<'_, '_> {
         match e {
             Expr::Name(n, _)
             | Expr::LocalQualifier(n, ..)
+            | Expr::StaticTypeVariable(n, _)
             | Expr::TypeQualifier(Type::Variable(n, _), _) => self.name(n),
             Expr::Anonymous(n, args) => {
                 self.exprs(&args.values)?;
