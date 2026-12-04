@@ -1610,7 +1610,7 @@ impl<'e> Solver<'_, '_, 'e> {
             // class standalone would fix its superclass, so it is never done here.
             let owner = ctx.classes.get(&name).ok()?;
             let mut attempt = self.clone();
-            if let Some(result) = attempt.lift_diamond(ctx, owner, &inputs.values) {
+            if let Some(result) = attempt.lift_diamond(ctx, owner, &inputs.values, anonymous) {
                 *self = attempt;
                 self.compatible(&result, f).ok()?;
                 return Some((!anonymous).then_some(result));
@@ -2231,11 +2231,18 @@ impl<'e> Solver<'_, '_, 'e> {
         ctx: &Context<'_, '_>,
         owner: &Class,
         args: &'e [Expr],
+        anonymous: bool,
     ) -> Option<Type> {
         let ctor = match diamond_constructors(owner, args.len())?.as_slice() {
             [ctor] => Some(*ctor),
             [] if owner.flags & INTERFACE != 0 && args.is_empty() => None,
-            _ => return None,
+            _ => {
+                let selected = diamond(ctx, owner, None, None, args, anonymous)?.constructor?;
+                if selected.ambiguous.is_some() {
+                    return None;
+                }
+                Some(&owner.methods[selected.index])
+            }
         };
         let MethodType {
             params,
