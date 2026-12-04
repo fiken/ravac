@@ -193,3 +193,52 @@ public class Main {
             .arg(w.0.join("Internal.java")),
     );
 }
+
+#[test]
+fn dead_constructor_prologue_store_is_removed_with_its_bytecode() {
+    if !success(jdk("javac").arg("-version"))
+        .stdout
+        .starts_with(b"javac 25")
+    {
+        return;
+    }
+    let w = Workspace::new("unreachable-outer-store");
+    fs::write(
+        w.0.join("State.java"),
+        "package demo; public enum State { A, B }",
+    )
+    .unwrap();
+    fs::write(
+        w.0.join("Main.java"),
+        r#"package demo;
+        public class Main {
+            int value;
+            class Inner {
+                Inner(State s) {
+                    switch (s) { case A: break; case B: break; }
+                    if (true) throw new IllegalStateException("hit");
+                    super();
+                }
+                int read() { return value; }
+            }
+            public static void main(String[] args) {
+                try { new Main().new Inner(State.A); }
+                catch (IllegalStateException e) { System.out.println(e.getMessage()); }
+            }
+        }"#,
+    )
+    .unwrap();
+    for (mut compiler, dir) in [(jdk("javac"), "reference"), (common::ravac(), "ours")] {
+        let out = w.0.join(dir);
+        success(jdk("javac").arg("-d").arg(&out).arg(w.0.join("State.java")));
+        success(
+            compiler
+                .arg("-cp")
+                .arg(&out)
+                .arg("-d")
+                .arg(&out)
+                .arg(w.0.join("Main.java")),
+        );
+        assert_eq!(execute(&out).stdout, b"hit\n");
+    }
+}

@@ -358,7 +358,7 @@ impl Code {
         self.distant_jumps.clear();
         self.initialized_this_at = offsets[self.initialized_this_at];
         if let Some((start, end, stack)) = self.outer_this_store {
-            self.outer_this_store = Some((offsets[start], offsets[end], stack));
+            self.outer_this_store = live[end - 3].then_some((offsets[start], offsets[end], stack));
         }
         self.debug.relocate(&offsets, &ranges);
         self.helper_uses.retain_mut(|(pc, _)| {

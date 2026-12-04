@@ -579,7 +579,7 @@ pub struct Code {
     frames: BTreeMap<usize, Frame>,
     handlers: Vec<Handler>,
     /// Konstruktørens `this.this$N = this$N` med stakkdybden den trenger. Fjernes om feltet
-    /// ikke skrives.
+    /// ikke skrives. Ellers fylles feltindeksen inn ved serialisering.
     pub outer_this_store: Option<(usize, usize, i32)>,
 }
 
@@ -1531,6 +1531,15 @@ pub fn encode(
         let mut head = vec![];
         let mut n = 0u16;
         if let Some(mut code) = code {
+            if let Some((_, end, _)) = code.outer_this_store {
+                let outer = outer.ok_or("outer field store without enclosing instance")?;
+                let field = pool.field(
+                    &class.name,
+                    &classes.outer_field(class)?,
+                    &format!("L{outer};"),
+                );
+                code.bytes[end - 2..end].copy_from_slice(&field.to_be_bytes());
+            }
             if classes.debug.vars {
                 code.close_method_locals(class, method, classes)?;
             }
@@ -1680,42 +1689,42 @@ pub fn encode(
         body.extend(head);
         body.extend(data);
     }
-    let header_scope = match class.enclosing.as_deref() {
-        Some(outer) => AnnotationScope::new(classes.get(outer)?, 0),
-        None => AnnotationScope::package(class),
-    };
-    let (mut n, annotation_data) = annotations::encode(
-        &class.annotations,
-        annotations::Site::Class,
-        pool,
-        header_scope,
-        classes,
-    )?;
-    let mut deprecated = vec![];
-    n += deprecated_attribute(&mut deprecated, pool, class.deprecated)?;
+    let mut n = 0;
+    let mut class_signature = vec![];
+    if let Some(sig) = supertype_signature(class, classes) {
+        attribute(
+            &mut class_signature,
+            pool.utf("Signature"),
+            pool.descriptor(&sig).to_be_bytes().to_vec(),
+        )?;
+        n += 1;
+    }
     let mut source_file = vec![];
     if let Some(file) = class.source.as_ref().and_then(|s| s.file.as_ref()) {
-        let index = pool.utf(file);
         attribute(
             &mut source_file,
             pool.utf("SourceFile"),
-            index.to_be_bytes().to_vec(),
+            pool.utf(file).to_be_bytes().to_vec(),
         )?;
         n += 1;
     }
     if let Some(info) = class.source.as_ref().and_then(|s| s.coverage.as_ref()) {
         n += coverage_ids(&mut source_file, pool, info.source_id)?;
     }
-    let mut class_signature = vec![];
-    if let Some(sig) = supertype_signature(class, classes) {
-        let index = pool.descriptor(&sig);
-        attribute(
-            &mut class_signature,
-            pool.utf("Signature"),
-            index.to_be_bytes().to_vec(),
-        )?;
-        n += 1;
-    }
+    let mut deprecated = vec![];
+    n += deprecated_attribute(&mut deprecated, pool, class.deprecated)?;
+    let header_scope = match class.enclosing.as_deref() {
+        Some(outer) => AnnotationScope::new(classes.get(outer)?, 0),
+        None => AnnotationScope::package(class),
+    };
+    let (annotation_count, annotation_data) = annotations::encode(
+        &class.annotations,
+        annotations::Site::Class,
+        pool,
+        header_scope,
+        classes,
+    )?;
+    n += annotation_count;
     let mut permitted_subclasses = vec![];
     if classes.target_level >= 17
         && let crate::syntax::Sealing::Sealed(names) = &class.sealing

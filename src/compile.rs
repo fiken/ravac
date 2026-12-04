@@ -1326,18 +1326,13 @@ impl<'a, 'p> Context<'a, 'p> {
                 body = invocation;
             }
             let delegating = matches!(body.first().map(|s| &s.kind), Some(Stmt::This(_)));
-            if !delegating && let Some(outer) = self.class.outer_instance() {
+            if !delegating && self.class.outer_instance().is_some() {
                 let start = self.code.position();
                 let max_stack = self.code.max_stack;
                 self.code.op(0x2a, 1);
                 self.code.op(0x2b, 1);
                 self.null_check_outer_instance();
-                let field = self.pool.field(
-                    &self.class.name,
-                    &self.classes.outer_field(self.class)?,
-                    &format!("L{outer};"),
-                );
-                self.code.indexed(0xb5, field, -2);
+                self.code.indexed(0xb5, 0, -2);
                 let stack = std::mem::replace(&mut self.code.max_stack, max_stack);
                 self.code.outer_this_store = Some((start, self.code.position(), stack));
             }
