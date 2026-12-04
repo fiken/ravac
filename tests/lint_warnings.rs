@@ -177,7 +177,13 @@ interface I { @SafeVarargs default void d(List<String>... ls) {} @SafeVarargs st
 #[test]
 fn overloads_account_for_arity_and_type_parameters() {
     let source = r#"import java.util.function.*;
+interface I {}
+interface J {}
 interface Overloads {
+    <X extends I & J> void reordered(IntConsumer f, X x);
+    <Y extends J & I> void reordered(Consumer<Integer> f, Y y);
+    <X extends Object & I & J> void explicit(IntConsumer f, X[] x);
+    <Y extends J & I> void explicit(Consumer<Integer> f, Y[] y);
     <T, U extends Number> void bounds(IntConsumer f, T x);
     <T, U extends CharSequence> void bounds(Consumer<String> f, T x);
     <T> void unequal(IntConsumer f, T x);
@@ -196,7 +202,7 @@ interface Overloads {
 }"#;
     let sources = [("Overloads.java", source)];
     let warnings = compare_diagnostics("overloads", &sources, &["-Xlint:overloads", "-Werror"]);
-    assert!(warnings.contains("2 warnings"));
+    assert!(warnings.contains("4 warnings"));
     compare_diagnostics(
         "overloads_off",
         &sources,

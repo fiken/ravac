@@ -213,7 +213,8 @@ fn ambiguous(classes: &Classes<'_>, receiver: &Type, a: &Member<'_>, b: &Member<
         let Some((x, y)) = param(a.method, sa, i).zip(param(b.method, sb, i)) else {
             return false;
         };
-        if subtype_check(classes, x, y, None) == Ok(true)
+        if same_type(x, y)
+            || subtype_check(classes, x, y, None) == Ok(true)
             || subtype_check(classes, y, x, None) == Ok(true)
         {
             continue;
