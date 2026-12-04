@@ -664,6 +664,46 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         })
     }
 
+    // Incorporating a wildcarded bound can introduce a fresh capture after instantiation.
+    fn captured_bound_error(&self) -> Option<String> {
+        let (i, first, second) = self.failure?;
+        let var = &self.vars[i];
+        let inputs = match (first, second) {
+            (Bound::Eq, Bound::Upper) => &var.eq,
+            (Bound::Upper, Bound::Lower) => &var.lower,
+            _ => return None,
+        };
+        for input in inputs.iter().filter(|t| wildcarded(t)) {
+            let captured = generics::capture_at(
+                self.classes,
+                input.clone(),
+                std::ptr::from_ref(input) as usize,
+            );
+            let mut check = self.clone();
+            let mut conflict = None;
+            for upper in &var.upper {
+                check.failure = None;
+                if check.subtype(&captured, upper).is_err() {
+                    conflict.get_or_insert(check.failure_message()?);
+                }
+            }
+            if conflict.is_some() {
+                return conflict;
+            }
+            for (j, v) in check.vars.iter().enumerate() {
+                if let Some(bound @ Type::Capture(_)) = v.eq.get(self.vars[j].eq.len()) {
+                    let inferred = self.candidate(j, &[])?;
+                    return Some(format!(
+                        "(compiler.misc.inferred.do.not.conform.to.eq.bounds: {}, {})",
+                        self.show(&inferred),
+                        self.show(bound)
+                    ));
+                }
+            }
+        }
+        None
+    }
+
     /// `t` as javac prints it, with inference variables named after their type parameters.
     fn show(&self, t: &Type) -> String {
         let named = crate::syntax::map_variables(t, &|name, _| {
@@ -1164,7 +1204,9 @@ pub(super) fn applicability_error(
         }
     }
     if failed {
-        solver.failure_message()
+        solver
+            .captured_bound_error()
+            .or_else(|| solver.failure_message())
     } else {
         None
     }
