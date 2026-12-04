@@ -1,4 +1,5 @@
 mod annotation;
+mod arguments;
 mod classfile;
 mod classpath;
 mod compile;
@@ -68,7 +69,10 @@ fn map_source_files<T: Send>(
 }
 
 fn run() -> Result<ExitCode> {
-    let arguments: Vec<_> = env::args_os().skip(1).collect();
+    let arguments = match arguments::read() {
+        Ok(args) => args,
+        Err(code) => return Ok(code),
+    };
     let mut args = arguments.iter();
     let mut processing = processing::Processing::default();
     let mut encoding_name = "UTF-8";
