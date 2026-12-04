@@ -628,10 +628,21 @@ impl<'a> Context<'a, '_> {
             && bounds[0].class_name().as_deref() == Some(&owner.name)
         {
             let mut group = MethodGroups::default();
-            for bound in bounds {
+            let mut pending: Vec<_> = bounds.iter().rev().collect();
+            while let Some(bound) = pending.pop() {
+                if let Some(nested) = bound.intersection_bounds() {
+                    pending.extend(nested.iter().rev());
+                    continue;
+                }
                 let class = self.object(bound.clone())?;
                 let members = self.class_method_groups(None, class, receiver, name, arity)?;
-                for candidate in members.declarations() {
+                for mut candidate in members.declarations() {
+                    if !hierarchy::inheritable_method(&candidate, candidate.owner) {
+                        continue;
+                    }
+                    if class.name != owner.name {
+                        candidate.qualifier = candidate.owner;
+                    }
                     if let Some(i) = group
                         .methods
                         .iter()

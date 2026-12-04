@@ -422,13 +422,18 @@ impl<'a> Context<'a, '_> {
         types: Option<&InvocationTypes>,
         site: CallSite,
     ) -> Result<bool> {
+        let intersection = ty.and_then(Type::intersection_bounds).is_some();
         let parents = self.classes.superclasses(&owner.name)?;
         let interfaces = hierarchy::interfaces(owner, &parents, self.classes)?;
         if self.probing_types
             || std::iter::once(owner)
                 .chain(parents)
                 .chain(interfaces)
-                .any(|c| c.methods.iter().any(|m| m.name == name))
+                .any(|c| {
+                    c.methods.iter().any(|m| {
+                        m.name == name && (!intersection || hierarchy::inheritable_method(m, c))
+                    })
+                })
         {
             return Ok(false);
         }
@@ -611,7 +616,7 @@ impl<'a> Context<'a, '_> {
     ) -> Result<Option<String>> {
         let all;
         let candidates = if candidates.is_empty() {
-            all = self.lookup_class_methods_from(None, owner, Some(receiver), name, None)?;
+            all = self.lookup_candidates(owner, Some(receiver), name, None)?;
             &all
         } else {
             candidates
@@ -686,8 +691,7 @@ impl<'a> Context<'a, '_> {
             methods.reverse();
             methods
         } else {
-            let mut methods =
-                self.lookup_class_methods_from(None, owner, receiver, method_name, None)?;
+            let mut methods = self.lookup_candidates(owner, receiver, method_name, None)?;
             for m in attempted {
                 if !methods.iter().any(|d| std::ptr::eq(m.method, d.method)) {
                     methods.push(m.clone());

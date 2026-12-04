@@ -2589,6 +2589,13 @@ impl<'a> Context<'a, '_> {
         if super_target.is_some() {
             captures.push(Type::Object(self.class.name.clone()));
         } else if !qualified {
+            let capture = self
+                .cast_intersection_receiver(
+                    &owner_type,
+                    method.qualifier,
+                    base.member_offset().or(Some(offset)),
+                )?
+                .unwrap_or(owner_type);
             // Som javacs `makeNullCheck`: `this`, `X.this` og `new` er aldri null.
             if !matches!(
                 base,
@@ -2600,7 +2607,7 @@ impl<'a> Context<'a, '_> {
             ) {
                 self.check_not_null(Some(offset));
             }
-            captures.push(owner_type);
+            captures.push(capture);
         } else if outer_from_this {
             captures.push(self.load_this()?);
         } else if name == "<init>"
@@ -2732,7 +2739,7 @@ impl<'a> Context<'a, '_> {
             };
             let member = if interface {
                 self.pool
-                    .interface_method(&receiver.name, name, &method.descriptor())
+                    .interface_method(&method.binary_owner().name, name, &method.descriptor())
             } else {
                 self.pool.method(
                     &method.binary_owner().name,

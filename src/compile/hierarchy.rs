@@ -304,10 +304,13 @@ fn check_supertype_kinds(
     Ok(())
 }
 
+pub(super) fn inheritable_method(method: &Method, declaring: &Class) -> bool {
+    method.flags & PRIVATE == 0 && !(declaring.flags & INTERFACE != 0 && method.flags & STATIC != 0)
+}
+
 pub(super) fn method_in_scope(method: &Method, declaring: &Class, receiver: &Class) -> bool {
     declaring.name == receiver.name
-        || (method.flags & PRIVATE == 0
-            && !(declaring.flags & INTERFACE != 0 && method.flags & STATIC != 0)
+        || (inheritable_method(method, declaring)
             && !(receiver.flags & INTERFACE != 0 && method.flags & PROTECTED != 0)
             && (method.flags & (PUBLIC | PROTECTED) != 0
                 || declaring.name.rsplit_once('/').map(|p| p.0)
