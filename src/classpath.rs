@@ -807,6 +807,7 @@ impl<'a> Classes<'a> {
             package,
             name,
             &Lookup {
+                print_type: &|t| crate::diagnostics::TypePrinter::new(self).print(t),
                 parameters: &|n| self.class_parameters(n),
                 check_package: &|p| self.check_package(p),
                 import_root: &|n| Ok(self.find(n)?.is_some_and(|c| c.enclosing.is_none())),

@@ -121,6 +121,7 @@ pub enum DeclarationError {
     ArrayTypeArguments,
     /// En typeparameter der javac krever en klasse.
     ClassRequired(String),
+    InvalidSupertype(String),
     ReferenceTypeRequired(String),
     Number(NumberError),
     MissingSemicolon,
@@ -476,6 +477,12 @@ impl DeclarationError {
             ),
             (Self::ClassRequired(name), false) => {
                 format!("unexpected type: type parameter {name}, class required")
+            }
+            (Self::InvalidSupertype(ty), true) => format!(
+                "compiler.err.type.found.req: {ty}, (compiler.misc.type.req.class)"
+            ),
+            (Self::InvalidSupertype(ty), false) => {
+                format!("unexpected type: class required, found {ty}")
             }
             (Self::ReferenceTypeRequired(ty), true) => {
                 format!("compiler.err.type.found.req: {ty}, (compiler.misc.type.req.class.array)")

@@ -700,6 +700,7 @@ pub enum ClassParameters {
 }
 
 pub struct Lookup<'a> {
+    pub print_type: &'a dyn Fn(&Type) -> String,
     pub parameters: &'a dyn Fn(&str) -> Result<ClassParameters>,
     pub import_root: &'a dyn Fn(&str) -> Result<bool>,
     pub check_package: &'a dyn Fn(&str) -> Result<()>,
@@ -3081,15 +3082,11 @@ impl<'a> Parser<'a> {
         } else if is_enum {
             Type::Parameterized("java/lang/Enum".into(), vec![Type::Object(name.clone())])
         } else if !is_interface && self.take("extends") {
-            let (ty, site) = self.supertype(&mut annotations, u16::MAX)?;
-            let offset = site.offset;
-            sites.parent = Some(site);
-            if let Type::Variable(variable, _) = ty {
-                self.header_errors
-                    .push((offset, DeclarationError::ClassRequired(variable)));
-                Type::Object("java/lang/Object".into())
-            } else {
+            if let Some((ty, site)) = self.supertype(&mut annotations, u16::MAX)? {
+                sites.parent = Some(site);
                 ty
+            } else {
+                Type::Object("java/lang/Object".into())
             }
         } else {
             Type::Object("java/lang/Object".into())
@@ -3107,10 +3104,11 @@ impl<'a> Parser<'a> {
         if let Some(definition) = &mut definition {
             if self.take("extends") {
                 loop {
-                    let (_, site) = self.supertype(&mut annotations, 0)?;
-                    definition
-                        .supertype
-                        .get_or_insert(site.application.unwrap_or(site.offset));
+                    if let Some((_, site)) = self.supertype(&mut annotations, 0)? {
+                        definition
+                            .supertype
+                            .get_or_insert(site.application.unwrap_or(site.offset));
+                    }
                     if !self.take(",") {
                         break;
                     }
@@ -3124,15 +3122,12 @@ impl<'a> Parser<'a> {
         }) {
             loop {
                 let index = u16::try_from(interfaces.len()).map_err(|_| "too many interfaces")?;
-                let (ty, site) = self.supertype(&mut annotations, index)?;
-                if let Type::Variable(variable, _) = ty {
-                    self.header_errors
-                        .push((site.offset, DeclarationError::ClassRequired(variable)));
+                let Some((ty, site)) = self.supertype(&mut annotations, index)? else {
                     if !self.take(",") {
                         break;
                     }
                     continue;
-                }
+                };
                 let name = class_name(&ty)?;
                 if interfaces.contains(&name) {
                     self.header_errors.push((

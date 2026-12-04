@@ -587,6 +587,7 @@ fn compile_sources(
         }
     };
     let direct = syntax::Lookup {
+        print_type: &|t| diagnostics::TypePrinter::new(&libraries).print(t),
         parameters: &|_| Ok(syntax::ClassParameters::None),
         check_package: &|p| libraries.check_package(p),
         import_root: &|n| import_root(&libraries, n),
@@ -605,6 +606,7 @@ fn compile_sources(
     // Som javacs TypeEnter: en supertype kan være en medlemstype som en omsluttende klasse arver.
     for _ in 0..3 {
         let inherited = syntax::Lookup {
+            print_type: &|t| diagnostics::TypePrinter::new(&libraries).print(t),
             parameters: &|_| Ok(syntax::ClassParameters::None),
             check_package: &|p| libraries.check_package(p),
             import_root: &|n| import_root(&libraries, n),
@@ -621,6 +623,7 @@ fn compile_sources(
         }
     }
     let lookup = syntax::Lookup {
+        print_type: &|t| diagnostics::TypePrinter::new(&libraries).print(t),
         parameters: &|n| libraries.class_parameters(n),
         check_package: &|p| libraries.check_package(p),
         import_root: &|n| import_root(&libraries, n),

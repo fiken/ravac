@@ -435,15 +435,32 @@ impl Parser<'_> {
         &mut self,
         out: &mut Vec<Annotation>,
         index: u16,
-    ) -> Result<(Type, SupertypeSite)> {
+    ) -> Result<Option<(Type, SupertypeSite)>> {
+        let issues = self.checks.enter_issues.len();
         self.in_supertype = true;
         let result = self.header_type(out, TypeTarget::Supertype(index));
         self.in_supertype = false;
         let (ty, mut site) = result?;
+        if let Type::Variable(name, _) = ty {
+            self.header_errors
+                .push((site.offset, DeclarationError::ClassRequired(name)));
+            return Ok(None);
+        }
+        if ty.declared_name().is_none() {
+            if !self.checks.enter_issues[issues..]
+                .iter()
+                .any(|i| i.erroneous_type())
+            {
+                let found = (self.lookup.print_type)(&ty);
+                self.header_errors
+                    .push((site.offset, DeclarationError::InvalidSupertype(found)));
+            }
+            return Ok(None);
+        }
         if matches!(ty, Type::Parameterized(..) | Type::Member(..)) {
             site.declared_type = Some(Box::new(ty.clone()));
         }
-        Ok((ty, site))
+        Ok(Some((ty, site)))
     }
 
     fn header_type(
@@ -470,7 +487,13 @@ impl Parser<'_> {
     ) -> Result<(Type, SupertypeSite)> {
         let mut annotations = self.type_annotations(target)?;
         let mut site = SupertypeSite::default();
-        let ty = self.declared_prefix_at(&mut annotations, Some(&mut site), true)?;
+        let mut ty = self.declared_prefix_at(&mut annotations, Some(&mut site), true)?;
+        if matches!(target, TypeTarget::Supertype(_)) && matches!(self.peek(), "[" | "@") {
+            site.offset = self.words[self.pos].0;
+            site.application = None;
+            let (dimensions, _) = self.declared_dimensions(&mut annotations, false)?;
+            ty = self.array_type(ty, dimensions, site.offset);
+        }
         for annotation in &mut annotations {
             annotation.type_use.as_mut().unwrap().target = target;
         }
