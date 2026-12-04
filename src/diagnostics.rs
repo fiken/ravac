@@ -771,6 +771,7 @@ pub enum BodyError {
     Exception(String),
     MethodDeclaration(String),
     Invocation(String),
+    NonStaticMethod(String),
     Assignment(AssignmentError, String),
     TypeMismatch(Type, Type),
     /// An invocation whose inference failed with the target type (`prob.found.req`).
@@ -837,6 +838,9 @@ impl BodyError {
             Self::BeforeConstructor(name) => {
                 format!("cannot reference {name} before supertype constructor has been called")
             }
+            Self::NonStaticMethod(symbol) => {
+                format!("non-static method {symbol} cannot be referenced from a static context")
+            }
             Self::NotEnclosingClass(class) => {
                 format!("not an enclosing class: {}", classes.qualified_name(class))
             }
@@ -868,6 +872,9 @@ impl BodyError {
             | BodyError::FlowException(message)
             | BodyError::Exception(message) => {
                 return message.clone();
+            }
+            BodyError::NonStaticMethod(symbol) => {
+                return format!("compiler.err.non-static.cant.be.ref: kindname.method, {symbol}");
             }
             BodyError::Assignment(error, name) => return error.message(name, true),
             BodyError::LambdaStatementExpected => {

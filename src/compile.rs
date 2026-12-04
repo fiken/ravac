@@ -1470,8 +1470,7 @@ impl<'a, 'p> Context<'a, 'p> {
                         else {
                             return Ok(None);
                         };
-                        let saved;
-                        let mut source_types = Vec::new();
+                        let mut saved = SavedCallArguments::default();
                         let args = if args.iter().any(Expr::branches) {
                             let Some(params) =
                                 self.with_argument_positions((positions.clone(), None), |this| {
@@ -1487,8 +1486,8 @@ impl<'a, 'p> Context<'a, 'p> {
                             else {
                                 return Ok(None);
                             };
-                            saved = self.save_call_arguments(args, &params, &mut source_types)?;
-                            saved.as_slice()
+                            saved = self.save_call_arguments(args, &params)?;
+                            saved.names.as_slice()
                         } else {
                             args
                         };
@@ -1514,7 +1513,7 @@ impl<'a, 'p> Context<'a, 'p> {
                             return Ok(None);
                         };
                         let method = call.method;
-                        call.check_varargs_access(&mut self, access_site, None, &source_types)?;
+                        call.check_varargs_access(&mut self, access_site, None, &saved.types)?;
                         call.warn_unsafe_varargs(
                             &self,
                             args,
@@ -2795,13 +2794,13 @@ impl<'a, 'p> Context<'a, 'p> {
         &mut self,
         args: &[Expr],
         parameter_types: &[Type],
-        source_types: &mut Vec<Type>,
-    ) -> Result<Vec<Expr>> {
+    ) -> Result<SavedCallArguments> {
         if parameter_types.len() < args.len() {
             return Err("inconsistent invocation arity".into());
         }
-        let mut names = vec![];
+        let mut saved = SavedCallArguments::default();
         for (arg, ty) in args.iter().zip(parameter_types) {
+            let first_error = self.diagnostic_count();
             let actual = self.target_expr(arg, ty)?;
             let actual = if ty.captures_from(arg) {
                 generics::capture_conversion(self.classes, actual, arg)
@@ -2810,14 +2809,17 @@ impl<'a, 'p> Context<'a, 'p> {
             };
             self.convert(&actual, ty)?;
             if self.diagnostics.is_some() {
-                source_types.push(actual);
+                saved
+                    .errors
+                    .record(arg, &actual, first_error, self.diagnostic_count());
+                saved.types.push(actual);
             }
             let name = format!("<call-arg:{}>", self.locals.len());
             let slot = self.declare(&name, ty)?;
             self.code.store(slot, ty)?;
-            names.push(Expr::Name(name, None));
+            saved.names.push(Expr::Name(name, None));
         }
-        Ok(names)
+        Ok(saved)
     }
 
     fn invocation_expr(&mut self, expr: &Expr, context: CallContext) -> Result<Type> {
@@ -3187,8 +3189,7 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         let first_argument_error = self.diagnostic_count();
         let scope = self.locals.len();
-        let saved;
-        let mut source_types = Vec::new();
+        let mut saved = SavedCallArguments::default();
         let args = if args.iter().any(Expr::branches) {
             let Some(parameter_types) = self.branch_parameters(
                 owner,
@@ -3217,11 +3218,11 @@ impl<'a, 'p> Context<'a, 'p> {
             } else {
                 None
             };
-            saved = self.save_call_arguments(args, &parameter_types, &mut source_types)?;
+            saved = self.save_call_arguments(args, &parameter_types)?;
             if let Some((slot, ty)) = receiver {
                 self.code.load(slot, &ty)?;
             }
-            saved.as_slice()
+            saved.names.as_slice()
         } else {
             args
         };
@@ -3250,7 +3251,7 @@ impl<'a, 'p> Context<'a, 'p> {
             let result = method.result.clone();
             return Ok(self.failed_call_value(context, &result, Some(site), has_instance));
         }
-        if call.check_varargs_access(self, site.map(|s| s.arguments), None, &source_types)?
+        if call.check_varargs_access(self, site.map(|s| s.arguments), None, &saved.types)?
             && self.pool.emitting
             && let Some(offset) = site.map(|s| s.arguments)
         {
@@ -3304,7 +3305,22 @@ impl<'a, 'p> Context<'a, 'p> {
         };
         let is_static = method.flags & STATIC != 0;
         match (has_instance, is_static) {
-            (Some(false), false) => return Err(format!("'{name}' needs an instance")),
+            (Some(false) | None, false) => {
+                if has_instance == Some(false) || !self.try_load_lexical_this(owner)? {
+                    let errors = if saved.types.is_empty() {
+                        &call.errors
+                    } else {
+                        &saved.errors
+                    };
+                    if has_instance.is_some() || !errors.erroneous {
+                        let symbol = crate::diagnostics::method_symbol(self.classes, method, name);
+                        let error = BodyError::NonStaticMethod(symbol);
+                        let site = site.ok_or_else(|| error.plain_message(self.classes))?;
+                        errors.report_receiver(self, site.selector, error)?;
+                    }
+                    self.code.op(0x01, 1);
+                }
+            }
             (Some(true), true) => {
                 if owner.flags & INTERFACE != 0 {
                     let message = format!(
@@ -3328,7 +3344,6 @@ impl<'a, 'p> Context<'a, 'p> {
             {
                 self.checkcast(&Type::Object(owner.name.clone()))?;
             }
-            (None, false) => self.load_lexical_this(owner)?,
             _ => {}
         }
         call.emit_arguments(self, site.map(|s| s.arguments), site.map(|s| s.last))?;
@@ -3505,8 +3520,7 @@ impl<'a, 'p> Context<'a, 'p> {
         let scope = self.locals.len();
         let allocation = self.code.position();
         self.code.indexed(0xbb, self.pool.class(binary), 1);
-        let saved;
-        let mut source_types = Vec::new();
+        let mut saved = SavedCallArguments::default();
         let args = if args.iter().any(Expr::branches) {
             let Some(params) = self.branch_parameters(
                 owner,
@@ -3524,10 +3538,10 @@ impl<'a, 'p> Context<'a, 'p> {
             let ty = Type::Object(binary.into());
             let slot = self.declare(&format!("<new:{scope}>"), &ty)?;
             self.code.store(slot, &ty)?;
-            saved = self.save_call_arguments(args, &params, &mut source_types)?;
+            saved = self.save_call_arguments(args, &params)?;
             self.code.load(slot, &ty)?;
             self.code.mark_uninitialized_local(scope, allocation);
-            saved.as_slice()
+            saved.names.as_slice()
         } else {
             args
         };
@@ -3589,7 +3603,7 @@ impl<'a, 'p> Context<'a, 'p> {
             self,
             Some(allocation_args.offset),
             allocation_args.diamond,
-            &source_types,
+            &saved.types,
         )?;
         // javac reports anonymous classes and raw enclosing instances differently.
         let raw_outer = matches!(receiver, Some(Type::Member(outer, _))
@@ -6408,6 +6422,13 @@ pub(crate) fn location_name(classes: &Classes, owner: &Class, qualified: bool) -
     } else {
         crate::diagnostics::TypePrinter::new(classes).print(&owner.declaration_type())
     }
+}
+
+#[derive(Default)]
+struct SavedCallArguments {
+    names: Vec<Expr>,
+    types: Vec<Type>,
+    errors: calls::ArgumentErrors,
 }
 
 /// Ytre instans som sendes til en konstruktør ved `new`.

@@ -648,6 +648,16 @@ impl<'a> Context<'a, '_> {
     }
 
     pub(super) fn load_lexical_this(&mut self, owner: &Class) -> Result<()> {
+        if self.try_load_lexical_this(owner)? {
+            Ok(())
+        } else if self.method.flags & STATIC != 0 {
+            Err("this requires an instance".into())
+        } else {
+            Err(format!("{} needs an enclosing instance", owner.name))
+        }
+    }
+
+    pub(super) fn try_load_lexical_this(&mut self, owner: &Class) -> Result<bool> {
         let mut scope = self.class;
         if scope.name != owner.name
             && let Some(outer) = scope.outer_instance()
@@ -664,6 +674,8 @@ impl<'a> Context<'a, '_> {
             scope = self
                 .classes
                 .get(ty.declared_name().ok_or("invalid enclosing instance")?)?;
+        } else if self.method.flags & STATIC != 0 {
+            return Ok(false);
         } else {
             self.load_this()?;
         }
@@ -681,11 +693,11 @@ impl<'a> Context<'a, '_> {
                 scope = self.classes.get(outer)?;
                 continue;
             }
-            let enclosing = scope
-                .anonymous
-                .as_ref()
-                .and_then(|a| a.binding("<outer>"))
-                .ok_or_else(|| format!("{} needs an enclosing instance", owner.name))?;
+            let Some(enclosing) = scope.anonymous.as_ref().and_then(|a| a.binding("<outer>"))
+            else {
+                self.code.op(0x57, -1);
+                return Ok(false);
+            };
             enclosing.used.set(true);
             let field = &enclosing.field;
             let index = self
@@ -699,7 +711,7 @@ impl<'a> Context<'a, '_> {
                     .ok_or("invalid enclosing instance")?,
             )?;
         }
-        Ok(())
+        Ok(true)
     }
 
     /// Laster ytre instans for `class`. Som javacs `makeThis`/`makeOwnerThis`: lokale klasser
