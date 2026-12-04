@@ -1659,6 +1659,72 @@ impl<'a> Context<'a, '_> {
         Some(lower)
     }
 
+    pub(super) fn deferred_lambda(&self, lambda: &Lambda) -> bool {
+        if !lambda.params.is_empty() && lambda.explicit_types.is_empty() {
+            return true;
+        }
+        let poly = |expr: &Expr| {
+            matches!(
+                expr,
+                Expr::Lambda(_)
+                    | Expr::MethodReference(..)
+                    | Expr::Conditional(..)
+                    | Expr::Switch(_)
+            )
+        };
+        let has_poly_result = match &lambda.body {
+            LambdaBody::Value(value) => poly(&value.expr),
+            LambdaBody::Block(statements) => {
+                let mut returns = Vec::new();
+                specificity::return_expressions(statements, &mut returns);
+                returns.iter().any(|e| poly(e))
+            }
+        };
+        has_poly_result
+            && self
+                .lambda_returns(
+                    lambda,
+                    &lambda.explicit_types,
+                    self.method,
+                    probes::ReturnMode::Pertinence,
+                )
+                .is_some_and(|result| result.deferred)
+    }
+
+    fn deferred_result(&self, expr: &Expr) -> bool {
+        match expr {
+            Expr::Lambda(lambda) => self.deferred_lambda(lambda),
+            Expr::MethodReference(base, name, _, _) => self.inexact_reference(base, name),
+            Expr::Conditional(_, a, b, _) => self.deferred_result(a) || self.deferred_result(b),
+            Expr::Switch(s) => specificity::switch_results(s)
+                .iter()
+                .any(|v| self.deferred_result(v)),
+            _ => false,
+        }
+    }
+
+    pub(super) fn compatible_lambda_shape(&self, lambda: &Lambda, target: &Type) -> bool {
+        let Ok((sam, params, result)) = self.functional_signature(target) else {
+            return false;
+        };
+        match &lambda.body {
+            LambdaBody::Value(_) => result != Type::Void || lambda.statement_error.is_none(),
+            LambdaBody::Block(statements) if result == Type::Void => {
+                let mut returns = Vec::new();
+                specificity::return_expressions(statements, &mut returns);
+                returns.is_empty()
+            }
+            LambdaBody::Block(statements) => specificity::simple_fallthrough(statements)
+                .map_or_else(
+                    || {
+                        self.lambda_returns(lambda, &params, sam, probes::ReturnMode::Shape)
+                            .is_some()
+                    },
+                    |falls| !falls,
+                ),
+        }
+    }
+
     pub(super) fn standalone_return(&self, expr: &Expr) -> Result<bool> {
         match expr {
             Expr::Lambda(_)
@@ -1697,7 +1763,15 @@ impl<'a> Context<'a, '_> {
             self.code.op(0x01, 1);
             return Ok(Type::Null);
         }
-        if mode == probes::ReturnMode::Standalone && !self.standalone_return(expr)? {
+        if mode == probes::ReturnMode::Pertinence {
+            let deferred = self.deferred_result(expr);
+            self.inferred_returns.as_mut().unwrap().deferred |= deferred;
+            self.code.op(0x01, 1);
+            return Ok(Type::Null);
+        }
+        if mode == probes::ReturnMode::Shape
+            || mode == probes::ReturnMode::Standalone && !self.standalone_return(expr)?
+        {
             self.code.op(0x01, 1);
             return Ok(Type::Null);
         }
@@ -1754,6 +1828,7 @@ impl<'a> Context<'a, '_> {
                 }
                 probe.inferred_returns = Some(probes::LambdaReturns {
                     mode,
+                    deferred: false,
                     types: vec![],
                     diamonds: vec![],
                 });

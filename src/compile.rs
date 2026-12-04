@@ -1607,7 +1607,9 @@ impl<'a, 'p> Context<'a, 'p> {
                                     args,
                                     CallContext::Infer,
                                     constructor_site.or(access_site),
-                                    saved.unchecked,
+                                    calls::ArgumentCheck::Invocation {
+                                        unchecked: saved.unchecked,
+                                    },
                                 )
                             })?
                         else {
@@ -3137,7 +3139,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 args,
                 CallContext::Infer,
                 offset,
-                false,
+                calls::ArgumentCheck::Invocation { unchecked: false },
             )?
             .ok_or("inapplicable invocation")?;
         if self.pool.emitting
@@ -3662,7 +3664,9 @@ impl<'a, 'p> Context<'a, 'p> {
             args,
             context,
             site.map(|s| s.selector),
-            saved.unchecked,
+            calls::ArgumentCheck::Invocation {
+                unchecked: saved.unchecked,
+            },
         )?
         else {
             self.truncate_locals(scope);
@@ -4039,7 +4043,9 @@ impl<'a, 'p> Context<'a, 'p> {
                 args,
                 CallContext::Infer,
                 Some(allocation_args.offset),
-                saved.unchecked,
+                calls::ArgumentCheck::Invocation {
+                    unchecked: saved.unchecked,
+                },
             )
         })?
         else {

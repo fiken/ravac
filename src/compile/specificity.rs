@@ -226,6 +226,37 @@ impl Context<'_, '_> {
     }
 }
 
+pub(super) fn simple_fallthrough(statements: &[Statement]) -> Option<bool> {
+    let mut falls = true;
+    for statement in statements {
+        falls &= match &statement.kind {
+            Stmt::Return(Some(_)) | Stmt::Throw(_) => false,
+            Stmt::If(_, a, b) => simple_fallthrough(a)? | simple_fallthrough(b)?,
+            Stmt::Block(body) | Stmt::Synchronized(_, body) | Stmt::Resource(_, _, body, _) => {
+                simple_fallthrough(body)?
+            }
+            Stmt::Try(body, catches) => {
+                let mut any = simple_fallthrough(body)?;
+                for handler in catches {
+                    any |= simple_fallthrough(&handler.body)?;
+                }
+                any
+            }
+            Stmt::Finally(body, cleanup, _) => {
+                simple_fallthrough(body)? & simple_fallthrough(cleanup)?
+            }
+            Stmt::Local(..)
+            | Stmt::Locals(_)
+            | Stmt::LocalClass(_)
+            | Stmt::Assert(..)
+            | Stmt::Assign(..)
+            | Stmt::Eval(_) => true,
+            _ => return None,
+        };
+    }
+    Some(falls)
+}
+
 pub(super) fn return_expressions<'a>(statements: &'a [Statement], out: &mut Vec<&'a Expr>) {
     exit_expressions(statements, out, false);
 }

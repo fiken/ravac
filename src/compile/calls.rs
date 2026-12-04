@@ -30,6 +30,12 @@ impl<'a> ReceiverType<'a> {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum ArgumentCheck {
+    Applicability,
+    Invocation { unchecked: bool },
+}
+
 pub(super) enum RejectedCandidates<'m, 'a> {
     Overloads(&'m [Candidate<'a>]),
     Inaccessible(&'m [Candidate<'a>]),
@@ -1451,7 +1457,7 @@ impl<'a> Context<'a, '_> {
                 args,
                 context,
                 None,
-                false,
+                ArgumentCheck::Applicability,
             ) && let Some(params) = call.method.parameters_for(args.len(), call.expand)?
             {
                 let phase = if call.expand {
@@ -1515,6 +1521,7 @@ impl<'a> Context<'a, '_> {
         args: &[Expr],
         context: CallContext,
         offset: Option<usize>,
+        check: ArgumentCheck,
     ) -> Result<(Vec<Type>, Vec<ArgumentCode>, ArgumentErrors)> {
         let mut errors = ArgumentErrors::default();
         let mut actual = vec![];
@@ -1680,7 +1687,9 @@ impl<'a> Context<'a, '_> {
                         targets = maximal;
                     }
                 }
-                if targets.len() > 1 {
+                let deferred = (targets.len() > 1 || matches!(check, ArgumentCheck::Applicability))
+                    && matches!(arg, Expr::Lambda(lambda) if self.deferred_lambda(lambda));
+                if targets.len() > 1 && !deferred {
                     targets.retain(|ty| self.accepts_target(arg, ty));
                 }
                 if targets.len() > 1 {
@@ -1704,7 +1713,17 @@ impl<'a> Context<'a, '_> {
                     [] => return Err("no applicable functional parameter".into()),
                     _ => return Err("ambiguous functional argument".into()),
                 };
-                self.target_expr_uncached(arg, param, FunctionalUse::DirectArgument)?
+                if deferred
+                    && matches!(check, ArgumentCheck::Applicability)
+                    && let Expr::Lambda(lambda) = arg
+                {
+                    if !self.compatible_lambda_shape(lambda, param) {
+                        return Err("incompatible lambda body".into());
+                    }
+                    param.clone()
+                } else {
+                    self.target_expr_uncached(arg, param, FunctionalUse::DirectArgument)?
+                }
             } else if let Some((name, arguments)) = arg.anonymous_allocation()
                 && let class = self.classes.get(name)?
                 && (class.anonymous.as_ref().is_some_and(|a| a.diamond)
@@ -1976,12 +1995,12 @@ impl<'a> Context<'a, '_> {
         args: &[Expr],
         context: CallContext,
         offset: Option<usize>,
-        saved_unchecked: bool,
+        check: ArgumentCheck,
     ) -> Result<Option<SelectedCall<'m, 'a>>> {
         let receiver_type = receiver.ty();
         let outer = std::mem::take(&mut self.code);
         let (evaluated, functional_unchecked) = self.track_unchecked(|ctx| {
-            ctx.argument_code(owner, receiver_type, methods, args, context, offset)
+            ctx.argument_code(owner, receiver_type, methods, args, context, offset, check)
         });
         self.code = outer;
         let (actual, code, errors) = match evaluated {
@@ -2116,7 +2135,8 @@ impl<'a> Context<'a, '_> {
                 maximal[0]
             };
             let (selected, params) = &applicable[selected_index];
-            let mut unchecked = saved_unchecked || functional_unchecked;
+            let mut unchecked = matches!(check, ArgumentCheck::Invocation { unchecked: true })
+                || functional_unchecked;
             if !selected.raw_receiver {
                 for (from, to) in actual.iter().zip(params) {
                     if conversions::unchecked_warning(self.classes, from, to)? {
