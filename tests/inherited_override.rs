@@ -239,3 +239,96 @@ abstract class T implements J {
         &[],
     );
 }
+
+#[test]
+fn inherited_raw_and_parameterized_methods_remain_overload_candidates() {
+    let output = compare_program(
+        "inherited-raw-parameters",
+        r#"package demo;
+import java.util.*;
+import java.util.function.Function;
+interface Typed { Number f(List<Number> n); }
+interface Raw { Integer f(List n); }
+interface Forward extends Typed, Raw {}
+interface Reverse extends Raw, Typed {}
+interface Override extends Typed { Integer f(List n); }
+interface Inherited extends Override {}
+abstract class Parent implements Typed { public abstract Integer f(List n); }
+abstract class Child extends Parent {}
+public class Main {
+    static Integer fromClass(Child c, List<Number> n) { return c.f(n); }
+    static String mark(Number n) { return "n"; }
+    static String mark(Integer i) { return "i"; }
+    public static void main(String[] args) {
+        Forward a = l -> l.size();
+        Reverse b = l -> l.size();
+        Inherited inherited = l -> l.size();
+        Override direct = inherited;
+        List<Number> numbers = List.of(0);
+        List<String> strings = List.of("");
+        Function<List<String>, Integer> ref = a::f;
+        System.out.println(mark(a.f(numbers)) + mark(a.f(strings))
+            + mark(b.f(numbers)) + mark(b.f(strings)) + ref.apply(strings)
+            + mark(inherited.f(numbers)) + mark(direct.f(numbers)));
+    }
+}"#,
+    );
+    assert_eq!(output, b"nini1ni\n");
+}
+
+#[test]
+fn specificity_excludes_unchecked_conversion_to_wildcard_parameters() {
+    let source = r#"import java.util.*;
+import java.util.function.Function;
+interface Typed { Number f(List<?> l); }
+interface Raw { Integer f(List l); }
+interface C extends Raw, Typed {}
+class Test {
+    Integer call(C c, List<String> l) { return c.f(l); }
+    Function<List<String>,Integer> ref(C c) { return c::f; }
+}"#;
+    let diagnostics = compare_diagnostics("specific-wildcard", &[("Test.java", source)], &[]);
+    assert!(diagnostics.contains("2 errors"));
+}
+
+#[test]
+fn generic_parameter_signatures_survive_separate_compilation() {
+    let w = Workspace::new("inherited-raw-library");
+    let library = "import java.util.*; interface Raw { Integer f(List l); }
+        interface Generic { <T> Number f(List<T> l); }
+        interface Both extends Raw, Generic {}
+        interface Bounded { <T extends Number> Number f(List<T> l); }
+        interface BothBound extends Raw, Bounded {}
+        interface Numeric { Integer scalar(Number n); }
+        interface GenericNumeric { <T extends Number> Number scalar(T t); }
+        interface Numbers extends Numeric, GenericNumeric {}";
+    fs::write(w.0.join("Library.java"), library).unwrap();
+    common::success(common::jdk("javac").current_dir(&w.0).args([
+        "--release",
+        "21",
+        "-d",
+        "classes",
+        "Library.java",
+    ]));
+    let source = (
+        "Test.java",
+        "import java.util.*; import java.util.function.*; class Test {
+            Integer f(Both b, List<String> l) { return b.f(l); }
+            Function<List<String>, Integer> ref(BothBound b) { return b::f; }
+            Integer scalar(Numbers x, Integer i) { return x.scalar(i); }
+         }",
+    );
+    let from_source = compare_diagnostics(
+        "inherited-raw-source",
+        &[("Library.java", library), source],
+        &[],
+    );
+    let classes = w.0.join("classes");
+    let from_class = compare_diagnostics(
+        "inherited-raw-class",
+        &[source],
+        &["-cp", classes.to_str().unwrap()],
+    );
+    assert!(from_source.contains("1 error"), "{from_source}");
+    assert_eq!(from_source, from_class);
+}

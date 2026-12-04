@@ -68,25 +68,51 @@ fn abstract_return_subtype(
     if !result.reference() || !required.reference() {
         return Ok(false);
     }
-    if let (Type::Array(from), Type::Array(to)) = (result, required) {
-        return abstract_return_subtype(classes, from, to, unchecked);
-    }
-    if !unchecked
-        && matches!(required, Type::Parameterized(..) | Type::Member(..))
-        && required.reifiable()
-        && let Some(name) = required.class_name()
-        && matches!(
-            generics::as_super(classes, result, &name)?,
-            Some(Type::Object(_))
-        )
-    {
-        return Ok(false);
+    if !unchecked {
+        return signature_subtype(classes, result, required);
     }
     Ok(assignable(classes, result, required)?
-        || unchecked && conversions::unchecked_conversion(classes, result, required)?)
+        || conversions::unchecked_conversion(classes, result, required)?)
 }
 
 impl<'a> Candidate<'a> {
+    pub(super) fn erasure_alternative(&self, other: &Self) -> bool {
+        if self.flags & other.flags & ABSTRACT == 0 {
+            return false;
+        }
+        fn parameterized(t: &Type) -> bool {
+            match t {
+                Type::Parameterized(..) | Type::Member(..) => true,
+                Type::Array(element) => parameterized(element),
+                Type::Variable(_, bound) => {
+                    matches!(
+                        *bound.resolved(),
+                        Type::Parameterized(..) | Type::Member(..)
+                    )
+                }
+                _ => false,
+            }
+        }
+        let alternative = |a: &[Type], b: &[Type]| {
+            a != b
+                && (a.iter().any(parameterized) && erased_parameters(b, a)
+                    || b.iter().any(parameterized) && erased_parameters(a, b))
+        };
+        if self.params != other.params {
+            return alternative(&self.params, &other.params);
+        }
+        let (generic, raw) = match (self.generic(), other.generic()) {
+            (true, false) => (self, other),
+            (false, true) => (other, self),
+            _ => return false,
+        };
+        generic
+            .binary_signature
+            .as_deref()
+            .and_then(crate::signature::warning_parameters)
+            .is_some_and(|(_, declared)| alternative(&declared, &raw.params))
+    }
+
     pub(super) fn same_abstract_signature(&self, other: &Self) -> bool {
         self.flags & other.flags & ABSTRACT != 0
             && !self.generic()
