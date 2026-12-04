@@ -63,7 +63,9 @@ Adapteren sender jtregs kildefiler, søkestier og kompilatorflagg til ravac. Den
 
 Resultatmappen inneholder `report/html/report.html`, `report/text/summary.txt`, en `.jtr` per test i `work/`, adapterens kallogg `calls.jsonl` og `summary.json`. Feltet `with_ravac_call` teller tester med minst ett registrert ravac-kall per utfall. Jtreg returnerer en feilkode når testsuiten har avvik. Bruk `--run-ignored` for å kjøre tester merket `@ignore`.
 
-Med ravac `93f80f6` bestod 3 139 av 3 756 tester fra OpenJDK 21 GA, 22 flere enn sist. Alle tidligere beståtte tester bestod igjen. 588 fikk `Failed` og 29 fikk `Error`. Av 3 732 tester med registrert ravac-kall bestod 3 123. Ni tester merket `@ignore` inngår i `Error`. Ravac rapporterer nå ugyldige operander, tvetydige felt, mottakerfeil og pakkeannotasjoner som javac. [Maskinlesbart resultat](openjdk-21-javac.json)
+Med ravac `4a708b9` bestod 3 152 av 3 756 tester fra OpenJDK 21 GA, 13 flere enn sist. Alle tidligere beståtte tester bestod igjen. 575 fikk `Failed` og 29 fikk `Error`. Av 3 732 tester med registrert ravac-kall bestod 3 137. Ni tester merket `@ignore` inngår i `Error`. Indre, lokale og anonyme klasser får javacs klassefilform, og inferensløseren følger javacs typer for lambdaer og kall. [Maskinlesbart resultat](openjdk-21-javac.json)
+
+Med ravac `93f80f6` bestod 3 139 av 3 756 tester fra OpenJDK 21 GA, 22 flere enn sist. Alle tidligere beståtte tester bestod igjen. 588 fikk `Failed` og 29 fikk `Error`. Av 3 732 tester med registrert ravac-kall bestod 3 123. Ni tester merket `@ignore` inngår i `Error`. Ravac rapporterer nå ugyldige operander, tvetydige felt, mottakerfeil og pakkeannotasjoner som javac.
 
 Med ravac `f7aea7f` bestod 3 117 av 3 756 tester fra OpenJDK 21 GA, 106 flere enn sist. Alle tidligere beståtte tester bestod igjen. 610 fikk `Failed` og 29 fikk `Error`. Av 3 732 tester med registrert ravac-kall bestod 3 102. Ni tester merket `@ignore` inngår i `Error`. Økningen kommer fra en JLS 18-inferensløser, attribuering av annotasjonsverdier, diagnostikk for mønstre og switch og bytekode i javacs form.
 

@@ -315,12 +315,15 @@ tools/javac/LocalRecord.java
 tools/javac/ManyMembers2.java
 tools/javac/MemberTypeInheritance.java
 tools/javac/MethodParameters/AnnotationTest.java
+tools/javac/MethodParameters/AnonymousClass.java
+tools/javac/MethodParameters/CaptureTest.java
 tools/javac/MethodParameters/Constructors.java
 tools/javac/MethodParameters/DefaultParamNames.java
 tools/javac/MethodParameters/EnumTest.java
 tools/javac/MethodParameters/InstanceMethods.java
 tools/javac/MethodParameters/LambdaTest.java
 tools/javac/MethodParameters/LegacyOutputTest/LegacyOutputTest.java
+tools/javac/MethodParameters/LocalClassTest.java
 tools/javac/MethodParameters/StaticMethods.java
 tools/javac/MethodParameters/UncommonParamNames.java
 tools/javac/MethodParametersTest.java
@@ -1168,6 +1171,7 @@ tools/javac/classfiles/attributes/LocalVariableTable/T8136453/T8136453.java
 tools/javac/classfiles/attributes/Module/ModuleFlagTest.java
 tools/javac/classfiles/attributes/Module/ModuleTest.java
 tools/javac/classfiles/attributes/Signature/ConstructorTest.java
+tools/javac/classfiles/attributes/Signature/EnumTest.java
 tools/javac/classfiles/attributes/Signature/ExceptionTest.java
 tools/javac/classfiles/attributes/Signature/FieldTest.java
 tools/javac/classfiles/attributes/Signature/MethodParameterTest.java
@@ -1180,9 +1184,13 @@ tools/javac/classfiles/attributes/SourceFile/MixTest.java
 tools/javac/classfiles/attributes/SourceFile/ModuleInfoTest.java
 tools/javac/classfiles/attributes/SourceFile/NoSourceFileAttribute.java
 tools/javac/classfiles/attributes/SourceFile/TopLevelClassesOneFileTest.java
+tools/javac/classfiles/attributes/Synthetic/AccessToPrivateInnerClassConstructorsTest.java
+tools/javac/classfiles/attributes/Synthetic/AccessToPrivateInnerClassMembersTest.java
+tools/javac/classfiles/attributes/Synthetic/AccessToPrivateSiblingsTest.java
 tools/javac/classfiles/attributes/Synthetic/AssertFieldTest.java
 tools/javac/classfiles/attributes/Synthetic/BridgeMethodForGenericMethodTest.java
 tools/javac/classfiles/attributes/Synthetic/EnumTest.java
+tools/javac/classfiles/attributes/Synthetic/ThisFieldTest.java
 tools/javac/classfiles/attributes/annotations/RuntimeAnnotationsForGenericMethodTest.java
 tools/javac/classfiles/attributes/annotations/RuntimeAnnotationsForInnerAnnotationTest.java
 tools/javac/classfiles/attributes/annotations/RuntimeAnnotationsForInnerClassTest.java
@@ -1869,6 +1877,8 @@ tools/javac/implicitThis/WhichImplicitThis1.java
 tools/javac/implicitThis/WhichImplicitThis10.java
 tools/javac/implicitThis/WhichImplicitThis11.java
 tools/javac/implicitThis/WhichImplicitThis2.java
+tools/javac/implicitThis/WhichImplicitThis3.java
+tools/javac/implicitThis/WhichImplicitThis4.java
 tools/javac/implicitThis/WhichImplicitThis5.java
 tools/javac/implicitThis/WhichImplicitThis6.java
 tools/javac/implicitThis/WhichImplicitThis7.java
@@ -2154,6 +2164,7 @@ tools/javac/lambda/TargetType15.java
 tools/javac/lambda/TargetType16.java
 tools/javac/lambda/TargetType18.java
 tools/javac/lambda/TargetType19.java
+tools/javac/lambda/TargetType20.java
 tools/javac/lambda/TargetType22.java
 tools/javac/lambda/TargetType23.java
 tools/javac/lambda/TargetType25.java
@@ -2508,6 +2519,8 @@ tools/javac/nativeHeaders/NativeHeaderTest.java
 tools/javac/nested/4903103/T4903103.java
 tools/javac/nested/5009484/X.java
 tools/javac/nested/5009484/Y.java
+tools/javac/optimizeOuterThis/DontOptimizeOuterThis.java
+tools/javac/optimizeOuterThis/OptimizeOuterThis.java
 tools/javac/options/BCPOrSystemNotSpecified.java
 tools/javac/options/HelpOutputColumnWidthTest.java
 tools/javac/options/IsSupportedOptionTest.java
