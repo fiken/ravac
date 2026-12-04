@@ -178,3 +178,49 @@ class Neg {
         &[],
     );
 }
+
+#[test]
+fn cast_bounds_of_captured_arguments_match_javac() {
+    let diagnostics = compare_diagnostics(
+        "capture-cast-bounds",
+        &[(
+            "C.java",
+            r#"class C {
+    static class D<T> {}
+    static class B<T> {
+        D<? extends B<T>> upper() { return null; }
+        D<? super B<T>> lower() { return null; }
+        D<B<T>> exact() { return null; }
+    }
+    static class Pair<A, B> {}
+    static class Dup<T> extends Pair<T,T> {}
+    static class Holder<T extends Number> { Dup<T> d; }
+    boolean shared(Holder<?> h, Pair<String,Number> p) { return h.d == p; }
+    interface I<T> {}
+    static class L<T> implements I<T> {}
+    interface R<T> extends I<T> {}
+    static class H<T> { L<B<T>> get() { return null; } }
+    <X extends H<?>> boolean side(X x, R<B<?>> r) { return x.get() == r; }
+    <X extends B<?>> void unbounded(X x, D<B<Integer>> a, D<B<?>> b) {
+        boolean valid = x.upper() == a && a != x.upper() && b == x.exact();
+        boolean invalid = a == x.exact();
+    }
+    <X extends B<? extends Number>> void upper(X x, D<B<Integer>> a, D<B<? extends Number>> b) {
+        boolean valid = a == x.upper();
+        boolean invalid = x.lower() == b;
+    }
+    <X extends B<? super Number>> void lower(X x, D<B<String>> a, D<B<? super Number>> b) {
+        boolean valid = x.upper() == a && x.lower() == b;
+        boolean invalid = x.exact() == b;
+    }
+}"#,
+        )],
+        &[],
+    );
+    assert_eq!(
+        diagnostics
+            .matches("compiler.err.incomparable.types")
+            .count(),
+        5
+    );
+}
