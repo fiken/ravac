@@ -351,3 +351,59 @@ public class Main {
         &[],
     );
 }
+
+#[test]
+fn invalid_binary_member_flags_are_reported_at_use() {
+    use common::{Workspace, jdk, success};
+    use std::fs;
+
+    let library = Workspace::new("binary-member-flags");
+    let source = library.0.join("Bad.java");
+    fs::write(&source, "package p; public class Bad { public static volatile int value; public static synchronized native int read(); public static Bad make() { return null; } }").unwrap();
+    let factory = library.0.join("Factory.java");
+    fs::write(&factory, "package p; public class Factory { public static Bad field; public static Bad make() { return null; } public static Object other() { return null; } }").unwrap();
+    success(
+        jdk("javac")
+            .args(["--release", "21", "-g:none", "-d"])
+            .arg(&library.0)
+            .arg(&source)
+            .arg(&factory),
+    );
+    let class = library.0.join("p/Bad.class");
+    let valid = fs::read(&class).unwrap();
+    let flags = &["-cp", library.0.to_str().unwrap()];
+    for (before, after) in [(0x0049u16, 0x0059u16), (0x0129, 0x012d)] {
+        let mut bytes = valid.clone();
+        let offsets: Vec<_> = bytes
+            .windows(2)
+            .enumerate()
+            .filter_map(|(i, b)| (b == before.to_be_bytes()).then_some(i))
+            .collect();
+        let [offset] = offsets.as_slice() else {
+            panic!("expected one member with flags {before:x}")
+        };
+        bytes[*offset..*offset + 2].copy_from_slice(&after.to_be_bytes());
+        fs::write(&class, bytes).unwrap();
+        for code in [
+            "class T { p.Bad first; p.Bad second; }",
+            "import p.Bad; class T {}",
+            "class T { int first = p.Bad.value; int second = p.Bad.value; }",
+            "class T { java.util.function.Supplier<?> f = p.Bad::new; }",
+            "class T { Object result = p.Factory.make(); }",
+            "class T { Object result = p.Factory.field; }",
+            "class T { java.util.function.Supplier<?> f = p.Factory::make; }",
+        ] {
+            let errors = compare_diagnostics("bad-binary-members", &[("T.java", code)], flags);
+            assert!(
+                errors.contains("compiler.misc.illegal.flag.combo"),
+                "{errors}"
+            );
+        }
+        let ok = compare_diagnostics(
+            "unused-bad-binary",
+            &[("T.java", "class T { Object result = p.Factory.other(); }")],
+            flags,
+        );
+        assert!(ok.is_empty());
+    }
+}

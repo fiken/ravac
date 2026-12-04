@@ -396,7 +396,7 @@ pub const NATIVE: u16 = 0x0100;
 pub const ABSTRACT: u16 = 0x0400;
 pub const STRICTFP: u16 = 0x0800;
 pub const SYNTHETIC: u16 = 0x1000;
-const VOLATILE: u16 = 0x0040;
+pub const VOLATILE: u16 = 0x0040;
 pub(crate) const BRIDGE: u16 = 0x0040;
 const SYNCHRONIZED: u16 = 0x0020;
 pub const TRANSIENT: u16 = 0x0080;
@@ -791,6 +791,7 @@ pub enum PackageLookup {
 }
 
 pub struct Lookup<'a> {
+    pub bad_class: &'a dyn Fn(&str) -> bool,
     pub print_type: &'a dyn Fn(&Type) -> String,
     pub parameters: &'a dyn Fn(&str) -> Result<ClassParameters>,
     pub package_type: &'a dyn Fn(&str, PackageLookup) -> Result<Option<u16>>,

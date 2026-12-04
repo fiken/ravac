@@ -863,6 +863,7 @@ fn compile_sources(
         }
     };
     let direct = syntax::Lookup {
+        bad_class: &|n| libraries.is_bad_class(n),
         print_type: &|t| diagnostics::TypePrinter::new(&libraries).print(t),
         parameters: &|_| Ok(syntax::ClassParameters::None),
         check_package: &|p| libraries.check_package(p),
@@ -882,6 +883,7 @@ fn compile_sources(
     // Som javacs TypeEnter: en supertype kan være en medlemstype som en omsluttende klasse arver.
     for _ in 0..3 {
         let inherited = syntax::Lookup {
+            bad_class: &|n| libraries.is_bad_class(n),
             print_type: &|t| diagnostics::TypePrinter::new(&libraries).print(t),
             parameters: &|_| Ok(syntax::ClassParameters::None),
             check_package: &|p| libraries.check_package(p),
@@ -899,6 +901,7 @@ fn compile_sources(
         }
     }
     let lookup = syntax::Lookup {
+        bad_class: &|n| libraries.is_bad_class(n),
         print_type: &|t| diagnostics::TypePrinter::new(&libraries).print(t),
         parameters: &|n| libraries.class_parameters(n),
         check_package: &|p| libraries.check_package(p),
@@ -1477,13 +1480,20 @@ fn compile_sources(
     // javac melder Enter- og MemberEnter-feil, så Annotate (med manglende annotasjonsnavn), så Attr.
     let mut annotated = vec![std::collections::HashSet::new(); source_checks.len()];
     let mut annotations_checked = false;
+    let mut bad_classes = std::collections::HashSet::new();
     if enter_issues {
         let entered = diagnostics.is_empty() || recoverable;
         if entered {
             use syntax::missing::Phase;
-            let phases = |diagnostics: &mut Vec<_>, phase| -> Result<()> {
+            let mut phases = |diagnostics: &mut Vec<_>, phase| -> Result<()> {
                 for (file, checks) in source_checks.iter().enumerate() {
                     for issue in syntax::missing::in_order(&checks.enter_issues, phase) {
+                        if issue
+                            .bad_class()
+                            .is_some_and(|name| !bad_classes.insert(name.to_owned()))
+                        {
+                            continue;
+                        }
                         let message = issue.message(&classes, draw_diagnostics)?;
                         diagnostics.push(located(file, issue.offset, message));
                     }
@@ -1833,6 +1843,11 @@ fn compile_sources(
             }
         }
         for error in mismatches {
+            if let diagnostics::BodyError::BadClass(name) = &error.kind
+                && !bad_classes.insert(name.clone())
+            {
+                continue;
+            }
             sort_class_diagnostics |=
                 matches!(error.kind, diagnostics::BodyError::InitializerReference(_));
             let (_, _, message) = located(file, error.offset, error.raw_message(&classes));

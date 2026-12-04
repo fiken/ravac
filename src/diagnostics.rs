@@ -794,6 +794,7 @@ impl InitializerReference {
 }
 
 pub enum BodyError {
+    BadClass(String),
     MissingReturn,
     InitializerCompletion,
     UnreachableStatement,
@@ -853,6 +854,7 @@ impl BodyDiagnostic {
 impl BodyError {
     pub fn plain_message(&self, classes: &Classes<'_>) -> String {
         match self {
+            Self::BadClass(name) => classes.bad_class_message(name, false),
             Self::Operator(op, operands) => {
                 let mut printer = TypePrinter::new(classes);
                 match operands.as_slice() {
@@ -921,6 +923,9 @@ impl BodyError {
             _ => {}
         });
         let (from, to) = match self {
+            Self::BadClass(name) => {
+                return classes.bad_class_message(name, true);
+            }
             BodyError::InvalidCapture(kind, name) => return kind.message(name, true),
             BodyError::SwitchFlow(code) => return (*code).into(),
             BodyError::InitializerCompletion => {

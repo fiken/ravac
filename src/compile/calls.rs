@@ -407,6 +407,17 @@ pub(super) fn expand_varargs(params: &mut Vec<Type>, arity: usize) -> Option<()>
 }
 
 impl<'a> Candidate<'a> {
+    pub(super) fn bad_signature(&self, classes: &Classes<'_>) -> Result<Option<String>> {
+        if self.owner.source.is_none() {
+            for ty in std::iter::once(&self.result).chain(&self.params) {
+                if let Some(name) = classes.bad_signature_type(ty)? {
+                    return Ok(Some(name));
+                }
+            }
+        }
+        Ok(None)
+    }
+
     fn exception_types<'e>(&self, inferred: Option<&'e [Type]>) -> std::borrow::Cow<'e, [Type]> {
         match inferred {
             Some(types) => std::borrow::Cow::Borrowed(types),
