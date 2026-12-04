@@ -18,6 +18,8 @@ const MODIFIERS: [(&str, u16); 11] = [
 pub(super) struct PatternModifiers {
     annotations: Vec<Annotation>,
     flags: u16,
+    /// Der mønsteret begynner, med modifikatorer og annotasjoner (javacs posisjon).
+    start: usize,
 }
 
 impl Parser<'_> {
@@ -31,6 +33,7 @@ impl Parser<'_> {
     }
 
     pub(super) fn pattern_modifiers(&mut self) -> Result<PatternModifiers> {
+        let start = self.words[self.pos].0;
         let mut annotations = self.annotations()?;
         let mut flags = 0;
         while let Some(&(_, flag)) = MODIFIERS.iter().find(|(m, _)| *m == self.peek()) {
@@ -43,7 +46,11 @@ impl Parser<'_> {
             self.extend_annotations(&mut annotations)?;
         }
         self.reject_modifiers(flags & !FINAL);
-        Ok(PatternModifiers { annotations, flags })
+        Ok(PatternModifiers {
+            annotations,
+            flags,
+            start,
+        })
     }
 
     /// Rapporterer det laveste ulovlige flagget ved neste token, slik javac gjør.
@@ -74,7 +81,7 @@ impl Parser<'_> {
                     self.require_feature("pattern.matching.instanceof", end, 16);
                 }
                 let pattern = self.pattern_after_modifiers(modifiers, false)?;
-                if let Pattern::Bind(LocalDecl { ty: Some(ty), .. }) = &pattern {
+                if let Pattern::Bind(LocalDecl { ty: Some(ty), .. }, _) = &pattern {
                     self.require_reference_type(type_start, ty);
                 }
                 return Ok(Expr::Matches(value, pattern, site));
@@ -212,15 +219,24 @@ impl Parser<'_> {
         let PatternModifiers {
             mut annotations,
             flags,
+            start: offset,
         } = modifiers;
         let type_start = self.pos;
-        let inferred = nested
-            && (self.peek() == "_" || self.peek() == "var" && self.words[self.pos + 1].1 != "(");
+        let var_record = self.peek() == "var" && self.words[self.pos + 1].1 == "(";
+        let inferred = nested && (self.peek() == "_" || self.peek() == "var" && !var_record);
         if inferred && self.peek() == "var" {
             self.pos += 1;
         }
         let ty = if inferred {
             None
+        } else if var_record {
+            // Nestet gir `var(..)` ingen dekonstruktør (Attr melder feilen); ellers er `var`
+            // en ugyldig type her.
+            if !nested {
+                self.var_type_error(self.pos, RestrictedUse::Here);
+            }
+            self.pos += 1;
+            (!nested).then_some(Type::Null)
         } else {
             self.var_type_allowed = nested && self.peek() == "var";
             Some(self.locate_type_arguments(None, |p| {
@@ -229,7 +245,9 @@ impl Parser<'_> {
         };
         if self.take("(") {
             self.require_feature("deconstruction.patterns", self.pos - 1, 21);
-            let ty = ty.ok_or("expected record type")?;
+            if ty.is_none() && !var_record {
+                return Err("expected record type".into());
+            }
             let leading = annotations.iter().find(|a| a.type_use.is_none());
             let nested_types = annotations.iter().filter(|a| a.type_use.is_some());
             for offset in leading
@@ -240,7 +258,7 @@ impl Parser<'_> {
                 self.declaration_errors
                     .push((offset, DeclarationError::RecordPatternAnnotation));
             }
-            return Ok(Pattern::Record(ty, self.component_patterns()?));
+            return Ok(Pattern::Record(ty, self.component_patterns()?, offset));
         }
         if let Some(ty) = &ty {
             self.raw_type_use(type_start, ty);
@@ -252,14 +270,17 @@ impl Parser<'_> {
             self.name()?
         };
         self.variable_annotations(&annotations, &name, "LOCAL_VARIABLE", ty.is_some());
-        Ok(Pattern::Bind(LocalDecl {
-            name_in_initializer: false,
-            name_offset,
-            annotations,
-            name,
-            ty,
-            readonly: flags & FINAL != 0,
-        }))
+        Ok(Pattern::Bind(
+            LocalDecl {
+                name_in_initializer: false,
+                name_offset,
+                annotations,
+                name,
+                ty,
+                readonly: flags & FINAL != 0,
+            },
+            offset,
+        ))
     }
 
     pub(super) fn component_patterns(&mut self) -> Result<Vec<Pattern>> {

@@ -1228,8 +1228,11 @@ pub struct OperatorSite {
 
 #[derive(Clone)]
 pub enum Pattern {
-    Bind(LocalDecl),
-    Record(Type, Vec<Pattern>),
+    /// Bindingen og posisjonen til typen (navnet for `_`).
+    Bind(LocalDecl, usize),
+    /// Recordtypen (`None` for `var(..)`, som javacs manglende dekonstruktør; `Type::Null` når
+    /// parseren alt har meldt feil), komponentene og posisjonen til typen.
+    Record(Option<Type>, Vec<Pattern>, usize),
 }
 
 impl Pattern {
@@ -1241,9 +1244,9 @@ impl Pattern {
 
     fn collect_bindings<'a>(&'a self, out: &mut Vec<&'a LocalDecl>) {
         match self {
-            Self::Bind(local) if local.name != "_" => out.push(local),
-            Self::Bind(_) => {}
-            Self::Record(_, children) => children.iter().for_each(|p| p.collect_bindings(out)),
+            Self::Bind(local, _) if local.name != "_" => out.push(local),
+            Self::Bind(..) => {}
+            Self::Record(_, children, _) => children.iter().for_each(|p| p.collect_bindings(out)),
         }
     }
 }
@@ -1443,7 +1446,7 @@ impl Expr {
             | Self::Increment(value, ..)
             | Self::MethodReference(value, ..)
             | Self::InstanceOf(value, ..)
-            | Self::Matches(value, Pattern::Bind(_), _) => value.branches(),
+            | Self::Matches(value, Pattern::Bind(..), _) => value.branches(),
             Self::NewArray(_, lengths, _) => lengths.iter().any(|n| n.expr.branches()),
             Self::Assign(lhs, rhs) => lhs.branches() || rhs.expr.branches(),
             Self::Binary(lhs, _, rhs, ..)

@@ -341,6 +341,62 @@ impl Context<'_, '_> {
         })
     }
 
+    /// javacs gjenoppretting når selektoren har feiltype: er alle konstantetikettene enkle navn
+    /// (kanskje enum-konstanter), attribueres de uten feil; ellers må hver være en konstant, og
+    /// feiltypen regnes som `String`.
+    fn erroneous_dispatch(&mut self, switch: &Switch) -> Result<Dispatch> {
+        let values = || {
+            switch
+                .groups
+                .iter()
+                .flat_map(|g| &g.labels)
+                .filter_map(|l| match l {
+                    CaseLabel::Value { expr, offset, .. } => Some((expr, *offset)),
+                    _ => None,
+                })
+        };
+        // javacs `isErrorEnumSwitch`: bare navn regnes som enumkonstanter og dekker alt. Med
+        // `case null` er switchen utvidet, og etikettene attribueres som uttrykk.
+        let null = values().any(|(expr, _)| matches!(expr, Expr::Null));
+        let names = !null && values().all(|(expr, _)| matches!(expr, Expr::Name(..)));
+        if !names {
+            for (expr, offset) in values().filter(|(expr, _)| !matches!(expr, Expr::Null)) {
+                let failed = self.failed_value_site;
+                let ty = self.expr(expr)?;
+                self.discard(&ty);
+                let erroneous = ty == Type::Null && self.failed_value_site != failed;
+                let enum_constant = matches!(&ty, Type::Object(name)
+                    if self.classes.get(name)?.flags & ENUM != 0);
+                if !erroneous && !enum_constant && self.constant(expr)?.is_none() {
+                    self.case_error(
+                        offset,
+                        BodyError::MethodDeclaration("compiler.err.string.const.req".into()),
+                    )?;
+                }
+            }
+        }
+        let groups = switch
+            .groups
+            .iter()
+            .map(|_| Arm {
+                jumps: vec![self.code.jump(0xa7, 0)],
+                bindings: vec![],
+            })
+            .collect();
+        let default = switch
+            .groups
+            .iter()
+            .flat_map(|g| &g.labels)
+            .any(|l| matches!(l, CaseLabel::Default(_)));
+        Ok(Dispatch {
+            groups,
+            unmatched: (!default).then(|| self.code.jump(0xa7, 0)),
+            exhaustive: names || default,
+            enhanced: null,
+            invalid_labels: false,
+        })
+    }
+
     fn switch_dispatch(
         &mut self,
         switch: &Switch,
@@ -420,7 +476,7 @@ impl Context<'_, '_> {
                     let scope = self.locals.len();
                     let outer_scope = std::mem::replace(&mut self.binding_scope, scope);
                     let (shape, mut misses) = match pattern {
-                        Pattern::Bind(local) => {
+                        Pattern::Bind(local, _) => {
                             let target = local.ty.as_ref().ok_or("expected a type pattern")?;
 
                             (
@@ -435,9 +491,13 @@ impl Context<'_, '_> {
                                 )?],
                             )
                         }
-                        Pattern::Record(target, components) => {
-                            self.record_case(selector, target, components)?
-                        }
+                        Pattern::Record(target, components, offset) => self.record_case(
+                            selector,
+                            target.as_ref(),
+                            components,
+                            *offset,
+                            *offset,
+                        )?,
                     };
                     if group.labels.len() > 1 {
                         self.truncate_locals(scope);
@@ -468,7 +528,7 @@ impl Context<'_, '_> {
                         };
                     }
                     self.binding_scope = outer_scope;
-                    let total = matches!(pattern, Pattern::Bind(_))
+                    let total = matches!(pattern, Pattern::Bind(..))
                         && unconditional
                         && assignable(self.classes, &ty.erased(), &shape.ty)?;
                     let conflict = if total && total_pattern {
@@ -910,7 +970,9 @@ impl Context<'_, '_> {
             }
             _ => None,
         };
+        let failed = self.failed_value_site;
         let ty = self.expr(&switch.selector)?;
+        let erroneous = ty == Type::Null && self.failed_value_site != failed;
         if ty == Type::Void
             || self.classes.source_level < 21
                 && !ty.reference()
@@ -922,7 +984,16 @@ impl Context<'_, '_> {
         let slot = self.declare(&selector_name, &ty)?;
         self.code.store(slot, &ty)?;
         let cases = self.locals.len();
-        let dispatch = self.switch_dispatch(switch, &Expr::Name(selector_name, None), slot, &ty)?;
+        let patterns = switch
+            .groups
+            .iter()
+            .flat_map(|g| &g.labels)
+            .any(|l| matches!(l, CaseLabel::Pattern(..)));
+        let dispatch = if erroneous && !patterns {
+            self.erroneous_dispatch(switch)?
+        } else {
+            self.switch_dispatch(switch, &Expr::Name(selector_name, None), slot, &ty)?
+        };
         if !expression {
             self.breaks.push(JumpTarget {
                 switch: true,

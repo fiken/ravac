@@ -4080,7 +4080,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.code.indexed(0xc1, self.pool.class(&name), 0);
                 Ok(Type::Boolean)
             }
-            Expr::Matches(value, Pattern::Bind(local), site) => {
+            Expr::Matches(value, Pattern::Bind(local, _), site) => {
                 let ty = local.ty.as_ref().ok_or("expected a type pattern")?;
                 self.type_test_operand(value, ty, Some(local), *site)?;
                 let class = ty.class_name().ok_or("pattern requires a reference type")?;
@@ -4869,9 +4869,22 @@ impl<'a, 'p> Context<'a, 'p> {
     }
     fn for_each(&mut self, local: &LocalDecl, iterable: &Expr, body: &[Statement]) -> Result<()> {
         let scope = self.locals.len();
-        let array = self.expr(iterable)?;
+        let failed = self.failed_value_site;
+        let mut array = self.expr(iterable)?;
+        let erroneous = array == Type::Null && self.failed_value_site != failed;
+        // Et uttrykk som alt har gitt feil, har javacs feiltype og godtas som samling.
+        if erroneous {
+            let element = match &local.ty {
+                Some(ty) => match conversions::wrapper(ty) {
+                    Some((class, _)) => Type::Object(class.into()),
+                    None => ty.clone(),
+                },
+                None => Type::Object("java/lang/Object".into()),
+            };
+            array = Type::Parameterized("java/lang/Iterable".into(), vec![element]);
+        }
         let Type::Array(element) = &array else {
-            return self.for_each_iterable(&array, local, body);
+            return self.for_each_iterable(&array, local, body, erroneous);
         };
         let ty = local.ty.as_ref().unwrap_or(element);
         let array_slot = self.declare(&format!("<array:{scope}>"), &array)?;
@@ -4914,6 +4927,7 @@ impl<'a, 'p> Context<'a, 'p> {
         collection: &Type,
         local: &LocalDecl,
         body: &[Statement],
+        erroneous: bool,
     ) -> Result<()> {
         let element = match generics::as_super(self.classes, collection, "java/lang/Iterable")? {
             Some(Type::Parameterized(_, args)) if args.len() == 1 => {
@@ -4955,6 +4969,9 @@ impl<'a, 'p> Context<'a, 'p> {
             self.convert(&element, ty)?;
         }
         self.store_local(local, ty, true)?;
+        if erroneous && local.ty.is_none() {
+            self.erroneous_locals.insert(self.locals.len() - 1);
+        }
         let initial = self.finals.clone();
         let writes = self.begin_loop_writes();
         if self.loop_body(body)? {
@@ -5063,10 +5080,11 @@ impl<'a, 'p> Context<'a, 'p> {
     fn condition_jumps(&mut self, expr: &Expr, when_true: bool) -> Result<ConditionBranch> {
         let start = self.code.position();
         let (jumps, primitive_boolean) = match expr {
-            Expr::Matches(value, Pattern::Record(ty, children), _) => {
-                (self.record_jumps(value, ty, children, when_true)?, true)
-            }
-            Expr::Matches(value, Pattern::Bind(local), site) if !when_true => {
+            Expr::Matches(value, Pattern::Record(ty, children, offset), site) => (
+                self.record_jumps(value, ty.as_ref(), children, *offset, site.value, when_true)?,
+                true,
+            ),
+            Expr::Matches(value, Pattern::Bind(local, _), site) if !when_true => {
                 (vec![self.pattern_jump(value, local, *site)?], true)
             }
             Expr::Switch(switch) => return self.switch_condition(switch, when_true),

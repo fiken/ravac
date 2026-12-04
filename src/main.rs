@@ -597,6 +597,8 @@ fn compile_sources(
     let mut origins = vec![];
     let mut errors = Vec::new();
     let mut diagnostics = Vec::new();
+    // Posisjoner med parserfeil; attribueringen melder ikke på dem igjen.
+    let mut parse_positions = std::collections::HashSet::new();
     let mut recoverable = binary.stop.allows(Phase::Attr, true);
     let mut semantic_errors = 0;
     // Feil fra javacs `Check` faller bort når en fil har syntaksfeil.
@@ -641,6 +643,7 @@ fn compile_sources(
                     if lexical.contains(&offset) || !reported.insert(offset) {
                         return;
                     }
+                    parse_positions.insert((i, offset));
                     recoverable &= issue.recoverable();
                     syntax_errors |= issue.syntax();
                     if issue.semantic() {
@@ -1122,7 +1125,7 @@ fn compile_sources(
     let mut compiled = vec![];
     let mut reported = std::collections::HashSet::new();
     // Som javacs `Log.shouldReport`: én feil per posisjon, slik at følgefeil i samme uttrykk forsvinner.
-    let mut reported_positions = std::collections::HashSet::new();
+    let mut reported_positions = parse_positions;
     for n in 0..order.as_ref().map_or(units.len(), Vec::len) {
         let i = order.as_ref().map_or(n, |order| order[n]);
         let class = &units[i];

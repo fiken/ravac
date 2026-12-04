@@ -48,12 +48,14 @@ impl Context<'_, '_> {
     pub(super) fn record_jumps(
         &mut self,
         value: &Expr,
-        ty: &Type,
+        ty: Option<&Type>,
         patterns: &[Pattern],
+        offset: usize,
+        outer: usize,
         when_true: bool,
     ) -> Result<Vec<usize>> {
         let scope = self.locals.len();
-        let (_, misses) = self.record_case(value, ty, patterns)?;
+        let (_, misses) = self.record_case(value, ty, patterns, offset, outer)?;
         if when_true {
             let yes = self.code.jump(0xa7, 0);
             self.truncate_locals(scope);
@@ -145,13 +147,15 @@ impl Context<'_, '_> {
     pub(super) fn record_case(
         &mut self,
         value: &Expr,
-        ty: &Type,
+        ty: Option<&Type>,
         patterns: &[Pattern],
+        offset: usize,
+        outer: usize,
     ) -> Result<(TypedPattern, Vec<usize>)> {
         let scope = self.locals.len();
         let source = self.expr(value)?;
         let mut pattern = RecordMatch::default();
-        let shape = self.deconstruct(&source, ty, patterns, &mut pattern)?;
+        let shape = self.deconstruct(&source, ty, patterns, offset, outer, &mut pattern)?;
         if !pattern.accessors.is_empty() {
             let matched = self.code.jump(0xa7, 0);
             let throwable = "java/lang/Throwable";
@@ -214,17 +218,74 @@ impl Context<'_, '_> {
         self.checkcast(target)
     }
 
-    /// Hvert recordmønster er et eget javac-skop for bindingene sine.
+    /// Hvert recordmønster er et eget javac-skop for bindingene sine. `outer` er der javac melder
+    /// at verdien ikke kan matche mønsteret.
     fn deconstruct(
         &mut self,
         source: &Type,
-        declared: &Type,
+        declared: Option<&Type>,
         patterns: &[Pattern],
+        offset: usize,
+        outer: usize,
         pattern: &mut RecordMatch,
     ) -> Result<TypedPattern> {
         self.scoped(self.locals.len(), |s| {
-            s.deconstruct_components(source, declared, patterns, pattern)
+            let Some(declared) = s.record_type(declared, offset)? else {
+                s.discard(source);
+                s.erroneous_bindings(patterns)?;
+                return Ok(TypedPattern {
+                    ty: Type::Null,
+                    components: None,
+                });
+            };
+            s.deconstruct_components(source, declared, patterns, (offset, outer), pattern)
         })
+    }
+
+    /// Recordtypen et mønster dekonstruerer, eller `None` etter javacs feil for `var(..)` og
+    /// typer som ikke er recorder.
+    fn record_type<'t>(
+        &mut self,
+        declared: Option<&'t Type>,
+        offset: usize,
+    ) -> Result<Option<&'t Type>> {
+        let key = match declared {
+            Some(Type::Null) => return Ok(None),
+            Some(ty) if self.object(ty.clone())?.components.is_some() => return Ok(Some(ty)),
+            Some(ty) => {
+                let name = crate::diagnostics::TypePrinter::new(self.classes).print(ty);
+                format!("compiler.err.deconstruction.pattern.only.records: {name}")
+            }
+            None => "compiler.err.deconstruction.pattern.var.not.allowed".into(),
+        };
+        if !self.probing_types {
+            self.case_error(offset, BodyError::MethodDeclaration(key))?;
+        }
+        Ok(None)
+    }
+
+    /// Bindingene i et feilaktig recordmønster. javac gir `var`-bindinger typen none, så bruk
+    /// gir `cant.deref`; den sjekken mangler, så her gir de ingen følgefeil.
+    fn erroneous_bindings(&mut self, patterns: &[Pattern]) -> Result<()> {
+        for child in patterns {
+            match child {
+                Pattern::Record(_, children, _) => self.erroneous_bindings(children)?,
+                Pattern::Bind(local, _) if local.name != "_" => {
+                    let ty = local
+                        .ty
+                        .clone()
+                        .unwrap_or_else(|| Type::Object("java/lang/Object".into()));
+                    self.check_binding(local)?;
+                    self.code.default_value(&ty);
+                    self.store_binding(local, &ty)?;
+                    if local.ty.is_none() {
+                        self.erroneous_locals.insert(self.locals.len() - 1);
+                    }
+                }
+                Pattern::Bind(..) => {}
+            }
+        }
+        Ok(())
     }
 
     fn deconstruct_components(
@@ -232,6 +293,7 @@ impl Context<'_, '_> {
         source: &Type,
         declared: &Type,
         patterns: &[Pattern],
+        (offset, outer): (usize, usize),
         pattern: &mut RecordMatch,
     ) -> Result<TypedPattern> {
         let owner = self.object(declared.clone())?;
@@ -239,12 +301,6 @@ impl Context<'_, '_> {
             .components
             .as_ref()
             .ok_or_else(|| format!("{} is not a record", owner.name))?;
-        if components.len() != patterns.len() {
-            return Err(format!(
-                "wrong number of component patterns for {}",
-                owner.name
-            ));
-        }
         let mut inferred = Type::Object(owner.name.clone());
         for bound in source_bounds(source) {
             let ty = generics::constructed_type(self.classes, owner, &bound)?;
@@ -258,14 +314,8 @@ impl Context<'_, '_> {
         } else {
             declared
         };
-        if !target.reifiable() && !assignable(self.classes, &inferred, target)? {
-            return Err("unchecked record pattern".into());
-        }
-        self.narrow_pattern(source, target, pattern)?;
-        let slot = self.declare(&format!("<record:{}>", self.local_slots()), target)?;
-        self.code.store(slot, target)?;
-        let mut children = Vec::with_capacity(patterns.len());
-        for (component, child) in components.iter().zip(patterns) {
+        let mut accessors = Vec::with_capacity(components.len());
+        for component in components {
             let descriptor = format!("(){}", component.ty.descriptor());
             let accessor = owner
                 .methods
@@ -275,30 +325,56 @@ impl Context<'_, '_> {
             let ty = generics::method_types(self.classes, owner, Some(target), accessor)?
                 .map(|(_, result)| result.read_type())
                 .unwrap_or_else(|| component.ty.erased());
+            accessors.push((component, descriptor, ty));
+        }
+        // Som javac melder vi en uforenlig verdi først etter feilene i komponentene.
+        // Et rått mønster får typen fra verdien, så javac finner ingen ukontrollert test.
+        let raw = matches!(declared, Type::Object(_));
+        let mismatch = self.pattern_cast_error(source, target, !raw)?;
+        if mismatch.is_none() {
+            self.narrow_pattern(source, target, pattern)?;
+        } else {
+            self.discard(source);
+            self.code.op(0x01, 1);
+        }
+        let slot = self.declare(&format!("<record:{}>", self.local_slots()), target)?;
+        self.code.store(slot, target)?;
+        let mut children = Vec::with_capacity(patterns.len());
+        for ((component, descriptor, ty), child) in accessors.iter().zip(patterns) {
             self.code.load(slot, target)?;
             let start = self.code.position();
             self.code.indexed(
                 0xb6,
-                self.pool.method(&owner.name, &component.name, &descriptor),
+                self.pool.method(&owner.name, &component.name, descriptor),
                 ty.width() - 1,
             );
             pattern.accessors.push((start, self.code.position()));
             if ty.descriptor() != component.ty.descriptor() {
-                self.checkcast(&ty)?;
+                self.checkcast(ty)?;
             }
             let branch = match child {
-                Pattern::Record(record, children) => {
-                    self.deconstruct(&ty, record, children, pattern)?
+                Pattern::Record(record, children, offset) => {
+                    self.deconstruct(ty, record.as_ref(), children, *offset, *offset, pattern)?
                 }
-                Pattern::Bind(local) => {
-                    let target = local.ty.as_ref().unwrap_or(&ty);
-                    if target != &ty
-                        && !(target.reference() && assignable(self.classes, &ty, target)?)
+                Pattern::Bind(local, at) => {
+                    let target = local.ty.as_ref().unwrap_or(ty);
+                    if !self.resolved_type(target)? {
+                        // javac har meldt typen; som feiltype matcher den alt.
+                        self.discard(ty);
+                        self.code.default_value(target);
+                    } else if target != ty
+                        && *target != Type::Null
+                        && !(ty.reference()
+                            && target.reference()
+                            && assignable(self.classes, ty, target)?)
                     {
-                        if conversions::unchecked_cast(self.classes, &ty, target)? {
-                            return Err("unchecked component pattern".into());
+                        if let Some(error) = self.pattern_cast_error(ty, target, true)? {
+                            self.pattern_error(*at, error)?;
+                            self.discard(ty);
+                            self.code.default_value(target);
+                        } else {
+                            self.narrow_pattern(ty, target, pattern)?;
                         }
-                        self.narrow_pattern(&ty, target, pattern)?;
                     }
                     if local.name == "_" {
                         self.code.op(
@@ -313,12 +389,116 @@ impl Context<'_, '_> {
                     TypedPattern::binding(target)
                 }
             };
-            children.push((ty, branch));
+            children.push((ty.clone(), branch));
+        }
+        let wrong_count = components.len() != patterns.len();
+        if wrong_count {
+            let mut printer = crate::diagnostics::TypePrinter::new(self.classes);
+            let expected: Vec<_> = accessors
+                .iter()
+                .map(|(_, _, ty)| printer.print(ty))
+                .collect();
+            let actual: Vec<_> = patterns
+                .iter()
+                .enumerate()
+                .map(|(i, child)| match child {
+                    Pattern::Bind(LocalDecl { ty: Some(ty), .. }, _)
+                    | Pattern::Record(Some(ty), ..) => printer.print(ty),
+                    Pattern::Bind(..) if i < accessors.len() => printer.print(&accessors[i].2),
+                    _ => "compiler.misc.type.none".into(),
+                })
+                .collect();
+            let error = format!(
+                "compiler.err.incorrect.number.of.nested.patterns: {}, {}",
+                expected.join(","),
+                actual.join(",")
+            );
+            self.pattern_error(offset, error)?;
+        }
+        if let Some(error) = mismatch {
+            self.pattern_error(outer, error)?;
+        }
+        if wrong_count {
+            return Ok(TypedPattern {
+                ty: Type::Null,
+                components: None,
+            });
         }
         Ok(TypedPattern {
             ty: target.erased(),
             components: Some(children),
         })
+    }
+
+    /// javacs `checkCastablePattern`: feilen når en verdi av typen `from` ikke kan testes mot et
+    /// mønster av typen `to`.
+    pub(super) fn pattern_cast_error(
+        &self,
+        from: &Type,
+        to: &Type,
+        unchecked: bool,
+    ) -> Result<Option<String>> {
+        // En uløst type har javac alt meldt; feiltypen kan testes mot alt.
+        if !self.resolved_type(from)? || !self.resolved_type(to)? {
+            return Ok(None);
+        }
+        let castable = match (from.reference(), to.reference()) {
+            (true, true) => reference_cast(self.classes, from, to)?,
+            (false, false) => (*from == Type::Boolean) == (*to == Type::Boolean),
+            (false, true) => self.convertible(from, to, true)?,
+            (true, false) => {
+                self.convertible(from, to, true)?
+                    || match conversions::wrapper(to) {
+                        Some((class, _)) => {
+                            assignable(self.classes, &Type::Object(class.into()), from)?
+                        }
+                        None => false,
+                    }
+            }
+        };
+        let mut printer = crate::diagnostics::TypePrinter::new(self.classes);
+        let (from_name, to_name) = (printer.print(from), printer.print(to));
+        Ok(if !castable {
+            Some(format!(
+                "compiler.err.prob.found.req: (compiler.misc.inconvertible.types: {from_name}, {to_name})"
+            ))
+        } else if (!from.reference() || !to.reference()) && from != to {
+            Some(format!(
+                "compiler.err.prob.found.req: (compiler.misc.not.applicable.types: {from_name}, {to_name})"
+            ))
+        } else if unchecked && conversions::unchecked_cast(self.classes, from, to)? {
+            Some(format!(
+                "compiler.err.instanceof.reifiable.not.safe: {from_name}, {to_name}"
+            ))
+        } else {
+            None
+        })
+    }
+
+    fn resolved_type(&self, ty: &Type) -> Result<bool> {
+        Ok(match ty {
+            Type::Array(inner) | Type::Extends(inner) | Type::Super(inner) => {
+                self.resolved_type(inner)?
+            }
+            Type::Object(name) => self.classes.find(name)?.is_some(),
+            Type::Parameterized(name, args) => {
+                self.classes.find(name)?.is_some()
+                    && args
+                        .iter()
+                        .map(|arg| self.resolved_type(arg))
+                        .collect::<Result<Vec<_>>>()?
+                        .into_iter()
+                        .all(|ok| ok)
+            }
+            _ => true,
+        })
+    }
+
+    fn pattern_error(&mut self, offset: usize, error: String) -> Result<()> {
+        if self.probing_types {
+            return Ok(());
+        }
+        self.case_error(offset, BodyError::MethodDeclaration(error))
     }
 }
 

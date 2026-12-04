@@ -174,3 +174,29 @@ fn yield_type_errors_and_case_kinds_report_like_javac() {
         compare_diagnostics("switch-case-syntax", &[("S.java", source)], &[]);
     }
 }
+
+#[test]
+fn erroneous_selectors_and_iterables_report_like_javac() {
+    const FLOW: &[&str] = &["-XDshould-stop.at=FLOW"];
+    for body in [
+        "switch (undefined) { case A: break; case B: break; }",
+        "switch (undefined) { case 1: break; case \"x\": break; default: }",
+        "switch (undefined()) { case Thread.State.NEW -> {} }",
+        "int x = switch (undefined) { case A -> 1; default -> 2; };",
+        "for (var v : undefined) { v.foo(); }",
+        "for (String s : undefined()) { s.length(); s.bar(); }",
+        "for (int i : missing.items) { long l = i; }",
+        "switch (undefined) { case null: break; default: break; }",
+        "switch (undefined) { case null: break; case A: break; }",
+        "int x = switch (undefined) { case 1 -> 1; case 2 -> 2; };",
+    ] {
+        compare_diagnostics(
+            "erroneous-selectors",
+            &[(
+                "Bad.java",
+                &format!("class Bad {{ void t() {{ {body} }} }}"),
+            )],
+            FLOW,
+        );
+    }
+}

@@ -216,7 +216,11 @@ pub enum RestrictedUse {
 impl DeclarationError {
     /// Feil javac kan attribuere videre etter når stoppolicyen tillater det.
     pub fn recoverable(&self) -> bool {
-        matches!(self, Self::MissingSemicolon) || self.semantic()
+        matches!(
+            self,
+            Self::MissingSemicolon | Self::RestrictedType(_, RestrictedUse::Here)
+        ) || matches!(self, Self::Feature(feature, ..) if *feature != "records")
+            || self.semantic()
     }
 
     /// Feil javacs parser melder. Da stopper javac før `Check`, så [`Self::semantic`] faller bort.

@@ -324,8 +324,8 @@ impl FreeNames<'_, '_> {
     }
     fn pattern(&mut self, p: &Pattern) {
         match p {
-            Pattern::Bind(l) => self.hidden.push(l.name.clone()),
-            Pattern::Record(_, ps) => {
+            Pattern::Bind(l, _) => self.hidden.push(l.name.clone()),
+            Pattern::Record(_, ps, _) => {
                 for p in ps {
                     self.pattern(p);
                 }

@@ -200,3 +200,102 @@ fn record_patterns_infer_from_bounds_and_wildcards_like_javac() {
     "#,
     );
 }
+
+#[test]
+fn erroneous_record_patterns_report_like_javac() {
+    const FLOW: &[&str] = &["-XDshould-stop.at=FLOW"];
+    for (body, flags) in [
+        ("if (o instanceof R(String s, var t)) {}", FLOW),
+        ("if (o instanceof R(var a)) {}", FLOW),
+        ("if (o instanceof R(var a, var b, int c, var d)) {}", FLOW),
+        (
+            "if (o instanceof P(byte b)) {} if (o instanceof P(Integer b)) {}",
+            FLOW,
+        ),
+        (
+            "if (o instanceof P(String s)) {} if (o instanceof R(P(var x), var y)) {}",
+            FLOW,
+        ),
+        ("if (o instanceof G<String>(var v)) {}", FLOW),
+        ("if (o instanceof R(G<String>(Integer v), var b)) {}", FLOW),
+        (
+            "if (o instanceof L(java.util.ArrayList<Integer> l)) {}",
+            FLOW,
+        ),
+        ("switch (o) { case P(long l) -> {} default -> {} }", FLOW),
+        ("if (o instanceof var(var x)) {}", FLOW),
+        (
+            "if (o instanceof R(var(var x), var y)) { y.hashCode(); }",
+            FLOW,
+        ),
+        ("if (o instanceof String(var x)) {}", FLOW),
+        ("if (o instanceof R(Integer(int x), var y)) {}", FLOW),
+        ("if (o instanceof R(var(var x), var y)) {}", &[][..]),
+        (
+            "if (o instanceof R(var a, var b, var c)) { c.foo(); }",
+            FLOW,
+        ),
+        (
+            "if (o instanceof P(final String s)) {} if (o instanceof R(final P(var x), var y)) {}",
+            FLOW,
+        ),
+        (
+            "switch (o) { case final R(var a) -> {} default -> {} }",
+            FLOW,
+        ),
+        (
+            "if (o instanceof P(Undefined u)) {} if (o instanceof L(java.util.List<Undefined> l)) {}",
+            FLOW,
+        ),
+    ] {
+        compare_diagnostics(
+            "erroneous-record-patterns",
+            &[(
+                "Bad.java",
+                &format!(
+                    "class Bad {{ record R(Object a, Object b) {{}} record P(int i) {{}} record G<T>(T t) {{}} record L(java.util.List<String> l) {{}} void t(Object o) {{ {body} }} }}"
+                ),
+            )],
+            flags,
+        );
+    }
+}
+
+#[test]
+fn pattern_feature_errors_continue_attribution_like_javac() {
+    compare_diagnostics(
+        "pattern-feature-recovery",
+        &[(
+            "Bad.java",
+            "class Bad { void t(Object o) { switch (o) { case String: break; case Object x: break; } } }",
+        )],
+        &["--release", "20", "-XDshould-stop.at=FLOW"],
+    );
+}
+
+#[test]
+fn raw_record_patterns_on_wildcard_selectors_run_like_javac() {
+    compare_program(
+        "raw-record-wildcards",
+        r#"package demo;
+        public class Main {
+            record Box<T>(T t) {}
+            sealed interface S<T> permits Impl, Other {}
+            record Impl<T>(T t) implements S<T> {}
+            record Other<T>(java.util.List<T> l) implements S<T> {}
+            static String a(Box<? extends CharSequence> b) { return b instanceof Box(var cs) ? "a" + cs : ""; }
+            static String e(S<? extends Number> s) {
+                return switch (s) { case Impl(var t) -> "" + t; case Other(var l) -> "" + l; };
+            }
+            static String g(Box<? extends Box<? extends Number>> b) { return b instanceof Box(Box(var n)) ? "" + n : ""; }
+            static String i(Box<? extends CharSequence> b) {
+                return switch (b) { case Box(String s) -> s; case Box(var x) -> "" + x; };
+            }
+            public static void main(String[] args) {
+                System.out.println(a(new Box<>("x")) + e(new Impl<>(1)) + e(new Other<>(java.util.List.of(2)))
+                    + g(new Box<>(new Box<>(3))) + i(new Box<>("s")) + i(new Box<>(new StringBuilder("b"))));
+            }
+        }
+    "#,
+    );
+}
