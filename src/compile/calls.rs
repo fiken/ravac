@@ -1073,6 +1073,7 @@ impl<'a> Context<'a, '_> {
             Expr::Conditional(_, a, b, _) => {
                 self.needs_overload_target(a) || self.needs_overload_target(b)
             }
+            Expr::Switch(_) => self.type_probe(&mut Pool::default()).expr(arg).is_err(),
             Expr::Lambda(_) | Expr::MethodReference(..) | Expr::ArrayConstructor(..) => true,
             Expr::New(_, _, diamond, _) => *diamond,
             _ => false,
@@ -1454,13 +1455,14 @@ impl<'a> Context<'a, '_> {
                     .unwrap_or(ty)
             } else if matches!(
                 arg,
-                Expr::New(_, _, true, _) | Expr::Call(..) | Expr::Conditional(..)
+                Expr::New(_, _, true, _) | Expr::Call(..) | Expr::Conditional(..) | Expr::Switch(_)
             ) {
                 let mut argument_target = |m: &Candidate<'a>| {
                     if let Some((array @ Type::Array(element), fixed)) = m.params.split_last()
                         && m.flags & VARARGS != 0
                         && index >= fixed.len()
-                        && matches!(element.as_ref(), Type::Parameterized(..))
+                        && (matches!(element.as_ref(), Type::Parameterized(..))
+                            || matches!(arg, Expr::Switch(_)))
                         && (m.fixed_parameters
                             || !m
                                 .binary_signature
@@ -1530,8 +1532,10 @@ impl<'a> Context<'a, '_> {
                             .clone()
                     };
                     let jls = if !m.fixed_parameters
-                        && matches!(arg, Expr::Call(..) | Expr::Conditional(..))
-                    {
+                        && matches!(
+                            arg,
+                            Expr::Call(..) | Expr::Conditional(..) | Expr::Switch(_)
+                        ) {
                         infer::argument_target(
                             self,
                             m,
@@ -1546,7 +1550,7 @@ impl<'a> Context<'a, '_> {
                     } else {
                         None
                     };
-                    jls.or_else(|| generics::input_context(self.classes, m.owner, receiver_type, m, &actual, matches!(arg, Expr::Conditional(..)), &mut probe))
+                    jls.or_else(|| generics::input_context(self.classes, m.owner, receiver_type, m, &actual, matches!(arg, Expr::Conditional(..) | Expr::Switch(_)), &mut probe))
                     .or_else(|| Some(param.clone()))
                     .filter(|t| {
                         matches!(t, Type::Parameterized(..))

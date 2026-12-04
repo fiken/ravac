@@ -1991,6 +1991,9 @@ impl<'a, 'p> Context<'a, 'p> {
     }
     fn conditional_arm(&mut self, expr: &Expr, context: ConditionalContext<'_>) -> Result<Type> {
         match (context, expr) {
+            (ConditionalContext::Argument(ty), Expr::Switch(switch)) => {
+                self.switch_value(switch, YieldContext::Argument(ty.clone()))
+            }
             (ConditionalContext::Argument(_), Expr::Conditional(condition, yes, no, offsets)) => {
                 self.conditional_value(condition, yes, no, Some(offsets), context)
             }
@@ -2721,7 +2724,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 params.len() < args.len()
                     || args.iter().zip(params).any(|(expr, ty)| {
                         self.type_probe(&mut Pool::default())
-                            .checked_expr(expr, ty)
+                            .checked_argument(expr, ty)
                             .is_err()
                     })
             });
@@ -2793,6 +2796,17 @@ impl<'a, 'p> Context<'a, 'p> {
             .ok_or_else(|| "inconsistent invocation arity".into())
     }
 
+    fn checked_argument(&mut self, arg: &Expr, ty: &Type) -> Result<Type> {
+        let actual = self.conditional_arm(arg, ConditionalContext::Argument(ty))?;
+        let actual = if ty.captures_from(arg) {
+            generics::capture_conversion(self.classes, actual, arg)
+        } else {
+            actual
+        };
+        self.convert(&actual, ty)?;
+        Ok(actual)
+    }
+
     fn save_call_arguments(
         &mut self,
         args: &[Expr],
@@ -2804,13 +2818,7 @@ impl<'a, 'p> Context<'a, 'p> {
         let mut saved = SavedCallArguments::default();
         for (arg, ty) in args.iter().zip(parameter_types) {
             let first_error = self.diagnostic_count();
-            let actual = self.target_expr(arg, ty)?;
-            let actual = if ty.captures_from(arg) {
-                generics::capture_conversion(self.classes, actual, arg)
-            } else {
-                actual
-            };
-            self.convert(&actual, ty)?;
+            let actual = self.checked_argument(arg, ty)?;
             if self.diagnostics.is_some() {
                 saved
                     .errors

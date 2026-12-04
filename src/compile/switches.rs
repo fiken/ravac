@@ -6,6 +6,7 @@ use crate::constant::Constant;
 pub(super) enum YieldContext {
     Standalone,
     Assignment(Type),
+    Argument(Type),
     ReturnEvidence,
     /// Boolsk switch i en betingelse: hver `yield` hopper ut når verdien er lik flagget.
     Condition(bool),
@@ -795,7 +796,10 @@ impl Context<'_, '_> {
             merge_state(&mut entry.taken_state, &branch.taken);
             return Ok(());
         }
-        let standalone = !matches!(entry.context, YieldContext::Assignment(_));
+        let standalone = !matches!(
+            entry.context,
+            YieldContext::Assignment(_) | YieldContext::Argument(_)
+        );
         let ty = match entry.context.clone() {
             YieldContext::Assignment(expected) => {
                 self.own_result = matches!(expr, Expr::Call(..));
@@ -804,6 +808,13 @@ impl Context<'_, '_> {
                 self.own_result = false;
                 checked?;
                 self.wrap_arm_mismatches(first, value.offset, "switch.expression");
+                expected
+            }
+            YieldContext::Argument(expected) => {
+                self.own_result = matches!(expr, Expr::Call(..));
+                let checked = self.checked_argument(expr, &expected);
+                self.own_result = false;
+                checked?;
                 expected
             }
             YieldContext::ReturnEvidence => self.probe_return(expr)?,
@@ -1016,12 +1027,14 @@ impl Context<'_, '_> {
         }
         let scope = self.locals.len();
         let result = match &context {
-            Some(context @ (YieldContext::Standalone | YieldContext::Assignment(_)))
-                if !self.probing_types && switch.groups.iter().any(|g| has_handler(&g.body)) =>
-            {
+            Some(
+                context @ (YieldContext::Standalone
+                | YieldContext::Assignment(_)
+                | YieldContext::Argument(_)),
+            ) if !self.probing_types && switch.groups.iter().any(|g| has_handler(&g.body)) => {
                 // Feiler proben, melder den egentlige kompileringen feilen.
                 let ty = match context {
-                    YieldContext::Assignment(ty) => Some(ty.clone()),
+                    YieldContext::Assignment(ty) | YieldContext::Argument(ty) => Some(ty.clone()),
                     _ => self
                         .type_probe(&mut Pool::default())
                         .switch_value(switch, YieldContext::Standalone)
@@ -1259,7 +1272,7 @@ impl Context<'_, '_> {
                 };
                 self.case_error(switch.offset, BodyError::MethodDeclaration(code.into()))?;
                 let ty = match target.context {
-                    YieldContext::Assignment(t) => t,
+                    YieldContext::Assignment(t) | YieldContext::Argument(t) => t,
                     YieldContext::Condition(_) => Type::Boolean,
                     _ => Type::Object("java/lang/Object".into()),
                 };

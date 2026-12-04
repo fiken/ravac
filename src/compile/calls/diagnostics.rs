@@ -102,6 +102,7 @@ impl Context<'_, '_> {
                         .or_else(|| self.type_probe(&mut Pool::default()).expr(expr).ok())?;
                     // En poly-betinget er utsatt hos javac og vises med posisjonen sin.
                     let display = match expr {
+                        Expr::Switch(_) => "compiler.misc.type.none".into(),
                         Expr::Conditional(_, yes, no, [_, _, _, question, ..])
                             if !super::super::infer::standalone_conditional(self, yes, no) =>
                         {
