@@ -3433,6 +3433,9 @@ import java.sql.SQLException;
 class Cases {
     static void read() throws EOFException {}
     static void db() throws SQLException {}
+    interface SqlClose { void close() throws SQLException; }
+    interface Both extends Closeable, SqlClose {}
+    static void run(Both b) {}
     static class R implements Closeable {
         R() throws IOException {}
         public void close() throws IOException {}
@@ -3449,6 +3452,9 @@ class Cases {
         "try (existing) { }",
         "try (String wrong = \"x\") { wrong.length(); }",
         "int x = 1; try (R x = existing) { x.close(); }",
+        "Both b = Cases::read;",
+        "Both b = () -> read();",
+        "run(existing::close);",
         "Runnable r = () -> new R();",
         "IOException e = make();",
     ] {

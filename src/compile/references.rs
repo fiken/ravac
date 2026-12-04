@@ -525,13 +525,45 @@ impl<'a> Context<'a, '_> {
     }
 
     fn functional_throws(&self, target: &Type, sam: &Method) -> Option<Vec<Type>> {
-        if !sam.binary_signature.as_deref()?.contains('^') {
+        if sam.exceptions.is_empty() {
             return None;
         }
-        let (owner, _) = self
-            .functional_method(self.object(target.clone()).ok()?)
-            .ok()?;
-        generics::receiver_throws(self.classes, owner, Some(target), sam)
+        let interface = self.object(target.clone()).ok()?;
+        let (owner, _) = self.functional_method(interface).ok()?;
+        let declared = generics::receiver_throws(self.classes, owner, Some(target), sam);
+        if owner.name == interface.name {
+            return declared;
+        }
+        let clause = |method: &Method| {
+            method
+                .exceptions
+                .iter()
+                .cloned()
+                .map(Type::Object)
+                .collect::<Vec<_>>()
+        };
+        let mut common = declared.unwrap_or_else(|| clause(sam));
+        let descriptor = sam.descriptor();
+        for parent in hierarchy::interfaces(interface, &[], self.classes).ok()? {
+            for method in &parent.methods {
+                if method.flags & ABSTRACT == 0
+                    || method.name != sam.name
+                    || std::ptr::eq(method, sam)
+                    || method.descriptor() != descriptor
+                {
+                    continue;
+                }
+                let other = generics::receiver_throws(self.classes, parent, Some(target), method)
+                    .unwrap_or_else(|| clause(method));
+                common =
+                    calls::intersect_throws(&common, &other, |a, b| assignable(self.classes, a, b))
+                        .ok()?;
+                if common.is_empty() {
+                    return Some(common);
+                }
+            }
+        }
+        Some(common)
     }
 
     pub(super) fn callback_checked_exceptions(
@@ -1208,11 +1240,11 @@ impl<'a> Context<'a, '_> {
         let allowed_names = self
             .functional_throws(target, sam)
             .and_then(|ts| generics::exception_names(&ts));
-        for exception in method
+        let exceptions = method
             .inferred_exceptions
             .as_ref()
-            .unwrap_or(&method.exceptions)
-        {
+            .unwrap_or(&method.exceptions);
+        for exception in exceptions {
             let mut allowed = false;
             for bound in allowed_names
                 .as_ref()
@@ -1223,7 +1255,19 @@ impl<'a> Context<'a, '_> {
             {
                 allowed |= self.classes.is_subtype(exception, bound)?;
             }
-            if !allowed {
+            if !allowed && !self.probing_types {
+                if self.diagnostics.is_some() {
+                    let types = exceptions
+                        .iter()
+                        .map(|n| self.classes.qualified_name(n))
+                        .collect::<Vec<_>>()
+                        .join(",");
+                    return self.reference_diagnostic(
+                        offset,
+                        qualified,
+                        format!("compiler.err.incompatible.thrown.types.in.mref: {types}"),
+                    );
+                }
                 return Err(format!(
                     "unhandled checked exception {exception} in method reference"
                 ));

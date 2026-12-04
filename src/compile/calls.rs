@@ -210,6 +210,27 @@ impl SelectedCall<'_, '_> {
     }
 }
 
+pub(super) fn intersect_throws<T: Eq + Clone>(
+    left: &[T],
+    right: &[T],
+    mut subtype: impl FnMut(&T, &T) -> Result<bool>,
+) -> Result<Vec<T>> {
+    let mut common = vec![];
+    for (clause, bounds) in [(left, right), (right, left)] {
+        for exception in clause {
+            for bound in bounds {
+                if subtype(exception, bound)? {
+                    if !common.contains(exception) {
+                        common.push(exception.clone());
+                    }
+                    break;
+                }
+            }
+        }
+    }
+    Ok(common)
+}
+
 impl<'a> Candidate<'a> {
     fn merge_abstract(&mut self, other: Self, classes: &Classes<'a>) -> Result<()> {
         let left = self
@@ -223,20 +244,9 @@ impl<'a> Candidate<'a> {
         let common = if left == right {
             None
         } else {
-            let mut common = vec![];
-            for (clause, bounds) in [(left, right), (right, left)] {
-                for exception in clause {
-                    for bound in bounds {
-                        if classes.is_subtype(exception, bound)? {
-                            if !common.contains(exception) {
-                                common.push(exception.clone());
-                            }
-                            break;
-                        }
-                    }
-                }
-            }
-            Some(common)
+            Some(intersect_throws(left, right, |a, b| {
+                classes.is_subtype(a, b)
+            })?)
         };
         if self.result != other.result && assignable(classes, &other.result, &self.result)? {
             *self = other;
