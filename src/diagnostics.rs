@@ -134,6 +134,12 @@ pub enum DeclarationError {
     ExpectedVariable,
     MissingIdentifier,
     MissingExpression,
+    /// Manglende uttrykk som parseren erstatter med et feiltre, så attribueringen kan fortsette.
+    ErroneousExpression,
+    /// `T<>` i en type; typen brukes rå videre.
+    EmptyTypeArguments,
+    /// Manglende `:` eller `->` etter case-etikettene; gruppen parses videre.
+    CaseLabelEnd,
     ResourceVariableExpected,
     PlainTry,
     ArrayDimensions,
@@ -218,7 +224,12 @@ impl DeclarationError {
     pub fn recoverable(&self) -> bool {
         matches!(
             self,
-            Self::MissingSemicolon | Self::RestrictedType(_, RestrictedUse::Here)
+            Self::MissingSemicolon
+                | Self::RestrictedType(_, RestrictedUse::Here)
+                | Self::DefaultLabelNotAllowed
+                | Self::ErroneousExpression
+                | Self::EmptyTypeArguments
+                | Self::CaseLabelEnd
         ) || matches!(self, Self::Feature(feature, ..) if *feature != "records")
             || self.semantic()
     }
@@ -232,12 +243,15 @@ impl DeclarationError {
                 | Self::MissingBracket
                 | Self::MissingIdentifier
                 | Self::MissingExpression
+                | Self::ErroneousExpression
                 | Self::NotStatement
                 | Self::RepeatedModifier
                 | Self::ModifierNotAllowed(_)
                 | Self::Expected(_)
                 | Self::PrematureEof
                 | Self::IllegalStartOfType
+                | Self::EmptyTypeArguments
+                | Self::CaseLabelEnd
                 | Self::ElseWithoutIf
                 | Self::FinallyWithoutTry
                 | Self::CatchWithoutTry
@@ -289,8 +303,13 @@ impl DeclarationError {
             (Self::FinallyWithoutTry, false) => "'finally' without 'try'".into(),
             (Self::CatchWithoutTry, true) => "compiler.err.catch.without.try".into(),
             (Self::CatchWithoutTry, false) => "'catch' without 'try'".into(),
-            (Self::IllegalStartOfType, true) => "compiler.err.illegal.start.of.type".into(),
-            (Self::IllegalStartOfType, false) => "illegal start of type".into(),
+            (Self::CaseLabelEnd, _) => Self::Expected(vec![":".into(), "->".into()]).message(raw),
+            (Self::IllegalStartOfType | Self::EmptyTypeArguments, true) => {
+                "compiler.err.illegal.start.of.type".into()
+            }
+            (Self::IllegalStartOfType | Self::EmptyTypeArguments, false) => {
+                "illegal start of type".into()
+            }
             (Self::VoidParameter, true) => "compiler.err.void.not.allowed.here".into(),
             (Self::VoidParameter, false) => "'void' type not allowed here".into(),
             (Self::ParenthesizedQualifier, true) => {
@@ -335,8 +354,12 @@ impl DeclarationError {
             (Self::PlainTry, false) => {
                 "try requires a catch, finally or resource declaration".into()
             }
-            (Self::MissingExpression, true) => "compiler.err.illegal.start.of.expr".into(),
-            (Self::MissingExpression, false) => "expected an expression".into(),
+            (Self::MissingExpression | Self::ErroneousExpression, true) => {
+                "compiler.err.illegal.start.of.expr".into()
+            }
+            (Self::MissingExpression | Self::ErroneousExpression, false) => {
+                "expected an expression".into()
+            }
             (Self::RepeatedAnnotationTarget, true) => {
                 "compiler.err.repeated.annotation.target".into()
             }

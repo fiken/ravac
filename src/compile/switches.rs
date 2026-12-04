@@ -133,7 +133,8 @@ struct Dispatch {
     unmatched: Option<usize>,
     exhaustive: bool,
     enhanced: bool,
-    invalid_labels: bool,
+    /// `pattern.dominated`-posisjoner; javac melder dem etter kroppene og strukturfeilene.
+    dominated: Vec<usize>,
 }
 
 impl YieldTarget {
@@ -220,7 +221,14 @@ impl Context<'_, '_> {
         }
     }
 
-    fn case_key(&mut self, selector: &Type, expr: &Expr, offset: usize) -> Result<Option<Key>> {
+    /// `known` er verdien til en konstant som ikke kan leses fra uttrykket selv.
+    fn case_key(
+        &mut self,
+        selector: &Type,
+        expr: &Expr,
+        known: Option<Constant>,
+        offset: usize,
+    ) -> Result<Option<Key>> {
         if matches!(expr, Expr::Null) && selector.reference() {
             return Ok(Some(Key::Null));
         }
@@ -259,7 +267,10 @@ impl Context<'_, '_> {
             self.case_error(offset, BodyError::TypeMismatch(ty, selector.clone()))?;
             return Ok(None);
         }
-        let constant = self.constant(expr)?;
+        let constant = match known {
+            Some(known) => Some(known),
+            None => self.constant(expr)?,
+        };
         let primitive = conversions::wrapper_primitive(selector);
         let target = primitive.as_ref().unwrap_or(selector);
         let text = matches!(selector, Type::Object(n) if n == "java/lang/String");
@@ -393,7 +404,7 @@ impl Context<'_, '_> {
             unmatched: (!default).then(|| self.code.jump(0xa7, 0)),
             exhaustive: names || default,
             enhanced: null,
-            invalid_labels: false,
+            dominated: vec![],
         })
     }
 
@@ -403,16 +414,23 @@ impl Context<'_, '_> {
         selector: &Expr,
         slot: usize,
         ty: &Type,
+        unresolved: bool,
     ) -> Result<Dispatch> {
         let mut seen = HashSet::new();
         let mut enum_counts = HashMap::new();
-        let mut invalid_labels = false;
         let mut default = None;
         let mut groups = vec![];
         let mut total_pattern = false;
         let mut prior_patterns: Vec<TypedPattern> = Vec::new();
         let mut default_with_null = false;
         let mut reported_default_dominance = false;
+        let mut dominated_labels = vec![];
+        let mut covered = false;
+        // javac sjekker en primitiv selektor mot den boksede typen.
+        let boxed = match conversions::wrapper(ty) {
+            Some((class, _)) => Type::Object(class.into()),
+            None => ty.clone(),
+        };
         let handles_null = switch.groups.iter().flat_map(|g| &g.labels).any(|l| {
             matches!(
                 l,
@@ -466,7 +484,6 @@ impl Context<'_, '_> {
                     };
                     if let Some(key) = error {
                         self.case_error(*pos, BodyError::MethodDeclaration(key.into()))?;
-                        invalid_labels = true;
                     }
                     default.get_or_insert(index);
                     default_with_null |= group.labels.len() > 1;
@@ -478,18 +495,39 @@ impl Context<'_, '_> {
                     let (shape, mut misses) = match pattern {
                         Pattern::Bind(local, _) => {
                             let target = local.ty.as_ref().ok_or("expected a type pattern")?;
-
-                            (
-                                TypedPattern::binding(target),
-                                vec![self.pattern_jump(
+                            // javacs `checkCastablePattern`; den ukontrollerte testen meldes
+                            // som for instanceof.
+                            let error = match target.reference() {
+                                true => self.pattern_cast_error(ty, target, false)?,
+                                false => None,
+                            };
+                            let miss = if let Some(error) = error {
+                                self.pattern_error(*pos, error)?;
+                                if local.name != "_" {
+                                    self.check_binding(local)?;
+                                    self.code.default_value(target);
+                                    self.store_binding(local, target)?;
+                                }
+                                self.code.op(0x03, 1);
+                                self.code.jump(0x99, -1)
+                            } else {
+                                self.pattern_jump(
                                     selector,
                                     local,
                                     crate::syntax::TypeTestSite {
                                         value: *pos,
                                         operator: *pos,
                                     },
-                                )?],
-                            )
+                                    *pos,
+                                )?
+                            };
+                            // Som javacs feiltype dekker et feilaktig typemønster alt.
+                            let shape = if target.reference() && self.resolved_type(target)? {
+                                TypedPattern::binding(target)
+                            } else {
+                                TypedPattern::binding(&Type::Null)
+                            };
+                            (shape, vec![miss])
                         }
                         Pattern::Record(target, components, offset) => self.record_case(
                             selector,
@@ -499,9 +537,7 @@ impl Context<'_, '_> {
                             *offset,
                         )?,
                     };
-                    if group.labels.len() > 1 {
-                        self.truncate_locals(scope);
-                    }
+                    let label_bindings = self.locals.len() > scope;
                     if let Some((guard, guard_offset)) = &group.guard {
                         if label_index + 1 == group.labels.len() {
                             self.land_all(std::mem::take(&mut arm.jumps))?;
@@ -519,7 +555,6 @@ impl Context<'_, '_> {
                                                 .into(),
                                         ),
                                     )?;
-                                    invalid_labels = true;
                                 }
                                 false
                             }
@@ -527,10 +562,20 @@ impl Context<'_, '_> {
                             _ => false,
                         };
                     }
+                    // Bindinger i flere etiketter er en feil (javac melder den i strukturen);
+                    // vakten ser likevel bindingene til den siste.
+                    if group.labels.len() > 1 && label_bindings {
+                        self.truncate_locals(scope);
+                    }
                     self.binding_scope = outer_scope;
-                    let total = matches!(pattern, Pattern::Bind(..))
+                    let erroneous = shape.ty == Type::Null;
+                    // Som javacs `lastPatternErroneous`: bare den siste mønsteretiketten teller.
+                    covered = erroneous;
+                    let total = !erroneous
+                        && matches!(pattern, Pattern::Bind(..))
                         && unconditional
-                        && assignable(self.classes, &ty.erased(), &shape.ty)?;
+                        // javacs feiltype er en undertype av alle typer.
+                        && (unresolved || assignable(self.classes, &boxed.erased(), &shape.ty)?);
                     let conflict = if total && total_pattern {
                         Some("compiler.err.duplicate.unconditional.pattern")
                     } else if total && default.is_some() {
@@ -541,9 +586,10 @@ impl Context<'_, '_> {
                     total_pattern |= total;
                     if let Some(key) = conflict {
                         self.case_error(*pos, BodyError::MethodDeclaration(key.into()))?;
-                        invalid_labels = true;
                     }
-                    group_patterns.push((*pos, shape, conflict.is_some()));
+                    if !erroneous {
+                        group_patterns.push((*pos, shape, conflict.is_some(), default.is_some()));
+                    }
                     arm.jumps.push(self.code.jump(0xa7, 0));
                     arm.bindings = self
                         .locals
@@ -566,10 +612,46 @@ impl Context<'_, '_> {
                 else {
                     unreachable!()
                 };
-                let Some(key) = self.case_key(ty, expr, *offset)? else {
-                    invalid_labels = true;
+                let mut known = None;
+                // Som javacs `enumConstant` slås enumetiketter opp blant konstantene først.
+                let enum_selector = match ty {
+                    Type::Object(name) => self.classes.get(name)?.flags & ENUM != 0,
+                    _ => false,
+                };
+                if let Expr::Name(name, _) = expr
+                    && !enum_selector
+                    && let Some((local, init)) = block_local(switch, index, name)
+                {
+                    // En lokal fra en tidligere case i switch-blokken er i skop, men aldri
+                    // definitivt tilordnet ved etiketten (javacs Flow).
+                    let constant = match init {
+                        Some(init) if local.readonly => self.constant(&init.expr)?,
+                        _ => None,
+                    };
+                    let constant = constant.and_then(|value| {
+                        let declared = local.ty.clone().unwrap_or_else(|| value.ty());
+                        let constant_type = declared.numeric()
+                            || declared == Type::Boolean
+                            || declared == Type::Object("java/lang/String".into());
+                        let field = value.into_field(&declared).filter(|_| constant_type)?;
+                        Some(Constant::from_field(&field, &declared))
+                    });
+                    let Some(constant) = constant else {
+                        self.case_error(
+                            *offset,
+                            BodyError::MethodDeclaration("compiler.err.const.expr.req".into()),
+                        )?;
+                        continue;
+                    };
+                    known = Some((constant, name));
+                }
+                let uninitialized = known.as_ref().map(|(_, name)| *name);
+                let Some(key) = self.case_key(ty, expr, known.map(|(c, _)| c), *offset)? else {
                     continue;
                 };
+                if let Some(name) = uninitialized {
+                    self.assignment_error(AssignmentError::Uninitialized, name, Some(*offset))?;
+                }
                 let duplicate_site = if matches!(&key, Key::Null | Key::Enum(..)) {
                     *start
                 } else {
@@ -580,7 +662,6 @@ impl Context<'_, '_> {
                         duplicate_site,
                         BodyError::MethodDeclaration("compiler.err.duplicate.case.label".into()),
                     )?;
-                    invalid_labels = true;
                     continue;
                 }
                 let mut dominated = default.is_some()
@@ -601,11 +682,7 @@ impl Context<'_, '_> {
                     }
                 }
                 if dominated {
-                    self.case_error(
-                        *start,
-                        BodyError::MethodDeclaration("compiler.err.pattern.dominated".into()),
-                    )?;
-                    invalid_labels = true;
+                    dominated_labels.push(*start);
                 }
                 if let Key::Enum(owner, _) = &key {
                     *enum_counts.entry(owner.clone()).or_insert(0usize) += 1;
@@ -619,8 +696,8 @@ impl Context<'_, '_> {
                 seen.insert(key);
             }
             let prior_count = prior_patterns.len();
-            for (pos, pattern, conflict) in group_patterns {
-                let mut dominated = default.is_some() && !reported_default_dominance;
+            for (pos, pattern, conflict, after_default) in group_patterns {
+                let mut dominated = after_default && !reported_default_dominance;
                 reported_default_dominance |= dominated;
                 if !conflict {
                     for prior in &prior_patterns {
@@ -630,11 +707,7 @@ impl Context<'_, '_> {
                         }
                     }
                     if dominated {
-                        self.case_error(
-                            pos,
-                            BodyError::MethodDeclaration("compiler.err.pattern.dominated".into()),
-                        )?;
-                        invalid_labels = true;
+                        dominated_labels.push(pos);
                     }
                 }
                 if unconditional || self.classes.source_level >= 22 {
@@ -666,7 +739,8 @@ impl Context<'_, '_> {
         }
         let exhaustive = default.is_some()
             || total_pattern
-            || TypedPattern::exhaustive(self.classes, ty, &prior_patterns)?
+            || covered
+            || TypedPattern::exhaustive(self.classes, &boxed, &prior_patterns)?
             || matches!(ty, Type::Object(owner) if { let class = self.classes.get(owner)?; class.flags & ENUM != 0 && class.fields.iter().all(|f| f.flags & ENUM == 0) });
         let unmatched = if let Some(index) = default {
             groups[index].jumps.push(self.code.jump(0xa7, 0));
@@ -679,7 +753,7 @@ impl Context<'_, '_> {
             unmatched,
             exhaustive,
             enhanced,
-            invalid_labels,
+            dominated: dominated_labels,
         })
     }
 
@@ -799,12 +873,13 @@ impl Context<'_, '_> {
         }
     }
     /// Kontrollerer etikettkombinasjoner og gjennomfall til og fra mønstre slik javac gjør.
+    /// Som i javacs `checkSwitchCaseStructure` meldes etikettene (pass 0) før gjennomfallet (1).
     fn check_case_structure(
-        &mut self,
         groups: &[SwitchGroup],
         index: usize,
         falls: bool,
-    ) -> Result<()> {
+    ) -> Vec<(u8, usize, &'static str)> {
+        let mut errors = vec![];
         let group = &groups[index];
         let label_offset = |label: &CaseLabel| match label {
             CaseLabel::Default(offset)
@@ -834,16 +909,13 @@ impl Context<'_, '_> {
                 .iter()
                 .find(|l| !matches!(l, CaseLabel::Value { .. }) || null(l))
                 .map(|l| (l, "invalid.case.label.combination")),
-            [CaseLabel::Pattern(..), second, ..] if group.labels.iter().any(binds) => {
+            [_, second, ..] if group.labels.iter().any(binds) => {
                 Some((second, "flows.through.from.pattern"))
             }
             _ => None,
         };
         if let Some((label, key)) = invalid {
-            self.case_error(
-                label_offset(label),
-                BodyError::MethodDeclaration(format!("compiler.err.{key}")),
-            )?;
+            errors.push((0, label_offset(label), key));
         }
         if !group.arrow
             && let Some(first) = group.labels.first()
@@ -859,13 +931,10 @@ impl Context<'_, '_> {
                 None
             };
             if let Some(key) = key {
-                self.case_error(
-                    label_offset(first),
-                    BodyError::MethodDeclaration(format!("compiler.err.{key}")),
-                )?;
+                errors.push((1, label_offset(first), key));
             }
         }
-        Ok(())
+        errors
     }
 
     fn enter_case(&mut self, base: usize, mut arm: Arm, falls: bool, empty: bool) -> Result<()> {
@@ -971,8 +1040,13 @@ impl Context<'_, '_> {
             _ => None,
         };
         let failed = self.failed_value_site;
-        let ty = self.expr(&switch.selector)?;
+        let mut ty = self.expr(&switch.selector)?;
         let erroneous = ty == Type::Null && self.failed_value_site != failed;
+        // En uløst selektortype er meldt; som javacs feiltype dekker switchen alt.
+        let unresolved = !self.resolved_type(&ty)?;
+        if unresolved {
+            ty = Type::Object("java/lang/Object".into());
+        }
         if ty == Type::Void
             || self.classes.source_level < 21
                 && !ty.reference()
@@ -989,10 +1063,16 @@ impl Context<'_, '_> {
             .iter()
             .flat_map(|g| &g.labels)
             .any(|l| matches!(l, CaseLabel::Pattern(..)));
-        let dispatch = if erroneous && !patterns {
+        let mut dispatch = if (erroneous || unresolved) && !patterns {
             self.erroneous_dispatch(switch)?
         } else {
-            self.switch_dispatch(switch, &Expr::Name(selector_name, None), slot, &ty)?
+            self.switch_dispatch(
+                switch,
+                &Expr::Name(selector_name, None),
+                slot,
+                &ty,
+                unresolved,
+            )?
         };
         if !expression {
             self.breaks.push(JumpTarget {
@@ -1000,7 +1080,8 @@ impl Context<'_, '_> {
                 ..self.jump_target()
             });
         }
-        if (expression || dispatch.enhanced) && !dispatch.exhaustive && !dispatch.invalid_labels {
+        dispatch.exhaustive |= unresolved && patterns;
+        if (expression || dispatch.enhanced) && !dispatch.exhaustive {
             self.case_error(
                 switch.offset,
                 BodyError::SwitchFlow(if expression {
@@ -1031,6 +1112,7 @@ impl Context<'_, '_> {
         let mut falls = false;
         let mut previous_nonempty = false;
         let mut mixed = false;
+        let mut structure = vec![];
         for (index, (group, arm)) in switch.groups.iter().zip(dispatch.groups).enumerate() {
             if falls && previous_nonempty && self.pool.emitting {
                 self.classes
@@ -1055,7 +1137,7 @@ impl Context<'_, '_> {
                     BodyError::MethodDeclaration("compiler.err.switch.mixing.case.types".into()),
                 )?;
             }
-            self.check_case_structure(&switch.groups, index, falls)?;
+            structure.extend(Self::check_case_structure(&switch.groups, index, falls));
             let previous = self.locals.len();
             self.enter_case(cases, arm, falls, group.body.is_empty())?;
             if group.arrow {
@@ -1118,6 +1200,19 @@ impl Context<'_, '_> {
                 falls = false;
             }
             merge_state(&mut joined, &self.finals);
+        }
+        // Som javacs Attr: strukturen og dominansen sjekkes etter kroppene.
+        let dominated = dispatch
+            .dominated
+            .iter()
+            .map(|&at| (at, "pattern.dominated"));
+        structure.sort_by_key(|&(pass, ..)| pass);
+        let structure = structure.into_iter().map(|(_, at, key)| (at, key));
+        for (at, key) in structure.chain(dominated) {
+            self.case_error(
+                at,
+                BodyError::MethodDeclaration(format!("compiler.err.{key}")),
+            )?;
         }
         self.close_scoped_locals(cases)?;
         self.truncate_locals(cases);
@@ -1221,4 +1316,25 @@ impl Context<'_, '_> {
             ))
         }
     }
+}
+
+/// Den siste lokale `name` som er deklarert direkte i en case før gruppe `group`.
+fn block_local<'s>(
+    switch: &'s Switch,
+    group: usize,
+    name: &str,
+) -> Option<(&'s LocalDecl, Option<&'s LocatedExpr>)> {
+    switch.groups[..group]
+        .iter()
+        .filter(|g| !g.arrow)
+        .flat_map(|g| &g.body)
+        .flat_map(|statement| match &statement.kind {
+            Stmt::Locals(locals) => locals.iter().collect(),
+            _ => vec![statement],
+        })
+        .filter_map(|statement| match &statement.kind {
+            Stmt::Local(local, init) if local.name == name => Some((local, init.as_ref())),
+            _ => None,
+        })
+        .last()
 }

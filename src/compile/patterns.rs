@@ -303,7 +303,19 @@ impl Context<'_, '_> {
             .ok_or_else(|| format!("{} is not a record", owner.name))?;
         let mut inferred = Type::Object(owner.name.clone());
         for bound in source_bounds(source) {
-            let ty = generics::constructed_type(self.classes, owner, &bound)?;
+            // Typeargumentene til et rått mønster må passe grensene (javacs `infer`).
+            let Ok(ty) = generics::constructed_type(self.classes, owner, &bound) else {
+                if !matches!(declared, Type::Object(_)) {
+                    continue;
+                }
+                self.pattern_error(offset, "compiler.err.pattern.type.cannot.infer".into())?;
+                self.discard(source);
+                self.erroneous_bindings(patterns)?;
+                return Ok(TypedPattern {
+                    ty: Type::Null,
+                    components: None,
+                });
+            };
             if !matches!(ty, Type::Object(_)) {
                 inferred = ty;
                 break;
@@ -475,7 +487,36 @@ impl Context<'_, '_> {
         })
     }
 
-    fn resolved_type(&self, ty: &Type) -> Result<bool> {
+    /// Et typemønster javac gir feiltypen: en primitiv type (`type.found.req`, før Java 23) eller
+    /// en uløst type (alt meldt). Verdien beregnes, men testes ikke.
+    pub(super) fn erroneous_type_pattern(
+        &mut self,
+        value: &Expr,
+        local: &LocalDecl,
+        at: usize,
+    ) -> Result<bool> {
+        let ty = local.ty.as_ref().ok_or("expected a type pattern")?;
+        let primitive = !ty.reference();
+        if !primitive && self.resolved_type(ty)? {
+            return Ok(false);
+        }
+        let source = self.expr(value)?;
+        self.discard(&source);
+        // javac attribuerer bindingen før typen sjekkes.
+        self.check_binding(local)?;
+        if primitive {
+            let name = crate::diagnostics::TypePrinter::new(self.classes).print(ty);
+            self.pattern_error(
+                at,
+                format!(
+                    "compiler.err.type.found.req: {name}, (compiler.misc.type.req.class.array)"
+                ),
+            )?;
+        }
+        Ok(true)
+    }
+
+    pub(super) fn resolved_type(&self, ty: &Type) -> Result<bool> {
         Ok(match ty {
             Type::Array(inner) | Type::Extends(inner) | Type::Super(inner) => {
                 self.resolved_type(inner)?
@@ -494,7 +535,7 @@ impl Context<'_, '_> {
         })
     }
 
-    fn pattern_error(&mut self, offset: usize, error: String) -> Result<()> {
+    pub(super) fn pattern_error(&mut self, offset: usize, error: String) -> Result<()> {
         if self.probing_types {
             return Ok(());
         }

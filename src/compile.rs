@@ -1757,9 +1757,15 @@ impl<'a, 'p> Context<'a, 'p> {
         binding: bool,
     ) -> Result<()> {
         let existing = self.locals.iter().rposition(|(n, _)| n == name);
-        if existing.is_none() && !self.forbidden_locals.contains(name)
-            || existing.is_some_and(|index| self.erroneous_locals.contains(&index))
-        {
+        // Som javacs `duplicateError`: en eksisterende variabel med feiltype gir ingen feil.
+        let erroneous = match existing {
+            Some(index) => {
+                self.erroneous_locals.contains(&index)
+                    || !self.resolved_type(&self.locals[index].1)?
+            }
+            None => false,
+        };
+        if existing.is_none() && !self.forbidden_locals.contains(name) || erroneous {
             return Ok(());
         }
         let Some(offset) = offset else {
@@ -4158,6 +4164,11 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.code.op(0x01, 1);
                 Ok(Type::Null)
             }
+            Expr::Erroneous(offset) => {
+                self.failed_value_site = Some(*offset);
+                self.code.op(0x01, 1);
+                Ok(Type::Null)
+            }
             Expr::New(owner, args, diamond, annotations) => {
                 self.new_object(owner, args, diamond.then_some(&Type::Wildcard), annotations)
             }
@@ -4203,8 +4214,12 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.code.indexed(0xc1, self.pool.class(&name), 0);
                 Ok(Type::Boolean)
             }
-            Expr::Matches(value, Pattern::Bind(local, _), site) => {
+            Expr::Matches(value, Pattern::Bind(local, at), site) => {
                 let ty = local.ty.as_ref().ok_or("expected a type pattern")?;
+                if self.erroneous_type_pattern(value, local, *at)? {
+                    self.code.op(0x03, 1);
+                    return Ok(Type::Boolean);
+                }
                 self.type_test_operand(value, ty, Some(local), *site)?;
                 let class = ty.class_name().ok_or("pattern requires a reference type")?;
                 self.code.indexed(0xc1, self.pool.class(&class), 0);
@@ -5173,8 +5188,18 @@ impl<'a, 'p> Context<'a, 'p> {
         value: &Expr,
         local: &LocalDecl,
         site: TypeTestSite,
+        at: usize,
     ) -> Result<usize> {
         let ty = local.ty.as_ref().ok_or("expected a type pattern")?;
+        if self.erroneous_type_pattern(value, local, at)? {
+            if local.name != "_" {
+                self.code.default_value(ty);
+                self.store_binding(local, ty)?;
+                self.erroneous_locals.insert(self.locals.len() - 1);
+            }
+            self.code.op(0x03, 1);
+            return Ok(self.code.jump(0x99, -1));
+        }
         self.type_test_operand(value, ty, Some(local), site)?;
         let class = ty.class_name().ok_or("pattern requires a reference type")?;
         if local.name == "_" {
@@ -5207,8 +5232,8 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.record_jumps(value, ty.as_ref(), children, *offset, site.value, when_true)?,
                 true,
             ),
-            Expr::Matches(value, Pattern::Bind(local, _), site) if !when_true => {
-                (vec![self.pattern_jump(value, local, *site)?], true)
+            Expr::Matches(value, Pattern::Bind(local, at), site) if !when_true => {
+                (vec![self.pattern_jump(value, local, *site, *at)?], true)
             }
             Expr::Switch(switch) => return self.switch_condition(switch, when_true),
             Expr::Unary(UnaryOp::Not, value, _)
@@ -5332,6 +5357,10 @@ impl<'a, 'p> Context<'a, 'p> {
                     )?],
                     true,
                 )
+            }
+            Expr::Erroneous(offset) => {
+                self.failed_value_site = Some(*offset);
+                (vec![self.rejected_condition_jump(when_true)], true)
             }
             value => {
                 let ty = self.target_expr(value, &Type::Boolean)?;

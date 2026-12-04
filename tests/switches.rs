@@ -200,3 +200,121 @@ fn erroneous_selectors_and_iterables_report_like_javac() {
         );
     }
 }
+
+#[test]
+fn switch_case_label_errors_report_like_javac() {
+    const FLOW: &[&str] = &["-XDshould-stop.at=FLOW"];
+    for body in [
+        "switch (o) { case int i -> {} default -> {} }",
+        "switch (i) { case String s -> {} default -> {} }",
+        "switch (n) { case int j -> {} default -> {} }",
+        "switch (o) { case Undefined u -> {} }",
+        "switch (o) { case default, String s: break; }",
+        "switch (o) { case CharSequence c: break; case String s: break; default: break; }",
+        "switch (o) { case String s: case Integer j: break; case CharSequence c: break; default: break; }",
+        "switch (o) { default: break; case String s: break; }",
+        "switch (i) { case Integer o when o != null, 1: break; default: break; }",
+        "switch (i) { case 1, Integer o when o != null, default: break; }",
+        "switch (i) { case Integer o when o != null, 1, default: break; }",
+        "boolean b = switch (o) { case Long a[] -> true; default -> false; };",
+        "switch (u) { case String s -> {} }",
+    ] {
+        compare_diagnostics(
+            "switch-case-label-errors",
+            &[(
+                "Bad.java",
+                &format!(
+                    "class Bad {{ void t(Object o, Integer i, int n, Undefined u) {{ {body} }} }}"
+                ),
+            )],
+            FLOW,
+        );
+    }
+}
+
+#[test]
+fn switch_block_locals_in_case_labels_report_like_javac() {
+    compare_diagnostics(
+        "switch-block-locals",
+        &[(
+            "L.java",
+            r#"class L {
+                void m(int i) {
+                    switch (i) {
+                        case 0: final int A = 1; int b = 2; break;
+                        case A: break;
+                        case b: break;
+                    }
+                }
+            }"#,
+        )],
+        &[],
+    );
+}
+
+#[test]
+fn erroneous_yield_and_type_arguments_continue_like_javac() {
+    const FLOW: &[&str] = &["-XDshould-stop.at=FLOW"];
+    for source in [
+        "class Y { int m(int i) { return switch (i) { default -> { yield; } }; } }",
+        "class Y { void m(Object o) { record R<T>(T t) {} if (o instanceof R<> r) {} } }",
+    ] {
+        compare_diagnostics("erroneous-yield", &[("Y.java", source)], FLOW);
+    }
+}
+
+#[test]
+fn switch_recovery_and_erroneous_selectors_match_javac() {
+    const FLOW: &[&str] = &["-XDshould-stop.at=FLOW"];
+    for body in [
+        "switch (e) { case X: int Y = 1; break; case Y: break; case Z: break; }",
+        "switch (n) { case 0: final Integer A = 1; break; case A: break; }",
+        "switch (n) { case 0: final long A = 1; break; case A: break; }",
+        "switch (n) { case 0: final var A = 1; final char C = 'c'; break; case A: break; case C: break; }",
+        "int r = switch (o) { case int x -> 1; case String s -> 2; };",
+        "switch (u) { case 1 -> {} }",
+        "int r = switch (u) { case \"a\" -> 1; };",
+        "switch (u) { case null -> {} }",
+        "switch (u) { case FOO -> {} case BAR -> {} }",
+        "switch (u) { case String s -> {} case CharSequence c -> {} }",
+        "switch (u) { case String s -> {} default -> {} }",
+        "switch (o) { case String s: case Integer j, Long l: break; default: break; }",
+        "switch (n) { case Integer j -> {} default -> {} }",
+        "switch (o) { case String _, Object _ when o.hashCode() > 0 && o instanceof String s: System.out.println(s); break; default: break; }",
+    ] {
+        compare_diagnostics(
+            "switch-recovery",
+            &[(
+                "T.java",
+                &format!(
+                    "class T {{ enum E {{ X, Y, Z }} void t(E e, int n, Object o, Undefined u) {{ {body} }} }}"
+                ),
+            )],
+            FLOW,
+        );
+    }
+    for body in [
+        "switch (n) { case 1 2: break; default: break; }",
+        "switch (n) { case 1 outer: for (;;) { break outer; } }",
+        "switch (n) { case 1 int k = n > 0 ? 1 : 2; String s = k; }",
+        "if (switch (n) { default -> { yield; } }) {}",
+        "boolean b = n > 0 && switch (n) { case 1 -> true; default -> { yield; } }; String s = n;",
+    ] {
+        compare_diagnostics(
+            "switch-parse-recovery",
+            &[(
+                "T.java",
+                &format!("class T {{ void t(int n) {{ {body} }} }}"),
+            )],
+            FLOW,
+        );
+    }
+    compare_diagnostics(
+        "body-issue-order",
+        &[(
+            "A.java",
+            "class A { int x = y; int y = 1; }\nclass B { void m() { Missing1 a; Missing2 b; } }",
+        )],
+        FLOW,
+    );
+}

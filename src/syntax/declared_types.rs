@@ -1034,6 +1034,13 @@ impl Parser<'_> {
         positions: &mut Vec<usize>,
     ) -> Result<Vec<Type>> {
         let mut args = vec![];
+        if self.peek() == ">" {
+            // Som javac: `T<>` i en type gir feilen ved `>`, og typen brukes rå videre.
+            self.declaration_errors
+                .push((self.words[self.pos].0, DeclarationError::EmptyTypeArguments));
+            self.pos += 1;
+            return Ok(args);
+        }
         loop {
             let mut annotations = self.type_annotations(TypeTarget::Declared)?;
             let mut offset = self.words[self.pos].0;

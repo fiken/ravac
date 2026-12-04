@@ -299,3 +299,23 @@ fn raw_record_patterns_on_wildcard_selectors_run_like_javac() {
     "#,
     );
 }
+
+#[test]
+fn uninferable_and_primitive_patterns_report_like_javac() {
+    const FLOW: &[&str] = &["-XDshould-stop.at=FLOW"];
+    for body in [
+        "record R<T extends Number>() implements A<T> {} A<String> i = null; if (i instanceof R()) {}",
+        "if (o instanceof int x) {}",
+        "if (o instanceof Undefined x && x.foo()) {} int y = missing;",
+        "switch (o) { case Undefined x when x.ok() -> {} default -> {} }",
+    ] {
+        compare_diagnostics(
+            "uninferable-patterns",
+            &[(
+                "P.java",
+                &format!("class P {{ interface A<T> {{}} void t(Object o) {{ {body} }} }}"),
+            )],
+            FLOW,
+        );
+    }
+}

@@ -1371,6 +1371,8 @@ pub enum Expr {
     Super(Option<(String, usize)>),
     SuperConstructor(Box<Expr>, InvocationArgs),
     Null,
+    /// javacs `JCErroneous` ved posisjonen: parseren har meldt feil; typen er feiltypen.
+    Erroneous(usize),
     New(Type, InvocationArgs, bool, Vec<Annotation>),
     Field(Box<Expr>, String, Option<usize>),
     Call(
@@ -1602,6 +1604,11 @@ fn type_identifier(word: &str, release: u8) -> bool {
         && (word != "var" || release < 10)
         && (word != "record" || release < 16)
         && (release < 17 || !matches!(word, "sealed" | "permits"))
+}
+
+/// Typenavn javac ikke lar en referere til i `release` (`illegal.ref.to.restricted.type`).
+fn restricted_reference(word: &str, release: u8) -> bool {
+    matches!(word, "var" | "yield") && restricted_type(word, release).is_some()
 }
 
 /// Utgaven javac oppgir når `word` er et begrenset typenavn i `release`.
@@ -4788,7 +4795,18 @@ impl<'a> Parser<'a> {
             return Ok(Stmt::Switch(self.switch(false)?));
         }
         if self.take("yield") {
-            let value = self.located_expr()?;
+            let value = if self.peek() == ";" {
+                // Som javac: feilen meldes, og verdien blir et feiluttrykk.
+                let offset = self.words[self.pos].0;
+                self.declaration_errors
+                    .push((offset, DeclarationError::ErroneousExpression));
+                LocatedExpr {
+                    expr: Expr::Erroneous(offset),
+                    offset: Some(offset),
+                }
+            } else {
+                self.located_expr()?
+            };
             self.need(";")?;
             return Ok(Stmt::Yield(value));
         }

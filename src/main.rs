@@ -943,6 +943,7 @@ fn compile_sources(
     )?;
     recoverable &= diagnostics.len() == parser_issues && errors.is_empty();
     let mut import_errors = Vec::new();
+    let mut body_issues = 0..0;
     syntax::imports::check(&source_checks, &classes, draw_diagnostics, |f, p, m| {
         import_errors.push(located(f, p, m))
     })?;
@@ -980,7 +981,9 @@ fn compile_sources(
                 |file, offset, msg| diagnostics.push(located(file, offset, msg)),
             )?;
             let mut annotation_errors = diagnostics.len() - before;
+            let start = diagnostics.len();
             phases(&mut diagnostics, Phase::Body)?;
+            body_issues = start..diagnostics.len();
             let before = diagnostics.len();
             annotation::attribute(
                 &source_checks,
@@ -1119,6 +1122,25 @@ fn compile_sources(
             );
         }
     }
+    // javac melder manglende typer i metodekropper under Attr: de flettes inn i kildeorden
+    // blant feilene til klassen som eier metoden.
+    let in_method = |class: &Class, offset: usize| {
+        class
+            .methods
+            .iter()
+            .filter_map(|m| m.source_span)
+            .any(|span| span.start <= offset && offset < span.end)
+    };
+    let issues: Vec<_> = diagnostics.drain(body_issues.clone()).collect();
+    let (mut pending, kept): (Vec<_>, Vec<_>) =
+        issues.into_iter().partition(|(file, offset, _)| {
+            units
+                .iter()
+                .zip(&origins)
+                .any(|(class, origin)| origin == file && in_method(class, *offset))
+        });
+    // Før indeksene under tas, siden lista krymper.
+    diagnostics.splice(body_issues.start..body_issues.start, kept);
     let has_bound_errors = !bound_errors.is_empty();
     diagnostics.append(&mut bound_errors);
     let body_start = diagnostics.len();
@@ -1171,6 +1193,23 @@ fn compile_sources(
     let mut reported = std::collections::HashSet::new();
     // Som javacs `Log.shouldReport`: én feil per posisjon, slik at følgefeil i samme uttrykk forsvinner.
     let mut reported_positions = parse_positions;
+    let mut flush = |diagnostics: &mut Vec<_>,
+                     reported_positions: &mut std::collections::HashSet<_>,
+                     file: usize,
+                     class: &Class,
+                     before: usize| {
+        let (due, rest): (Vec<_>, Vec<_>) =
+            std::mem::take(&mut pending)
+                .into_iter()
+                .partition(|(f, offset, _)| {
+                    *f == file && *offset < before && in_method(class, *offset)
+                });
+        pending = rest;
+        for entry in due {
+            reported_positions.insert((entry.0, entry.1));
+            diagnostics.push(entry);
+        }
+    };
     let sequence = hosts_first(&units, order.unwrap_or_else(|| (0..units.len()).collect()));
     for i in sequence {
         let class = &units[i];
@@ -1213,6 +1252,17 @@ fn compile_sources(
                 "{basename}:{line}:{column}: {}",
                 error.raw_message(&classes)
             );
+            let attribution = !matches!(error.kind, diagnostics::BodyError::InvalidCapture(..))
+                && !error.requires_flow_analysis();
+            if attribution {
+                flush(
+                    &mut diagnostics,
+                    &mut reported_positions,
+                    file,
+                    class,
+                    error.offset,
+                );
+            }
             if reported_positions.insert((file, error.offset)) {
                 let entry = (file, error.offset, message);
                 if matches!(error.kind, diagnostics::BodyError::InvalidCapture(..)) {
@@ -1224,6 +1274,13 @@ fn compile_sources(
                 }
             }
         }
+        flush(
+            &mut diagnostics,
+            &mut reported_positions,
+            file,
+            class,
+            usize::MAX,
+        );
         if class.enclosing.is_none() {
             if let Some(mut entries) = member_errors.remove(&class.name) {
                 diagnostics.append(&mut entries);
@@ -1251,6 +1308,7 @@ fn compile_sources(
             class_start = diagnostics.len();
         }
     }
+    diagnostics.append(&mut pending);
     if binary.discovering() {
         return Ok(ExitCode::SUCCESS);
     }

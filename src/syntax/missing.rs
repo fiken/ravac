@@ -54,6 +54,8 @@ enum Problem {
     /// Pakkedeklarasjonen; javacs `checkClassPackageClash` melder om pakken eller en ytre
     /// pakke også er en klasse.
     PackageClash(String),
+    /// En klasse som heter et begrenset typenavn (`var`, `yield`); javac gir den feiltypen.
+    RestrictedReference(String),
 }
 
 pub(super) enum Receiver {
@@ -228,6 +230,7 @@ impl EnterIssue {
         matches!(
             self.problem,
             Problem::Missing { .. }
+                | Problem::RestrictedReference(_)
                 | Problem::Inaccessible {
                     unresolved: true,
                     ..
@@ -260,6 +263,14 @@ impl EnterIssue {
         let (absent, location) = match &self.problem {
             Problem::Missing { name, location, .. } => (name, location),
             Problem::Receiver(receiver) => return Ok(receiver.message(classes, raw)),
+            Problem::RestrictedReference(name) if raw => {
+                return Ok(format!(
+                    "compiler.err.illegal.ref.to.restricted.type: {name}"
+                ));
+            }
+            Problem::RestrictedReference(name) => {
+                return Ok(format!("illegal reference to restricted type '{name}'"));
+            }
             Problem::Inaccessible { class, .. } => {
                 return super::imports::access_message(classes, class, raw);
             }
@@ -367,10 +378,8 @@ impl Parser<'_> {
         name: &str,
         dots: &[usize],
     ) -> Result<()> {
-        if !name.contains('/') {
-            return Ok(());
-        }
         let mut candidates = vec![];
+        let mut restricted = None;
         let mut owner: Option<String> = None;
         let mut package = String::new();
         for (i, segment) in name.split('/').enumerate() {
@@ -393,13 +402,22 @@ impl Parser<'_> {
                 package.push_str(segment);
                 continue;
             };
+            let site = match i {
+                0 => start,
+                _ => dots.get(i - 1).copied().unwrap_or(start + 2 * i - 1),
+            };
             if i > 0 && flags & PUBLIC == 0 {
-                let dot = dots.get(i - 1).copied().unwrap_or(start + 2 * i - 1);
-                candidates.push((self.words[dot].0, binary.clone()));
+                candidates.push((self.words[site].0, binary.clone()));
+            }
+            if restricted.is_none() && super::restricted_reference(segment, self.release) {
+                restricted = Some((self.words[site].0, segment.to_owned()));
             }
             owner = Some(binary);
         }
         self.record_access(self.words[start].0, candidates);
+        if let Some((offset, name)) = restricted {
+            self.record_enter_issue(offset, Problem::RestrictedReference(name));
+        }
         Ok(())
     }
 
