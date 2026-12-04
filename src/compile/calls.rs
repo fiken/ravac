@@ -1,6 +1,17 @@
 mod diagnostics;
 use super::*;
 
+#[derive(Clone, Copy)]
+pub(super) enum ConstructorUse {
+    New { diamond: bool },
+    Super,
+}
+
+pub(super) enum RejectedCandidates<'m, 'a> {
+    Overloads(&'m [Candidate<'a>]),
+    Constructors { diamond: bool },
+}
+
 #[derive(Clone)]
 pub(super) struct Candidate<'a> {
     method: &'a Method,
@@ -368,25 +379,40 @@ impl<'a> Context<'a, '_> {
         Ok(vec![])
     }
 
-    pub(super) fn candidates(
-        &self,
+    pub(super) fn constructor_candidates(
+        &mut self,
         owner: &'a Class,
         receiver: Option<&Type>,
-        name: &str,
-        arity: usize,
-    ) -> Result<Vec<Candidate<'a>>> {
-        let mut methods = self.lookup_candidates(owner, receiver, name, arity)?;
+        args: &[Expr],
+        offset: Option<usize>,
+        usage: ConstructorUse,
+    ) -> Result<Option<Vec<Candidate<'a>>>> {
+        let name = "<init>";
+        let arity = args.len();
+        let host = matches!(usage, ConstructorUse::Super).then_some(self.class);
+        let mut methods =
+            self.lookup_class_methods_from(host, owner, receiver, name, Some(arity))?;
         if methods.is_empty() && self.diagnostics.is_some() {
-            methods = self.lookup_class_methods_from(None, owner, receiver, name, None)?;
+            methods = self.lookup_class_methods_from(host, owner, receiver, name, None)?;
         }
         if methods.is_empty() {
+            let diamond = matches!(usage, ConstructorUse::New { diamond: true });
+            if self.report_inapplicable(
+                owner,
+                receiver,
+                RejectedCandidates::Constructors { diamond },
+                args,
+                None,
+                offset,
+            )? {
+                return Ok(None);
+            }
             return Err(format!(
                 "no method '{}.{name}' with {arity} supported parameters",
                 owner.name
             ));
         }
-        if name == "<init>"
-            && owner.signature.as_ref().is_some_and(|s| s.starts_with('<'))
+        if owner.signature.as_ref().is_some_and(|s| s.starts_with('<'))
             && match receiver {
                 None => true,
                 Some(ty) => matches!(
@@ -399,7 +425,7 @@ impl<'a> Context<'a, '_> {
                 method.erase();
             }
         }
-        Ok(methods)
+        Ok(Some(methods))
     }
     pub(super) fn lookup_candidates(
         &self,
@@ -527,10 +553,15 @@ impl<'a> Context<'a, '_> {
                         && let Some(host) = self.protected_host(declaring, method.flags, owner)?
                     {
                         candidate.access_from = host;
-                    } else if !self
-                        .classes
-                        .member_accessible(scope, declaring, method.flags)?
-                    {
+                    } else if !self.classes.member_accessible(
+                        scope,
+                        declaring,
+                        if name == "<init>" && super_host.is_none() {
+                            method.flags & !PROTECTED
+                        } else {
+                            method.flags
+                        },
+                    )? {
                         continue;
                     }
                     if name != "<init>"
@@ -961,7 +992,11 @@ impl<'a> Context<'a, '_> {
                     [] => return Err("no applicable functional parameter".into()),
                     _ => return Err("ambiguous functional argument".into()),
                 };
-                self.checked_expr(arg, param)?;
+                if let Expr::MethodReference(base, name, site) = arg {
+                    self.method_reference(base, name, param, *site, true)?;
+                } else {
+                    self.checked_expr(arg, param)?;
+                }
                 param.clone()
             } else if let Expr::Anonymous(name, arguments) = arg
                 && let class = self.classes.get(name)?
@@ -1177,7 +1212,14 @@ impl<'a> Context<'a, '_> {
         let (actual, code) = match evaluated {
             Ok(values) => values,
             Err(error) => {
-                if self.report_inapplicable(owner, receiver_type, methods, args, None, offset)? {
+                if self.report_inapplicable(
+                    owner,
+                    receiver_type,
+                    RejectedCandidates::Overloads(methods),
+                    args,
+                    None,
+                    offset,
+                )? {
                     return Ok(None);
                 }
                 return Err(error);
@@ -1277,7 +1319,14 @@ impl<'a> Context<'a, '_> {
                 expand,
             }));
         }
-        if self.report_inapplicable(owner, receiver_type, methods, args, Some(&actual), offset)? {
+        if self.report_inapplicable(
+            owner,
+            receiver_type,
+            RejectedCandidates::Overloads(methods),
+            args,
+            Some(&actual),
+            offset,
+        )? {
             return Ok(None);
         }
         if methods.len() == 1 {

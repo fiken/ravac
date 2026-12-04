@@ -2,7 +2,7 @@ use super::*;
 use crate::diagnostics::{TypePrinter, print_types};
 
 struct Argument<'e> {
-    expr: &'e Expr,
+    expr: Option<&'e Expr>,
     ty: Option<Type>,
     display: String,
 }
@@ -35,7 +35,11 @@ impl Context<'_, '_> {
                     let display = TypePrinter::new(self.classes).print(&ty);
                     (Some(ty), display)
                 };
-                Some(Argument { expr, ty, display })
+                Some(Argument {
+                    expr: Some(expr),
+                    ty,
+                    display,
+                })
             })
             .collect()
     }
@@ -60,7 +64,7 @@ impl Context<'_, '_> {
     fn argument_mismatch(&self, arg: &Argument, to: &Type) -> Result<Option<String>> {
         if let Some(from) = &arg.ty {
             let reason = self.conversion_reason(from, to)?;
-            return Ok(if matches!(arg.expr, Expr::Conditional(..)) {
+            return Ok(if matches!(arg.expr, Some(Expr::Conditional(..))) {
                 reason.map(|why| format!("(compiler.misc.incompatible.type.in.conditional: {why})"))
             } else {
                 reason
@@ -83,12 +87,23 @@ impl Context<'_, '_> {
             }
             return Ok(Some(format!("(compiler.misc.not.a.functional.intf: {ty})")));
         };
+        if let Some(Expr::MethodReference(base, name, _)) = arg.expr
+            && name == "<init>"
+            && let Ok((ty, true, _)) = self
+                .type_probe(&mut Pool::default())
+                .reference_receiver(base, Some(&result))
+            && let Ok(owner) = self.object(ty.clone())
+            && owner.flags & (ABSTRACT | ENUM | INTERFACE) == 0
+            && let Some(reason) = self.constructor_reference_error(owner, &ty, &params, base)?
+        {
+            return Ok(Some(reason));
+        }
         if result != Type::Void {
             let from = match arg.expr {
-                Expr::MethodReference(base, name, _) => {
+                Some(Expr::MethodReference(base, name, _)) => {
                     self.reference_return_type(base, name, &params, &result)
                 }
-                Expr::ArrayConstructor(array, _)
+                Some(Expr::ArrayConstructor(array, _))
                     if params.len() == 1 && self.convertible(&params[0], &Type::Int, true)? =>
                 {
                     Some(array.clone())
@@ -101,7 +116,7 @@ impl Context<'_, '_> {
                     .map(|why| format!("(compiler.misc.incompatible.ret.type.in.mref: {why})")));
             }
         }
-        let Expr::Lambda(lambda) = arg.expr else {
+        let Some(Expr::Lambda(lambda)) = arg.expr else {
             return Ok(None);
         };
         if lambda.params.len() != params.len()
@@ -265,15 +280,12 @@ impl<'a> Context<'a, '_> {
         &mut self,
         owner: &'a Class,
         receiver: Option<&Type>,
-        attempted: &[Candidate<'a>],
+        candidates: RejectedCandidates<'_, 'a>,
         args: &[Expr],
         known: Option<&[Type]>,
         offset: Option<usize>,
     ) -> Result<bool> {
         let Some(pos) = offset.filter(|_| self.diagnostics.is_some() && !self.probing_types) else {
-            return Ok(false);
-        };
-        let Some(first) = attempted.first() else {
             return Ok(false);
         };
         let Some(arguments) = self.diagnostic_arguments(args, known) else {
@@ -282,7 +294,7 @@ impl<'a> Context<'a, '_> {
         let mut void_argument = false;
         for argument in &arguments {
             if argument.ty == Some(Type::Void)
-                && let Expr::Call(_, _, _, _, Some(site)) = argument.expr
+                && let Some(Expr::Call(_, _, _, _, Some(site))) = argument.expr
             {
                 self.case_error(
                     site.arguments,
@@ -294,6 +306,54 @@ impl<'a> Context<'a, '_> {
         if void_argument {
             return Ok(true);
         }
+        let Some(message) = self.inapplicable_message(owner, receiver, candidates, &arguments)?
+        else {
+            return Ok(false);
+        };
+        self.case_error(
+            pos,
+            BodyError::Invocation(format!("compiler.err.{message}")),
+        )?;
+        Ok(true)
+    }
+
+    pub(in crate::compile) fn constructor_reference_error(
+        &self,
+        owner: &'a Class,
+        receiver: &Type,
+        params: &[Type],
+        base: &Expr,
+    ) -> Result<Option<String>> {
+        let diamond = !matches!(base, Expr::TypeQualifier(_));
+        let arguments = params
+            .iter()
+            .map(|ty| Argument {
+                expr: None,
+                display: TypePrinter::new(self.classes).print(ty),
+                ty: Some(ty.clone()),
+            })
+            .collect::<Vec<_>>();
+        Ok(self
+            .inapplicable_message(
+                owner,
+                Some(receiver),
+                RejectedCandidates::Constructors { diamond },
+                &arguments,
+            )?
+            .map(|message| {
+                format!(
+                    "(compiler.misc.invalid.mref: kindname.constructor, (compiler.misc.{message}))"
+                )
+            }))
+    }
+
+    fn inapplicable_message(
+        &self,
+        owner: &'a Class,
+        receiver: Option<&Type>,
+        candidates: RejectedCandidates<'_, 'a>,
+        arguments: &[Argument],
+    ) -> Result<Option<String>> {
         let actual = if arguments.is_empty() {
             "compiler.misc.no.args".into()
         } else {
@@ -303,24 +363,32 @@ impl<'a> Context<'a, '_> {
                 .collect::<Vec<_>>()
                 .join(",")
         };
-        let kind = if first.name == "<init>" {
-            "constructor"
-        } else {
-            "method"
+        let (attempted, method_name, imported, diamond) = match candidates {
+            RejectedCandidates::Overloads(methods) => {
+                let Some(first) = methods.first() else {
+                    return Ok(None);
+                };
+                (methods, first.name.as_str(), first.imported, false)
+            }
+            RejectedCandidates::Constructors { diamond } => (&[][..], "<init>", false, diamond),
         };
+        let constructor = method_name == "<init>";
+        let kind = if constructor { "constructor" } else { "method" };
         let qualified = self.classes.qualified_name(&owner.name);
-        let name = if kind == "constructor" {
+        let name = if constructor {
             qualified.rsplit('.').next().unwrap()
         } else {
-            &first.name
+            method_name
         };
-        let alternatives = if first.imported {
-            let mut methods = self.imported_methods(&first.name, None)?;
+        let alternatives = if constructor {
+            self.lookup_class_methods_from(Some(owner), owner, receiver, method_name, None)?
+        } else if imported {
+            let mut methods = self.imported_methods(method_name, None)?;
             methods.reverse();
             methods
         } else {
             let mut methods =
-                self.lookup_class_methods_from(None, owner, receiver, &first.name, None)?;
+                self.lookup_class_methods_from(None, owner, receiver, method_name, None)?;
             for m in attempted {
                 if !methods.iter().any(|d| std::ptr::eq(m.method, d.method)) {
                     methods.push(m.clone());
@@ -329,13 +397,50 @@ impl<'a> Context<'a, '_> {
             methods
         };
         let mut details = Vec::new();
+        let types: Option<Vec<Type>> = arguments.iter().map(|a| a.ty.clone()).collect();
+        let mut last_strict_access = false;
+        let mut deferred_access = false;
         for declaration in &alternatives {
-            let m = attempted
+            let selected = attempted
                 .iter()
-                .find(|m| std::ptr::eq(m.method, declaration.method))
-                .unwrap_or(declaration);
-            let Some(reason) = self.applicability_reason(m, &arguments)? else {
-                return Ok(false);
+                .find(|m| std::ptr::eq(m.method, declaration.method));
+            let mut inferred;
+            let m = if let Some(m) = selected {
+                m
+            } else if constructor
+                && declaration.generic()
+                && let Some(types) = &types
+                && let Some(call) = generics::from_arguments(
+                    self.classes,
+                    owner,
+                    receiver,
+                    declaration,
+                    types,
+                    CallContext::Infer,
+                )
+            {
+                inferred = declaration.clone();
+                inferred.params = call.params;
+                &inferred
+            } else {
+                declaration
+            };
+            let (strict, fixed) = if let Some(ts) = types
+                .as_deref()
+                .filter(|ts| constructor && ts.len() == m.params.len())
+            {
+                let strict = self.compatible(ts, &m.params, false)?;
+                (
+                    strict,
+                    strict || m.flags & VARARGS != 0 && self.compatible(ts, &m.params, true)?,
+                )
+            } else {
+                (false, false)
+            };
+            let reason = if fixed {
+                None
+            } else {
+                self.applicability_reason(m, arguments)?
             };
             let declared = if declaration.generic() && !declaration.raw_receiver {
                 declaration
@@ -347,6 +452,56 @@ impl<'a> Context<'a, '_> {
                 None
             };
             let params = declared.as_deref().unwrap_or(&declaration.params);
+            let declaring = self.classes.qualified_name(&m.owner.name);
+            let symbol = crate::diagnostics::instantiated_method_symbol(
+                self.classes,
+                m,
+                if constructor { &declaring } else { name },
+                params,
+            );
+            let access = reason.is_none()
+                && constructor
+                && selected.is_none()
+                && !self
+                    .classes
+                    .member_accessible(self.class, m.owner, m.flags & !PROTECTED)?;
+            let reason = if access {
+                let mut access_symbol =
+                    crate::diagnostics::method_symbol(self.classes, m, &declaring);
+                if diamond
+                    && let Some(signature) = owner.signature.as_deref()
+                    && let Some((vars, _)) = crate::signature::formals(signature)
+                {
+                    let vars = vars
+                        .iter()
+                        .map(|(name, _)| *name)
+                        .collect::<Vec<_>>()
+                        .join(",");
+                    access_symbol = if let Some(method_vars) = access_symbol.strip_prefix('<') {
+                        format!("<{vars},{method_vars}")
+                    } else {
+                        format!("<{vars}>{access_symbol}")
+                    };
+                }
+                let message = if m.flags & (PRIVATE | PROTECTED) == 0 {
+                    format!("not.def.public.cant.access: {access_symbol}, {declaring}")
+                } else {
+                    let modifier = if m.flags & PRIVATE != 0 {
+                        "private"
+                    } else {
+                        "protected"
+                    };
+                    format!("report.access: {access_symbol}, {modifier}, {declaring}")
+                };
+                if alternatives.len() == 1 {
+                    return Ok(Some(message));
+                }
+                format!("(compiler.misc.{message})")
+            } else if let Some(reason) = reason {
+                reason
+            } else {
+                return Ok(None);
+            };
             if alternatives.len() == 1 {
                 let formal = if params.is_empty() {
                     "compiler.misc.no.args".into()
@@ -355,23 +510,25 @@ impl<'a> Context<'a, '_> {
                 };
                 let declaring = TypePrinter::new(self.classes).print(&m.owner.declaration_type());
                 let owner_kind = m.owner.diagnostic_kind();
-                self.case_error(pos, BodyError::Invocation(format!(
-                    "compiler.err.cant.apply.symbol: kindname.{kind}, {name}, {formal}, {actual}, kindname.{owner_kind}, {declaring}, {reason}"
-                )))?;
-                return Ok(true);
+                return Ok(Some(format!(
+                    "cant.apply.symbol: kindname.{kind}, {name}, {formal}, {actual}, kindname.{owner_kind}, {declaring}, {reason}"
+                )));
             }
-            let symbol =
-                crate::diagnostics::instantiated_method_symbol(self.classes, m, name, params);
-            let declaring = self.classes.qualified_name(&m.owner.name);
+            deferred_access = access && strict && !last_strict_access;
+            last_strict_access = access && strict;
             details.push(format!("(compiler.misc.inapplicable.method: kindname.{kind}, {declaring}, {symbol}, {reason})"));
         }
-        self.case_error(
-            pos,
-            BodyError::Invocation(format!(
-                "compiler.err.cant.apply.symbols: kindname.{kind}, {name}, {actual},{{{}}}",
-                details.join(",")
-            )),
-        )?;
-        Ok(true)
+        if details.is_empty() {
+            return Ok(None);
+        }
+        // javac visits declarations in reverse and defers a lone access error until the next candidate.
+        if deferred_access && details.len() >= 2 {
+            let n = details.len();
+            details.swap(n - 1, n - 2);
+        }
+        Ok(Some(format!(
+            "cant.apply.symbols: kindname.{kind}, {name}, {actual},{{{}}}",
+            details.join(",")
+        )))
     }
 }

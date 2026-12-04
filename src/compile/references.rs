@@ -937,7 +937,7 @@ impl<'a> Context<'a, '_> {
         Ok(self.synthetic_member(adapter, code))
     }
 
-    fn reference_receiver(
+    pub(super) fn reference_receiver(
         &mut self,
         base: &Expr,
         constructor_target: Option<&Type>,
@@ -1011,13 +1011,39 @@ impl<'a> Context<'a, '_> {
         name: &str,
         target: &Type,
         offset: usize,
+        argument: bool,
     ) -> Result<()> {
         let (sam, params, result) = self.functional_signature(target)?;
         let (owner_type, qualified, super_target) =
             self.reference_receiver(base, (name == "<init>").then_some(&result))?;
         let receiver = self.object(owner_type.clone())?;
         let (mut method, expand) =
-            self.referenced_method(base, &owner_type, name, &params, qualified, super_target)?;
+            match self.referenced_method(base, &owner_type, name, &params, qualified, super_target)
+            {
+                Ok(found) => found,
+                Err(_)
+                    if !argument
+                        && name == "<init>"
+                        && qualified
+                        && receiver.flags & (ABSTRACT | ENUM | INTERFACE) == 0
+                        && self.diagnostics.is_some()
+                        && !self.probing_types
+                        && let Some(reason) = self.constructor_reference_error(
+                            receiver,
+                            &owner_type,
+                            &params,
+                            base,
+                        )? =>
+                {
+                    self.case_error(
+                        offset,
+                        BodyError::Invocation(format!("compiler.err.prob.found.req: {reason}")),
+                    )?;
+                    self.code.op(0x01, 1);
+                    return Ok(());
+                }
+                Err(err) => return Err(err),
+            };
         if self.pool.emitting {
             crate::lint::deprecation::method(
                 self.classes,

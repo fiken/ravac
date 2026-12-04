@@ -1069,8 +1069,16 @@ impl<'a, 'p> Context<'a, 'p> {
                         } else {
                             None
                         };
-                        let mut candidates =
-                            self.candidates(owner, Some(&receiver), "<init>", args.len())?;
+                        let Some(mut candidates) = self.constructor_candidates(
+                            owner,
+                            Some(&receiver),
+                            args,
+                            access_site,
+                            calls::ConstructorUse::Super,
+                        )?
+                        else {
+                            return Ok(None);
+                        };
                         let saved;
                         let mut source_types = Vec::new();
                         let args = if args.iter().any(Expr::branches) {
@@ -1347,7 +1355,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.array_constructor(array, ty).map(|_| ty.clone())
             }
             Expr::MethodReference(base, name, offset) => self
-                .method_reference(base, name, ty, *offset)
+                .method_reference(base, name, ty, *offset, false)
                 .map(|_| ty.clone()),
             Expr::Anonymous(name, args) => self.new_anonymous(name, args, Some(ty)),
             Expr::Call(receiver, name, args, types, offset) => self.target_call(
@@ -1820,7 +1828,14 @@ impl<'a, 'p> Context<'a, 'p> {
                     })
             });
             if fails
-                && self.report_inapplicable(owner, receiver_type, candidates, args, None, offset)?
+                && self.report_inapplicable(
+                    owner,
+                    receiver_type,
+                    calls::RejectedCandidates::Overloads(candidates),
+                    args,
+                    None,
+                    offset,
+                )?
             {
                 return Ok(None);
             }
@@ -2634,7 +2649,19 @@ impl<'a, 'p> Context<'a, 'p> {
             Some(_) => Some(&Type::Wildcard),
             None => None,
         };
-        let mut candidates = self.candidates(owner, receiver, "<init>", args.values.len())?;
+        let Some(mut candidates) = self.constructor_candidates(
+            owner,
+            receiver,
+            &args.values,
+            Some(args.offset),
+            calls::ConstructorUse::New {
+                diamond: args.diamond.is_some(),
+            },
+        )?
+        else {
+            self.code.op(0x01, 1);
+            return Ok(inferred.unwrap_or_else(|| Type::Object(name.into())));
+        };
         let Some((method, actual)) = self.allocation_arguments(
             &owner.name,
             owner,
@@ -2644,7 +2671,7 @@ impl<'a, 'p> Context<'a, 'p> {
             outer_slot,
         )?
         else {
-            return Ok(Type::Object(name.into()));
+            return Ok(inferred.unwrap_or_else(|| Type::Object(name.into())));
         };
         let (desc, slots) = self.constructor_call(owner, method)?;
         let index = self.pool.method(&owner.name, "<init>", &desc);

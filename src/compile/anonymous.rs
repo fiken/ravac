@@ -133,8 +133,17 @@ impl<'a> Context<'a, '_> {
                 .or(anon.diamond.then_some(&Type::Wildcard));
             let mut lookup = Context::new(class, self.classes, self.method, self.pool);
             lookup.diagnostics = self.diagnostics.as_deref_mut();
-            let mut candidates =
-                lookup.candidates(parent, receiver, "<init>", args.values.len())?;
+            let Some(mut candidates) = lookup.constructor_candidates(
+                parent,
+                receiver,
+                &args.values,
+                Some(args.offset),
+                calls::ConstructorUse::Super,
+            )?
+            else {
+                self.code.op(0x01, 1);
+                return Ok(Type::Object(binary.into()));
+            };
             let Some((method, actual)) =
                 self.allocation_arguments(binary, parent, receiver, &mut candidates, args, None)?
             else {

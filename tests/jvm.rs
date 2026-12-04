@@ -12922,10 +12922,13 @@ class Calls {
         accept(this::testVoid);
         value(true ? 1 : 2);
         receiver.missing(2L);
+        Hidden<String> h = new Hidden<>("arg");
+        java.util.function.Function<String, Hidden<String>> f = Hidden::new;
         testVoid();
     }
     void testVoid() {}
-}"#,
+}
+class Hidden<T> { private <X> Hidden(X x) {} }"#,
     )
     .unwrap();
     let mut results = Vec::new();
@@ -12946,6 +12949,96 @@ class Calls {
         assert!(fs::read_dir(out).unwrap().next().is_none());
         results.push(String::from_utf8(run.stderr).unwrap());
     }
-    assert!(results[0].ends_with("7 errors\n"));
+    assert!(results[0].ends_with("9 errors\n"));
     assert_eq!(results[0], results[1]);
+}
+
+#[test]
+fn protected_constructor_calls_and_references_respect_package_access() {
+    let w = Workspace::new("protected-constructors");
+    fs::write(
+        w.0.join("Base.java"),
+        r#"package lib;
+public class Base {
+    public final int choice;
+    protected Base() { choice = 1; }
+    public Base(Object arg) { choice = 2; }
+    protected Base(String arg) { choice = 3; }
+}"#,
+    )
+    .unwrap();
+    fs::write(
+        w.0.join("Main.java"),
+        r#"package demo;
+import java.util.function.Function;
+import lib.Base;
+class Main extends Base {
+    Main() { super("arg"); }
+    public static void main(String[] args) {
+        Function<String,Base> make = Base::new;
+        System.out.println(new Main().choice + ":" + new Base("arg").choice
+            + ":" + make.apply("arg").choice + ":" + new Base() {}.choice);
+    }
+}"#,
+    )
+    .unwrap();
+    fs::write(
+        w.0.join("Bad.java"),
+        r#"package demo;
+import java.util.function.Supplier;
+import lib.Base;
+class Bad extends Base {
+    void take(Supplier<Base> f) {}
+    void test() {
+        Base x = new Base();
+        Supplier<Base> y = Base::new;
+        take(Base::new);
+    }
+}"#,
+    )
+    .unwrap();
+    let lib = w.0.join("lib-classes");
+    fs::create_dir(&lib).unwrap();
+    success(
+        jdk("javac")
+            .current_dir(&w.0)
+            .arg("-d")
+            .arg(&lib)
+            .arg("Base.java"),
+    );
+    for binary in [false, true] {
+        let mut diagnostics = Vec::new();
+        for (label, mut compiler) in [
+            ("javac", jdk("javac")),
+            ("ravac", Command::new(env!("CARGO_BIN_EXE_ravac"))),
+        ] {
+            let out = w.0.join(format!("{label}-{binary}"));
+            fs::create_dir(&out).unwrap();
+            compiler
+                .current_dir(&w.0)
+                .args(["-XDrawDiagnostics", "-d"])
+                .arg(&out);
+            if binary {
+                compiler.arg("-classpath").arg(&lib);
+            } else {
+                compiler.arg("Base.java");
+            }
+            compiler.arg("Main.java");
+            success(&mut compiler);
+            let cp = env::join_paths([&out, &lib]).unwrap();
+            let run = success(
+                jdk("java")
+                    .args(["-Xverify:all", "-cp"])
+                    .arg(cp)
+                    .arg("demo.Main"),
+            );
+            assert_eq!(run.stdout, b"3:2:2:1\n");
+            let bad = compiler.arg("Bad.java").output().unwrap();
+            assert_eq!(bad.status.code(), Some(1));
+            assert!(!out.join("demo/Bad.class").exists());
+            diagnostics.push(String::from_utf8(bad.stderr).unwrap());
+        }
+        assert!(diagnostics[0].ends_with("3 errors\n"));
+        assert_eq!(diagnostics[0], diagnostics[1]);
+    }
 }
