@@ -788,6 +788,7 @@ impl InitializerReference {
 }
 
 pub enum BodyError {
+    BadSource(String),
     MissingReturn,
     InitializerCompletion,
     UnreachableStatement,
@@ -861,6 +862,7 @@ impl BodyError {
                     _ => unreachable!(),
                 }
             }
+            Self::BadSource(binary) => classes.bad_sources[binary].message(binary, false),
             Self::NullDereference => "<nulltype> cannot be dereferenced".into(),
             Self::VoidNotAllowed => "'void' type not allowed here".into(),
             Self::BeforeConstructor(name) => {
@@ -906,6 +908,9 @@ impl BodyError {
             _ => {}
         });
         let (from, to) = match self {
+            BodyError::BadSource(binary) => {
+                return classes.bad_sources[binary].message(binary, true);
+            }
             BodyError::InvalidCapture(kind, name) => return kind.message(name, true),
             BodyError::SwitchFlow(code) => return (*code).into(),
             BodyError::InitializerCompletion => {

@@ -708,6 +708,11 @@ fn compile_sources(
         .flatten()
         .map(|d| (d.name.as_str(), d))
         .collect();
+    libraries.check_requested_sources(|name| {
+        flags
+            .get(name)
+            .is_some_and(|d| d.owner.is_none() && d.flags & syntax::SYNTHETIC == 0)
+    });
     let mut duplicate_names = flags.len() != declarations.iter().map(Vec::len).sum::<usize>();
     let initial_lint = (lint.preview.clone(), lint.warning_count);
     let type_flags = |classes: &classpath::Classes, name: &str| {
@@ -727,6 +732,7 @@ fn compile_sources(
         }
     };
     let direct = syntax::Lookup {
+        bad_sources: &libraries.bad_sources,
         print_type: &|t| diagnostics::TypePrinter::new(&libraries).print(t),
         parameters: &|_| Ok(syntax::ClassParameters::None),
         check_package: &|p| libraries.check_package(p),
@@ -746,6 +752,7 @@ fn compile_sources(
     // Som javacs TypeEnter: en supertype kan være en medlemstype som en omsluttende klasse arver.
     for _ in 0..3 {
         let inherited = syntax::Lookup {
+            bad_sources: &libraries.bad_sources,
             print_type: &|t| diagnostics::TypePrinter::new(&libraries).print(t),
             parameters: &|_| Ok(syntax::ClassParameters::None),
             check_package: &|p| libraries.check_package(p),
@@ -763,6 +770,7 @@ fn compile_sources(
         }
     }
     let lookup = syntax::Lookup {
+        bad_sources: &libraries.bad_sources,
         print_type: &|t| diagnostics::TypePrinter::new(&libraries).print(t),
         parameters: &|n| libraries.class_parameters(n),
         check_package: &|p| libraries.check_package(p),
@@ -1249,8 +1257,9 @@ fn compile_sources(
             let phases = |diagnostics: &mut Vec<_>, phase| -> Result<()> {
                 for (file, checks) in source_checks.iter().enumerate() {
                     for issue in syntax::missing::in_order(&checks.enter_issues, phase) {
-                        let message = issue.message(&classes, draw_diagnostics)?;
-                        diagnostics.push(located(file, issue.offset, message));
+                        if let Some(message) = issue.diagnostic(&classes, draw_diagnostics)? {
+                            diagnostics.push(located(file, issue.offset, message));
+                        }
                     }
                 }
                 Ok(())
@@ -1578,6 +1587,11 @@ fn compile_sources(
             }
         }
         for error in mismatches {
+            if let diagnostics::BodyError::BadSource(name) = &error.kind
+                && !classes.bad_sources[name].report()
+            {
+                continue;
+            }
             sort_class_diagnostics |=
                 matches!(error.kind, diagnostics::BodyError::InitializerReference(_));
             let (_, _, message) = located(file, error.offset, error.raw_message(&classes));

@@ -985,7 +985,7 @@ enum FieldRef<'a> {
 enum Qualifier<'a> {
     Class(&'a Class),
     Value,
-    Missing(usize, String),
+    Missing(Box<BodyDiagnostic>),
 }
 
 enum Member<'a> {
@@ -2276,13 +2276,33 @@ impl<'a, 'p> Context<'a, 'p> {
                 }
                 prefix = parent;
             }
+            let package = self.class.name.rsplit_once('/').map_or("", |p| p.0);
+            if let Some((binary, segment, _)) =
+                self.class
+                    .imports
+                    .bad_source(&self.classes.bad_sources, package, &path, false)
+            {
+                let mut site = base;
+                for _ in segment..path.bytes().filter(|b| *b == b'/').count() {
+                    if let Expr::Field(parent, ..) = site {
+                        site = parent;
+                    }
+                }
+                return Ok(Qualifier::Missing(Box::new(BodyDiagnostic {
+                    offset: site.member_offset().unwrap_or(offset),
+                    kind: BodyError::BadSource(binary.into()),
+                })));
+            }
             let message = match path.rsplit_once('/') {
                 Some((package, name)) => {
                     crate::syntax::missing::package_message(self.classes, package, name, true)?
                 }
                 None => self.missing_variable(first, self.class, None, None, true),
             };
-            return Ok(Qualifier::Missing(offset, message));
+            return Ok(Qualifier::Missing(Box::new(BodyDiagnostic {
+                offset,
+                kind: BodyError::Invocation(message),
+            })));
         }
         Ok(Qualifier::Value)
     }
@@ -2415,8 +2435,8 @@ impl<'a, 'p> Context<'a, 'p> {
                 }
             },
             Some(base) => match self.qualifier(base, true)? {
-                Qualifier::Missing(offset, message) => {
-                    self.case_error(offset, BodyError::Invocation(message))?;
+                Qualifier::Missing(error) => {
+                    self.case_error(error.offset, error.kind)?;
                     return Ok(Member::Missing);
                 }
                 Qualifier::Class(owner) => (owner, true, false),
@@ -3092,14 +3112,8 @@ impl<'a, 'p> Context<'a, 'p> {
             }
             Some(expr) => match self.qualifier(expr, true)? {
                 Qualifier::Class(owner) => (owner, Some(false)),
-                Qualifier::Missing(offset, message) => {
-                    self.unresolved_call_receiver(
-                        BodyDiagnostic {
-                            offset,
-                            kind: BodyError::Invocation(message),
-                        },
-                        args,
-                    )?;
+                Qualifier::Missing(error) => {
+                    self.unresolved_call_receiver(*error, args)?;
                     return Ok(self.failed_call_value(context, &Type::Null, site, None));
                 }
                 Qualifier::Value => {

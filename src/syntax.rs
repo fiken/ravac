@@ -773,6 +773,7 @@ pub enum ClassParameters {
 }
 
 pub struct Lookup<'a> {
+    pub bad_sources: &'a HashMap<String, crate::classpath::BadSource>,
     pub print_type: &'a dyn Fn(&Type) -> String,
     pub parameters: &'a dyn Fn(&str) -> Result<ClassParameters>,
     pub import_root: &'a dyn Fn(&str) -> Result<bool>,

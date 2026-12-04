@@ -217,8 +217,11 @@ impl<'u, 'c, 'e> Attribution<'u, 'c, 'e> {
         // Navneoppslaget feiler ved navnets første del eller ved et punktum i det.
         let name = site.offset..=site.name_offset;
         for issue in self.issues {
-            if issue.phase == Phase::Annotation && name.contains(&issue.offset) {
-                (self.emit)(issue.offset, issue.message(self.classes, self.raw)?);
+            if issue.phase == Phase::Annotation
+                && name.contains(&issue.offset)
+                && let Some(message) = issue.diagnostic(self.classes, self.raw)?
+            {
+                (self.emit)(issue.offset, message);
             }
         }
         let class = match expected {

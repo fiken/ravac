@@ -298,11 +298,9 @@ impl<'a> Compilation<'a> {
                     if !seen[0].insert(issue.offset) {
                         continue;
                     }
-                    errors.push(self.unit.located(
-                        issue.offset,
-                        &issue.message(classes, raw)?,
-                        raw,
-                    ));
+                    if let Some(message) = issue.diagnostic(classes, raw)? {
+                        errors.push(self.unit.located(issue.offset, &message, raw));
+                    }
                 }
                 let checks = std::slice::from_ref(&annotation.checks);
                 let hosts = std::slice::from_ref(&annotation.host);

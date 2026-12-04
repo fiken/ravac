@@ -7,6 +7,7 @@ mod source_path;
 use archive::Archive;
 pub(crate) use modules::{ModuleOptions, SystemModules};
 use releases::Signatures;
+pub(crate) use source_path::BadSource;
 use source_path::SourcePath;
 use std::borrow::Cow;
 use std::cell::{OnceCell, RefCell};
@@ -577,6 +578,7 @@ pub struct Classes<'a> {
     pub qualified_parents: Option<RefCell<HashMap<String, Type>>>,
     pub simple_names: Option<Box<RefCell<crate::diagnostics::names::SimpleNames>>>,
     pub diagnostic_sources: HashMap<&'a str, &'a crate::syntax::unicode::Translated>,
+    pub bad_sources: HashMap<String, BadSource>,
     pub recover_missing: bool,
     pub entered_with_errors: bool,
     pub reported_pattern_features: std::cell::Cell<u8>,
@@ -625,6 +627,7 @@ impl<'a> Classes<'a> {
             qualified_parents: None,
             simple_names: None,
             diagnostic_sources: Default::default(),
+            bad_sources: Default::default(),
             recover_missing: false,
             entered_with_errors: false,
             reported_pattern_features: Default::default(),
@@ -813,6 +816,11 @@ impl<'a> Classes<'a> {
         self.resolve_type_with(imports, package, name, &|p| self.check_package(p))
     }
 
+    pub fn check_requested_sources(&mut self, declared: impl Fn(&str) -> bool) {
+        let path = self.libraries.path.borrow();
+        self.bad_sources = path.sources.missing_declarations(&path.entries, declared);
+    }
+
     pub fn resolve_type_with(
         &self,
         imports: &Imports,
@@ -824,6 +832,7 @@ impl<'a> Classes<'a> {
             package,
             name,
             &Lookup {
+                bad_sources: &self.bad_sources,
                 print_type: &|t| crate::diagnostics::TypePrinter::new(self).print(t),
                 parameters: &|n| self.class_parameters(n),
                 check_package,

@@ -6,6 +6,10 @@ pub(super) enum Location {
     Enclosing(Option<Type>),
     /// En typevariabel i en omsluttende klasse, skjult av en statisk kontekst.
     StaticVariable,
+    BadSource {
+        binary: String,
+        repeat: Option<Box<Location>>,
+    },
     Record(String),
     Class(String),
     Package(String),
@@ -271,31 +275,56 @@ impl EnterIssue {
         self.class = class;
     }
 
-    pub fn message(&self, classes: &Classes, raw: bool) -> Result<String> {
-        let (absent, location) = match &self.problem {
+    pub fn diagnostic(&self, classes: &Classes, raw: bool) -> Result<Option<String>> {
+        let (name, location) = match &self.problem {
+            Problem::Missing {
+                name,
+                location: Location::BadSource { binary, repeat },
+                ..
+            } => {
+                let file = &classes.bad_sources[binary];
+                if file.report() {
+                    return Ok(Some(file.message(binary, raw)));
+                }
+                let Some(location) = repeat else {
+                    return Ok(None);
+                };
+                (name, location.as_ref())
+            }
             Problem::Missing { name, location, .. } => (name, location),
-            Problem::Receiver(receiver) => return Ok(receiver.message(classes, raw)),
+            Problem::Receiver(receiver) => return Ok(Some(receiver.message(classes, raw))),
             Problem::RestrictedReference(name) if raw => {
-                return Ok(format!(
+                return Ok(Some(format!(
                     "compiler.err.illegal.ref.to.restricted.type: {name}"
-                ));
+                )));
             }
             Problem::RestrictedReference(name) => {
-                return Ok(format!("illegal reference to restricted type '{name}'"));
+                return Ok(Some(format!(
+                    "illegal reference to restricted type '{name}'"
+                )));
             }
             Problem::Inaccessible { class, .. } => {
-                return super::imports::access_message(classes, class, raw);
+                return super::imports::access_message(classes, class, raw).map(Some);
             }
             Problem::PackageClash(package) => {
                 let name = package.replace('/', ".");
-                return Ok(if raw {
+                return Ok(Some(if raw {
                     format!("compiler.err.pkg.clashes.with.class.of.same.name: {name}")
                 } else {
                     format!("package {name} clashes with class of same name")
-                });
+                }));
             }
             Problem::Access { .. } => unreachable!("tilgang avgjøres i resolve_access"),
         };
+        Self::missing_message(name, location, classes, raw).map(Some)
+    }
+
+    fn missing_message(
+        absent: &str,
+        location: &Location,
+        classes: &Classes,
+        raw: bool,
+    ) -> Result<String> {
         let (kind, owner) = match location {
             Location::Package(package) => return package_message(classes, package, absent, raw),
             Location::StaticVariable if raw => {
@@ -360,6 +389,48 @@ impl EnterIssue {
             }
             (false, None) => crate::diagnostics::missing_symbol("class", absent, None),
         })
+    }
+}
+
+impl Imports {
+    pub(crate) fn bad_source<'a>(
+        &self,
+        files: &'a HashMap<String, crate::classpath::BadSource>,
+        package: &str,
+        name: &str,
+        import: bool,
+    ) -> Option<(&'a str, usize, bool)> {
+        if files.is_empty() {
+            return None;
+        }
+        let first = name.split('/').next()?;
+        if !import {
+            for prefix in
+                std::iter::once(package).chain(self.file.packages.iter().map(String::as_str))
+            {
+                let binary = if prefix.is_empty() {
+                    first.into()
+                } else {
+                    format!("{prefix}/{first}")
+                };
+                if let Some((key, _)) = files.get_key_value(&binary) {
+                    return Some((key, 0, prefix != package));
+                }
+            }
+        }
+        for (segment, end) in name
+            .match_indices('/')
+            .map(|(i, _)| i)
+            .chain([name.len()])
+            .enumerate()
+        {
+            if segment > 0
+                && let Some((key, _)) = files.get_key_value(&name[..end])
+            {
+                return Some((key, segment, false));
+            }
+        }
+        None
     }
 }
 
@@ -507,6 +578,27 @@ impl Parser<'_> {
                     }
                 }
             }
+        }
+        if matches!(location, Location::Package(_) | Location::Enclosing(_))
+            && let Some((binary, segment, wildcard)) = self.imports.bad_source(
+                self.lookup.bad_sources,
+                self.package.trim_end_matches('/'),
+                name,
+                import,
+            )
+        {
+            let site = if segment == 0 {
+                start
+            } else {
+                dots.get(segment - 1)
+                    .copied()
+                    .unwrap_or(start + 2 * segment - 1)
+            };
+            offset = self.words[site].0;
+            location = Location::BadSource {
+                binary: binary.into(),
+                repeat: wildcard.then(|| Box::new(location)),
+            };
         }
         let context = if matches!(location, Location::Enclosing(_)) {
             self.imports.lexical_owners.clone()
