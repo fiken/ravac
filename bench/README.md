@@ -63,7 +63,9 @@ Adapteren sender jtregs kildefiler, søkestier og kompilatorflagg til ravac. Den
 
 Resultatmappen inneholder `report/html/report.html`, `report/text/summary.txt`, en `.jtr` per test i `work/`, adapterens kallogg `calls.jsonl` og `summary.json`. Feltet `with_ravac_call` teller tester med minst ett registrert ravac-kall per utfall. Jtreg returnerer en feilkode når testsuiten har avvik. Bruk `--run-ignored` for å kjøre tester merket `@ignore`.
 
-Med ravac `9ae858b` bestod 2 928 av 3 756 tester fra OpenJDK 21 GA, åtte flere enn sist. Alle tidligere beståtte tester bestod igjen. 710 fikk `Failed` og 118 fikk `Error`. Av 3 732 tester med registrert ravac-kall bestod 2 913. Ni tester merket `@ignore` inngår i `Error`. Kjørt separat bestod én og åtte feilet. [Maskinlesbart resultat](openjdk-21-javac.json)
+Med ravac `a073aeb` bestod 3 011 av 3 756 tester fra OpenJDK 21 GA, 83 flere enn sist. Alle tidligere beståtte tester bestod igjen. 716 fikk `Failed` og 29 fikk `Error`. Av 3 732 tester med registrert ravac-kall bestod 2 996. Ni tester merket `@ignore` inngår i `Error`. [Maskinlesbart resultat](openjdk-21-javac.json)
+
+Med ravac `9ae858b` bestod 2 928 av 3 756 tester fra OpenJDK 21 GA, åtte flere enn sist. Alle tidligere beståtte tester bestod igjen. 710 fikk `Failed` og 118 fikk `Error`. Av 3 732 tester med registrert ravac-kall bestod 2 913. Ni tester merket `@ignore` inngår i `Error`. Kjørt separat bestod én og åtte feilet.
 
 Alle 43 tester i `TryWithResources` bestod. Ravac rapporterer hvor oppslaget feiler når et navn før et felt- eller metodekall mangler. Åtte referansetester fikk riktig diagnostikk, blant annet for ressurser utenfor gyldig virkeområde, statiske importer og switch-uttrykk. I 66 ekstra sammenligninger med javac 21 (standardinnstillinger og `--release 17`) var avslutningskode og rådiagnostikk identiske. Et ukjent navn som operand i addisjon kan fortsatt gi en følgefeil.
 
