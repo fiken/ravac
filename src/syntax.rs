@@ -229,6 +229,13 @@ impl Type {
             _ => true,
         }
     }
+    pub fn capture_upper_bound(&self) -> &Self {
+        match self {
+            Self::Capture(c) => c.upper.capture_upper_bound(),
+            t => t,
+        }
+    }
+
     pub fn read_type(self) -> Self {
         match self {
             Self::Extends(bound) => *bound,
@@ -6125,7 +6132,11 @@ impl<'a> Parser<'a> {
             if !self.take(".") {
                 break;
             }
-            let base_site = *offset;
+            let base_site = if self.last_group == Some((start, self.pos - 1)) {
+                start
+            } else {
+                *offset
+            };
             *offset = self.words[self.pos - 1].0;
             if self.take("super") {
                 let mut args = self.args(self.words[self.pos].0)?;

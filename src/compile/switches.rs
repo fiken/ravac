@@ -5,6 +5,7 @@ use crate::constant::Constant;
 #[derive(Clone)]
 pub(super) enum YieldContext {
     Standalone,
+    AnonymousQualifier,
     Assignment(Type),
     Argument(Type),
     ReturnEvidence,
@@ -983,6 +984,7 @@ impl Context<'_, '_> {
             }
             YieldContext::ReturnEvidence => self.probe_return(expr)?,
             YieldContext::Standalone => self.expr(expr)?,
+            YieldContext::AnonymousQualifier => self.anonymous_qualifier(expr)?,
             YieldContext::Condition(_) => unreachable!(),
         };
         if ty == Type::Void {
@@ -1210,6 +1212,7 @@ impl Context<'_, '_> {
         let result = match &context {
             Some(
                 context @ (YieldContext::Standalone
+                | YieldContext::AnonymousQualifier
                 | YieldContext::Assignment(_)
                 | YieldContext::Argument(_)),
             ) if !self.probing_types && switch.groups.iter().any(|g| has_handler(&g.body)) => {
@@ -1218,7 +1221,7 @@ impl Context<'_, '_> {
                     YieldContext::Assignment(ty) | YieldContext::Argument(ty) => Some(ty.clone()),
                     _ => self
                         .type_probe(&mut Pool::default())
-                        .switch_value(switch, YieldContext::Standalone)
+                        .switch_value(switch, context.clone())
                         .ok(),
                 };
                 match ty {
