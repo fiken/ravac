@@ -439,7 +439,12 @@ impl ClassOutput {
     pub fn finish(self, class: &Class, classes: &Classes<'_>) -> Result<Vec<u8>> {
         match self {
             Self::Encoded(bytes) => Ok(bytes),
-            Self::Deferred(mut pool, methods) => {
+            Self::Deferred(mut pool, mut methods) => {
+                if !classes.emits_outer_this(class)? {
+                    for code in methods.iter_mut().flatten() {
+                        code.remove_outer_this_store(classes.null_check_outer_this)?;
+                    }
+                }
                 protected::emit(class, classes, &mut pool)?;
                 encode(class, *pool, methods, classes, None)?
                     .ok_or_else(|| "class file limit exceeded".into())
@@ -764,8 +769,12 @@ pub fn compile(
     if oversized || pool.long_string_reported {
         return Ok(None);
     }
-    if classes.policy.is_some()
-        || (classes.target_level < 11 && (class.enclosing.is_some() || !class.nested.is_empty()))
+    // Over grensen allerede: meld feilen med posisjon nå, ikke ved utsatt skriving.
+    if pool.exceeded_limit().is_none()
+        && (classes.policy.is_some()
+            || (classes.target_level < 11
+                && (class.enclosing.is_some() || !class.nested.is_empty()))
+            || classes.may_omit_outer_this(class)?)
     {
         return Ok(Some(ClassOutput::Deferred(Box::new(pool), methods)));
     }
@@ -1125,24 +1134,6 @@ impl<'a, 'p> Context<'a, 'p> {
             }));
         }
         if method.name == "<init>" {
-            if let Some(anon) = &self.class.anonymous
-                && anon.constructor.get().is_some()
-            {
-                for c in anon.captures() {
-                    let (slot, ty) = self
-                        .slot(&c.field.name)
-                        .ok_or("missing capture parameter")?;
-                    self.code.op(0x2a, 1);
-                    self.code.load(slot, &ty)?;
-                    if matches!(c.local.as_str(), "this" | "<outer>") {
-                        self.null_check_outer_instance();
-                    }
-                    let field = self
-                        .pool
-                        .field(&self.class.name, &c.field.name, &ty.descriptor());
-                    self.code.indexed(0xb5, field, -ty.width() - 1);
-                }
-            }
             let parent = self.class.parent.as_deref().unwrap();
             if let Some(index) = body
                 .iter()
@@ -1159,6 +1150,21 @@ impl<'a, 'p> Context<'a, 'p> {
                 body = invocation;
             }
             let delegating = matches!(body.first().map(|s| &s.kind), Some(Stmt::This(_)));
+            if !delegating && let Some(outer) = self.class.outer_instance() {
+                let start = self.code.position();
+                let max_stack = self.code.max_stack;
+                self.code.op(0x2a, 1);
+                self.code.op(0x2b, 1);
+                self.null_check_outer_instance();
+                let field = self.pool.field(
+                    &self.class.name,
+                    &self.classes.outer_field(self.class)?,
+                    &format!("L{outer};"),
+                );
+                self.code.indexed(0xb5, field, -2);
+                let stack = std::mem::replace(&mut self.code.max_stack, max_stack);
+                self.code.outer_this_store = Some((start, self.code.position(), stack));
+            }
             if !delegating {
                 for c in self.class.local_captures() {
                     let (slot, ty) = self
@@ -1171,17 +1177,6 @@ impl<'a, 'p> Context<'a, 'p> {
                         .field(&self.class.name, &c.field.name, &ty.descriptor());
                     self.code.indexed(0xb5, field, -ty.width() - 1);
                 }
-            }
-            if !delegating && let Some(outer) = self.class.outer_instance() {
-                self.code.op(0x2a, 1);
-                self.code.op(0x2b, 1);
-                self.null_check_outer_instance();
-                let field = self.pool.field(
-                    &self.class.name,
-                    &self.class.outer_field(),
-                    &format!("L{outer};"),
-                );
-                self.code.indexed(0xb5, field, -2);
             }
             if self.class.name == "java/lang/Object" && !delegating {
                 // Rotklassen har ingen superklasse, så konstruktøren kaller ingen.
@@ -1214,20 +1209,36 @@ impl<'a, 'p> Context<'a, 'p> {
                 .and_then(|a| a.super_constructor.get())
             {
                 self.code.op(0x2a, 1);
-                let mut slot = 1;
-                for ty in &super_init.params {
-                    self.code.load(slot as usize, ty)?;
-                    slot += ty.width();
+                let mut width = 1;
+                if super_init.outer.is_some() {
+                    let parent = self.classes.superclasses(&self.class.name)?[0];
+                    let before_super = std::mem::replace(&mut self.before_super, true);
+                    self.load_enclosing_instance(parent)?;
+                    self.before_super = before_super;
+                    width += 1;
+                }
+                let mut slot = 1 + usize::from(self.class.outer_instance().is_some());
+                for (_, ty) in &super_init.params {
+                    self.code.load(slot, ty)?;
+                    slot += ty.width() as usize;
+                    width += ty.width();
+                }
+                for local in &super_init.captures {
+                    let (slot, ty) = self
+                        .slot(&format!("<capture:{local}>"))
+                        .ok_or("missing superclass capture")?;
+                    self.code.load(slot, &ty)?;
+                    width += ty.width();
                 }
                 let descriptor = if let Some(bridge) = &super_init.bridge {
                     self.code.op(0x01, 1);
-                    slot += 1;
+                    width += 1;
                     bridge
                 } else {
                     &super_init.descriptor
                 };
                 let index = self.pool.method(parent, "<init>", descriptor);
-                self.code.indexed(0xb7, index, -slot);
+                self.code.indexed(0xb7, index, -width);
             } else {
                 let constructor_site = body.first().and_then(|s| s.offset);
                 let access_site = match body.first().map(|s| &s.kind) {
@@ -1336,8 +1347,8 @@ impl<'a, 'p> Context<'a, 'p> {
                         self.code.op(0x2a, 1);
                         if let Some((slot, ty)) = qualified_outer {
                             self.code.load(slot, &ty)?;
-                        } else if let Some(outer) = owner.outer_instance() {
-                            self.load_enclosing_instance(outer)?;
+                        } else if owner.outer_instance().is_some() {
+                            self.load_enclosing_instance(owner)?;
                         }
                         let Some(call) = self.select(
                             owner,
@@ -1408,6 +1419,10 @@ impl<'a, 'p> Context<'a, 'p> {
                         let before = self.analyzing().then(|| self.snapshot());
                         self.initializing_field = Some(field);
                         self.source_line(init.offset);
+                        let receiver_first = !init.expr.branches();
+                        if receiver_first {
+                            self.load_this()?;
+                        }
                         self.located_assignment(init, &field.ty)?;
                         self.initializing_field = None;
                         if let Some(before) = before {
@@ -1417,8 +1432,10 @@ impl<'a, 'p> Context<'a, 'p> {
                             };
                             self.analyze(&stmt, &before);
                         }
-                        self.load_this()?;
-                        self.code.move_receiver_below(&field.ty);
+                        if !receiver_first {
+                            self.load_this()?;
+                            self.code.move_receiver_below(&field.ty);
+                        }
                         let index =
                             self.pool
                                 .field(&self.class.name, &field.name, &field.ty.descriptor());
@@ -2926,7 +2943,7 @@ impl<'a, 'p> Context<'a, 'p> {
         receiver: Option<&Type>,
         candidates: &'m mut [calls::Candidate<'a>],
         allocation_args: &InvocationArgs,
-        outer_slot: Option<usize>,
+        outer: AllocationOuter,
     ) -> Result<Option<(&'m calls::Candidate<'a>, Vec<Type>)>> {
         let args = allocation_args.values.as_slice();
         let scope = self.locals.len();
@@ -2959,11 +2976,22 @@ impl<'a, 'p> Context<'a, 'p> {
             args
         };
         self.code.op(0x59, 1);
-        if let Some(slot) = outer_slot {
-            self.code.local(0x19, slot, 1)?;
-        } else if let Some(outer) = owner.outer_instance() {
-            self.load_enclosing_instance(outer)?;
-        }
+        let pushed_outer = match outer {
+            AllocationOuter::Slot(slot) => {
+                self.code.local(0x19, slot, 1)?;
+                true
+            }
+            AllocationOuter::This => {
+                self.load_this()?;
+                true
+            }
+            AllocationOuter::Enclosing if owner.outer_instance().is_some() => {
+                self.load_enclosing_instance(owner)?;
+                true
+            }
+            AllocationOuter::Enclosing => false,
+            AllocationOuter::Absent => false,
+        };
         let Some(call) = self.select(
             owner,
             receiver,
@@ -2974,7 +3002,7 @@ impl<'a, 'p> Context<'a, 'p> {
         )?
         else {
             self.truncate_locals(scope);
-            if outer_slot.is_some() || owner.outer_instance().is_some() {
+            if pushed_outer {
                 self.code.op(0x57, -1);
             }
             self.code.op(0x58, -2);
@@ -3270,7 +3298,7 @@ impl<'a, 'p> Context<'a, 'p> {
             receiver,
             &mut candidates,
             args,
-            outer_slot,
+            outer_slot.map_or(AllocationOuter::Enclosing, AllocationOuter::Slot),
         )?
         else {
             return Ok(inferred.unwrap_or_else(|| Type::Object(name.into())));
@@ -5224,9 +5252,18 @@ impl<'a, 'p> Context<'a, 'p> {
                 if field.flags & FINAL != 0 && self.finals.possible.contains(name) {
                     return Err(format!("cannot assign final field '{name}' twice"));
                 }
+                let instance = field.flags & STATIC == 0;
+                let receiver_first = instance && !expr.expr.branches();
+                if receiver_first {
+                    self.load_this()?;
+                }
                 self.initializing_field = Some(field);
                 self.located_assignment(expr, &field.ty)?;
                 self.initializing_field = None;
+                if instance && !receiver_first {
+                    self.load_this()?;
+                    self.code.move_receiver_below(&field.ty);
+                }
                 if field.flags & FINAL != 0 {
                     self.finals.record(name);
                 }
@@ -5434,4 +5471,14 @@ pub(crate) fn location_name(classes: &Classes, owner: &Class, qualified: bool) -
     } else {
         crate::diagnostics::TypePrinter::new(classes).print(&owner.declaration_type())
     }
+}
+
+/// Ytre instans som sendes til en konstruktør ved `new`.
+#[derive(Clone, Copy)]
+pub(crate) enum AllocationOuter {
+    /// Den omsluttende instansen klassen krever, om noen.
+    Enclosing,
+    Slot(usize),
+    This,
+    Absent,
 }

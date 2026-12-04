@@ -266,6 +266,9 @@ impl Code {
         }
         self.frames = frames;
         self.initialized_this_at = offsets[self.initialized_this_at];
+        if let Some((start, end, stack)) = self.outer_this_store {
+            self.outer_this_store = Some((offsets[start], offsets[end], stack));
+        }
         self.debug.relocate(&offsets, &ranges);
         for &(start, _, _) in &self.folded {
             live[start] = false;
@@ -276,6 +279,166 @@ impl Code {
         }
         self.bytes = bytes;
         Ok(true)
+    }
+}
+
+fn word(bytes: &[u8], at: usize) -> i32 {
+    i32::from_be_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
+}
+
+fn switch_padding(pc: usize) -> usize {
+    (4 - (pc + 1) % 4) % 4
+}
+
+fn instruction_length(bytes: &[u8], pc: usize) -> usize {
+    match bytes[pc] {
+        0xaa => {
+            let base = pc + 1 + switch_padding(pc);
+            let (low, high) = (word(bytes, base + 4), word(bytes, base + 8));
+            base - pc + 12 + 4 * (high - low + 1) as usize
+        }
+        0xab => {
+            let base = pc + 1 + switch_padding(pc);
+            base - pc + 8 + 8 * word(bytes, base + 4) as usize
+        }
+        0x10 | 0x12 | 0x15..=0x19 | 0x36..=0x3a | 0xa9 | 0xbc => 2,
+        0x11
+        | 0x13
+        | 0x14
+        | 0x84
+        | 0x99..=0xa8
+        | 0xb2..=0xb8
+        | 0xbb
+        | 0xbd
+        | 0xc0
+        | 0xc1
+        | 0xc6
+        | 0xc7 => 3,
+        0xc5 => 4,
+        0xb9 | 0xba | 0xc8 | 0xc9 => 5,
+        0xc4 if bytes[pc + 1] == 0x84 => 6,
+        0xc4 => 4,
+        _ => 1,
+    }
+}
+
+impl Code {
+    /// Fjerner rettlinjet kode i `start..end` og flytter hopp, switcher, tabeller og rammer.
+    /// Fjerner lagringen av `this$N` i konstruktøren. Med nullsjekk står den igjen som
+    /// `aload_1; dup; requireNonNull; pop; pop`, som hos javac.
+    pub(crate) fn remove_outer_this_store(&mut self, null_check: bool) -> Result<()> {
+        if self.outer_this_store.is_none() {
+            return Ok(());
+        }
+        self.compact()?;
+        let Some((start, end, stack)) = self.outer_this_store.take() else {
+            return Ok(());
+        };
+        if null_check {
+            self.max_stack = self.max_stack.max(stack - 1);
+            self.rewrite(&[(start, start + 1, &[]), (end - 3, end, &[0x57])])
+        } else {
+            self.rewrite(&[(start, end, &[])])
+        }
+    }
+
+    /// Bytter hele instruksjoner i `start..end` med `with` (uten hopp) og flytter alt annet.
+    fn rewrite(&mut self, edits: &[(usize, usize, &[u8])]) -> Result<()> {
+        let edit = |pc: usize| {
+            edits
+                .iter()
+                .find(|(start, end, _)| (*start..*end).contains(&pc))
+        };
+        let len = self.bytes.len();
+        let mut ops = vec![];
+        let mut pc = 0;
+        while pc < len {
+            let size = instruction_length(&self.bytes, pc);
+            ops.push((pc, size));
+            pc += size;
+        }
+        let mut offsets = vec![0; len + 1];
+        let mut next = 0;
+        for &(pc, size) in &ops {
+            offsets[pc..pc + size].fill(next);
+            next += match (edit(pc), self.bytes[pc]) {
+                (Some((start, _, with)), _) => {
+                    if pc == *start {
+                        with.len()
+                    } else {
+                        0
+                    }
+                }
+                (None, 0xaa | 0xab) => size - switch_padding(pc) + switch_padding(next),
+                (None, _) => size,
+            };
+        }
+        offsets[len] = next;
+        let bytes = &self.bytes;
+        let mut out = Vec::with_capacity(next);
+        for &(pc, size) in &ops {
+            if let Some((start, _, with)) = edit(pc) {
+                if pc == *start {
+                    out.extend(*with);
+                }
+                continue;
+            }
+            let at = out.len();
+            let target =
+                |delta: i32| offsets[pc.wrapping_add_signed(delta as isize)] as i64 - at as i64;
+            match bytes[pc] {
+                op @ (0x99..=0xa8 | 0xc6 | 0xc7) => {
+                    let delta = i16::from_be_bytes([bytes[pc + 1], bytes[pc + 2]]);
+                    let moved = i16::try_from(target(delta.into()))
+                        .map_err(|_| "branch exceeds signed 16-bit offset")?;
+                    out.push(op);
+                    out.extend(moved.to_be_bytes());
+                }
+                op @ (0xc8 | 0xc9) => {
+                    out.push(op);
+                    out.extend((target(word(bytes, pc + 1)) as i32).to_be_bytes());
+                }
+                op @ (0xaa | 0xab) => {
+                    out.push(op);
+                    out.resize(out.len() + switch_padding(at), 0);
+                    let base = pc + 1 + switch_padding(pc);
+                    out.extend((target(word(bytes, base)) as i32).to_be_bytes());
+                    let (header, entry, jumps) = if op == 0xaa { (8, 4, 0) } else { (4, 8, 4) };
+                    out.extend(&bytes[base + 4..base + 4 + header]);
+                    let mut at_entry = base + 4 + header;
+                    while at_entry < pc + size {
+                        out.extend(&bytes[at_entry..at_entry + jumps]);
+                        out.extend((target(word(bytes, at_entry + jumps)) as i32).to_be_bytes());
+                        at_entry += entry;
+                    }
+                }
+                _ => out.extend(&bytes[pc..pc + size]),
+            }
+        }
+        for h in &mut self.handlers {
+            h.start = offsets[h.start];
+            h.end = offsets[h.end];
+            h.entry = offsets[h.entry];
+        }
+        self.frames = std::mem::take(&mut self.frames)
+            .into_iter()
+            .map(|(pc, mut frame)| {
+                for (_, alloc) in &mut frame.uninitialized {
+                    *alloc = offsets[*alloc];
+                }
+                (offsets[pc], frame)
+            })
+            .collect();
+        self.initialized_this_at = offsets[self.initialized_this_at];
+        let ranges = LocalRanges::new();
+        self.debug.relocate(&offsets, &ranges);
+        let live = vec![true; len + 1];
+        let handlers: Vec<_> = (0..self.handlers.len() as u16).map(Some).collect();
+        for group in &mut self.type_annotations {
+            group.retain_mut(|a| relocate_annotation(a, &offsets, &live, &handlers, &ranges));
+        }
+        self.bytes = out;
+        Ok(())
     }
 }
 

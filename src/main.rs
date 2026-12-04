@@ -96,6 +96,7 @@ fn run() -> Result<ExitCode> {
     let mut policy = None;
     let mut explicit_system = false;
     let mut null_check_outer_this = true;
+    let mut optimize_outer_this = false;
     let mut platform = env::var_os("JAVA_HOME").map(PathBuf::from);
     let mut analyzers = compile::Analyzers::default();
     while let Some(arg) = args.next() {
@@ -150,6 +151,11 @@ fn run() -> Result<ExitCode> {
             .and_then(|s| s.strip_prefix("-XDnullCheckOuterThis="))
         {
             null_check_outer_this = value != "false";
+        } else if let Some(value) = arg
+            .to_str()
+            .and_then(|s| s.strip_prefix("-XDoptimizeOuterThis="))
+        {
+            optimize_outer_this = value == "true";
         } else if arg == "-XDrawDiagnostics" {
             draw_diagnostics = true;
         } else if arg == "-sourcepath" || arg == "--source-path" {
@@ -384,6 +390,7 @@ fn run() -> Result<ExitCode> {
     )?;
     libraries.stop = stop;
     libraries.null_check_outer_this = null_check_outer_this && versions.target >= 25;
+    libraries.optimize_outer_this = optimize_outer_this || versions.target >= 18;
     libraries.policy = policy;
     let mut option_warnings = lint.warning_count;
     if !lint.quiet {

@@ -10,45 +10,36 @@ pub(super) struct ScopedField<'a> {
 }
 
 impl Anonymous {
-    pub(crate) fn captures(&self) -> impl Iterator<Item = &Capture> {
-        self.bindings
-            .get()
-            .into_iter()
-            .flatten()
-            .filter(|c| c.used.get())
-    }
-
     fn binding(&self, name: &str) -> Option<&Capture> {
         self.bindings.get()?.iter().find(|c| c.local == name)
     }
 
+    /// javacs anonyme konstruktør: superkonstruktørens parametre med navn og modifikatorer.
+    /// Ytre instans og fangster legges til som for andre indre klasser.
     pub(super) fn make_constructor(&self, flags: u16) -> Method {
         let super_init = self.super_constructor.get();
-        let params = super_init
-            .into_iter()
-            .flat_map(|m| &m.params)
-            .enumerate()
-            .map(|(i, ty)| (format!("<super:{i}>"), ty.clone()))
-            .chain(
-                self.captures()
-                    .map(|c| (c.field.name.clone(), c.field.ty.clone())),
-            )
-            .collect();
         Method {
             deprecated: false,
             binary_metadata: None,
             source_span: None,
             name: "<init>".into(),
-            params,
+            params: super_init.map(|s| s.params.clone()).unwrap_or_default(),
             ret: Type::Void,
-            flags,
+            flags: flags
+                | if super_init.is_some_and(|s| s.varargs) {
+                    VARARGS
+                } else {
+                    0
+                },
             body: vec![],
             parameter_annotations: vec![],
             annotations: vec![],
             override_site: None,
             binary_signature: None,
             exceptions: super_init.map(|m| m.exceptions.clone()).unwrap_or_default(),
-            final_params: HashSet::new(),
+            final_params: super_init
+                .map(|s| s.final_params.clone())
+                .unwrap_or_default(),
         }
     }
 }
@@ -102,6 +93,10 @@ impl<'a> Context<'a, '_> {
             return Ok(Type::Null);
         }
         let parent = self.classes.get(class.anonymous_parent())?;
+        if anon.bindings.get().is_none() {
+            anon.has_outer
+                .set(self.slot("this").is_some() && !self.before_super);
+        }
         // javac mister disse annotasjonene når klassen opprettes i en lambdakropp.
         if !self.method.name.starts_with("lambda$") {
             self.code.annotate_instruction(
@@ -138,6 +133,9 @@ impl<'a> Context<'a, '_> {
             }
             self.code.indexed(0xbb, self.pool.class(binary), 1);
             self.code.op(0x59, 1);
+            if anon.has_outer.get() {
+                self.load_this()?;
+            }
         } else {
             let receiver = inferred
                 .as_ref()
@@ -157,14 +155,16 @@ impl<'a> Context<'a, '_> {
                 self.code.op(0x01, 1);
                 return Ok(Type::Object(binary.into()));
             };
+            let outer = if anon.has_outer.get() {
+                AllocationOuter::This
+            } else {
+                AllocationOuter::Absent
+            };
             let Some((method, actual)) =
-                self.allocation_arguments(binary, parent, receiver, &mut candidates, args, None)?
+                self.allocation_arguments(binary, parent, receiver, &mut candidates, args, outer)?
             else {
                 return Ok(Type::Object(binary.into()));
             };
-            for c in parent.local_captures() {
-                self.load_capture_argument(parent, c)?;
-            }
             let super_init = anon.super_constructor.get_or_init(|| SuperConstructor {
                 bridge: protected::constructor_bridge(
                     class,
@@ -173,13 +173,24 @@ impl<'a> Context<'a, '_> {
                     self.classes.target_level,
                 ),
                 descriptor: parent.binary_descriptor(method),
-                params: parent
-                    .outer_instance()
-                    .map(|n| Type::Object(n.into()))
-                    .into_iter()
-                    .chain(method.declared_params())
-                    .chain(parent.local_captures().map(|c| c.field.ty.clone()))
+                params: (**method)
+                    .params
+                    .iter()
+                    .zip(method.declared_params())
+                    .enumerate()
+                    .map(|(i, ((name, _), ty))| {
+                        let name = if name.is_empty() {
+                            format!("arg{i}")
+                        } else {
+                            name.clone()
+                        };
+                        (name, ty)
+                    })
                     .collect(),
+                final_params: method.final_params.clone(),
+                varargs: method.flags & VARARGS != 0,
+                outer: parent.outer_instance().map(str::to_owned),
+                captures: parent.local_captures().map(|c| c.local.clone()).collect(),
                 exceptions: method
                     .inferred_exceptions
                     .as_ref()
@@ -221,30 +232,7 @@ impl<'a> Context<'a, '_> {
             }
         }
         if anon.bytecode.get().is_none() {
-            let mut bindings: Vec<_> = self
-                .locals
-                .iter()
-                .filter(|(name, _)| {
-                    !name.starts_with('<') && (name != "this" || !self.before_super)
-                })
-                .map(|(name, ty)| self.capture_binding(name, ty, format!("-capture-{name}")))
-                .collect();
-            if self.before_super {
-                if let Some((_, ty)) = self.slot("<outer>") {
-                    bindings.push(self.capture_binding("<outer>", &ty, "-capture-outer".into()));
-                }
-                for c in self
-                    .class
-                    .local_captures()
-                    .filter(|c| self.slot(&c.local).is_none())
-                {
-                    bindings.push(self.capture_binding(
-                        &c.local,
-                        &c.field.ty,
-                        format!("-capture-{}", c.local),
-                    ));
-                }
-            }
+            let bindings = self.anonymous_bindings(class, parent)?;
             anon.bindings
                 .set(bindings)
                 .map_err(|_| "recursive anonymous class allocation")?;
@@ -253,26 +241,87 @@ impl<'a> Context<'a, '_> {
                 .set(std::cell::RefCell::new(bytes))
                 .map_err(|_| "duplicate anonymous class")?;
         }
-        for c in anon.captures() {
-            let name = &c.local;
+        for c in class.local_captures() {
             self.check_capture(c)?;
-            let (slot, ty) = self
-                .slot(name)
-                .or_else(|| {
-                    self.before_super
-                        .then(|| self.slot(&format!("<capture:{name}>")))
-                        .flatten()
-                })
-                .ok_or_else(|| format!("missing capture {name}"))?;
-            self.code.load(slot, &ty)?;
+            match self.capture_slot(&c.local) {
+                Some((slot, ty)) => self.code.load(slot, &ty)?,
+                None => self.load_capture_argument(parent, c)?,
+            }
         }
         let init = anon
             .constructor
             .get()
             .ok_or("missing anonymous constructor")?;
-        let index = self.pool.method(binary, "<init>", &init.descriptor());
-        self.code.indexed(0xb7, index, -1 - init.parameter_slots());
+        let (descriptor, slots) = self.constructor_target(class, init);
+        let index = self.pool.method(binary, "<init>", &descriptor);
+        self.code.indexed(0xb7, index, -1 - slots);
         Ok(Type::Object(binary.into()))
+    }
+
+    /// Lokale variabler en anonym klasse kan fange, i javacs rekkefølge (`FreeVarCollector`):
+    /// superklassens fangster, så navnene i klassekroppen etter første forekomst. I en konstruktør
+    /// for en klasse med ytre instans fanger javac også konstruktørens `this$N`-parameter.
+    fn anonymous_bindings(&self, class: &Class, parent: &Class) -> Result<Vec<Capture>> {
+        let mut candidates: Vec<(String, Type, String)> = self
+            .locals
+            .iter()
+            .filter(|(name, _)| !name.starts_with('<') && name != "this")
+            .map(|(name, ty)| (name.clone(), ty.clone(), format!("val${name}")))
+            .collect();
+        if self.before_super {
+            for c in self.class.local_captures() {
+                if self.slot(&c.local).is_none()
+                    && let Some((_, ty)) = self.slot(&format!("<capture:{}>", c.local))
+                {
+                    candidates.push((c.local.clone(), ty, format!("val${}", c.field.name)));
+                }
+            }
+        }
+        for c in parent.local_captures() {
+            if !candidates.iter().any(|(n, ..)| *n == c.local) {
+                let field = format!("val${}", c.local);
+                candidates.push((c.local.clone(), c.field.ty.clone(), field));
+            }
+        }
+        let quirk = self.method.name == "<init>" && self.slot("<outer>").is_some();
+        let visible = candidates.iter().map(|(n, ..)| n.as_str()).collect();
+        let (inherited, mut order) = local_classes::free_variables(self.classes, class, visible)?;
+        if quirk {
+            let at = if parent.outer_instance().is_some() {
+                0
+            } else {
+                inherited
+            };
+            order.insert(at, "<outer>".into());
+            let (_, ty) = self.slot("<outer>").unwrap();
+            let name = format!("val${}", self.classes.outer_field(self.class)?);
+            candidates.push(("<outer>".into(), ty, name));
+        }
+        let mut bindings = Vec::with_capacity(candidates.len());
+        for name in order.iter().map(String::as_str).chain(
+            candidates
+                .iter()
+                .map(|(n, ..)| n.as_str())
+                .filter(|n| !order.iter().any(|o| o == n)),
+        ) {
+            let Some((local, ty, field)) = candidates.iter().find(|(n, ..)| n == name) else {
+                continue;
+            };
+            let binding = self.capture_binding(local, ty, field.clone());
+            let required = local == "<outer>" || parent.local_captures().any(|c| c.local == *local);
+            binding.used.set(required);
+            bindings.push(binding);
+        }
+        Ok(bindings)
+    }
+
+    /// Spor for en fanget variabel ved opprettelsen av en lokal eller anonym klasse.
+    fn capture_slot(&self, name: &str) -> Option<(usize, Type)> {
+        self.slot(name).or_else(|| {
+            self.before_super
+                .then(|| self.slot(&format!("<capture:{name}>")))
+                .flatten()
+        })
     }
 
     pub(super) fn check_capture(&mut self, c: &Capture) -> Result<()> {
@@ -383,11 +432,9 @@ impl<'a> Context<'a, '_> {
         }
         let mut scope = self.class;
         while scope.name != scoped.receiver.name {
-            let next = scope.outer_instance().or_else(|| {
-                scope.anonymous.as_ref()?.binding("this")?;
-                scope.enclosing.as_deref()
-            });
-            let Some(next) = next else { return Ok(None) };
+            let Some(next) = scope.outer_instance() else {
+                return Ok(None);
+            };
             scope = self.classes.get(next)?;
         }
         Ok(Some(value))
@@ -395,19 +442,34 @@ impl<'a> Context<'a, '_> {
 
     pub(super) fn load_lexical_this(&mut self, owner: &Class) -> Result<()> {
         let mut scope = self.class;
-        if self.before_super
+        if scope.name != owner.name
             && let Some(outer) = scope.outer_instance()
+            && self.method.name == "<init>"
+            && let Some((slot, _)) = self.slot("<outer>")
         {
-            self.code.op(0x2b, 1);
+            self.code.local(0x19, slot, 1)?;
             scope = self.classes.get(outer)?;
+        } else if scope.name != owner.name
+            && self.before_super
+            && let Some((slot, ty)) = self.slot("<capture:<outer>>")
+        {
+            self.code.load(slot, &ty)?;
+            scope = self
+                .classes
+                .get(ty.declared_name().ok_or("invalid enclosing instance")?)?;
         } else {
             self.load_this()?;
         }
         while scope.name != owner.name {
             if let Some(outer) = scope.outer_instance() {
-                let field =
-                    self.pool
-                        .field(&scope.name, &scope.outer_field(), &format!("L{outer};"));
+                if self.pool.emitting && !self.probing_types {
+                    scope.outer_this.used.set(true);
+                }
+                let field = self.pool.field(
+                    &scope.name,
+                    &self.classes.outer_field(scope)?,
+                    &format!("L{outer};"),
+                );
                 self.code.indexed(0xb4, field, 0);
                 scope = self.classes.get(outer)?;
                 continue;
@@ -415,7 +477,7 @@ impl<'a> Context<'a, '_> {
             let enclosing = scope
                 .anonymous
                 .as_ref()
-                .and_then(|a| a.binding("this").or_else(|| a.binding("<outer>")))
+                .and_then(|a| a.binding("<outer>"))
                 .ok_or_else(|| format!("{} needs an enclosing instance", owner.name))?;
             enclosing.used.set(true);
             let field = &enclosing.field;
@@ -433,17 +495,34 @@ impl<'a> Context<'a, '_> {
         Ok(())
     }
 
-    pub(super) fn load_enclosing_instance(&mut self, outer: &str) -> Result<()> {
+    /// Laster ytre instans for `class`. Som javacs `makeThis`/`makeOwnerThis`: lokale klasser
+    /// krever eksakt leksikalsk klasse, nøstede klasser godtar subtyper.
+    pub(super) fn load_enclosing_instance(&mut self, class: &Class) -> Result<()> {
+        let outer = class
+            .outer_instance()
+            .ok_or_else(|| format!("{} has no enclosing instance", class.name))?;
+        let precise = self.classes.is_lexically_local(class)?;
         let mut scope = self.class;
         loop {
             if (!self.before_super || scope.name != self.class.name)
-                && self.classes.is_subtype(&scope.name, outer)?
+                && if precise {
+                    scope.name == outer
+                } else {
+                    self.classes.is_subtype(&scope.name, outer)?
+                }
             {
                 return self.load_lexical_this(scope);
             }
-            let name = scope
-                .enclosing
-                .as_deref()
+            // En anonym klasse uten ytre instans (i this()/super()-argumenter) når bare
+            // konstruktørens ytre instans, via `val$this$N`.
+            let captured = scope
+                .anonymous
+                .as_ref()
+                .filter(|_| scope.outer_instance().is_none())
+                .and_then(|a| a.binding("<outer>"))
+                .and_then(|b| b.field.ty.declared_name());
+            let name = captured
+                .or(scope.enclosing.as_deref())
                 .ok_or_else(|| format!("{outer} needs an enclosing instance"))?;
             scope = self.classes.get(name)?;
         }

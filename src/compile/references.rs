@@ -1388,7 +1388,7 @@ impl<'a> Context<'a, '_> {
         } else if name == "<init>"
             && let Some(outer) = receiver.outer_instance()
         {
-            self.load_enclosing_instance(outer)?;
+            self.load_enclosing_instance(receiver)?;
             captures.push(Type::Object(outer.into()));
         }
         if name == "<init>" {

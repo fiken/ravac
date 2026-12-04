@@ -64,29 +64,54 @@ struct LocalRange {
 }
 
 fn source_name(name: &str) -> bool {
-    !name.is_empty() && !name.starts_with('<') && !name.starts_with("-capture-")
+    !name.is_empty() && !name.starts_with('<')
 }
 
 impl Code {
-    pub(super) fn parameter_ranges(&mut self, class: &Class, method: &Method) {
+    /// Lukker det som er åpent ved metodeslutt og legger til parametrene; som i javac sortert på
+    /// slot.
+    pub(super) fn close_method_locals(
+        &mut self,
+        class: &Class,
+        method: &Method,
+        classes: &crate::classpath::Classes<'_>,
+    ) -> crate::syntax::Result<()> {
+        let closed = self.debug.locals.len();
+        self.close_locals(0);
+        self.parameter_ranges(class, method, classes)?;
+        self.debug.locals[closed..].sort_by_key(|var| var.slot);
+        Ok(())
+    }
+
+    fn parameter_ranges(
+        &mut self,
+        class: &Class,
+        method: &Method,
+        classes: &crate::classpath::Classes<'_>,
+    ) -> crate::syntax::Result<()> {
         let mut slot = 0;
         if method.flags & STATIC == 0 {
             self.local_range(0, slot, "this", &class.declaration_type());
             slot += 1;
         }
         if method.flags & 0x0040 != 0 {
-            return;
+            return Ok(());
         }
         if method.name == "<init>"
             && let Some(owner) = class.outer_instance()
         {
-            self.local_range(0, slot, &class.outer_field(), &Type::Object(owner.into()));
+            // javac utelater den syntetiske parameteren i private klasser.
+            if class.flags & crate::syntax::PRIVATE == 0 {
+                let name = classes.outer_field(class)?;
+                self.local_range(0, slot, &name, &Type::Object(owner.into()));
+            }
             slot += 1;
         }
         for (name, ty) in &method.params {
             self.local_range(0, slot, name, ty);
             slot += ty.width() as usize;
         }
+        Ok(())
     }
 
     pub fn mark_line(&mut self, line: Option<u16>) {

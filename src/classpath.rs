@@ -398,6 +398,8 @@ pub struct Libraries {
     /// Null-check the enclosing instance in inner class constructors, as
     /// javac does from target 25 unless `-XDnullCheckOuterThis=false`.
     pub null_check_outer_this: bool,
+    /// javac ≥ 18: `this$N` som aldri leses, skrives ikke.
+    pub optimize_outer_this: bool,
     modules: OnceCell<SystemModules>,
     system_count: usize,
     missing: RefCell<HashSet<String>>,
@@ -466,6 +468,7 @@ impl Libraries {
         Ok(Self {
             stop: Default::default(),
             null_check_outer_this: false,
+            optimize_outer_this: false,
             policy: None,
             system_count,
             modules,
@@ -1090,6 +1093,51 @@ impl<'a> Classes<'a> {
         Ok(result)
     }
 
+    /// javacs `outerThisName`: `this$N`, der N er antall ytre instanser den ytre klassen selv
+    /// har, med `$` lagt til ved navnekonflikt.
+    pub fn outer_field(&self, class: &Class) -> Result<String> {
+        if let Some(name) = class.outer_this.name.get() {
+            return Ok(name.clone());
+        }
+        let mut level = 0;
+        let mut outer = class.outer_instance();
+        while let Some(name) = outer {
+            outer = self.get(name)?.outer_instance();
+            if outer.is_some() {
+                level += 1;
+            }
+        }
+        let mut name = format!("this${level}");
+        while class.fields.iter().any(|f| f.name == name) {
+            name.push('$');
+        }
+        Ok(class.outer_this.name.get_or_init(|| name).clone())
+    }
+
+    /// Om `this$N` kan utelates hvis ingen leser det (javacs `shouldEmitOuterThis`).
+    pub fn may_omit_outer_this(&self, class: &Class) -> Result<bool> {
+        Ok(self.optimize_outer_this
+            && class.outer_instance().is_some()
+            && !self.is_subtype(&class.name, "java/io/Serializable")?)
+    }
+
+    /// Om `this$N`-feltet skrives. Endelig først når alle klasser er kompilert.
+    pub fn emits_outer_this(&self, class: &Class) -> Result<bool> {
+        Ok(class.outer_instance().is_some()
+            && (class.outer_this.used.get() || !self.may_omit_outer_this(class)?))
+    }
+    /// Lokal eller anonym, eller nøstet i en slik (javacs `isDirectlyOrIndirectlyLocal`).
+    pub fn is_lexically_local<'c>(&'c self, mut class: &'c Class) -> Result<bool> {
+        loop {
+            if class.local.is_some() || class.anonymous.is_some() {
+                return Ok(true);
+            }
+            let Some(outer) = &class.enclosing else {
+                return Ok(false);
+            };
+            class = self.get(outer)?;
+        }
+    }
     pub fn get(&self, name: &str) -> Result<&Class> {
         self.find(name)?
             .ok_or_else(|| format!("unknown class '{name}'"))
@@ -1431,6 +1479,7 @@ fn decode(bytes: &[u8], expected: &str) -> Result<Class> {
         .collect::<Result<_>>()?;
     let mut class = Class {
         source: None,
+        outer_this: Default::default(),
         deprecated: false,
         hierarchy_sites: None,
         sealing: crate::syntax::Sealing::Open,

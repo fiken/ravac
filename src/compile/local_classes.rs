@@ -17,16 +17,9 @@ impl<'a> Context<'a, '_> {
                 .map(|(n, _)| n.as_str())
                 .filter(|n| *n != "this" && !n.starts_with('<'))
                 .collect();
-            let mut free = FreeNames {
-                classes: self.classes,
-                root: class,
-                visible,
-                hidden: vec![],
-                used: indexmap::IndexSet::new(),
-            };
-            free.class(class)?;
+            let (_, used) = free_variables(self.classes, class, visible)?;
             let mut bindings = Vec::new();
-            for n in free.used {
+            for n in used {
                 let (_, ty) = self.slot(&n).ok_or("missing enclosing variable")?;
                 bindings.push(self.capture_binding(&n, &ty, format!("val${n}")));
             }
@@ -116,6 +109,28 @@ impl<'a> Context<'a, '_> {
     }
 }
 
+/// Lokale variabler klassen bruker, i javacs `FreeVarCollector`-rekkefølge: superklassens
+/// fangster baklengs, så første forekomst i kroppen. Returnerer også antall arvede.
+pub(super) fn free_variables<'a>(
+    classes: &'a Classes<'a>,
+    class: &'a Class,
+    visible: HashSet<&str>,
+) -> Result<(usize, Vec<String>)> {
+    let mut free = FreeNames {
+        classes,
+        root: class,
+        visible,
+        hidden: vec![],
+        used: indexmap::IndexSet::new(),
+    };
+    if let Some(parent) = &class.parent {
+        free.constructor(parent)?;
+    }
+    let inherited = free.used.len();
+    free.class(class)?;
+    Ok((inherited, free.used.into_iter().collect()))
+}
+
 struct FreeNames<'a, 'b> {
     classes: &'a Classes<'a>,
     root: &'a Class,
@@ -132,7 +147,8 @@ impl FreeNames<'_, '_> {
     }
     fn constructor(&mut self, name: &str) -> Result<()> {
         if let Some(c) = self.classes.local_groups.get(name).and_then(|g| g.last()) {
-            for capture in c.local_captures() {
+            let captures: Vec<_> = c.local_captures().collect();
+            for capture in captures.into_iter().rev() {
                 if c.enclosing == self.root.enclosing
                     && c.enclosing_method() == self.root.enclosing_method()
                     && self.visible.contains(capture.local.as_str())

@@ -395,14 +395,23 @@ pub struct Anonymous {
     /// omsluttende metoden, med stien til den anonyme klassen som indre type.
     pub new_annotations: Vec<Annotation>,
     pub bindings: std::cell::OnceCell<Vec<Capture>>,
+    /// Opprettet i en ikke-statisk kontekst utenfor `this(...)`/`super(...)`; da tar
+    /// konstruktøren den ytre instansen som første parameter, som for indre klasser.
+    pub has_outer: std::cell::Cell<bool>,
     pub constructor: std::cell::OnceCell<Method>,
     pub bytecode: std::cell::OnceCell<std::cell::RefCell<Option<crate::compile::ClassOutput>>>,
 }
 
+/// Superkonstruktøren en anonym klasse kaller. Den anonyme konstruktøren arver parameternavn
+/// og -modifikatorer, og henter superklassens ytre instans og fangster fra sine egne.
 pub struct SuperConstructor {
     pub bridge: Option<String>,
     pub descriptor: String,
-    pub params: Vec<Type>,
+    pub params: Vec<(String, Type)>,
+    pub final_params: HashSet<String>,
+    pub varargs: bool,
+    pub outer: Option<String>,
+    pub captures: Vec<String>,
     pub exceptions: Vec<String>,
 }
 
@@ -458,8 +467,17 @@ pub struct InitializerBlock {
     pub body: Vec<Statement>,
 }
 
+/// Feltet for den ytre instansen (`this$N`), navngitt som i javacs Lower.
+#[derive(Default)]
+pub struct OuterThis {
+    pub name: std::cell::OnceCell<String>,
+    /// Feltet leses utenfor konstruktørparameteren (javacs `NOOUTERTHIS` er fjernet).
+    pub used: std::cell::Cell<bool>,
+}
+
 pub struct Class {
     pub source: Option<std::rc::Rc<unicode::SourceInfo>>,
+    pub outer_this: OuterThis,
     pub deprecated: bool,
     pub hierarchy_sites: Option<Box<HierarchySites>>,
     pub initializer_blocks: Vec<InitializerBlock>,
@@ -571,20 +589,13 @@ impl Class {
     pub fn outer_instance(&self) -> Option<&str> {
         if self.flags & STATIC == 0
             && (self.member_name.is_some()
-                || self.local.as_ref().is_some_and(|l| l.has_outer.get()))
+                || self.local.as_ref().is_some_and(|l| l.has_outer.get())
+                || self.anonymous.as_ref().is_some_and(|a| a.has_outer.get()))
         {
             self.enclosing.as_deref()
         } else {
             None
         }
-    }
-
-    pub fn outer_field(&self) -> String {
-        let mut name = String::from("this$0");
-        while self.fields.iter().any(|f| f.name == name) {
-            name.push('$');
-        }
-        name
     }
 
     pub fn binary_descriptor(&self, method: &Method) -> String {
@@ -603,6 +614,7 @@ impl Class {
         desc
     }
 
+    /// Fangede variabler som blir `val$x`-felt og ekstra konstruktørparametre.
     pub fn local_captures(&self) -> impl DoubleEndedIterator<Item = &Capture> {
         self.local
             .as_ref()
@@ -610,6 +622,14 @@ impl Class {
             .into_iter()
             .flatten()
             .filter(|c| c.field.constant.get().is_none())
+            .chain(
+                self.anonymous
+                    .as_ref()
+                    .and_then(|a| a.bindings.get())
+                    .into_iter()
+                    .flatten()
+                    .filter(|c| c.used.get() && c.field.constant.get().is_none()),
+            )
     }
 
     pub fn anonymous_parent(&self) -> &str {
@@ -1989,6 +2009,16 @@ fn finish_type(
 }
 
 impl<'a> Parser<'a> {
+    /// Forskyver metodeindekser registrert under parsing når syntetiske metoder settes inn først.
+    fn shift_method_indices(&mut self, class: &str, by: usize) {
+        for (owner, first, second) in &mut self.checks.duplicate_methods {
+            if owner == class {
+                *first += by;
+                *second += by;
+            }
+        }
+    }
+
     fn require_feature(&mut self, feature: &'static str, pos: usize, since: u8) {
         if self.release < since
             && !self.declaration_errors.iter().any(
@@ -2328,6 +2358,7 @@ impl<'a> Parser<'a> {
             self.pos = after_imports;
             result.push(Class {
                 source: None,
+                outer_this: Default::default(),
                 deprecated: false,
                 hierarchy_sites: None,
                 initializer_blocks: vec![],
@@ -2618,6 +2649,7 @@ impl<'a> Parser<'a> {
         self.imports.lexical_owners.push(name.clone());
         Ok(Class {
             source: None,
+            outer_this: Default::default(),
             deprecated: false,
             hierarchy_sites: Some(Box::new(sites)),
             initializer_blocks: vec![],
@@ -2720,6 +2752,7 @@ impl<'a> Parser<'a> {
         }
         let class = Class {
             source: None,
+            outer_this: Default::default(),
             deprecated: false,
             hierarchy_sites: Some(Box::new(sites)),
             initializer_blocks: vec![],
@@ -3560,26 +3593,30 @@ impl<'a> Parser<'a> {
         if class.components.is_some() {
             records::lower(&mut class)?;
         } else if !is_interface && !class.methods.iter().any(|m| m.name == "<init>") {
-            class.methods.push(Method {
-                deprecated: false,
-                binary_metadata: None,
-                source_span: None,
-                parameter_annotations: vec![],
-                annotations: vec![],
-                binary_signature: None,
-                override_site: None,
-                exceptions: vec![],
-                name: "<init>".into(),
-                flags: if is_enum {
-                    PRIVATE
-                } else {
-                    class.flags & (PUBLIC | PROTECTED | PRIVATE)
+            self.shift_method_indices(&class.name, 1);
+            class.methods.insert(
+                0,
+                Method {
+                    deprecated: false,
+                    binary_metadata: None,
+                    source_span: None,
+                    parameter_annotations: vec![],
+                    annotations: vec![],
+                    binary_signature: None,
+                    override_site: None,
+                    exceptions: vec![],
+                    name: "<init>".into(),
+                    flags: if is_enum || class.flags & ENUM != 0 {
+                        PRIVATE
+                    } else {
+                        class.flags & (PUBLIC | PROTECTED | PRIVATE)
+                    },
+                    final_params: HashSet::new(),
+                    params: vec![],
+                    ret: Type::Void,
+                    body: vec![],
                 },
-                final_params: HashSet::new(),
-                params: vec![],
-                ret: Type::Void,
-                body: vec![],
-            });
+            );
         }
         if is_enum {
             for m in class.methods.iter_mut().filter(|m| m.name == "<init>") {
@@ -3600,6 +3637,7 @@ impl<'a> Parser<'a> {
                 }
             }
             enums::lower(&mut class, constants, &mut static_init)?;
+            self.shift_method_indices(&class.name, 2);
         }
         if std::mem::replace(&mut self.has_assertion, enclosing_assertion) {
             let top = self
