@@ -1420,6 +1420,20 @@ fn skip_element(r: &mut Reader<'_>) -> Result<()> {
     Ok(())
 }
 
+fn value_based_annotation(data: &[u8], pool: &[Slot<'_>]) -> Result<bool> {
+    let mut r = Reader(data);
+    for _ in 0..r.u2()? {
+        if matches!(
+            text(pool, r.u2()?)?.as_ref(),
+            "Ljdk/internal/ValueBased;" | "Ljdk/internal/ValueBased+Annotation;"
+        ) {
+            return Ok(true);
+        }
+        skip_annotation_values(&mut r)?;
+    }
+    Ok(false)
+}
+
 fn removal_annotation(
     data: &[u8],
     pool: &[Slot<'_>],
@@ -1752,10 +1766,21 @@ fn decode(bytes: &[u8], expected: &str) -> Result<Class> {
                     class.nested.push(class_name(inner)?);
                 }
             }
-        } else if name == "RuntimeVisibleAnnotations" {
-            visible = Some(data);
-            if let Some(def) = &mut class.definition {
-                annotation_definition(data, &pool, def)?;
+        } else if name == "RuntimeVisibleAnnotations" || name == "RuntimeInvisibleAnnotations" {
+            if value_based_annotation(data, &pool)? {
+                class.annotations.push(crate::annotation::Annotation {
+                    name: "jdk/internal/ValueBased".into(),
+                    offset: None,
+                    type_use: None,
+                    from_component: false,
+                    values: vec![],
+                });
+            }
+            if name == "RuntimeVisibleAnnotations" {
+                visible = Some(data);
+                if let Some(def) = &mut class.definition {
+                    annotation_definition(data, &pool, def)?;
+                }
             }
         }
     }

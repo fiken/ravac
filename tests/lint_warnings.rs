@@ -3,6 +3,28 @@ mod common;
 use common::{Workspace, compare_diagnostics, jdk, ravac};
 
 #[test]
+fn synchronization_uses_the_monitor_declared_type() {
+    let diagnostics = compare_diagnostics(
+        "synchronization",
+        &[(
+            "Locks.java",
+            r#"class Locks {
+    <T extends Integer> void lock(Integer boxed, T variable, Integer[] array) {
+        synchronized (boxed) {}
+        synchronized (variable) {}
+        synchronized (array) {}
+        synchronized ((Object) boxed) {}
+    }
+    @SuppressWarnings("synchronization")
+    void suppressed(Integer boxed) { synchronized (boxed) {} }
+}"#,
+        )],
+        &[],
+    );
+    assert!(diagnostics.contains("1 warning"));
+}
+
+#[test]
 fn lossy_compound_assignments_are_reported() {
     compare_diagnostics(
         "lossy",

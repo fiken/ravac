@@ -184,11 +184,29 @@ impl Context<'_, '_> {
         &mut self,
         monitor: &Expr,
         body: &[Statement],
+        offset: Option<usize>,
     ) -> Result<bool> {
         let scope = self.locals.len();
         let ty = self.expr(monitor)?;
         if !ty.reference() {
             return Err("synchronized requires a reference".into());
+        }
+        if self.pool.emitting
+            && let Some(offset) = offset
+            && let Some(name) = ty.declared_name()
+            && let Some(class) = self.classes.find(name)?
+            && class
+                .annotations
+                .iter()
+                .any(|a| a.name == "jdk/internal/ValueBased" && a.type_use.is_none())
+        {
+            self.classes
+                .warnings
+                .borrow_mut()
+                .push(crate::lint::Warning {
+                    offset,
+                    kind: crate::lint::WarningKind::Synchronization,
+                });
         }
         let object = Type::Object("java/lang/Object".into());
         let slot = self.declare(&format!("<monitor:{scope}>"), &object)?;

@@ -63,6 +63,7 @@ pub(crate) enum WarningKind {
     Fallthrough,
     AbruptFinally,
     DivisionByZero,
+    Synchronization,
     LossyConversion(Type, Type),
     AuxiliaryClass(String, String),
     Deprecated(deprecation::Use),
@@ -221,6 +222,7 @@ pub(crate) enum Category {
     Try,
     Finally,
     DivZero,
+    Synchronization,
     LossyConversions,
     AuxiliaryClass,
     Deprecation,
@@ -252,7 +254,6 @@ const UNIMPLEMENTED: &[&str] = &[
     "requires-automatic",
     "requires-transitive-automatic",
     "static",
-    "synchronization",
     "text-blocks",
     "this-escape",
     "varargs",
@@ -278,6 +279,7 @@ impl Category {
             "try" => Self::Try,
             "finally" => Self::Finally,
             "divzero" => Self::DivZero,
+            "synchronization" => Self::Synchronization,
             "lossy-conversions" => Self::LossyConversions,
             "auxiliaryclass" => Self::AuxiliaryClass,
             _ => return None,
@@ -296,6 +298,13 @@ impl WarningKind {
         };
         let mut printer = TypePrinter::new(classes);
         let (source, target, key, label) = match self {
+            Self::Synchronization => {
+                return basic(
+                    "synchronization",
+                    "attempt.to.synchronize.on.instance.of.value.based.class",
+                    "attempt to synchronize on an instance of a value-based class",
+                );
+            }
             Self::ExplicitClose => {
                 return basic(
                     "try",
@@ -756,6 +765,7 @@ impl Lint {
                     WarningKind::Fallthrough => Category::Fallthrough,
                     WarningKind::AbruptFinally => Category::Finally,
                     WarningKind::DivisionByZero => Category::DivZero,
+                    WarningKind::Synchronization => Category::Synchronization,
                     WarningKind::LossyConversion(..) => Category::LossyConversions,
                     WarningKind::AuxiliaryClass(..) => Category::AuxiliaryClass,
                     WarningKind::Deprecated(usage) if usage.removal => Category::Removal,
@@ -822,7 +832,10 @@ impl Lint {
                     | Category::Analyzer => true,
                     Category::Removal | Category::Unchecked => true,
                     Category::DepAnn => self.enabled(category, classes.source_level >= 9),
-                    _ => self.enabled(category, category == Category::Strictfp),
+                    _ => self.enabled(
+                        category,
+                        matches!(category, Category::Strictfp | Category::Synchronization),
+                    ),
                 } {
                     let path = &paths[i];
                     let name = if raw {

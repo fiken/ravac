@@ -5705,7 +5705,9 @@ impl<'a, 'p> Context<'a, 'p> {
             Stmt::Finally(body, cleanup, end) => {
                 return self.try_finally(body, |ctx| ctx.finally_block(cleanup, *end));
             }
-            Stmt::Synchronized(monitor, body) => return self.synchronized_block(monitor, body),
+            Stmt::Synchronized(monitor, body) => {
+                return self.synchronized_block(monitor, body, stmt.offset);
+            }
             Stmt::Try(body, catches) => return self.try_catch(body, catches),
             Stmt::This(_) | Stmt::Super(..) => {
                 return Err("unexpected constructor invocation".into());
