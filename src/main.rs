@@ -1067,12 +1067,8 @@ fn compile_sources(
                 diagnostics.push(located(
                     i,
                     offset,
-                    if draw_diagnostics {
-                        "compiler.err.expected4: class, interface, enum, record"
-                    } else {
-                        "class, interface, enum, or record expected"
-                    }
-                    .into(),
+                    diagnostics::DeclarationError::ExpectedTopLevel(binary.source_level)
+                        .message(draw_diagnostics),
                 ));
             }
             if unnamed && let Some(offset) = source.package_offset() {

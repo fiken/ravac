@@ -219,6 +219,7 @@ pub enum DeclarationError {
     /// Token javac forventet, slik `JavacParser.accept` melder dem.
     Expected(Vec<String>),
     PrematureEof,
+    ExpectedTopLevel(u8),
     IllegalStartOfType,
     ElseWithoutIf,
     ExtraneousSemicolon,
@@ -288,6 +289,7 @@ impl DeclarationError {
                 | Self::ModifierNotAllowed(_)
                 | Self::Expected(_)
                 | Self::PrematureEof
+                | Self::ExpectedTopLevel(_)
                 | Self::IllegalStartOfType
                 | Self::EmptyTypeArguments
                 | Self::CaseLabelEnd
@@ -335,6 +337,19 @@ impl DeclarationError {
             }
             (Self::PrematureEof, true) => "compiler.err.premature.eof".into(),
             (Self::PrematureEof, false) => "reached end of file while parsing".into(),
+            (Self::ExpectedTopLevel(25..), true) => {
+                "compiler.err.class.method.or.field.expected".into()
+            }
+            (Self::ExpectedTopLevel(25..), false) => {
+                "class, interface, annotation type, enum, record, method or field expected".into()
+            }
+            (Self::ExpectedTopLevel(release), _) => {
+                let mut kinds = vec!["class".into(), "interface".into(), "enum".into()];
+                if *release >= 16 {
+                    kinds.push("record".into());
+                }
+                Self::Expected(kinds).message(raw)
+            }
             (Self::VariableNotAllowed, true) => "compiler.err.variable.not.allowed".into(),
             (Self::VariableNotAllowed, false) => "variable declaration not allowed here".into(),
             (Self::EnumConstantExpected, true) => "compiler.err.enum.constant.expected".into(),

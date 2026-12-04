@@ -1762,6 +1762,10 @@ fn type_identifier(word: &str, release: u8) -> bool {
         && (release < 17 || !matches!(word, "sealed" | "permits"))
 }
 
+fn identifier_token(word: &str) -> bool {
+    word == "yield" || identifier(word)
+}
+
 /// Typenavn javac ikke lar en referere til i `release` (`illegal.ref.to.restricted.type`).
 fn restricted_reference(word: &str, release: u8) -> bool {
     matches!(word, "var" | "yield") && restricted_type(word, release).is_some()
@@ -3042,6 +3046,21 @@ impl<'a> Parser<'a> {
                 DeclarationError::IllegalModifier(names.join(",")),
             ));
             flags &= !illegal;
+        }
+        let word = self.peek();
+        if !matches!(word, "class" | "interface" | "enum" | "@")
+            && !(word == "record" && identifier_token(self.words[self.pos + 1].1))
+        {
+            let offset = self.words[self.pos].0;
+            if identifier_token(word) {
+                self.pos += 1;
+            }
+            let error = if self.peek().is_empty() {
+                DeclarationError::PrematureEof
+            } else {
+                DeclarationError::ExpectedTopLevel(self.release)
+            };
+            return Err(self.syntax_failure(offset, error));
         }
         self.type_declaration(start, None, flags, annotations, sealing)
     }
