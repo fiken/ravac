@@ -75,8 +75,6 @@ pub(super) enum ReferenceSearch<'a> {
     Found(calls::Candidate<'a>, bool, StaticKind),
     /// To like spesifikke metoder, i deklarasjonsrekkefølge.
     Ambiguous((calls::Candidate<'a>, calls::Candidate<'a>), StaticKind),
-    /// Bare en beskyttet metode javac ikke gir tilgang til gjennom denne mottakeren.
-    Hidden(calls::Candidate<'a>),
     /// En passende metode som ikke er tilgjengelig herfra, med javacs årsak.
     Inaccessible(String),
     Failed(Vec<calls::Candidate<'a>>),
@@ -1023,11 +1021,23 @@ impl<'a> Context<'a, '_> {
         } else if let Some(target) = super_target {
             self.lookup_super_methods(target, Some(receiver), name, args.len())?
         } else if owner_type.intersection_bounds().is_some() {
-            self.lookup_candidates(owner, Some(owner_type), name, Some(args.len()))?
+            self.call_candidates(
+                owner,
+                Some(owner_type),
+                name,
+                Some(args.len()),
+                calls::MethodAccess::Reference,
+            )?
         } else if qualified {
-            self.lookup_class_methods(owner, Some(receiver), name, args.len())?
+            self.class_reference_methods(owner, Some(receiver), name, args.len())?
         } else {
-            self.lookup_candidates(owner, Some(receiver), name, Some(args.len()))?
+            self.call_candidates(
+                owner,
+                Some(receiver),
+                name,
+                Some(args.len()),
+                calls::MethodAccess::Reference,
+            )?
         };
         let mut candidates = vec![];
         for mut method in methods {
@@ -1082,27 +1092,22 @@ impl<'a> Context<'a, '_> {
             }
             candidates.push(method);
         }
-        let mut hidden = None;
         for (loose, expand) in [(false, false), (true, false), (true, true)] {
             let mut applicable = vec![];
             for method in &candidates {
                 if let Some(params) = method.parameters_for(args.len(), expand)?
                     && self.compatible(args, &params, loose)?
+                    && (super_target.is_some()
+                        || constructor
+                        || matches!(owner_type, Type::Array(_))
+                        || self.classes.protected_receiver_accessible(
+                            method.access_from,
+                            method.owner,
+                            method.flags,
+                            owner,
+                        )?)
                 {
-                    if super_target.is_none()
-                        && !constructor
-                        && !matches!(owner_type, Type::Array(_))
-                        && method.flags & (PROTECTED | STATIC) == PROTECTED
-                        && method.owner.name.rsplit_once('/').map(|p| p.0)
-                            != method.access_from.name.rsplit_once('/').map(|p| p.0)
-                        && !self
-                            .classes
-                            .is_subtype(&owner.name, &method.access_from.name)?
-                    {
-                        hidden = Some(method);
-                    } else {
-                        applicable.push((method, params));
-                    }
+                    applicable.push((method, params));
                 }
             }
             if applicable.is_empty() {
@@ -1128,9 +1133,6 @@ impl<'a> Context<'a, '_> {
                 }
                 _ => ReferenceSearch::Found(first, expand, kind),
             });
-        }
-        if let Some(method) = hidden {
-            return Ok(ReferenceSearch::Hidden(method.clone()));
         }
         if candidates.is_empty()
             && !constructor
@@ -1228,13 +1230,6 @@ impl<'a> Context<'a, '_> {
             ReferenceSearch::Found(..) => unreachable!(),
             ReferenceSearch::Ambiguous((a, b), _) => return self.ambiguous_reference(name, &a, &b),
             ReferenceSearch::Inaccessible(reason) => return ReferenceError::Invalid(reason),
-            ReferenceSearch::Hidden(method) => {
-                let symbol = crate::diagnostics::method_symbol(self.classes, &method, name);
-                let owner = self.classes.qualified_name(&method.owner.name);
-                return ReferenceError::Invalid(format!(
-                    "(compiler.misc.invalid.mref: kindname.method, (compiler.misc.report.access: {symbol}, protected, {owner}))"
-                ));
-            }
             ReferenceSearch::Failed(candidates) => candidates,
         };
         // Diagnosen bygges bare der den kan meldes, ikke i prober.

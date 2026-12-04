@@ -47,10 +47,9 @@ impl<'a> Context<'a, '_> {
             return Ok((FieldRef::Bridged(host, &target.name), host));
         }
         self.access(owner, field.flags, &field.name)?;
-        if field.flags & (PROTECTED | STATIC) == PROTECTED
-            && owner.name.rsplit_once('/').map(|p| p.0)
-                != self.class.name.rsplit_once('/').map(|p| p.0)
-            && !self.classes.is_subtype(&qualifier.name, &self.class.name)?
+        if !self
+            .classes
+            .protected_receiver_accessible(self.class, owner, field.flags, qualifier)?
         {
             return Err(format!(
                 "'{}.{}' is inaccessible through {}",

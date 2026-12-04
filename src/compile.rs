@@ -3479,13 +3479,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 return Ok(self.failed_call_value(context, &Type::Null, Some(site), has_instance));
             }
         }
-        let missing_access = candidates.is_empty()
-            && self.diagnostics.is_some()
-            && !super_call
-            && receiver_type
-                .as_ref()
-                .and_then(Type::intersection_bounds)
-                .is_none();
+        let missing_access = candidates.is_empty() && self.diagnostics.is_some() && !super_call;
         if missing_access {
             candidates = self.inaccessible_call_candidates(owner, receiver_type.as_ref(), name)?;
         }
