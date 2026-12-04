@@ -82,6 +82,7 @@ tools/javac/7129225/TestImportStar.java
 tools/javac/7132880/T7132880.java
 tools/javac/7142086/T7142086.java
 tools/javac/7144981/IgnoreIgnorableCharactersInInput.java
+tools/javac/7153958/CPoolRefClassContainingInlinedCts.java
 tools/javac/7166455/CheckACC_STRICTFlagOnclinitTest.java
 tools/javac/7167125/DiffResultAfterSameOperationInnerClasses.java
 tools/javac/7182350/T7182350.java
@@ -446,6 +447,7 @@ tools/javac/StringsInSwitch/RepeatedStringCaseLabels2.java
 tools/javac/StringsInSwitch/StringSwitches.java
 tools/javac/SuperField.java
 tools/javac/SuperMeth.java
+tools/javac/SuperMethodResolve.java
 tools/javac/SuperNew.java
 tools/javac/SuperNew2.java
 tools/javac/SuperNew3.java
@@ -600,6 +602,8 @@ tools/javac/T8059921/ForbidAccessToFieldUsingSuperTest.java
 tools/javac/T8068460/PrettyPrintingForLoopsTest.java
 tools/javac/T8071847/T8071847.java
 tools/javac/T8132562/ClassPathWithDoubleQuotesTest.java
+tools/javac/T8148354/IntersectionFunctionalButComponentsNotTest.java
+tools/javac/T8148354/IntersectionTypeBugTest.java
 tools/javac/T8151191/ErrorRunningJavadocOnInnerClasses.java
 tools/javac/T8152616.java
 tools/javac/T8159970/TypeEqualityInInferenceTest.java
@@ -638,6 +642,7 @@ tools/javac/T8198502.java
 tools/javac/T8199744/IncorrectMsgQualifiedReceiverTest.java
 tools/javac/T8199910.java
 tools/javac/T8202597/NotionalInterfaceNotBeingInducedTest.java
+tools/javac/T8203277/PreflowShouldVisitLambdaOrDiamondInsideLambdaTest.java
 tools/javac/T8203486/SkipInferenceForNonFunctionalInterfTest.java
 tools/javac/T8203813/WrongReceiverTest.java
 tools/javac/T8203892/CheckTargetIsNotAddedAsMarkerInterfaceTest.java
@@ -646,6 +651,7 @@ tools/javac/T8207320/IntersectionOrderTest2.java
 tools/javac/T8209173/CodeCompletionExceptTest.java
 tools/javac/T8210197/DiamondWithAnonymousInnerClassTest.java
 tools/javac/T8210435/NoLocalsMustBeReservedForDCEedVarsTest.java
+tools/javac/T8211450/ThrownTypeVarTest.java
 tools/javac/T8215470/BadEnclosingMethodAttrTest.java
 tools/javac/T8215482/NPETypeVarWithOuterBoundTest.java
 tools/javac/T8222251/PreflowNotVisitingLambdaExpTest.java
@@ -1547,6 +1553,7 @@ tools/javac/file/FSInfoTest.java
 tools/javac/file/LimitedImage.java
 tools/javac/file/ModuleAndPackageLocations.java
 tools/javac/file/MultiReleaseJar/MultiReleaseJarAwareSJFM.java
+tools/javac/file/MultiReleaseJar/MultiReleaseJarTest.java
 tools/javac/file/MultiReleaseJar/MultiReleaseModuleInfoTest.java
 tools/javac/file/OutputFileClashTest.java
 tools/javac/file/SetLocationForModule.java
@@ -1665,6 +1672,7 @@ tools/javac/generics/Casting.java
 tools/javac/generics/Casting2.java
 tools/javac/generics/Casting3.java
 tools/javac/generics/Casting4.java
+tools/javac/generics/Casting5.java
 tools/javac/generics/CatchTyparam.java
 tools/javac/generics/CheckNoDuplicateErrors.java
 tools/javac/generics/ClassBoundCheckingOverflow.java
@@ -1681,6 +1689,7 @@ tools/javac/generics/ExtendedRaw2.java
 tools/javac/generics/ExtendedRaw3.java
 tools/javac/generics/ExtendedRaw4.java
 tools/javac/generics/FinalBridge.java
+tools/javac/generics/GenLit1.java
 tools/javac/generics/GenLit2.java
 tools/javac/generics/GenericAnonCtor.java
 tools/javac/generics/GenericMerge.java
@@ -2278,6 +2287,7 @@ tools/javac/lambda/MethodReference58.java
 tools/javac/lambda/MethodReference59.java
 tools/javac/lambda/MethodReference60.java
 tools/javac/lambda/MethodReference61.java
+tools/javac/lambda/MethodReference62.java
 tools/javac/lambda/MethodReference63.java
 tools/javac/lambda/MethodReference65.java
 tools/javac/lambda/MethodReference66.java
@@ -2298,6 +2308,7 @@ tools/javac/lambda/MostSpecific03.java
 tools/javac/lambda/MostSpecific04.java
 tools/javac/lambda/MostSpecific05.java
 tools/javac/lambda/MostSpecific06.java
+tools/javac/lambda/MostSpecific07.java
 tools/javac/lambda/MostSpecific08.java
 tools/javac/lambda/MostSpecific10.java
 tools/javac/lambda/MostSpecific11.java
@@ -2409,6 +2420,7 @@ tools/javac/lambda/TestInvokeDynamic.java
 tools/javac/lambda/TestLambdaToMethodStats.java
 tools/javac/lambda/TestSelfRef.java
 tools/javac/lambda/TryWithLambdaFinal.java
+tools/javac/lambda/VoidCompatibility.java
 tools/javac/lambda/XDdumpLambdaToMethodStats.java
 tools/javac/lambda/abort/Abort.java
 tools/javac/lambda/abort/CompletionFailure.java
