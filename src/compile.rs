@@ -2336,7 +2336,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     if matches!(ty, Type::Array(_)) && name == "length" {
                         return Ok(Member::ArrayLength);
                     }
-                    let ty = generics::capture_conversion(self.classes, ty, base);
+                    let ty = generics::capture_receiver(self.classes, ty, base);
                     let owner = self.object(ty.clone())?;
                     receiver_type = Some(ty);
                     (owner, false, true)
@@ -2953,7 +2953,7 @@ impl<'a, 'p> Context<'a, 'p> {
                             Some(true),
                         ));
                     }
-                    let ty = generics::capture_conversion(self.classes, ty, expr);
+                    let ty = generics::capture_receiver(self.classes, ty, expr);
                     let owner = if matches!(ty, Type::Array(_)) {
                         if name == "clone" && args.is_empty() {
                             if let Some(types) = types {
