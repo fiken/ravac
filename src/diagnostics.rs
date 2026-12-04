@@ -826,6 +826,7 @@ pub enum BodyError {
     NotEnclosingClass(String),
     /// `q.new C()` der `C` er statisk (binært navn).
     QualifiedNewOfStatic(String),
+    NonDenotableEnclosing(Type),
     /// Feltnavn og de binære navnene til klassene som deklarerer de to kandidatene.
     AmbiguousField(String, [String; 2]),
     InaccessibleField(String, String, u16),
@@ -882,6 +883,10 @@ impl BodyError {
             Self::NotEnclosingClass(class) => {
                 format!("not an enclosing class: {}", classes.qualified_name(class))
             }
+            Self::NonDenotableEnclosing(ty) => format!(
+                "enclosing class type: {} is non-denotable, try casting to a denotable type",
+                TypePrinter::new(classes).plain().print(ty)
+            ),
             Self::QualifiedNewOfStatic(_) => "qualified new of static class".into(),
             Self::EnclosingInstanceRequired(class) => format!(
                 "an enclosing instance that contains {} is required",
@@ -953,6 +958,12 @@ impl BodyError {
                     classes.qualified_name(class)
                 );
             }
+            BodyError::NonDenotableEnclosing(ty) => {
+                return format!(
+                    "compiler.err.enclosing.class.type.non.denotable: {}",
+                    TypePrinter::new(classes).print(ty)
+                );
+            }
             BodyError::QualifiedNewOfStatic(class) => {
                 return format!(
                     "compiler.err.qualified.new.of.static.class: {}",
@@ -1007,11 +1018,7 @@ impl BodyError {
         } else {
             "inconvertible.types"
         };
-        let mut printer = TypePrinter {
-            classes,
-            captures: Vec::new(),
-            qualified: true,
-        };
+        let mut printer = TypePrinter::new(classes);
         let mismatch = format!(
             "(compiler.misc.{key}: {}, {})",
             printer.print(from),
@@ -1116,11 +1123,7 @@ fn format_method_symbol(
 }
 
 pub fn print_types(classes: &Classes<'_>, types: &[Type]) -> String {
-    let mut printer = TypePrinter {
-        classes,
-        captures: Vec::new(),
-        qualified: true,
-    };
+    let mut printer = TypePrinter::new(classes);
     types
         .iter()
         .map(|ty| printer.print(ty))
@@ -1132,6 +1135,7 @@ pub(crate) struct TypePrinter<'a> {
     classes: &'a Classes<'a>,
     captures: Vec<&'a CapturedType>,
     qualified: bool,
+    plain: bool,
 }
 
 impl<'a> TypePrinter<'a> {
@@ -1140,7 +1144,14 @@ impl<'a> TypePrinter<'a> {
             classes,
             captures: Vec::new(),
             qualified: true,
+            plain: false,
         }
+    }
+
+    fn plain(mut self) -> Self {
+        self.plain = true;
+        self.qualified = false;
+        self
     }
 
     pub fn qualified(mut self, enabled: bool) -> Self {
@@ -1166,7 +1177,6 @@ impl<'a> TypePrinter<'a> {
                 self.parameterized(name, args)
             }
             Type::Member(outer, inner) => {
-                let owner = self.print(outer);
                 let binary = inner.class_name().unwrap();
                 let simple = self
                     .classes
@@ -1175,12 +1185,12 @@ impl<'a> TypePrinter<'a> {
                     .flatten()
                     .and_then(|c| c.member_name.as_deref())
                     .unwrap_or_else(|| binary.rsplit('$').next().unwrap());
-                let name = format!("{owner}.{simple}");
-                if let Type::Parameterized(_, args) = inner.as_ref() {
-                    self.parameterized(name, args)
+                let member = if let Type::Parameterized(_, args) = inner.as_ref() {
+                    self.parameterized(simple.into(), args)
                 } else {
-                    name
-                }
+                    simple.into()
+                };
+                format!("{}.{member}", self.print(outer))
             }
             Type::Variable(name, _) => name.clone(),
             Type::Array(element) => format!("{}[]", self.print(element)),
@@ -1198,6 +1208,9 @@ impl<'a> TypePrinter<'a> {
                         self.captures.push(c);
                         self.captures.len() - 1
                     });
+                if self.plain {
+                    return format!("CAP#{}", index + 1);
+                }
                 format!(
                     "compiler.misc.type.captureof: {}, {}",
                     index + 1,

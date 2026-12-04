@@ -952,6 +952,7 @@ impl FinalAssignments {
 #[derive(Clone, Copy)]
 enum ConditionalContext<'a> {
     Standalone,
+    AnonymousQualifier,
     ReturnEvidence,
     Assignment(&'a Type),
     Argument(&'a Type),
@@ -2058,6 +2059,7 @@ impl<'a, 'p> Context<'a, 'p> {
             (ConditionalContext::Argument(target) | ConditionalContext::Assignment(target), _) => {
                 self.target_expr(expr, target)
             }
+            (ConditionalContext::AnonymousQualifier, _) => self.anonymous_qualifier(expr),
             (ConditionalContext::ReturnEvidence, _) => self.probe_return(expr),
             _ => self.expr(expr),
         }
@@ -3770,6 +3772,24 @@ impl<'a, 'p> Context<'a, 'p> {
         )
     }
 
+    fn anonymous_qualifier(&mut self, expr: &Expr) -> Result<Type> {
+        match expr {
+            Expr::Index(..) => self.expr(expr),
+            Expr::Conditional(c, y, n, offsets) => self.conditional_value(
+                c,
+                y,
+                n,
+                Some(offsets),
+                ConditionalContext::AnonymousQualifier,
+            ),
+            Expr::Switch(switch) => self.switch_value(switch, YieldContext::AnonymousQualifier),
+            _ => {
+                let ty = self.expr(expr)?;
+                Ok(generics::capture_conversion(self.classes, ty, expr))
+            }
+        }
+    }
+
     fn member_new(
         &mut self,
         base: &Expr,
@@ -3787,7 +3807,11 @@ impl<'a, 'p> Context<'a, 'p> {
             annotations,
         } = new;
         let (name_site, types) = (*name_site, types.as_deref());
-        let receiver = self.expr(base)?;
+        let receiver = if anonymous.is_some() {
+            self.anonymous_qualifier(base)?
+        } else {
+            self.expr(base)?
+        };
         let argument_error = if !self.probing_types
             && matches!(receiver, Type::Parameterized(..) | Type::Member(..))
         {
@@ -3880,7 +3904,9 @@ impl<'a, 'p> Context<'a, 'p> {
             _ => Type::Object(binary.clone()),
         };
         let diamond = types == Some(&[]);
+        let variable_qualifier = anonymous.is_some() && matches!(receiver, Type::Variable(..));
         let error = if types.is_some()
+            && !variable_qualifier
             && let Some(Type::Object(owner)) = &parent
             && self.classes.class_parameters(owner)? != ClassParameters::None
         {
@@ -3928,7 +3954,12 @@ impl<'a, 'p> Context<'a, 'p> {
         } else {
             leaf
         };
+        let invalid_enclosing = parent
+            .as_ref()
+            .filter(|ty| anonymous.is_some() && !self.probing_types && !anonymous::denotable(ty))
+            .cloned();
         let qualified = match parent {
+            _ if variable_qualifier => leaf,
             _ if types.is_none()
                 && inner
                     .signature
@@ -4000,7 +4031,17 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.truncate_locals(scope);
                 return Ok(qualified);
             }
-            self.new_anonymous(name, args, target, Some((slot, &receiver)))?
+            self.new_anonymous(
+                name,
+                args,
+                target,
+                Some(anonymous::Qualifier {
+                    slot,
+                    ty: &receiver,
+                    site: *base_site,
+                    invalid_enclosing: invalid_enclosing.as_ref(),
+                }),
+            )?
         } else {
             self.construct(&binary, args, false, expected, Some(slot))?
         };

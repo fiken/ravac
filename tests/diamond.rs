@@ -289,3 +289,53 @@ public class Main {
           demo.Main$Numeric<java.lang.Number> demo.Main$Numeric<java.lang.Integer>\n"
     );
 }
+
+#[test]
+fn qualified_anonymous_superclass_must_be_denotable() {
+    compare_diagnostics(
+        "anonymous-enclosing-denotable",
+        &[(
+            "Main.java",
+            r#"class Main<A,B> {
+    class Inner<T> { class Leaf<X> {} }
+    <T extends Runnable & Cloneable> Main<T,T> make(){return null;}
+    static class Box<V> { Box(V v) {} }
+    static class Source<V> { java.util.List<V> list; V value(){ return null; } }
+    void f(Main<?,?> q, Main<?,?>.Inner<?> n, boolean b, Source<?> source) {
+        new Box<>(source.value()) {};
+        new Box<>(source.list) {};
+        (q).new Inner<String>() {};
+        n.new Leaf<>() {};
+        make().new Inner<>() {};
+        (b ? q : null).new Inner<>() { int value() { return missing; } };
+        class Local { Object get() { return q.new Inner<String>() {}; } }
+    }
+}"#,
+        )],
+        &[],
+    );
+}
+
+#[test]
+fn qualified_anonymous_classes_keep_denotable_signatures() {
+    compare_program(
+        "anonymous-enclosing-signatures",
+        r#"package demo;
+import java.util.List;
+public class Main<T> {
+    class Inner<V> { Inner() {} Inner(V v) {} }
+    static void show(Object o) { System.out.println(o.getClass().getGenericSuperclass().getTypeName()); }
+    static <U extends Main<?>> void run(U v, Main<?>[] a, Main<List<?>> nested, boolean b) {
+        show(v.new Inner<String>() {});
+        show(a[0].new Inner<>() {});
+        show((b ? a[0] : v).new Inner<String>() {});
+        show((switch(a.length){ default -> a[0]; }).new Inner<Long>() {});
+        show(nested.new Inner<>() {});
+        show(nested.new Inner<String>());
+    }
+    public static void main(String[] args) {
+        run(new Main<>(), new Main<?>[]{new Main<>()}, new Main<>(), true);
+    }
+}"#,
+    );
+}

@@ -731,7 +731,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                         .collect();
                     return (lowered != minimal).then(|| self.glb(lowered)).flatten();
                 }
-                minimal.sort_by_key(|t| interface(t));
+                generics::order_intersection(self.classes, &mut minimal);
                 Some(Type::Intersection(minimal))
             }
         }
@@ -1623,7 +1623,10 @@ impl<'e> Solver<'_, '_, 'e> {
                 return None;
             }
         }
-        let actual = ctx.evidence(arg)?;
+        let mut actual = ctx.evidence(arg)?;
+        if matches!(actual, Type::Capture(_)) && &actual != f {
+            actual = actual.capture_upper_bound().clone();
+        }
         if actual == Type::Null {
             return Some(None);
         }

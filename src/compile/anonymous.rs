@@ -1,5 +1,13 @@
 use super::*;
 
+#[derive(Clone, Copy)]
+pub(super) struct Qualifier<'a> {
+    pub slot: usize,
+    pub ty: &'a Type,
+    pub site: usize,
+    pub invalid_enclosing: Option<&'a Type>,
+}
+
 pub(super) struct ScopedField<'a> {
     pub receiver: &'a Class,
     pub owner: &'a Class,
@@ -137,7 +145,7 @@ impl<'a> Context<'a, '_> {
         binary: &str,
         args: &InvocationArgs,
         target: Option<&Type>,
-        qualifier: Option<(usize, &Type)>,
+        qualifier: Option<Qualifier<'_>>,
     ) -> Result<Type> {
         let entry_depth = self.code.stack_depth();
         let access_site = self.attribution_site.unwrap_or(args.offset);
@@ -170,6 +178,14 @@ impl<'a> Context<'a, '_> {
             errors.push(BodyDiagnostic { offset, kind: BodyError::Invocation(format!(
                 "compiler.err.cant.apply.diamond.1: {owner}, (compiler.misc.feature.not.supported.in.source: (compiler.misc.feature.diamond.and.anon.class), {}, 9)", self.classes.source_level)) });
         }
+        let check_enclosing = |ctx: &mut Self| -> Result<()> {
+            if let Some(q) = qualifier
+                && let Some(ty) = q.invalid_enclosing
+            {
+                ctx.report_body_error(q.site, BodyError::NonDenotableEnclosing(ty.clone()))?;
+            }
+            Ok(())
+        };
         let mut diamond_arguments = None;
         let qualified_diamond = qualifier
             .and(anon.generic_parent.get())
@@ -243,21 +259,23 @@ impl<'a> Context<'a, '_> {
             )?
             else {
                 self.code.op(0x01, 1);
+                check_enclosing(self)?;
                 return Ok(Type::Object(binary.into()));
             };
             let outer = AllocationOuter::Anonymous {
                 enclosing: anon.has_outer.get(),
-                qualifier: qualifier.map(|(slot, _)| slot),
+                qualifier: qualifier.map(|q| q.slot),
             };
             let Some((method, actual)) =
                 self.allocation_arguments(binary, parent, receiver, &mut candidates, args, outer)?
             else {
+                check_enclosing(self)?;
                 return Ok(Type::Object(binary.into()));
             };
             if !self.probing_types {
                 let bridge = protected::constructor_bridge(class, parent, method, self.classes)?;
                 let super_init = anon.super_constructor.get_or_init(|| SuperConstructor {
-                    qualifier: qualifier.map(|(_, t)| t.clone()),
+                    qualifier: qualifier.map(|q| q.ty.clone()),
                     bridge,
                     descriptor: parent.binary_descriptor(method),
                     params: (**method)
@@ -315,7 +333,12 @@ impl<'a> Context<'a, '_> {
                 .filter(|t| matches!(t, Type::Parameterized(..)))
                 .or(diamond_arguments);
         }
+        check_enclosing(self)?;
         if anon.diamond {
+            let mut invalid_arguments = Vec::new();
+            if let Some(enclosing) = qualifier.and_then(|q| q.invalid_enclosing) {
+                invalid_type_arguments(enclosing, &mut invalid_arguments);
+            }
             let diamond = args.diamond;
             let formals = parent
                 .signature
@@ -340,11 +363,10 @@ impl<'a> Context<'a, '_> {
             // arguments substituted. A bound that still mentions a variable makes
             // inference create a fresh, non-denotable one.
             let known: Vec<_> = args.clone();
-            let mut invalid = None;
             for (arg, (_, formal)) in args.iter_mut().zip(&formals) {
-                if let (Type::Wildcard, Type::Variable(name, bound)) = (&*arg, formal) {
+                if let (Type::Wildcard, Type::Variable(_, bound)) = (&*arg, formal) {
                     let open = std::cell::Cell::new(false);
-                    let resolved = crate::syntax::map_variables(bound, &|n, _| {
+                    let mut resolved = crate::syntax::map_variables(bound, &|n, _| {
                         let known = formals
                             .iter()
                             .position(|(f, _)| *f == n)
@@ -358,40 +380,39 @@ impl<'a> Context<'a, '_> {
                         known.cloned()
                     });
                     if open.get() {
-                        invalid.get_or_insert(Type::Variable(name.clone(), bound.clone()));
-                    } else {
-                        *arg = resolved;
+                        invalid_arguments.push(formal.clone());
+                        continue;
                     }
+                    if let Type::Intersection(bounds) = &mut resolved {
+                        generics::order_intersection(self.classes, bounds);
+                    }
+                    *arg = resolved;
+                }
+                match arg {
+                    Type::Extends(_) | Type::Super(_) => invalid_arguments.push(formal.clone()),
+                    t if !denotable(t) => invalid_arguments.push(t.clone()),
+                    _ => {}
                 }
             }
             let args = &*args;
-            let invalid = invalid.or_else(|| {
-                args.iter()
-                    .zip(&formals)
-                    .find_map(|(t, (_, formal))| match t {
-                        Type::Extends(_) | Type::Super(_) => Some(formal.clone()),
-                        t if contains_intersection(t) => Some(t.clone()),
-                        _ => None,
-                    })
-            });
-            if let Some(invalid) = invalid {
+            if !invalid_arguments.is_empty() {
                 let (Some(offset), false) = (diamond, self.probing_types) else {
                     return Err("anonymous superclass type arguments are not denotable".into());
                 };
                 let print = |t: &Type| crate::diagnostics::TypePrinter::new(self.classes).print(t);
                 let owner = print(&Type::Object(parent.name.clone()));
-                let invalid = print(&invalid);
+                let invalid = crate::diagnostics::print_types(self.classes, &invalid_arguments);
+                let reason = if invalid_arguments.len() == 1 {
+                    "arg"
+                } else {
+                    "args"
+                };
                 self.case_error(
                     offset,
                     BodyError::Invocation(format!(
-                        "compiler.err.cant.apply.diamond.1: (compiler.misc.diamond: {owner}), (compiler.misc.diamond.invalid.arg: {invalid}, (compiler.misc.diamond: {owner}))"
+                        "compiler.err.cant.apply.diamond.1: (compiler.misc.diamond: {owner}), (compiler.misc.diamond.invalid.{reason}: {invalid}, (compiler.misc.diamond: {owner}))"
                     )),
                 )?;
-                while self.code.stack_depth() > entry_depth {
-                    self.code.op(0x57, -1);
-                }
-                self.code.op(0x01, 1);
-                return Ok(Type::Object(binary.into()));
             }
             if !self.probing_types {
                 for arg in args {
@@ -412,7 +433,9 @@ impl<'a> Context<'a, '_> {
             }
             if self.probing_types {
                 self.anonymous_parents.bind(anon, inferred);
-            } else if anon.generic_parent.get_or_init(|| inferred.clone()) != &inferred {
+            } else if anon.generic_parent.get_or_init(|| inferred.clone()) != &inferred
+                && invalid_arguments.is_empty()
+            {
                 return Err("inconsistent target types for anonymous class".into());
             }
         }
@@ -862,12 +885,25 @@ impl<'a> Context<'a, '_> {
     }
 }
 
-fn contains_intersection(ty: &Type) -> bool {
+pub(super) fn denotable(ty: &Type) -> bool {
     match ty {
-        Type::Intersection(_) => true,
-        Type::Array(t) | Type::Super(t) | Type::Extends(t) => contains_intersection(t),
-        Type::Member(owner, t) => contains_intersection(owner) || contains_intersection(t),
-        Type::Parameterized(_, ts) => ts.iter().any(contains_intersection),
-        _ => false,
+        Type::Intersection(_) | Type::Capture(_) => false,
+        Type::Array(t) | Type::Super(t) | Type::Extends(t) => denotable(t),
+        Type::Member(owner, t) => denotable(owner) && denotable(t),
+        Type::Parameterized(_, ts) => ts.iter().all(denotable),
+        _ => true,
+    }
+}
+
+fn invalid_type_arguments(ty: &Type, invalid: &mut Vec<Type>) {
+    match ty {
+        Type::Member(owner, member) => {
+            invalid_type_arguments(owner, invalid);
+            invalid_type_arguments(member, invalid);
+        }
+        Type::Parameterized(_, args) => {
+            invalid.extend(args.iter().filter(|t| !denotable(t)).cloned());
+        }
+        _ => {}
     }
 }
