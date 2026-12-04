@@ -967,6 +967,8 @@ fn compile_sources(
     let mut sort_class_diagnostics = false;
     let mut compiled = vec![];
     let mut reported = std::collections::HashSet::new();
+    // Som javacs `Log.shouldReport`: én feil per posisjon, slik at følgefeil i samme uttrykk forsvinner.
+    let mut reported_positions = std::collections::HashSet::new();
     for n in 0..order.as_ref().map_or(units.len(), Vec::len) {
         let i = order.as_ref().map_or(n, |order| order[n]);
         let class = &units[i];
@@ -1009,7 +1011,7 @@ fn compile_sources(
                 "{basename}:{line}:{column}: {}",
                 error.raw_message(&classes)
             );
-            if reported.insert((file, message.clone())) {
+            if reported_positions.insert((file, error.offset)) {
                 let entry = (file, error.offset, message);
                 if matches!(error.kind, diagnostics::BodyError::InvalidCapture(..)) {
                     capture_errors.push(entry);

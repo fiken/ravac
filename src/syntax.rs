@@ -886,6 +886,7 @@ pub struct Field {
 
 #[derive(Clone, Copy)]
 pub struct MethodSpan {
+    pub start: usize,
     pub first_parameter: Option<usize>,
     pub name: usize,
     pub body: usize,
@@ -1126,6 +1127,22 @@ pub enum BinaryOp {
 }
 
 impl BinaryOp {
+    pub fn symbol(self) -> &'static str {
+        match self {
+            Self::Add => "+",
+            Self::Sub => "-",
+            Self::Mul => "*",
+            Self::Div => "/",
+            Self::Rem => "%",
+            Self::BitAnd => "&",
+            Self::BitOr => "|",
+            Self::BitXor => "^",
+            Self::Shift(Shift::Left) => "<<",
+            Self::Shift(Shift::Right) => ">>",
+            Self::Shift(Shift::UnsignedRight) => ">>>",
+        }
+    }
+
     fn from_symbol(symbol: &str) -> Option<Self> {
         Some(match symbol {
             "+" => Self::Add,
@@ -1142,6 +1159,33 @@ impl BinaryOp {
             _ => return None,
         })
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum UnaryOp {
+    Not,
+    Neg,
+    Plus,
+    Complement,
+}
+
+impl UnaryOp {
+    pub fn symbol(self) -> &'static str {
+        match self {
+            Self::Not => "!",
+            Self::Neg => "-",
+            Self::Plus => "+",
+            Self::Complement => "~",
+        }
+    }
+}
+
+/// Posisjonene javac bruker i diagnoser: operatoren og operandenes foretrukne posisjon.
+#[derive(Clone, Copy, Default)]
+pub struct OperatorSite {
+    pub operator: usize,
+    pub left: usize,
+    pub right: usize,
 }
 
 #[derive(Clone)]
@@ -1214,13 +1258,12 @@ pub enum Expr {
     Conditional(Box<Expr>, Box<Expr>, Box<Expr>, [usize; 4]),
     InstanceOf(Box<Expr>, Type, Box<[Annotation]>, TypeTestSite),
     Matches(Box<Expr>, Pattern, TypeTestSite),
-    Increment(Box<Expr>, bool, bool),
-    Compound(Box<Expr>, BinaryOp, Box<Expr>, usize),
+    Increment(Box<Expr>, bool, bool, usize),
+    Compound(Box<Expr>, BinaryOp, Box<Expr>, OperatorSite),
     Assign(Box<Expr>, Box<LocatedExpr>),
-    Not(Box<Expr>),
-    And(Box<Expr>, Box<Expr>, usize),
-    Or(Box<Expr>, Box<Expr>, usize),
-    Compare(Box<Expr>, Compare, Box<Expr>, usize),
+    And(Box<Expr>, Box<Expr>, OperatorSite),
+    Or(Box<Expr>, Box<Expr>, OperatorSite),
+    Compare(Box<Expr>, Compare, Box<Expr>, OperatorSite),
     Long(i64),
     EnumNew(InvocationArgs),
     ClassLiteral(Type),
@@ -1245,10 +1288,8 @@ pub enum Expr {
         Option<Box<InvocationTypes>>,
         Option<CallSite>,
     ),
-    Neg(Box<Expr>),
-    Plus(Box<Expr>),
-    /// Posisjonen til høyre operand, så operatoren.
-    Binary(Box<Expr>, BinaryOp, Box<Expr>, usize, usize),
+    Unary(UnaryOp, Box<Expr>, OperatorSite),
+    Binary(Box<Expr>, BinaryOp, Box<Expr>, OperatorSite),
 }
 
 #[derive(Clone, Copy)]
@@ -1318,7 +1359,7 @@ impl Expr {
         };
         match self {
             Self::Matches(_, pattern, _) if outcome => pattern.collect_bindings(out),
-            Self::Not(value) => value.collect_bindings(!outcome, recovery, out),
+            Self::Unary(UnaryOp::Not, value, _) => value.collect_bindings(!outcome, recovery, out),
             Self::And(a, b, _) if outcome => {
                 a.collect_bindings(true, recovery, out);
                 b.collect_bindings(true, recovery, out);
@@ -1359,13 +1400,11 @@ impl Expr {
             Self::ArrayInit(_, args, ..) => args.iter().any(Self::branches),
             Self::ReferenceCast(_, value, ..)
             | Self::Field(value, _, _)
-            | Self::Neg(value)
-            | Self::Plus(value)
-            | Self::Increment(value, _, _)
+            | Self::Unary(_, value, _)
+            | Self::Increment(value, ..)
             | Self::MethodReference(value, ..)
             | Self::InstanceOf(value, ..)
-            | Self::Matches(value, Pattern::Bind(_), _)
-            | Self::Not(value) => value.branches(),
+            | Self::Matches(value, Pattern::Bind(_), _) => value.branches(),
             Self::NewArray(_, lengths, _) => lengths.iter().any(|n| n.expr.branches()),
             Self::Assign(lhs, rhs) => lhs.branches() || rhs.expr.branches(),
             Self::Binary(lhs, _, rhs, ..)
@@ -1384,6 +1423,19 @@ pub enum Compare {
     Le,
     Gt,
     Ge,
+}
+
+impl Compare {
+    pub fn symbol(self) -> &'static str {
+        match self {
+            Self::Eq => "==",
+            Self::Ne => "!=",
+            Self::Lt => "<",
+            Self::Le => "<=",
+            Self::Gt => ">",
+            Self::Ge => ">=",
+        }
+    }
 }
 
 fn identifier(word: &str) -> bool {
@@ -3437,6 +3489,7 @@ impl<'a> Parser<'a> {
                 ),
                 binary_metadata: None,
                 source_span: Some(MethodSpan {
+                    start: declaration_start,
                     first_parameter,
                     name: name_offset,
                     body: body_start,
@@ -3528,7 +3581,11 @@ impl<'a> Parser<'a> {
                 0,
                 Stmt::InitStatic(
                     class.fields.len() - 1,
-                    LocatedExpr::synthetic(Expr::Not(Box::new(enabled))),
+                    LocatedExpr::synthetic(Expr::Unary(
+                        UnaryOp::Not,
+                        Box::new(enabled),
+                        OperatorSite::default(),
+                    )),
                 )
                 .into(),
             );
@@ -4378,6 +4435,18 @@ impl<'a> Parser<'a> {
         })
     }
 
+    fn unary_operator(&mut self) -> Option<UnaryOp> {
+        let op = match self.peek() {
+            "!" => UnaryOp::Not,
+            "~" => UnaryOp::Complement,
+            "+" => UnaryOp::Plus,
+            "-" if !numbers::decimal_integer(self.words[self.pos + 1].1) => UnaryOp::Neg,
+            _ => return None,
+        };
+        self.pos += 1;
+        Some(op)
+    }
+
     fn operand(&mut self, min: u8, mode: ExpressionMode) -> Result<(Expr, usize)> {
         let start = self.words[self.pos].0;
         let mut offset = start;
@@ -4412,25 +4481,20 @@ impl<'a> Parser<'a> {
             let mut operand_site = 0;
             let operand = self.expression(11, &mut operand_site, mode)?;
             self.require_variable(&operand, operand_site);
-            Expr::Increment(Box::new(operand), up, true)
-        } else if self.take("~") {
-            Expr::Binary(
-                Box::new(self.expression(11, &mut 0, mode)?),
-                BinaryOp::BitXor,
-                Box::new(Expr::Int(-1)),
-                start,
-                start,
+            Expr::Increment(Box::new(operand), up, true, start)
+        } else if let Some(op) = self.unary_operator() {
+            let (operand, site) = self.operand(11, mode)?;
+            Expr::Unary(
+                op,
+                Box::new(operand),
+                OperatorSite {
+                    operator: start,
+                    left: site,
+                    right: site,
+                },
             )
-        } else if self.take("!") {
-            Expr::Not(Box::new(self.expression(11, &mut 0, mode)?))
-        } else if self.take("+") {
-            Expr::Plus(Box::new(self.expression(11, &mut 0, mode)?))
         } else if self.take("-") {
-            if numbers::decimal_integer(self.peek()) {
-                self.number(true)
-            } else {
-                Expr::Neg(Box::new(self.expression(11, &mut 0, mode)?))
-            }
+            self.number(true)
         } else if self.take("(") {
             let end = self.end_of_name();
             let tail = self.words.get(end..).unwrap_or_default();
@@ -4767,11 +4831,12 @@ impl<'a> Parser<'a> {
         if matches!(self.peek(), "++" | "--") {
             self.require_variable(&expr, *offset);
             *offset = self.words[self.pos].0;
+            let operator = *offset;
             let up = self.take("++");
             if !up {
                 self.need("--")?;
             }
-            expr = Expr::Increment(Box::new(expr), up, false);
+            expr = Expr::Increment(Box::new(expr), up, false, operator);
         }
         loop {
             let (op, width) = self.shift_operator().unwrap_or((self.peek(), 1));
@@ -4814,24 +4879,23 @@ impl<'a> Parser<'a> {
                 *offset = left_offset;
                 continue;
             }
+            let site = OperatorSite {
+                operator: *offset,
+                left: left_offset,
+                right: right_offset,
+            };
             let left = Box::new(expr);
             let right = Box::new(right);
             expr = match op {
-                "||" => Expr::Or(left, right, *offset),
-                "&&" => Expr::And(left, right, *offset),
-                "==" => Expr::Compare(left, Compare::Eq, right, *offset),
-                "!=" => Expr::Compare(left, Compare::Ne, right, *offset),
-                "<" => Expr::Compare(left, Compare::Lt, right, *offset),
-                "<=" => Expr::Compare(left, Compare::Le, right, *offset),
-                ">" => Expr::Compare(left, Compare::Gt, right, *offset),
-                ">=" => Expr::Compare(left, Compare::Ge, right, *offset),
-                _ => Expr::Binary(
-                    left,
-                    BinaryOp::from_symbol(op).unwrap(),
-                    right,
-                    right_offset,
-                    *offset,
-                ),
+                "||" => Expr::Or(left, right, site),
+                "&&" => Expr::And(left, right, site),
+                "==" => Expr::Compare(left, Compare::Eq, right, site),
+                "!=" => Expr::Compare(left, Compare::Ne, right, site),
+                "<" => Expr::Compare(left, Compare::Lt, right, site),
+                "<=" => Expr::Compare(left, Compare::Le, right, site),
+                ">" => Expr::Compare(left, Compare::Gt, right, site),
+                ">=" => Expr::Compare(left, Compare::Ge, right, site),
+                _ => Expr::Binary(left, BinaryOp::from_symbol(op).unwrap(), right, site),
             };
         }
         if min == 0 && self.take("?") {
@@ -4861,10 +4925,16 @@ impl<'a> Parser<'a> {
                 .and_then(BinaryOp::from_symbol)
         {
             self.require_variable(&expr, *offset);
+            let left = *offset;
             *offset = self.words[self.pos].0;
             self.pos += 1;
-            let (rhs, offset) = self.operand(0, mode)?;
-            return Ok(Expr::Compound(Box::new(expr), op, Box::new(rhs), offset));
+            let (rhs, right) = self.operand(0, mode)?;
+            let site = OperatorSite {
+                operator: *offset,
+                left,
+                right,
+            };
+            return Ok(Expr::Compound(Box::new(expr), op, Box::new(rhs), site));
         }
         if min == 0 && mode == ExpressionMode::Assignment && self.take("=") {
             self.require_variable(&expr, *offset);

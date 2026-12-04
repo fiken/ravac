@@ -536,6 +536,34 @@ impl Libraries {
     }
 }
 
+pub enum FieldSearch<'b> {
+    Missing,
+    Found(&'b Class, &'b Field),
+    /// De to første feltene i javacs rekkefølge, med klassen som deklarerer dem.
+    Ambiguous([(&'b Class, &'b Field); 2]),
+}
+
+impl<'b> FieldSearch<'b> {
+    fn or(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Missing, other) => other,
+            (Self::Found(a, f), Self::Found(b, g)) if !std::ptr::eq(f, g) => {
+                Self::Ambiguous([(a, f), (b, g)])
+            }
+            (Self::Found(a, f), Self::Ambiguous([first, _])) => Self::Ambiguous([(a, f), first]),
+            (best, _) => best,
+        }
+    }
+
+    pub fn unique(self, name: &str) -> Result<Option<(&'b Class, &'b Field)>> {
+        match self {
+            Self::Missing => Ok(None),
+            Self::Found(owner, field) => Ok(Some((owner, field))),
+            Self::Ambiguous(_) => Err(format!("reference to {name} is ambiguous")),
+        }
+    }
+}
+
 pub struct LocalParents {
     pub declaration: Type,
     pub types: Vec<Type>,
@@ -939,54 +967,109 @@ impl<'a> Classes<'a> {
         owner: &'b Class,
         name: &str,
     ) -> Result<Option<(&'b Class, &'b Field)>> {
+        self.search_field(owner, name)?.unique(name)
+    }
+
+    /// Søker etter et felt slik javac gjør: først i klassen, så i superklassen og grensesnittene i
+    /// deklarasjonsrekkefølge. To felt fra ulike eiere gjør oppslaget tvetydig.
+    pub fn search_field<'b>(&'b self, owner: &'b Class, name: &str) -> Result<FieldSearch<'b>> {
         if let Some(field) = owner.fields.iter().find(|f| f.name == name) {
-            return Ok(Some((owner, field)));
+            return Ok(FieldSearch::Found(owner, field));
         }
-        let mut found = None;
-        let mut seen = HashSet::from([owner.name.as_str()]);
-        let mut pending: Vec<_> = owner.interfaces.iter().chain(&owner.parent).collect();
-        while let Some(parent) = pending.pop() {
-            if parent == "java/lang/Object" || !seen.insert(parent) {
-                continue;
+        self.search_inherited_field(owner, name, 0)
+    }
+
+    fn search_inherited_field<'b>(
+        &'b self,
+        class: &'b Class,
+        name: &str,
+        depth: usize,
+    ) -> Result<FieldSearch<'b>> {
+        if depth > 1000 {
+            return Err(format!("cyclic inheritance involving {}", class.name));
+        }
+        let search = |parent: &str| -> Result<FieldSearch<'b>> {
+            if parent == "java/lang/Object" {
+                return Ok(FieldSearch::Missing);
             }
             let class = self.get(parent)?;
-            if let Some(field) = class.fields.iter().find(|field| field.name == name) {
-                if field.flags & PRIVATE == 0 {
-                    if found.is_some() {
-                        return Err(format!("ambiguous inherited field '{}.{name}'", owner.name));
-                    }
-                    found = Some((class, field));
-                }
-            } else {
-                pending.extend(class.interfaces.iter().chain(&class.parent));
+            match class.fields.iter().find(|f| f.name == name) {
+                Some(field) if field.flags & PRIVATE == 0 => Ok(FieldSearch::Found(class, field)),
+                Some(_) => Ok(FieldSearch::Missing),
+                None => self.search_inherited_field(class, name, depth + 1),
             }
+        };
+        let mut best = match &class.parent {
+            Some(parent) => search(parent)?,
+            None => FieldSearch::Missing,
+        };
+        for interface in &class.interfaces {
+            if matches!(best, FieldSearch::Ambiguous(..)) {
+                break;
+            }
+            best = best.or(search(interface)?);
         }
-        Ok(found)
+        Ok(best)
     }
+
     pub fn imported_field<'b>(
         &'b self,
         caller: &Class,
         name: &str,
     ) -> Result<Option<(&'b Class, &'b Field)>> {
+        self.search_imported_field(caller, name)?.unique(name)
+    }
+
+    /// Søker etter et statisk importert felt. Enkeltimporter søkes i deklarasjonsrekkefølge og
+    /// stjerneimporter baklengs, slik javacs importskop gjør. Eieren som returneres er typen i den
+    /// sist deklarerte importen som finner feltet.
+    pub fn search_imported_field<'b>(
+        &'b self,
+        caller: &Class,
+        name: &str,
+    ) -> Result<FieldSearch<'b>> {
         let package = caller.name.rsplit_once('/').map_or("", |p| p.0);
-        for owners in caller.imports.static_sources(name) {
-            let mut found: Option<(&Class, &Field)> = None;
+        let [single, wildcards] = caller.imports.static_sources(name);
+        for (owners, latest_wins) in [
+            (single.iter().collect::<Vec<_>>(), true),
+            (wildcards.iter().rev().collect(), false),
+        ] {
+            let mut best: Option<(&Class, &Class, &Field)> = None;
+            let importable = |(declaring, field): &(&Class, &Field)| {
+                crate::syntax::statically_importable(field.flags, &declaring.name, package)
+            };
             for owner in owners {
-                if let Some(import) = self.find(owner)?
-                    && let Some((declaring, field)) = self.find_field(import, name)?
-                    && crate::syntax::statically_importable(field.flags, &declaring.name, package)
-                {
-                    if found.is_some_and(|(_, prior)| !std::ptr::eq(prior, field)) {
-                        return Err(format!("ambiguous static field import {name}"));
+                let Some(import) = self.find(owner)? else {
+                    continue;
+                };
+                let candidate = match self.search_field(import, name)? {
+                    FieldSearch::Found(declaring, field) => (declaring, field),
+                    FieldSearch::Ambiguous([first, second]) if importable(&first) => {
+                        let pair = match best {
+                            Some((_, declaring, field)) => [(declaring, field), first],
+                            None => [first, second],
+                        };
+                        return Ok(FieldSearch::Ambiguous(pair));
                     }
-                    found = Some((import, field));
+                    _ => continue,
+                };
+                if !importable(&candidate) {
+                    continue;
+                }
+                if let Some((_, first, prior)) = best
+                    && !std::ptr::eq(prior, candidate.1)
+                {
+                    return Ok(FieldSearch::Ambiguous([(first, prior), candidate]));
+                }
+                if latest_wins || best.is_none() {
+                    best = Some((import, candidate.0, candidate.1));
                 }
             }
-            if found.is_some() {
-                return Ok(found);
+            if let Some((import, _, field)) = best {
+                return Ok(FieldSearch::Found(import, field));
             }
         }
-        Ok(None)
+        Ok(FieldSearch::Missing)
     }
 
     pub fn superclasses(&self, name: &str) -> Result<Vec<&Class>> {

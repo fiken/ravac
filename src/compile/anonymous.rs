@@ -5,6 +5,8 @@ pub(super) struct ScopedField<'a> {
     pub owner: &'a Class,
     pub field: &'a Field,
     pub capture: Option<&'a Capture>,
+    /// Klassen som deklarerer et annet arvet felt med samme navn, når oppslaget er tvetydig.
+    pub ambiguous_with: Option<&'a Class>,
 }
 
 impl Anonymous {
@@ -329,12 +331,18 @@ impl<'a> Context<'a, '_> {
     pub(super) fn lexical_field(&self, name: &str) -> Result<Option<ScopedField<'a>>> {
         let mut scope = self.class;
         loop {
-            if let Some((owner, field)) = self.find_field(scope, name)? {
+            let (found, ambiguous_with) = match self.classes.search_field(scope, name)? {
+                FieldSearch::Found(owner, field) => (Some((owner, field)), None),
+                FieldSearch::Ambiguous([first, (second, _)]) => (Some(first), Some(second)),
+                FieldSearch::Missing => (None, None),
+            };
+            if let Some((owner, field)) = found {
                 return Ok(Some(ScopedField {
                     receiver: scope,
                     owner,
                     field,
                     capture: None,
+                    ambiguous_with,
                 }));
             }
             if let Some(c) = scope
@@ -356,6 +364,7 @@ impl<'a> Context<'a, '_> {
                     owner: scope,
                     field: &c.field,
                     capture: Some(c),
+                    ambiguous_with: None,
                 }));
             }
             let Some(outer) = &scope.enclosing else {

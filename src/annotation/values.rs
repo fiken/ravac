@@ -628,10 +628,13 @@ impl<'u, 'c, 'e> Attribution<'u, 'c, 'e> {
 fn visit_members<'x>(expr: &'x Expr, visit: &mut impl FnMut(&'x Expr)) {
     match expr {
         Expr::Name(..) | Expr::Field(..) => visit(expr),
-        Expr::Neg(e) | Expr::Plus(e) | Expr::Not(e) | Expr::ReferenceCast(_, e, ..) => {
+        Expr::Unary(_, e, _) | Expr::ReferenceCast(_, e, ..) => {
             visit_members(e, visit);
         }
-        Expr::Binary(a, _, b, _, _) | Expr::Compare(a, _, b, _) | Expr::And(a, b, _) | Expr::Or(a, b, _) => {
+        Expr::Binary(a, _, b, _)
+        | Expr::Compare(a, _, b, _)
+        | Expr::And(a, b, _)
+        | Expr::Or(a, b, _) => {
             visit_members(a, visit);
             visit_members(b, visit);
         }
@@ -662,14 +665,13 @@ fn allowable(expr: &Expr) -> bool {
         | Expr::Name(..)
         | Expr::LocalQualifier(..)
         | Expr::TypeQualifier(..) => true,
-        Expr::Field(base, ..)
-        | Expr::Neg(base)
-        | Expr::Plus(base)
-        | Expr::Not(base)
-        | Expr::ReferenceCast(_, base, ..) => allowable(base),
-        Expr::Binary(a, _, b, _, _) | Expr::Compare(a, _, b, _) | Expr::And(a, b, _) | Expr::Or(a, b, _) => {
-            allowable(a) && allowable(b)
+        Expr::Field(base, ..) | Expr::Unary(_, base, _) | Expr::ReferenceCast(_, base, ..) => {
+            allowable(base)
         }
+        Expr::Binary(a, _, b, _)
+        | Expr::Compare(a, _, b, _)
+        | Expr::And(a, b, _)
+        | Expr::Or(a, b, _) => allowable(a) && allowable(b),
         Expr::Conditional(c, a, b, _) => allowable(c) && allowable(a) && allowable(b),
         _ => false,
     }

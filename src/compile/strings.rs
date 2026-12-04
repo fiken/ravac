@@ -153,8 +153,13 @@ impl Context<'_, '_> {
                                 .capture_constant(&found)?
                                 .map(|v| Constant::from_field(v, &found.field.ty)));
                         }
+                        Some(found) if found.ambiguous_with.is_some() => return Ok(None),
                         Some(found) => found.owner,
-                        None => self.imported_field_owner(n)?.unwrap_or(self.class),
+                        None => match self.classes.search_imported_field(self.class, n)? {
+                            FieldSearch::Found(owner, _) => owner,
+                            FieldSearch::Missing => self.class,
+                            FieldSearch::Ambiguous(_) => return Ok(None),
+                        },
                     },
                     n,
                 ),
@@ -166,7 +171,7 @@ impl Context<'_, '_> {
                 }
                 _ => return Ok(None),
             };
-            if let Some((owner, field)) = self.find_field(owner, name)?
+            if let FieldSearch::Found(owner, field) = self.classes.search_field(owner, name)?
                 && field.flags & FINAL != 0
                 && (field.flags & STATIC != 0
                     || matches!(expr, Expr::Name(_, _))
@@ -212,39 +217,40 @@ impl Context<'_, '_> {
         )
     }
 
-    pub(super) fn add(&mut self, left: &Expr, right: &Expr, offset: usize) -> Result<Type> {
+    pub(super) fn add(&mut self, left: &Expr, right: &Expr, site: OperatorSite) -> Result<Type> {
         let string = Type::Object(STRING.into());
         if let (Some(l), Some(r)) = (self.constant(left)?, self.constant(right)?)
             && let Some(text) = l.concat(&r)
         {
-            self.check_string_constant(&text, Some(offset))?;
+            self.check_string_constant(&text, Some(site.operator))?;
             self.code.ldc(self.pool.string(&text));
             return Ok(string);
         }
         let mut first = left;
         let mut terms = Vec::new();
-        while let Expr::Binary(lhs, BinaryOp::Add, rhs, ..) = first {
-            terms.push(rhs.as_ref());
+        while let Expr::Binary(lhs, BinaryOp::Add, rhs, inner) = first {
+            terms.push((rhs.as_ref(), *inner));
             first = lhs;
         }
         let mut terms = terms
             .into_iter()
             .rev()
-            .chain(std::iter::once(right))
+            .chain(std::iter::once((right, site)))
             .peekable();
         if let Expr::String(s) = first
             && self.classes.concat_mode != ConcatMode::Inline
         {
             let mut call = ConcatCall::default();
             self.concat_literal(&mut call, s);
-            return self.concat_tail(call, terms);
+            return self.concat_tail(call, terms, &None);
         }
-        let mut ty = self.first_add_operand(first, terms.peek().unwrap())?;
-        while let Some(rhs) = terms.next() {
+        let mut ty = self.first_add_operand(first, terms.peek().unwrap().0)?;
+        while let Some((rhs, site)) = terms.next() {
             if ty == string || matches!(rhs, Expr::String(_)) {
-                return self.concat_from_value(ty, std::iter::once(rhs).chain(terms));
+                let terms = std::iter::once((rhs, site)).chain(terms);
+                return self.concat_from_value(ty, site.left, terms, &None);
             }
-            ty = self.add_terms(ty, rhs, &mut terms)?;
+            ty = self.add_terms(ty, rhs, site, &mut terms, false)?;
         }
         Ok(ty)
     }
@@ -261,10 +267,7 @@ impl Context<'_, '_> {
         }
     }
 
-    fn concat_type(&mut self, ty: &Type) -> Result<Type> {
-        if ty == &Type::Void {
-            return Err("void operand in addition".into());
-        }
+    fn concat_type(&mut self, ty: &Type) -> Type {
         if ty.reference()
             && !matches!(ty, Type::Object(s) if s == STRING)
             && conversions::unboxed(ty).is_none()
@@ -273,10 +276,33 @@ impl Context<'_, '_> {
                 self.pool
                     .method(STRING, "valueOf", "(Ljava/lang/Object;)Ljava/lang/String;");
             self.code.indexed(0xb8, value_of, 0);
-            Ok(Type::Object(STRING.into()))
+            Type::Object(STRING.into())
         } else {
-            Ok(ty.clone())
+            ty.clone()
         }
+    }
+
+    /// Rapporterer en `void`-operand i en strengsammenslåing og bruker `null` i stedet.
+    /// Ved sammensatt tilordning er feilen operatoren, med venstre side og operatorposisjonen gitt.
+    fn concat_operand(
+        &mut self,
+        ty: Type,
+        offset: usize,
+        compound: &Option<(Type, usize)>,
+    ) -> Result<Type> {
+        if ty != Type::Void {
+            return Ok(ty);
+        }
+        match compound {
+            Some((left, operator)) => self.report_body_error(
+                *operator,
+                BodyError::Operator("+", vec![left.clone(), Type::Void]),
+            )?,
+            None => self.report_body_error(offset, BodyError::VoidNotAllowed)?,
+        }
+        let string = Type::Object(STRING.into());
+        self.code.default_value(&string);
+        Ok(string)
     }
 
     fn concat_literal(&mut self, call: &mut ConcatCall, text: &str) {
@@ -288,36 +314,50 @@ impl Context<'_, '_> {
         }
     }
 
-    fn string_operand(&mut self, expr: &Expr) -> Result<Type> {
-        match expr {
-            Expr::Conditional(c, yes, no, offsets) => {
-                self.conditional_value(c, yes, no, Some(offsets), ConditionalContext::StringOperand)
-            }
-            _ => self.expr(expr),
-        }
+    fn string_operand(
+        &mut self,
+        expr: &Expr,
+        offset: usize,
+        compound: &Option<(Type, usize)>,
+    ) -> Result<Type> {
+        let ty = match expr {
+            Expr::Conditional(c, yes, no, offsets) => self.conditional_value(
+                c,
+                yes,
+                no,
+                Some(offsets),
+                ConditionalContext::StringOperand,
+            )?,
+            _ => self.expr(expr)?,
+        };
+        self.concat_operand(ty, offset, compound)
     }
 
     fn concat_from_value<'e>(
         &mut self,
         first: Type,
-        terms: impl Iterator<Item = &'e Expr>,
+        first_offset: usize,
+        terms: impl Iterator<Item = (&'e Expr, OperatorSite)>,
+        compound: &Option<(Type, usize)>,
     ) -> Result<Type> {
+        let first = self.concat_operand(first, first_offset, &None)?;
         if self.classes.concat_mode == ConcatMode::Inline {
             self.start_string(&first)?;
-            return self.append_terms(terms);
+            return self.append_terms(terms, compound);
         }
         let mut call = ConcatCall::default();
-        call.argument(&self.concat_type(&first)?);
-        self.concat_tail(call, terms)
+        call.argument(&self.concat_type(&first));
+        self.concat_tail(call, terms, compound)
     }
 
     fn concat_tail<'e>(
         &mut self,
         mut call: ConcatCall,
-        terms: impl Iterator<Item = &'e Expr>,
+        terms: impl Iterator<Item = (&'e Expr, OperatorSite)>,
+        compound: &Option<(Type, usize)>,
     ) -> Result<Type> {
         let string = Type::Object(STRING.into());
-        for expr in terms {
+        for (expr, site) in terms {
             let branch = expr.branches();
             if branch && call.slots != 0
                 || call.slots > MAX_CONCAT_SLOTS - 2
@@ -346,77 +386,112 @@ impl Context<'_, '_> {
                 continue;
             }
             let ty = if branch && call.slots != 0 {
-                self.with_saved_operand(&string, |ctx| ctx.string_operand(expr))?
+                self.with_saved_operand(&string, |ctx| {
+                    ctx.string_operand(expr, site.right, compound)
+                })?
             } else {
-                self.string_operand(expr)?
+                self.string_operand(expr, site.right, compound)?
             };
-            call.argument(&self.concat_type(&ty)?);
+            call.argument(&self.concat_type(&ty));
         }
         call.emit(self)?;
         Ok(string)
     }
 
-    fn append_terms<'e>(&mut self, terms: impl Iterator<Item = &'e Expr>) -> Result<Type> {
+    fn append_terms<'e>(
+        &mut self,
+        terms: impl Iterator<Item = (&'e Expr, OperatorSite)>,
+        compound: &Option<(Type, usize)>,
+    ) -> Result<Type> {
         let builder = Type::Object(BUILDER.into());
-        for expr in terms {
+        for (expr, site) in terms {
             let ty = if expr.branches() {
-                self.with_saved_operand(&builder, |ctx| ctx.string_operand(expr))?
+                self.with_saved_operand(&builder, |ctx| {
+                    ctx.string_operand(expr, site.right, compound)
+                })?
             } else {
-                self.string_operand(expr)?
+                self.string_operand(expr, site.right, compound)?
             };
             self.append_string(&ty)?;
         }
         Ok(self.finish_string())
     }
 
-    pub(super) fn add_value(&mut self, left: Type, right: &Expr) -> Result<Type> {
-        self.add_terms(left, right, &mut std::iter::empty())
+    pub(super) fn add_value(
+        &mut self,
+        left: Type,
+        right: &Expr,
+        site: OperatorSite,
+        compound: bool,
+    ) -> Result<Type> {
+        self.add_terms(left, right, site, &mut std::iter::empty(), compound)
     }
 
     /// Legger `right` til verdien på stakken. Blir det strengkonkatenering, inngår resten av
-    /// kjeden i samme konkatenering, som hos javac.
+    /// kjeden i samme konkatenering, som hos javac. Ved sammensatt tilordning er `left` variabelen.
     fn add_terms<'e>(
         &mut self,
         left: Type,
         right: &'e Expr,
-        rest: &mut dyn Iterator<Item = &'e Expr>,
+        site: OperatorSite,
+        rest: &mut dyn Iterator<Item = (&'e Expr, OperatorSite)>,
+        compound: bool,
     ) -> Result<Type> {
         let string = Type::Object(STRING.into());
         if left == string || matches!(right, Expr::String(_)) {
-            return self.concat_from_value(left, std::iter::once(right).chain(rest));
+            let compound = compound.then(|| (left.clone(), site.operator));
+            let terms = std::iter::once((right, site)).chain(rest);
+            return self.concat_from_value(left, site.left, terms, &compound);
         }
         let mut concat = false;
-        let (lhs, rhs) = self.binary_operands(left, right, |ctx, lhs, rhs| {
+        let (lhs, rhs) = self.binary_operands(left.clone(), right, |ctx, lhs, rhs| {
             if *lhs == Type::Void || *rhs == Type::Void {
-                return Err("void operand in addition".into());
+                return Ok(lhs.clone());
             }
             if *lhs == string || *rhs == string {
                 concat = true;
                 if ctx.classes.concat_mode != ConcatMode::Inline {
-                    return ctx.concat_type(lhs);
+                    return Ok(ctx.concat_type(lhs));
                 }
                 ctx.start_string(lhs)?;
                 Ok(Type::Object(BUILDER.into()))
             } else {
-                let numeric = ctx.unbox_operand(lhs)?;
-                if !numeric.numeric() {
-                    return Err("expected numbers or a String operand for +".into());
-                }
-                Ok(numeric)
+                ctx.unbox_operand(lhs)
             }
         })?;
         if concat && self.classes.concat_mode != ConcatMode::Inline {
             let mut call = ConcatCall::default();
             call.argument(&lhs);
-            call.argument(&self.concat_type(&rhs)?);
-            return self.concat_tail(call, rest);
+            call.argument(&self.concat_type(&rhs));
+            return self.concat_tail(call, rest, &None);
         }
-        if lhs.numeric() {
-            let rhs = self.unbox_operand(&rhs)?;
-            return self.arithmetic(&lhs, &rhs, 0x60);
+        if concat {
+            self.append_string(&rhs)?;
+            return self.append_terms(rest, &None);
         }
-        self.append_string(&rhs)?;
-        self.append_terms(rest)
+        let unboxed = self.unbox_operand(&rhs)?;
+        if !(lhs.numeric() && unboxed.numeric()) {
+            let recovery = self.reject_binary(
+                "+",
+                site.operator,
+                [
+                    operators::Operand {
+                        declared: &left,
+                        stacked: &lhs,
+                        offset: site.left,
+                    },
+                    operators::Operand {
+                        declared: &rhs,
+                        stacked: &unboxed,
+                        offset: site.right,
+                    },
+                ],
+                compound,
+            )?;
+            self.code.default_value(&recovery);
+            return Ok(recovery);
+        }
+        self.arithmetic(&lhs, &unboxed, 0x60)
     }
 
     fn finish_string(&mut self) -> Type {

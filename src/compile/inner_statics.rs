@@ -140,9 +140,7 @@ impl<'a> Context<'a, '_> {
             | Expr::Double(_)
             | Expr::Boolean(_)
             | Expr::String(_) => true,
-            Expr::Neg(x) | Expr::Plus(x) | Expr::Not(x) => {
-                self.is_constant_expression(x, constants)?
-            }
+            Expr::Unary(_, x, _) => self.is_constant_expression(x, constants)?,
             Expr::ReferenceCast(ty, x, ..) => {
                 constant_type(ty) && self.is_constant_expression(x, constants)?
             }

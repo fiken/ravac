@@ -534,6 +534,10 @@ pub enum BodyError {
     Incomparable(Type, Type),
     EnumStaticReference,
     InitializerReference(InitializerReference),
+    Operator(&'static str, Vec<Type>),
+    VoidNotAllowed,
+    /// Feltnavn og de binære navnene til klassene som deklarerer de to kandidatene.
+    AmbiguousField(String, [String; 2]),
 }
 
 impl BodyDiagnostic {
@@ -550,7 +554,40 @@ impl BodyDiagnostic {
     }
 
     pub fn raw_message(&self, classes: &Classes<'_>) -> String {
-        let (from, to) = match &self.kind {
+        self.kind.raw_message(classes)
+    }
+}
+
+impl BodyError {
+    pub fn plain_message(&self, classes: &Classes<'_>) -> String {
+        match self {
+            Self::Operator(op, operands) => {
+                let mut printer = TypePrinter::new(classes);
+                match operands.as_slice() {
+                    [operand] => format!(
+                        "bad operand type {} for unary operator '{op}'",
+                        printer.print(operand)
+                    ),
+                    [left, right] => format!(
+                        "bad operand types for binary operator '{op}': {} and {}",
+                        printer.print(left),
+                        printer.print(right)
+                    ),
+                    _ => unreachable!(),
+                }
+            }
+            Self::VoidNotAllowed => "'void' type not allowed here".into(),
+            Self::AmbiguousField(name, [first, second]) => format!(
+                "reference to {name} is ambiguous: both variable {name} in {} and variable {name} in {} match",
+                classes.qualified_name(first),
+                classes.qualified_name(second)
+            ),
+            _ => self.raw_message(classes),
+        }
+    }
+
+    pub fn raw_message(&self, classes: &Classes<'_>) -> String {
+        let (from, to) = match self {
             BodyError::InvalidCapture(kind, name) => return kind.message(name, true),
             BodyError::SwitchFlow(code) => return (*code).into(),
             BodyError::InitializerCompletion => {
@@ -569,6 +606,23 @@ impl BodyDiagnostic {
                 return "compiler.err.prob.found.req: (compiler.misc.stat.expr.expected)".into();
             }
             BodyError::EnumStaticReference => return "compiler.err.illegal.enum.static.ref".into(),
+            BodyError::VoidNotAllowed => return "compiler.err.void.not.allowed.here".into(),
+            BodyError::AmbiguousField(name, [first, second]) => {
+                return format!(
+                    "compiler.err.ref.ambiguous: {name}, kindname.variable, {name}, {}, kindname.variable, {name}, {}",
+                    classes.qualified_name(first),
+                    classes.qualified_name(second)
+                );
+            }
+            BodyError::Operator(op, operands) => {
+                let mut printer = TypePrinter::new(classes);
+                let operands: Vec<_> = operands.iter().map(|t| printer.print(t)).collect();
+                let suffix = if operands.len() == 2 { ".1" } else { "" };
+                return format!(
+                    "compiler.err.operator.cant.be.applied{suffix}: {op}, {}",
+                    operands.join(", ")
+                );
+            }
             BodyError::InitializerReference(kind) => {
                 return format!("compiler.err.illegal.{}", kind.key());
             }
@@ -596,7 +650,7 @@ impl BodyDiagnostic {
             printer.print(from),
             printer.print(to)
         );
-        if matches!(self.kind, BodyError::LambdaReturn(..)) {
+        if matches!(self, BodyError::LambdaReturn(..)) {
             format!(
                 "compiler.err.prob.found.req: (compiler.misc.incompatible.ret.type.in.lambda: {mismatch})"
             )

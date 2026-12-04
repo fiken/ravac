@@ -1,7 +1,7 @@
 mod numeric;
 mod text;
 
-use crate::syntax::{BinaryOp, Compare, Expr, Result, Shift, Type};
+use crate::syntax::{BinaryOp, Compare, Expr, Result, Shift, Type, UnaryOp};
 
 pub enum Constant {
     Byte(i8),
@@ -130,7 +130,7 @@ pub fn evaluate_with_casts(
             };
             Ok(Constant::conditional(yes, no, take_yes))
         }
-        Expr::Not(e) => Ok(match evaluate(e)? {
+        Expr::Unary(UnaryOp::Not, e, _) => Ok(match evaluate(e)? {
             Some(Bool(value)) => Some(Bool(!value)),
             _ => None,
         }),
@@ -146,16 +146,23 @@ pub fn evaluate_with_casts(
             (Some(a), Some(b)) => comparison(a, *op, b).map(Bool),
             _ => None,
         }),
-        Expr::Plus(e) => Ok(evaluate(e)?
+        Expr::Unary(UnaryOp::Plus, e, _) => Ok(evaluate(e)?
             .map(Constant::unary_promotion)
             .filter(|v| matches!(v, Int(_) | Long(_) | Float(_) | Double(_)))),
-        Expr::Neg(e) => Ok(match evaluate(e)?.map(Constant::unary_promotion) {
+        Expr::Unary(UnaryOp::Neg, e, _) => Ok(match evaluate(e)?.map(Constant::unary_promotion) {
             Some(Float(n)) => Some(Float(-n)),
             Some(Double(n)) => Some(Double(-n)),
             Some(Int(n)) => Some(Int(n.wrapping_neg())),
             Some(Long(n)) => Some(Long(n.wrapping_neg())),
             _ => None,
         }),
+        Expr::Unary(UnaryOp::Complement, e, _) => {
+            Ok(match evaluate(e)?.map(Constant::unary_promotion) {
+                Some(Int(n)) => Some(Int(!n)),
+                Some(Long(n)) => Some(Long(!n)),
+                _ => None,
+            })
+        }
         Expr::Binary(left, BinaryOp::Shift(op), right, ..) => {
             let value = evaluate(left)?.map(Constant::unary_promotion);
             let distance = match evaluate(right)?.map(Constant::unary_promotion) {

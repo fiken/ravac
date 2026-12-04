@@ -213,7 +213,7 @@ impl<'a> Context<'a, '_> {
         place: &Expr,
         op: BinaryOp,
         rhs: &Expr,
-        offset: usize,
+        site: OperatorSite,
         discard: bool,
     ) -> Result<Type> {
         let (target, ty) = self.update_target(place)?;
@@ -232,7 +232,7 @@ impl<'a> Context<'a, '_> {
         };
         target.read(self, &ty, saved.is_empty())?;
         let left = ty.clone().read_type();
-        let result = self.binary_value(left, op, rhs, offset)?;
+        let result = self.binary_value(left, op, rhs, site, true)?;
         if result.numeric() && ty.numeric() {
             self.convert_numeric(&result, &ty);
             self.narrow_integer(&ty);
@@ -271,12 +271,21 @@ impl<'a> Context<'a, '_> {
         place: &Expr,
         up: bool,
         prefix: bool,
+        operator: usize,
         discard: bool,
     ) -> Result<Type> {
         let (target, ty) = self.update_target(place)?;
         let number = conversions::unboxed(&ty).unwrap_or_else(|| ty.clone());
         if !number.numeric() {
-            return Err("increment requires a numeric variable".into());
+            let op = if up { "++" } else { "--" };
+            self.report_body_error(operator, BodyError::Operator(op, vec![ty.clone()]))?;
+            target.read(self, &ty, true)?;
+            target.store(self, &ty)?;
+            if discard {
+                return Ok(Type::Void);
+            }
+            self.code.default_value(&ty);
+            return Ok(ty);
         }
         if self.local_increment(
             &target,

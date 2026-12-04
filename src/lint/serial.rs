@@ -220,7 +220,7 @@ impl Checker<'_> {
         });
         let Some(init) = init else { return false };
         let mut expr = &init.expr;
-        while let Expr::Neg(value) | Expr::Plus(value) = expr {
+        while let Expr::Unary(UnaryOp::Neg | UnaryOp::Plus, value, _) = expr {
             expr = value;
         }
         matches!(

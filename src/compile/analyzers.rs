@@ -116,11 +116,9 @@ fn visit(expr: &mut Expr, f: &mut dyn FnMut(&mut Expr)) {
         | Expr::InstanceOf(e, ..)
         | Expr::Matches(e, ..)
         | Expr::Increment(e, ..)
-        | Expr::Not(e)
+        | Expr::Unary(_, e, _)
         | Expr::ReferenceCast(_, e, ..)
-        | Expr::Field(e, ..)
-        | Expr::Neg(e)
-        | Expr::Plus(e) => visit(e, f),
+        | Expr::Field(e, ..) => visit(e, f),
         Expr::Call(receiver, _, values, ..) => {
             if let Some(r) = receiver {
                 visit(r, f);

@@ -393,9 +393,7 @@ impl FreeNames<'_, '_> {
                 }
                 self.expr(receiver)?;
             }
-            Expr::Not(e)
-            | Expr::Neg(e)
-            | Expr::Plus(e)
+            Expr::Unary(_, e, _)
             | Expr::Increment(e, ..)
             | Expr::Field(e, ..)
             | Expr::Matches(e, ..)

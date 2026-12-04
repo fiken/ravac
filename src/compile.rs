@@ -19,6 +19,7 @@ mod inner_statics;
 mod jumps;
 pub(crate) use hierarchy::{check_inheritance, check_interface_bounds, resolve_enum_modifiers};
 pub(crate) use inner_statics::check_inner_statics;
+mod operators;
 mod patterns;
 mod probes;
 mod protected;
@@ -32,7 +33,7 @@ mod switches;
 use switches::YieldContext;
 mod updates;
 use crate::annotation::Annotation;
-use crate::classpath::Classes;
+use crate::classpath::{Classes, FieldSearch};
 use crate::diagnostics::{
     AssignmentError, BodyDiagnostic, BodyError, DeclarationError, InitializerReference,
 };
@@ -462,6 +463,24 @@ fn declaration_error(
     Ok(())
 }
 
+/// javac attribuerer medlemmene i kildeorden, med feltinitialiserere der feltet står.
+/// Feilene fra metodene sorteres derfor stabilt etter medlemmet som inneholder posisjonen.
+fn sort_by_member(class: &Class, errors: &mut [BodyDiagnostic]) {
+    let mut starts: Vec<usize> = class
+        .fields
+        .iter()
+        .filter_map(|f| f.offset)
+        .chain(
+            class
+                .methods
+                .iter()
+                .filter_map(|m| Some(m.source_span?.start)),
+        )
+        .collect();
+    starts.sort_unstable();
+    errors.sort_by_key(|error| starts.partition_point(|&start| start <= error.offset));
+}
+
 pub fn compile(
     class: &Class,
     classes: &Classes<'_>,
@@ -568,7 +587,7 @@ pub fn compile(
             (field.constant.get(), class.field_initializer(field))
         {
             let offset = match &init.expr {
-                Expr::Binary(.., operator) => Some(*operator),
+                Expr::Binary(.., site) => Some(site.operator),
                 _ => init.offset,
             };
             strings::check_string_constant(
@@ -660,7 +679,6 @@ pub fn compile(
                 declaration_error(&mut diagnostics, span.body, &error)?;
             }
         }
-        let method_start = diagnostics.as_ref().map_or(0, |errors| errors.len());
         let mut context = Context::new(class, classes, method, &mut pool);
         context.diagnostics = diagnostics.as_deref_mut();
         methods.push(
@@ -668,12 +686,9 @@ pub fn compile(
                 .compile_method(&mut delegates)
                 .map_err(|err| format!("{}: {err}", method.name))?,
         );
-        if method.name == "<clinit>"
-            && let Some(errors) = diagnostics.as_deref_mut()
-        {
-            let count = errors.len() - method_start;
-            errors[class_start..].rotate_right(count);
-        }
+    }
+    if let Some(errors) = diagnostics.as_deref_mut() {
+        sort_by_member(class, &mut errors[class_start..]);
     }
     if let Some(index) = anonymous_init {
         let anonymous = class.anonymous.as_ref().unwrap();
@@ -1988,6 +2003,10 @@ impl<'a, 'p> Context<'a, 'p> {
         {
             let owner = scoped.owner;
             let field = scoped.field;
+            if let Some(other) = scoped.ambiguous_with {
+                let search = FieldSearch::Ambiguous([(owner, field), (other, field)]);
+                self.unique_field(search, name, offset)?;
+            }
             let static_capture = scoped.capture.is_some() && self.method.flags & STATIC != 0;
             if static_capture && let Some(pos) = offset {
                 self.case_error(
@@ -2029,8 +2048,13 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         let mut receiver_type = None;
         let (owner, qualified, loaded) = match receiver {
-            None if let Some(owner) = self.imported_field_owner(name)? => (owner, true, false),
-            None => (self.class, false, false),
+            None => match self.classes.search_imported_field(self.class, name)? {
+                FieldSearch::Missing => (self.class, false, false),
+                search => {
+                    let (owner, _) = self.unique_field(search, name, offset)?.unwrap();
+                    (owner, true, false)
+                }
+            },
             Some(base) => match self.qualifier(base, true)? {
                 Qualifier::Missing(offset, message) => {
                     self.case_error(offset, BodyError::Invocation(message))?;
@@ -2056,7 +2080,8 @@ impl<'a, 'p> Context<'a, 'p> {
             return Err(format!("inaccessible receiver type '{}'", owner.name));
         }
         let qualifier = owner;
-        let Some((owner, field)) = self.find_field(owner, name)? else {
+        let search = self.classes.search_field(owner, name)?;
+        let Some((owner, field)) = self.unique_field(search, name, offset)? else {
             let Some(offset) = offset else {
                 return Err(format!("unknown field '{}.{name}'", owner.name));
             };
@@ -2261,16 +2286,32 @@ impl<'a, 'p> Context<'a, 'p> {
     fn find_field(&self, owner: &'a Class, name: &str) -> Result<Option<(&'a Class, &'a Field)>> {
         self.classes.find_field(owner, name)
     }
-    fn imported_field_owner(&self, name: &str) -> Result<Option<&'a Class>> {
-        Ok(self
-            .classes
-            .imported_field(self.class, name)?
-            .map(|(c, _)| c))
+    /// Velger feltet fra et oppslag. Et tvetydig oppslag rapporteres, og den første kandidaten brukes videre.
+    fn unique_field(
+        &mut self,
+        search: FieldSearch<'a>,
+        name: &str,
+        offset: Option<usize>,
+    ) -> Result<Option<(&'a Class, &'a Field)>> {
+        let FieldSearch::Ambiguous([(first, field), (second, _)]) = search else {
+            return search.unique(name);
+        };
+        let Some(offset) = offset else {
+            return search.unique(name);
+        };
+        self.report_body_error(
+            offset,
+            BodyError::AmbiguousField(name.into(), [first.name.clone(), second.name.clone()]),
+        )?;
+        Ok(Some((first, field)))
     }
     fn bound_name(&self, name: &str) -> Result<bool> {
         Ok(self.slot(name).is_some()
             || self.lexical_field(name)?.is_some()
-            || self.imported_field_owner(name)?.is_some())
+            || !matches!(
+                self.classes.search_imported_field(self.class, name)?,
+                FieldSearch::Missing
+            ))
     }
     fn call(&mut self, receiver: Option<&Expr>, name: &str, args: &[Expr]) -> Result<Type> {
         self.target_call(receiver, name, args, None, None, CallContext::Infer)
@@ -3561,10 +3602,10 @@ impl<'a, 'p> Context<'a, 'p> {
             Expr::Conditional(c, y, n, offsets) => {
                 self.conditional_value(c, y, n, Some(offsets), ConditionalContext::Standalone)
             }
-            Expr::Compound(place, op, rhs, offset) => {
-                self.compound(place, *op, rhs, *offset, false)
+            Expr::Compound(place, op, rhs, site) => self.compound(place, *op, rhs, *site, false),
+            Expr::Increment(place, up, prefix, offset) => {
+                self.increment(place, *up, *prefix, *offset, false)
             }
-            Expr::Increment(place, up, prefix) => self.increment(place, *up, *prefix, false),
             Expr::Assign(lhs, rhs) => self.assignment(lhs, rhs, true),
             Expr::InstanceOf(value, ty, annotations, site) => {
                 self.type_test_operand(value, ty, None, *site)?;
@@ -3582,12 +3623,6 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.code.indexed(0xc1, self.pool.class(&class), 0);
                 Ok(Type::Boolean)
             }
-            Expr::Not(value) => {
-                self.checked_expr(value, &Type::Boolean)?;
-                self.code.integer(1, self.pool);
-                self.code.op(0x82, -1);
-                Ok(Type::Boolean)
-            }
             Expr::Compare(..) | Expr::And(..) | Expr::Or(..) | Expr::Matches(..) => {
                 self.conditional_value(
                     expr,
@@ -3598,36 +3633,51 @@ impl<'a, 'p> Context<'a, 'p> {
                 )?;
                 Ok(Type::Boolean)
             }
-            Expr::Neg(value) | Expr::Plus(value) => {
-                let ty = self.expr(value)?;
-                let ty = self.unbox_operand(&ty)?;
-                if !ty.numeric() {
-                    return Err("unary sign requires a number".into());
-                }
-                if matches!(expr, Expr::Neg(_)) {
-                    self.code.op(0x74 + ty.numeric_kind(), 0);
-                }
-                Ok(if ty.numeric_kind() == 0 {
-                    Type::Int
-                } else {
-                    ty
-                })
-            }
-            Expr::Binary(lhs, BinaryOp::Add, rhs, _, operator) => self.add(lhs, rhs, *operator),
-            Expr::Binary(lhs, op, rhs, offset, _) => {
+            Expr::Unary(op, value, site) => self.unary_value(*op, value, *site),
+            Expr::Binary(lhs, BinaryOp::Add, rhs, site) => self.add(lhs, rhs, *site),
+            Expr::Binary(lhs, op, rhs, site) => {
                 let lhs = self.expr(lhs)?;
-                self.binary_value(lhs, *op, rhs, *offset)
+                self.binary_value(lhs, *op, rhs, *site, false)
             }
         }
     }
 
-    fn binary_value(&mut self, lhs: Type, op: BinaryOp, rhs: &Expr, offset: usize) -> Result<Type> {
+    fn binary_value(
+        &mut self,
+        lhs: Type,
+        op: BinaryOp,
+        rhs: &Expr,
+        site: OperatorSite,
+        compound: bool,
+    ) -> Result<Type> {
         if op == BinaryOp::Add {
-            return self.add_value(lhs, rhs);
+            return self.add_value(lhs, rhs, site, compound);
         }
-        let (left, right) =
-            self.binary_operands(lhs, rhs, |ctx, left, _| ctx.unbox_operand(left))?;
-        let right = self.unbox_operand(&right)?;
+        let (left, declared_right) =
+            self.binary_operands(lhs.clone(), rhs, |ctx, left, _| ctx.unbox_operand(left))?;
+        let right = self.unbox_operand(&declared_right)?;
+        if !operators::OperatorKind::of(op).accepts(&left, &right) {
+            let recovery = self.reject_binary(
+                op.symbol(),
+                site.operator,
+                [
+                    operators::Operand {
+                        declared: &lhs,
+                        stacked: &left,
+                        offset: site.left,
+                    },
+                    operators::Operand {
+                        declared: &declared_right,
+                        stacked: &right,
+                        offset: site.right,
+                    },
+                ],
+                compound,
+            )?;
+            self.code.default_value(&recovery);
+            return Ok(recovery);
+        }
+        let offset = site.right;
         if self.classes.lint_divzero
             && self.pool.emitting
             && matches!(op, BinaryOp::Div | BinaryOp::Rem)
@@ -3657,9 +3707,6 @@ impl<'a, 'p> Context<'a, 'p> {
                     self.code.op(opcode, -1);
                     return Ok(Type::Boolean);
                 }
-                if left.numeric_kind() > 1 || right.numeric_kind() > 1 {
-                    return Err("bitwise operators require integral or boolean operands".into());
-                }
                 opcode
             }
             BinaryOp::Sub => 0x64,
@@ -3673,13 +3720,6 @@ impl<'a, 'p> Context<'a, 'p> {
     }
 
     fn shift_value(&mut self, left: Type, op: Shift, right: Type) -> Result<Type> {
-        if !left.numeric()
-            || !right.numeric()
-            || left.numeric_kind() > 1
-            || right.numeric_kind() > 1
-        {
-            return Err("shift operands must be integral".into());
-        }
         self.convert_numeric(&right, &Type::Int);
         let opcode = match op {
             Shift::Left => 0x78,
@@ -4554,34 +4594,70 @@ impl<'a, 'p> Context<'a, 'p> {
                 (vec![self.pattern_jump(value, local, *site)?], true)
             }
             Expr::Switch(switch) => return self.switch_condition(switch, when_true),
-            Expr::Not(value) => {
+            Expr::Unary(UnaryOp::Not, value, _)
+                if !self
+                    .condition_operand(value)
+                    .is_some_and(|t| !operators::boolean(&t)) =>
+            {
                 let mut branch = self.condition_jumps(value, !when_true)?;
                 branch.primitive_boolean = true;
                 return Ok(branch);
             }
-            Expr::And(a, b, offset) | Expr::Or(a, b, offset) => {
-                let scope = self.locals.len();
-                let short_value = matches!(expr, Expr::Or(..));
-                let first = self.condition_jumps(a, short_value)?;
-                let mut second = self.scoped(scope, |s| s.condition_jumps(b, when_true))?;
-                let clashed = self.binding_clashes(
-                    *offset,
-                    &[a, b],
-                    &[(0, true, 1, true), (0, false, 1, false)],
-                )?;
-                second.primitive_boolean = true;
-                if short_value == when_true {
-                    second.jumps.extend(first.jumps);
-                    second.taken.merge(first.taken);
+            Expr::Unary(UnaryOp::Not, value, site) => {
+                let ty = self.unary_value(UnaryOp::Not, value, *site)?;
+                self.discard(&ty);
+                (vec![self.rejected_condition_jump(when_true)], true)
+            }
+            Expr::And(a, b, site) | Expr::Or(a, b, site) => {
+                let op = if matches!(expr, Expr::And(..)) {
+                    "&&"
                 } else {
-                    self.truncate_locals(scope);
-                    self.land_all(first.jumps)?;
-                    self.finals.merge(first.taken);
+                    "||"
+                };
+                let left = self.condition_operand(a);
+                if left.as_ref().is_some_and(|t| !operators::boolean(t)) {
+                    let left = self.expr(a)?;
+                    let right = self.expr(b)?;
+                    self.reject_logical(op, *site, (&left, &left), &right)?;
+                    (vec![self.rejected_condition_jump(when_true)], true)
+                } else {
+                    let scope = self.locals.len();
+                    let short_value = matches!(expr, Expr::Or(..));
+                    let first = self.condition_jumps(a, short_value)?;
+                    let mut second = if let Some(left) = &left
+                        && self
+                            .condition_operand(b)
+                            .is_some_and(|t| !operators::boolean(&t))
+                    {
+                        let right = self.expr(b)?;
+                        self.reject_logical(op, *site, (left, &Type::Void), &right)?;
+                        ConditionBranch {
+                            jumps: vec![self.rejected_condition_jump(when_true)],
+                            taken: self.enter_condition_arm(None, when_true),
+                            primitive_boolean: true,
+                        }
+                    } else {
+                        self.scoped(scope, |s| s.condition_jumps(b, when_true))?
+                    };
+                    let clashed = self.binding_clashes(
+                        site.operator,
+                        &[a, b],
+                        &[(0, true, 1, true), (0, false, 1, false)],
+                    )?;
+                    second.primitive_boolean = true;
+                    if short_value == when_true {
+                        second.jumps.extend(first.jumps);
+                        second.taken.merge(first.taken);
+                    } else {
+                        self.truncate_locals(scope);
+                        self.land_all(first.jumps)?;
+                        self.finals.merge(first.taken);
+                    }
+                    if clashed {
+                        self.recover_bindings(expr, !when_true, scope, true);
+                    }
+                    return Ok(second);
                 }
-                if clashed {
-                    self.recover_bindings(expr, !when_true, scope, true);
-                }
-                return Ok(second);
             }
             Expr::Conditional(condition, yes, no, offsets)
                 if !matches!(**yes, Expr::Null) && !matches!(**no, Expr::Null) =>
@@ -4616,7 +4692,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 }
                 return Ok(result);
             }
-            Expr::Compare(a, op, b, offset) => {
+            Expr::Compare(a, op, b, site) => {
                 let test = if when_true {
                     match op {
                         Compare::Eq => Compare::Ne,
@@ -4635,7 +4711,7 @@ impl<'a, 'p> Context<'a, 'p> {
                         &test,
                         b,
                         matches!(op, Compare::Lt | Compare::Le),
-                        *offset,
+                        (*op, *site),
                     )?],
                     true,
                 )
@@ -4770,29 +4846,52 @@ impl<'a, 'p> Context<'a, 'p> {
         op: &Compare,
         rhs: &Expr,
         nan_high: bool,
-        offset: usize,
+        (written, site): (Compare, OperatorSite),
     ) -> Result<usize> {
+        let offset = site.operator;
         let equality = matches!(op, Compare::Eq | Compare::Ne);
         let lhs_expr = lhs;
-        let lhs = self.expr(lhs)?;
-        let (left, mut right) = self.binary_operands(lhs, rhs, |ctx, left, right| {
-            if equality && right.reference() || erroneous_value(lhs_expr, left) {
-                Ok(left.clone())
-            } else {
-                ctx.unbox_operand(left)
-            }
-        })?;
-        if erroneous_value(lhs_expr, &left) || erroneous_value(rhs, &right) {
+        let declared_left = self.expr(lhs)?;
+        let (mut left, declared_right) =
+            self.binary_operands(declared_left.clone(), rhs, |ctx, left, right| {
+                if equality && right.reference() || erroneous_value(lhs_expr, left) {
+                    Ok(left.clone())
+                } else {
+                    ctx.unbox_operand(left)
+                }
+            })?;
+        if erroneous_value(lhs_expr, &left) || erroneous_value(rhs, &declared_right) {
             // Feilen er alt rapportert; bare stakken må gå opp.
-            for ty in [&right, &left] {
-                self.code
-                    .op(if ty.width() == 2 { 0x58 } else { 0x57 }, -ty.width());
-            }
+            self.discard(&declared_right);
+            self.discard(&left);
             self.code.integer(0, self.pool);
             return Ok(self.code.jump(0x99, -1));
         }
+        let mut right = declared_right.clone();
         if !equality || !left.reference() {
             right = self.unbox_operand(&right)?;
+        }
+        if !equality && !operators::OperatorKind::Relational.accepts(&left, &right) {
+            self.reject_binary(
+                written.symbol(),
+                offset,
+                [
+                    operators::Operand {
+                        declared: &declared_left,
+                        stacked: &left,
+                        offset: site.left,
+                    },
+                    operators::Operand {
+                        declared: &declared_right,
+                        stacked: &right,
+                        offset: site.right,
+                    },
+                ],
+                false,
+            )?;
+            self.code.default_value(&Type::Int);
+            self.code.default_value(&Type::Int);
+            (left, right) = (Type::Int, Type::Int);
         }
         if left.numeric_kind() != 0 || right.numeric_kind() != 0 {
             let t = self.promote(&left, &right)?;
@@ -5148,7 +5247,9 @@ impl<'a, 'p> Context<'a, 'p> {
                 return Ok(false);
             }
             Stmt::Eval(expr) => match match expr {
-                Expr::Increment(place, up, prefix) => self.increment(place, *up, *prefix, true)?,
+                Expr::Increment(place, up, prefix, operator) => {
+                    self.increment(place, *up, *prefix, *operator, true)?
+                }
                 Expr::Compound(place, op, rhs, offset) => {
                     self.compound(place, *op, rhs, *offset, true)?
                 }
