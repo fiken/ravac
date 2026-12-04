@@ -3,6 +3,82 @@ mod common;
 use common::*;
 
 #[test]
+fn record_accessors_wrap_only_component_failures() {
+    let work = Workspace::new("record-accessor-failures");
+    std::fs::write(work.0.join("Main.java"), r#"package demo;
+class Main {
+    record R(String value) {
+        public String value() { throw new IllegalStateException("accessor"); }
+    }
+    record Good(String value) {}
+    static Object good() { return new Good("x"); }
+    static Object input() { return new R("x"); }
+    static boolean guard() { throw new IllegalArgumentException("guard"); }
+    static Object badInput() { throw new IllegalArgumentException("subject"); }
+    static class Instance { boolean b = input() instanceof R(String s); }
+    static class Static { static boolean b = input() instanceof R(String s); }
+    public static void main(String[] args) {
+        try { new Instance(); } catch (Throwable t) { show(t); }
+        try { System.out.println(Static.b); } catch (ExceptionInInitializerError t) { show(t.getCause()); }
+        try { boolean x = input() instanceof R(String s); } catch (Throwable t) { show(t); }
+        try { boolean x = badInput() instanceof R(String s); } catch (Throwable t) { show(t); }
+        try { boolean x = good() instanceof Good(String value) && guard(); } catch (Throwable t) { show(t); }
+    }
+    static void show(Throwable t) {
+        System.out.println(t.getClass().getSimpleName() + " " + (t.getCause() == null ? "-" : t.getCause().getClass().getSimpleName()));
+    }
+}
+"#).unwrap();
+    success(
+        ravac()
+            .current_dir(&work.0)
+            .args(["--release", "21", "-d", ".", "Main.java"]),
+    );
+    assert_eq!(
+        String::from_utf8(execute(&work.0).stdout).unwrap(),
+        concat!(
+            "MatchException IllegalStateException\n",
+            "MatchException IllegalStateException\n",
+            "MatchException IllegalStateException\n",
+            "IllegalArgumentException -\n",
+            "IllegalArgumentException -\n",
+        )
+    );
+}
+
+#[test]
+fn nested_record_accessors_run_after_the_outer_components() {
+    let source = r#"package demo;
+        class Main {
+            static int order;
+            record Outer(Object inner, double n) {
+                public Object inner() { order = order * 10 + 1; return inner; }
+                public double n() { order = order * 10 + 2; return n; }
+            }
+            record Inner(long n) {
+                public long n() { order = order * 10 + 3; return n; }
+            }
+            public static void main(String[] args) {
+                for (Object o : new Object[] { new Outer(new Inner(7), 2.0), new Outer("", 2.0) }) {
+                    order = 0;
+                    if (o instanceof Outer(Inner(var l), var d)) System.out.println(l + d);
+                    System.out.println(order);
+                }
+            }
+        }"#;
+    let work = Workspace::new("nested-record-accessor-order");
+    std::fs::write(work.0.join("Main.java"), source).unwrap();
+    for (mut compiler, output) in [(jdk("javac"), "ref"), (ravac(), "ours")] {
+        success(
+            compiler
+                .current_dir(&work.0)
+                .args(["--release", "21", "-d", output, "Main.java"]),
+        );
+        assert_eq!(execute(&work.0.join(output)).stdout, b"9.0\n123\n1\n");
+    }
+}
+
+#[test]
 fn pattern_boolean_values_join_on_the_stack() {
     let work = Workspace::new("pattern-boolean-stack");
     let source = r#"package demo;

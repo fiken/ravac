@@ -642,6 +642,7 @@ pub struct Code {
     pub max_locals: usize,
     frames: BTreeMap<usize, Frame>,
     handlers: Vec<Handler>,
+    pub(crate) record_accessors: Option<Vec<(usize, usize)>>,
     /// Konstruktørens `this.this$N = this$N` med stakkdybden den trenger. Fjernes om feltet
     /// ikke skrives. Ellers fylles feltindeksen inn ved serialisering.
     outer_this_store: Option<OuterStore>,

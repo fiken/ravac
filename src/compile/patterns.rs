@@ -39,12 +39,66 @@ impl TypedPattern {
 }
 
 #[derive(Default)]
-struct RecordMatch {
+struct RecordMatch<'p> {
+    next_temp: usize,
+    bindings: Vec<PendingBinding<'p>>,
     misses: Vec<usize>,
     accessors: Vec<(usize, usize)>,
 }
 
-impl Context<'_, '_> {
+struct PendingBinding<'p> {
+    local: &'p LocalDecl,
+    ty: Type,
+    value: usize,
+    slot: usize,
+    depth: usize,
+}
+
+#[derive(Default)]
+struct RecordFragment {
+    code: Code,
+    misses: Vec<usize>,
+    accessors: Vec<(usize, usize)>,
+}
+
+impl RecordFragment {
+    fn swap(&mut self, code: &mut Code, pattern: &mut RecordMatch) {
+        std::mem::swap(&mut self.code, code);
+        std::mem::swap(&mut self.misses, &mut pattern.misses);
+        std::mem::swap(&mut self.accessors, &mut pattern.accessors);
+    }
+
+    fn append(self, code: &mut Code, pattern: &mut RecordMatch) -> Result<()> {
+        let base = code.position();
+        code.append_expression(self.code)?;
+        pattern
+            .misses
+            .extend(self.misses.into_iter().map(|pc| base + pc));
+        pattern.accessors.extend(
+            self.accessors
+                .into_iter()
+                .map(|(s, e)| (base + s, base + e)),
+        );
+        Ok(())
+    }
+}
+
+struct RecordInput<'a> {
+    owner: &'a Class,
+    ty: Type,
+    slot: usize,
+    mismatch: Option<String>,
+}
+
+impl RecordMatch<'_> {
+    fn temporary(&mut self, ty: &Type) -> usize {
+        let slot = self.next_temp;
+        self.next_temp += ty.width() as usize;
+        slot
+    }
+}
+
+impl<'a> Context<'a, '_> {
     pub(super) fn record_jumps(
         &mut self,
         value: &Expr,
@@ -154,49 +208,111 @@ impl Context<'_, '_> {
     ) -> Result<(TypedPattern, Vec<usize>)> {
         let scope = self.locals.len();
         let source = self.expr(value)?;
-        let mut pattern = RecordMatch::default();
+        let mut pattern = RecordMatch {
+            next_temp: self.local_slots() + self.record_binding_slots(ty, patterns),
+            ..RecordMatch::default()
+        };
         let shape = self.deconstruct(&source, ty, patterns, offset, outer, &mut pattern)?;
+        for binding in pattern.bindings {
+            self.code.load(binding.value, &binding.ty)?;
+            self.store_declared_local(
+                binding.local,
+                &binding.ty,
+                true,
+                binding.slot,
+                binding.depth,
+            )?;
+        }
         if !pattern.accessors.is_empty() {
-            let matched = self.code.jump(0xa7, 0);
-            let throwable = "java/lang/Throwable";
-            self.code.handlers(
-                pattern
-                    .accessors
-                    .into_iter()
-                    .map(|(start, end)| (start, end, throwable)),
-                throwable,
-                self.locals[..scope]
-                    .iter()
-                    .map(|(_, t)| t.clone())
-                    .collect(),
-            );
-            let cause = self.scratch_slot();
-            let ty = Type::Object(throwable.into());
-            self.code.store(cause, &ty)?;
-            let error = "java/lang/MatchException";
-            self.code.indexed(0xbb, self.pool.class(error), 1);
-            self.code.op(0x59, 1);
-            self.code.load(cause, &ty)?;
-            self.code.indexed(
-                0xb6,
-                self.pool
-                    .method(throwable, "toString", "()Ljava/lang/String;"),
-                0,
-            );
-            self.code.load(cause, &ty)?;
-            self.code.indexed(
-                0xb7,
-                self.pool.method(
-                    error,
-                    "<init>",
-                    "(Ljava/lang/String;Ljava/lang/Throwable;)V",
-                ),
-                -3,
-            );
-            self.code.op(0xbf, -1);
-            self.land(matched)?;
+            if let Some(ranges) = self
+                .code
+                .record_accessors
+                .as_mut()
+                .filter(|_| !self.before_super)
+            {
+                ranges.extend(pattern.accessors);
+            } else {
+                self.record_handler(pattern.accessors, scope, true)?;
+            }
         }
         Ok((shape, pattern.misses))
+    }
+
+    fn record_binding_slots(&self, declared: Option<&Type>, patterns: &[Pattern]) -> usize {
+        let components =
+            declared.and_then(|ty| self.object(ty.clone()).ok()?.components.as_deref());
+        patterns
+            .iter()
+            .enumerate()
+            .map(|(i, p)| match p {
+                Pattern::Bind(local, _) if local.name == "_" => 0,
+                Pattern::Bind(local, _) => local
+                    .ty
+                    .as_ref()
+                    .or_else(|| Some(&components?.get(i)?.ty))
+                    .map_or(1, |ty| ty.width() as usize),
+                Pattern::Record(ty, children, _) => {
+                    self.record_binding_slots(ty.as_ref(), children)
+                }
+            })
+            .sum()
+    }
+
+    pub(super) fn finish_record_region(&mut self, scope: usize, falls: bool) -> Result<()> {
+        if let Some(ranges) = self.code.record_accessors.take()
+            && !ranges.is_empty()
+        {
+            self.record_handler(ranges, scope, falls)?;
+        }
+        Ok(())
+    }
+
+    fn record_handler(
+        &mut self,
+        ranges: Vec<(usize, usize)>,
+        scope: usize,
+        falls: bool,
+    ) -> Result<()> {
+        let continuation = falls.then(|| self.code.jump(0xa7, 0));
+        let throwable = "java/lang/Throwable";
+        self.code.handlers(
+            ranges
+                .into_iter()
+                .map(|(start, end)| (start, end, throwable)),
+            throwable,
+            self.locals[..scope]
+                .iter()
+                .map(|(_, t)| t.clone())
+                .collect(),
+        );
+        let cause = self.scratch_slot();
+        let ty = Type::Object(throwable.into());
+        self.code.store(cause, &ty)?;
+        let error = "java/lang/MatchException";
+        self.code.indexed(0xbb, self.pool.class(error), 1);
+        self.code.op(0x59, 1);
+        self.code.load(cause, &ty)?;
+        self.code.indexed(
+            0xb6,
+            self.pool
+                .method(throwable, "toString", "()Ljava/lang/String;"),
+            0,
+        );
+        self.code.load(cause, &ty)?;
+        self.code.indexed(
+            0xb7,
+            self.pool.method(
+                error,
+                "<init>",
+                "(Ljava/lang/String;Ljava/lang/Throwable;)V",
+            ),
+            -3,
+        );
+        self.code.op(0xbf, -1);
+        if let Some(jump) = continuation {
+            self.land(jump)?;
+        }
+        Ok(())
     }
 
     fn narrow_pattern(
@@ -209,9 +325,9 @@ impl Context<'_, '_> {
             return Err(format!("incompatible pattern {target:?} for {source:?}"));
         }
         let name = target.class_name().ok_or("expected reference pattern")?;
-        let slot = self.local_slots();
-        self.code.op(0x59, 1);
+        let slot = pattern.temporary(source);
         self.code.store(slot, source)?;
+        self.code.load(slot, source)?;
         self.code.indexed(0xc1, self.pool.class(&name), 0);
         pattern.misses.push(self.code.jump(0x99, -1));
         self.code.load(slot, source)?;
@@ -220,25 +336,20 @@ impl Context<'_, '_> {
 
     /// Hvert recordmønster er et eget javac-skop for bindingene sine. `outer` er der javac melder
     /// at verdien ikke kan matche mønsteret.
-    fn deconstruct(
+    fn deconstruct<'p>(
         &mut self,
         source: &Type,
         declared: Option<&Type>,
-        patterns: &[Pattern],
+        patterns: &'p [Pattern],
         offset: usize,
         outer: usize,
-        pattern: &mut RecordMatch,
+        pattern: &mut RecordMatch<'p>,
     ) -> Result<TypedPattern> {
         self.scoped(self.locals.len(), |s| {
-            let Some(declared) = s.record_type(declared, offset)? else {
-                s.discard(source);
-                s.erroneous_bindings(patterns)?;
-                return Ok(TypedPattern {
-                    ty: Type::Null,
-                    components: None,
-                });
+            let Some(input) = s.record_input(source, declared, patterns, offset, pattern)? else {
+                return Ok(TypedPattern::binding(&Type::Null));
             };
-            s.deconstruct_components(source, declared, patterns, (offset, outer), pattern)
+            s.deconstruct_components(input, patterns, (offset, outer), pattern)
         })
     }
 
@@ -288,19 +399,20 @@ impl Context<'_, '_> {
         Ok(())
     }
 
-    fn deconstruct_components(
+    fn record_input(
         &mut self,
         source: &Type,
-        declared: &Type,
+        declared: Option<&Type>,
         patterns: &[Pattern],
-        (offset, outer): (usize, usize),
+        offset: usize,
         pattern: &mut RecordMatch,
-    ) -> Result<TypedPattern> {
+    ) -> Result<Option<RecordInput<'a>>> {
+        let Some(declared) = self.record_type(declared, offset)? else {
+            self.discard(source);
+            self.erroneous_bindings(patterns)?;
+            return Ok(None);
+        };
         let owner = self.object(declared.clone())?;
-        let components = owner
-            .components
-            .as_ref()
-            .ok_or_else(|| format!("{} is not a record", owner.name))?;
         let mut inferred = Type::Object(owner.name.clone());
         for bound in source_bounds(source) {
             // Typeargumentene til et rått mønster må passe grensene (javacs `infer`).
@@ -311,10 +423,7 @@ impl Context<'_, '_> {
                 self.pattern_error(offset, "compiler.err.pattern.type.cannot.infer".into())?;
                 self.discard(source);
                 self.erroneous_bindings(patterns)?;
-                return Ok(TypedPattern {
-                    ty: Type::Null,
-                    components: None,
-                });
+                return Ok(None);
             };
             if !matches!(ty, Type::Object(_)) {
                 inferred = ty;
@@ -326,6 +435,36 @@ impl Context<'_, '_> {
         } else {
             declared
         };
+        // Som javac melder vi en uforenlig verdi først etter feilene i komponentene.
+        // Et rått mønster får typen fra verdien, så javac finner ingen ukontrollert test.
+        let raw = matches!(declared, Type::Object(_));
+        let mismatch = self.pattern_cast_error(source, target, !raw)?;
+        let slot = pattern.temporary(target);
+        if mismatch.is_none() {
+            self.narrow_pattern(source, target, pattern)?;
+        } else {
+            self.discard(source);
+            self.code.op(0x01, 1);
+        }
+        self.code.store(slot, target)?;
+        Ok(Some(RecordInput {
+            owner,
+            ty: target.clone(),
+            slot,
+            mismatch,
+        }))
+    }
+
+    fn deconstruct_components<'p>(
+        &mut self,
+        input: RecordInput<'a>,
+        patterns: &'p [Pattern],
+        (offset, outer): (usize, usize),
+        pattern: &mut RecordMatch<'p>,
+    ) -> Result<TypedPattern> {
+        let owner = input.owner;
+        let target = &input.ty;
+        let components = owner.components.as_deref().expect("validated record");
         let mut accessors = Vec::with_capacity(components.len());
         for component in components {
             let descriptor = format!("(){}", component.ty.descriptor());
@@ -339,23 +478,10 @@ impl Context<'_, '_> {
                 .unwrap_or_else(|| component.ty.erased());
             accessors.push((component, descriptor, ty));
         }
-        // Som javac melder vi en uforenlig verdi først etter feilene i komponentene.
-        // Et rått mønster får typen fra verdien, så javac finner ingen ukontrollert test.
-        let raw = matches!(declared, Type::Object(_));
-        let mismatch = self.pattern_cast_error(source, target, !raw)?;
-        if mismatch.is_none() {
-            self.narrow_pattern(source, target, pattern)?;
-        } else {
-            self.discard(source);
-            self.code.op(0x01, 1);
-        }
-        let record_depth = self.locals.len();
-        let slot = self.declare(&format!("<record:{}>", self.local_slots()), target)?;
-        self.code.store(slot, target)?;
+        let mut nested = Vec::new();
         let mut children = Vec::with_capacity(patterns.len());
-        for (i, ((component, descriptor, ty), child)) in accessors.iter().zip(patterns).enumerate()
-        {
-            self.code.load(slot, target)?;
+        for ((component, descriptor, ty), child) in accessors.iter().zip(patterns) {
+            self.code.load(input.slot, target)?;
             let start = self.code.position();
             self.code.indexed(
                 0xb6,
@@ -366,12 +492,36 @@ impl Context<'_, '_> {
             if ty.descriptor() != component.ty.descriptor() {
                 self.checkcast(ty)?;
             }
-            if i + 1 == components.len() && self.locals.len() == record_depth + 1 {
-                self.truncate_locals(record_depth);
-            }
             let branch = match child {
-                Pattern::Record(record, children, offset) => {
-                    self.deconstruct(ty, record.as_ref(), children, *offset, *offset, pattern)?
+                Pattern::Record(record, subpatterns, offset) => {
+                    self.scoped(self.locals.len(), |s| {
+                        let Some(head) =
+                            s.record_input(ty, record.as_ref(), subpatterns, *offset, pattern)?
+                        else {
+                            return Ok(TypedPattern::binding(&Type::Null));
+                        };
+                        // Attribute in source order, but run nested accessors after this record's direct tests.
+                        let defer = !nested.is_empty() || children.len() + 1 < patterns.len();
+                        if !defer {
+                            return s.deconstruct_components(
+                                head,
+                                subpatterns,
+                                (*offset, *offset),
+                                pattern,
+                            );
+                        }
+                        let mut fragment = RecordFragment::default();
+                        fragment.swap(&mut s.code, pattern);
+                        let shape = s.deconstruct_components(
+                            head,
+                            subpatterns,
+                            (*offset, *offset),
+                            pattern,
+                        );
+                        fragment.swap(&mut s.code, pattern);
+                        nested.push(fragment);
+                        shape
+                    })?
                 }
                 Pattern::Bind(local, at) => {
                     let target = local.ty.as_ref().unwrap_or(ty);
@@ -401,12 +551,26 @@ impl Context<'_, '_> {
                     } else {
                         self.check_declared_type(target, Some(TypeUseSite::At(local.name_offset)))?;
                         self.check_binding(local)?;
-                        self.store_binding(local, target)?;
+                        let value = pattern.temporary(target);
+                        self.code.store(value, target)?;
+                        let slot = self.push_declared_local(local, target, true);
+                        let depth = self.locals.len();
+                        self.match_bindings.insert(depth - 1);
+                        pattern.bindings.push(PendingBinding {
+                            local,
+                            ty: target.clone(),
+                            value,
+                            slot,
+                            depth,
+                        });
                     }
                     TypedPattern::binding(target)
                 }
             };
             children.push((ty.clone(), branch));
+        }
+        for fragment in nested {
+            fragment.append(&mut self.code, pattern)?;
         }
         let wrong_count = components.len() != patterns.len();
         if wrong_count {
@@ -432,7 +596,7 @@ impl Context<'_, '_> {
             );
             self.pattern_error(offset, error)?;
         }
-        if let Some(error) = mismatch {
+        if let Some(error) = input.mismatch {
             self.pattern_error(outer, error)?;
         }
         if wrong_count {
