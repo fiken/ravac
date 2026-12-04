@@ -165,7 +165,6 @@ impl<'a> Context<'a, '_> {
         self.lookup_class_methods_from(Some(target.host), target.owner, receiver, name, Some(arity))
     }
 
-    /// Gir javac-feilen når en nærmere supertype overstyrer standardmetoden.
     pub(super) fn check_super_method(
         &self,
         target: SuperReceiver<'a>,
@@ -173,10 +172,20 @@ impl<'a> Context<'a, '_> {
         arity: usize,
     ) -> Result<Option<String>> {
         let name = &method.name;
-        if method.flags & ABSTRACT != 0 {
-            return Err(format!("cannot call abstract superclass method {name}"));
+        if target.invalid {
+            return Ok(None);
         }
-        if target.owner.flags & INTERFACE == 0 || target.invalid {
+        if method.flags & ABSTRACT != 0 {
+            if self.diagnostics.is_none() {
+                return Err(format!("cannot call abstract superclass method {name}"));
+            }
+            return Ok(Some(format!(
+                "compiler.err.abstract.cant.be.accessed.directly: kindname.method, {}, {}",
+                crate::diagnostics::method_symbol(self.classes, method, name),
+                self.classes.qualified_name(&method.owner.name),
+            )));
+        }
+        if target.owner.flags & INTERFACE == 0 {
             return Ok(None);
         }
         if method.owner.flags & INTERFACE == 0 || method.flags & STATIC != 0 {
