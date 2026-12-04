@@ -468,7 +468,11 @@ impl super::Code {
         classes: &Classes<'_>,
     ) -> Result<()> {
         let mut groups = [Group::default(), Group::default()];
-        collect(annotations, site, &mut groups, pool, scope, classes)?;
+        // Kodeannotasjonenes konstanter får endelige indekser når Code-attributtet skrives.
+        let constants = pool
+            .code_annotation_pool
+            .get_or_insert_with(Default::default);
+        collect(annotations, site, &mut groups, constants, scope, classes)?;
         if !matches!(site, Site::Local(_, [_, 0, _], _)) {
             for (attrs, group) in self.type_annotations.iter_mut().zip(groups) {
                 attrs.extend(group.types);
@@ -481,16 +485,51 @@ impl super::Code {
 pub(super) fn code_type_attributes(
     types: [Vec<Vec<u8>>; 2],
     pool: &mut Pool,
+    constants: Option<&Pool>,
 ) -> Result<(usize, Vec<u8>)> {
     let mut data = vec![];
     let mut count = 0;
+    if types.iter().all(Vec::is_empty) {
+        return Ok((count, data));
+    }
+    let constants = constants.ok_or("missing Code annotation constants")?;
     for (name, entries) in TYPES.into_iter().zip(types) {
-        if !entries.is_empty() {
-            let mut body = vec![];
-            list(&mut body, entries)?;
-            attribute(&mut data, pool.utf(name), body)?;
-            count += 1;
+        if entries.is_empty() {
+            continue;
         }
+        let attribute_name = pool.utf(name);
+        let mut body = vec![];
+        super::count(&mut body, entries.len())?;
+        for entry in entries {
+            let mut r = crate::classpath::Reader(&entry);
+            let target = r.u1()?;
+            match target {
+                0x40 | 0x41 => {
+                    let n = usize::from(r.u2()?);
+                    r.bytes(6 * n)?;
+                }
+                0x42..=0x46 => {
+                    r.bytes(2)?;
+                }
+                0x47..=0x4b => {
+                    r.bytes(3)?;
+                }
+                _ => return Err(format!("invalid Code type annotation target {target}")),
+            }
+            let path = usize::from(r.u1()?);
+            r.bytes(2 * path)?;
+            body.extend_from_slice(&entry[..entry.len() - r.0.len()]);
+            copy_annotation(&mut r, &mut body, &mut |i| {
+                let c = constants.items[usize::from(i) - 1].clone();
+                let index = pool.add(c);
+                if constants.descriptors.contains(&i) {
+                    pool.descriptors.insert(index);
+                }
+                Ok(index)
+            })?;
+        }
+        attribute(&mut data, attribute_name, body)?;
+        count += 1;
     }
     Ok((count, data))
 }
@@ -790,6 +829,49 @@ pub(super) fn encode_value(
             encode_one(a, pool, scope, classes, out)?;
         }
         _ => return Err(format!("annotation value does not match {ty}")),
+    }
+    Ok(())
+}
+
+pub(super) fn copy_annotation(
+    r: &mut crate::classpath::Reader<'_>,
+    out: &mut Vec<u8>,
+    index: &mut impl FnMut(u16) -> Result<u16>,
+) -> Result<()> {
+    u2(out, index(r.u2()?)?);
+    let n = r.u2()?;
+    u2(out, n);
+    for _ in 0..n {
+        u2(out, index(r.u2()?)?);
+        copy_value(r, out, index)?;
+    }
+    Ok(())
+}
+
+fn copy_value(
+    r: &mut crate::classpath::Reader<'_>,
+    out: &mut Vec<u8>,
+    index: &mut impl FnMut(u16) -> Result<u16>,
+) -> Result<()> {
+    let tag = r.u1()?;
+    out.push(tag);
+    match tag {
+        b'@' => copy_annotation(r, out, index)?,
+        b'[' => {
+            let n = r.u2()?;
+            u2(out, n);
+            for _ in 0..n {
+                copy_value(r, out, index)?;
+            }
+        }
+        b'e' => {
+            u2(out, index(r.u2()?)?);
+            u2(out, index(r.u2()?)?);
+        }
+        b'B' | b'C' | b'D' | b'F' | b'I' | b'J' | b'S' | b'Z' | b's' | b'c' => {
+            u2(out, index(r.u2()?)?)
+        }
+        _ => return Err(format!("invalid annotation value tag {tag}")),
     }
     Ok(())
 }

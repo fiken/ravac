@@ -101,7 +101,8 @@ pub struct Pool {
     pub enum_map: Option<String>,
     items: Vec<Constant>,
     lambda_count: usize,
-    bridge_annotations: HashMap<(String, String), (u16, Vec<u8>)>,
+    bridge_annotations: HashMap<(String, String), bridge::BridgeAnnotations>,
+    code_annotation_pool: Option<Box<Pool>>,
     synthetic_methods: Vec<(crate::syntax::Method, Option<Code>)>,
     access_methods: Vec<(crate::syntax::Method, Option<Code>)>,
     lambda_methods: Vec<(crate::syntax::Method, Option<Code>)>,
@@ -172,8 +173,17 @@ impl Pool {
     pub fn remember_synthetic_body(&mut self, key: usize, descriptor: String, member: u16) {
         self.synthetic_bodies.insert((key, descriptor), member);
     }
+    fn pool_overflow(&self) -> bool {
+        let limit = usize::from(u16::MAX);
+        self.items.len() >= limit
+            || self
+                .code_annotation_pool
+                .as_ref()
+                .is_some_and(|p| p.items.len() >= limit)
+    }
+
     pub fn exceeded_limit(&self) -> Option<Limit> {
-        if self.items.len() >= usize::from(u16::MAX) {
+        if self.pool_overflow() {
             return Some(Limit::Pool);
         }
         self.items.iter().find_map(|item| match item {
@@ -1064,7 +1074,12 @@ impl Code {
         self.depth = 1;
         self.max_stack = self.max_stack.max(1);
     }
-    fn attribute(mut self, pool: &mut Pool, coverage: bool) -> Result<Vec<u8>> {
+    fn attribute(
+        mut self,
+        pool: &mut Pool,
+        code_constants: Option<&Pool>,
+        coverage: bool,
+    ) -> Result<Vec<u8>> {
         self.compact()?;
         if !self.distant_jumps.is_empty() {
             return Err("branch exceeds signed 16-bit offset".into());
@@ -1087,7 +1102,8 @@ impl Code {
             count(&mut out, h.entry)?;
             u2(&mut out, pool.class(&h.exception));
         }
-        let (n, type_annotations) = annotations::code_type_attributes(self.type_annotations, pool)?;
+        let (n, type_annotations) =
+            annotations::code_type_attributes(self.type_annotations, pool, code_constants)?;
         count(&mut out, debug.0 + n + usize::from(!self.frames.is_empty()))?;
         out.extend(type_annotations);
         out.extend(debug.1);
@@ -1482,6 +1498,10 @@ pub fn encode(
     methods: Vec<Option<Code>>,
     classes: &Classes<'_>,
 ) -> Result<Vec<u8>> {
+    if pool.pool_overflow() {
+        return Err("too many constants".into());
+    }
+    let code_constants = pool.code_annotation_pool.take();
     let mut body = vec![];
     let outer = class.outer_instance();
     let outer_field = classes.emits_outer_this(class)?;
@@ -1653,7 +1673,7 @@ pub fn encode(
             attribute(
                 &mut head,
                 pool.utf("Code"),
-                code.attribute(pool, classes.debug.coverage)?,
+                code.attribute(pool, code_constants.as_deref(), classes.debug.coverage)?,
             )?;
             n += 1;
         }
@@ -1778,9 +1798,7 @@ pub fn encode(
             n += signature(&mut data, pool, sig, &descriptor)?;
         }
         let (annotation_count, annotations) = if bridge {
-            pool.bridge_annotations
-                .remove(&(method.name.clone(), method.descriptor()))
-                .unwrap_or_default()
+            pool.write_bridge_annotations(method, classes)?
         } else {
             annotations::encode(
                 &method.annotations,
