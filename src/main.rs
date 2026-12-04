@@ -659,6 +659,7 @@ fn compile_sources(
     let mut semantic_errors = 0;
     // Feil fra javacs `Check` faller bort når en fil har syntaksfeil.
     let mut checked = vec![];
+    let mut attr_checks = std::collections::HashSet::new();
     let mut syntax_errors = false;
     // Feil fra javacs Enter; de meldes bare når ingen fil har syntaksfeil.
     let mut enter_errors = vec![];
@@ -695,7 +696,7 @@ fn compile_sources(
                 &mut source_checks[i],
                 draw_diagnostics,
                 &mut warnings[i],
-                |offset, issue| {
+                |offset, issue, member_enter| {
                     // Som javacs `Log.shouldReport`: én feil per posisjon.
                     if lexical.contains(&offset) || !reported.insert(offset) {
                         return;
@@ -705,6 +706,9 @@ fn compile_sources(
                     syntax_errors |= issue.syntax();
                     if issue.semantic() {
                         checked.push(diagnostics.len());
+                        if !member_enter {
+                            attr_checks.insert((i, offset));
+                        }
                     }
                     let (_, _, message) = located(i, offset, issue.message(draw_diagnostics));
                     diagnostics.push((i, source.diagnostic_anchor(offset, &issue), message));
@@ -1181,7 +1185,9 @@ fn compile_sources(
                 .any(|(class, origin)| origin == file && in_method(class, *offset))
         });
     // Før indeksene under tas, siden lista krymper.
+    attr_checks.extend(kept.iter().map(|(file, offset, _)| (*file, *offset)));
     diagnostics.splice(body_issues.start..body_issues.start, kept);
+    let before_attr = diagnostics.len();
     let has_bound_errors = !bound_errors.is_empty();
     diagnostics.append(&mut bound_errors);
     let body_start = diagnostics.len();
@@ -1470,18 +1476,26 @@ fn compile_sources(
     }
     let error_count = diagnostics.len() + errors.len();
     let has_located_errors = !diagnostics.is_empty();
+    let attr_start = if count > 0 && before_attr > 0 {
+        let early = &mut diagnostics[..before_attr];
+        early.sort_by_key(|(file, pos, _)| (attr_checks.contains(&(*file, *pos)), *file, *pos));
+        early.partition_point(|(file, pos, _)| !attr_checks.contains(&(*file, *pos)))
+    } else {
+        0
+    };
     if error_count > lint.error_limit.0 {
         if count > 0 || has_bound_errors || has_paren_errors {
-            diagnostics.sort_by_key(|(file, offset, _)| (*file, *offset));
+            diagnostics[attr_start..].sort_by_key(|(file, offset, _)| (*file, *offset));
         }
         diagnostics.truncate(lint.error_limit.0);
         errors.truncate(lint.error_limit.0 - diagnostics.len());
     }
+    let attr_start = attr_start.min(diagnostics.len());
     if count > 0 {
         diagnostics.extend(report.warnings);
     }
     if count > 0 || has_bound_errors || has_paren_errors {
-        diagnostics.sort_by_key(|(file, offset, _)| (*file, *offset));
+        diagnostics[attr_start..].sort_by_key(|(file, offset, _)| (*file, *offset));
     }
     lint.preview.flush_warnings();
     for (_, _, message) in diagnostics {
