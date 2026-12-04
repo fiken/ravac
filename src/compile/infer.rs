@@ -1994,6 +1994,9 @@ fn diamond_uncached(
     anonymous: bool,
 ) -> Option<Diamond> {
     if owner.flags & INTERFACE != 0 && args.is_empty() {
+        if target.is_none() && ctx.probing_types {
+            return None;
+        }
         let mut solver = Solver::new(ctx.classes);
         let result = solver.constructor_type(owner, None, enclosing)?.result;
         if let Some(target) = target {
