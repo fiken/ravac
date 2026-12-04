@@ -875,3 +875,59 @@ fn nested_call_preserves_the_inferred_throws_bound() {
     assert!(diagnostics.contains("java.io.IOException"));
     assert!(diagnostics.contains("java.sql.SQLException"));
 }
+
+#[test]
+fn wildcard_overloads_infer_specificity_from_the_candidates() {
+    let output = compare_program(
+        "inference-specificity-wildcards",
+        r#"package demo;
+        class Main {
+            interface Parent<T> {}
+            interface Child<T> extends Parent<T> {}
+            interface Box<T> {}
+            interface SubBox<T> extends Box<T> {}
+
+            interface Action extends Runnable {}
+
+            static <T> int flat(Parent<? extends T> x) { return 1; }
+            static int flat(Child<?> x) { return 2; }
+            static int nested(SubBox<Child<?>> x) { return 3; }
+            static <T> int nested(Box<? extends Parent<? extends T>> x) { return 4; }
+
+            static <T> int withAction(Runnable a, Parent<? extends T> x) { return 5; }
+            static int withAction(Action a, Child<?> x) { return 6; }
+
+            static <V> int spread(V... values) { return 7; }
+            static int spread(Number... values) { return 8; }
+
+            public static void main(String[] args) {
+                Child<?> child = null;
+                SubBox<Child<?>> box = null;
+                System.out.println(flat(child));
+                System.out.println(nested(box));
+                System.out.println(withAction(() -> {}, child));
+                System.out.println(Main.<Integer>spread(null));
+            }
+        }"#,
+    );
+    assert_eq!(output, b"2\n3\n6\n8\n");
+}
+
+#[test]
+fn wildcard_specificity_requires_all_parameters_to_match() {
+    let diagnostics = compare_diagnostics(
+        "inference-specificity-wildcards-ambiguous",
+        &[(
+            "Test.java",
+            r#"class Test {
+            interface P<X> {}
+            interface C<X> extends P<X> {}
+            static <T extends Number> void choose(P<? extends T> arg, String value) {}
+            static void choose(C<?> arg, Object value) {}
+            static void test(C<Integer> child) { choose(child, "x"); }
+        }"#,
+        )],
+        &[],
+    );
+    assert!(diagnostics.contains("compiler.err.ref.ambiguous"));
+}

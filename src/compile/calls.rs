@@ -386,6 +386,15 @@ pub(super) fn intersect_throws<T: Eq + Clone>(
     Ok(common)
 }
 
+pub(super) fn expand_varargs(params: &mut Vec<Type>, arity: usize) -> Option<()> {
+    let Type::Array(element) = params.pop()? else {
+        return None;
+    };
+    // Keep the element type for specificity when the varargs tail is empty.
+    params.resize(arity.max(params.len() + 1), *element);
+    Some(())
+}
+
 impl<'a> Candidate<'a> {
     fn exception_types<'e>(&self, inferred: Option<&'e [Type]>) -> std::borrow::Cow<'e, [Type]> {
         match inferred {
@@ -507,14 +516,10 @@ impl<'a> Candidate<'a> {
             return Ok(None);
         }
         let mut params = self.params.clone();
-        let Some(Type::Array(element)) = params.pop() else {
-            return Err("invalid varargs descriptor".into());
-        };
-        if arity < params.len() {
+        if arity.saturating_add(1) < params.len() {
             return Ok(None);
         }
-        // Keep the element type for specificity when the varargs tail is empty.
-        params.resize(arity.max(params.len() + 1), *element);
+        expand_varargs(&mut params, arity).ok_or("invalid varargs descriptor")?;
         Ok(Some(params))
     }
 
@@ -1219,6 +1224,11 @@ impl<'a> Context<'a, '_> {
         };
         applicable.retain(|(_, _, _, phase)| *phase == first);
         let maximal = maximally_specific(&applicable, |a, b| {
+            if b.0.generic()
+                && self.at_least_as_specific(a.0, &a.2, b.0, &b.2, receiver, first == 2)?
+            {
+                return Ok(true);
+            }
             self.more_specific_for_args(&a.2, &b.2, specificity::generic_parameters(b.0), args)
         })?;
         let mut targets = vec![];
@@ -1827,7 +1837,7 @@ impl<'a> Context<'a, '_> {
                 0
             } else {
                 let maximal = maximally_specific(&applicable, |a, b| {
-                    self.at_least_as_specific(a.0, &a.1, b.0, &b.1, expand)
+                    self.at_least_as_specific(a.0, &a.1, b.0, &b.1, receiver_type, expand)
                 })?;
                 let maximal = self.override_equivalent_choice(&applicable, maximal)?;
                 if let [.., previous, last] = maximal.as_slice()
@@ -1970,8 +1980,34 @@ impl<'a> Context<'a, '_> {
         params: &[Type],
         other: &Candidate<'_>,
         other_params: &[Type],
+        receiver: Option<&Type>,
         expand: bool,
     ) -> Result<bool> {
+        let arity = params.len().max(other_params.len());
+        let mut declared;
+        let params = if method.generic()
+            && !method.raw_receiver
+            && let Some(formals) = generics::member_parameters(
+                self.classes,
+                method.owner,
+                receiver.unwrap_or(&method.owner.declaration_type()),
+                method,
+            )? {
+            declared = formals;
+            if expand {
+                expand_varargs(&mut declared, arity).ok_or("invalid varargs descriptor")?;
+            }
+            &declared[..]
+        } else {
+            params
+        };
+        if other.generic()
+            && !other.raw_receiver
+            && let Some(specific) =
+                infer::more_specific(self.classes, receiver, params, other, expand)
+        {
+            return Ok(specific);
+        }
         if !self.compatible(params, other_params, false)? {
             return Ok(false);
         }
