@@ -1,4 +1,6 @@
+mod schedule;
 use crate::syntax::Result;
+pub(crate) use schedule::{Policy, Schedule};
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Phase {
@@ -7,6 +9,8 @@ pub enum Phase {
     Process,
     Attr,
     Flow,
+    TransTypes,
+    Lower,
     Generate,
 }
 
@@ -37,6 +41,8 @@ impl StopPolicy {
             "PROCESS" => Phase::Process,
             "ATTR" => Phase::Attr,
             "FLOW" => Phase::Flow,
+            "TRANSTYPES" => Phase::TransTypes,
+            "LOWER" => Phase::Lower,
             "GENERATE" => Phase::Generate,
             _ => return Err(format!("unsupported compiler phase '{value}'")),
         };

@@ -91,6 +91,7 @@ fn run() -> Result<ExitCode> {
     let mut concat_mode = None;
     let mut versions = versions::VersionOptions::default();
     let mut stop = phases::StopPolicy::default();
+    let mut policy = None;
     let mut explicit_system = false;
     let mut platform = env::var_os("JAVA_HOME").map(PathBuf::from);
     while let Some(arg) = args.next() {
@@ -122,6 +123,15 @@ fn run() -> Result<ExitCode> {
             }
         } else if let Some(option) = arg.to_str().and_then(|s| s.strip_prefix("-XDshould-stop.")) {
             stop.set(option)?;
+        } else if let Some(option) = arg.to_str().filter(|s| {
+            matches!(
+                s.split('=').next(),
+                Some("-XDverboseCompilePolicy" | "-XDcompilePolicy" | "-XDcompile.policy")
+            )
+        }) {
+            policy
+                .get_or_insert_with(phases::Policy::default)
+                .set(option);
         } else if arg == "-XDdev" {
             processing.options.push(arg);
             continue;
@@ -321,6 +331,7 @@ fn run() -> Result<ExitCode> {
         (emit_parameters, debug, concat_mode),
     )?;
     libraries.stop = stop;
+    libraries.policy = policy;
     let mut option_warnings = lint.warning_count;
     if !lint.quiet {
         for message in path_warnings.iter().chain(libraries.module_warnings()) {
@@ -723,9 +734,12 @@ fn compile_sources(
                 }
             }
         }
-        if !recoverable {
+        if !recoverable && !binary.policy.is_some_and(|p| p.attributes_after_error()) {
             diagnostics.append(&mut import_errors);
             return Ok(print_diagnostics(&diagnostics, &[], &[], lint));
+        }
+        if binary.policy.is_some_and(|p| p.attributes_after_error()) {
+            recoverable = true;
         }
         classes.recover_missing = true;
     }
@@ -780,7 +794,14 @@ fn compile_sources(
         return Ok(ExitCode::SUCCESS);
     }
     if !diagnostics.is_empty() && (!recoverable || diagnostics.len() != entered_issues) {
-        let report = lint.report(&mut warnings, inputs, texts, &classes, draw_diagnostics);
+        let report = lint.report(
+            &mut warnings,
+            inputs,
+            texts,
+            &classes,
+            draw_diagnostics,
+            false,
+        );
         return Ok(print_diagnostics(
             &diagnostics,
             &errors,
@@ -832,13 +853,29 @@ fn compile_sources(
         source.resolve_suppressions(&units, &origins, file, &classes);
     }
     compile::resolve_enum_modifiers(&units, &classes)?;
+    let schedule = binary.policy.map(|p| {
+        phases::Schedule::new(
+            p,
+            binary.stop,
+            &units,
+            &origins,
+            emit_count,
+            lint,
+            draw_diagnostics,
+        )
+    });
+    let order = schedule.as_ref().map(phases::Schedule::attribute_order);
     let mut flow_errors = vec![];
     let mut capture_errors = vec![];
+    let mut scheduled_flow = vec![];
     let mut class_start = diagnostics.len();
     let mut sort_class_diagnostics = false;
     let mut compiled = vec![];
     let mut reported = std::collections::HashSet::new();
-    for (class, &file) in units.iter().zip(&origins) {
+    for n in 0..order.as_ref().map_or(units.len(), Vec::len) {
+        let i = order.as_ref().map_or(n, |order| order[n]);
+        let class = &units[i];
+        let file = origins[i];
         if file >= emit_count {
             continue;
         }
@@ -853,6 +890,10 @@ fn compile_sources(
         match compile::compile(class, &classes, draw_diagnostics.then_some(&mut mismatches)) {
             Ok(None) => (),
             Ok(Some(output)) => compiled.push((class, output)),
+            Err(err) if schedule.is_some() => {
+                let offset = class.hierarchy_sites.as_ref().map_or(0, |s| s.declaration);
+                diagnostics.push((file, offset, format!("ravac: {}: {err}", path.display())));
+            }
             Err(err) => errors.push(format!("{}: {err}", path.display())),
         }
         warnings[file]
@@ -893,7 +934,11 @@ fn compile_sources(
                 sort_class_diagnostics = false;
                 diagnostics[class_start..].sort_by_key(|(_, offset, _)| *offset);
             }
-            if binary.stop.allows(
+            if schedule.is_some() {
+                scheduled_flow.append(&mut flow_errors);
+                capture_errors.sort_by_key(|(f, pos, _)| (*f, *pos));
+                scheduled_flow.append(&mut capture_errors);
+            } else if binary.stop.allows(
                 Phase::Flow,
                 !diagnostics.is_empty() || !errors.is_empty() || !header_errors.is_empty(),
             ) {
@@ -948,9 +993,17 @@ fn compile_sources(
     if lint.werror && lint.warning_count > before && diagnostics.is_empty() && errors.is_empty() {
         diagnostics.push((0, 0, lint::warnings_error(draw_diagnostics).into()));
     }
-    let report = lint.report(&mut warnings, inputs, texts, &classes, draw_diagnostics);
+    let report = lint.report(
+        &mut warnings,
+        inputs,
+        texts,
+        &classes,
+        draw_diagnostics,
+        schedule.is_some(),
+    );
     let count = report.warnings.len();
-    if lint.werror
+    if schedule.is_none()
+        && lint.werror
         && errors.is_empty()
         && let Some((file, pos, _)) = report.warnings.first()
     {
@@ -968,6 +1021,36 @@ fn compile_sources(
                 lint::warnings_error(draw_diagnostics).into(),
             ));
         }
+    }
+    if let Some(mut schedule) = schedule {
+        lint.preview.flush_warnings();
+        schedule.entered(
+            diagnostics
+                .drain(..entered_issues.min(diagnostics.len()))
+                .collect(),
+        );
+        schedule.messages(diagnostics, &warnings, false, true);
+        schedule.messages(scheduled_flow, &warnings, true, true);
+        lint.warning_count -= report.warnings.len() + report.flow_warnings.len();
+        schedule.messages(report.warnings, &warnings, false, false);
+        schedule.messages(report.flow_warnings, &warnings, true, false);
+        let (errors_seen, warnings_seen) = schedule.publish(compiled, &classes, dest)?;
+        lint.error_count = errors_seen;
+        lint.warning_count += warnings_seen;
+        for message in errors {
+            if lint.error_count < lint.error_limit.0 {
+                eprintln!("ravac: {message}");
+            }
+            lint.error_count += 1;
+        }
+        for note in report.notes {
+            eprintln!("{note}");
+        }
+        return Ok(if lint.error_count == 0 {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        });
     }
     let error_count = diagnostics.len() + errors.len();
     let has_located_errors = !diagnostics.is_empty();

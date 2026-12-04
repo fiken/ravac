@@ -1,0 +1,404 @@
+use super::{Phase, StopPolicy};
+use crate::classpath::Classes;
+use crate::compile::ClassOutput;
+use crate::lint::{Located, SourceWarnings};
+use crate::syntax::{Class, Result, Type};
+use std::collections::HashMap;
+use std::path::Path;
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Order {
+    Simple,
+    ByFile,
+    #[default]
+    ByTodo,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Policy {
+    order: Order,
+    verbose: bool,
+}
+
+impl Policy {
+    pub fn set(&mut self, option: &str) {
+        let (name, value) = option.split_once('=').unwrap_or((option, ""));
+        match name {
+            "-XDcompilePolicy" => {
+                self.order = match value {
+                    "simple" => Order::Simple,
+                    "byfile" => Order::ByFile,
+                    _ => Order::ByTodo,
+                }
+            }
+            "-XDverboseCompilePolicy" => self.verbose = true,
+            _ => (),
+        }
+    }
+
+    pub fn attributes_after_error(self) -> bool {
+        self.order != Order::ByFile
+    }
+}
+
+struct Message {
+    text: String,
+    error: bool,
+    pos: usize,
+}
+
+struct Unit<'a> {
+    top: &'a Class,
+    file: usize,
+    start: usize,
+    members: &'a [Class],
+    supers: Vec<usize>,
+    signatures: Vec<usize>,
+    attr: Vec<Message>,
+    flow: Vec<Message>,
+    phase: Phase,
+    lowered: Vec<(&'a Class, Vec<u8>)>,
+}
+
+pub(crate) struct Schedule<'a> {
+    policy: Policy,
+    stop: StopPolicy,
+    units: Vec<Unit<'a>>,
+    owners: HashMap<&'a str, usize>,
+    errors: usize,
+    limit: usize,
+    warnings: usize,
+    warning_limit: usize,
+    werror: Option<&'static str>,
+}
+
+impl<'a> Schedule<'a> {
+    pub fn new(
+        policy: Policy,
+        stop: StopPolicy,
+        classes: &'a [Class],
+        origins: &[usize],
+        emit: usize,
+        lint: &crate::lint::Lint,
+        raw: bool,
+    ) -> Self {
+        let mut units = Vec::new();
+        let mut owners = HashMap::new();
+        let mut start = 0;
+        for (i, (top, &file)) in classes.iter().zip(origins).enumerate() {
+            if file >= emit || top.enclosing.is_some() {
+                continue;
+            }
+            let members = &classes[start..=i];
+            for class in members {
+                owners.insert(class.name.as_str(), units.len());
+            }
+            units.push(Unit {
+                top,
+                file,
+                start,
+                members,
+                supers: Vec::new(),
+                signatures: Vec::new(),
+                attr: Vec::new(),
+                flow: Vec::new(),
+                phase: Phase::Init,
+                lowered: Vec::new(),
+            });
+            start = i + 1;
+        }
+        for (i, unit) in units.iter_mut().enumerate() {
+            let mut signatures = Vec::new();
+            for class in std::iter::once(unit.top)
+                .chain(unit.members.iter().filter(|c| c.enclosing.is_some()))
+            {
+                if let Some(parent) = class.parent.as_deref().and_then(|p| owners.get(p)).copied()
+                    && parent != i
+                    && !unit.supers.contains(&parent)
+                {
+                    unit.supers.push(parent);
+                }
+                signatures.extend(class.interfaces.iter().map(String::as_str));
+                for field in &class.fields {
+                    signature_types(&field.ty, &mut signatures);
+                }
+                for method in &class.methods {
+                    signature_types(&method.ret, &mut signatures);
+                    for (_, ty) in &method.params {
+                        signature_types(ty, &mut signatures);
+                    }
+                    signatures.extend(method.exceptions.iter().map(String::as_str));
+                }
+            }
+            for name in signatures {
+                if let Some(&dep) = owners.get(name)
+                    && dep != i
+                    && !unit.signatures.contains(&dep)
+                {
+                    unit.signatures.push(dep);
+                }
+            }
+        }
+        Self {
+            policy,
+            stop,
+            units,
+            owners,
+            errors: 0,
+            limit: lint.error_limit.0,
+            warnings: 0,
+            warning_limit: lint.warning_limit.0,
+            werror: lint.werror.then(|| crate::lint::warnings_error(raw)),
+        }
+    }
+
+    pub fn messages(
+        &mut self,
+        messages: Vec<Located>,
+        sources: &[SourceWarnings],
+        flow: bool,
+        error: bool,
+    ) {
+        for (file, pos, text) in messages {
+            let owner = sources[file]
+                .top_levels
+                .iter()
+                .find(|(_, span)| span.contains(&pos))
+                .and_then(|(n, _)| self.owners.get(n.as_str()).copied())
+                .or_else(|| self.units.iter().position(|u| u.file == file));
+            let message = Message { text, error, pos };
+            if let Some(i) = owner {
+                let unit = &mut self.units[i];
+                if flow {
+                    unit.flow.push(message);
+                } else {
+                    unit.attr.push(message);
+                }
+            } else {
+                self.report(message);
+            }
+        }
+    }
+
+    pub fn entered(&mut self, entries: Vec<Located>) {
+        for (_, pos, text) in entries {
+            self.report(Message {
+                text,
+                error: true,
+                pos,
+            });
+        }
+    }
+
+    fn report(&mut self, message: Message) {
+        if (message.error && self.errors < self.limit)
+            || (!message.error && self.warnings < self.warning_limit)
+        {
+            eprintln!("{}", message.text);
+        }
+        self.errors += usize::from(message.error);
+        self.warnings += usize::from(!message.error);
+    }
+
+    fn check(&mut self, i: usize, phase: Phase) {
+        let unit = &mut self.units[i];
+        if unit.phase >= phase {
+            return;
+        }
+        if phase == Phase::Flow && !self.stop.allows(phase, self.errors != 0) {
+            return;
+        }
+        unit.phase = phase;
+        let (label, diagnostics) = if phase == Phase::Attr {
+            ("attribute", &mut unit.attr)
+        } else {
+            ("flow", &mut unit.flow)
+        };
+        if self.policy.verbose {
+            eprintln!("[{label} {}]", unit.top.name.replace('/', "."));
+        }
+        if diagnostics.iter().any(|d| !d.error) {
+            diagnostics.sort_by_key(|d| d.pos);
+        }
+        for message in std::mem::take(diagnostics) {
+            self.report(message);
+        }
+        if self.errors == 0
+            && self.warnings != 0
+            && let Some(text) = self.werror
+        {
+            self.report(Message {
+                text: text.into(),
+                error: true,
+                pos: 0,
+            });
+        }
+    }
+
+    fn lower(
+        &mut self,
+        i: usize,
+        outputs: &mut HashMap<&str, ClassOutput>,
+        classes: &Classes<'_>,
+    ) -> Result<()> {
+        if self.units[i].phase >= Phase::Lower
+            || !self.stop.allows(Phase::TransTypes, self.errors != 0)
+        {
+            return Ok(());
+        }
+        for j in 0..self.units[i].supers.len() {
+            let dep = self.units[i].supers[j];
+            if self.units[dep].phase < Phase::Flow {
+                self.check(dep, Phase::Attr);
+                self.check(dep, Phase::Flow);
+                if self.units[dep].phase == Phase::Flow {
+                    self.lower(dep, outputs, classes)?;
+                }
+            }
+        }
+        if !self.stop.allows(Phase::TransTypes, self.errors != 0) {
+            return Ok(());
+        }
+        let unit = &mut self.units[i];
+        if self.policy.verbose {
+            eprintln!("[desugar {}]", unit.top.name.replace('/', "."));
+        }
+        if !self.stop.allows(Phase::Lower, self.errors != 0) {
+            return Ok(());
+        }
+        unit.phase = Phase::Lower;
+        for class in unit.members {
+            let output = if let Some(anon) = &class.anonymous {
+                anon.bytecode.get().and_then(|c| c.borrow_mut().take())
+            } else {
+                outputs.remove(class.name.as_str())
+            };
+            if let Some(output) = output {
+                unit.lowered.push((class, output.finish(class, classes)?));
+            }
+        }
+        Ok(())
+    }
+
+    fn batches(&self) -> Vec<Vec<usize>> {
+        let mut seen = vec![false; self.units.len()];
+        let mut pending: Vec<_> = (0..self.units.len()).rev().collect();
+        let mut batches: Vec<Vec<usize>> = vec![];
+        let mut files = HashMap::new();
+        while let Some(i) = pending.pop() {
+            if std::mem::replace(&mut seen[i], true) {
+                continue;
+            }
+            let unit = &self.units[i];
+            let next = batches.len();
+            let group = match self.policy.order {
+                Order::Simple => 0,
+                Order::ByFile => *files.entry(unit.file).or_insert(next),
+                Order::ByTodo => next,
+            };
+            if group == next {
+                batches.push(vec![]);
+            }
+            batches[group].push(i);
+            pending.extend(unit.signatures.iter().rev());
+            pending.extend(unit.supers.iter().rev());
+        }
+        batches
+    }
+
+    pub fn attribute_order(&self) -> Vec<usize> {
+        self.batches()
+            .into_iter()
+            .flatten()
+            .flat_map(|i| {
+                let unit = &self.units[i];
+                unit.start..unit.start + unit.members.len()
+            })
+            .collect()
+    }
+
+    pub fn publish(
+        mut self,
+        compiled: Vec<(&Class, ClassOutput)>,
+        classes: &Classes<'_>,
+        dest: &Path,
+    ) -> Result<(usize, usize)> {
+        let mut outputs = compiled
+            .into_iter()
+            .map(|(c, o)| (c.name.as_str(), o))
+            .collect();
+        let batches = self.batches();
+        for batch in batches {
+            if self.policy.order == Order::ByFile
+                && !self.stop.allows(Phase::Attr, self.errors != 0)
+            {
+                break;
+            }
+            for &i in &batch {
+                self.check(i, Phase::Attr);
+            }
+            for &i in &batch {
+                self.check(i, Phase::Flow);
+            }
+            for &i in &batch {
+                self.lower(i, &mut outputs, classes)?;
+            }
+            if self.stop.allows(Phase::Generate, self.errors != 0) {
+                for i in batch {
+                    let unit = &mut self.units[i];
+                    let mut files = Vec::with_capacity(unit.lowered.len());
+                    for (class, bytes) in unit.lowered.drain(..) {
+                        if self.policy.verbose {
+                            eprintln!("[generate code {}]", display_name(class, classes)?);
+                        }
+                        files.push((dest.join(format!("{}.class", class.name)), bytes));
+                    }
+                    crate::output::write_classes(&files)?;
+                }
+            }
+        }
+        Ok((self.errors, self.warnings))
+    }
+}
+
+fn signature_types<'a>(ty: &'a Type, result: &mut Vec<&'a str>) {
+    match ty {
+        Type::Object(n) => result.push(n),
+        Type::Parameterized(n, args) => {
+            result.push(n);
+            for arg in args {
+                signature_types(arg, result);
+            }
+        }
+        Type::Variable(_, bound) => signature_types(bound, result),
+        Type::Array(t) | Type::Super(t) | Type::Extends(t) => signature_types(t, result),
+        Type::Member(owner, inner) => {
+            signature_types(owner, result);
+            signature_types(inner, result);
+        }
+        Type::Intersection(bounds) => {
+            for t in bounds {
+                signature_types(t, result);
+            }
+        }
+        _ => (),
+    }
+}
+
+fn display_name(class: &Class, classes: &Classes<'_>) -> Result<String> {
+    if let Some(local) = &class.local {
+        return Ok(local.name.clone());
+    }
+    if class.anonymous.is_some() {
+        return Ok(format!("<anonymous {}>", class.name.replace('/', ".")));
+    }
+    if let (Some(owner), Some(member)) = (&class.enclosing, &class.member_name) {
+        let parent = classes.get(owner)?;
+        return if parent.anonymous.is_some() {
+            Ok(member.clone())
+        } else {
+            Ok(format!("{}.{member}", display_name(parent, classes)?))
+        };
+    }
+    Ok(class.name.replace('/', "."))
+}

@@ -450,6 +450,7 @@ pub(crate) type Located = (usize, usize, String);
 #[derive(Default)]
 pub(crate) struct Report {
     pub warnings: Vec<Located>,
+    pub flow_warnings: Vec<Located>,
     pub notes: Vec<String>,
 }
 
@@ -506,6 +507,7 @@ impl Lint {
         texts: &[Translated],
         classes: &Classes<'_>,
         raw: bool,
+        scheduled: bool,
     ) -> Report {
         let mut result = Report::default();
         let mut deferred: [BTreeSet<usize>; 3] = Default::default();
@@ -540,6 +542,7 @@ impl Lint {
             for event in &source.events {
                 let (pos, flow, _) = order(event);
                 if flow
+                    && !scheduled
                     && !classes
                         .stop
                         .allows(crate::phases::Phase::Flow, self.werror && attr_warned)
@@ -619,7 +622,7 @@ impl Lint {
                         continue;
                     };
                     if seen.insert((i, event.offset, message.clone())) {
-                        let visible = self.warning_count < self.warning_limit.0;
+                        let visible = scheduled || self.warning_count < self.warning_limit.0;
                         if let Some((k, _)) = mandatory {
                             if !visible {
                                 deferred[k].insert(i);
@@ -633,7 +636,12 @@ impl Lint {
                             continue;
                         }
                         let (line, col) = texts[i].position(event.offset);
-                        result.warnings.push((
+                        let warnings = if flow && scheduled {
+                            &mut result.flow_warnings
+                        } else {
+                            &mut result.warnings
+                        };
+                        warnings.push((
                             i,
                             pos,
                             format!("{}:{line}:{col}: {message}", name.to_string_lossy()),

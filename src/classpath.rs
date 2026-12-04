@@ -361,6 +361,7 @@ struct SourceHeader {
 
 pub struct Libraries {
     pub stop: crate::phases::StopPolicy,
+    pub policy: Option<crate::phases::Policy>,
     pub emit_parameters: bool,
     pub debug: crate::classfile::DebugOptions,
     pub source_level: u8,
@@ -427,6 +428,7 @@ impl Libraries {
         let sources = SourcePath::new(&mut entries, source_roots, prefer_source);
         Ok(Self {
             stop: Default::default(),
+            policy: None,
             system_count,
             modules,
             emit_parameters: output.0,

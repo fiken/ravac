@@ -409,14 +409,14 @@ fn lint_equals(class: &Class, supers: &[&Class], classes: &Classes<'_>) {
 
 pub enum ClassOutput {
     Encoded(Vec<u8>),
-    LegacyNest(Box<Pool>, Vec<Option<Code>>),
+    Deferred(Box<Pool>, Vec<Option<Code>>),
 }
 
 impl ClassOutput {
     pub fn finish(self, class: &Class, classes: &Classes<'_>) -> Result<Vec<u8>> {
         match self {
             Self::Encoded(bytes) => Ok(bytes),
-            Self::LegacyNest(mut pool, methods) => {
+            Self::Deferred(mut pool, methods) => {
                 protected::emit(class, classes, &mut pool)?;
                 classfile::encode(class, *pool, methods, classes)
             }
@@ -615,8 +615,10 @@ pub fn compile(
     if !classes.stop.allows(crate::phases::Phase::Generate, false) {
         return Ok(None);
     }
-    if classes.target_level < 11 && (class.enclosing.is_some() || !class.nested.is_empty()) {
-        return Ok(Some(ClassOutput::LegacyNest(Box::new(pool), methods)));
+    if classes.policy.is_some()
+        || (classes.target_level < 11 && (class.enclosing.is_some() || !class.nested.is_empty()))
+    {
+        return Ok(Some(ClassOutput::Deferred(Box::new(pool), methods)));
     }
     protected::emit(class, classes, &mut pool)?;
     Ok(Some(ClassOutput::Encoded(classfile::encode(

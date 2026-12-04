@@ -50,6 +50,55 @@ fn execute(classpath: &Path) -> Output {
 }
 
 #[test]
+fn compilation_policy_matches_javac_trace_and_published_classes() {
+    let w = Workspace::new("compile-policy");
+    fs::write(
+        w.0.join("First.java"),
+        "class First extends Base { class Inner {} } class Other {}",
+    )
+    .unwrap();
+    fs::write(w.0.join("Rest.java"),
+        "class Bad { int m(int n){switch(n){case 0:n++;case 1:return 1;default:return 2;}} } class Base {}").unwrap();
+    for order in ["bytodo", "byfile", "simple"] {
+        for (suffix, flags) in [
+            ("trace", vec!["-XDverboseCompilePolicy"]),
+            ("werror", vec!["-XDverboseCompilePolicy", "-Werror"]),
+            ("plain", vec!["-Werror"]),
+        ] {
+            let run = |mut cmd: Command, tool| {
+                let dir = w.0.join(format!("{order}-{suffix}-{tool}"));
+                fs::create_dir(&dir).unwrap();
+                let out = cmd
+                    .current_dir(&w.0)
+                    .args(["-XDrawDiagnostics", "-Xlint:fallthrough"])
+                    .arg(format!("-XDcompilePolicy={order}"))
+                    .args(&flags)
+                    .arg("-d")
+                    .arg(&dir)
+                    .args(["First.java", "Rest.java"])
+                    .output()
+                    .unwrap();
+                let mut files = fs::read_dir(dir)
+                    .unwrap()
+                    .map(|p| p.unwrap().file_name())
+                    .collect::<Vec<_>>();
+                files.sort();
+                (
+                    out.status.code(),
+                    String::from_utf8(out.stderr).unwrap(),
+                    files,
+                )
+            };
+            assert_eq!(
+                run(Command::new(env!("CARGO_BIN_EXE_ravac")), "ravac"),
+                run(jdk("javac"), "javac"),
+                "{order} {suffix}"
+            );
+        }
+    }
+}
+
+#[test]
 fn large_source_batches_report_the_first_bad_file_in_argument_order() {
     let w = Workspace::new("source-order");
     let empty = w.0.join("Empty.java");
