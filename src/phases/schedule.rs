@@ -199,7 +199,7 @@ impl<'a> Schedule<'a> {
         if (message.error && self.errors < self.limit)
             || (!message.error && self.warnings < self.warning_limit)
         {
-            eprintln!("{}", message.text);
+            diagnosticln!("{}", message.text);
         }
         self.errors += usize::from(message.error);
         self.warnings += usize::from(!message.error);
@@ -220,7 +220,7 @@ impl<'a> Schedule<'a> {
             ("flow", &mut unit.flow)
         };
         if self.policy.verbose {
-            eprintln!("[{label} {}]", unit.top.name.replace('/', "."));
+            diagnosticln!("[{label} {}]", unit.top.name.replace('/', "."));
         }
         if diagnostics.iter().any(|d| !d.error) {
             diagnostics.sort_by_key(|d| d.pos);
@@ -266,7 +266,7 @@ impl<'a> Schedule<'a> {
         }
         let unit = &mut self.units[i];
         if self.policy.verbose {
-            eprintln!("[desugar {}]", unit.top.name.replace('/', "."));
+            diagnosticln!("[desugar {}]", unit.top.name.replace('/', "."));
         }
         for message in std::mem::take(&mut unit.erasure) {
             self.report(message);
@@ -360,7 +360,7 @@ impl<'a> Schedule<'a> {
                     let mut files = Vec::with_capacity(unit.lowered.len());
                     for (class, bytes) in unit.lowered.drain(..) {
                         if self.policy.verbose {
-                            eprintln!("[generate code {}]", display_name(class, classes)?);
+                            diagnosticln!("[generate code {}]", display_name(class, classes)?);
                         }
                         files.push((dest.join(format!("{}.class", class.name)), bytes));
                         if let Some(file) =

@@ -23,7 +23,7 @@ impl Diagnostics {
 
     pub fn flush_warnings(&mut self) {
         for warning in self.warnings.drain(..) {
-            eprintln!("{warning}");
+            diagnosticln!("{warning}");
         }
     }
 
@@ -41,9 +41,9 @@ impl Diagnostics {
                 "DEFAULT".into()
             };
             if multiple {
-                eprintln!("- compiler.note.preview.plural{suffix}: {version}");
+                diagnosticln!("- compiler.note.preview.plural{suffix}: {version}");
             } else {
-                eprintln!(
+                diagnosticln!(
                     "- compiler.note.preview.filename{suffix}: {}, {version}",
                     first.file_name().unwrap_or_default().to_string_lossy()
                 );
@@ -60,13 +60,13 @@ impl Diagnostics {
                 (true, false) => "use",
                 (false, false) => "uses",
             };
-            eprintln!(
+            diagnosticln!(
                 "Note: {subject} {verb} preview features of Java SE {}.",
                 self.version
             );
         }
         if !self.verbose {
-            eprintln!(
+            diagnosticln!(
                 "{}",
                 if raw {
                     "- compiler.note.preview.recompile"

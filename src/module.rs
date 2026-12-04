@@ -243,10 +243,10 @@ impl Report {
                     .take(lint.warning_limit.0.saturating_sub(lint.warning_count)),
             )
         {
-            eprintln!("{message}");
+            diagnosticln!("{message}");
         }
         if let Some(message) = self.warnings_error {
-            eprintln!("{message}");
+            diagnosticln!("{message}");
         }
         lint.error_count += self.error_count();
         lint.warning_count += self.warnings.len();

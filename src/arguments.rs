@@ -3,21 +3,43 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::{env, fs, io};
 
-pub(super) fn read() -> Result<Vec<OsString>, ExitCode> {
+pub(super) fn read() -> Result<(Vec<OsString>, Vec<OsString>), ExitCode> {
+    let mut vm = Vec::new();
     let cli = env::args_os().skip(1);
-    let mut args = Vec::with_capacity(cli.len());
-    if cli.len() == 0 {
-        return Ok(args);
+    let mut compiler = Vec::with_capacity(cli.len());
+    let mut argument_files = false;
+    for arg in cli {
+        if let Some(option) = arg.as_encoded_bytes().strip_prefix(b"-J") {
+            if option.is_empty() {
+                eprintln!("Error: The -J option should not be followed by a space.");
+                return Err(ExitCode::FAILURE);
+            }
+            // The ASCII prefix ends at an encoding boundary.
+            vm.push(unsafe { OsStr::from_encoded_bytes_unchecked(option) }.to_owned());
+        } else {
+            argument_files |= arg.as_encoded_bytes().starts_with(b"@");
+            compiler.push(arg);
+        }
     }
-    if let Some(options) = env::var_os("JDK_JAVAC_OPTIONS") {
+    crate::console::configure(&vm);
+    if compiler.is_empty() {
+        crate::console::usage();
+        return Err(ExitCode::from(2));
+    }
+    let options = env::var_os("JDK_JAVAC_OPTIONS");
+    if !argument_files && options.is_none() {
+        return Ok((compiler, vm));
+    }
+    let mut args = Vec::with_capacity(compiler.len());
+    if let Some(options) = options {
         for arg in environment(&options.to_string_lossy())? {
             expand(arg.into(), &mut args)?;
         }
     }
-    for arg in cli {
+    for arg in compiler {
         expand(arg, &mut args)?;
     }
-    Ok(args)
+    Ok((args, vm))
 }
 
 fn expand(arg: OsString, args: &mut Vec<OsString>) -> Result<(), ExitCode> {
@@ -34,9 +56,9 @@ fn expand(arg: OsString, args: &mut Vec<OsString>) -> Result<(), ExitCode> {
         let path = Path::new(rest);
         let contents = fs::read_to_string(path).map_err(|err| {
             if err.kind() == io::ErrorKind::NotFound {
-                eprintln!("error: file not found: {}", path.display());
+                diagnosticln!("error: file not found: {}", path.display());
             } else {
-                eprintln!("error: cannot read {}: {err}", path.display());
+                diagnosticln!("error: cannot read {}: {err}", path.display());
             }
             ExitCode::from(3)
         })?;
@@ -70,7 +92,7 @@ fn environment(options: &str) -> Result<Vec<String>, ExitCode> {
         }
     }
     if quote.is_some() {
-        eprintln!(
+        diagnosticln!(
             "error: unmatched quote in environment variable JDK_JAVAC_OPTIONS\nUsage: javac <options> <source files>\nuse --help for a list of possible options"
         );
         return Err(ExitCode::from(2));
