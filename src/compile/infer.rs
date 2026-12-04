@@ -926,22 +926,6 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
     }
 }
 
-fn receiver_bindings<'a>(
-    classes: &'a Classes<'_>,
-    owner: &'a Class,
-    receiver: Option<&Type>,
-) -> Option<Bindings<'a>> {
-    match receiver {
-        Some(r) => generics::bindings(
-            classes,
-            owner,
-            &generics::as_super(classes, r, &owner.name).ok()??,
-        )
-        .ok(),
-        None => Some(Bindings::new()),
-    }
-}
-
 struct MethodType {
     params: Vec<Type>,
     result: Type,
@@ -958,7 +942,7 @@ impl<'e> Solver<'_, '_, 'e> {
         method: &Method,
     ) -> Option<MethodType> {
         let (formals, signature) = formals(method.binary_signature.as_deref()?)?;
-        let mut outer = receiver_bindings(self.classes, owner, receiver)?;
+        let mut outer = generics::receiver_bindings(self.classes, owner, receiver)?;
         for (name, _) in &formals {
             outer.remove(name);
         }
@@ -2197,6 +2181,12 @@ impl<'e> Solver<'_, '_, 'e> {
             None => Bindings::new(),
         };
         let class_vars = self.fresh(&class_formals, &outer_vars)?;
+        // ClassReader marks class parameters thrown by any member. MemberEnter only marks method parameters.
+        for name in &owner.binary_throws_parameters {
+            if let Some(var) = class_vars.get(name.as_str()) {
+                self.mark_throws(var);
+            }
+        }
         let result = Type::Parameterized(
             owner.name.clone(),
             class_formals
@@ -2208,6 +2198,7 @@ impl<'e> Solver<'_, '_, 'e> {
         let mut thrown = vec![];
         if let Some(sig) = ctor.and_then(|c| c.binary_signature.as_deref()) {
             let (own, signature) = formals(sig).unwrap_or((vec![], sig));
+            let first_ctor_var = self.vars.len();
             let vars = self.fresh(&own, &class_vars)?;
             let (mut rest, output) = signature.strip_prefix('(')?.split_once(')')?;
             while !rest.is_empty() {
@@ -2215,7 +2206,9 @@ impl<'e> Solver<'_, '_, 'e> {
             }
             for mut exception in output.split('^').skip(1) {
                 let t = ty(&mut exception, &vars)?;
-                self.mark_throws(&t);
+                if ivar(&t).is_some_and(|i| i >= first_ctor_var) {
+                    self.mark_throws(&t);
+                }
                 thrown.push(t);
             }
         } else if let Some(ctor) = ctor {

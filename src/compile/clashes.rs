@@ -113,39 +113,6 @@ fn same_type(a: &Type, b: &Type) -> bool {
     }
 }
 
-fn lexical_parameters<'a>(
-    classes: &'a Classes<'_>,
-    owner: &'a Class,
-) -> Option<crate::signature::Bindings<'a>> {
-    let mut scopes = vec![];
-    let mut current = owner;
-    while current.hierarchy_sites.is_some() {
-        let Some(name) = current.enclosing.as_deref() else {
-            break;
-        };
-        let outer = classes.find(name).ok()??;
-        if let Some((name, descriptor)) = current.enclosing_method()
-            && let Some(method) = outer
-                .methods
-                .iter()
-                .find(|m| m.name == *name && outer.binary_descriptor(m) == *descriptor)
-        {
-            scopes.extend(method.binary_signature.as_deref());
-        }
-        scopes.extend(outer.signature.as_deref());
-        current = outer;
-    }
-    let mut vars = crate::signature::Bindings::new();
-    for sig in scopes.into_iter().rev() {
-        if let Some(parameters) =
-            crate::signature::scoped_parameters(sig, &|name| vars.get(name).cloned())
-        {
-            vars.extend(parameters);
-        }
-    }
-    Some(vars)
-}
-
 struct Member<'a> {
     owner: &'a Class,
     method: &'a Method,
@@ -233,7 +200,7 @@ impl<'a> Member<'a> {
         }
         let mut vars = generics::bindings(classes, self.owner, &projected).ok()?;
         if self.owner.enclosing.is_some() && self.owner.hierarchy_sites.is_some() {
-            for (name, t) in lexical_parameters(classes, self.owner)? {
+            for (name, t) in generics::lexical_parameters(classes, self.owner)? {
                 vars.entry(name).or_insert(t);
             }
         }

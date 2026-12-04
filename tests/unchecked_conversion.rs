@@ -147,12 +147,14 @@ fn unchecked_method_invocations_warn_like_javac() {
             static void strings(List<String> l) { }
             static <T> T pick(List<T> l, T t) { return t; }
             static <T> void add(T t, List<? super T> l) { }
+            @SafeVarargs static <T> void spread(List<T>... args) { }
             static void open(List<? extends Object> l) { }
             void test(List raw, Sink<String> sink) {
                 strings(raw);
                 String s = pick(raw, "x");
                 add("a", raw);
                 open(raw);
+                Main.<String>spread(raw, raw);
                 sink.put(raw);
                 new ArrayList<String>(raw);
             }
@@ -212,4 +214,71 @@ fn raw_constructor_warning_precedes_assignment_conversion() {
         &sources,
         &["-Xlint:rawtypes,unchecked", "-Werror"],
     );
+}
+
+#[test]
+fn erased_throws_and_diamond_match_javac() {
+    let api = r#"import java.util.List;
+        public class Api<C extends Exception> {
+            public <E extends Exception> Api() throws C, E {}
+            public Api(int tag) {}
+            public C error() { return null; }
+            public <E extends Exception> Api(List<E> errors) throws E {}
+            public static <E extends Exception> List<E> call(List<E> errors) throws E { return errors; }
+            public interface Callback<E extends Exception> { void run(List<String> list) throws E; }
+        }"#;
+    let client = r#"import java.io.*;
+        import java.util.List;
+        @SuppressWarnings("unchecked") class Client {
+            void valid(List raw, List<IOException> typed, Api.Callback<IOException> cb) throws IOException {
+                Api<RuntimeException> a = new Api<>();
+                new Api<RuntimeException>();
+                Api.<RuntimeException>call(raw);
+                Api.call(raw);
+                new <RuntimeException>Api<Exception>(raw);
+                IOException io = Api.<IOException>call(typed).get(0);
+                try { cb.run(raw); } catch (IOException ok) {}
+                try { Api.<IOException>call(raw); } catch (IOException ok) {}
+            }
+            <X extends Exception> void precise(List<X> typed) throws X { Api.<X>call(typed); }
+            <X extends Exception> void local(X x) throws X {
+                class K { class I { void go() throws X { throw x; } } void h() throws X { new I().go(); } }
+                new K().h();
+            }
+            void diamond() { new Api<>(); }
+            void otherConstructor() { throw new Api<>(1).error(); }
+            void explicit(List raw) { Api.<IOException>call(raw); }
+            void callback(List raw, Api.Callback<IOException> cb) { cb.run(raw); }
+            <X extends Exception> void erased(List raw) throws X { Api.<X>call(raw); }
+            <X extends Exception> Api.Callback<X> lambda(List raw) { return l -> Api.<X>call(raw); }
+            void wrongCatch(List raw) throws IOException {
+                try { Api.<IOException>call(raw); } catch (EOFException ok) {} catch (ReflectiveOperationException bad) {}
+            }
+        }"#;
+    let library = common::Workspace::new("unchecked-api");
+    let source = library.0.join("Api.java");
+    std::fs::write(&source, api).unwrap();
+    common::success(
+        common::jdk("javac")
+            .args(["--release", "21", "-d"])
+            .arg(&library.0)
+            .arg(&source),
+    );
+    std::fs::remove_file(source).unwrap();
+    let source_diagnostics = compare_diagnostics(
+        "unchecked-api-source",
+        &[("Api.java", api), ("Client.java", client)],
+        &["-Xlint:unchecked"],
+    );
+    let binary_diagnostics = compare_diagnostics(
+        "unchecked-api-binary",
+        &[("Client.java", client)],
+        &[
+            "-Xlint:unchecked",
+            "-classpath",
+            library.0.to_str().unwrap(),
+        ],
+    );
+    assert!(source_diagnostics.contains("7 errors"));
+    assert!(binary_diagnostics.contains("5 errors"));
 }

@@ -1662,6 +1662,7 @@ fn decode(bytes: &[u8], expected: &str) -> Result<Class> {
         .map(|_| class_name(r.u2()?))
         .collect::<Result<_>>()?;
     let mut class = Class {
+        binary_throws_parameters: vec![],
         source: None,
         outer_this: Default::default(),
         auxiliary: None,
@@ -1781,6 +1782,22 @@ fn decode(bytes: &[u8], expected: &str) -> Result<Class> {
                     );
                 }
                 if let Some((params, ret)) = method_types(&descriptor) {
+                    if let Some(signature) =
+                        binary_signature.as_deref().filter(|s| s.contains("^T"))
+                    {
+                        let formals = crate::signature::formals(signature)
+                            .map(|(vars, _)| vars)
+                            .unwrap_or_default();
+                        for thrown in signature.split('^').skip(1) {
+                            if let Some(var) =
+                                thrown.strip_prefix('T').and_then(|t| t.strip_suffix(';'))
+                                && !formals.iter().any(|(name, _)| *name == var)
+                                && !class.binary_throws_parameters.iter().any(|s| s == var)
+                            {
+                                class.binary_throws_parameters.push(var.to_owned());
+                            }
+                        }
+                    }
                     class.methods.push(Method {
                         deprecated,
                         binary_metadata,
