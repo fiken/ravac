@@ -1283,7 +1283,7 @@ impl<'a> Context<'a, '_> {
     ) -> Option<(Vec<calls::Candidate<'a>>, Type, bool)> {
         let mut pool = Pool::default();
         let mut probe = self.type_probe(&mut pool);
-        let (owner_type, qualified, super_target) = probe.reference_receiver(base, false).ok()?;
+        let (owner_type, qualified, super_target) = probe.reference_receiver(base, name).ok()?;
         if !single_class_receiver(&owner_type) {
             return None;
         }
@@ -1387,7 +1387,7 @@ impl<'a> Context<'a, '_> {
         }
         let mut pool = Pool::default();
         let mut probe = self.type_probe(&mut pool);
-        let (owner_type, qualified, super_target) = probe.reference_receiver(base, false).ok()?;
+        let (owner_type, qualified, super_target) = probe.reference_receiver(base, name).ok()?;
         if !single_class_receiver(&owner_type) {
             return None;
         }
@@ -1644,8 +1644,7 @@ impl<'a> Context<'a, '_> {
                     .collect::<HashSet<_>>()
             }
             Expr::MethodReference(base, name, _, types) => {
-                let (owner, qualified, super_target) =
-                    probe.reference_receiver(base, false).ok()?;
+                let (owner, qualified, super_target) = probe.reference_receiver(base, name).ok()?;
                 let explicit = types.as_deref().and_then(InvocationTypes::explicit);
                 let (m, _) = self
                     .referenced_method(
@@ -1819,8 +1818,7 @@ impl<'a> Context<'a, '_> {
             Expr::MethodReference(base, name, _, types) => {
                 let mut pool = Pool::default();
                 let mut probe = self.type_probe(&mut pool);
-                let (owner, qualified, super_target) =
-                    probe.reference_receiver(base, false).ok()?;
+                let (owner, qualified, super_target) = probe.reference_receiver(base, name).ok()?;
                 let explicit = types.as_deref().and_then(InvocationTypes::explicit);
                 self.referenced_method(
                     base,
@@ -1851,7 +1849,7 @@ impl<'a> Context<'a, '_> {
     pub(super) fn exact_reference_result(&self, base: &Expr, name: &str) -> Option<Type> {
         let (ty, qualified, super_target) = self
             .type_probe(&mut Pool::default())
-            .reference_receiver(base, false)
+            .reference_receiver(base, name)
             .ok()?;
         let owner = self.reference_class(&ty).ok()?;
         if name == "<init>"
@@ -1901,7 +1899,7 @@ impl<'a> Context<'a, '_> {
     ) -> Option<Vec<Type>> {
         let (ty, qualified, super_target) = self
             .type_probe(&mut Pool::default())
-            .reference_receiver(base, false)
+            .reference_receiver(base, name)
             .ok()?;
         let owner = self.reference_class(&ty).ok()?;
         let mut found = None;
@@ -1944,7 +1942,7 @@ impl<'a> Context<'a, '_> {
     pub(super) fn exact_reference(&self, base: &Expr, name: &str) -> bool {
         let Ok((ty, _, None)) = self
             .type_probe(&mut Pool::default())
-            .reference_receiver(base, false)
+            .reference_receiver(base, name)
         else {
             return false;
         };
@@ -2311,7 +2309,7 @@ impl<'a> Context<'a, '_> {
     pub(super) fn reference_receiver(
         &mut self,
         base: &Expr,
-        constructor: bool,
+        name: &str,
     ) -> Result<(Type, bool, Option<SuperReceiver<'a>>)> {
         if let Expr::Super(qualifier) = base {
             // javac gjør `super::m` om til en instans-lambda som henter mottakeren selv.
@@ -2321,7 +2319,7 @@ impl<'a> Context<'a, '_> {
         }
         if let Expr::TypeQualifier(ty, offset) = base {
             if let Type::Variable(name, _) = ty
-                && !constructor
+                && name != "<init>"
                 && self.bound_name(name)?
             {
                 let value = self.expr(&Expr::Name(name.clone(), Some(*offset)))?;
@@ -2330,7 +2328,12 @@ impl<'a> Context<'a, '_> {
             check_type(ty, self.classes)?;
             return Ok((ty.clone(), true, None));
         }
-        if let Some(owner) = self.class_qualifier(base)? {
+        let mode = if name == "<init>" {
+            QualifierMode::Constructor
+        } else {
+            QualifierMode::Probe
+        };
+        if let Qualifier::Class(owner) = self.qualifier(base, mode)? {
             let ty = Type::Object(owner.name.clone());
             Ok((ty, true, None))
         } else {
@@ -2377,7 +2380,7 @@ impl<'a> Context<'a, '_> {
     ) -> std::result::Result<Type, ReferenceError> {
         let mut pool = Pool::default();
         let mut probe = self.type_probe(&mut pool);
-        let (owner, qualified, super_target) = probe.reference_receiver(base, name == "<init>")?;
+        let (owner, qualified, super_target) = probe.reference_receiver(base, name)?;
         let (mut method, _) = self.referenced_method(
             base,
             &owner,
@@ -2439,8 +2442,7 @@ impl<'a> Context<'a, '_> {
         let functional = self.functional_target(target)?;
         let (sam, params, result) =
             self.descriptor_signature(&functional.descriptor, functional.descriptor.component)?;
-        let (owner_type, qualified, super_target) =
-            self.reference_receiver(base, name == "<init>")?;
+        let (owner_type, qualified, super_target) = self.reference_receiver(base, name)?;
         if qualified && !owner_type.reference() {
             let message = self.primitive_reference_error(&owner_type, name, types, &params);
             return self.reference_diagnostic(offset, true, message);

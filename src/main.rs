@@ -1387,6 +1387,24 @@ fn compile_sources(
                     .any(|checks| checks.enter_issues.iter().any(|i| i.blocks_attribution()));
             phases(&mut diagnostics, Phase::Body)?;
             body_issues = start..diagnostics.len();
+            for (file, offset, _) in &diagnostics[body_issues.clone()] {
+                let events = &mut warnings[*file].events;
+                if let Some(i) = events.iter().position(|w| {
+                    w.offset == *offset && matches!(w.kind, lint::WarningKind::YieldReference)
+                }) {
+                    events.remove(i);
+                    lint.enter_warning(
+                        located(
+                            *file,
+                            *offset,
+                            lint::YieldWarning::Reference
+                                .message(draw_diagnostics)
+                                .into(),
+                        )
+                        .2,
+                    );
+                }
+            }
             let before = diagnostics.len();
             annotation::attribute(
                 &source_checks,
