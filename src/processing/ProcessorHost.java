@@ -3,6 +3,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.util.*;
 import javax.tools.*;
+import com.sun.source.util.Plugin;
 import javax.annotation.processing.Processor;
 
 // The JDK supplies the JSR 269 language model. Only ravac emits compiled source classes.
@@ -42,11 +43,47 @@ class ProcessorHost {
         }
     }
 
+    static StandardLocation processorPath(StandardJavaFileManager files) {
+        if (files.hasLocation(StandardLocation.ANNOTATION_PROCESSOR_MODULE_PATH))
+            return StandardLocation.ANNOTATION_PROCESSOR_MODULE_PATH;
+        return files.hasLocation(StandardLocation.ANNOTATION_PROCESSOR_PATH)
+                ? StandardLocation.ANNOTATION_PROCESSOR_PATH : StandardLocation.CLASS_PATH;
+    }
+
+    static void checkPlugins(Path scratch, List<String> options, boolean raw, List<String> specs)
+            throws IOException {
+        JavaCompiler compiler = ToolProvider.getSystemJavaCompiler();
+        try (var files = compiler.getStandardFileManager(null, null, null)) {
+            compiler.getTask(null, files, null, options, null, List.of());
+            Set<String> names = new HashSet<>();
+            for (Plugin plugin : files.getServiceLoader(processorPath(files), Plugin.class))
+                names.add(plugin.getName());
+            Set<List<String>> requests = new LinkedHashSet<>();
+            for (String spec : specs) requests.add(Arrays.asList(spec.split("\\s+")));
+            try (var errors = Files.newBufferedWriter(scratch.resolve("plugin-errors"))) {
+                for (var request : requests) {
+                    String name = request.isEmpty() ? null : request.get(0);
+                    if (names.remove(name)) {
+                        errors.write("ravac: cannot run javac plug-in " + name + ": JavacTask is required");
+                    } else {
+                        errors.write((raw ? "- compiler.err.plugin.not.found: " : "error: plug-in not found: ") + name);
+                    }
+                    errors.write(0);
+                }
+            }
+        }
+    }
+
     public static void main(String[] args) throws IOException {
         Path scratch = Path.of(args[0]);
         boolean only = args[1].equals("only");
         int end = 3 + Integer.parseInt(args[2]);
         List<String> options = new ArrayList<>(Arrays.asList(args).subList(3, end));
+        if (args[1].equals("plugins")) {
+            checkPlugins(scratch, options, Boolean.parseBoolean(args[end]),
+                    Arrays.asList(args).subList(end + 1, args.length));
+            return;
+        }
         if (Runtime.version().feature() != 21 && options.stream().noneMatch(
                 s -> s.equals("--release") || s.startsWith("--release="))) {
             boolean source = options.stream().anyMatch(s ->
@@ -92,10 +129,8 @@ class ProcessorHost {
                     files.getJavaFileObjectsFromStrings(sources));
             boolean run = only || options.contains("-processor") || !classes.isEmpty();
             if (!run) {
-                var path = files.hasLocation(StandardLocation.ANNOTATION_PROCESSOR_PATH)
-                        ? StandardLocation.ANNOTATION_PROCESSOR_PATH : StandardLocation.CLASS_PATH;
                 try {
-                    run = files.getServiceLoader(path, Processor.class).stream().findFirst().isPresent();
+                    run = files.getServiceLoader(processorPath(files), Processor.class).stream().findFirst().isPresent();
                 } catch (ServiceConfigurationError e) {
                     run = true;
                 }
