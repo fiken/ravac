@@ -1982,6 +1982,15 @@ fn diamond_uncached(
     target: Option<&Type>,
     args: &[Expr],
 ) -> Option<Type> {
+    if owner.flags & INTERFACE != 0 && args.is_empty() {
+        let mut solver = Solver::new(ctx.classes);
+        let result = solver.constructor_type(owner, None, enclosing)?.result;
+        if let Some(target) = target {
+            solver.compatible(&result, target).ok()?;
+        }
+        let values = solver.solve()?;
+        return Some(Solver::apply(&result, &values));
+    }
     for variable_arity in [false, true] {
         let mut inferred: Option<Type> = None;
         for ctor in owner.methods.iter().filter(|m| m.name == "<init>") {
