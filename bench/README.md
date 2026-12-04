@@ -63,13 +63,19 @@ Adapteren sender jtregs kildefiler, kildesøkestier og kompilatorflagg til ravac
 
 Resultatmappen inneholder `report/html/report.html`, `report/text/summary.txt`, en `.jtr` per test i `work/`, adapterens kallogg `calls.jsonl` og `summary.json`. Feltet `with_ravac_call` teller tester med minst ett registrert ravac-kall per utfall. Jtreg returnerer en feilkode når testsuiten har avvik. Bruk `--run-ignored` for å kjøre tester merket `@ignore`.
 
-Den 4. desember 2026 kjørte jtreg 3 756 tester fra OpenJDK 21 GA med ravac `ff47097`. 2 594 bestod, 896 fikk `Failed` og 266 fikk `Error`. Alle 2 587 som bestod med `2fa8538`, bestod igjen. Av de sju nye kontrollerer tre generert bytekode eller klassefilattributter og fire forventet diagnostikk. Av 3 732 tester med registrert ravac-kall bestod 2 579. I 530 tester avvek utskriften fra referansefilen. Av de ni `@ignore`-testene som ble kjørt separat, bestod én, sju fikk `Failed` og én fikk `Error`. [Maskinlesbart resultat](openjdk-21-javac.json)
+Den 4. desember 2026 kjørte jtreg 3 756 tester fra OpenJDK 21 GA med ravac `a0fd0f4`. 2 609 bestod, 881 fikk `Failed` og 266 fikk `Error`. Alle 2 594 som bestod med `ff47097`, bestod igjen. Av 3 732 tester med registrert ravac-kall bestod 2 594. I 519 tester avvek utskriften fra referansefilen. 257 stoppet på kommandolinjevalg. Av ni `@ignore`-tester kjørt separat bestod én, sju fikk `Failed` og én fikk `Error`. [Maskinlesbart resultat](openjdk-21-javac.json)
+
+De 15 nye omfatter `ConstantTypes`, som sammenligner strenger med `==`, og `EnumSwitchQualified`, som kjører en uttømmende `switch` over to enumtyper. Ravac bruker nå lokale `final`-konstanter ved sammenkjeding av strenger, innsnevring av heltall og i `case`-etiketter. Lambdaer og anonyme klasser kan bruke slike konstanter uten ekstra fangstfelt.
+
+I 187 kombinasjoner av selektortype og `case`-konstant avviste begge kompilatorene de samme 135 med samme feilmeldinger. De 52 gyldige kombinasjonene ga identisk JVM-utskrift med `-Xverify:all`. I ytterligere 60 programmer med lokale variabler, lambdaer og anonyme klasser var avslutningskoden lik i alle, og diagnostikken var identisk i 40.
+
+Med ravac `ff47097` kjørte jtreg 3 756 tester fra OpenJDK 21 GA. 2 594 bestod, 896 fikk `Failed` og 266 fikk `Error`. Alle 2 587 som bestod med `2fa8538`, bestod igjen. Av de sju nye kontrollerer tre generert bytekode eller klassefilattributter og fire forventet diagnostikk. Av 3 732 tester med registrert ravac-kall bestod 2 579. I 530 tester avvek utskriften fra referansefilen. Av de ni `@ignore`-testene som ble kjørt separat, bestod én, sju fikk `Failed` og én fikk `Error`.
 
 Med `ff47097` fjerner ravac døde grener etter type- og flytkontroll. `ConstFoldTest` får rettlinjet bytekode. `DeadCode` og `TypeCasts` får forventede typeannotasjoner også etter at instruksjoner er fjernet. I en sammenligning av 18 metoder med lokale variabler ga ravac og javac samme antall annotasjoner og bytekodeintervaller for hver metode.
 
 I et generert program med 240 metoder gikk antall betingede hopp fra 5 043 til 1 938 og klassefilen fra 281 374 til 167 515 byte med `-g`. Alle 480 kall ga samme resultat og antall sideeffekter som med javac 21 under JVM-verifisering. En utilgjengelig gren med 9 000 inkrementer kompilerer nå til en kjørbar klassefil på 380 byte. En typefeil i grenen avviser fortsatt programmet.
 
-I 77 sammenligninger av flytkontroll ga ravac og javac samme avslutningskode. 70 ga også identisk diagnostikk. De sju avvikene gjaldt kall til en ukjent metode. `lvti/ConstantTypes` feiler fortsatt fordi sammenkjeding av to lokale `final var`-strenger ved kjøring gir en annen objektreferanse enn strengliteralen.
+I 77 sammenligninger av flytkontroll ga ravac og javac samme avslutningskode. 70 ga også identisk diagnostikk. De sju avvikene gjaldt kall til en ukjent metode. I `ff47097` feilet `lvti/ConstantTypes` fordi sammenkjeding av to lokale `final var`-strenger ga en annen objektreferanse enn strengliteralen.
 
 Med `2fa8538` bestod 2 587 tester, 903 fikk `Failed` og 266 fikk `Error`. Alle 2 582 som bestod med `5dad31e`, bestod igjen.
 
