@@ -1630,11 +1630,17 @@ fn compile_sources(
         }
     }
     let has_paren_errors = diagnostics.len() != before_parens;
+    let module_errors = module_report.map_or(0, module::Report::error_count);
     let before = lint.warning_count;
     binary.report_preview_classes(draw_diagnostics, lint, |message| {
         diagnostics.push((0, 0, message))
     });
-    if lint.werror && lint.warning_count > before && diagnostics.is_empty() && errors.is_empty() {
+    if lint.werror
+        && module_errors == 0
+        && lint.warning_count > before
+        && diagnostics.is_empty()
+        && errors.is_empty()
+    {
         diagnostics.push((
             0,
             0,
@@ -1652,6 +1658,7 @@ fn compile_sources(
     let count = report.warnings.len();
     if schedule.is_none()
         && lint.werror
+        && module_errors == 0
         && errors.is_empty()
         && let Some((file, pos, _)) = report.warnings.first()
     {
@@ -1685,12 +1692,13 @@ fn compile_sources(
         lint.warning_count -= report.warnings.len() + report.flow_warnings.len();
         schedule.messages(report.warnings, &warnings, false, false);
         schedule.messages(report.flow_warnings, &warnings, true, false);
-        let (errors_seen, warnings_seen) = schedule.publish(compiled, &classes, dest)?;
-        lint.error_count = errors_seen;
-        lint.warning_count += warnings_seen;
         if let Some(report) = module_report {
             report.print(lint);
         }
+        let (errors_seen, warnings_seen) =
+            schedule.publish(compiled, &classes, dest, module_errors)?;
+        lint.error_count = errors_seen;
+        lint.warning_count += warnings_seen;
         for message in errors {
             if lint.error_count < lint.error_limit.0 {
                 eprintln!("ravac: {message}");
@@ -1715,7 +1723,6 @@ fn compile_sources(
     } else {
         0
     };
-    let module_errors = module_report.map_or(0, module::Report::error_count);
     let error_count = diagnostics.len() + errors.len() + module_errors;
     let has_located_errors = !diagnostics.is_empty() || module_errors != 0;
     if error_count > lint.error_limit.0 {

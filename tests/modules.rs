@@ -486,6 +486,23 @@ fn module_warnings_follow_lint_options() {
     assert!(output.contains("1 warning"), "{output}");
     check("all", &["-Xlint:all"]);
     check("none", &["-Xlint:none"]);
+    write(
+        &w.0,
+        "p/U.java",
+        "package p; import java.util.function.*;
+         public interface U { void f(IntConsumer op); void f(Consumer<Integer> op); }",
+    );
+    check("combined-werror", &["-Xlint:overloads", "-Werror"]);
+    for policy in ["simple", "byfile", "bytodo"] {
+        check(
+            policy,
+            &[
+                &format!("-XDcompilePolicy={policy}"),
+                "-Xlint:overloads",
+                "-Werror",
+            ],
+        );
+    }
 }
 
 #[test]
