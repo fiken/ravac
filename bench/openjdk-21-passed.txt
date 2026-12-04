@@ -309,6 +309,7 @@ tools/javac/InterfaceOverrideObject.java
 tools/javac/InvalidIntfCast.java
 tools/javac/JsrRet.java
 tools/javac/LabelHiding_1.java
+tools/javac/LabeledDeclaration.java
 tools/javac/LocalClasses_1.java
 tools/javac/LocalInterface.java
 tools/javac/LocalRecord.java
@@ -381,6 +382,7 @@ tools/javac/Paths/WildcardMineField.java
 tools/javac/PrivateLocalConstructor.java
 tools/javac/PrivateUplevelConstant.java
 tools/javac/ProtectedInnerClass/ProtectedInnerClassesTest.java
+tools/javac/QualifiedAccess/QualifiedAccess_4.java
 tools/javac/QualifiedConstant.java
 tools/javac/QualifiedOuterThis.java
 tools/javac/QualifiedOuterThis2.java
@@ -425,6 +427,8 @@ tools/javac/SuperNew4.java
 tools/javac/SuperclassConstructorException.java
 tools/javac/SwitchExitStateTest.java
 tools/javac/SwitchFence.java
+tools/javac/SwitchScope.java
+tools/javac/SynchronizedClass.java
 tools/javac/SynthName1.java
 tools/javac/SynthName2.java
 tools/javac/T4093617/T4093617.java
@@ -435,6 +439,7 @@ tools/javac/T4906100.java
 tools/javac/T4965689/ClassLiteralWastesByteTest.java
 tools/javac/T4994049/DeprecatedNOT.java
 tools/javac/T4994049/DeprecatedYES.java
+tools/javac/T4994049/T4994049.java
 tools/javac/T5048776.java
 tools/javac/T5053846/MethodRefDupInConstantPoolTest.java
 tools/javac/T5092545.java
@@ -543,6 +548,7 @@ tools/javac/T8023545/MisleadingErrorMsgDiamondPlusPrivateCtorTest.java
 tools/javac/T8024039/NoDeadCodeGenerationOnTrySmtTest.java
 tools/javac/T8024398/NPETryTest.java
 tools/javac/T8024437/ExceptionInferenceFromClassFileTest.java
+tools/javac/T8026963/TypeAnnotationsCrashWithErroneousTreeTest.java
 tools/javac/T8028504/DontGenerateLVTForGNoneOpTest.java
 tools/javac/T8029002/MultipleUpperBoundsIncorporationTest.java
 tools/javac/T8029102/WarnSerializableLambdaTestc.java
@@ -585,6 +591,7 @@ tools/javac/T8182047/CorrectGenerationOfExConstraintsTest.java
 tools/javac/T8182649/AddCheckForPartiallyInferredTypesTest.java
 tools/javac/T8182747/BadAnnotationRegressionTest.java
 tools/javac/T8185451/MisleadingVarArgsErrorMsgTest.java
+tools/javac/T8185983/RejectTypeArgsOnSelectTest.java
 tools/javac/T8187805/BogusRTTAForUnusedVarTest.java
 tools/javac/T8196048/ThrownTypeVarsAsRootsTest.java
 tools/javac/T8198502.java
@@ -621,6 +628,7 @@ tools/javac/T8255968/T8255968_9.java
 tools/javac/T8257740/T8257740_1.java
 tools/javac/T8257740/T8257740_2.java
 tools/javac/T8271079.java
+tools/javac/T8286057.java
 tools/javac/T8286797.java
 tools/javac/T8301025.java
 tools/javac/T8312163.java
@@ -842,6 +850,7 @@ tools/javac/annotations/repeatingAnnotations/combo/RetentionAnnoCombo.java
 tools/javac/annotations/repeatingAnnotations/combo/TargetAnnoCombo.java
 tools/javac/annotations/repeatingAnnotations/generatedInRepeating/GeneratedInRepeating.java
 tools/javac/annotations/testCrashNestedAnnos/TestCrashNestedAnnos.java
+tools/javac/annotations/typeAnnotations/6967002/T6967002.java
 tools/javac/annotations/typeAnnotations/8013180/QualifiedName.java
 tools/javac/annotations/typeAnnotations/8047024/T8047024.java
 tools/javac/annotations/typeAnnotations/8236490/T8236490.java
@@ -885,6 +894,7 @@ tools/javac/annotations/typeAnnotations/failures/AnnotatedClassExpr.java
 tools/javac/annotations/typeAnnotations/failures/AnnotatedMethodSelectorTest2.java
 tools/javac/annotations/typeAnnotations/failures/AnnotatedMethodSelectorTest3.java
 tools/javac/annotations/typeAnnotations/failures/AnnotationVersion.java
+tools/javac/annotations/typeAnnotations/failures/BadCast.java
 tools/javac/annotations/typeAnnotations/failures/CantAnnotateStaticClass.java
 tools/javac/annotations/typeAnnotations/failures/CheckForDeclAnnoNPE.java
 tools/javac/annotations/typeAnnotations/failures/LazyConstantValue.java
@@ -1912,6 +1922,7 @@ tools/javac/importscope/TypeParamCycle2.java
 tools/javac/importscope/TypeParamCycle3.java
 tools/javac/importscope/dependencies/DependenciesTest.java
 tools/javac/incompatibleNoninherited/A.java
+tools/javac/incompleteStatements/T8000484.java
 tools/javac/inference_context_min/DontMinimizeInfContextTest.java
 tools/javac/inheritAccess/PvtMbrsNotInherit1.java
 tools/javac/inheritedAccess/MethodReferenceQualification_1.java
@@ -2550,11 +2561,14 @@ tools/javac/overload/T5090220.java
 tools/javac/overload/T6776289.java
 tools/javac/overload/T8176265.java
 tools/javac/parser/8014643/T8014643.java
+tools/javac/parser/8081769/T8081769.java
 tools/javac/parser/8134007/T8134007.java
 tools/javac/parser/ErroneousParameters.java
+tools/javac/parser/ExtraImportSemicolon.java
 tools/javac/parser/ExtraPackageSemicolon.java
 tools/javac/parser/ExtraSemiTest.java
 tools/javac/parser/JavacParserTest.java
+tools/javac/parser/MissingClosingBrace.java
 tools/javac/parser/SingleCommaAnnotationValue.java
 tools/javac/parser/StringFoldingPosTest.java
 tools/javac/parser/StringFoldingTest.java
@@ -2593,6 +2607,7 @@ tools/javac/patterns/NestedDeconstructionPattern.java
 tools/javac/patterns/NestedPatternVariablesBytecode.java
 tools/javac/patterns/NestedPrimitiveDeconstructionPattern.java
 tools/javac/patterns/NewCaseStructureTest.java
+tools/javac/patterns/NoModifiersOnBinding.java
 tools/javac/patterns/NoSubtypeCheck.java
 tools/javac/patterns/NullSwitch.java
 tools/javac/patterns/NullsInDeconstructionPatterns.java
@@ -2884,6 +2899,7 @@ tools/javac/protectedInner/AnonInnerClass.java
 tools/javac/protectedInner/InnerClass.java
 tools/javac/protectedInner/Outerclass.java
 tools/javac/quid/T6999438.java
+tools/javac/rawDiags/Error.java
 tools/javac/rawDiags/Note.java
 tools/javac/rawDiags/Warning.java
 tools/javac/records/BigRecordsToStringTest.java
