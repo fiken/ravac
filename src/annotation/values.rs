@@ -719,7 +719,7 @@ fn allowable(expr: &Expr) -> bool {
         | Expr::EnclosingThis(..)
         | Expr::ClassLiteral(_)
         | Expr::Name(..)
-        | Expr::LocalQualifier(..)
+        | Expr::ScopedName(..)
         | Expr::StaticTypeVariable(..)
         | Expr::TypeQualifier(..) => true,
         Expr::Field(base, ..) | Expr::Unary(_, base, _) | Expr::ReferenceCast(_, base, ..) => {

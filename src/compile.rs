@@ -2334,6 +2334,26 @@ impl<'a, 'p> Context<'a, 'p> {
         })
     }
 
+    fn declared_variable_type(&self, expr: &Expr) -> Option<&'a Type> {
+        match expr {
+            Expr::Field(base, name, offset) => {
+                let member = self
+                    .type_probe(&mut Pool::default())
+                    .field_access(Some(base), name, *offset, false)
+                    .ok()?;
+                match member {
+                    Member::Field(_, field, ..) => Some(&field.ty),
+                    _ => None,
+                }
+            }
+            Expr::Name(name, _) | Expr::ScopedName(name, ..) if self.slot(name).is_none() => self
+                .lexical_field(name)
+                .ok()?
+                .map(|scoped| &scoped.field.ty),
+            _ => None,
+        }
+    }
+
     fn missing_variable(
         &self,
         name: &str,
@@ -2356,11 +2376,11 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         let mut printer = crate::diagnostics::TypePrinter::new(self.classes).qualified(raw);
         if let (
-            Some(Expr::Name(var, _) | Expr::Field(_, var, _) | Expr::LocalQualifier(var, ..)),
+            Some(expr @ (Expr::Name(var, _) | Expr::Field(_, var, _) | Expr::ScopedName(var, ..))),
             Some(ty),
         ) = (receiver, actual)
         {
-            let printed = printer.print(ty);
+            let printed = printer.print(self.declared_variable_type(expr).unwrap_or(ty));
             if !raw {
                 return format!(
                     "cannot find symbol\n  symbol:   variable {name}\n  location: variable {var} of type {printed}"
@@ -2405,7 +2425,7 @@ impl<'a, 'p> Context<'a, 'p> {
             root = parent;
         }
         let (Expr::Name(first, _)
-        | Expr::LocalQualifier(first, ..)
+        | Expr::ScopedName(first, ..)
         | Expr::StaticTypeVariable(first, _)) = root
         else {
             return Ok(Qualifier::Value);
@@ -2442,8 +2462,8 @@ impl<'a, 'p> Context<'a, 'p> {
             components.reverse();
             std::borrow::Cow::Owned(components.join("/"))
         };
-        let class = if let Expr::LocalQualifier(_, binary, _) = root {
-            let mut class = self.classes.find(binary)?;
+        let class = if let Expr::ScopedName(_, ty, _) = root {
+            let mut class = Some(self.object(ty.clone())?);
             for part in components.iter().skip(1) {
                 let Some(owner) = class else { break };
                 class = match self.classes.member_type(&owner.name, part)? {
@@ -2466,7 +2486,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 ));
             }
             if mode == QualifierMode::Diagnose
-                && matches!(base, Expr::Name(name, _) | Expr::LocalQualifier(name, ..) | Expr::Field(_, name, _) if name == "yield")
+                && matches!(base, Expr::Name(name, _) | Expr::ScopedName(name, ..) | Expr::Field(_, name, _) if name == "yield")
                 && let Some(offset) = base.member_offset()
             {
                 if self.classes.source_level >= 14 {
@@ -2501,7 +2521,7 @@ impl<'a, 'p> Context<'a, 'p> {
         if mode == QualifierMode::Diagnose
             && let Some(offset) = base.member_offset()
         {
-            if matches!(root, Expr::LocalQualifier(..)) {
+            if matches!(root, Expr::ScopedName(..)) {
                 return Ok(Qualifier::Value);
             }
             let mut prefix = path.as_ref();
@@ -2674,7 +2694,10 @@ impl<'a, 'p> Context<'a, 'p> {
                     self.case_error(offset, error)?;
                     return Ok(Member::Missing);
                 }
-                Qualifier::Class(owner) => (owner, true, false),
+                Qualifier::Class(owner) => {
+                    receiver_type = base.qualifier_variable().cloned();
+                    (owner, true, false)
+                }
                 Qualifier::Value => {
                     let ty = self.materialized_expr(base)?;
                     if self.discard_failed_value(base, &ty) {
@@ -2717,7 +2740,7 @@ impl<'a, 'p> Context<'a, 'p> {
             return Err(format!("inaccessible receiver type '{}'", owner.name));
         }
         let qualifier = owner;
-        let search = self.classes.search_field_from(owner, name, self.class)?;
+        let search = self.qualified_field(owner, name, receiver_type.as_ref())?;
         if let Some(site) = offset
             && let Some(name) = self.classes.bad_member_owner(owner)?
         {
@@ -2760,6 +2783,16 @@ impl<'a, 'p> Context<'a, 'p> {
         if loaded && field.flags & STATIC != 0 {
             self.warn_static_by_expression(owner, "variable", offset);
         }
+        let qualifier = if receiver_type
+            .as_ref()
+            .and_then(Type::intersection_bounds)
+            .is_some()
+            && !self.classes.is_subtype(&qualifier.name, &owner.name)?
+        {
+            owner
+        } else {
+            qualifier
+        };
         let (reference, address_type) = self.field_reference(owner, qualifier, field, offset)?;
         if field.flags & STATIC != 0 {
             if loaded {
@@ -2791,6 +2824,22 @@ impl<'a, 'p> Context<'a, 'p> {
         };
         Ok(Member::Field(reference, field, address_type, ty, None))
     }
+    fn qualified_field(
+        &self,
+        owner: &'a Class,
+        name: &str,
+        receiver_type: Option<&Type>,
+    ) -> Result<FieldSearch<'a>> {
+        match receiver_type {
+            Some(ty @ (Type::Variable(..) | Type::Capture(_) | Type::Intersection(_)))
+                if !matches!(ty.member_lookup_bound(), Type::Array(_)) =>
+            {
+                self.classes.search_bound_field(ty, name, self.class, owner)
+            }
+            _ => self.classes.search_field_from(owner, name, self.class),
+        }
+    }
+
     fn inaccessible_field(
         &mut self,
         owner: &Class,
@@ -3399,7 +3448,10 @@ impl<'a, 'p> Context<'a, 'p> {
                 }
             }
             Some(expr) => match self.qualifier(expr, QualifierMode::Diagnose)? {
-                Qualifier::Class(owner) => (owner, Some(false)),
+                Qualifier::Class(owner) => {
+                    receiver_type = expr.qualifier_variable().cloned();
+                    (owner, Some(false))
+                }
                 Qualifier::Missing(offset, kind) => {
                     self.unresolved_call_receiver(BodyDiagnostic { offset, kind }, args)?;
                     return Ok(self.failed_call_value(context, &Type::Null, site, None));
@@ -3672,7 +3724,11 @@ impl<'a, 'p> Context<'a, 'p> {
             self.truncate_locals(scope);
             return Ok(self.failed_call_value(context, &candidates[0].result, site, has_instance));
         };
-        if missing_access && let Some(site) = site {
+        let private_on_bound = call.method.flags & PRIVATE != 0
+            && matches!(receiver_type, Some(Type::Variable(..) | Type::Capture(_)));
+        if (missing_access || private_on_bound)
+            && let Some(site) = site
+        {
             let method = &call.method;
             let symbol = crate::diagnostics::method_symbol(self.classes, method, name);
             let declaring = self.classes.qualified_name(&method.owner.name);
@@ -3720,7 +3776,7 @@ impl<'a, 'p> Context<'a, 'p> {
             && method.name == "close"
             && method.params.is_empty()
             && let Some(site) = site
-            && let Some(Expr::Name(name, _) | Expr::LocalQualifier(name, ..)) = receiver
+            && let Some(Expr::Name(name, _) | Expr::ScopedName(name, ..)) = receiver
             && self.is_resource_variable(name)?
         {
             self.classes
@@ -4968,7 +5024,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 Ok(Type::Object(name.clone()))
             }
             Expr::Name(name, _)
-            | Expr::LocalQualifier(name, ..)
+            | Expr::ScopedName(name, ..)
             | Expr::StaticTypeVariable(name, _) => {
                 if self.slot(name).is_none() && self.inferring_reference(name)? {
                     self.failed_value_site = expr.member_offset();

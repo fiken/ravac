@@ -366,7 +366,7 @@ impl FreeNames<'_, '_> {
     fn expr(&mut self, e: &Expr) -> Result<()> {
         match e {
             Expr::Name(n, _)
-            | Expr::LocalQualifier(n, ..)
+            | Expr::ScopedName(n, ..)
             | Expr::StaticTypeVariable(n, _)
             | Expr::TypeQualifier(Type::Variable(n, _), _) => self.name(n),
             Expr::Anonymous(n, args) => {
@@ -437,7 +437,7 @@ impl FreeNames<'_, '_> {
             }
             Expr::MethodReference(receiver, member, _, _) => {
                 if member == "<init>"
-                    && let Expr::LocalQualifier(_, binary, _) = receiver.as_ref()
+                    && let Expr::ScopedName(_, Type::Object(binary), _) = receiver.as_ref()
                 {
                     self.constructor(binary)?;
                 }
