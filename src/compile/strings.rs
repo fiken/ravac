@@ -133,6 +133,57 @@ pub(super) fn check_string_constant(
 }
 
 impl Context<'_, '_> {
+    /// Javac beholder klassene fra det foldede uttrykket og fra betingelser fjernet av `Lower`.
+    pub(super) fn record_constant_classes(&mut self, expr: &Expr, retained: bool) -> Result<()> {
+        let class = match expr {
+            Expr::Field(receiver, ..) if retained => self.class_qualifier(receiver)?,
+            Expr::Name(name, _) if self.slot(name).is_none() => {
+                if let Some(found) = self.lexical_field(name)? {
+                    (found.capture.is_none()
+                        && (retained || !std::ptr::eq(found.receiver, self.class)))
+                    .then_some(found.owner)
+                } else if let FieldSearch::Found(site, _) =
+                    self.classes.search_imported_field(self.class, name)?
+                {
+                    Some(site)
+                } else {
+                    None
+                }
+            }
+            Expr::Unary(_, value, _) | Expr::ReferenceCast(_, value, ..) => {
+                return self.record_constant_classes(value, retained);
+            }
+            Expr::Binary(left, _, right, _) | Expr::Compare(left, _, right, _) => {
+                self.record_constant_classes(left, retained)?;
+                return self.record_constant_classes(right, retained);
+            }
+            Expr::Conditional(condition, yes, no, _) => {
+                if let Some(Constant::Bool(value)) = self.constant(condition)? {
+                    self.record_constant_classes(if value { yes } else { no }, retained)?;
+                    return self.record_constant_classes(condition, true);
+                }
+                None
+            }
+            Expr::And(left, right, _) | Expr::Or(left, right, _) => {
+                if let Some(Constant::Bool(value)) = self.constant(left)? {
+                    let use_right = value == matches!(expr, Expr::And(..));
+                    if use_right {
+                        self.record_constant_classes(right, retained)?;
+                    }
+                    return self.record_constant_classes(left, retained && !use_right);
+                }
+                None
+            }
+            _ => None,
+        };
+        if let Some(class) = class
+            && class.name != self.class.name
+        {
+            self.pool.class(&class.name);
+        }
+        Ok(())
+    }
+
     pub(super) fn constant(&self, expr: &Expr) -> Result<Option<Constant>> {
         let field = |expr: &Expr| {
             let (owner, name) = match expr {
