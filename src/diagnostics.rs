@@ -771,6 +771,8 @@ pub enum BodyError {
     Invocation(String),
     Assignment(AssignmentError, String),
     TypeMismatch(Type, Type),
+    /// An invocation whose inference failed with the target type (`prob.found.req`).
+    Inference(String),
     LambdaReturn(Type, Type),
     /// Typeavvik i en gren av et poly-uttrykk: `conditional` eller `switch.expression`.
     ArmMismatch(&'static str, Type, Type),
@@ -913,6 +915,9 @@ impl BodyError {
             }
             BodyError::InitializerReference(kind) => {
                 return format!("compiler.err.illegal.{}", kind.key());
+            }
+            BodyError::Inference(reason) => {
+                return format!("compiler.err.prob.found.req: {reason}");
             }
             BodyError::Incomparable(left, right) => {
                 let mut printer = TypePrinter::new(classes);

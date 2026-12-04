@@ -1,0 +1,121 @@
+mod common;
+
+use common::{compare_diagnostics, compare_program};
+
+#[test]
+fn target_type_that_conflicts_with_inferred_bounds_is_reported_at_the_call() {
+    compare_diagnostics(
+        "inference-errors-target",
+        &[(
+            "T.java",
+            r#"import java.util.*;
+class T {
+    static <T> T f(T a, T b) { return a; }
+    static <Z extends Number> Z g(Z z) { return z; }
+    static <Z> List<Z> h(Z z) { return null; }
+    static <Z> Z k(List<Z> z) { return null; }
+    void m(int[] a, float[] b, Integer i, List<Integer> li) {
+        Object[] o = f(a, b);
+        String s = g(i);
+        List<String> l = h(i);
+        String t = f(i, i);
+        String u = h(i);
+        Set<Integer> v = h(i);
+        String w = k(li);
+        List<? extends String> x = h(i);
+        Object z = i != null ? (String) null : f(a, b);
+    }
+}"#,
+        )],
+        &[],
+    );
+}
+
+#[test]
+fn inapplicable_generic_methods_report_conflicting_bounds() {
+    compare_diagnostics(
+        "inference-errors-applicability",
+        &[(
+            "T.java",
+            r#"import java.util.*;
+class T<S> {
+    static <Z> Z e(Z a, List<Z> b) { return a; }
+    static <V> void m1(Iterable<? super V> a, Iterable<? super V> b) { }
+    static void m1(Object o) { }
+    static <V> void m2(Iterable<? super V> a, Iterable<? super V> b, Iterable<? super V> c) { }
+    @SafeVarargs
+    static <V> void m3(Iterable<? super V>... vs) { }
+    <U extends S> void m4(U u) { }
+    void m(Iterable<String> is, Iterable<Integer> ii, Iterable<Double> id, List<Integer> li) {
+        e("a", li);
+        m1(is, ii);
+        m2(is, ii, id);
+        m3(is, ii, id);
+        m4(1);
+    }
+}"#,
+        )],
+        &[],
+    );
+}
+
+#[test]
+fn generic_functional_parameters_are_compared_by_their_inferred_instantiation() {
+    compare_program(
+        "inference-errors-most-specific",
+        r#"package demo;
+
+public class Main {
+    interface F1<T> { <X extends T> Object apply(T arg); }
+    interface F2 { <Y extends Number> String apply(Number arg); }
+    interface G1<T> { Object apply(T arg); }
+    interface G2 { String apply(Number arg); }
+
+    static <T> String m1(F1<T> f) { return "generic"; }
+    static String m1(F2 f) { return "specific"; }
+    static <T> String m2(G1<T> f) { return "generic"; }
+    static String m2(G2 f) { return "specific"; }
+
+    static String foo(Object in) { return "a"; }
+
+    public static void main(String[] args) {
+        System.out.println(m1(Main::foo));
+        System.out.println(m2(Main::foo));
+    }
+}"#,
+    );
+}
+
+#[test]
+fn functional_descriptor_type_parameters_do_not_instantiate_method_ones() {
+    compare_diagnostics(
+        "inference-errors-most-specific-scope",
+        &[(
+            "T.java",
+            r#"class T {
+    interface F1<T> { <X> Object apply(Class<T> arg); }
+    interface F2 { <Y> String apply(Class<Y> arg); }
+    interface G1<T> { <X extends T> Object apply(Integer arg); }
+    interface G2 { <Y extends Class<Y>> String apply(Integer arg); }
+    static <T> T m1(F1<T> f) { return null; }
+    static Object m1(F2 f) { return null; }
+    static <T> T m2(G1<T> f) { return null; }
+    static Object m2(G2 f) { return null; }
+    interface H1<T> { Object apply(T arg); }
+    interface H2 { String apply(Number arg); }
+    static <T extends CharSequence> String m3(H1<T> f) { return null; }
+    static String m3(H2 f) { return null; }
+    static <T> String m4(H1<T> f, T t) { return null; }
+    static String m4(H2 f, String t) { return null; }
+    static String foo(Object in) { return "a"; }
+    void test() {
+        m1(T::foo);
+        m2(T::foo);
+        m3(T::foo);
+        m4(T::foo, "s");
+    }
+}"#,
+        )],
+        &[],
+    );
+}

@@ -307,6 +307,7 @@ impl Context<'_, '_> {
     fn applicability_reason(
         &self,
         method: &Candidate,
+        receiver: Option<&Type>,
         args: &[Argument],
     ) -> Result<Option<Inapplicable>> {
         let variables = method
@@ -343,6 +344,21 @@ impl Context<'_, '_> {
                     }
                     _ => (why, false),
                 };
+                if !vars.is_empty()
+                    && let Some(types) = args
+                        .iter()
+                        .map(|a| a.ty.clone())
+                        .collect::<Option<Vec<_>>>()
+                    && let Some(reason) = infer::applicability_error(
+                        self.classes,
+                        method.owner,
+                        receiver,
+                        method,
+                        &types,
+                    )
+                {
+                    return Ok(Some(Inapplicable::from(reason)));
+                }
                 if args.len() == 1
                     && let (Type::Variable(n, _), Some(from)) = (&to, &arg.ty)
                     && let Some((_, bound)) = method
@@ -723,7 +739,7 @@ impl<'a> Context<'a, '_> {
             let reason = if fixed {
                 None
             } else {
-                self.applicability_reason(m, arguments)?
+                self.applicability_reason(m, receiver, arguments)?
             };
             let declared = if declaration.generic() && !declaration.raw_receiver {
                 declaration
