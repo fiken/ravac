@@ -511,7 +511,10 @@ impl<'a> Context<'a, '_> {
             if self.diagnostics.is_some() {
                 self.case_error(site, BodyError::MethodDeclaration(message))?;
             } else {
-                self.classes.plain_attr.borrow_mut().push((site, message));
+                self.classes
+                    .plain_attr
+                    .borrow_mut()
+                    .push((site, message.into()));
             }
             return Ok(true);
         }
@@ -2819,6 +2822,15 @@ impl<'a> Context<'a, '_> {
                 );
             }
         };
+        if !self.probing_types
+            && method.flags & STATIC != 0
+            && let Expr::TypeQualifier(ty, site) = base
+            && !ty.direct_arguments().is_empty()
+        {
+            self.attribution_error(*site, BodyError::ParameterizedStaticReference);
+            self.code.op(0x01, 1);
+            return Ok(());
+        }
         if let Some(name) = method.bad_signature(self.classes)? {
             self.case_error(offset, BodyError::BadClass(name))?;
         }

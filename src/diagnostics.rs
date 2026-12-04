@@ -837,6 +837,7 @@ pub fn completion_failure(name: &str, raw: bool) -> String {
 pub enum BodyError {
     CompletionFailure(String),
     ConstructorQualifier(&'static str),
+    ParameterizedStaticReference,
     GenericArray,
     InvalidFunctionalGround(Type),
     ExactTypeRequired(Type),
@@ -910,6 +911,10 @@ impl BodyError {
         match self {
             Self::ConstructorQualifier(kind) => {
                 format!("unexpected type\n  required: class\n  found:    {kind}")
+            }
+            Self::ParameterizedStaticReference => {
+                "invalid method reference\n  parameterized qualifier on static method reference"
+                    .into()
             }
             Self::GenericArray => DeclarationError::GenericArray.message(false),
             Self::InvalidFunctionalGround(ty) => format!(
@@ -1006,6 +1011,7 @@ impl BodyError {
             Self::ConstructorQualifier(kind) => {
                 return format!("compiler.err.unexpected.type: kindname.class, kindname.{kind}");
             }
+            Self::ParameterizedStaticReference => return "compiler.err.invalid.mref: kindname.method, (compiler.misc.static.mref.with.targs)".into(),
             Self::GenericArray => return DeclarationError::GenericArray.message(true),
             Self::ExactTypeRequired(ty) => {
                 return format!(

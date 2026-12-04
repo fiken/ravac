@@ -198,6 +198,9 @@ public class Main {
     Function<Integer, Object> c() { return @A Inner<@B String>::<@A Integer>new; }
     Supplier<Object> d() { return @A Main::new; }
     Function<Integer, Object> e() { return Main::<@A Integer>g; }
+    BiFunction<java.util.List<String>, Integer, String> item() {
+        return java.util.List<@A String>::get;
+    }
     Object h() { return new <@A String> Main("h"); }
     Object i() { return id(id(@A Main::<@B Integer>f)); }
     public String toString() { return name; }

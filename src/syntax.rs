@@ -203,14 +203,18 @@ impl Type {
         )
     }
 
-    pub(crate) fn direct_wildcard(&self) -> Option<&Type> {
+    pub(crate) fn direct_arguments(&self) -> &[Type] {
         match self {
-            Self::Member(_, leaf) => leaf.direct_wildcard(),
-            Self::Parameterized(_, args) => args
-                .iter()
-                .find(|arg| matches!(arg, Self::Wildcard | Self::Extends(_) | Self::Super(_))),
-            _ => None,
+            Self::Member(_, leaf) => leaf.direct_arguments(),
+            Self::Parameterized(_, args) => args,
+            _ => &[],
         }
+    }
+
+    pub(crate) fn direct_wildcard(&self) -> Option<&Type> {
+        self.direct_arguments()
+            .iter()
+            .find(|arg| matches!(arg, Self::Wildcard | Self::Extends(_) | Self::Super(_)))
     }
 
     pub fn declared_name(&self) -> Option<&str> {
@@ -2878,7 +2882,10 @@ impl<'a> Parser<'a> {
         }
         None
     }
-    fn type_expression(&mut self) -> Result<Option<Expr>> {
+    fn type_expression(
+        &mut self,
+        reference_annotations: &mut Vec<Annotation>,
+    ) -> Result<Option<Expr>> {
         if !identifier(self.peek()) && !primitive_keyword(self.peek()) {
             return Ok(None);
         }
@@ -2945,7 +2952,12 @@ impl<'a> Parser<'a> {
         let primitive = self.peek() != "void" && primitive_keyword(self.peek());
         if reference && (end != name_end || primitive) && !array_constructor {
             self.allow_restricted_type = self.peek() == "yield";
-            return Ok(Some(Expr::TypeQualifier(self.ty()?, start)));
+            let ty = self.positioned_type(
+                reference_annotations,
+                TypeTarget::Reference { constructor: false },
+                false,
+            )?;
+            return Ok(Some(Expr::TypeQualifier(ty, start)));
         }
         if !array_constructor
             && (type_end != name_end
@@ -6493,7 +6505,7 @@ impl<'a> Parser<'a> {
                 }
             }
         } else if let Some(expr) = match self.annotated_class_literal()? {
-            None => self.type_expression()?,
+            None => self.type_expression(&mut reference_annotations)?,
             literal => literal,
         } {
             if matches!(expr, Expr::ClassLiteral(_)) {
@@ -6813,6 +6825,12 @@ impl<'a> Parser<'a> {
                 }
                 "<init>".into()
             } else {
+                if let Expr::TypeQualifier(ty, site) = &mut expr
+                    && self.words[first].1 != "@"
+                    && !ty.direct_arguments().is_empty()
+                {
+                    *site = self.type_position(first, qualifier_end);
+                }
                 self.name()?
             };
             types.annotations.splice(0..0, reference_annotations);

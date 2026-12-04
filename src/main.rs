@@ -2015,7 +2015,9 @@ fn compile_sources(
         let failure = classes.plain_failure.take();
         for (offset, message) in classes.plain_attr.take() {
             if reported_positions.insert((file, offset)) {
-                diagnostics.push(located(file, offset, message));
+                let mut entry = located(file, offset, message.text);
+                entry.2.key = message.key;
+                diagnostics.push(entry);
             }
         }
         match output {
