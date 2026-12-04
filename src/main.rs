@@ -911,8 +911,6 @@ fn compile_sources(
         diagnostics.push((0, 0, lint::warnings_error(draw_diagnostics).into()));
         return Ok(print_diagnostics(&diagnostics, &[], &[], lint));
     }
-    let parser_issues = diagnostics.len();
-    let mut report = |file, offset, msg| diagnostics.push(located(file, offset, msg));
     let mut classes = libraries.bind(&units)?;
     if draw_diagnostics {
         classes.diagnostic_sources.extend(
@@ -937,10 +935,12 @@ fn compile_sources(
                 } else {
                     format!("duplicate method '{}'", method.name)
                 };
-                report(file, method.source_span.unwrap().name, message);
+                diagnostics.push(located(file, method.source_span.unwrap().name, message));
             }
         }
     }
+    let declaration_issues = diagnostics.len();
+    let mut report = |file, offset, msg| diagnostics.push(located(file, offset, msg));
     compile::check_inheritance(
         &units,
         &origins,
@@ -949,7 +949,7 @@ fn compile_sources(
         missing_types,
         &mut report,
     )?;
-    recoverable &= diagnostics.len() == parser_issues && errors.is_empty();
+    recoverable &= diagnostics.len() == declaration_issues && errors.is_empty();
     let mut import_errors = Vec::new();
     let mut body_issues = 0..0;
     syntax::imports::check(&source_checks, &classes, draw_diagnostics, |f, p, m| {

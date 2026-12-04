@@ -6,6 +6,7 @@ mod enums;
 mod identifiers;
 pub(crate) mod imports;
 pub(crate) mod missing;
+mod modifiers;
 mod numbers;
 mod patterns;
 mod records;
@@ -3432,8 +3433,14 @@ impl<'a> Parser<'a> {
                     continue;
                 }
                 if self.take("default") {
-                    if !is_interface || default_method {
+                    if !is_interface {
                         return Err("invalid default modifier".into());
+                    }
+                    if default_method {
+                        self.declaration_errors.push((
+                            self.words[self.pos - 1].0,
+                            DeclarationError::RepeatedModifier,
+                        ));
                     }
                     default_method = true;
                     continue;
@@ -3452,11 +3459,9 @@ impl<'a> Parser<'a> {
                     "final" => FINAL,
                     _ => break,
                 };
-                if flags & flag != 0
-                    || (flag & (PUBLIC | PRIVATE | PROTECTED) != 0
-                        && flags & (PUBLIC | PRIVATE | PROTECTED) != 0)
-                {
-                    return Err("conflicting member modifiers".into());
+                if flags & flag != 0 {
+                    self.declaration_errors
+                        .push((self.words[self.pos].0, DeclarationError::RepeatedModifier));
                 }
                 flags |= flag;
                 self.pos += 1;
@@ -3511,17 +3516,12 @@ impl<'a> Parser<'a> {
                 }
                 continue;
             }
-            if flags & 0x20 != 0
-                && (class.definition.is_none()
-                    && (is_interface
-                        || matches!(self.peek(), "class" | "interface" | "record" | "enum")
-                        || flags & ABSTRACT != 0))
-            {
-                return Err("invalid synchronized declaration".into());
-            }
             if self.annotation_declaration()
                 || matches!(self.peek(), "class" | "interface" | "record" | "enum")
             {
+                if (flags & (PUBLIC | PROTECTED | PRIVATE)).count_ones() > 1 {
+                    return Err("conflicting member modifiers".into());
+                }
                 if flags & (NATIVE | TRANSIENT | VOLATILE | 0x20) != 0 {
                     return Err("invalid nested type modifier".into());
                 }
@@ -3632,6 +3632,9 @@ impl<'a> Parser<'a> {
                 continue;
             }
             let field = matches!(self.peek(), ";" | "=" | "," | "[" | "@");
+            if (field || constructor) && (flags & (PUBLIC | PROTECTED | PRIVATE)).count_ones() > 1 {
+                return Err("conflicting member modifiers".into());
+            }
             if field {
                 self.warnings.deferred_type_uses.extend([
                     Deferral::new(modifiers.end..name_offset, declaration_start, 0),
@@ -3652,16 +3655,21 @@ impl<'a> Parser<'a> {
                 self.annotation_element_modifiers(name_offset, flags, default_method);
                 flags &= PUBLIC | ABSTRACT;
                 default_method = false;
-            } else if flags & NATIVE != 0
-                && (field || constructor || is_interface || class.components.is_some())
-            {
+            } else if !field && !constructor && class.definition.is_none() {
+                if let Some(error) = modifiers::method(
+                    &mut flags,
+                    is_interface,
+                    default_method,
+                    class.components.is_some(),
+                ) {
+                    self.declaration_errors.push((name_offset, error));
+                }
+            } else if flags & NATIVE != 0 && (field || constructor) {
                 self.declaration_errors.push((
                     name_offset,
                     DeclarationError::IllegalModifier("native".into()),
                 ));
-                if field || constructor || is_interface {
-                    flags &= !NATIVE;
-                }
+                flags &= !NATIVE;
             }
             if flags & STRICTFP != 0 {
                 flags &= !STRICTFP;
@@ -4073,11 +4081,6 @@ impl<'a> Parser<'a> {
                 Deferral::new(modifiers, declaration_start, 1),
             ]);
             if is_interface {
-                if flags & (PROTECTED | FINAL | NATIVE) != 0
-                    || default_method && flags & (PRIVATE | STATIC | ABSTRACT) != 0
-                {
-                    return Err("invalid interface method modifiers".into());
-                }
                 if flags & PRIVATE == 0 {
                     flags |= PUBLIC;
                 }
@@ -4102,11 +4105,12 @@ impl<'a> Parser<'a> {
                 }
             }
             let body_start = self.words[self.pos].0;
-            if flags & (NATIVE | ABSTRACT) == NATIVE | ABSTRACT {
-                self.declaration_errors.push((
-                    name_offset,
-                    DeclarationError::ConflictingModifiers("abstract", "native"),
-                ));
+            let conflicting_abstract = flags & ABSTRACT != 0
+                && (flags & PRIVATE != 0
+                    || default_method
+                    || !is_interface && flags & (STATIC | FINAL | NATIVE | SYNCHRONIZED) != 0);
+            if conflicting_abstract && self.peek() == "{" {
+                flags &= !ABSTRACT;
             }
             let mut body = if flags & NATIVE != 0 {
                 if self.peek() == "{" {
@@ -4118,9 +4122,6 @@ impl<'a> Parser<'a> {
                 }
                 vec![]
             } else if flags & ABSTRACT != 0 {
-                if flags & (STATIC | PRIVATE | FINAL) != 0 {
-                    return Err("invalid abstract method".into());
-                }
                 if is_interface && self.peek() == "{" {
                     self.block()?;
                 } else {
