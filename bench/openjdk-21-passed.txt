@@ -229,6 +229,7 @@ tools/javac/DefiniteAssignment/DefAssignBoolean/DefAssignCond.java
 tools/javac/DefiniteAssignment/DefAssignBoolean/DefAssignConstantBoolean.java
 tools/javac/DefiniteAssignment/DefAssignNestedArg.java
 tools/javac/DefiniteAssignment/StaticFinalInit.java
+tools/javac/DefiniteAssignment/T4704365.java
 tools/javac/DefiniteAssignment/T4717164.java
 tools/javac/DefiniteAssignment/T4717165.java
 tools/javac/DefiniteAssignment/T4718134.java
@@ -256,6 +257,7 @@ tools/javac/Diagnostics/7116676/T7116676.java
 tools/javac/Diagnostics/8295024/T8295024.java
 tools/javac/Diagnostics/compressed/T8012003a.java
 tools/javac/Diagnostics/compressed/T8020286.java
+tools/javac/Digits.java
 tools/javac/DivByZero.java
 tools/javac/DuplicateImport.java
 tools/javac/EarlyAssert.java
@@ -268,6 +270,7 @@ tools/javac/Enum1.java
 tools/javac/ExceptionalFinally.java
 tools/javac/ExceptionalFinally2.java
 tools/javac/ExtDirs/ExtDirTest.java
+tools/javac/ExtendArray.java
 tools/javac/ExtendsScope.java
 tools/javac/FaultySignature.java
 tools/javac/FinalInitializer.java
@@ -2442,6 +2445,7 @@ tools/javac/lambda/methodReference/MethodRef5.java
 tools/javac/lambda/methodReference/MethodRef6.java
 tools/javac/lambda/methodReference/MethodRef7.java
 tools/javac/lambda/methodReference/MethodRef8.java
+tools/javac/lambda/methodReference/MethodRefIntColonColonNewTest.java
 tools/javac/lambda/methodReference/MethodRefNewInnerBootstrap.java
 tools/javac/lambda/methodReference/MethodRefNewInnerInLambdaNPE1.java
 tools/javac/lambda/methodReference/MethodRefNewInnerInLambdaNPE2.java
@@ -2568,7 +2572,9 @@ tools/javac/linenumbers/NullCheckLineNumberTest.java
 tools/javac/links/LinksTest.java
 tools/javac/lint/Deprecation.java
 tools/javac/lint/DeprecationTest.java
+tools/javac/lint/ExternalAbuseOfVbc.java
 tools/javac/lint/FallThrough.java
+tools/javac/lint/JdkInternalAbuseOfVbc.java
 tools/javac/lint/LossyConversions.java
 tools/javac/lint/NoWarn.java
 tools/javac/lint/Unchecked.java
@@ -2814,6 +2820,7 @@ tools/javac/patterns/SimpleAndGuardPattern.java
 tools/javac/patterns/SimpleDeconstructionPattern.java
 tools/javac/patterns/SourceLevelChecks.java
 tools/javac/patterns/StablePatternDesugaring.java
+tools/javac/patterns/SwitchErrors.java
 tools/javac/patterns/Switches.java
 tools/javac/patterns/T8291657.java
 tools/javac/patterns/TranslationTest.java
@@ -3154,6 +3161,7 @@ tools/javac/staticImport/6537020/T6537020.java
 tools/javac/staticImport/6665223/T6665223.java
 tools/javac/staticImport/Ambig1.java
 tools/javac/staticImport/ImportInherit.java
+tools/javac/staticImport/ImportPrivate.java
 tools/javac/staticImport/PrivateStaticImport.java
 tools/javac/staticImport/Shadow.java
 tools/javac/staticImport/StaticImport.java
@@ -3252,6 +3260,7 @@ tools/javac/types/ScopeListenerTest.java
 tools/javac/types/TestComparisons.java
 tools/javac/types/VarInstanceMemberTest.java
 tools/javac/unicode/FirstChar.java
+tools/javac/unicode/NonasciiDigit.java
 tools/javac/unicode/SubChar.java
 tools/javac/unicode/SupplementaryJavaID1.java
 tools/javac/unicode/SupplementaryJavaID2.java
