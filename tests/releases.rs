@@ -1,55 +1,8 @@
 //! Tests for `--release 22` to `--release 25` and for reading the JDK from `lib/modules`.
-// The helpers move to tests/common/mod.rs once that module is on main.
-use std::{
-    env, fs,
-    path::{Path, PathBuf},
-    process::{Command, Output},
-};
+mod common;
 
-struct Workspace(PathBuf);
-
-impl Workspace {
-    fn new(name: &str) -> Self {
-        let root = env::temp_dir().join(format!("ravac-{name}-{}", std::process::id()));
-        fs::create_dir(&root).unwrap();
-        Self(root)
-    }
-}
-
-impl Drop for Workspace {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
-fn jdk(tool: &str) -> Command {
-    let executable = env::var_os("JAVA_HOME")
-        .map(|home| PathBuf::from(home).join("bin").join(tool))
-        .unwrap_or_else(|| tool.into());
-    Command::new(executable)
-}
-
-fn success(command: &mut Command) -> Output {
-    let output = command
-        .output()
-        .unwrap_or_else(|err| panic!("{command:?}: {err}"));
-    assert!(
-        output.status.success(),
-        "{command:?}\n{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    output
-}
-
-fn execute(classpath: &Path) -> Output {
-    success(
-        jdk("java")
-            .arg("-Xverify:all")
-            .arg("-cp")
-            .arg(classpath)
-            .arg("demo.Main"),
-    )
-}
+use common::{Workspace, execute, jdk, success};
+use std::{env, fs, path::PathBuf, process::Command};
 
 #[test]
 fn releases_22_to_25_match_javac_class_versions_and_outer_null_checks() {
