@@ -119,6 +119,7 @@ tools/javac/AccessMethods/UplevelPrivateConstants.java
 tools/javac/AddReferenceThis.java
 tools/javac/AnonClsInIntf.java
 tools/javac/AnonInnerException_1.java
+tools/javac/AnonInnerException_2.java
 tools/javac/AnonInnerException_3.java
 tools/javac/AnonStaticMember_1.java
 tools/javac/AnonStaticMember_2.java
@@ -319,6 +320,7 @@ tools/javac/InnerMethSig.java
 tools/javac/InnerNamedConstant_1.java
 tools/javac/InnerNamedConstant_2.java
 tools/javac/InnerTruth.java
+tools/javac/InstanceInitException_1.java
 tools/javac/InstanceInitException_2.java
 tools/javac/InterfaceAssert.java
 tools/javac/InterfaceFieldParsing_1.java
