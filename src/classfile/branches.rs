@@ -361,7 +361,7 @@ impl Code {
             self.outer_this_store = Some((offsets[start], offsets[end], stack));
         }
         self.debug.relocate(&offsets, &ranges);
-        self.enum_reads.retain_mut(|(pc, _, _)| {
+        self.helper_uses.retain_mut(|(pc, _)| {
             let keep = live[*pc];
             *pc = offsets[*pc];
             keep

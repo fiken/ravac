@@ -2217,7 +2217,9 @@ impl<'a> Context<'a, '_> {
             inner.code.load(capture_slot, ty)?;
             capture_slot += ty.width() as usize;
         }
-        let constructor_call = constructor.then(|| inner.constructor_target(target.owner, target));
+        let constructor_call = constructor
+            .then(|| inner.constructor_target(target.owner, target))
+            .transpose()?;
         let member = if let Some((desc, _)) = &constructor_call {
             inner.pool.method(owner, "<init>", desc)
         } else if let Some(index) = bridge {

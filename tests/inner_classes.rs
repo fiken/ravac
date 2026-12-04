@@ -424,3 +424,81 @@ public class Main {
         &[],
     );
 }
+
+#[test]
+fn private_constructors_use_anonymous_access_tags_before_nestmates() {
+    let w = Workspace::new("private-constructor-tag");
+    let file = w.0.join("Main.java");
+    fs::write(
+        &file,
+        r#"package demo;
+import java.util.function.Supplier;
+public class Main {
+    static class P {
+        int n;
+        private P() { this(1L); }
+        private P(long n) { this.n = (int)n; }
+    }
+    static class Child extends P { Child() { super(2L); } }
+    static P direct() { return new P(3L); }
+    public static void main(String[] args) {
+        Supplier<P> factory = P::new;
+        System.out.println(factory.get().n + new Child().n + direct().n);
+        System.out.println(Mode.A.getClass().getName() + new Shared().f(Thread.State.NEW));
+        System.out.println(new Reused().p.getClass().getConstructors().length);
+    }
+}
+enum Mode { A {}; private Mode() {} }
+class Shared {
+    private Shared(int i) {}
+    Shared() { this(0); }
+    static class Child extends Shared { Child() { super(1); } }
+    int f(Thread.State state) {
+        new Child();
+        switch (state) { case NEW: return 1; default: return 0; }
+    }
+}
+class Reused {
+    private Reused(int i) {}
+    Reused() {}
+    Object tag = new Object() {};
+    static class Child extends Reused { Child() { super(0); } }
+    Object p = tag;
+}
+class Unused {
+    static class P { private P() {} }
+    void f() { if (false) new P(); }
+}"#,
+    )
+    .unwrap();
+    for release in ["8", "10", "11", "21"] {
+        let mut observations = vec![];
+        for (compiler, mut command) in [("javac", jdk("javac")), ("ravac", ravac())] {
+            let dest = w.0.join(format!("{compiler}-{release}"));
+            success(
+                command
+                    .args(["--release", release, "-d"])
+                    .arg(&dest)
+                    .arg(&file),
+            );
+            let marker = "demo.Main$1";
+            let listing = dest
+                .join("demo/Main$1.class")
+                .is_file()
+                .then(|| javap(&dest, marker));
+            let constructors = success(
+                jdk("javap")
+                    .args(["-s", "-p", "-cp"])
+                    .arg(&dest)
+                    .arg("demo.Main$P"),
+            );
+            let mut names: Vec<_> = fs::read_dir(dest.join("demo"))
+                .unwrap()
+                .map(|f| f.unwrap().file_name())
+                .collect();
+            names.sort();
+            observations.push((execute(&dest).stdout, listing, constructors.stdout, names));
+        }
+        assert_eq!(observations[0], observations[1], "release {release}");
+    }
+}

@@ -19,9 +19,10 @@ impl Site {
     }
 }
 
-pub(crate) struct EnumMap {
+pub(crate) struct Helper {
     pub name: String,
     enums: IndexMap<String, MappedEnum>,
+    constructor_tag: bool,
 }
 
 struct MappedEnum {
@@ -30,52 +31,93 @@ struct MappedEnum {
     first_use: Option<Site>,
 }
 
+pub(super) enum Use {
+    EnumMap { owner: String, site: Site },
+    Constructor { owner: String, index: usize },
+}
+
 impl Code {
-    pub(crate) fn load_enum_map(&mut self, field: u16, owner: &str, source: Site) {
-        self.enum_reads
-            .push((self.position(), source, owner.to_owned()));
+    pub(crate) fn load_enum_map(&mut self, field: u16, owner: &str, site: Site) {
+        self.helper_uses.push((
+            self.position(),
+            Use::EnumMap {
+                owner: owner.into(),
+                site,
+            },
+        ));
         self.indexed(0xb2, field, 1);
+    }
+
+    pub(crate) fn constructor_access(&mut self, owner: &str, index: usize) {
+        self.helper_uses.push((
+            self.position(),
+            Use::Constructor {
+                owner: owner.into(),
+                index,
+            },
+        ));
+        self.op(0x01, 1);
     }
 }
 
 impl Pool {
-    pub(crate) fn retain_enum_maps(
+    pub(crate) fn retain_helper_uses(
         &mut self,
         methods: &mut [Option<Code>],
         class: &Class,
         classes: &Classes<'_>,
     ) -> Result<()> {
-        if self.enum_map.is_none() {
+        if self.enum_map.is_none() && classes.target_level >= 11 {
             return Ok(());
         }
-        let host = classes.nest_host(class)?;
-        let mut maps = classes.enum_maps.borrow_mut();
-        let map = maps.get_mut(&host.name).unwrap();
-        let mut any = false;
+        let mut has_map = false;
         let synthetic = self
             .synthetic_methods
             .iter_mut()
             .chain(&mut self.access_methods)
             .map(|(_, code)| code);
         for code in methods.iter_mut().chain(synthetic).flatten() {
-            if code.enum_reads.is_empty() {
+            if code.helper_uses.is_empty() {
                 continue;
             }
             code.compact()?;
-            for (_, offset, owner) in code.enum_reads.drain(..) {
-                let mapped = map.enums.get_mut(&owner).unwrap();
-                mapped.first_use = Some(mapped.first_use.map_or(offset, |old| old.min(offset)));
-                any = true;
+            let host = classes.nest_host(class)?;
+            let mut helpers = classes.synthetic_helpers.borrow_mut();
+            for (_, usage) in code.helper_uses.drain(..) {
+                match usage {
+                    Use::EnumMap { owner, site } => {
+                        let mapped = helpers
+                            .get_mut(&host.name)
+                            .unwrap()
+                            .enums
+                            .get_mut(&owner)
+                            .unwrap();
+                        mapped.first_use = Some(mapped.first_use.map_or(site, |old| old.min(site)));
+                        has_map = true;
+                    }
+                    Use::Constructor { owner, index } => {
+                        let owner = classes.get(&owner)?;
+                        let mut calls = owner.protected_calls.borrow_mut();
+                        calls[index].used = true;
+                        if let Some(helper) = helpers.get_mut(&host.name)
+                            && calls[index].bridge.params.last().is_some_and(|(_, t)| {
+                                t.class_name().as_deref() == Some(&helper.name)
+                            })
+                        {
+                            helper.constructor_tag = true;
+                        }
+                    }
+                }
             }
         }
-        if !any {
+        if !has_map {
             self.enum_map = None;
         }
         Ok(())
     }
 }
 
-impl EnumMap {
+impl Helper {
     pub fn new(host: &Class, classes: &Classes<'_>) -> Self {
         let name = (1..)
             .map(|i| format!("{}${i}", host.name))
@@ -84,10 +126,15 @@ impl EnumMap {
         Self {
             name,
             enums: Default::default(),
+            constructor_tag: false,
         }
     }
 
     pub(super) fn used(&self) -> bool {
+        self.constructor_tag || self.has_enum_map()
+    }
+
+    pub(super) fn has_enum_map(&self) -> bool {
         self.enums.values().any(|e| e.first_use.is_some())
     }
 
@@ -173,13 +220,15 @@ impl EnumMap {
                 code.land(next, vec![])?;
             }
         }
-        code.op(0xb1, 0);
-        u2(&mut body, 1);
-        u2(&mut body, STATIC);
-        u2(&mut body, pool.utf("<clinit>"));
-        u2(&mut body, pool.utf("()V"));
-        u2(&mut body, 1);
-        attribute(&mut body, pool.utf("Code"), code.attribute(&mut pool)?)?;
+        u2(&mut body, u16::from(!active.is_empty()));
+        if !active.is_empty() {
+            code.op(0xb1, 0);
+            u2(&mut body, STATIC);
+            u2(&mut body, pool.utf("<clinit>"));
+            u2(&mut body, pool.utf("()V"));
+            u2(&mut body, 1);
+            attribute(&mut body, pool.utf("Code"), code.attribute(&mut pool)?)?;
+        }
         let source = host.source.as_ref().and_then(|s| s.file.as_deref());
         u2(
             &mut body,
@@ -220,10 +269,29 @@ impl EnumMap {
     }
 }
 
+pub(crate) fn constructor_tag(owner: &Class, classes: &Classes<'_>) -> Result<String> {
+    let host = classes.nest_host(owner)?;
+    for i in 1.. {
+        let name = format!("{}${i}", host.name);
+        match classes.source_class(&name) {
+            Some(class) if class.anonymous.is_some() => return Ok(name),
+            Some(_) => continue,
+            None => {
+                let mut helpers = classes.synthetic_helpers.borrow_mut();
+                let helper = helpers
+                    .entry(host.name.clone())
+                    .or_insert_with(|| Helper::new(host, classes));
+                return Ok(helper.name.clone());
+            }
+        }
+    }
+    unreachable!()
+}
+
 pub(super) fn inner_entry(entries: &mut Vec<u8>, class: u16) {
     u2(entries, class);
     entries.extend([0; 4]);
-    u2(entries, STATIC);
+    u2(entries, STATIC | SYNTHETIC);
 }
 
 pub(crate) fn output(
@@ -232,7 +300,7 @@ pub(crate) fn output(
     dest: &Path,
 ) -> Result<Option<(PathBuf, Vec<u8>)>> {
     classes
-        .enum_maps
+        .synthetic_helpers
         .borrow()
         .get(&class.name)
         .filter(|map| map.used())

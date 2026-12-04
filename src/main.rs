@@ -1880,7 +1880,7 @@ fn compile_sources(
             dest.join(format!("{}.class", class.name)),
             output.finish(class, &classes)?,
         ));
-        if let Some(file) = classfile::enum_map::output(class, &classes, dest)? {
+        if let Some(file) = classfile::synthetic::output(class, &classes, dest)? {
             files.push(file);
         }
         written.push(class);

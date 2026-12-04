@@ -356,10 +356,10 @@ impl Context<'_, '_> {
 
     fn enum_map_field(&mut self, owner: &str) -> Result<u16> {
         let host = self.classes.nest_host(self.class)?;
-        let mut maps = self.classes.enum_maps.borrow_mut();
+        let mut maps = self.classes.synthetic_helpers.borrow_mut();
         let map = maps
             .entry(host.name.clone())
-            .or_insert_with(|| crate::classfile::enum_map::EnumMap::new(host, self.classes));
+            .or_insert_with(|| crate::classfile::synthetic::Helper::new(host, self.classes));
         let field = map.field(owner).to_owned();
         self.pool.enum_map = Some(map.name.clone());
         Ok(self.pool.field(&map.name, &field, "[I"))
@@ -396,8 +396,11 @@ impl Context<'_, '_> {
         let field = self.enum_map_field(&owner)?;
         let ty = Type::Array(Box::new(Type::Int));
         let slot = self.declare(&format!("<enum-map:{}>", self.locals.len()), &ty)?;
-        self.code
-            .load_enum_map(field, &owner, crate::classfile::enum_map::Site::new(switch));
+        self.code.load_enum_map(
+            field,
+            &owner,
+            crate::classfile::synthetic::Site::new(switch),
+        );
         self.code.store(slot, &ty)?;
         Ok(Some(slot))
     }
@@ -436,11 +439,11 @@ impl Context<'_, '_> {
                 self.code.load_enum_map(
                     field,
                     owner,
-                    crate::classfile::enum_map::Site::new(switch),
+                    crate::classfile::synthetic::Site::new(switch),
                 );
             }
             self.classes
-                .enum_maps
+                .synthetic_helpers
                 .borrow_mut()
                 .get_mut(&host.name)
                 .unwrap()
