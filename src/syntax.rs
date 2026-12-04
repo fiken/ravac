@@ -8,6 +8,7 @@ pub(crate) mod missing;
 mod numbers;
 mod records;
 mod sealed;
+mod unnamed;
 pub use sealed::Sealing;
 mod strings;
 mod switches;
@@ -272,6 +273,7 @@ pub const INTERFACE: u16 = 0x0200;
 pub const NATIVE: u16 = 0x0100;
 pub const ABSTRACT: u16 = 0x0400;
 pub const STRICTFP: u16 = 0x0800;
+pub const SYNTHETIC: u16 = 0x1000;
 const VOLATILE: u16 = 0x0040;
 pub const TRANSIENT: u16 = 0x0080;
 pub const VARARGS: u16 = 0x0080;
@@ -1301,6 +1303,7 @@ impl<'a> Source<'a> {
 
 #[derive(Default)]
 pub struct SourceChecks {
+    pub unnamed_variables: Vec<usize>,
     pub imports: Vec<(usize, imports::Check)>,
     pub inner_statics: Vec<InnerStaticSite>,
     pub missing_types: Vec<missing::MissingType>,
@@ -1365,6 +1368,8 @@ pub struct Source<'a> {
     surrogates: &'a std::collections::BTreeMap<usize, u16>,
     release: u8,
     text: &'a str,
+    pub unnamed_sites: Vec<usize>,
+    pub invalid_unnamed_items: Vec<usize>,
     words: Vec<(usize, &'a str)>,
 }
 
@@ -1377,6 +1382,8 @@ impl<'a> Source<'a> {
         let mut source = Self {
             release,
             text: &translated.text,
+            unnamed_sites: Vec::new(),
+            invalid_unnamed_items: Vec::new(),
             deprecated_docs: Vec::new(),
             words: Vec::new(),
             lexical_errors: Vec::new(),
@@ -1387,14 +1394,19 @@ impl<'a> Source<'a> {
         Ok(source)
     }
 
-    pub fn declarations(&self) -> Vec<Declaration> {
+    fn scan_declarations(&self, mut start_item: impl FnMut(usize)) -> Vec<Declaration> {
         let mut declarations = Vec::new();
         let mut scopes: Vec<Option<(String, bool)>> = Vec::new();
         let mut pending = None;
         let mut parens = 0usize;
         let mut flags = 0;
         let mut package = String::new();
+        let mut start = true;
         for (i, &(_, word)) in self.words.iter().enumerate() {
+            if start && !word.is_empty() && word != ";" {
+                start_item(i);
+                start = false;
+            }
             match word {
                 "(" => parens += 1,
                 ")" => parens = parens.saturating_sub(1),
@@ -1415,9 +1427,13 @@ impl<'a> Source<'a> {
                 }
                 "}" => {
                     scopes.pop();
+                    start = scopes.is_empty();
                     flags = 0;
                 }
-                ";" => flags = 0,
+                ";" => {
+                    flags = 0;
+                    start = scopes.is_empty();
+                }
                 "class" | "record" | "enum" | "interface"
                     if scopes.last().is_none_or(Option::is_some) =>
                 {
@@ -1619,8 +1635,18 @@ impl<'a> Parser<'a> {
         self.pos += 1;
         Ok(name.into())
     }
+    fn take_unnamed(&mut self) -> bool {
+        if !self.take("_") {
+            return false;
+        }
+        self.checks
+            .unnamed_variables
+            .push(self.words[self.pos - 1].0);
+        true
+    }
+
     fn binding_name(&mut self) -> Result<String> {
-        if self.take("_") {
+        if self.take_unnamed() {
             Ok(format!("<unnamed:{}>", self.pos))
         } else {
             let name = self.name()?;
@@ -3628,11 +3654,20 @@ impl<'a> Parser<'a> {
         if self.take("(") {
             if !self.take(")") {
                 let explicit = !matches!(self.words[self.pos + 1].1, "," | ")");
+                let mut inferred = None;
                 loop {
                     if explicit {
-                        let mut annotations = vec![];
-                        explicit_types
-                            .push(self.declared_type(&mut annotations, TypeTarget::Declared)?);
+                        let mut annotations = self.annotations()?;
+                        self.take("final");
+                        self.extend_annotations(&mut annotations)?;
+                        let var = self.release >= 11 && self.take("var");
+                        if inferred.replace(var).is_some_and(|prev| prev != var) {
+                            return Err("cannot mix var and explicit lambda parameter types".into());
+                        }
+                        if !var {
+                            explicit_types
+                                .push(self.declared_type(&mut annotations, TypeTarget::Declared)?);
+                        }
                         parameter_annotations.push(annotations);
                     }
                     params.push(self.binding_name()?);
@@ -4117,7 +4152,10 @@ impl<'a> Parser<'a> {
                     expr = Expr::RecordPattern(left, ty, self.component_patterns()?);
                     continue;
                 }
-                let binding = if identifier(self.peek()) {
+                let binding = if self.take_unnamed() {
+                    self.raw_type_use(type_start, &ty);
+                    None
+                } else if identifier(self.peek()) {
                     if !annotations.is_empty() {
                         return Err("annotations on a pattern binding are unsupported".into());
                     }

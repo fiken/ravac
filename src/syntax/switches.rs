@@ -49,7 +49,7 @@ impl Parser<'_> {
                             ComponentPattern::Bind(LocalDecl {
                                 name_in_initializer: false,
                                 name_offset: self.words[self.pos].0,
-                                name: if self.take("_") {
+                                name: if self.take_unnamed() {
                                     "_".into()
                                 } else {
                                     self.name()?

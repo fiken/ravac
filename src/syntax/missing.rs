@@ -68,16 +68,19 @@ impl MissingType {
                 } else {
                     "class"
                 };
-                let owner = if class.is_some_and(|c| c.anonymous.is_some()) {
-                    None
-                } else if let Some(local) = class.and_then(|c| c.local.as_ref()) {
-                    Some(local.name.clone())
-                } else {
-                    Some(ty.map_or_else(
-                        || classes.qualified_name(&binary),
-                        |t| TypePrinter::new(classes).print(t),
-                    ))
-                };
+                let owner =
+                    if flags & SYNTHETIC != 0 && class.is_some_and(|c| c.enclosing.is_none()) {
+                        Some(String::new())
+                    } else if class.is_some_and(|c| c.anonymous.is_some()) {
+                        None
+                    } else if let Some(local) = class.and_then(|c| c.local.as_ref()) {
+                        Some(local.name.clone())
+                    } else {
+                        Some(ty.map_or_else(
+                            || classes.qualified_name(&binary),
+                            |t| TypePrinter::new(classes).print(t),
+                        ))
+                    };
                 (kind, owner)
             }
         };

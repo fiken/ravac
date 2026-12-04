@@ -13,6 +13,7 @@ pub(crate) struct NameParens {
 }
 
 pub(crate) struct SourceInfo {
+    pub preview: bool,
     pub name_parens: std::collections::BTreeMap<usize, NameParens>,
     pub file: Option<String>,
     pub starts: Vec<usize>,

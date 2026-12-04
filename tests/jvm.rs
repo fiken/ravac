@@ -5685,13 +5685,23 @@ fn unnamed_bindings_and_grouped_switch_patterns_match_javac() {
             } else {
                 Command::new(env!("CARGO_BIN_EXE_ravac"))
             };
-            if reference && jdk21 {
+            if jdk21 {
                 compiler.args(["--enable-preview", "--release", "21"]);
             }
             compiler.arg("-d").arg(&out).arg(input);
             compiler
         };
         success(&mut compile(&source));
+        if !reference {
+            assert_eq!(
+                &fs::read(out.join("demo/Main.class")).unwrap()[4..8],
+                if jdk21 {
+                    &[255, 255, 0, 65]
+                } else {
+                    &[0, 0, 0, 65]
+                }
+            );
+        }
         let result = success(
             jdk("java")
                 .args(["--enable-preview", "-Xverify:all", "-cp"])
@@ -12375,6 +12385,191 @@ fn lint_path_keeps_usable_archives_and_reports_search_paths_in_option_order() {
             compile(Command::new(env!("CARGO_BIN_EXE_ravac"))),
             reference,
             "{options:?}"
+        );
+    }
+}
+
+#[test]
+fn preview_classes_match_javac_and_require_the_preview_vm() {
+    let w = Workspace::new("preview-classes");
+    fs::write(
+        w.0.join("Main.java"),
+        r#"import java.util.function.IntUnaryOperator;
+enum Value { FIRST }
+int seed = 40;
+void main(String[] args) {
+    IntUnaryOperator op = (var _) -> seed + 2;
+    System.out.println(Value.FIRST + ":" + op.applyAsInt(0));
+}
+"#,
+    )
+    .unwrap();
+    fs::write(w.0.join("Plain.java"), "class Plain {}").unwrap();
+    let jdk21 = success(jdk("javac").arg("-version"))
+        .stdout
+        .starts_with(b"javac 21");
+    for (out, mut compiler) in [
+        ("ours", Command::new(env!("CARGO_BIN_EXE_ravac"))),
+        ("reference", jdk("javac")),
+    ] {
+        if out == "reference" && !jdk21 {
+            continue;
+        }
+        let dest = w.0.join(out);
+        fs::create_dir(&dest).unwrap();
+        let compiled = success(compiler.current_dir(&w.0).args([
+            "--release",
+            "21",
+            "--enable-preview",
+            "-XDrawDiagnostics",
+            "-g:none",
+            "-d",
+            out,
+            "Main.java",
+            "Plain.java",
+        ]));
+        assert_eq!(compiled.stderr,b"- compiler.note.preview.filename: Main.java, DEFAULT\n- compiler.note.preview.recompile\n");
+        for (file, minor) in [
+            ("Main.class", 65535u16),
+            ("Main$Value.class", 65535),
+            ("Plain.class", 0),
+        ] {
+            let bytes = fs::read(dest.join(file)).unwrap();
+            assert_eq!(u16::from_be_bytes([bytes[4], bytes[5]]), minor);
+            assert_eq!(u16::from_be_bytes([bytes[6], bytes[7]]), 65);
+        }
+        assert!(
+            !jdk("java")
+                .current_dir(&dest)
+                .args(["-cp", ".", "Main"])
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+        if jdk21 {
+            assert_eq!(
+                success(jdk("java").current_dir(&dest).args([
+                    "--enable-preview",
+                    "-Xverify:all",
+                    "-cp",
+                    ".",
+                    "Main"
+                ]))
+                .stdout,
+                b"FIRST:42\n"
+            );
+        }
+    }
+}
+
+#[test]
+fn preview_options_diagnostics_and_classpath_match_javac_21() {
+    let w = Workspace::new("preview-diagnostics");
+    if !success(jdk("javac").arg("-version"))
+        .stdout
+        .starts_with(b"javac 21")
+    {
+        return;
+    }
+    fs::write(w.0.join("P.java"), "void main() {} int x;").unwrap();
+    fs::write(w.0.join("Q.java"), "private void main() {}").unwrap();
+    fs::write(w.0.join("Ctor.java"), "void main() {} Ctor() {}").unwrap();
+    fs::write(
+        w.0.join("Hidden.java"),
+        "void main() { System.out.println(Hidden.class); }",
+    )
+    .unwrap();
+    fs::write(w.0.join("Use.java"), "class Use { pkg.Dep value; }").unwrap();
+    fs::write(
+        w.0.join("Dep.java"),
+        "package pkg; public class Dep { void run(){ int _=1; } }",
+    )
+    .unwrap();
+    fs::create_dir(w.0.join("lib")).unwrap();
+    success(jdk("javac").current_dir(&w.0).args([
+        "--enable-preview",
+        "--release",
+        "21",
+        "-d",
+        "lib",
+        "Dep.java",
+    ]));
+    success(
+        jdk("jar")
+            .current_dir(&w.0)
+            .args(["cf", "dep.jar", "-C", "lib", "."]),
+    );
+    for opts in [
+        &["P.java"][..],
+        &["--enable-preview", "--release", "21", "Ctor.java"],
+        &["--enable-preview", "--release", "21", "Hidden.java"],
+        &["--enable-preview", "P.java"],
+        &["--enable-preview", "-target", "21", "P.java"],
+        &["--enable-preview", "--release", "17", "P.java"],
+        &["--enable-preview", "-source", "21", "-Werror", "P.java"],
+        &[
+            "--enable-preview",
+            "-source",
+            "21",
+            "-Xlint:preview",
+            "Q.java",
+        ],
+        &[
+            "--enable-preview",
+            "-source",
+            "21",
+            "-Xlint:preview",
+            "-Werror",
+            "Q.java",
+        ],
+        &[
+            "--enable-preview",
+            "-source",
+            "21",
+            "-Xlint:preview",
+            "-Xmaxwarns",
+            "1",
+            "P.java",
+            "Q.java",
+        ],
+        &["-cp", "lib", "-sourcepath", "", "Use.java"],
+        &["-cp", "dep.jar", "-sourcepath", "", "Use.java"],
+        &[
+            "--enable-preview",
+            "--release",
+            "21",
+            "-cp",
+            "lib",
+            "Use.java",
+        ],
+        &[
+            "--enable-preview",
+            "--release",
+            "21",
+            "-Xlint:preview",
+            "-Werror",
+            "-cp",
+            "dep.jar",
+            "Use.java",
+        ],
+    ] {
+        let check = |mut compiler: Command| {
+            let result = compiler
+                .current_dir(&w.0)
+                .arg("-XDrawDiagnostics")
+                .args(opts)
+                .output()
+                .unwrap();
+            (
+                result.status.code(),
+                String::from_utf8(result.stderr).unwrap(),
+            )
+        };
+        assert_eq!(
+            check(Command::new(env!("CARGO_BIN_EXE_ravac"))),
+            check(jdk("javac")),
+            "{opts:?}"
         );
     }
 }

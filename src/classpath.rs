@@ -275,6 +275,7 @@ impl ArchiveIndex {
 }
 
 struct SearchPath {
+    preview_classes: Vec<crate::lint::preview::ClassFile>,
     signatures: Option<Signatures>,
     entries: Vec<Entry>,
     binary_count: usize,
@@ -332,6 +333,20 @@ impl SearchPath {
         let bytes = entry
             .read(class_file, &jmod_file)?
             .ok_or_else(|| format!("missing {name} in {}", entry.path.display()))?;
+        if bytes.starts_with(&[0xca, 0xfe, 0xba, 0xbe, 0xff, 0xff])
+            && bytes.len() >= 8
+            && !self.preview_classes.iter().any(|c| c.name == class_file)
+        {
+            let full = match entry.kind {
+                EntryKind::Directory => entry.path.join(class_file).display().to_string(),
+                _ => format!("{}(/{class_file})", entry.path.display()),
+            };
+            self.preview_classes.push(crate::lint::preview::ClassFile {
+                name: class_file.into(),
+                full,
+                version: u16::from_be_bytes([bytes[6], bytes[7]]).saturating_sub(44),
+            });
+        }
         read(&bytes)
             .map(Some)
             .map_err(|e| format!("{} ({name}): {e}", entry.path.display()))
@@ -350,6 +365,8 @@ pub struct Libraries {
     pub debug: crate::classfile::DebugOptions,
     pub source_level: u8,
     pub target_level: u8,
+    pub preview: bool,
+    pub finalized_unnamed_variables: bool,
     pub concat_mode: crate::compile::ConcatMode,
     modules: OnceCell<SystemModules>,
     system_count: usize,
@@ -384,8 +401,11 @@ impl Libraries {
         ),
     ) -> Result<Self> {
         let (home, versions) = platform;
+        let platform_version = home.map(releases::version).transpose();
+        let finalized_unnamed_variables =
+            versions.implicit_levels && matches!(platform_version, Ok(Some(22..)));
         let (system, signatures, descriptors) = match (home, versions.release) {
-            (Some(home), Some(r)) if !releases::is_current(home, r)? => {
+            (Some(home), Some(r)) if platform_version? != Some(r) => {
                 let (symbols, descriptors) = Signatures::open(home, r)?;
                 (vec![], Some(symbols), Some(descriptors))
             }
@@ -414,10 +434,13 @@ impl Libraries {
             concat_mode: output.2,
             source_level: versions.source,
             target_level: versions.target,
+            preview: versions.preview,
+            finalized_unnamed_variables,
             legacy_packages: Default::default(),
             missing: RefCell::new(HashSet::new()),
             loaded: FrozenMap::new(),
             path: RefCell::new(SearchPath {
+                preview_classes: Vec::new(),
                 signatures,
                 entries,
                 sources,
@@ -445,6 +468,24 @@ impl Libraries {
 
     pub fn module_warnings(&self) -> impl Iterator<Item = &String> {
         self.modules.get().into_iter().flat_map(|m| &m.warnings)
+    }
+
+    pub fn report_preview_classes(
+        &self,
+        raw: bool,
+        lint: &mut crate::lint::Lint,
+        mut error: impl FnMut(String),
+    ) {
+        for class in &self.path.borrow().preview_classes {
+            if !self.preview {
+                error(class.message(false, raw));
+            } else if lint.enabled(crate::lint::Category::Preview, false)
+                && lint.warning_count < lint.warning_limit.0
+            {
+                lint.preview.warnings.push(class.message(true, raw));
+                lint.warning_count += 1;
+            }
+        }
     }
 
     pub fn take_sources(&self) -> Vec<(PathBuf, Vec<u8>)> {

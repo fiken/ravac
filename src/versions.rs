@@ -8,13 +8,16 @@ pub(crate) struct VersionOptions<'a> {
     source: Option<(u8, &'a str)>,
     target: Option<(u8, &'a str)>,
     release: Option<u8>,
+    pub preview: bool,
 }
 
 #[derive(Clone, Copy)]
 pub(crate) struct Versions {
+    pub implicit_levels: bool,
     pub source: u8,
     pub target: u8,
     pub release: Option<u8>,
+    pub preview: bool,
 }
 
 fn name(version: u8) -> String {
@@ -119,6 +122,23 @@ impl<'a> VersionOptions<'a> {
             return Err(invalid);
         }
 
+        if self.preview {
+            if self.source.is_none() && self.release.is_none() {
+                messages.push(
+                    if raw {
+                        "- compiler.err.preview.without.source.or.release"
+                    } else {
+                        "error: --enable-preview must be used with either -source or --release"
+                    }
+                    .into(),
+                );
+                return Err(invalid);
+            }
+            if source != CURRENT {
+                messages.push(if raw { format!("- compiler.err.preview.not.latest: {source}, {CURRENT}") } else { format!("error: invalid source release {source} with --enable-preview\n  (preview language features are only supported for release {CURRENT})") });
+                return Err(invalid);
+            }
+        }
         let mut warning = |messages: &mut Vec<String>, key: &str, value: &str, text: &str| {
             if lint.quiet || !lint.enabled(crate::lint::Category::Options, true) {
                 return;
@@ -215,9 +235,13 @@ impl<'a> VersionOptions<'a> {
             return Err(invalid);
         }
         Ok(Versions {
+            implicit_levels: self.source.is_none()
+                && self.target.is_none()
+                && self.release.is_none(),
             source,
             target,
             release: self.release,
+            preview: self.preview,
         })
     }
 }

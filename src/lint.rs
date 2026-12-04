@@ -1,4 +1,5 @@
 pub(crate) mod deprecation;
+pub(crate) mod preview;
 pub(crate) mod serial;
 
 use crate::annotation::{Annotation, Value};
@@ -20,6 +21,7 @@ pub(crate) struct Lint {
     pub quiet: bool,
     pub warn_forward_reference: bool,
     pub werror: bool,
+    pub preview: preview::Diagnostics,
     pub warning_count: usize,
     pub error_count: usize,
 }
@@ -167,6 +169,7 @@ impl SourceWarnings {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Category {
     Options,
+    Preview,
     Path,
     Empty,
     Fallthrough,
@@ -197,6 +200,7 @@ impl Category {
             "dep-ann" => Self::DepAnn,
             "cast" => Self::Cast,
             "overrides" => Self::Overrides,
+            "preview" => Self::Preview,
             "options" => Self::Options,
             "path" => Self::Path,
             "serial" => Self::Serial,

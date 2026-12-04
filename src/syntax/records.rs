@@ -22,7 +22,7 @@ impl Parser<'_> {
                     self.component_patterns()?,
                 )
             } else {
-                let name = if self.take("_") {
+                let name = if self.take_unnamed() {
                     "_".into()
                 } else {
                     self.name()?

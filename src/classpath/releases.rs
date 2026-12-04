@@ -1,7 +1,7 @@
 use super::modules::Descriptor;
 use super::{Entry, HashMap, Path, Read, Result, fs};
 
-pub(super) fn is_current(home: &Path, release: u8) -> Result<bool> {
+pub(super) fn version(home: &Path) -> Result<u8> {
     let path = home.join("release");
     let data = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     let version = data
@@ -10,7 +10,7 @@ pub(super) fn is_current(home: &Path, release: u8) -> Result<bool> {
         .and_then(|v| v.split(['.', '"', '-', '+']).next())
         .and_then(|v| v.parse::<u8>().ok())
         .ok_or("missing JDK version")?;
-    Ok(version == release)
+    Ok(version)
 }
 
 pub(super) struct Signatures {

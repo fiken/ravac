@@ -1099,6 +1099,9 @@ pub fn encode(
     u2(&mut body, n);
     body.extend(data);
     let mut result = vec![0xca, 0xfe, 0xba, 0xbe, 0, 0, 0, classes.target_level + 44];
+    if class.source.as_ref().is_some_and(|source| source.preview) {
+        result[4..6].copy_from_slice(&u16::MAX.to_be_bytes());
+    }
     pool.write(&mut result)?;
     result.extend(body);
     Ok(result)

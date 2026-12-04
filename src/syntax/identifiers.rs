@@ -16,6 +16,10 @@ const ASCII: [u8; 128] = {
     table
 };
 
+pub(super) fn part(ch: char) -> bool {
+    kind(ch as usize) != 0
+}
+
 pub(super) fn start(ch: char) -> bool {
     if ch.is_ascii() {
         ASCII[ch as usize] == 2

@@ -22,7 +22,7 @@ use std::{
 };
 use syntax::{Class, Result};
 
-const USAGE: &str = "usage: ravac [-g|-g:none|-g:lines,vars,source] [-Werror] [-nowarn] [-Xlint|-Xlint:all|-Xlint:none|-Xlint:category,...] [-Xmaxerrs number] [-Xmaxwarns number] [-Xlint:unchecked] [-Xlint:rawtypes] [-Xlint:serial] [-Xlint:overrides] [-Xlint:cast] [-Xlint:dep-ann] [-deprecation|-Xlint:deprecation] [-Xlint:removal] [-Xlint:-strictfp] [-parameters] [-encoding charset] [-processor names] [--processor-path path] [-proc:none|only|full] [-s directory] [-XDrawDiagnostics] [-d directory] [-cp classpath] [--source-path path] [-implicit:none|class] [--add-modules modules] [--add-exports module/package=targets] [--release 8..21 | [-source 8..21] [-target 8..21] [--system jdk-home]] Class.java [Other.java ...]";
+const USAGE: &str = "usage: ravac [-g|-g:none|-g:lines,vars,source] [-Werror] [-nowarn] [-Xlint|-Xlint:all|-Xlint:none|-Xlint:category,...] [-Xmaxerrs number] [-Xmaxwarns number] [-Xlint:unchecked] [-Xlint:rawtypes] [-Xlint:serial] [-Xlint:overrides] [-Xlint:cast] [-Xlint:dep-ann] [-deprecation|-Xlint:deprecation] [-Xlint:removal] [-Xlint:-strictfp] [-parameters] [-encoding charset] [-processor names] [--processor-path path] [-proc:none|only|full] [-s directory] [-XDrawDiagnostics] [-d directory] [-cp classpath] [--source-path path] [-implicit:none|class] [--add-modules modules] [--add-exports module/package=targets] [--enable-preview] [--release 8..21 | [-source 8..21] [-target 8..21] [--system jdk-home]] Class.java [Other.java ...]";
 
 fn check_filename(path: &Path, class: &Class) -> Result<()> {
     if class.flags & syntax::PUBLIC != 0 || class.name.ends_with("/package-info") {
@@ -163,6 +163,8 @@ fn run() -> Result<ExitCode> {
             .is_some_and(|s| s.split('=').next() == Some("-XDuseBeforeDeclarationWarning"))
         {
             lint.warn_forward_reference = true;
+        } else if arg == "--enable-preview" {
+            versions.preview = true;
         } else if arg == "-parameters" {
             emit_parameters = true;
         } else if arg == "-cp" || arg == "-classpath" || arg == "--class-path" {
@@ -366,6 +368,7 @@ fn run() -> Result<ExitCode> {
     };
     let mut known_paths = None;
     loop {
+        lint.preview = Default::default();
         lint.error_count = 0;
         lint.warning_count = option_warnings;
         if malformed > 0 {
@@ -384,6 +387,8 @@ fn run() -> Result<ExitCode> {
         );
         let pending = libraries.take_sources();
         if pending.is_empty() {
+            lint.preview.flush_warnings();
+            lint.preview.print_notes(draw_diagnostics);
             lint.print_counts();
             return result;
         }
@@ -409,6 +414,7 @@ fn print_diagnostics(
     warnings: &[lint::Located],
     lint: &mut lint::Lint,
 ) -> ExitCode {
+    lint.preview.flush_warnings();
     for message in diagnostics
         .iter()
         .map(|(_, _, text)| text)
@@ -442,9 +448,9 @@ fn compile_sources(
     let release = binary.source_level;
     let names = elsa::sync::FrozenVec::new();
     let (sources, declarations): (Vec<_>, Vec<_>) = map_source_files(inputs.len(), |i| {
-        let source = syntax::Source::new(&texts[i], release, &names)
+        let mut source = syntax::Source::new(&texts[i], release, &names)
             .map_err(|err| format!("{}: {err}", inputs[i].display()))?;
-        let declarations = source.declarations();
+        let declarations = source.declarations(&inputs[i])?;
         Ok((source, declarations))
     })?
     .into_iter()
@@ -470,14 +476,14 @@ fn compile_sources(
         .collect();
     let type_flags = |classes: &classpath::Classes, name: &str| {
         if let Some(&value) = flags.get(name) {
-            Ok(Some(value.flags))
+            Ok((value.flags & syntax::SYNTHETIC == 0).then_some(value.flags))
         } else {
             Ok(classes.find(name)?.map(|c| c.flags))
         }
     };
     let import_root = |classes: &classpath::Classes, n: &str| {
         if let Some(d) = flags.get(n) {
-            Ok(d.owner.is_none())
+            Ok(d.owner.is_none() && d.flags & syntax::SYNTHETIC == 0)
         } else {
             Ok(classes.find(n)?.is_some_and(|c| c.enclosing.is_none()))
         }
@@ -528,7 +534,8 @@ fn compile_sources(
             let (_, _, message) = located(i, *offset, issue.message(draw_diagnostics));
             diagnostics.push((i, *anchor, message));
         }
-        match source
+        let unnamed = !source.unnamed_sites.is_empty();
+        let parsed = source
             .parse(
                 &lookup,
                 &index_local,
@@ -544,13 +551,72 @@ fn compile_sources(
                     check_filename(path, top)?;
                 }
                 Ok(group)
-            }) {
+            });
+        let vars = &mut source_checks[i].unnamed_variables;
+        if binary.finalized_unnamed_variables {
+            vars.clear();
+        }
+        vars.sort_unstable();
+        vars.dedup();
+        let uses_preview = unnamed || !vars.is_empty();
+        if uses_preview {
+            lint.preview_features(
+                path,
+                binary.preview,
+                draw_diagnostics,
+                [&source.unnamed_sites, vars],
+                |pos, msg| located(i, pos, msg),
+                &mut diagnostics,
+            );
+            for &offset in &source.invalid_unnamed_items {
+                diagnostics.push(located(
+                    i,
+                    offset,
+                    if draw_diagnostics {
+                        "compiler.err.expected4: class, interface, enum, record"
+                    } else {
+                        "class, interface, enum, or record expected"
+                    }
+                    .into(),
+                ));
+            }
+            if unnamed && let Some(offset) = source.package_offset() {
+                let msg = if draw_diagnostics {
+                    "compiler.err.unnamed.class.should.not.have.package.declaration"
+                } else {
+                    "unnamed class should not have package declaration"
+                };
+                diagnostics.push(located(i, offset, msg.into()));
+            }
+        }
+        match parsed {
             Ok(mut group) => {
-                if binary.debug.source
+                if unnamed {
+                    let top = group
+                        .iter_mut()
+                        .find(|c| c.enclosing.is_none() && !c.name.ends_with("package-info"))
+                        .unwrap();
+                    top.flags |= syntax::SYNTHETIC;
+                    if binary.preview
+                        && diagnostics.is_empty()
+                        && (!lint.werror || lint.preview.warnings.is_empty())
+                        && !top.methods.iter().any(syntax::Method::launchable_main)
+                    {
+                        let msg = if draw_diagnostics {
+                            "compiler.err.unnamed.class.does.not.have.main.method"
+                        } else {
+                            "unnamed class does not have main method in the form of void main() or void main(String[] args)"
+                        };
+                        diagnostics.push(located(i, source.primary_pos(top), msg.into()));
+                    }
+                }
+                if uses_preview
+                    || binary.debug.source
                     || binary.debug.lines
                     || !source_checks[i].name_parens.is_empty()
                 {
                     let source = std::rc::Rc::new(syntax::unicode::SourceInfo {
+                        preview: uses_preview,
                         name_parens: std::mem::take(&mut source_checks[i].name_parens),
                         file: binary.debug.source.then(|| {
                             path.file_name()
@@ -599,6 +665,14 @@ fn compile_sources(
     drop(declarations);
     if binary.discovering() {
         return Ok(ExitCode::SUCCESS);
+    }
+    if lint.werror
+        && !lint.preview.warnings.is_empty()
+        && diagnostics.is_empty()
+        && errors.is_empty()
+    {
+        diagnostics.push((0, 0, lint::warnings_error(draw_diagnostics).into()));
+        return Ok(print_diagnostics(&diagnostics, &[], &[], lint));
     }
     let parser_issues = diagnostics.len();
     let mut report = |file, offset, msg| diagnostics.push(located(file, offset, msg));
@@ -839,6 +913,13 @@ fn compile_sources(
         }
     }
     let has_paren_errors = diagnostics.len() != before_parens;
+    let before = lint.warning_count;
+    binary.report_preview_classes(draw_diagnostics, lint, |message| {
+        diagnostics.push((0, 0, message))
+    });
+    if lint.werror && lint.warning_count > before && diagnostics.is_empty() && errors.is_empty() {
+        diagnostics.push((0, 0, lint::warnings_error(draw_diagnostics).into()));
+    }
     let report = lint.report(&mut warnings, inputs, texts, &classes, draw_diagnostics);
     let count = report.warnings.len();
     if lint.werror
@@ -875,6 +956,7 @@ fn compile_sources(
     if count > 0 || has_bound_errors || has_paren_errors {
         diagnostics.sort_by_key(|(file, offset, _)| (*file, *offset));
     }
+    lint.preview.flush_warnings();
     for (_, _, message) in diagnostics {
         eprintln!("{message}");
     }
