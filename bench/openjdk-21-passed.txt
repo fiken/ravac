@@ -126,6 +126,7 @@ tools/javac/AccessMethods/InternalHandshake.java
 tools/javac/AccessMethods/LateAddition.java
 tools/javac/AccessMethods/UplevelPrivateConstants.java
 tools/javac/AddReferenceThis.java
+tools/javac/Ambig3.java
 tools/javac/AnonClsInIntf.java
 tools/javac/AnonInnerException_1.java
 tools/javac/AnonInnerException_2.java
@@ -403,6 +404,8 @@ tools/javac/ObjectIncompatibleInterface.java
 tools/javac/ObjectMethodRefFromInterface.java
 tools/javac/OuterParameter_1.java
 tools/javac/OverrideChecks/6199153/T6199153.java
+tools/javac/OverrideChecks/6400189/T6400189a.java
+tools/javac/OverrideChecks/6400189/T6400189b.java
 tools/javac/OverrideChecks/6400189/T6400189c.java
 tools/javac/OverrideChecks/6400189/T6400189d.java
 tools/javac/OverrideChecks/6738538/T6738538a.java
@@ -506,6 +509,7 @@ tools/javac/T4994049/T4994049.java
 tools/javac/T5003235/T5003235a.java
 tools/javac/T5003235/T5003235b.java
 tools/javac/T5003235/T5003235c.java
+tools/javac/T5024091/T5024091.java
 tools/javac/T5048776.java
 tools/javac/T5053846/MethodRefDupInConstantPoolTest.java
 tools/javac/T5092545.java
@@ -1699,6 +1703,8 @@ tools/javac/generics/6531075/T6531075.java
 tools/javac/generics/6531090/T6531090a.java
 tools/javac/generics/6531090/T6531090b.java
 tools/javac/generics/6677785/T6677785.java
+tools/javac/generics/6711619/T6711619a.java
+tools/javac/generics/6711619/T6711619b.java
 tools/javac/generics/6723444/T6723444.java
 tools/javac/generics/6729401/T6729401.java
 tools/javac/generics/6910550/T6910550a.java
@@ -1778,6 +1784,7 @@ tools/javac/generics/GetClass.java
 tools/javac/generics/GetClass2.java
 tools/javac/generics/InheritanceConflict.java
 tools/javac/generics/InheritanceConflict2.java
+tools/javac/generics/InheritanceConflict3.java
 tools/javac/generics/InnerInterface1.java
 tools/javac/generics/InnerInterface2.java
 tools/javac/generics/InstanceOf1.java
@@ -1799,6 +1806,7 @@ tools/javac/generics/RawClient.java
 tools/javac/generics/RefEqual.java
 tools/javac/generics/RelaxedArrays.java
 tools/javac/generics/ReverseOrder.java
+tools/javac/generics/SelfImplement.java
 tools/javac/generics/SilentUnchecked.java
 tools/javac/generics/SuperTypeargs.java
 tools/javac/generics/T4683314.java
@@ -1852,6 +1860,10 @@ tools/javac/generics/diamond/MultipleInferenceHooksTest.java
 tools/javac/generics/diamond/ScopeCopyCanGetAlteredTest.java
 tools/javac/generics/diamond/T6951833.java
 tools/javac/generics/diamond/T8041713/DiamondPlusUnexistingMethodRefCrashTest.java
+tools/javac/generics/diamond/neg/Neg02.java
+tools/javac/generics/diamond/neg/Neg03.java
+tools/javac/generics/diamond/neg/Neg04.java
+tools/javac/generics/diamond/neg/Neg07.java
 tools/javac/generics/diamond/neg/Neg08.java
 tools/javac/generics/diamond/neg/Neg09a.java
 tools/javac/generics/diamond/neg/Neg09b.java
@@ -2225,6 +2237,7 @@ tools/javac/lambda/8210495/T8210495.java
 tools/javac/lambda/8258897/CaptureVariables.java
 tools/javac/lambda/8258897/CaptureVariablesAnonymous.java
 tools/javac/lambda/AvoidInfiniteReattribution.java
+tools/javac/lambda/BadAccess.java
 tools/javac/lambda/BadAccess02.java
 tools/javac/lambda/BadAccess03.java
 tools/javac/lambda/BadBreakContinue.java
@@ -2348,6 +2361,7 @@ tools/javac/lambda/MethodReference05.java
 tools/javac/lambda/MethodReference06.java
 tools/javac/lambda/MethodReference07.java
 tools/javac/lambda/MethodReference08.java
+tools/javac/lambda/MethodReference09.java
 tools/javac/lambda/MethodReference10.java
 tools/javac/lambda/MethodReference11.java
 tools/javac/lambda/MethodReference12.java
@@ -2554,6 +2568,7 @@ tools/javac/lambda/deduplication/ClassFieldDeduplication.java
 tools/javac/lambda/deduplication/DeduplicationTest.java
 tools/javac/lambda/funcInterfaces/LambdaTest1.java
 tools/javac/lambda/funcInterfaces/LambdaTest1_neg1.java
+tools/javac/lambda/funcInterfaces/LambdaTest1_neg2.java
 tools/javac/lambda/funcInterfaces/LambdaTest1_neg3.java
 tools/javac/lambda/funcInterfaces/LambdaTest2_SAM1.java
 tools/javac/lambda/funcInterfaces/LambdaTest2_SAM2.java
@@ -2570,6 +2585,7 @@ tools/javac/lambda/lambdaExecution/InnerConstructor.java
 tools/javac/lambda/lambdaExecution/LambdaTranslationTest1.java
 tools/javac/lambda/lambdaExecution/LambdaTranslationTest2.java
 tools/javac/lambda/lambdaExpression/AbstractClass_neg.java
+tools/javac/lambda/lambdaExpression/AccessNonStatic_neg.java
 tools/javac/lambda/lambdaExpression/EffectivelyFinal_neg.java
 tools/javac/lambda/lambdaExpression/InvalidExpression1.java
 tools/javac/lambda/lambdaExpression/InvalidExpression3.java
