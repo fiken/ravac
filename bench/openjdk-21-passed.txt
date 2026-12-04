@@ -540,7 +540,9 @@ tools/javac/T7165659/InnerClassAttrMustNotHaveStrictFPFlagTest.java
 tools/javac/T7179353/GenericsAndTWRCompileErrorTest.java
 tools/javac/T8000316/T8000316.java
 tools/javac/T8003967/DetectMutableStaticFields.java
+tools/javac/T8004969.java
 tools/javac/T8010659/CompilerCrashWhenMixingBinariesAndSourcesTest.java
+tools/javac/T8010737/ParameterNamesAreNotCopiedToAnonymousInitTest.java
 tools/javac/T8013394/CompileErrorWithIteratorTest.java
 tools/javac/T8016099/UncheckedWarningRegressionTest.java
 tools/javac/T8019486/WrongLNTForLambdaTest.java
@@ -598,12 +600,17 @@ tools/javac/T8182747/BadAnnotationRegressionTest.java
 tools/javac/T8185451/MisleadingVarArgsErrorMsgTest.java
 tools/javac/T8185983/RejectTypeArgsOnSelectTest.java
 tools/javac/T8187805/BogusRTTAForUnusedVarTest.java
+tools/javac/T8187978/FilterOutCandidatesForDiagnosticsTest.java
 tools/javac/T8196048/ThrownTypeVarsAsRootsTest.java
 tools/javac/T8198502.java
 tools/javac/T8199744/IncorrectMsgQualifiedReceiverTest.java
 tools/javac/T8199910.java
+tools/javac/T8202597/NotionalInterfaceNotBeingInducedTest.java
+tools/javac/T8203486/SkipInferenceForNonFunctionalInterfTest.java
 tools/javac/T8203813/WrongReceiverTest.java
 tools/javac/T8203892/CheckTargetIsNotAddedAsMarkerInterfaceTest.java
+tools/javac/T8207320/IntersectionOrderTest.java
+tools/javac/T8207320/IntersectionOrderTest2.java
 tools/javac/T8209173/CodeCompletionExceptTest.java
 tools/javac/T8210197/DiamondWithAnonymousInnerClassTest.java
 tools/javac/T8210435/NoLocalsMustBeReservedForDCEedVarsTest.java
@@ -867,6 +874,7 @@ tools/javac/annotations/typeAnnotations/MultipleTargets.java
 tools/javac/annotations/typeAnnotations/NestTypeAnnotation.java
 tools/javac/annotations/typeAnnotations/NoTargetOnTypeParameterDeclaration.java
 tools/javac/annotations/typeAnnotations/RichFormatterWithAnnotationsTest.java
+tools/javac/annotations/typeAnnotations/TargetTypes.java
 tools/javac/annotations/typeAnnotations/TestAnonInnerInstance1.java
 tools/javac/annotations/typeAnnotations/TypeAnnotationsPositionsOnRecords.java
 tools/javac/annotations/typeAnnotations/TypeParameterTarget.java
@@ -1176,6 +1184,7 @@ tools/javac/cast/forum/T654170.java
 tools/javac/cast/intersection/DuplicatedCheckcastTest.java
 tools/javac/cast/intersection/IntersectionTypeCastTest.java
 tools/javac/cast/intersection/IntersectionTypeParserTest.java
+tools/javac/cast/intersection/model/Model01.java
 tools/javac/classfiles/ClassVersionChecker.java
 tools/javac/classfiles/InnerClasses/SyntheticClasses.java
 tools/javac/classfiles/InnerClasses/T8068517.java
@@ -1507,6 +1516,7 @@ tools/javac/flow/T8042741/LambdaArgumentsTest.java
 tools/javac/flow/T8042741/PositionTest.java
 tools/javac/flow/T8062747.java
 tools/javac/foreach/7139681/T7139681pos.java
+tools/javac/foreach/CovariantIntersectIterator.java
 tools/javac/foreach/ExprTypeIsTypeVariableTest.java
 tools/javac/foreach/Foreach.java
 tools/javac/foreach/GenericIterator.java
@@ -1546,6 +1556,7 @@ tools/javac/generics/6332204/T6346876.java
 tools/javac/generics/6356636/T6356636.java
 tools/javac/generics/6359951/T6359951.java
 tools/javac/generics/6372782/T6372782.java
+tools/javac/generics/6413682/T6413682.java
 tools/javac/generics/6413682/TestPos.java
 tools/javac/generics/6476118/T6476118a.java
 tools/javac/generics/6476118/T6476118b.java
@@ -1555,6 +1566,7 @@ tools/javac/generics/6487370/T6487370.java
 tools/javac/generics/6531075/T6531075.java
 tools/javac/generics/6531090/T6531090a.java
 tools/javac/generics/6677785/T6677785.java
+tools/javac/generics/6723444/T6723444.java
 tools/javac/generics/6729401/T6729401.java
 tools/javac/generics/6910550/T6910550a.java
 tools/javac/generics/6910550/T6910550b.java
@@ -1612,6 +1624,7 @@ tools/javac/generics/ExtendedRaw3.java
 tools/javac/generics/ExtendedRaw4.java
 tools/javac/generics/FinalBridge.java
 tools/javac/generics/GenLit2.java
+tools/javac/generics/GenericAnonCtor.java
 tools/javac/generics/GenericMerge.java
 tools/javac/generics/GenericOverride.java
 tools/javac/generics/GenericThrowable.java
@@ -1639,6 +1652,7 @@ tools/javac/generics/RefEqual.java
 tools/javac/generics/RelaxedArrays.java
 tools/javac/generics/ReverseOrder.java
 tools/javac/generics/SilentUnchecked.java
+tools/javac/generics/SuperTypeargs.java
 tools/javac/generics/T4683314.java
 tools/javac/generics/T4684378.java
 tools/javac/generics/T4695348.java
@@ -1685,12 +1699,18 @@ tools/javac/generics/diamond/7046778/DiamondAndInnerClassTest.java
 tools/javac/generics/diamond/MultipleInferenceHooksTest.java
 tools/javac/generics/diamond/ScopeCopyCanGetAlteredTest.java
 tools/javac/generics/diamond/T6951833.java
+tools/javac/generics/diamond/neg/Neg08.java
+tools/javac/generics/diamond/neg/Neg09a.java
+tools/javac/generics/diamond/neg/Neg09b.java
 tools/javac/generics/diamond/neg/Neg09d.java
 tools/javac/generics/diamond/neg/Neg10.java
 tools/javac/generics/diamond/neg/Neg11.java
+tools/javac/generics/diamond/neg/Neg13.java
+tools/javac/generics/diamond/neg/Neg14.java
 tools/javac/generics/diamond/neg/Neg15.java
 tools/javac/generics/diamond/neg/Neg16.java
 tools/javac/generics/diamond/neg/Neg18.java
+tools/javac/generics/diamond/neg/Neg20.java
 tools/javac/generics/diamond/neg/T8078473.java
 tools/javac/generics/diamond/neg/T8078473_2.java
 tools/javac/generics/diamond/pos/NestedDiamondAllocationTest.java
@@ -1845,6 +1865,14 @@ tools/javac/generics/syntax/6318240/BarNeg1a.java
 tools/javac/generics/syntax/6318240/BarNeg2.java
 tools/javac/generics/syntax/6318240/BarNeg2a.java
 tools/javac/generics/syntax/6318240/Foo.java
+tools/javac/generics/typeargs/Basic.java
+tools/javac/generics/typeargs/Metharg1.java
+tools/javac/generics/typeargs/Metharg2.java
+tools/javac/generics/typeargs/Newarg1.java
+tools/javac/generics/typeargs/Newarg2.java
+tools/javac/generics/typeargs/Superarg1.java
+tools/javac/generics/typeargs/Superarg2.java
+tools/javac/generics/typeargs/ThisArg.java
 tools/javac/generics/typevars/4856983/T4856983.java
 tools/javac/generics/typevars/4856983/T4856983a.java
 tools/javac/generics/typevars/4856983/T4856983b.java
@@ -1969,6 +1997,7 @@ tools/javac/lambda/8020804/T8020804.java
 tools/javac/lambda/8020843/T8020843a.java
 tools/javac/lambda/8021567/T8021567.java
 tools/javac/lambda/8021567/T8021567b.java
+tools/javac/lambda/8023389/T8023389.java
 tools/javac/lambda/8023558/T8023558a.java
 tools/javac/lambda/8023558/T8023558b.java
 tools/javac/lambda/8023558/T8023558c.java
@@ -1986,7 +2015,9 @@ tools/javac/lambda/8148128/T8148128.java
 tools/javac/lambda/8153884/T8153884.java
 tools/javac/lambda/8168480/T8168480.java
 tools/javac/lambda/8168480/T8168480b.java
+tools/javac/lambda/8169091/T8169091.java
 tools/javac/lambda/8188144/T8188144.java
+tools/javac/lambda/8210495/T8210495.java
 tools/javac/lambda/8258897/CaptureVariables.java
 tools/javac/lambda/8258897/CaptureVariablesAnonymous.java
 tools/javac/lambda/AvoidInfiniteReattribution.java
@@ -2016,9 +2047,13 @@ tools/javac/lambda/EffectivelyFinalThrows.java
 tools/javac/lambda/ExceptionsInLambda.java
 tools/javac/lambda/FunctionalInterfaceAnno02.java
 tools/javac/lambda/FunctionalInterfaceConversionTest.java
+tools/javac/lambda/GenericMethodRefImplClass.java
 tools/javac/lambda/ImplicitEnclosingInstanceTest.java
 tools/javac/lambda/InnerConstructor.java
 tools/javac/lambda/InnerInstanceCreationTest.java
+tools/javac/lambda/Intersection01.java
+tools/javac/lambda/Intersection02.java
+tools/javac/lambda/Intersection03.java
 tools/javac/lambda/LambdaCapture01.java
 tools/javac/lambda/LambdaCapture02.java
 tools/javac/lambda/LambdaCapture03.java
@@ -2030,6 +2065,7 @@ tools/javac/lambda/LambdaConv01.java
 tools/javac/lambda/LambdaConv03.java
 tools/javac/lambda/LambdaConv05.java
 tools/javac/lambda/LambdaConv06.java
+tools/javac/lambda/LambdaConv08.java
 tools/javac/lambda/LambdaConv09.java
 tools/javac/lambda/LambdaConv10.java
 tools/javac/lambda/LambdaConv11.java
@@ -2078,6 +2114,7 @@ tools/javac/lambda/LambdaInnerTypeVarArgsSerialize.java
 tools/javac/lambda/LambdaInnerTypeVarReflect.java
 tools/javac/lambda/LambdaInnerTypeVarSerialize.java
 tools/javac/lambda/LambdaInterfaceStaticField.java
+tools/javac/lambda/LambdaLambdaSerialized.java
 tools/javac/lambda/LambdaLocalTest.java
 tools/javac/lambda/LambdaMultiCatchTest.java
 tools/javac/lambda/LambdaOuterLocalTest.java
@@ -2178,6 +2215,9 @@ tools/javac/lambda/NestedCapture02.java
 tools/javac/lambda/NestedCapture03.java
 tools/javac/lambda/NestedCapture04.java
 tools/javac/lambda/NoTargetLambda.java
+tools/javac/lambda/NoWarnOnImplicitParams.java
+tools/javac/lambda/SerializableObjectMethods.java
+tools/javac/lambda/SerializedLambdaInInit.java
 tools/javac/lambda/SingleLocalTest.java
 tools/javac/lambda/T8025290/ExplicitVSImplicitLambdaTest.java
 tools/javac/lambda/T8025816/CrashMethodReferenceWithSiteTypeVarTest.java
@@ -2282,6 +2322,7 @@ tools/javac/lambda/intersection/IntersectionTargetTypeTest.java
 tools/javac/lambda/lambdaExecution/InInterface.java
 tools/javac/lambda/lambdaExecution/InnerConstructor.java
 tools/javac/lambda/lambdaExecution/LambdaTranslationTest1.java
+tools/javac/lambda/lambdaExecution/LambdaTranslationTest2.java
 tools/javac/lambda/lambdaExpression/AbstractClass_neg.java
 tools/javac/lambda/lambdaExpression/EffectivelyFinal_neg.java
 tools/javac/lambda/lambdaExpression/InvalidExpression1.java
@@ -2294,11 +2335,13 @@ tools/javac/lambda/lambdaExpression/LambdaTest2.java
 tools/javac/lambda/lambdaExpression/LambdaTest3.java
 tools/javac/lambda/lambdaExpression/LambdaTest4.java
 tools/javac/lambda/lambdaExpression/LambdaTest5.java
+tools/javac/lambda/lambdaExpression/LambdaTest6.java
 tools/javac/lambda/lambdaExpression/SamConversion.java
 tools/javac/lambda/lambdaExpression/SamConversionComboTest.java
 tools/javac/lambda/lambdaNaming/TestNonSerializableLambdaNameStability.java
 tools/javac/lambda/lambdaNaming/TestSerializedLambdaNameStability.java
 tools/javac/lambda/methodReference/BoundUnboundSearchTest.java
+tools/javac/lambda/methodReference/BridgeMethod.java
 tools/javac/lambda/methodReference/ImplicitEnclosingInstanceTest.java
 tools/javac/lambda/methodReference/IntersectionParameterTypeTest.java
 tools/javac/lambda/methodReference/IntersectionParameterTypeTest2.java
@@ -3087,6 +3130,7 @@ tools/javac/tree/TypeAnnotationsPretty.java
 tools/javac/tree/VarTree.java
 tools/javac/treeannotests/AnnoTreeTests.java
 tools/javac/typeDeclarationInsideExpression/TypeDeclarationInsideExpressionTest.java
+tools/javac/typeVariableCast/TypeVariableCastTest.java
 tools/javac/types/BadSigTest.java
 tools/javac/types/BoxingConversionTest.java
 tools/javac/types/CastObjectToPrimitiveTest.java
