@@ -886,10 +886,12 @@ fn compile_sources(
     libraries.compact_method_diagnostics = lint.compact_diagnostics.unwrap_or(!draw_diagnostics);
     libraries.warn_forward_reference = lint.warn_forward_reference;
     let release = binary.source_level;
+    let implicit_str = binary.preview && matches!(release, 21 | 22);
     let names = elsa::sync::FrozenVec::new();
     let (sources, declarations): (Vec<_>, Vec<_>) = map_source_files(inputs.len(), |i| {
         let mut source = syntax::Source::new(&texts[i], release, &names)
             .map_err(|err| format!("{}: {err}", inputs[i].display()))?;
+        source.implicit_str = implicit_str;
         if !duplicates.is_empty() {
             let spans: Vec<_> = duplicates
                 .iter()
@@ -1135,19 +1137,20 @@ fn compile_sources(
                 }
                 group
             });
-        let vars = &mut source_checks[i].unnamed_variables;
+        let checks = &mut source_checks[i];
+        let vars = &mut checks.unnamed_variables;
         if binary.source_level >= 22 {
             vars.clear();
         }
         vars.sort_unstable();
         vars.dedup();
-        let uses_preview = unnamed || !vars.is_empty();
+        let uses_preview = unnamed || !vars.is_empty() || !checks.string_templates.is_empty();
         if uses_preview {
             lint.preview_features(
                 path,
                 binary.preview,
                 draw_diagnostics,
-                [&source.unnamed_sites, vars],
+                [&source.unnamed_sites, vars, &checks.string_templates],
                 |pos, msg| located(i, pos, msg),
                 &mut diagnostics,
             );

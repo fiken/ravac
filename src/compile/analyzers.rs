@@ -118,7 +118,9 @@ fn visit(expr: &mut Expr, f: &mut dyn FnMut(&mut Expr)) {
         | Expr::Increment(e, ..)
         | Expr::Unary(_, e, _)
         | Expr::ReferenceCast(_, e, ..)
+        | Expr::TemplateProcessor { receiver: e, .. }
         | Expr::Field(e, ..) => visit(e, f),
+        Expr::TemplateLiteral(_, values) => values.iter_mut().for_each(|v| visit(v, f)),
         Expr::Call(receiver, _, values, ..) => {
             if let Some(r) = receiver {
                 visit(r, f);

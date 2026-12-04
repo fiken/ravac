@@ -3280,6 +3280,17 @@ impl<'a, 'p> Context<'a, 'p> {
         site: Option<CallSite>,
         context: CallContext,
     ) -> Result<Type> {
+        if let (
+            Some(Expr::TemplateProcessor {
+                receiver: processor,
+                bare_name: true,
+            }),
+            [Expr::TemplateLiteral(fragments, values)],
+        ) = (receiver, args)
+            && self.is_implicit_str(processor)?
+        {
+            return self.str_template(fragments, values, site.map_or(0, |s| s.arguments));
+        }
         let positions = site.and_then(|s| {
             let source = self.class.source.as_ref()?;
             source.call_arguments.get(&s.arguments).cloned()
@@ -4723,8 +4734,57 @@ impl<'a, 'p> Context<'a, 'p> {
         ))
     }
 
+    fn array_initializer(
+        &mut self,
+        ty: &Type,
+        values: &[Expr],
+        offset: Option<usize>,
+    ) -> Result<()> {
+        let Type::Array(element) = ty else {
+            return Err("expected an array".into());
+        };
+        self.code.integer(values.len() as i32, self.pool);
+        self.code.new_array(&ty.descriptor(), self.pool)?;
+        for (index, v) in values.iter().enumerate() {
+            if v.branches() {
+                let array = self.declare(&format!("<array-init:{}>", self.locals.len()), ty)?;
+                self.code.store(array, ty)?;
+                self.attribution_at(offset, |ctx| ctx.checked_assignment(v, element))?;
+                let value = self.scratch_slot();
+                self.code.store(value, element)?;
+                self.code.load(array, ty)?;
+                self.code.op(0x59, 1);
+                self.code.integer(index as i32, self.pool);
+                self.code.load(value, element)?;
+                self.locals.pop();
+            } else {
+                self.code.op(0x59, 1);
+                self.code.integer(index as i32, self.pool);
+                self.attribution_at(offset, |ctx| ctx.checked_assignment(v, element))?;
+            }
+            self.code.array_store(element);
+        }
+        Ok(())
+    }
+
     fn expr(&mut self, expr: &Expr) -> Result<Type> {
         match expr {
+            Expr::TemplateProcessor { receiver, .. } => {
+                let actual = self.materialized_expr(receiver)?;
+                match generics::as_super(
+                    self.classes,
+                    &actual,
+                    "java/lang/StringTemplate$Processor",
+                )? {
+                    Some(ty @ Type::Parameterized(..)) => Ok(ty),
+                    Some(_) => Err("template processor type cannot be raw".into()),
+                    None => Err(
+                        "template processor must implement java.lang.StringTemplate.Processor"
+                            .into(),
+                    ),
+                }
+            }
+            Expr::TemplateLiteral(fragments, values) => self.template_literal(fragments, values),
             Expr::Anonymous(name, args) => self.new_anonymous(name, args, None, None),
             Expr::MemberNew(base, new) => self.member_new(base, new, None),
             Expr::Index(base, index) => {
@@ -4769,36 +4829,8 @@ impl<'a, 'p> Context<'a, 'p> {
                     AnnotationScope::new(self.class, self.method.flags),
                     self.classes,
                 )?;
-                let Type::Array(element) = ty else {
-                    return Err("expected an array".into());
-                };
                 check_type(ty, self.classes)?;
-                self.code.integer(values.len() as i32, self.pool);
-                self.code.new_array(&ty.descriptor(), self.pool)?;
-                for (index, v) in values.iter().enumerate() {
-                    if v.branches() {
-                        let array =
-                            self.declare(&format!("<array-init:{}>", self.locals.len()), ty)?;
-                        self.code.store(array, ty)?;
-                        self.attribution_at(Some(*offset), |ctx| {
-                            ctx.checked_assignment(v, element)
-                        })?;
-                        let value = self.scratch_slot();
-                        self.code.store(value, element)?;
-                        self.code.load(array, ty)?;
-                        self.code.op(0x59, 1);
-                        self.code.integer(index as i32, self.pool);
-                        self.code.load(value, element)?;
-                        self.locals.pop();
-                    } else {
-                        self.code.op(0x59, 1);
-                        self.code.integer(index as i32, self.pool);
-                        self.attribution_at(Some(*offset), |ctx| {
-                            ctx.checked_assignment(v, element)
-                        })?;
-                    }
-                    self.code.array_store(element);
-                }
+                self.array_initializer(ty, values, Some(*offset))?;
                 Ok(ty.clone())
             }
             Expr::ClassLiteral(ty) => {
