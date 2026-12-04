@@ -63,7 +63,11 @@ Adapteren sender jtregs kildefiler, søkestier og kompilatorflagg til ravac. Den
 
 Resultatmappen inneholder `report/html/report.html`, `report/text/summary.txt`, en `.jtr` per test i `work/`, adapterens kallogg `calls.jsonl` og `summary.json`. Feltet `with_ravac_call` teller tester med minst ett registrert ravac-kall per utfall. Jtreg returnerer en feilkode når testsuiten har avvik. Bruk `--run-ignored` for å kjøre tester merket `@ignore`.
 
-Med ravac `37689e0` bestod 2 869 av 3 756 tester fra OpenJDK 21 GA. 6 flere bestod, og alle som bestod sist, bestod igjen. 766 fikk `Failed` og 121 fikk `Error`. Av 3 732 tester med registrert ravac-kall bestod 2 854. De ni testene merket `@ignore` inngår i `Error`. Kjørt separat bestod én og åtte feilet. [Maskinlesbart resultat](openjdk-21-javac.json)
+Med ravac `c788b03` bestod 2 886 av 3 756 tester fra OpenJDK 21 GA. 17 flere bestod, og alle som bestod sist, bestod igjen. 749 fikk `Failed` og 121 fikk `Error`. Av 3 732 tester med registrert ravac-kall bestod 2 871. De ni testene merket `@ignore` inngår i `Error`. Kjørt separat bestod én og åtte feilet. [Maskinlesbart resultat](openjdk-21-javac.json)
+
+Ravac skiller mellom beskyttede superkonstruktører og vanlig objektopprettelse på tvers av pakker. Ved feil i overlastede kall og konstruktørreferanser viser diagnostikken også utilgjengelige kandidater. Alle 16 testene i `T8255968` bestod. I en sammenligning av 52 tilfeller ga ravac og javac 21 samme avslutningskode og standardfeil, både med kildefiler og ferdigkompilerte klasser.
+
+Med ravac `37689e0` bestod 2 869 av 3 756 tester fra OpenJDK 21 GA. 6 flere bestod, og alle som bestod sist, bestod igjen. 766 fikk `Failed` og 121 fikk `Error`. Av 3 732 tester med registrert ravac-kall bestod 2 854. De ni testene merket `@ignore` inngår i `Error`. Kjørt separat bestod én og åtte feilet.
 
 Ravac godtar betingede uttrykk i `case` og `when`, og et enkelt komma i tomme tabellinitialiseringer, annotasjonstabeller og enumlister. To nye integrasjonstester kjørte klassefilene med JVM-verifisering og fikk samme utskrift som javac 21.
 
