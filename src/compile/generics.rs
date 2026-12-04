@@ -7,7 +7,8 @@ fn bind_formals<'a>(vars: &mut Bindings<'a>, parameters: &[(&'a str, Vec<&str>)]
         parameters
             .iter()
             .map(|(name, _)| *name)
-            .zip(args.iter().cloned()),
+            .zip(args.iter().cloned())
+            .rev(),
     );
 }
 
@@ -1886,17 +1887,28 @@ fn check_bounds(
     allow_pending: bool,
 ) -> Option<()> {
     for (name, bounds) in parameters {
-        let actual = vars.get(name)?;
-        if *actual != Type::Wildcard && !(allow_pending && actual.signature().contains("T#")) {
-            for bound in bounds {
-                let limit = ty(&mut &**bound, vars)?;
-                if allow_pending && limit.signature().contains("T#") {
-                    continue;
-                }
-                if !assignable(classes, actual, &limit).ok()? {
-                    return None;
-                }
-            }
+        check_argument_bounds(classes, vars.get(name)?, bounds, vars, allow_pending)?;
+    }
+    Some(())
+}
+
+fn check_argument_bounds(
+    classes: &Classes<'_>,
+    actual: &Type,
+    bounds: &[&str],
+    vars: &Bindings<'_>,
+    allow_pending: bool,
+) -> Option<()> {
+    if *actual == Type::Wildcard || allow_pending && actual.signature().contains("T#") {
+        return Some(());
+    }
+    for bound in bounds {
+        let limit = ty(&mut &**bound, vars)?;
+        if allow_pending && limit.signature().contains("T#") {
+            continue;
+        }
+        if !assignable(classes, actual, &limit).ok()? {
+            return None;
         }
     }
     Some(())
@@ -1920,13 +1932,10 @@ pub(super) fn explicit_arguments(
         return None;
     }
     let mut vars = receiver_bindings(classes, method.owner, receiver)?;
-    vars.extend(
-        formals
-            .iter()
-            .map(|(name, _)| *name)
-            .zip(args.iter().cloned()),
-    );
-    check_bounds(classes, &formals, &vars, false)?;
+    bind_formals(&mut vars, &formals, args);
+    for ((_, bounds), arg) in formals.iter().zip(args) {
+        check_argument_bounds(classes, arg, bounds, &vars, false)?;
+    }
     let (mut inputs, mut result) = signature.strip_prefix('(')?.split_once(')')?;
     let mut params = vec![];
     while !inputs.is_empty() {

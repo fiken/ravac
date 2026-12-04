@@ -3166,7 +3166,7 @@ impl<'a> Parser<'a> {
             }
         }
         let formals_start = self.words[self.pos].0;
-        let class_formals = self.type_parameters(false, &mut annotations)?;
+        let class_formals = self.type_parameters(&name, false, &mut annotations)?;
         let bounds_end = self.checks.enter_issues.len();
         self.resolve_modifier_annotations(&deferred, &mut annotations)?;
         let issues = &mut self.checks.enter_issues;
@@ -3708,7 +3708,7 @@ impl<'a> Parser<'a> {
             let formals_start = self.pos;
             let deferred = annotations.deferred;
             let mut annotations = annotations.parsed;
-            let formals = self.type_parameters(true, &mut annotations)?;
+            let formals = self.type_parameters(&class.name, true, &mut annotations)?;
             self.resolve_modifier_annotations(&deferred, &mut annotations)?;
             let override_site = annotations
                 .iter()

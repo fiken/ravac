@@ -13,6 +13,7 @@ pub(super) enum Location {
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Phase {
+    Enter,
     Declaration,
     /// Navnet på en annotasjon i javacs `Annotate`-kø (medlemmer og typeparametre);
     /// meldes når annotasjonen attribueres.
@@ -38,6 +39,11 @@ enum Problem {
         name: String,
         location: Location,
         context: Vec<String>,
+    },
+    DuplicateTypeParameter {
+        name: String,
+        owner: String,
+        method: bool,
     },
     Receiver(Receiver),
     /// Klassene i et kvalifisert typenavn, med posisjonen til `.` foran hver; javac melder
@@ -274,6 +280,40 @@ impl EnterIssue {
     pub fn message(&self, classes: &Classes, raw: bool) -> Result<String> {
         let (absent, location) = match &self.problem {
             Problem::Missing { name, location, .. } => (name, location),
+            Problem::DuplicateTypeParameter {
+                name,
+                owner,
+                method,
+            } => {
+                let class = classes.get(owner)?;
+                let class_name = || {
+                    if raw {
+                        TypePrinter::new(classes).class_name(owner)
+                    } else {
+                        crate::diagnostics::names::SimpleNames::default().display(classes, owner)
+                    }
+                };
+                let member = if *method {
+                    class.methods.iter().find(|m| {
+                        m.source_span
+                            .is_some_and(|s| s.start <= self.offset && self.offset < s.name)
+                    })
+                } else {
+                    None
+                };
+                let (kind, owner) = match member {
+                    Some(m) if m.name == "<init>" => ("constructor", class_name()),
+                    Some(m) => ("method", m.name.clone()),
+                    None => (class.diagnostic_kind(), class_name()),
+                };
+                return Ok(if raw {
+                    format!(
+                        "compiler.err.already.defined: kindname.type.variable, {name}, kindname.{kind}, {owner}"
+                    )
+                } else {
+                    format!("type variable {name} is already defined in {kind} {owner}")
+                });
+            }
             Problem::Receiver(receiver) => return Ok(receiver.message(classes, raw)),
             Problem::RestrictedReference(name) if raw => {
                 return Ok(format!(
@@ -535,6 +575,23 @@ impl Parser<'_> {
         );
     }
 
+    pub(super) fn duplicate_type_parameter(
+        &mut self,
+        offset: usize,
+        name: &str,
+        owner: &str,
+        method: bool,
+    ) {
+        self.record_enter_issue(
+            offset,
+            Problem::DuplicateTypeParameter {
+                name: name.to_owned(),
+                owner: owner.to_owned(),
+                method,
+            },
+        );
+    }
+
     pub(super) fn package_issue(&mut self, offset: usize, package: String) {
         self.record_enter_issue(offset, Problem::PackageClash(package));
     }
@@ -546,6 +603,11 @@ impl Parser<'_> {
     fn record_enter_issue(&mut self, offset: usize, problem: Problem) {
         let phase = if self.enclosing_method.is_some() || self.attribution_depth() > 0 {
             Phase::Body
+        } else if matches!(
+            problem,
+            Problem::DuplicateTypeParameter { method: false, .. }
+        ) {
+            Phase::Enter
         } else {
             Phase::Declaration
         };

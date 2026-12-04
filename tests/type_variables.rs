@@ -337,3 +337,30 @@ public class Main {
         &[],
     );
 }
+
+#[test]
+fn duplicate_type_parameters_keep_the_first_binding() {
+    compare_diagnostics(
+        "duplicate-type-parameters",
+        &[(
+            "C.java",
+            r#"package pkg;
+interface C<T,T> {
+    interface Inner<U,U> {}
+    static <A,A> void f(A x) { class Local<B,B> {} }
+}
+class D<X extends Number,X extends Runnable> {
+    D<Integer,Runnable> field;
+    X value;
+    Integer n() { return field.value; }
+    <R extends Number,R extends Runnable> R first(R x) { return x; }
+    Integer m() { return this.<Integer,Runnable>first(1); }
+    <B,B> D() {}
+    Number n(X x) { return x; }
+    Runnable r(X x) { return x; }
+}
+"#,
+        )],
+        &[],
+    );
+}

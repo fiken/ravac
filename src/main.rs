@@ -1255,6 +1255,7 @@ fn compile_sources(
                 }
                 Ok(())
             };
+            phases(&mut diagnostics, Phase::Enter)?;
             phases(&mut diagnostics, Phase::Declaration)?;
             // Feil mottakertype stopper ikke attribueringen, som andre semantiske feil.
             if !missing_types {
