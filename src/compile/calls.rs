@@ -12,6 +12,56 @@ pub(super) enum RejectedCandidates<'m, 'a> {
     Constructors { diamond: bool },
 }
 
+#[derive(Default)]
+pub(super) struct ArgumentErrors {
+    deferred: Vec<std::ops::Range<usize>>,
+    pub(super) erroneous: bool,
+}
+
+impl ArgumentErrors {
+    pub(super) fn record(&mut self, arg: &Expr, ty: &Type, start: usize, end: usize) {
+        if start >= end {
+            return;
+        }
+        self.erroneous |= erroneous_value(arg, ty);
+        if matches!(
+            arg,
+            Expr::Call(_, _, _, None, _)
+                | Expr::Lambda(_)
+                | Expr::MethodReference(..)
+                | Expr::ArrayConstructor(..)
+                | Expr::Conditional(..)
+                | Expr::Switch(_)
+                | Expr::New(_, _, true, _)
+        ) || matches!(arg, Expr::MemberNew(_, new) if new.args.diamond.is_some())
+        {
+            self.deferred.push(start..end);
+        }
+    }
+
+    pub(super) fn report_receiver(
+        &self,
+        ctx: &mut Context<'_, '_>,
+        offset: usize,
+        error: BodyError,
+    ) -> Result<()> {
+        let Some(errors) = ctx.diagnostics.as_deref_mut() else {
+            return ctx.report_body_error(offset, error);
+        };
+        // javac kontrollerer utsatte argumenter etter metodeoppslaget.
+        let mut deferred = Vec::new();
+        for range in self.deferred.iter().rev() {
+            deferred.extend(errors.drain(range.clone()).rev());
+        }
+        errors.push(BodyDiagnostic {
+            offset,
+            kind: error,
+        });
+        errors.extend(deferred.into_iter().rev());
+        Ok(())
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct Candidate<'a> {
     method: &'a Method,
@@ -37,6 +87,7 @@ pub(super) struct SelectedCall<'m, 'a> {
     pub(super) unchecked: Option<(Type, Option<Vec<String>>)>,
     actual: Vec<Type>,
     code: Vec<Code>,
+    pub(super) errors: ArgumentErrors,
     pub(super) expand: bool,
 }
 
@@ -1164,7 +1215,8 @@ impl<'a> Context<'a, '_> {
         args: &[Expr],
         context: CallContext,
         offset: Option<usize>,
-    ) -> Result<(Vec<Type>, Vec<Code>)> {
+    ) -> Result<(Vec<Type>, Vec<Code>, ArgumentErrors)> {
+        let mut errors = ArgumentErrors::default();
         let mut actual = vec![];
         let mut code = vec![];
         let capture = methods.iter().any(|m| {
@@ -1175,6 +1227,7 @@ impl<'a> Context<'a, '_> {
         });
         let mut evidence = HashMap::new();
         for (index, arg) in args.iter().enumerate() {
+            let first_error = self.diagnostic_count();
             let ty = if matches!(
                 arg,
                 Expr::MethodReference(..) | Expr::ArrayConstructor(..) | Expr::Lambda(_)
@@ -1265,6 +1318,7 @@ impl<'a> Context<'a, '_> {
                 {
                     self.case_error(*site, BodyError::Invocation(message))?;
                     self.code.op(0x01, 1);
+                    errors.record(arg, targets[0], first_error, self.diagnostic_count());
                     actual.push(targets[0].clone());
                     code.push(std::mem::take(&mut self.code));
                     continue;
@@ -1588,6 +1642,7 @@ impl<'a> Context<'a, '_> {
             } else {
                 self.expr(arg)?
             };
+            errors.record(arg, &ty, first_error, self.diagnostic_count());
             actual.push(
                 if (capture
                     || methods
@@ -1605,7 +1660,7 @@ impl<'a> Context<'a, '_> {
             );
             code.push(std::mem::take(&mut self.code));
         }
-        Ok((actual, code))
+        Ok((actual, code, errors))
     }
 
     pub(super) fn select<'m>(
@@ -1620,7 +1675,7 @@ impl<'a> Context<'a, '_> {
         let outer = std::mem::take(&mut self.code);
         let evaluated = self.argument_code(owner, receiver_type, methods, args, context, offset);
         self.code = outer;
-        let (actual, code) = match evaluated {
+        let (actual, code, errors) = match evaluated {
             Ok(values) => values,
             Err(error) => {
                 if self.report_inapplicable(
@@ -1780,6 +1835,7 @@ impl<'a> Context<'a, '_> {
                 unchecked,
                 actual,
                 code,
+                errors,
                 expand,
             }));
         }

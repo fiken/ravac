@@ -74,3 +74,45 @@ fn compact_constructor_diagnostics_point_at_the_argument() {
         &["-Xdiags:compact"],
     );
 }
+
+#[test]
+fn instance_calls_from_static_context_use_the_selected_overload() {
+    compare_diagnostics(
+        "static_overload",
+        &[(
+            "Calls.java",
+            r#"class Calls {
+    void m(int... n) {}
+    static void m(String s) {}
+    void m(int a, int b) {}
+    void take(String... s) {}
+    String value() { return ""; }
+    static void test() {
+        m("ok");
+        m(1);
+        Calls.m(1, 2);
+        take(unknown);
+        take(missing());
+        Calls.take(unknown);
+        take(value(), (String)unknown, value());
+    }
+}"#,
+        )],
+        &[],
+    );
+}
+
+#[test]
+fn constructor_lambda_uses_captured_enclosing_instance() {
+    common::compare_program(
+        "static_context_enclosing_lambda",
+        r#"package demo;
+import java.util.function.IntSupplier;
+public class Main {
+    int value(int... args) { return 23; }
+    class Base { Base(IntSupplier s) { System.out.println(s.getAsInt()); } }
+    class Child extends Base { Child() { super(() -> value()); } }
+    public static void main(String[] args) { new Main().new Child(); }
+}"#,
+    );
+}
