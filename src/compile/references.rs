@@ -115,7 +115,9 @@ pub(super) fn joint_abstract_methods<'a>(
     classes: &'a Classes<'a>,
     interfaces: &[&'a Class],
 ) -> Result<AbstractMethods<'a>> {
-    let Some(candidates) = functional_candidates(classes, interfaces, false)? else {
+    let Some(candidates) =
+        functional_candidates(classes, &functional_closure(classes, interfaces)?, false)?
+    else {
         return Ok(AbstractMethods::Multiple);
     };
     // javacs `findDescriptorInternal`: en metode faller bort når en tidligere funnet er
@@ -161,13 +163,10 @@ pub(super) fn joint_abstract_methods<'a>(
         }))
 }
 
-/// Abstrakte metoder som sammen er funksjonsmetoden, mest avledet først; `None` når de
-/// ikke er overstyringsekvivalente.
-fn functional_candidates<'a>(
+fn functional_closure<'a>(
     classes: &'a Classes<'a>,
     interfaces: &[&'a Class],
-    raw: bool,
-) -> Result<Option<Vec<SamCandidate<'a>>>> {
+) -> Result<Vec<(&'a Class, Type)>> {
     // javacs `membersClosure`: egne medlemmer, så supergrensesnittene baklengs, rekursivt.
     fn visit<'c>(
         class: &'c Class,
@@ -197,6 +196,15 @@ fn functional_candidates<'a>(
         }
         visit(interface, &receiver, classes, &mut closure)?;
     }
+    Ok(closure)
+}
+
+/// Abstrakte metoder som sammen er funksjonsmetoden, mest avledet først.
+fn functional_candidates<'a>(
+    classes: &'a Classes<'a>,
+    closure: &[(&'a Class, Type)],
+    raw: bool,
+) -> Result<Option<Vec<SamCandidate<'a>>>> {
     let inherited = |method: &Method| method.flags & (STATIC | PRIVATE | 0x0040) == 0;
     // Parametrene sett fra grensesnittet: metoder med annen erasure kan likevel overstyre
     // hverandre eller være samme funksjonsmetode (javac lager broer).
@@ -220,7 +228,7 @@ fn functional_candidates<'a>(
         |types: &[Type]| -> Vec<String> { types.iter().map(|t| t.erased().descriptor()).collect() };
     let mut found: Vec<SamCandidate<'a>> = vec![];
     let mut first_params: Option<Vec<String>> = None;
-    for (owner, receiver) in &closure {
+    for (owner, receiver) in closure {
         for method in &owner.methods {
             let descriptor = method.descriptor();
             if !inherited(method)
@@ -237,7 +245,7 @@ fn functional_candidates<'a>(
             let (types, ret) = member_types(owner, receiver, method)?;
             let signature = erased(&types);
             let mut overridden = false;
-            'closure: for (other, other_receiver) in &closure {
+            'closure: for (other, other_receiver) in closure {
                 if other.name == owner.name || !classes.is_subtype(&other.name, &owner.name)? {
                     continue;
                 }
@@ -297,7 +305,13 @@ pub(super) fn functional_problem(
     }
     let reason = match joint_abstract_methods(classes, &[interface])? {
         AbstractMethods::One(..)
-            if raw && functional_candidates(classes, &[interface], true)?.is_none() =>
+            if raw
+                && functional_candidates(
+                    classes,
+                    &functional_closure(classes, &[interface])?,
+                    true,
+                )?
+                .is_none() =>
         {
             return Ok(Some(format!(
                 "(compiler.misc.no.suitable.functional.intf.inst: {symbol})"
@@ -381,15 +395,19 @@ impl<'a> Context<'a, '_> {
         Ok(true)
     }
 
-    /// Ekstra deskriptorer lambdafabrikken må bygge bro til (javacs
-    /// `Types.functionalInterfaceBridges`): ikke de grensesnittet selv har bro for.
-    pub(super) fn functional_bridges(
-        &self,
+    /// Sjekk den syntetiske implementasjonsklassen og finn broene lambdafabrikken må lage.
+    pub(super) fn implementation_bridges(
+        &mut self,
         interfaces: &[&'a Class],
         sam: &Method,
-    ) -> Result<Vec<String>> {
-        let candidates =
-            functional_candidates(self.classes, interfaces, false)?.unwrap_or_default();
+        target: &Type,
+        site: usize,
+    ) -> Result<(Vec<String>, bool)> {
+        let closure = functional_closure(self.classes, interfaces)?;
+        let invalid = self.pool.emitting
+            && !self.probing_types
+            && self.check_object_implementation(&closure, target, Some(sam), site)?;
+        let candidates = functional_candidates(self.classes, &closure, false)?.unwrap_or_default();
         let mut kept: Vec<(&Class, &Method)> = vec![];
         'candidates: for (owner, method, _) in candidates {
             let descriptor = method.descriptor();
@@ -416,7 +434,86 @@ impl<'a> Context<'a, '_> {
                 bridges.push(descriptor);
             }
         }
-        Ok(bridges)
+        Ok((bridges, invalid))
+    }
+
+    pub(super) fn check_intersection_implementation(
+        &mut self,
+        target: &Type,
+        site: usize,
+    ) -> Result<()> {
+        if self.pool.emitting
+            && !self.probing_types
+            && let Type::Intersection(bounds) = target
+            && let Ok(interfaces) = self.intersection_interfaces(bounds)
+        {
+            let closure = functional_closure(self.classes, &interfaces)?;
+            self.check_object_implementation(&closure, target, None, site)?;
+        }
+        Ok(())
+    }
+
+    fn check_object_implementation(
+        &mut self,
+        closure: &[(&Class, Type)],
+        target: &Type,
+        sam: Option<&Method>,
+        site: usize,
+    ) -> Result<bool> {
+        let mut conflicts = Vec::new();
+        for (owner, _) in closure {
+            for method in owner.methods.iter().rev() {
+                if method.flags & (STATIC | PRIVATE | 0x0040) != 0
+                    || !method.params.is_empty()
+                    || !matches!(method.name.as_str(), "clone" | "finalize")
+                    || sam.is_some_and(|sam| {
+                        method.flags & ABSTRACT != 0
+                            || sam.name == method.name && sam.params.is_empty()
+                    })
+                {
+                    continue;
+                }
+                let object = self.classes.get("java/lang/Object")?;
+                let Some(implementation) = object.methods.iter().find(|m| {
+                    m.name == method.name && m.params.is_empty() && m.flags & PROTECTED != 0
+                }) else {
+                    continue;
+                };
+                if let Some(message) = clashes::inherited_override_problem(
+                    self.classes,
+                    target,
+                    None,
+                    (object, implementation),
+                    (owner, method),
+                    self.diagnostics.is_some(),
+                ) {
+                    conflicts.push((*owner, message));
+                    break;
+                }
+            }
+        }
+        if conflicts.len() > 1 {
+            let mut ranks = HashMap::new();
+            conflicts.sort_by_cached_key(|(owner, _)| {
+                (
+                    std::cmp::Reverse(generics::hierarchy_rank(
+                        self.classes,
+                        &owner.name,
+                        &mut ranks,
+                    )),
+                    self.classes.qualified_name(&owner.name),
+                )
+            });
+        }
+        if let Some((_, message)) = conflicts.into_iter().next() {
+            if self.diagnostics.is_some() {
+                self.case_error(site, BodyError::MethodDeclaration(message))?;
+            } else {
+                self.classes.plain_attr.borrow_mut().push((site, message));
+            }
+            return Ok(true);
+        }
+        Ok(false)
     }
 
     pub(super) fn ground_target(target: &Type) -> Type {
@@ -527,7 +624,7 @@ impl<'a> Context<'a, '_> {
         if self.report_functional_target(target, lambda.offset)? {
             return Ok(());
         }
-        let functional = self.functional_target(target)?;
+        let functional = self.functional_target(target, lambda.offset)?;
         let component = functional.descriptor.component;
         let ground = generics::explicit_lambda_target(self, component, &lambda.explicit_types);
         let component = ground.as_ref().unwrap_or(component);
@@ -539,10 +636,16 @@ impl<'a> Context<'a, '_> {
         {
             return Err("a lambda cannot implement a generic function descriptor".into());
         }
-        if lambda.params.len() != params.len() {
+        let wrong_arity = lambda.params.len() != params.len();
+        let wrong_types = !lambda.explicit_types.is_empty() && lambda.explicit_types != params;
+        if functional.invalid_implementation && (wrong_arity || wrong_types) {
+            self.code.op(0x01, 1);
+            return Ok(());
+        }
+        if wrong_arity {
             return Err("lambda parameter count mismatch".into());
         }
-        if !lambda.explicit_types.is_empty() && lambda.explicit_types != params {
+        if wrong_types {
             if self.diagnostics.is_some() && !self.probing_types {
                 self.case_error(
                     lambda.offset,
@@ -2076,7 +2179,11 @@ impl<'a> Context<'a, '_> {
         argument: bool,
     ) -> Result<()> {
         let key = std::ptr::from_ref(array) as usize;
-        let functional = self.functional_target(target)?;
+        let functional = self.functional_target(target, offset)?;
+        if functional.invalid_implementation {
+            self.code.op(0x01, 1);
+            return Ok(());
+        }
         let target = functional.descriptor.component;
         let (sam, params, result) = self.descriptor_signature(&functional.descriptor, target)?;
         if params.len() != 1
@@ -2540,10 +2647,17 @@ impl<'a> Context<'a, '_> {
         // javac plasserer typeannotasjonene der uttrykket starter, før mottakeren.
         let start = self.code.position();
         let key = std::ptr::from_ref(base) as usize;
-        let functional = self.functional_target(target)?;
+        let functional = self.functional_target(target, offset)?;
         let (sam, params, result) =
             self.descriptor_signature(&functional.descriptor, functional.descriptor.component)?;
         let (owner_type, qualified, super_target) = self.reference_receiver(base, name)?;
+        if functional.invalid_implementation {
+            if !qualified {
+                self.code.op(0x57, -1);
+            }
+            self.code.op(0x01, 1);
+            return Ok(());
+        }
         if let Some(name) = self.classes.bad_signature_type(&owner_type)? {
             self.case_error(
                 base.member_offset().unwrap_or(offset),

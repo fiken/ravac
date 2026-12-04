@@ -118,6 +118,15 @@ impl OverrideProblem {
                 if raw {
                     return format!("compiler.err.override.weaker.access: {relation}, {level}");
                 }
+                if key == "cant.implement" {
+                    let names = crate::diagnostics::names::SimpleNames::new(true);
+                    let owner = names.display(classes, &m.owner.name);
+                    let other = names.display(classes, &p.owner.name);
+                    let prior = symbol(classes, p.method);
+                    return format!(
+                        "{name} in {owner} cannot implement {prior} in {other}\n  attempting to assign weaker access privileges; was {level}"
+                    );
+                }
                 format!("has weaker access than {level}")
             }
             Self::Return | Self::UncheckedReturn => {

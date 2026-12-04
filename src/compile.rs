@@ -4855,13 +4855,15 @@ impl<'a, 'p> Context<'a, 'p> {
             Expr::ReferenceCast(ty, value, site, annotations) => {
                 let name = ty.class_name().ok_or("expected reference cast")?;
                 self.check_declared_type(ty, Some(TypeUseSite::At(site.cast)))?;
+                self.check_intersection_implementation(ty, site.cast)?;
                 if matches!(
                     value.as_ref(),
                     Expr::MethodReference(..) | Expr::ArrayConstructor(..) | Expr::Lambda(_)
                 ) {
                     self.checked_expr(value, ty)?;
                     if let Type::Intersection(bounds) = ty {
-                        let class = Type::Object(self.functional_target(ty)?.class);
+                        let class =
+                            Type::Object(self.functional_descriptor(ty)?.owner.name.clone());
                         if !reference_cast(self.classes, &class, ty)? {
                             if self.report_mismatch(&class, ty, Some(site.operand)) {
                                 return Ok(ty.clone());

@@ -18,6 +18,7 @@ pub(super) struct FunctionalTarget<'a, 't> {
     /// Klassen fabrikken lager: komponenten, eller eieren av funksjonsmetoden for krysninger.
     pub class: String,
     pub alternate: Option<AlternateFactory>,
+    pub invalid_implementation: bool,
 }
 
 impl FunctionalTarget<'_, '_> {
@@ -102,8 +103,9 @@ impl<'a> Context<'a, '_> {
     }
 
     pub(super) fn functional_target<'t>(
-        &self,
+        &mut self,
         target: &'t Type,
+        site: usize,
     ) -> Result<FunctionalTarget<'a, 't>> {
         let Type::Intersection(bounds) = target else {
             let descriptor = self.functional_descriptor(target)?;
@@ -111,7 +113,8 @@ impl<'a> Context<'a, '_> {
             let serializable = self
                 .classes
                 .is_subtype(&interface.name, "java/io/Serializable")?;
-            let bridges = self.functional_bridges(&[interface], descriptor.method)?;
+            let (bridges, invalid_implementation) =
+                self.implementation_bridges(&[interface], descriptor.method, target, site)?;
             let alternate = (serializable || !bridges.is_empty()).then(|| AlternateFactory {
                 serializable,
                 markers: vec![],
@@ -121,6 +124,7 @@ impl<'a> Context<'a, '_> {
                 descriptor,
                 class: interface.name.clone(),
                 alternate,
+                invalid_implementation,
             });
         };
         let interfaces = self.intersection_interfaces(bounds)?;
@@ -140,10 +144,12 @@ impl<'a> Context<'a, '_> {
             })
             .map(|name| name.into_owned())
             .collect();
-        let bridges = self.functional_bridges(&interfaces, descriptor.method)?;
+        let (bridges, invalid_implementation) =
+            self.implementation_bridges(&interfaces, descriptor.method, target, site)?;
         Ok(FunctionalTarget {
             descriptor,
             class,
+            invalid_implementation,
             alternate: Some(AlternateFactory {
                 serializable,
                 markers,
