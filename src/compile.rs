@@ -556,6 +556,22 @@ pub fn compile(
         }
     }
     let mut issues = clashes::check(class, &inherited, classes, raw)?;
+    if class.parent.as_deref() == Some("java/lang/Enum")
+        && !class.is_enum_declaration()
+        && let Some(sites) = &class.hierarchy_sites
+    {
+        if !raw {
+            let message = "only enum declarations can extend java.lang.Enum".to_owned();
+            classes
+                .plain_failure
+                .replace(Some((sites.declaration, message.clone())));
+            return Err(message);
+        }
+        issues.insert(
+            0,
+            (sites.declaration, "compiler.err.enum.no.subclassing".into()),
+        );
+    }
     for method in &class.methods {
         if let Some(span) = method.source_span
             && span.body == span.end

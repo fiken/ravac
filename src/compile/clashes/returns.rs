@@ -168,12 +168,14 @@ impl Inheritance<'_> {
                 {
                     let mut warnings = vec![];
                     let problem = override_problem(classes, receiver, m, p, &mut warnings);
+                    let class_receiver = self.class.is_some_and(|c| c.flags & INTERFACE == 0);
+                    let inherited_warning = class_receiver && problem.is_none();
                     if (problem.is_some() || !warnings.is_empty())
-                        && (!self.shares_branch(m.owner, p.owner)
-                            || m.owner.name == "java/lang/Object"
-                                && self.class.is_some_and(|c| c.flags & INTERFACE == 0))
+                        && (inherited_warning
+                            || !self.shares_branch(m.owner, p.owner)
+                            || class_receiver && m.owner.name == "java/lang/Object")
                         && !self.shadowed(m, group, false)
-                        && !self.shadowed(p, group, true)
+                        && (inherited_warning || !self.shadowed(p, group, true))
                     {
                         if let Some(site) = self.site {
                             record_warnings(classes, receiver, m, p, site, site, warnings)
