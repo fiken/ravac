@@ -942,17 +942,14 @@ impl Code {
         }
         Ok(())
     }
-    pub fn push_condition(
+    pub fn finish_condition(
         &mut self,
         jumps: Vec<usize>,
         taken: bool,
+        end: usize,
         locals: Vec<Type>,
     ) -> Result<()> {
         debug_assert_eq!(self.depth, 0);
-        self.op(if taken { 0x03 } else { 0x04 }, 1);
-        let end = self.jump(0xa7, 0);
-        self.depth = 0;
-        self.close_locals(locals.len());
         let target = self.mark(locals.clone());
         for jump in jumps {
             self.patch_jump(jump, target)?;

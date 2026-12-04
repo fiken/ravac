@@ -103,6 +103,27 @@ fn compiled_annotations(name: &str, source: &str, kinds: &[&str]) -> [Vec<String
 }
 
 #[test]
+fn pattern_annotations_end_at_the_short_circuit_branch() {
+    let [javac, ravac] = compiled_annotations(
+        "pattern-annotation-scope",
+        r#"package demo;
+            import java.lang.annotation.*;
+            @Target(ElementType.TYPE_USE) @interface A {}
+            class Main {
+                boolean test(Object o) {
+                    return o instanceof @A String s && s.isEmpty();
+                }
+                boolean nested(Object o, boolean flag) {
+                    return o instanceof @A String s && s.isEmpty() || flag;
+                }
+            }"#,
+        &["LOCAL_VARIABLE"],
+    );
+    assert_eq!(javac.len(), 2);
+    assert_eq!(javac, ravac);
+}
+
+#[test]
 fn type_annotations_on_allocations_match_javac() {
     let [javac, ravac] = compiled_annotations(
         "allocation-type-annotations",
