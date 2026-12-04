@@ -1974,12 +1974,12 @@ fn decode(bytes: &[u8], expected: &str) -> Result<(Class, Option<BadMember>)> {
     {
         class.annotations.push(a);
     }
-    if let Some(outer) = class.outer_instance().map(str::to_owned) {
-        let enclosing = Type::Object(outer);
-        for method in class.methods.iter_mut().filter(|m| m.name == "<init>") {
-            if method.params.first().is_none_or(|(_, t)| *t != enclosing) {
-                return Err("missing enclosing instance parameter".into());
-            }
+    if class.outer_instance().is_some() {
+        for method in class
+            .methods
+            .iter_mut()
+            .filter(|m| m.name == "<init>" && !m.params.is_empty())
+        {
             method.params.remove(0);
         }
     }
