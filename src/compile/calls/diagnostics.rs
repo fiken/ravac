@@ -689,7 +689,10 @@ impl<'a> Context<'a, '_> {
             if let Expr::MethodReference(base, name, site, types) = arg
                 && let Some(message) = self.erroneous_reference(base, name, types.as_deref())
             {
-                self.case_error(*site, BodyError::Invocation(message))?;
+                self.case_error(
+                    Self::reference_error_site(base, name, *site),
+                    BodyError::Invocation(message),
+                )?;
                 unknown = true;
             }
         }

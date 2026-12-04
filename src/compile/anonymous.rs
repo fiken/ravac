@@ -157,6 +157,12 @@ impl<'a> Context<'a, '_> {
             self.code.op(0x01, 1);
             return Ok(Type::Null);
         }
+        if !anon.diamond
+            && let Some(ty) = anon.generic_parent.get()
+            && self.reject_wildcard_creation(ty, args, Some(class))?
+        {
+            return Ok(Type::Null);
+        }
         let parent = self.classes.get(class.anonymous_parent())?;
         if anon.bindings.get().is_none() {
             anon.has_outer

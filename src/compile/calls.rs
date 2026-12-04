@@ -1581,7 +1581,10 @@ impl<'a> Context<'a, '_> {
                     && let Expr::MethodReference(base, name, site, types) = arg
                     && let Some(message) = self.erroneous_reference(base, name, types.as_deref())
                 {
-                    self.case_error(*site, BodyError::Invocation(message))?;
+                    self.case_error(
+                        Self::reference_error_site(base, name, *site),
+                        BodyError::Invocation(message),
+                    )?;
                     self.code.op(0x01, 1);
                     errors.record(arg, targets[0], first_error, self.diagnostic_count());
                     actual.push(targets[0].clone());

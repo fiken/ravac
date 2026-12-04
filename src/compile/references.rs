@@ -1315,9 +1315,15 @@ impl<'a> Context<'a, '_> {
         Some((methods, owner_type, qualified))
     }
 
-    /// javacs `checkConstructorRefType`: abstrakte typer og enumer kan ikke konstrueres.
+    pub(super) fn reference_error_site(base: &Expr, name: &str, site: usize) -> usize {
+        match base {
+            Expr::TypeQualifier(_, qualifier_site) if name == "<init>" => *qualifier_site,
+            _ => site,
+        }
+    }
+
     fn instantiation_error(&self, owner: &Class, owner_type: &Type) -> Option<String> {
-        if !matches!(owner_type, Type::Object(_) | Type::Parameterized(..)) {
+        if owner_type.declared_name().is_none() {
             return None;
         }
         if owner.flags & (ABSTRACT | INTERFACE) != 0 {
@@ -1328,7 +1334,9 @@ impl<'a> Context<'a, '_> {
         } else if owner.flags & ENUM != 0 {
             Some("compiler.err.enum.cant.be.instantiated".into())
         } else {
-            None
+            owner_type
+                .direct_wildcard()
+                .map(|ty| BodyError::ExactTypeRequired(ty.clone()).raw_message(self.classes))
         }
     }
 
@@ -2465,11 +2473,17 @@ impl<'a> Context<'a, '_> {
     ) -> Result<()> {
         let argument = usage == FunctionalUse::DirectArgument;
         if name == "<init>"
-            && let Expr::TypeQualifier(ty, _) = base
-            && !ty.reference()
+            && let Expr::TypeQualifier(ty, site) = base
         {
-            let message = self.primitive_reference_error(ty, name, types, &[]);
-            return self.reference_diagnostic(offset, true, message);
+            if !ty.reference() {
+                let message = self.primitive_reference_error(ty, name, types, &[]);
+                return self.reference_diagnostic(offset, true, message);
+            }
+            if ty.direct_wildcard().is_some()
+                && let Some(message) = self.instantiation_error(self.reference_class(ty)?, ty)
+            {
+                return self.reference_diagnostic(*site, true, message);
+            }
         }
         if !argument && self.report_functional_target(target, offset)? {
             return Ok(());
