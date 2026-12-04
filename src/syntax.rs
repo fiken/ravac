@@ -1006,6 +1006,7 @@ pub enum LambdaBody {
 }
 
 pub struct Lambda {
+    pub offset: usize,
     pub statement_error: Option<usize>,
     pub body_offset: usize,
     pub parameter_annotations: Vec<Vec<Annotation>>,
@@ -1120,7 +1121,7 @@ pub enum Expr {
     Index(Box<Expr>, Box<Expr>),
     MemberNew(Box<Expr>, String, usize, Option<Vec<Type>>, InvocationArgs),
     MethodReference(Box<Expr>, String, usize),
-    ArrayConstructor(Type),
+    ArrayConstructor(Type, usize),
     Conditional(Box<Expr>, Box<Expr>, Box<Expr>, [usize; 3]),
     InstanceOf(
         Box<Expr>,
@@ -1954,6 +1955,7 @@ impl<'a> Parser<'a> {
         None
     }
     fn type_expression(&mut self) -> Result<Option<Expr>> {
+        let start = self.words[self.pos].0;
         let name_end = self.end_of_name();
         if self.after_type_arguments(name_end) == Some("::") {
             return Ok(Some(Expr::TypeQualifier(self.ty()?)));
@@ -1989,7 +1991,7 @@ impl<'a> Parser<'a> {
         }
         self.pos += 2;
         Ok(Some(if array_constructor {
-            Expr::ArrayConstructor(ty)
+            Expr::ArrayConstructor(ty, start)
         } else {
             Expr::ClassLiteral(ty)
         }))
@@ -3866,6 +3868,7 @@ impl<'a> Parser<'a> {
     }
 
     fn lambda(&mut self) -> Result<Expr> {
+        let offset = self.words[self.pos].0;
         let mut params = vec![];
         let mut explicit_types = vec![];
         let mut parameter_annotations = vec![];
@@ -3914,6 +3917,7 @@ impl<'a> Parser<'a> {
         };
         let (names, local_constructors) = self.lambda_names.pop().unwrap();
         Ok(Expr::Lambda(Lambda {
+            offset,
             statement_error,
             body_offset,
             parameter_annotations,

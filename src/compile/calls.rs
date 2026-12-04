@@ -1,9 +1,11 @@
+mod diagnostics;
 use super::*;
 
 #[derive(Clone)]
 pub(super) struct Candidate<'a> {
     method: &'a Method,
     raw_receiver: bool,
+    imported: bool,
     pub(super) fixed_parameters: bool,
     pub(super) inferred_exceptions: Option<Vec<String>>,
     pub(super) access_from: &'a Class,
@@ -329,7 +331,11 @@ impl<'a> std::ops::Deref for Candidate<'a> {
 }
 
 impl<'a> Context<'a, '_> {
-    pub(super) fn imported_methods(&self, name: &str, arity: usize) -> Result<Vec<Candidate<'a>>> {
+    pub(super) fn imported_methods(
+        &self,
+        name: &str,
+        arity: Option<usize>,
+    ) -> Result<Vec<Candidate<'a>>> {
         let package = self.class.name.rsplit_once('/').map_or("", |p| p.0);
         for owners in self.class.imports.static_sources(name) {
             let mut methods: Vec<Candidate<'a>> = vec![];
@@ -344,12 +350,13 @@ impl<'a> Context<'a, '_> {
                         .iter()
                         .any(|m| m.name == name && statically_importable(m.flags, &c.name, package))
                 });
-                for m in self.lookup_candidates(owner, None, name, arity)? {
+                for mut m in self.lookup_class_methods_from(None, owner, None, name, arity)? {
                     if statically_importable(m.flags, &m.owner.name, package)
                         && !methods
                             .iter()
                             .any(|other| std::ptr::eq(other.method, m.method))
                     {
+                        m.imported = true;
                         methods.push(m);
                     }
                 }
@@ -369,6 +376,9 @@ impl<'a> Context<'a, '_> {
         arity: usize,
     ) -> Result<Vec<Candidate<'a>>> {
         let mut methods = self.lookup_candidates(owner, receiver, name, arity)?;
+        if methods.is_empty() && self.diagnostics.is_some() {
+            methods = self.lookup_class_methods_from(None, owner, receiver, name, None)?;
+        }
         if methods.is_empty() {
             return Err(format!(
                 "no method '{}.{name}' with {arity} supported parameters",
@@ -494,6 +504,7 @@ impl<'a> Context<'a, '_> {
                     }
                     let mut candidate = Candidate {
                         raw_receiver: false,
+                        imported: false,
                         boxed_target: None,
                         inference_target: None,
                         inferred_exceptions: generics::receiver_throws(
@@ -682,7 +693,7 @@ impl<'a> Context<'a, '_> {
                     let ty = generics::instance_type(self.classes, owner)?;
                     self.lookup_candidates(owner, Some(&ty), name, args.len())?
                 }
-                None => self.imported_methods(name, args.len())?,
+                None => self.imported_methods(name, Some(args.len()))?,
             },
         };
         self.prune_overloads(&mut methods, args);
@@ -708,7 +719,7 @@ impl<'a> Context<'a, '_> {
             Expr::Conditional(_, a, b, _) => {
                 self.needs_overload_target(a) || self.needs_overload_target(b)
             }
-            Expr::Lambda(_) | Expr::MethodReference(..) | Expr::ArrayConstructor(_) => true,
+            Expr::Lambda(_) | Expr::MethodReference(..) | Expr::ArrayConstructor(..) => true,
             Expr::New(_, _, diamond, _) => *diamond,
             _ => false,
         }
@@ -782,7 +793,7 @@ impl<'a> Context<'a, '_> {
             let mut candidate = method.clone();
             let mut pool = Pool::default();
             let mut probe = self.type_probe(&mut pool);
-            if let Ok(call) = probe.select(
+            if let Ok(Some(call)) = probe.select(
                 owner,
                 receiver,
                 std::slice::from_mut(&mut candidate),
@@ -839,16 +850,15 @@ impl<'a> Context<'a, '_> {
         }
     }
 
-    pub(super) fn select<'m>(
+    pub(super) fn argument_code(
         &mut self,
         owner: &'a Class,
         receiver_type: Option<&Type>,
-        methods: &'m mut [Candidate<'a>],
+        methods: &mut [Candidate<'a>],
         args: &[Expr],
         context: CallContext,
         offset: Option<usize>,
-    ) -> Result<SelectedCall<'m, 'a>> {
-        let outer = std::mem::take(&mut self.code);
+    ) -> Result<(Vec<Type>, Vec<Code>)> {
         let mut actual = vec![];
         let mut code = vec![];
         let capture = methods.iter().any(|m| {
@@ -861,7 +871,7 @@ impl<'a> Context<'a, '_> {
         for (index, arg) in args.iter().enumerate() {
             let ty = if matches!(
                 arg,
-                Expr::MethodReference(..) | Expr::ArrayConstructor(_) | Expr::Lambda(_)
+                Expr::MethodReference(..) | Expr::ArrayConstructor(..) | Expr::Lambda(_)
             ) {
                 for method in methods.iter_mut() {
                     let param_index = index.min(method.params.len().saturating_sub(1));
@@ -1139,7 +1149,7 @@ impl<'a> Context<'a, '_> {
                         .any(|m| m.params.get(index).is_some_and(|t| t.captures_from(arg))))
                     && !matches!(
                         arg,
-                        Expr::Lambda(_) | Expr::MethodReference(..) | Expr::ArrayConstructor(_)
+                        Expr::Lambda(_) | Expr::MethodReference(..) | Expr::ArrayConstructor(..)
                     )
                 {
                     generics::capture_conversion(self.classes, ty, arg)
@@ -1149,7 +1159,30 @@ impl<'a> Context<'a, '_> {
             );
             code.push(std::mem::take(&mut self.code));
         }
+        Ok((actual, code))
+    }
+
+    pub(super) fn select<'m>(
+        &mut self,
+        owner: &'a Class,
+        receiver_type: Option<&Type>,
+        methods: &'m mut [Candidate<'a>],
+        args: &[Expr],
+        context: CallContext,
+        offset: Option<usize>,
+    ) -> Result<Option<SelectedCall<'m, 'a>>> {
+        let outer = std::mem::take(&mut self.code);
+        let evaluated = self.argument_code(owner, receiver_type, methods, args, context, offset);
         self.code = outer;
+        let (actual, code) = match evaluated {
+            Ok(values) => values,
+            Err(error) => {
+                if self.report_inapplicable(owner, receiver_type, methods, args, None, offset)? {
+                    return Ok(None);
+                }
+                return Err(error);
+            }
+        };
         for method in methods.iter_mut() {
             if method.name == "<init>"
                 && generics::needs_diamond(owner, receiver_type)
@@ -1236,13 +1269,16 @@ impl<'a> Context<'a, '_> {
                     }
                 }
             }
-            return Ok(SelectedCall {
+            return Ok(Some(SelectedCall {
                 method: selected,
                 unchecked_inference,
                 actual,
                 code,
                 expand,
-            });
+            }));
+        }
+        if self.report_inapplicable(owner, receiver_type, methods, args, Some(&actual), offset)? {
+            return Ok(None);
         }
         if methods.len() == 1 {
             for (expected, got) in methods[0].params.iter().zip(&actual) {

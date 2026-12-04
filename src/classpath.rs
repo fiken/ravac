@@ -505,6 +505,7 @@ pub struct LocalParents {
 }
 
 pub struct Classes<'a> {
+    pub diagnostic_sources: HashMap<&'a str, &'a crate::syntax::unicode::Translated>,
     pub recover_missing: bool,
     pub reported_pattern_features: std::cell::Cell<u8>,
     pub local_groups: HashMap<&'a str, Vec<&'a Class>>,
@@ -536,6 +537,7 @@ impl<'a> Classes<'a> {
     pub fn new(libraries: &'a Libraries) -> Self {
         Self {
             libraries,
+            diagnostic_sources: Default::default(),
             recover_missing: false,
             reported_pattern_features: Default::default(),
             plain_flow: Default::default(),

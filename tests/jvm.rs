@@ -12848,3 +12848,52 @@ fn named_local_class_captures_follow_the_declaration() {
     );
     assert_eq!(output, b"10\n7\n");
 }
+
+#[test]
+fn invalid_invocations_report_each_call_and_publish_no_classes() {
+    let workspace = Workspace::new("invalid-invocations");
+    let source = workspace.0.join("Calls.java");
+    fs::write(
+        &source,
+        r#"import java.util.function.Supplier;
+class Calls {
+    Calls(String s) {}
+    void accept(Supplier<String> s) {}
+    void count(int i) {}
+    void count(double d, int j) {}
+    int value(String s) { return 1; }
+    void test(Calls receiver) {
+        count();
+        receiver.count(true);
+        new Calls(1) {};
+        accept((x) -> "");
+        accept(this::testVoid);
+        value(true ? 1 : 2);
+        receiver.missing(2L);
+        testVoid();
+    }
+    void testVoid() {}
+}"#,
+    )
+    .unwrap();
+    let mut results = Vec::new();
+    for (mut compiler, name) in [
+        (jdk("javac"), "javac"),
+        (Command::new(env!("CARGO_BIN_EXE_ravac")), "ravac"),
+    ] {
+        let out = workspace.0.join(name);
+        fs::create_dir(&out).unwrap();
+        let run = compiler
+            .current_dir(&workspace.0)
+            .args(["--release", "21", "-XDrawDiagnostics", "-d"])
+            .arg(&out)
+            .arg(&source)
+            .output()
+            .unwrap();
+        assert_eq!(run.status.code(), Some(1));
+        assert!(fs::read_dir(out).unwrap().next().is_none());
+        results.push(String::from_utf8(run.stderr).unwrap());
+    }
+    assert!(results[0].ends_with("7 errors\n"));
+    assert_eq!(results[0], results[1]);
+}

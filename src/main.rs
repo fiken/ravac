@@ -693,6 +693,14 @@ fn compile_sources(
     let parser_issues = diagnostics.len();
     let mut report = |file, offset, msg| diagnostics.push(located(file, offset, msg));
     let mut classes = libraries.bind(&units)?;
+    if draw_diagnostics {
+        classes.diagnostic_sources.extend(
+            units
+                .iter()
+                .zip(&origins)
+                .map(|(c, &file)| (c.name.as_str(), &texts[file])),
+        );
+    }
     let mut header_errors = Vec::new();
     if !missing_types {
         for (file, checks) in source_checks.iter().enumerate() {

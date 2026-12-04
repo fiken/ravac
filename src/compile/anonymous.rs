@@ -131,10 +131,15 @@ impl<'a> Context<'a, '_> {
                 .filter(|t| matches!(t, Type::Parameterized(..)))
                 .or_else(|| anon.generic_parent.get())
                 .or(anon.diamond.then_some(&Type::Wildcard));
-            let mut candidates = Context::new(class, self.classes, self.method, self.pool)
-                .candidates(parent, receiver, "<init>", args.values.len())?;
-            let (method, actual) =
-                self.allocation_arguments(binary, parent, receiver, &mut candidates, args, None)?;
+            let mut lookup = Context::new(class, self.classes, self.method, self.pool);
+            lookup.diagnostics = self.diagnostics.as_deref_mut();
+            let mut candidates =
+                lookup.candidates(parent, receiver, "<init>", args.values.len())?;
+            let Some((method, actual)) =
+                self.allocation_arguments(binary, parent, receiver, &mut candidates, args, None)?
+            else {
+                return Ok(Type::Object(binary.into()));
+            };
             for c in parent.local_captures() {
                 self.load_capture_argument(parent, c)?;
             }

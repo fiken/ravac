@@ -27,6 +27,12 @@ fn lambda_method(name: String, is_static: bool, ret: Type, sam: &Method) -> Meth
     }
 }
 
+pub(super) enum AbstractMethods<'a> {
+    None,
+    One(&'a Class, &'a Method),
+    Multiple,
+}
+
 impl<'a> Context<'a, '_> {
     pub(super) fn functional_method(
         &self,
@@ -35,6 +41,16 @@ impl<'a> Context<'a, '_> {
         if interface.flags & INTERFACE == 0 {
             return Err(format!("{} is not a functional interface", interface.name));
         }
+        match self.abstract_methods(interface)? {
+            AbstractMethods::One(owner, method) => Ok((owner, method)),
+            AbstractMethods::None => Err(format!("{} has no abstract method", interface.name)),
+            AbstractMethods::Multiple => {
+                Err(format!("{} has multiple abstract methods", interface.name))
+            }
+        }
+    }
+
+    pub(super) fn abstract_methods(&self, interface: &'a Class) -> Result<AbstractMethods<'a>> {
         let parents = hierarchy::interfaces(interface, &[], self.classes)?;
         let mut seen = HashSet::new();
         let mut found = None;
@@ -55,11 +71,13 @@ impl<'a> Context<'a, '_> {
                     continue;
                 }
                 if found.replace((owner, method)).is_some() {
-                    return Err(format!("{} has multiple abstract methods", interface.name));
+                    return Ok(AbstractMethods::Multiple);
                 }
             }
         }
-        found.ok_or_else(|| format!("{} has no abstract method", interface.name))
+        Ok(found.map_or(AbstractMethods::None, |(owner, method)| {
+            AbstractMethods::One(owner, method)
+        }))
     }
 
     pub(super) fn ground_target(target: &Type) -> Type {
@@ -622,7 +640,7 @@ impl<'a> Context<'a, '_> {
                     .collect();
                 return generics::callback_return_type(self.classes, bounds);
             }
-            Expr::ArrayConstructor(array)
+            Expr::ArrayConstructor(array, _)
                 if params.len() == 1 && self.convertible(&params[0], &Type::Int, true).ok()? =>
             {
                 array.clone()
@@ -942,6 +960,51 @@ impl<'a> Context<'a, '_> {
             Ok((self.expr(base)?, false, None))
         }
     }
+    fn infer_reference_result(
+        &self,
+        method: &mut calls::Candidate<'_>,
+        owner_type: &Type,
+        actual: &[Type],
+        result: &Type,
+    ) {
+        if !method.fixed_parameters
+            && method.name != "<init>"
+            && let Some(call) = generics::from_arguments(
+                self.classes,
+                method.owner,
+                Some(owner_type),
+                method,
+                actual,
+                CallContext::ReferenceResult(result),
+            )
+        {
+            method.result = call.result;
+            method.inferred_exceptions = call
+                .exceptions
+                .or_else(|| method.inferred_exceptions.take());
+        }
+    }
+
+    pub(super) fn reference_return_type(
+        &self,
+        base: &Expr,
+        name: &str,
+        params: &[Type],
+        result: &Type,
+    ) -> Option<Type> {
+        let mut pool = Pool::default();
+        let mut probe = self.type_probe(&mut pool);
+        let (owner, qualified, super_target) = probe
+            .reference_receiver(base, (name == "<init>").then_some(result))
+            .ok()?;
+        let (mut method, _) = self
+            .referenced_method(base, &owner, name, params, qualified, super_target)
+            .ok()?;
+        let unbound = qualified && method.flags & STATIC == 0 && name != "<init>";
+        self.infer_reference_result(&mut method, &owner, &params[usize::from(unbound)..], result);
+        Some(method.result)
+    }
+
     pub(super) fn method_reference(
         &mut self,
         base: &Expr,
@@ -987,20 +1050,7 @@ impl<'a> Context<'a, '_> {
             }
         }
         let actual = &params[usize::from(unbound)..];
-        if !method.fixed_parameters
-            && name != "<init>"
-            && let Some(call) = generics::from_arguments(
-                self.classes,
-                method.owner,
-                Some(&owner_type),
-                &method,
-                actual,
-                CallContext::ReferenceResult(&result),
-            )
-        {
-            method.result = call.result;
-            method.inferred_exceptions = call.exceptions.or(method.inferred_exceptions);
-        }
+        self.infer_reference_result(&mut method, &owner_type, actual, &result);
         if result != Type::Void && !self.convertible(&method.result, &result, true)? {
             return Err(format!(
                 "incompatible return type for method reference {name}"

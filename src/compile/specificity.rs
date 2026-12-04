@@ -86,7 +86,7 @@ impl Context<'_, '_> {
                 Some(t) => Some(t),
                 None => return false,
             },
-            Expr::ArrayConstructor(t) => Some(t.clone()),
+            Expr::ArrayConstructor(t, _) => Some(t.clone()),
             _ => return false,
         };
         let (Some(a), Some(b)) = (left.class_name(), right.class_name()) else {
@@ -145,7 +145,9 @@ impl Context<'_, '_> {
                     || returns.iter().all(|e| {
                         matches!(
                             e,
-                            Expr::Lambda(_) | Expr::ArrayConstructor(_) | Expr::MethodReference(..)
+                            Expr::Lambda(_)
+                                | Expr::ArrayConstructor(..)
+                                | Expr::MethodReference(..)
                         )
                     }))
             {

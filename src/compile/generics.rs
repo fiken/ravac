@@ -822,7 +822,7 @@ fn infer_constructor_callbacks<'a>(
     let functional = |arg: &Expr| {
         matches!(
             arg,
-            Expr::Lambda(_) | Expr::MethodReference(..) | Expr::ArrayConstructor(_)
+            Expr::Lambda(_) | Expr::MethodReference(..) | Expr::ArrayConstructor(..)
         )
     };
     if !args.iter().any(functional) {
@@ -1105,7 +1105,7 @@ pub(super) fn argument_context(
         && prefix.len() >= fixed
         && matches!(
             arg,
-            Expr::Lambda(_) | Expr::MethodReference(..) | Expr::ArrayConstructor(_)
+            Expr::Lambda(_) | Expr::MethodReference(..) | Expr::ArrayConstructor(..)
         );
     let fixed_prefix = if expanded { &prefix[..fixed] } else { prefix };
     for input in fixed_prefix.get(hidden_parameters(method.owner, method)..)? {
@@ -1121,7 +1121,7 @@ pub(super) fn argument_context(
         for argument in &args[1..] {
             if !matches!(
                 argument,
-                Expr::Lambda(_) | Expr::MethodReference(..) | Expr::ArrayConstructor(_)
+                Expr::Lambda(_) | Expr::MethodReference(..) | Expr::ArrayConstructor(..)
             ) && let Ok(input) = ctx.type_probe(&mut Pool::default()).expr(argument)
             {
                 bind_argument(ctx.classes, &mut &*inputs, &input, &mut vars);
@@ -1567,7 +1567,7 @@ pub(super) fn from_target(
     infer_from_bounds(classes, &parameters, &mut vars);
     if parameters.iter().any(|(name, _)| !vars.contains_key(name)) {
         let needs_target = |arg: &Expr| match arg {
-            Expr::Lambda(_) | Expr::MethodReference(..) | Expr::ArrayConstructor(_) => true,
+            Expr::Lambda(_) | Expr::MethodReference(..) | Expr::ArrayConstructor(..) => true,
             Expr::Anonymous(name, _) => classes
                 .get(name)
                 .is_ok_and(|c| c.anonymous.as_ref().is_some_and(|a| a.diamond)),

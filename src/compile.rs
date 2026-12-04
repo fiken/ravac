@@ -781,6 +781,7 @@ struct Context<'a, 'p> {
     initializing_field: Option<&'a Field>,
     in_initializer_block: bool,
     before_super: bool,
+    failed_call_site: Option<usize>,
     resources: Vec<resources::Cleanup>,
     loops: Vec<JumpTarget>,
     yields: Vec<switches::YieldTarget>,
@@ -828,6 +829,7 @@ impl<'a, 'p> Context<'a, 'p> {
             initializing_field: None,
             in_initializer_block: false,
             before_super: false,
+            failed_call_site: None,
             resources: vec![],
             loops: vec![],
             yields: vec![],
@@ -1072,14 +1074,17 @@ impl<'a, 'p> Context<'a, 'p> {
                         let saved;
                         let mut source_types = Vec::new();
                         let args = if args.iter().any(Expr::branches) {
-                            let params = self.branch_parameter_types(
+                            let Some(params) = self.branch_parameters(
                                 owner,
                                 Some(&receiver),
                                 &mut candidates,
                                 args,
                                 constructor_site,
                                 last_arg,
-                            )?;
+                            )?
+                            else {
+                                return Ok(None);
+                            };
                             saved = self.save_call_arguments(args, &params, &mut source_types)?;
                             saved.as_slice()
                         } else {
@@ -1091,14 +1096,17 @@ impl<'a, 'p> Context<'a, 'p> {
                         } else if let Some(outer) = owner.outer_instance() {
                             self.load_enclosing_instance(outer)?;
                         }
-                        let call = self.select(
+                        let Some(call) = self.select(
                             owner,
                             Some(&receiver),
                             &mut candidates,
                             args,
                             CallContext::Infer,
-                            constructor_site,
-                        )?;
+                            constructor_site.or(access_site),
+                        )?
+                        else {
+                            return Ok(None);
+                        };
                         let method = call.method;
                         call.check_varargs_access(&mut self, access_site, None, &source_types)?;
                         let offset = constructor_site
@@ -1335,7 +1343,9 @@ impl<'a, 'p> Context<'a, 'p> {
                 ConditionalContext::Assignment(ty),
             ),
             Expr::Lambda(lambda) => self.lambda(lambda, ty).map(|_| ty.clone()),
-            Expr::ArrayConstructor(array) => self.array_constructor(array, ty).map(|_| ty.clone()),
+            Expr::ArrayConstructor(array, _) => {
+                self.array_constructor(array, ty).map(|_| ty.clone())
+            }
             Expr::MethodReference(base, name, offset) => self
                 .method_reference(base, name, ty, *offset)
                 .map(|_| ty.clone()),
@@ -1789,6 +1799,35 @@ impl<'a, 'p> Context<'a, 'p> {
     fn call(&mut self, receiver: Option<&Expr>, name: &str, args: &[Expr]) -> Result<Type> {
         self.target_call(receiver, name, args, None, None, CallContext::Infer)
     }
+    fn branch_parameters(
+        &mut self,
+        owner: &'a Class,
+        receiver_type: Option<&Type>,
+        candidates: &mut [calls::Candidate<'a>],
+        args: &[Expr],
+        offset: Option<usize>,
+        last: Option<usize>,
+    ) -> Result<Option<Vec<Type>>> {
+        let result =
+            self.branch_parameter_types(owner, receiver_type, candidates, args, offset, last);
+        if self.diagnostics.is_some() && !self.probing_types {
+            let fails = result.as_ref().map_or(true, |params| {
+                params.len() < args.len()
+                    || args.iter().zip(params).any(|(expr, ty)| {
+                        self.type_probe(&mut Pool::default())
+                            .checked_expr(expr, ty)
+                            .is_err()
+                    })
+            });
+            if fails
+                && self.report_inapplicable(owner, receiver_type, candidates, args, None, offset)?
+            {
+                return Ok(None);
+            }
+        }
+        result.map(Some)
+    }
+
     fn branch_parameter_types(
         &mut self,
         owner: &'a Class,
@@ -1799,7 +1838,8 @@ impl<'a, 'p> Context<'a, 'p> {
         last: Option<usize>,
     ) -> Result<Vec<Type>> {
         if candidates.iter().all(|m| {
-            m.flags & VARARGS == 0
+            m.params.len() == args.len()
+                && m.flags & VARARGS == 0
                 && m.params == candidates[0].params
                 && m.boxed_target.is_none()
                 && (m.fixed_parameters
@@ -1816,14 +1856,16 @@ impl<'a, 'p> Context<'a, 'p> {
         if self.diagnostics.is_some() {
             probe.diagnostics = Some(&mut diagnostics);
         }
-        let call = probe.select(
-            owner,
-            receiver_type,
-            candidates,
-            args,
-            CallContext::Infer,
-            offset,
-        )?;
+        let call = probe
+            .select(
+                owner,
+                receiver_type,
+                candidates,
+                args,
+                CallContext::Infer,
+                offset,
+            )?
+            .ok_or("inapplicable invocation")?;
         if self.pool.emitting
             && let Some(last) = last
             && !matches!(args.last(), Some(Expr::Conditional(..) | Expr::Switch(_)))
@@ -1844,6 +1886,9 @@ impl<'a, 'p> Context<'a, 'p> {
         parameter_types: &[Type],
         source_types: &mut Vec<Type>,
     ) -> Result<Vec<Expr>> {
+        if parameter_types.len() < args.len() {
+            return Err("inconsistent invocation arity".into());
+        }
         let mut names = vec![];
         for (arg, ty) in args.iter().zip(parameter_types) {
             let actual = self.target_expr(arg, ty)?;
@@ -1879,6 +1924,29 @@ impl<'a, 'p> Context<'a, 'p> {
         }
     }
 
+    fn failed_call_value(
+        &mut self,
+        context: CallContext,
+        fallback: &Type,
+        site: Option<CallSite>,
+        has_instance: Option<bool>,
+    ) -> Type {
+        self.failed_call_site = site.map(|s| s.selector);
+        if has_instance == Some(true) {
+            self.code.op(0x57, -1);
+        }
+        let result = match context {
+            CallContext::Target(ty)
+            | CallContext::ReferenceResult(ty)
+            | CallContext::Cast(ty, _) => ty.clone(),
+            CallContext::Discard => Type::Void,
+            _ => fallback.clone(),
+        };
+        if result != Type::Void {
+            self.code.default_value(&result);
+        }
+        result
+    }
     fn target_call(
         &mut self,
         receiver: Option<&Expr>,
@@ -1950,11 +2018,11 @@ impl<'a, 'p> Context<'a, 'p> {
                     receiver_type = Some(generics::instance_type(self.classes, scope)?);
                     (scope, None)
                 } else {
-                    let methods = self.imported_methods(name, args.len())?;
-                    let owner = methods
-                        .first()
-                        .ok_or_else(|| format!("no applicable static import for {name}"))?
-                        .qualifier;
+                    let mut methods = self.imported_methods(name, Some(args.len()))?;
+                    if methods.is_empty() && self.diagnostics.is_some() {
+                        methods = self.imported_methods(name, None)?;
+                    }
+                    let owner = methods.first().map_or(self.class, |m| m.qualifier);
                     imported = Some(methods);
                     (owner, Some(false))
                 }
@@ -1962,6 +2030,15 @@ impl<'a, 'p> Context<'a, 'p> {
             Some(base) if let Some(owner) = self.class_qualifier(base)? => (owner, Some(false)),
             Some(expr) => {
                 let ty = self.invocation_expr(expr, CallContext::Standalone)?;
+                if let Expr::Call(_, _, _, _, Some(inner)) = expr
+                    && self.failed_call_site == Some(inner.selector)
+                {
+                    if ty.width() > 0 {
+                        self.code
+                            .op(if ty.width() == 2 { 0x58 } else { 0x57 }, -ty.width());
+                    }
+                    return Ok(self.failed_call_value(context, &Type::Null, site, None));
+                }
                 let ty = generics::capture_conversion(self.classes, ty, expr);
                 let owner = if matches!(ty, Type::Array(_)) {
                     if name == "clone" && args.is_empty() {
@@ -1997,15 +2074,50 @@ impl<'a, 'p> Context<'a, 'p> {
         let mut candidates = match imported {
             Some(methods) => methods,
             None if let Some(target) = super_target => {
-                let methods =
+                let mut methods =
                     self.lookup_super_methods(target, receiver_type.as_ref(), name, args.len())?;
-                if methods.is_empty() {
-                    return Err(format!("no accessible superclass method {name}"));
+                if methods.is_empty() && self.diagnostics.is_some() {
+                    methods = self.lookup_class_methods_from(
+                        Some(target.host),
+                        owner,
+                        receiver_type.as_ref(),
+                        name,
+                        None,
+                    )?;
                 }
+
                 methods
             }
-            None => self.candidates(owner, receiver_type.as_ref(), name, args.len())?,
+            None => {
+                let methods =
+                    self.lookup_candidates(owner, receiver_type.as_ref(), name, args.len())?;
+                if methods.is_empty() && self.diagnostics.is_some() {
+                    self.lookup_class_methods_from(None, owner, receiver_type.as_ref(), name, None)?
+                } else {
+                    methods
+                }
+            }
         };
+        if candidates.is_empty() {
+            if let Some(site) = site
+                && self.diagnostics.is_some()
+                && self.missing_call(
+                    (owner, receiver_type.as_ref()),
+                    receiver,
+                    name,
+                    args,
+                    types,
+                    site,
+                )?
+            {
+                return Ok(self.failed_call_value(context, &Type::Null, Some(site), has_instance));
+            }
+            return Err(format!(
+                "no method '{}.{name}' with {} supported parameters",
+                owner.name,
+                args.len()
+            ));
+        }
         if has_instance == Some(true)
             && matches!(
                 owner.name.as_str(),
@@ -2043,7 +2155,7 @@ impl<'a, 'p> Context<'a, 'p> {
             }
         } else {
             if let [
-                arg @ (Expr::MethodReference(..) | Expr::ArrayConstructor(_) | Expr::Lambda(_)),
+                arg @ (Expr::MethodReference(..) | Expr::ArrayConstructor(..) | Expr::Lambda(_)),
             ] = args
             {
                 for candidate in candidates.iter_mut().filter(|m| !m.fixed_parameters) {
@@ -2080,14 +2192,22 @@ impl<'a, 'p> Context<'a, 'p> {
         let saved;
         let mut source_types = Vec::new();
         let args = if args.iter().any(Expr::branches) {
-            let parameter_types = self.branch_parameter_types(
+            let Some(parameter_types) = self.branch_parameters(
                 owner,
                 receiver_type.as_ref(),
                 &mut candidates,
                 args,
                 site.map(|s| s.selector),
                 site.map(|s| s.last),
-            )?;
+            )?
+            else {
+                return Ok(self.failed_call_value(
+                    context,
+                    &candidates[0].result,
+                    site,
+                    has_instance,
+                ));
+            };
             let receiver = if has_instance == Some(true) {
                 let ty = super_target
                     .map(|target| Type::Object(target.host.name.clone()))
@@ -2107,14 +2227,18 @@ impl<'a, 'p> Context<'a, 'p> {
         } else {
             args
         };
-        let call = self.select(
+        let Some(call) = self.select(
             owner,
             receiver_type.as_ref(),
             &mut candidates,
             args,
             context,
             site.map(|s| s.selector),
-        )?;
+        )?
+        else {
+            self.truncate_locals(scope);
+            return Ok(self.failed_call_value(context, &candidates[0].result, site, has_instance));
+        };
         if call.check_varargs_access(self, site.map(|s| s.arguments), None, &source_types)?
             && self.pool.emitting
             && let Some(offset) = site.map(|s| s.arguments)
@@ -2230,7 +2354,7 @@ impl<'a, 'p> Context<'a, 'p> {
         candidates: &'m mut [calls::Candidate<'a>],
         allocation_args: &InvocationArgs,
         outer_slot: Option<usize>,
-    ) -> Result<(&'m calls::Candidate<'a>, Vec<Type>)> {
+    ) -> Result<Option<(&'m calls::Candidate<'a>, Vec<Type>)>> {
         let args = allocation_args.values.as_slice();
         let scope = self.locals.len();
         let allocation = self.code.position();
@@ -2238,14 +2362,19 @@ impl<'a, 'p> Context<'a, 'p> {
         let saved;
         let mut source_types = Vec::new();
         let args = if args.iter().any(Expr::branches) {
-            let params = self.branch_parameter_types(
+            let Some(params) = self.branch_parameters(
                 owner,
                 receiver,
                 candidates,
                 args,
                 Some(allocation_args.offset),
                 Some(allocation_args.last),
-            )?;
+            )?
+            else {
+                self.code.op(0x57, -1);
+                self.code.op(0x01, 1);
+                return Ok(None);
+            };
             let ty = Type::Object(binary.into());
             let slot = self.declare(&format!("<new:{scope}>"), &ty)?;
             self.code.store(slot, &ty)?;
@@ -2262,14 +2391,23 @@ impl<'a, 'p> Context<'a, 'p> {
         } else if let Some(outer) = owner.outer_instance() {
             self.load_enclosing_instance(outer)?;
         }
-        let call = self.select(
+        let Some(call) = self.select(
             owner,
             receiver,
             candidates,
             args,
             CallContext::Infer,
             Some(allocation_args.offset),
-        )?;
+        )?
+        else {
+            self.truncate_locals(scope);
+            if outer_slot.is_some() || owner.outer_instance().is_some() {
+                self.code.op(0x57, -1);
+            }
+            self.code.op(0x58, -2);
+            self.code.op(0x01, 1);
+            return Ok(None);
+        };
         let method = call.method;
         if self.pool.emitting {
             crate::lint::deprecation::method(
@@ -2292,7 +2430,7 @@ impl<'a, 'p> Context<'a, 'p> {
             Some(allocation_args.last),
         )?;
         self.truncate_locals(scope);
-        Ok((method, actual))
+        Ok(Some((method, actual)))
     }
 
     fn check_not_null(&mut self) {
@@ -2497,14 +2635,17 @@ impl<'a, 'p> Context<'a, 'p> {
             None => None,
         };
         let mut candidates = self.candidates(owner, receiver, "<init>", args.values.len())?;
-        let (method, actual) = self.allocation_arguments(
+        let Some((method, actual)) = self.allocation_arguments(
             &owner.name,
             owner,
             receiver,
             &mut candidates,
             args,
             outer_slot,
-        )?;
+        )?
+        else {
+            return Ok(Type::Object(name.into()));
+        };
         let (desc, slots) = self.constructor_call(owner, method)?;
         let index = self.pool.method(&owner.name, "<init>", &desc);
         self.code.indexed(0xb7, index, -slots - 1);
@@ -2692,7 +2833,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.check_declared_type(ty, Some(TypeUseSite::At(site.cast)))?;
                 if matches!(
                     value.as_ref(),
-                    Expr::MethodReference(..) | Expr::ArrayConstructor(_) | Expr::Lambda(_)
+                    Expr::MethodReference(..) | Expr::ArrayConstructor(..) | Expr::Lambda(_)
                 ) {
                     self.checked_expr(value, ty)?;
                     self.instruction_annotations(annotations)?;
@@ -2809,7 +2950,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 *offset,
                 CallContext::Infer,
             ),
-            Expr::Lambda(_) | Expr::MethodReference(..) | Expr::ArrayConstructor(_) => {
+            Expr::Lambda(_) | Expr::MethodReference(..) | Expr::ArrayConstructor(..) => {
                 Err("method reference requires a target interface".into())
             }
             Expr::Conditional(c, y, n, offsets) => {

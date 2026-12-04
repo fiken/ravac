@@ -521,7 +521,32 @@ pub fn method_symbol(classes: &Classes<'_>, method: &crate::syntax::Method, name
                 method.params.iter().map(|(_, t)| t.clone()).collect(),
             )
         });
-    let mut params = print_types(classes, &params);
+    format_method_symbol(classes, method, name, &prefix, &params)
+}
+
+pub fn instantiated_method_symbol(
+    classes: &Classes<'_>,
+    method: &crate::syntax::Method,
+    name: &str,
+    params: &[Type],
+) -> String {
+    let prefix = method
+        .binary_signature
+        .as_deref()
+        .and_then(crate::signature::warning_parameters)
+        .map(|(prefix, _)| prefix)
+        .unwrap_or_default();
+    format_method_symbol(classes, method, name, &prefix, params)
+}
+
+fn format_method_symbol(
+    classes: &Classes<'_>,
+    method: &crate::syntax::Method,
+    name: &str,
+    prefix: &str,
+    params: &[Type],
+) -> String {
+    let mut params = print_types(classes, params);
     if method.flags & crate::syntax::VARARGS != 0 && params.ends_with("[]") {
         params.truncate(params.len() - 2);
         params.push_str("...");
