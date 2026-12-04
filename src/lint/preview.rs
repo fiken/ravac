@@ -60,7 +60,10 @@ impl Diagnostics {
                 (true, false) => "use",
                 (false, false) => "uses",
             };
-            eprintln!("Note: {subject} {verb} preview features of Java SE {}.", self.version);
+            eprintln!(
+                "Note: {subject} {verb} preview features of Java SE {}.",
+                self.version
+            );
         }
         if !self.verbose {
             eprintln!(

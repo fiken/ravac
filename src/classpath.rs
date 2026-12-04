@@ -255,7 +255,11 @@ impl ArchiveIndex {
         for (i, entry) in entries.iter().enumerate() {
             if let EntryKind::Image { packages, .. } = &entry.kind {
                 for package in packages {
-                    index.packages.entry(package.as_str().into()).or_default().push(i);
+                    index
+                        .packages
+                        .entry(package.as_str().into())
+                        .or_default()
+                        .push(i);
                 }
                 continue;
             }

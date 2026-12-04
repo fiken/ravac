@@ -60,7 +60,12 @@ public class Main {
             } else {
                 Command::new(env!("CARGO_BIN_EXE_ravac"))
             };
-            success(command.args(["--release", release, "-d"]).arg(&out).arg(&file));
+            success(
+                command
+                    .args(["--release", release, "-d"])
+                    .arg(&out)
+                    .arg(&file),
+            );
             let class = fs::read(out.join("demo/Main$Inner.class")).unwrap();
             assert_eq!(
                 u16::from_be_bytes([class[6], class[7]]),
@@ -90,7 +95,10 @@ public class Main {
                 .arg(&file),
         );
         let text = String::from_utf8(execute(&out).stdout).unwrap();
-        assert!(!text.contains("java.lang.NullPointerException"), "{tool}: {text}");
+        assert!(
+            !text.contains("java.lang.NullPointerException"),
+            "{tool}: {text}"
+        );
     }
     // Without version options, the JDK in JAVA_HOME decides the class file version.
     if home.is_some() {
@@ -176,7 +184,11 @@ public class Main {
     success(
         Command::new(env!("CARGO_BIN_EXE_ravac"))
             .env("JAVA_HOME", &image)
-            .args(["--add-exports", "java.base/jdk.internal.misc=ALL-UNNAMED", "-d"])
+            .args([
+                "--add-exports",
+                "java.base/jdk.internal.misc=ALL-UNNAMED",
+                "-d",
+            ])
             .arg(&out)
             .arg(w.0.join("Internal.java")),
     );

@@ -81,7 +81,12 @@ impl Image {
         let mut header = [0; HEADER];
         read_at(&file, 0, &mut header).map_err(error)?;
         let word = |i: usize, big: bool| {
-            let b = [header[i * 4], header[i * 4 + 1], header[i * 4 + 2], header[i * 4 + 3]];
+            let b = [
+                header[i * 4],
+                header[i * 4 + 1],
+                header[i * 4 + 2],
+                header[i * 4 + 3],
+            ];
             if big {
                 u32::from_be_bytes(b)
             } else {
@@ -206,9 +211,7 @@ impl Image {
             s => hash(name.as_bytes(), s as u32) as usize % len,
         };
         let location = self.location(index)?;
-        Ok(self
-            .matches(&location, module, member)?
-            .then_some(location))
+        Ok(self.matches(&location, module, member)?.then_some(location))
     }
 
     pub(super) fn contains(&self, module: &str, member: &str) -> Result<bool> {

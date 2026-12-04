@@ -104,8 +104,16 @@ impl<'a> VersionOptions<'a> {
                 return Err(invalid);
             }
         }
-        let source = self.source.map(|s| s.0).or(self.release).unwrap_or(self.latest);
-        let target = self.target.map(|t| t.0).or(self.release).unwrap_or(self.latest);
+        let source = self
+            .source
+            .map(|s| s.0)
+            .or(self.release)
+            .unwrap_or(self.latest);
+        let target = self
+            .target
+            .map(|t| t.0)
+            .or(self.release)
+            .unwrap_or(self.latest);
         let minimum = if source < 4 { 1 } else { source };
         if target < minimum {
             if !lint.quiet {

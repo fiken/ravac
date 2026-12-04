@@ -10985,11 +10985,7 @@ fn version_option_diagnostics_and_exit_codes() {
             "- compiler.warn.source.no.system.modules.path: 16\n1 warning\n",
         ),
         ("-source 1.8 -target 8 -Werror -Xlint:-options", 0, ""),
-        (
-            "--target=1.8",
-            2,
-            conflict.as_str(),
-        ),
+        ("--target=1.8", 2, conflict.as_str()),
         (
             "-source 1.8 -target 1.7",
             2,
