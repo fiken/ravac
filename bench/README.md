@@ -63,7 +63,9 @@ Adapteren sender jtregs kildefiler, søkestier og kompilatorflagg til ravac. Den
 
 Resultatmappen inneholder `report/html/report.html`, `report/text/summary.txt`, en `.jtr` per test i `work/`, adapterens kallogg `calls.jsonl` og `summary.json`. Feltet `with_ravac_call` teller tester med minst ett registrert ravac-kall per utfall. Jtreg returnerer en feilkode når testsuiten har avvik. Bruk `--run-ignored` for å kjøre tester merket `@ignore`.
 
-Med ravac `7673ca0` bestod 3 276 av 3 756 tester fra OpenJDK 21 GA, 20 flere enn sist. Alle tidligere beståtte tester bestod igjen. 451 fikk `Failed` og 29 fikk `Error`. Av 3 732 tester med registrert ravac-kall bestod 3 261. Ni tester merket `@ignore` inngår i `Error`. Ravac sjekker `@FunctionalInterface`, tilgang til typer og omsluttende instans som javac, og `yield` virker gjennom opprydning i `try`. [Maskinlesbart resultat](openjdk-21-javac.json)
+Med ravac `6a92904` bestod 3 297 av 3 756 tester fra OpenJDK 21 GA, 21 flere enn sist. Alle tidligere beståtte tester bestod igjen. 430 fikk `Failed` og 29 fikk `Error`. Av 3 732 tester med registrert ravac-kall bestod 3 282. Ni tester merket `@ignore` inngår i `Error`. Metodereferanser løses med javacs to søk, og feilene meldes som i javac. [Maskinlesbart resultat](openjdk-21-javac.json)
+
+Med ravac `7673ca0` bestod 3 276 av 3 756 tester fra OpenJDK 21 GA, 20 flere enn sist. Alle tidligere beståtte tester bestod igjen. 451 fikk `Failed` og 29 fikk `Error`. Av 3 732 tester med registrert ravac-kall bestod 3 261. Ni tester merket `@ignore` inngår i `Error`. Ravac sjekker `@FunctionalInterface`, tilgang til typer og omsluttende instans som javac, og `yield` virker gjennom opprydning i `try`.
 
 Med ravac `4bc0269` bestod 3 256 av 3 756 tester fra OpenJDK 21 GA, 44 flere enn sist. Alle tidligere beståtte tester bestod igjen. 471 fikk `Failed` og 29 fikk `Error`. Av 3 732 tester med registrert ravac-kall bestod 3 240. Ni tester merket `@ignore` inngår i `Error`. Lambdaer kan serialiseres, krysningskast og eksplisitte konstruktørtypeargumenter støttes, og diamantfeil meldes som i javac.
 
