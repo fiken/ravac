@@ -4283,14 +4283,20 @@ impl<'a, 'p> Context<'a, 'p> {
                 Some(Type::Member(_, leaf)) => Some(leaf.as_ref()),
                 other => other,
             };
-            let inferred = infer::diamond(
+            let inferred = match infer::diamond(
                 self,
                 inner,
                 parent.as_ref(),
                 target,
                 &args.values,
                 anonymous_diamond,
-            );
+            ) {
+                Ok(inferred) => inferred,
+                Err(message) => {
+                    self.truncate_locals(scope);
+                    return self.rejected_diamond(inner, target, args, message);
+                }
+            };
             let constructor = inferred.as_ref().and_then(|d| d.constructor.clone());
             let leaf = inferred
                 .map(|d| d.ty)
@@ -4420,6 +4426,22 @@ impl<'a, 'p> Context<'a, 'p> {
         Ok(true)
     }
 
+    fn rejected_diamond(
+        &mut self,
+        owner: &Class,
+        target: Option<&Type>,
+        args: &InvocationArgs,
+        message: String,
+    ) -> Result<Type> {
+        self.case_error(args.offset, BodyError::Invocation(message))?;
+        self.diagnose_constructor_arguments(args, false);
+        self.code.op(0x01, 1);
+        Ok(target
+            .filter(|t| t.reference() && **t != Type::Wildcard)
+            .cloned()
+            .unwrap_or_else(|| Type::Object(owner.name.clone())))
+    }
+
     fn diagnose_constructor_arguments(&mut self, args: &InvocationArgs, probing_types: bool) {
         if self.diagnostics.is_none() {
             return;
@@ -4508,7 +4530,10 @@ impl<'a, 'p> Context<'a, 'p> {
                 _ => None,
             };
             let target = target.filter(|t| **t != Type::Wildcard && t.reference());
-            infer::diamond(self, class, enclosing, target, &args.values, false)
+            match infer::diamond(self, class, enclosing, target, &args.values, false) {
+                Ok(inferred) => inferred,
+                Err(message) => return self.rejected_diamond(class, target, args, message),
+            }
         } else {
             None
         };
@@ -6764,10 +6789,13 @@ impl<'a, 'p> Context<'a, 'p> {
                 let mut reserved = None;
                 let mut erroneous = false;
                 let declaring = self.declaring.replace(local.name.clone());
+                if let Some(ty) = &local.ty {
+                    self.check_declared_type(ty, Some(TypeUseSite::At(local.name_offset)))?;
+                }
                 let ty = match (&local.ty, init) {
                     (Some(ty), Some(expr)) => {
                         if local.name_in_initializer {
-                            let slot = self.declare_local(local, ty, true)?;
+                            let slot = self.declare_checked_local(local, ty, true)?;
                             self.finals.unassigned.insert(local.name.clone());
                             self.finals.local_writes.insert(local.name.clone());
                             self.code.default_value(ty);
@@ -6783,6 +6811,7 @@ impl<'a, 'p> Context<'a, 'p> {
                         self.initializing = None;
                         let ty;
                         (ty, erroneous) = inferred?;
+                        self.check_declared_type(&ty, Some(TypeUseSite::At(local.name_offset)))?;
                         ty
                     }
                     (Some(ty), None) => {
@@ -6801,12 +6830,13 @@ impl<'a, 'p> Context<'a, 'p> {
                 } else {
                     None
                 };
-                if let Some(slot) = reserved {
+                let slot = if let Some(slot) = reserved {
                     self.finals.unassigned.remove(&local.name);
-                    self.store_declared_local(local, &ty, true, slot)?;
+                    slot
                 } else {
-                    self.store_local(local, &ty, init.is_some())?;
-                }
+                    self.declare_checked_local(local, &ty, init.is_some())?
+                };
+                self.store_declared_local(local, &ty, init.is_some(), slot)?;
                 if erroneous {
                     self.erroneous_locals.insert(self.locals.len() - 1);
                 }

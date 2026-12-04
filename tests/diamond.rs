@@ -63,6 +63,32 @@ fn invalid_diamonds_match_javac() {
 }
 
 #[test]
+fn diamond_constructor_argument_bounds_match_javac() {
+    compare_diagnostics(
+        "diamond-constructor-bounds",
+        &[(
+            "Main.java",
+            r#"class Box<T extends Number> {
+    Box(T t) {}
+    private Box(int a, int b) {}
+}
+class Pair<T extends Number> { Pair(T a, T b) {} }
+class Var<T extends Number> { Var(T... items) {} }
+class Main {
+    void test() {
+        Box<String> b = new Box<>("");
+        Box<?> a = new Box<>("") {};
+        new Pair<>("", true).toString();
+        new Var<>("");
+    }
+}
+"#,
+        )],
+        &[],
+    );
+}
+
+#[test]
 fn anonymous_diamond_with_wildcard_target_infers_from_arguments() {
     let output = compare_program(
         "diamond-anonymous-arguments",
