@@ -332,3 +332,21 @@ fn subclasses_of_local_types_keep_their_enclosing_type_arguments() {
     );
     assert_eq!(signatures(ravac(), "ours"), expected);
 }
+
+#[test]
+fn dollar_is_part_of_a_declared_simple_name() {
+    compare_classes(
+        "named-inner-dollar",
+        r#"package demo;
+public class Main {
+    static class A$B { static class B {} }
+    static class A { static class A$B {} }
+    public static void main(String[] args) {
+        System.out.println(A$B.B.class.getName());
+        System.out.println(A.A$B.class.getName());
+    }
+}"#,
+        &["A$B$B", "A$A$B"],
+        &[],
+    );
+}

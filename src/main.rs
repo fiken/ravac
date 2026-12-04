@@ -1,5 +1,6 @@
 mod annotation;
 mod arguments;
+mod class_names;
 mod classfile;
 mod classpath;
 mod compile;
@@ -509,6 +510,7 @@ fn run() -> Result<ExitCode> {
             draw_diagnostics,
             &mut lint,
             &mut qualified_parents,
+            &[],
         );
         if qualified_parents.len() != resolved {
             continue;
@@ -568,6 +570,7 @@ fn compile_sources(
     draw_diagnostics: bool,
     lint: &mut lint::Lint,
     qualified_parents: &mut std::collections::HashMap<String, Option<syntax::Type>>,
+    duplicates: &[class_names::Duplicate],
 ) -> Result<ExitCode> {
     let mut libraries = classpath::Classes::new(binary);
     libraries.lint_divzero = lint.enabled(lint::Category::DivZero, false);
@@ -586,6 +589,14 @@ fn compile_sources(
     let (sources, declarations): (Vec<_>, Vec<_>) = map_source_files(inputs.len(), |i| {
         let mut source = syntax::Source::new(&texts[i], release, &names)
             .map_err(|err| format!("{}: {err}", inputs[i].display()))?;
+        if !duplicates.is_empty() {
+            let spans: Vec<_> = duplicates
+                .iter()
+                .filter(|d| d.file == i)
+                .map(|d| &d.span)
+                .collect();
+            source.omit_types(&spans);
+        }
         let declarations = source.declarations(&inputs[i])?;
         Ok((source, declarations))
     })?
@@ -618,6 +629,9 @@ fn compile_sources(
         .flatten()
         .map(|d| (d.name.as_str(), d))
         .collect();
+    let duplicate_names =
+        duplicates.is_empty() && flags.len() != declarations.iter().map(Vec::len).sum::<usize>();
+    let initial_lint = duplicate_names.then(|| (lint.preview.clone(), lint.warning_count));
     let type_flags = |classes: &classpath::Classes, name: &str| {
         if let Some(&value) = flags.get(name) {
             Ok((value.flags & syntax::SYNTHETIC == 0).then_some(value.flags))
@@ -1004,7 +1018,59 @@ fn compile_sources(
         ));
         return Ok(print_diagnostics(&diagnostics, &[], &[], lint));
     }
+    if let Some((preview, warning_count)) = initial_lint {
+        let rejected = class_names::duplicates(&units, &origins);
+        if !rejected.is_empty() {
+            // Parsefeil er allerede meldt. Enter ser bare den første deklarasjonen av hvert navn.
+            lint.preview = preview;
+            lint.warning_count = warning_count;
+            return compile_sources(
+                inputs,
+                texts,
+                binary,
+                dest,
+                emit_count,
+                draw_diagnostics,
+                lint,
+                qualified_parents,
+                &rejected,
+            );
+        }
+    }
     let mut classes = libraries.bind(&units)?;
+    let mut name_errors = vec![];
+    let mut member_errors = std::collections::HashMap::<_, Vec<_>>::new();
+    for duplicate in duplicates {
+        name_errors.push(located(
+            duplicate.file,
+            duplicate.offset,
+            class_names::message(&duplicate.issue, &classes, draw_diagnostics)?,
+        ));
+    }
+    for (class, &file) in units.iter().zip(&origins) {
+        if let Some((other, local)) = class_names::enclosing_conflict(class, &classes)
+            && let Some(site) = &class.hierarchy_sites
+        {
+            let entry = located(
+                file,
+                site.declaration,
+                class_names::defined(other, &classes, draw_diagnostics)?,
+            );
+            if local {
+                member_errors
+                    .entry(classes.nest_host(class)?.name.clone())
+                    .or_default()
+                    .push(entry);
+            } else {
+                name_errors.push(entry);
+            }
+        }
+    }
+    if !name_errors.is_empty() {
+        recoverable |= diagnostics.is_empty() && binary.stop.attributes_after_error();
+        name_errors.sort_by_key(|(file, offset, _)| (*file, *offset));
+        diagnostics.append(&mut name_errors);
+    }
     if draw_diagnostics {
         classes.diagnostic_sources.extend(
             units
@@ -1275,7 +1341,6 @@ fn compile_sources(
         .filter(|(_, c)| !c.inner_statics.is_empty())
         .map(|(file, c)| (file, c.inner_statics))
         .collect();
-    let mut member_errors = std::collections::HashMap::<_, Vec<_>>::new();
     compile::check_inner_statics(
         inner_statics,
         &classes,

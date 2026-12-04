@@ -252,3 +252,40 @@ fn intersecting_member_supertype_cycles_report_one_error() {
     );
     assert!(text.contains("compiler.err.cyclic.inheritance: B"));
 }
+
+#[test]
+fn duplicate_classes_do_not_enter_members() {
+    compare_diagnostics(
+        "duplicate-class-members",
+        &[
+            ("X.java", "class X {}"),
+            (
+                "Y.java",
+                r#"@Deprecated class X {
+                class Inner {} Missing field;
+                void f() {} void f() {}
+            }
+            class Y { X.Inner field; }"#,
+            ),
+        ],
+        &[],
+    );
+}
+
+#[test]
+fn nested_name_clashes_follow_lexical_scope() {
+    compare_diagnostics(
+        "nested-name-clashes",
+        &[(
+            "X.java",
+            r#"package p;
+            @interface X { interface T { class T {} } }
+            class Z {
+                static { class L { class L {} } }
+                void m(int a, String... b) { class L { class L {} } unknown(); }
+                class A$B {} class A { class B {} }
+            }"#,
+        )],
+        &[],
+    );
+}
