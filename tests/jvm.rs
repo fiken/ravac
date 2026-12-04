@@ -10079,6 +10079,64 @@ fn formal_bounds_and_generic_throwables_match_javac() {
 }
 
 #[test]
+fn stop_policies_match_javac_diagnostics_and_output() {
+    let w = Workspace::new("stop-policy");
+    let valid =
+        "class Unit { static Runnable f() { return new Runnable() { public void run() {} }; } }";
+    let flow = "class Unit { int f() {} void g() { int n; System.out.println(n); } }";
+    let mixed = "class Unit { int f() {} int n = \"bad\"; }";
+    for (i, (text, options)) in [
+        (valid, vec!["--should-stop=at=FLOW", "-XDdev"]),
+        (valid, vec!["--should-stop", "ifNoError=FLOW"]),
+        (valid, vec!["-XDshould-stop.ifNoError=ATTR"]),
+        (flow, vec!["-XDshould-stop.ifError=ATTR"]),
+        (flow, vec!["--should-stop=ifNoError=ATTR"]),
+        (
+            mixed,
+            vec!["-XDshould-stop.at=FLOW", "--should-stop=ifError=ATTR"],
+        ),
+        (mixed, vec!["--should-stop=ifNoError=ATTR;ifError=FLOW"]),
+        (
+            "class Unit { Missing f; int t() {} }",
+            vec!["--should-stop=at=FLOW"],
+        ),
+        ("class Unit { { break; } }", vec!["--should-stop=at=FLOW"]),
+        (
+            "class Unit { void f() throws Exception {} void g() { f(); } }",
+            vec!["--should-stop=ifNoError=ATTR"],
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        fs::write(w.0.join("Unit.java"), text).unwrap();
+        let run = |mut compiler: Command, label| {
+            let dest = w.0.join(format!("{label}-{i}"));
+            let result = compiler
+                .current_dir(&w.0)
+                .args(&options)
+                .args(["-XDrawDiagnostics", "-d"])
+                .arg(&dest)
+                .arg("Unit.java")
+                .output()
+                .unwrap();
+            let files = ["Unit.class", "Unit$1.class"].map(|f| dest.join(f).is_file());
+            (
+                result.status.code(),
+                String::from_utf8(result.stderr).unwrap(),
+                files,
+            )
+        };
+        let expected = run(jdk("javac"), "jdk");
+        assert_eq!(
+            run(Command::new(env!("CARGO_BIN_EXE_ravac")), "ravac"),
+            expected,
+            "{text} {options:?}"
+        );
+    }
+}
+
+#[test]
 fn unused_imports_match_javac_with_source_and_binary_dependencies() {
     let w = Workspace::new("unused-imports");
     fs::write(w.0.join("Root.java"), "package lib; public class Root { public static class Nested {} public static int field; static int local; }").unwrap();

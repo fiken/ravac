@@ -130,6 +130,9 @@ impl Context<'_, '_> {
         Ok(!children.is_empty())
     }
     fn case_error(&mut self, offset: usize, kind: BodyError) -> Result<()> {
+        if let BodyError::SwitchFlow(message) = kind {
+            return self.flow_issue(Some(offset), kind, || message.into());
+        }
         let error = BodyDiagnostic { offset, kind };
         if let Some(errors) = self.diagnostics.as_deref_mut() {
             errors.push(error);

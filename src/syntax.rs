@@ -336,11 +336,17 @@ pub struct HierarchySites {
     pub interfaces: Vec<SupertypeSite>,
 }
 
+pub struct InitializerBlock {
+    pub before_field: usize,
+    pub offset: usize,
+    pub body: Vec<Statement>,
+}
+
 pub struct Class {
     pub source: Option<std::rc::Rc<unicode::SourceInfo>>,
     pub deprecated: bool,
     pub hierarchy_sites: Option<Box<HierarchySites>>,
-    pub initializer_blocks: Vec<(usize, Vec<Statement>)>,
+    pub initializer_blocks: Vec<InitializerBlock>,
     pub protected_calls: std::cell::RefCell<Vec<ProtectedCall>>,
     pub local: Option<LocalClass>,
     pub sealing: Sealing,
@@ -823,6 +829,7 @@ pub enum Stmt {
     Assign(Expr, LocatedExpr),
     Eval(Expr),
     InitStatic(usize, LocatedExpr),
+    StaticBlock(usize, Vec<Statement>),
     Return(Option<LocatedExpr>),
     Loop(Option<Expr>, Vec<Statement>, Vec<Statement>, usize),
     DoWhile(Vec<Statement>, Expr),
@@ -2234,13 +2241,15 @@ impl<'a> Parser<'a> {
                             InnerStatic::Member,
                         ));
                     }
-                    static_init.push(Stmt::Block(self.block()?).into());
+                    static_init.push(Stmt::StaticBlock(declaration_start, self.block()?).into());
                 } else if class.components.is_some() {
                     return Err("record cannot declare an instance initializer".into());
                 } else {
-                    class
-                        .initializer_blocks
-                        .push((class.fields.len(), self.block()?));
+                    class.initializer_blocks.push(InitializerBlock {
+                        before_field: class.fields.len(),
+                        offset: declaration_start,
+                        body: self.block()?,
+                    });
                 }
                 for issue in &mut self.checks.missing_types[missing_start..] {
                     issue.phase = missing::Phase::Body;

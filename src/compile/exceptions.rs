@@ -87,7 +87,7 @@ impl Context<'_, '_> {
             }
             None => format!("compiler.err.unreported.exception.need.to.catch.or.throw: {display}"),
         };
-        self.exception_error(event.offset, message, || {
+        self.flow_issue(event.offset, BodyError::FlowException(message), || {
             format!("unhandled checked exception {name}")
         })
     }
@@ -127,9 +127,11 @@ impl Context<'_, '_> {
                             "compiler.err.except.already.caught: {}",
                             self.classes.qualified_name(exception)
                         );
-                        self.exception_error(Some(catch.site(alternative)), msg, || {
-                            format!("{exception} already caught")
-                        })?;
+                        self.flow_issue(
+                            Some(catch.site(alternative)),
+                            BodyError::FlowException(msg),
+                            || format!("{exception} already caught"),
+                        )?;
                         invalid = true;
                         break;
                     }
@@ -219,7 +221,7 @@ impl Context<'_, '_> {
                             "compiler.err.except.never.thrown.in.try: {}",
                             self.classes.qualified_name(name)
                         );
-                        self.exception_error(Some(offset), msg, || {
+                        self.flow_issue(Some(offset), BodyError::FlowException(msg), || {
                             format!("{name} is never thrown in try block")
                         })?;
                     } else if self.pool.emitting {

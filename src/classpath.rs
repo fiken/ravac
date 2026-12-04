@@ -281,6 +281,7 @@ struct SourceHeader {
 }
 
 pub struct Libraries {
+    pub stop: crate::phases::StopPolicy,
     pub emit_parameters: bool,
     pub debug: crate::classfile::DebugOptions,
     pub source_level: u8,
@@ -341,6 +342,7 @@ impl Libraries {
         let binary_count = entries.len();
         let sources = SourcePath::new(&mut entries, source_roots, prefer_source);
         Ok(Self {
+            stop: Default::default(),
             system_count,
             modules,
             emit_parameters: output.0,
@@ -391,6 +393,8 @@ impl Libraries {
 }
 
 pub struct Classes<'a> {
+    pub recover_missing: bool,
+    pub plain_flow: RefCell<Vec<(usize, String)>>,
     pub rawtypes: bool,
     pub overrides: bool,
     pub lint_cast: bool,
@@ -413,6 +417,8 @@ impl<'a> Classes<'a> {
     pub fn new(libraries: &'a Libraries) -> Self {
         Self {
             libraries,
+            recover_missing: false,
+            plain_flow: Default::default(),
             rawtypes: false,
             overrides: false,
             lint_cast: false,

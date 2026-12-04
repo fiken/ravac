@@ -76,6 +76,7 @@ fn check_type(ty: &Type, classes: &Classes<'_>) -> Result<()> {
     }
     if let Type::Object(name) = ty
         && name != "java/lang/String"
+        && !classes.recover_missing
     {
         classes.get(name)?;
     }
@@ -514,6 +515,9 @@ pub fn compile(
             next = target;
         }
     }
+    if !classes.stop.allows(crate::phases::Phase::Generate, false) {
+        return Ok(None);
+    }
     if classes.target_level < 11 && (class.enclosing.is_some() || !class.nested.is_empty()) {
         return Ok(Some(ClassOutput::LegacyNest(Box::new(pool), methods)));
     }
@@ -596,6 +600,7 @@ enum FieldRef<'a> {
 }
 
 enum Member<'a> {
+    Missing,
     Field(FieldRef<'a>, &'a Field, &'a Class, Type),
     CapturedConstant(&'a Literal, &'a Field),
     ArrayLength,
@@ -606,6 +611,7 @@ impl<'a> Member<'a> {
         match self {
             Self::Field(index, f, owner, ty) => Ok((index, f, owner, ty)),
             Self::CapturedConstant(_, f) => Err(format!("cannot assign final variable {}", f.name)),
+            Self::Missing => Err("unresolved assignment target".into()),
             Self::ArrayLength => Err("array length is read-only".into()),
         }
     }
@@ -977,11 +983,9 @@ impl<'a, 'p> Context<'a, 'p> {
                     .collect();
                 let mut blocks = self.class.initializer_blocks.iter().peekable();
                 for index in 0..=self.class.fields.len() {
-                    while let Some((_, block)) = blocks.next_if(|(before, _)| *before == index) {
+                    while let Some(block) = blocks.next_if(|b| b.before_field == index) {
                         self.initializer_block_before = Some(index);
-                        if !self.block(block)? {
-                            return Err("instance initializer must complete normally".into());
-                        }
+                        self.initializer(&block.body, block.offset)?;
                         self.initializer_block_before = None;
                     }
                     let Some(field) = self.class.fields.get(index) else {
@@ -1007,15 +1011,13 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         if self.statements(body)? {
             if method.ret != Type::Void {
-                if let (Some(errors), Some(span)) = (&mut self.diagnostics, method.source_span) {
-                    errors.push(BodyDiagnostic {
-                        offset: span.end,
-                        kind: BodyError::MissingReturn,
-                    });
-                    self.close_scoped_locals(parameter_scope)?;
-                    return Ok(None);
-                }
-                return Err("missing return value on some paths".into());
+                self.flow_issue(
+                    method.source_span.map(|s| s.end),
+                    BodyError::MissingReturn,
+                    || "missing return value on some paths".into(),
+                )?;
+                self.close_scoped_locals(parameter_scope)?;
+                return Ok(None);
             }
             self.check_finals(method.source_span.map(|s| s.end))?;
             self.source_line(method.source_span.map(|s| s.end));
@@ -1027,6 +1029,27 @@ impl<'a, 'p> Context<'a, 'p> {
         self.close_scoped_locals(parameter_scope)?;
         Ok(Some(self.code))
     }
+    fn flow_issue(
+        &mut self,
+        offset: Option<usize>,
+        kind: BodyError,
+        plain: impl FnOnce() -> String,
+    ) -> Result<()> {
+        if self.probing_types {
+            return Ok(());
+        }
+        if let Some(offset) = offset {
+            if let Some(errors) = &mut self.diagnostics {
+                errors.push(BodyDiagnostic { offset, kind });
+                return Ok(());
+            }
+            if self.classes.stop.defer_flow() {
+                self.classes.plain_flow.borrow_mut().push((offset, plain()));
+                return Ok(());
+            }
+        }
+        Err(plain())
+    }
     fn assignment_error(
         &mut self,
         error: AssignmentError,
@@ -1035,6 +1058,11 @@ impl<'a, 'p> Context<'a, 'p> {
     ) -> Result<()> {
         if self.probing_types {
             return Ok(());
+        }
+        if error.requires_flow() && self.diagnostics.is_none() && self.classes.stop.defer_flow() {
+            return self.flow_issue(offset, BodyError::Assignment(error, name.into()), || {
+                error.message(name, false)
+            });
         }
         if let (Some(errors), Some(offset)) = (&mut self.diagnostics, offset) {
             errors.push(BodyDiagnostic {
@@ -1373,9 +1401,12 @@ impl<'a, 'p> Context<'a, 'p> {
             return Err(format!("inaccessible receiver type '{}'", owner.name));
         }
         let qualifier = owner;
-        let (owner, field) = self
-            .find_field(owner, name)?
-            .ok_or_else(|| format!("unknown field '{}.{name}'", owner.name))?;
+        let Some((owner, field)) = self.find_field(owner, name)? else {
+            if receiver.is_none() && self.diagnostics.is_some() {
+                return Ok(Member::Missing);
+            }
+            return Err(format!("unknown field '{}.{name}'", owner.name));
+        };
         let (reference, address_type) = self.field_reference(owner, qualifier, field, offset)?;
         if field.flags & STATIC != 0 {
             if loaded {
@@ -1430,6 +1461,9 @@ impl<'a, 'p> Context<'a, 'p> {
         name: &str,
         offset: Option<usize>,
     ) -> Result<Type> {
+        if matches!(member, Member::Missing) {
+            return Err(format!("unknown field '{}.{name}'", self.class.name));
+        }
         if let Member::CapturedConstant(value, field) = member {
             self.code.literal(value, self.pool);
             return Ok(field.ty.clone());
@@ -2819,8 +2853,22 @@ impl<'a, 'p> Context<'a, 'p> {
                 .field(&self.class.name, name, &field.ty.descriptor());
             (FieldRef::Direct(index), field, self.class, field.ty.clone())
         } else {
-            self.field_access(receiver, name, lhs.member_offset())?
-                .writable()?
+            let target = self.field_access(receiver, name, lhs.member_offset())?;
+            if matches!(target, Member::Missing)
+                && let Some((errors, offset)) =
+                    self.diagnostics.as_deref_mut().zip(lhs.member_offset())
+            {
+                let owner = crate::diagnostics::TypePrinter::new(self.classes)
+                    .print(&self.class.declaration_type());
+                errors.push(BodyDiagnostic { offset, kind: BodyError::Invocation(format!("compiler.err.cant.resolve.location: kindname.variable, {name}, , , (compiler.misc.location: kindname.class, {owner}, null)")) });
+                let ty = self.expr(&rhs.expr)?;
+                if !keep && ty.width() > 0 {
+                    self.code
+                        .op(if ty.width() == 2 { 0x58 } else { 0x57 }, -ty.width());
+                }
+                return Ok(ty);
+            }
+            target.writable()?
         };
         if field.flags & FINAL != 0
             && !(self.initializes_final(field)
@@ -2875,16 +2923,31 @@ impl<'a, 'p> Context<'a, 'p> {
         self.emit_field(index, field, true);
         Ok(value_type.read_type())
     }
-    fn unreachable_statement(&mut self, offset: Option<usize>) -> Result<()> {
-        if let (Some(errors), Some(offset)) = (&mut self.diagnostics, offset) {
+    fn initializer(&mut self, body: &[Statement], offset: usize) -> Result<bool> {
+        let normal = self.block(body)?;
+        if !normal {
+            self.flow_issue(Some(offset), BodyError::InitializerCompletion, || {
+                "initializer must complete normally".into()
+            })?;
+        }
+        Ok(normal)
+    }
+
+    fn invalid_exit(&mut self, offset: Option<usize>, key: &str, message: &str) -> Result<bool> {
+        if let Some((errors, offset)) = self.diagnostics.as_deref_mut().zip(offset) {
             errors.push(BodyDiagnostic {
                 offset,
-                kind: BodyError::UnreachableStatement,
+                kind: BodyError::Invocation(format!("compiler.err.{key}")),
             });
-        } else if !self.probing_types {
-            return Err("unreachable statement".into());
+            Ok(false)
+        } else {
+            Err(message.into())
         }
-        Ok(())
+    }
+    fn unreachable_statement(&mut self, offset: Option<usize>) -> Result<()> {
+        self.flow_issue(offset, BodyError::UnreachableStatement, || {
+            "unreachable statement".into()
+        })
     }
     fn statements(&mut self, statements: &[Statement]) -> Result<bool> {
         let mut falls_through = true;
@@ -3522,6 +3585,13 @@ impl<'a, 'p> Context<'a, 'p> {
                 return self.finish_jumps(label.exit, falls);
             }
             Stmt::Break(label) => {
+                if label.is_none() && self.breaks.is_empty() {
+                    return self.invalid_exit(
+                        stmt.offset,
+                        "break.outside.switch.loop",
+                        "break outside loop or switch",
+                    );
+                }
                 let target = match label {
                     Some(name) => BranchTarget::Label(
                         self.labels
@@ -3604,6 +3674,13 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.assignment(lhs, rhs, false)?;
             }
             Stmt::Continue(label) => {
+                if label.is_none() && self.loops.is_empty() {
+                    return self.invalid_exit(
+                        stmt.offset,
+                        "cont.outside.loop",
+                        "continue outside loop",
+                    );
+                }
                 let index = match label {
                     Some(name) => self
                         .labels
@@ -3629,7 +3706,11 @@ impl<'a, 'p> Context<'a, 'p> {
             },
             Stmt::Return(value) => {
                 if self.initializer_block_before.is_some() {
-                    return Err("return in instance initializer".into());
+                    return self.invalid_exit(
+                        stmt.offset,
+                        "ret.outside.meth",
+                        "return in instance initializer",
+                    );
                 }
                 if self.before_super {
                     return Err("return before constructor invocation".into());
@@ -3638,7 +3719,11 @@ impl<'a, 'p> Context<'a, 'p> {
                     return Err("return cannot exit a switch expression".into());
                 }
                 if self.method.name == "<clinit>" {
-                    return Err("return in static initializer".into());
+                    return self.invalid_exit(
+                        stmt.offset,
+                        "ret.outside.meth",
+                        "return in static initializer",
+                    );
                 }
                 self.check_return_finals(stmt.offset);
                 let ty = &self.method.ret;
@@ -3660,6 +3745,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 return Ok(false);
             }
             Stmt::Block(body) => return self.block(body),
+            Stmt::StaticBlock(offset, body) => return self.initializer(body, *offset),
             Stmt::DoWhile(body, condition) => {
                 let scope = self.locals.len();
                 let head = self

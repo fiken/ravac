@@ -174,8 +174,8 @@ pub(super) fn lower(
         init.push(Stmt::InitStatic(i, LocatedExpr::synthetic(value)).into());
         names.push(c.name);
     }
-    for (before, _) in &mut class.initializer_blocks {
-        *before += fields.len();
+    for block in &mut class.initializer_blocks {
+        block.before_field += fields.len();
     }
     for statement in initializers.iter_mut() {
         if let Stmt::InitStatic(index, _) = &mut statement.kind {

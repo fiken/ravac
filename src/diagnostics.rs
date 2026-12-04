@@ -310,6 +310,16 @@ pub enum AssignmentError {
 }
 
 impl AssignmentError {
+    pub fn requires_flow(self) -> bool {
+        matches!(
+            self,
+            Self::Uninitialized
+                | Self::DefaultConstructor
+                | Self::AlreadyAssigned
+                | Self::AssignedInLoop
+        )
+    }
+
     pub fn message(self, name: &str, raw: bool) -> String {
         let key = match self {
             Self::Uninitialized => "var.might.not.have.been.initialized",
@@ -344,9 +354,11 @@ impl AssignmentError {
 
 pub enum BodyError {
     MissingReturn,
+    InitializerCompletion,
     UnreachableStatement,
     SwitchFlow(&'static str),
     LambdaStatementExpected,
+    FlowException(String),
     Exception(String),
     MethodDeclaration(String),
     Invocation(String),
@@ -361,25 +373,24 @@ impl BodyDiagnostic {
         matches!(
             self.kind,
             BodyError::MissingReturn
+                | BodyError::InitializerCompletion
                 | BodyError::SwitchFlow(_)
                 | BodyError::UnreachableStatement
-                | BodyError::Assignment(
-                    AssignmentError::Uninitialized
-                        | AssignmentError::DefaultConstructor
-                        | AssignmentError::AlreadyAssigned
-                        | AssignmentError::AssignedInLoop,
-                    _
-                )
-        )
+                | BodyError::FlowException(_)
+        ) || matches!(self.kind, BodyError::Assignment(kind, _) if kind.requires_flow())
     }
 
     pub fn raw_message(&self, classes: &Classes<'_>) -> String {
         let (from, to) = match &self.kind {
             BodyError::SwitchFlow(code) => return (*code).into(),
+            BodyError::InitializerCompletion => {
+                return "compiler.err.initializer.must.be.able.to.complete.normally".into();
+            }
             BodyError::MissingReturn => return "compiler.err.missing.ret.stmt".into(),
             BodyError::UnreachableStatement => return "compiler.err.unreachable.stmt".into(),
             BodyError::MethodDeclaration(message)
             | BodyError::Invocation(message)
+            | BodyError::FlowException(message)
             | BodyError::Exception(message) => {
                 return message.clone();
             }

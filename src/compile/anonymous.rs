@@ -60,6 +60,10 @@ impl<'a> Context<'a, '_> {
     ) -> Result<Type> {
         let class = self.classes.get(binary)?;
         let anon = class.anonymous.as_ref().ok_or("expected anonymous class")?;
+        if self.classes.recover_missing && self.classes.find(class.anonymous_parent())?.is_none() {
+            self.code.op(0x01, 1);
+            return Ok(Type::Null);
+        }
         let parent = self.classes.get(class.anonymous_parent())?;
         if anon.diamond && self.classes.source_level < 9 {
             let Some((errors, offset)) = self.diagnostics.as_deref_mut().zip(args.diamond) else {

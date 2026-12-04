@@ -7,11 +7,13 @@ mod diagnostics;
 mod encoding;
 mod lint;
 mod output;
+mod phases;
 mod processing;
 mod signature;
 mod syntax;
 mod versions;
 
+use phases::Phase;
 use std::{
     env, fs,
     path::{Path, PathBuf},
@@ -86,6 +88,7 @@ fn run() -> Result<ExitCode> {
     let mut prefer_source = false;
     let mut concat_mode = None;
     let mut versions = versions::VersionOptions::default();
+    let mut stop = phases::StopPolicy::default();
     let mut explicit_system = false;
     let mut platform = env::var_os("JAVA_HOME").map(PathBuf::from);
     while let Some(arg) = args.next() {
@@ -103,6 +106,23 @@ fn run() -> Result<ExitCode> {
             }
         } else if arg == "-encoding" {
             encoding_name = args.next().ok_or(USAGE)?.to_str().ok_or(USAGE)?;
+        } else if arg == "--should-stop"
+            || arg
+                .to_str()
+                .is_some_and(|s| s.starts_with("--should-stop="))
+        {
+            let value = match arg.to_str().and_then(|s| s.strip_prefix("--should-stop=")) {
+                Some(value) => value,
+                None => args.next().ok_or(USAGE)?.to_str().ok_or(USAGE)?,
+            };
+            for option in value.split(';') {
+                stop.set(option.trim())?;
+            }
+        } else if let Some(option) = arg.to_str().and_then(|s| s.strip_prefix("-XDshould-stop.")) {
+            stop.set(option)?;
+        } else if arg == "-XDdev" {
+            processing.options.push(arg);
+            continue;
         } else if arg == "-O" {
             continue;
         } else if arg == "-nowarn" {
@@ -256,7 +276,7 @@ fn run() -> Result<ExitCode> {
         }
     }
     let source_roots = source_roots.unwrap_or_else(|| paths.clone());
-    let libraries = classpath::Libraries::new(
+    let mut libraries = classpath::Libraries::new(
         paths,
         (platform.as_deref(), versions),
         module_options,
@@ -265,6 +285,7 @@ fn run() -> Result<ExitCode> {
         draw_diagnostics,
         (emit_parameters, debug, concat_mode),
     )?;
+    libraries.stop = stop;
     let mut option_warnings = lint.warning_count;
     if !lint.quiet {
         for message in libraries.module_warnings() {
@@ -453,6 +474,7 @@ fn compile_sources(
     let mut origins = vec![];
     let mut errors = Vec::new();
     let mut diagnostics = Vec::new();
+    let mut recoverable = binary.stop.allows(Phase::Attr, true);
     let has_lexical_errors = sources.iter().any(|s| !s.lexical_errors.is_empty());
 
     let index_local = |class: &Class| libraries.index_local_parents(class);
@@ -473,6 +495,7 @@ fn compile_sources(
                 &mut source_checks[i],
                 &mut warnings[i],
                 |offset, issue| {
+                    recoverable &= matches!(issue, diagnostics::DeclarationError::MissingSemicolon);
                     diagnostics.push(located(i, offset, issue.message(draw_diagnostics)))
                 },
             )
@@ -521,8 +544,8 @@ fn compile_sources(
         diagnostics.sort_by_key(|(file, offset, _)| (*file, *offset));
         return Ok(print_diagnostics(&diagnostics, &[], &[], lint));
     }
-    let missing_types =
-        diagnostics.is_empty() && source_checks.iter().any(|c| !c.missing_types.is_empty());
+    let missing_types = (diagnostics.is_empty() || recoverable)
+        && source_checks.iter().any(|c| !c.missing_types.is_empty());
     if !errors.is_empty() && !missing_types {
         if !diagnostics.is_empty() && !binary.discovering() {
             return Ok(print_diagnostics(&diagnostics, &errors, &[], lint));
@@ -537,8 +560,9 @@ fn compile_sources(
     if binary.discovering() {
         return Ok(ExitCode::SUCCESS);
     }
+    let parser_issues = diagnostics.len();
     let mut report = |file, offset, msg| diagnostics.push(located(file, offset, msg));
-    let classes = libraries.bind(&units)?;
+    let mut classes = libraries.bind(&units)?;
     if !missing_types {
         for (file, checks) in source_checks.iter().enumerate() {
             for (owner, first, second) in &checks.duplicate_methods {
@@ -561,12 +585,13 @@ fn compile_sources(
         missing_types,
         &mut report,
     )?;
+    recoverable &= diagnostics.len() == parser_issues && errors.is_empty();
     let mut import_errors = Vec::new();
     syntax::imports::check(&source_checks, &classes, draw_diagnostics, |f, p, m| {
         import_errors.push(located(f, p, m))
     })?;
     if missing_types {
-        if diagnostics.is_empty() {
+        if diagnostics.is_empty() || recoverable {
             use syntax::missing::Phase;
             for phase in [Phase::Declaration, Phase::TypeAnnotation, Phase::Body] {
                 for (file, checks) in source_checks.iter().enumerate() {
@@ -580,13 +605,14 @@ fn compile_sources(
                 }
             }
         }
-        if binary.discovering() {
-            return Ok(ExitCode::SUCCESS);
+        if !recoverable {
+            diagnostics.append(&mut import_errors);
+            return Ok(print_diagnostics(&diagnostics, &[], &[], lint));
         }
-        diagnostics.append(&mut import_errors);
-        return Ok(print_diagnostics(&diagnostics, &[], &[], lint));
+        classes.recover_missing = true;
     }
     diagnostics.append(&mut import_errors);
+    let entered_issues = diagnostics.len();
     let mut report = |file, offset, msg| diagnostics.push(located(file, offset, msg));
     let mut bound_errors = vec![];
     let sites = annotation::declaration_sites(&units, &origins, &source_checks);
@@ -641,7 +667,7 @@ fn compile_sources(
     if binary.discovering() {
         return Ok(ExitCode::SUCCESS);
     }
-    if !diagnostics.is_empty() {
+    if !diagnostics.is_empty() && (!recoverable || diagnostics.len() != entered_issues) {
         let report = lint.report(&mut warnings, inputs, texts, &classes, draw_diagnostics);
         return Ok(print_diagnostics(
             &diagnostics,
@@ -695,6 +721,12 @@ fn compile_sources(
         warnings[file]
             .events
             .append(&mut classes.warnings.borrow_mut());
+        for (offset, message) in classes.plain_flow.take() {
+            let entry = located(file, offset, message);
+            if reported.insert((file, entry.2.clone())) {
+                flow_errors.push(entry);
+            }
+        }
         for error in mismatches {
             let (line, column) = texts[file].position(error.offset);
             let basename = path.file_name().unwrap_or_default().to_string_lossy();
@@ -716,7 +748,10 @@ fn compile_sources(
                 diagnostics.append(&mut entries);
                 diagnostics[class_start..].sort_by_key(|(_, offset, _)| *offset);
             }
-            if diagnostics.is_empty() && errors.is_empty() {
+            if binary
+                .stop
+                .allows(Phase::Flow, !diagnostics.is_empty() || !errors.is_empty())
+            {
                 diagnostics.append(&mut flow_errors);
             } else {
                 flow_errors.clear();
@@ -803,6 +838,9 @@ fn compile_sources(
             lint.error_count = error_count;
         }
         return Ok(ExitCode::FAILURE);
+    }
+    if !binary.stop.allows(Phase::Generate, false) {
+        return Ok(ExitCode::SUCCESS);
     }
     for (class, file) in units.iter().zip(origins) {
         if file >= emit_count {
