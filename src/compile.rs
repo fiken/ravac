@@ -3084,7 +3084,12 @@ impl<'a, 'p> Context<'a, 'p> {
             && self.pool.emitting
             && let Some(offset) = site.map(|s| s.arguments)
         {
-            call.report_warnings(self.classes, offset);
+            let positions = self
+                .argument_positions
+                .last()
+                .cloned()
+                .unwrap_or_else(|| [].into());
+            call.report_warnings(self.classes, offset, &positions);
         }
         let method = call.method;
         if self.classes.lint_try
@@ -3118,8 +3123,8 @@ impl<'a, 'p> Context<'a, 'p> {
             && let Some(actual) = &receiver_type
         {
             actual.runtime_class_type()
-        } else if call.unchecked_inference {
-            method.ret.erased()
+        } else if let Some((result, _)) = &call.unchecked {
+            result.clone()
         } else {
             method.result.clone().read_type()
         };
@@ -3387,6 +3392,17 @@ impl<'a, 'p> Context<'a, 'p> {
             allocation_args.diamond,
             &source_types,
         )?;
+        // javac reports anonymous classes and raw enclosing instances differently.
+        let raw_outer = matches!(receiver, Some(Type::Member(outer, _))
+            if matches!(**outer, Type::Object(_)) && self.classes.get(&outer.class_name().unwrap_or_default()).is_ok_and(|c| c.signature.as_deref().is_some_and(|s| s.starts_with('<'))));
+        if self.pool.emitting && binary == owner.name && !raw_outer {
+            // A diamond checks its arguments against the uninstantiated formals.
+            let positions = match allocation_args.diamond {
+                Some(_) => &[][..],
+                None => &allocation_args.positions[..],
+            };
+            call.report_unchecked(self.classes, allocation_args.offset, positions);
+        }
         let actual = call.emit_arguments(
             self,
             Some(allocation_args.offset),
@@ -3682,7 +3698,11 @@ impl<'a, 'p> Context<'a, 'p> {
                     )),
                 )?;
                 self.code.op(0x01, 1);
-                return Ok(Type::Object(owner.name.clone()));
+                // Like javac's erroneous type, the failed allocation takes its expected type.
+                return Ok(target
+                    .filter(|t| matches!(t, Type::Parameterized(..) | Type::Member(..)))
+                    .cloned()
+                    .unwrap_or_else(|| Type::Object(owner.name.clone())));
             }
             return Err(format!("cannot instantiate {}", owner.name));
         }

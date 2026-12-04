@@ -59,3 +59,49 @@ fn invalid_diamonds_match_javac() {
         &[],
     );
 }
+
+#[test]
+fn anonymous_diamond_with_wildcard_target_infers_from_arguments() {
+    let output = compare_program(
+        "diamond-anonymous-arguments",
+        r#"package demo;
+        public class Main<X> {
+            X x;
+            Main(X x) { this.x = x; }
+            <Z> Main(X x, Z z) { this.x = x; }
+            public static void main(String[] args) {
+                Main<?> a = new Main<>(1) { };
+                Main<? extends Number> b = new Main<>(2L, "") { };
+                Main<? super Integer> c = new Main<>(3) { };
+                for (Main<?> m : java.util.List.of(a, b, c)) {
+                    System.out.println(m.getClass().getGenericSuperclass() + " " + m.x);
+                }
+            }
+        }"#,
+    );
+    assert_eq!(
+        output,
+        b"demo.Main<java.lang.Integer> 1\ndemo.Main<java.lang.Long> 2\ndemo.Main<java.lang.Integer> 3\n"
+    );
+}
+
+#[test]
+fn anonymous_diamond_argument_has_its_inferred_superclass_type() {
+    compare_diagnostics(
+        "diamond-anonymous-argument-type",
+        &[(
+            "demo/Main.java",
+            r#"package demo;
+            import java.util.*;
+            abstract class Main<T> {
+                abstract void m();
+                void test() {
+                    Collections.singletonList(new Main<>() { void m() { } }).get(0).m();
+                    Collections.singletonList(new Main<>() { void m() { } private void n() { } }).get(0).n();
+                    String s = Collections.singletonList(new Main<>() { void m() { } }).get(0);
+                }
+            }"#,
+        )],
+        &[],
+    );
+}

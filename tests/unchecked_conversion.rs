@@ -1,0 +1,166 @@
+mod common;
+
+use common::{compare_diagnostics, compare_program};
+
+#[test]
+fn unchecked_calls_erase_the_instantiated_return_type() {
+    let output = compare_program(
+        "unchecked-return",
+        r#"package demo;
+        import java.util.*;
+        public class Main {
+            static <T> T first(Class<T> c, Collection<? super T> all) { return c.cast(all.iterator().next()); }
+            static Collection<Integer> raw(Class<String> c) { return new ArrayList<>(List.of(4)); }
+            static <Z> Collection<Z> generic(Class<Z> c) { return new ArrayList<>(); }
+            static int length(String s) { return s.length(); }
+            interface C<T> { List<T> getList(); }
+            interface F { ArrayList getList(); }
+            interface CF<T> extends C<T>, F { }
+            interface Cmp<T> { }
+            static class Rec implements Cmp { }
+            static <T extends Object & Cmp<T>> int search(List<T> list, T key) { return list.size(); }
+            @SuppressWarnings("unchecked")
+            public static void main(String[] args) {
+                List items = new ArrayList(List.of("abc"));
+                System.out.println(length(first(String.class, items)));
+                Collection<String> a = raw((Class) null);
+                Collection<String> b = generic((Class) null);
+                System.out.println(a.size() + " " + b.size());
+                CF<Integer> cf = () -> new ArrayList(List.of(1, 2));
+                ArrayList list = cf.getList();
+                System.out.println(list + " " + search(new ArrayList(), new Rec()));
+            }
+        }"#,
+    );
+    assert_eq!(output, b"3\n1 0\n[1, 2] 0\n");
+}
+
+#[test]
+fn captured_and_variable_types_convert_like_javac() {
+    let output = compare_program(
+        "unchecked-captures",
+        r#"package demo;
+        import java.util.*;
+        public class Main<T> {
+            static class Foo { public String toString() { return "foo"; } }
+            static class Bar extends Foo { }
+            interface FooList<E extends Foo> extends List<E> { }
+            static class Impl extends ArrayList<Foo> implements FooList<Foo> { }
+            static class Queue<Q> { }
+            final Queue<? super T> queue = new Queue<>();
+            static <Z> int size(Main<Z>[] results) {
+                Main<Z>[] copy = results.getClass().cast(results);
+                return copy.length;
+            }
+            static String pick(boolean left, List<? extends double[]> l) {
+                return Arrays.toString(left ? l.get(0) : l.get(1));
+            }
+            public static void main(String[] args) {
+                Impl impl = new Impl();
+                impl.add(new Foo());
+                Queue<Object> q = new Main<Object>().queue;
+                System.out.println(impl.get(0) + " " + (q != null) + " " + size(new Main[2]));
+                System.out.println(pick(false, List.of(new double[] {1}, new double[] {2})));
+            }
+        }"#,
+    );
+    assert_eq!(output, b"foo true 2\n[2.0]\n");
+}
+
+#[test]
+fn multi_catch_parameter_has_the_least_upper_bound() {
+    let output = compare_program(
+        "unchecked-multicatch",
+        r#"package demo;
+        import java.util.function.*;
+        public class Main {
+            interface Picture { String draw(); }
+            static class A extends Exception implements Picture { public String draw() { return "A"; } }
+            static class B extends Exception implements Picture { public String draw() { return "B"; } }
+            static <T> String apply(Function<T, String> f, T value) { return f.apply(value); }
+            static void fail(boolean a) throws A, B { if (a) throw new A(); throw new B(); }
+            public static void main(String[] args) {
+                for (boolean a : new boolean[] {true, false}) {
+                    try {
+                        fail(a);
+                    } catch (A | B ex) {
+                        Picture p = ex;
+                        System.out.println(apply(Picture::draw, ex) + p.draw() + ex.getMessage());
+                    }
+                }
+            }
+        }"#,
+    );
+    assert_eq!(output, b"AAnull\nBBnull\n");
+}
+
+#[test]
+fn unchecked_calls_infer_without_the_target_and_keep_thrown_types() {
+    compare_diagnostics(
+        "unchecked-target",
+        &[(
+            "demo/Main.java",
+            r#"package demo;
+            import java.io.*;
+            import java.util.*;
+            class Main {
+                interface Action<T, E extends Exception> { void accept(T t) throws E; }
+                static <T> T pick(List<T> l) { return null; }
+                static <T extends Number> T bounded(List<String> l) { return null; }
+                static List<String> open(List<? extends Object> l) { return null; }
+                static void take(String s) { }
+                static void test(List raw, Action<List<String>, IOException> action) throws IOException {
+                    String s = pick(raw);
+                    Integer i = bounded(raw);
+                    take(pick(raw));
+                }
+            }"#,
+        )],
+        &[],
+    );
+    compare_diagnostics(
+        "unchecked-thrown",
+        &[(
+            "demo/Main.java",
+            r#"package demo;
+            import java.io.*;
+            import java.util.*;
+            class Main {
+                interface Action<T, E extends Exception> { void accept(T t) throws E; }
+                static List<String> open(List<? extends Object> l) { return null; }
+                static void valid(List raw, Action<List<String>, IOException> action) throws IOException {
+                    action.accept(raw);
+                    String o = open(raw).get(0);
+                }
+            }"#,
+        )],
+        &[],
+    );
+}
+
+#[test]
+fn unchecked_method_invocations_warn_like_javac() {
+    let source = r#"package demo;
+        import java.util.*;
+        class Main {
+            interface Sink<T> { void put(List<T> items); }
+            static void strings(List<String> l) { }
+            static <T> T pick(List<T> l, T t) { return t; }
+            static <T> void add(T t, List<? super T> l) { }
+            static void open(List<? extends Object> l) { }
+            void test(List raw, Sink<String> sink) {
+                strings(raw);
+                String s = pick(raw, "x");
+                add("a", raw);
+                open(raw);
+                sink.put(raw);
+                new ArrayList<String>(raw);
+            }
+        }"#;
+    compare_diagnostics("unchecked-calls", &[("demo/Main.java", source)], &[]);
+    compare_diagnostics(
+        "unchecked-calls-lint",
+        &[("demo/Main.java", source)],
+        &["-Xlint:unchecked"],
+    );
+}

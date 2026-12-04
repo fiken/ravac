@@ -5759,8 +5759,16 @@ impl<'a> Parser<'a> {
                 continue;
             }
             if self.take("this") {
-                let (Expr::Name(name, _) | Expr::LocalQualifier(name, ..)) = expr else {
-                    return Err("expected an enclosing type name before .this".into());
+                fn path(expr: &Expr) -> Option<String> {
+                    match expr {
+                        Expr::Name(name, _) => Some(name.clone()),
+                        Expr::Field(owner, name, _) => Some(format!("{}/{name}", path(owner)?)),
+                        _ => None,
+                    }
+                }
+                let name = match &expr {
+                    Expr::LocalQualifier(name, ..) => name.clone(),
+                    expr => path(expr).ok_or("expected an enclosing type name before .this")?,
                 };
                 self.variable_use("this");
                 expr = Expr::EnclosingThis(self.qualified(&name)?);

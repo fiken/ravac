@@ -98,6 +98,13 @@ pub(crate) enum WarningKind {
         formals: String,
         params: Vec<Type>,
     },
+    UncheckedCall {
+        name: String,
+        formals: Vec<Type>,
+        actuals: Vec<Type>,
+        owner: String,
+        kind: &'static str,
+    },
     PotentialLambda,
     RedundantDiamond,
     RedundantLocalType,
@@ -562,6 +569,42 @@ impl WarningKind {
                 } else {
                     format!(
                         "warning: unchecked call to {formals}{name}({params}) as a member of raw type {owner}"
+                    )
+                });
+            }
+            Self::UncheckedCall {
+                name,
+                formals,
+                actuals,
+                owner,
+                kind: owner_kind,
+            } => {
+                let mut printed = [formals, actuals].map(|types| {
+                    types
+                        .iter()
+                        .map(|t| printer.print(t).to_string())
+                        .collect::<Vec<_>>()
+                        .join(",")
+                });
+                let kind = if name == "<init>" {
+                    "constructor"
+                } else {
+                    "method"
+                };
+                let owner = classes.qualified_name(owner);
+                let [formals, actuals] = std::mem::take(&mut printed);
+                return Some(if raw {
+                    format!(
+                        "compiler.warn.unchecked.meth.invocation.applied: kindname.{kind}, {name}, {formals}, {actuals}, kindname.{owner_kind}, {owner}"
+                    )
+                } else {
+                    let name = if name == "<init>" {
+                        owner.rsplit('.').next().unwrap_or(&owner).to_owned()
+                    } else {
+                        name.clone()
+                    };
+                    format!(
+                        "warning: unchecked method invocation: {kind} {name} in {owner_kind} {owner} is applied to given types\n  required: {formals}\n  found:    {actuals}"
                     )
                 });
             }

@@ -30,17 +30,25 @@ pub(super) struct Candidate<'a> {
 
 pub(super) struct SelectedCall<'m, 'a> {
     pub(super) method: &'m Candidate<'a>,
-    pub(super) unchecked_inference: bool,
+    /// Return type and thrown types after an unchecked argument conversion: javac erases the
+    /// types instantiated without the target type.
+    pub(super) unchecked: Option<(Type, Option<Vec<String>>)>,
     actual: Vec<Type>,
     code: Vec<Code>,
     pub(super) expand: bool,
 }
 
 impl SelectedCall<'_, '_> {
-    pub(super) fn report_warnings(&self, classes: &Classes<'_>, offset: usize) {
+    pub(super) fn report_warnings(
+        &self,
+        classes: &Classes<'_>,
+        offset: usize,
+        positions: &[usize],
+    ) {
         use crate::lint::{Warning, WarningKind};
+        self.method.report_raw_call(classes, offset);
+        self.report_unchecked(classes, offset, positions);
         let method = self.method;
-        method.report_raw_call(classes, offset);
         if self.expand
             && let Some(array) = method.params.last()
             && !array.reifiable()
@@ -53,6 +61,67 @@ impl SelectedCall<'_, '_> {
                 offset,
                 kind: WarningKind::Array(array.clone()),
             });
+        }
+    }
+
+    /// javac's `unchecked.meth.invocation.applied` and the unchecked argument conversions.
+    pub(super) fn report_unchecked(
+        &self,
+        classes: &Classes<'_>,
+        offset: usize,
+        positions: &[usize],
+    ) {
+        use crate::lint::{Warning, WarningKind};
+        let method = self.method;
+        if self.unchecked.is_none() || method.name == "<init>" && method.owner.flags & ENUM != 0 {
+            return;
+        }
+        let hidden = generics::hidden_parameters(method.owner, method);
+        let declared: Vec<Type> = method
+            .binary_signature
+            .as_deref()
+            .and_then(crate::signature::warning_parameters)
+            .map(|(_, params)| params)
+            .filter(|params| params.len() + hidden == method.method.params.len())
+            .unwrap_or_else(|| {
+                method.method.params[hidden..]
+                    .iter()
+                    .map(|(_, t)| t.clone())
+                    .collect()
+            });
+        let actual = match self.actual.len() == method.params.len() {
+            true => &self.actual[hidden..],
+            false => &self.actual[..],
+        };
+        let params = method.params.get(hidden..).unwrap_or_default();
+        let mut warnings = classes.warnings.borrow_mut();
+        warnings.push(Warning {
+            offset,
+            kind: WarningKind::UncheckedCall {
+                name: method.name.clone(),
+                formals: declared.clone(),
+                actuals: actual.iter().map(shown_argument).collect(),
+                owner: method.owner.name.clone(),
+                kind: if method.owner.flags & INTERFACE != 0 {
+                    "interface"
+                } else if method.owner.flags & ENUM != 0 {
+                    "enum"
+                } else if method.owner.parent.as_deref() == Some("java/lang/Record") {
+                    "record"
+                } else {
+                    "class"
+                },
+            },
+        });
+        for (((actual, param), formal), &position) in
+            actual.iter().zip(params).zip(declared).zip(positions)
+        {
+            if conversions::unchecked_warning(classes, actual, param).unwrap_or(false) {
+                warnings.push(Warning {
+                    offset: position,
+                    kind: WarningKind::Assignment(shown_argument(actual), formal),
+                });
+            }
         }
     }
 
@@ -194,8 +263,8 @@ impl SelectedCall<'_, '_> {
         {
             self.warn_inexact(ctx.classes, last)?;
         }
-        let exceptions = if self.unchecked_inference {
-            &self.method.exceptions
+        let exceptions = if let Some((_, thrown)) = &self.unchecked {
+            thrown.as_ref().unwrap_or(&self.method.exceptions)
         } else {
             self.method
                 .inferred_exceptions
@@ -248,7 +317,12 @@ impl<'a> Candidate<'a> {
                 classes.is_subtype(a, b)
             })?)
         };
-        if self.result != other.result && assignable(classes, &other.result, &self.result)? {
+        // javac's `returnTypeSubstitutable` also accepts an unchecked raw return type.
+        if self.result != other.result
+            && (assignable(classes, &other.result, &self.result)?
+                || !assignable(classes, &self.result, &other.result)?
+                    && conversions::unchecked_conversion(classes, &other.result, &self.result)?)
+        {
             *self = other;
         }
         if common.is_some() {
@@ -375,6 +449,14 @@ impl<'a> Candidate<'a> {
             .iter()
             .map(|(_, ty)| ty.erased())
             .collect()
+    }
+}
+
+/// javac shows a captured argument by its bound.
+fn shown_argument(ty: &Type) -> Type {
+    match ty {
+        Type::Capture(c) => c.upper.clone(),
+        ty => ty.clone(),
     }
 }
 
@@ -1280,7 +1362,14 @@ impl<'a> Context<'a, '_> {
                         target = Some(param);
                     }
                 }
-                self.new_anonymous(name, arguments, target.as_ref())?
+                let ty = self.new_anonymous(name, arguments, target.as_ref())?;
+                // javac types a diamond argument by its inferred superclass, not the anonymous class.
+                class
+                    .anonymous
+                    .as_ref()
+                    .filter(|a| a.diamond)
+                    .and_then(|a| a.generic_parent.get().cloned())
+                    .unwrap_or(ty)
             } else if matches!(
                 arg,
                 Expr::New(_, _, true, _) | Expr::Call(..) | Expr::Conditional(..)
@@ -1604,20 +1693,34 @@ impl<'a> Context<'a, '_> {
                 maximal[0]
             };
             let (selected, params) = &applicable[selected_index];
-            let mut unchecked_inference = false;
-            if !selected.fixed_parameters
-                && selected
-                    .binary_signature
-                    .as_ref()
-                    .is_some_and(|s| s.starts_with('<'))
-            {
+            let mut unchecked = false;
+            if !selected.fixed_parameters {
                 for (from, to) in actual.iter().zip(params) {
-                    if conversions::unchecked_conversion(self.classes, from, to)? {
-                        unchecked_inference = true;
+                    if conversions::unchecked_warning(self.classes, from, to)? {
+                        unchecked = true;
                         break;
                     }
                 }
             }
+            let unchecked = unchecked.then(|| {
+                if !selected.generic() {
+                    return (
+                        selected.result.erased(),
+                        selected.inferred_exceptions.clone(),
+                    );
+                }
+                infer::from_arguments(
+                    self.classes,
+                    selected.owner,
+                    receiver_type,
+                    selected,
+                    &actual,
+                    CallContext::Standalone,
+                )
+                .map_or((selected.ret.erased(), None), |call| {
+                    (call.result.erased(), call.exceptions)
+                })
+            });
             let (mut actual, mut code) = (actual, code);
             for (i, (param, &erroneous)) in params.iter().zip(&erroneous).enumerate() {
                 if erroneous {
@@ -1629,7 +1732,7 @@ impl<'a> Context<'a, '_> {
             }
             return Ok(Some(SelectedCall {
                 method: selected,
-                unchecked_inference,
+                unchecked,
                 actual,
                 code,
                 expand,

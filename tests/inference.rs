@@ -799,3 +799,22 @@ fn generic_arguments_and_inexact_method_references_keep_their_own_types() {
     );
     assert_eq!(output, b"[x] [y] [x] 1 b\n");
 }
+
+#[test]
+fn deeply_nested_generic_calls_infer_from_the_innermost_argument() {
+    let nested = |inner: &str| format!("{}{inner}{}", "compute(".repeat(17), ")".repeat(17));
+    let source = format!(
+        r#"package demo;
+        import java.util.*;
+        public class Main {{
+            static <T> Set<T> compute(Set<T> t) {{ return t; }}
+            static <T> T join(Set<T> a, Set<T> b) {{ return b.iterator().next(); }}
+            public static void main(String[] args) {{
+                System.out.println(join({}, {}).length());
+            }}
+        }}"#,
+        nested("new HashSet<>()"),
+        nested("new HashSet<String>(List.of(\"abc\"))"),
+    );
+    assert_eq!(compare_program("inference-deep-nesting", &source), b"3\n");
+}

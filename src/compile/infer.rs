@@ -8,7 +8,7 @@ use super::*;
 use crate::signature::{Bindings, formals, ty};
 
 const INFERENCE: char = '\u{1}';
-const MAX_STEPS: usize = 20_000;
+const MAX_STEPS: usize = 200_000;
 
 fn object() -> Type {
     Type::Object("java/lang/Object".into())
@@ -175,7 +175,8 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             if !self.assignable(s, t)
                 && conversions::unchecked_conversion(self.classes, s, t).unwrap_or(false)
             {
-                self.unchecked = true;
+                self.unchecked |=
+                    conversions::unchecked_warning(self.classes, s, t).unwrap_or(true);
                 return Ok(());
             }
             let ok = self.assignable(s, t)
@@ -260,6 +261,11 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                         for (g, a) in got.iter().zip(args) {
                             self.contained(g, a)?;
                         }
+                        Ok(())
+                    }
+                    // javac's incorporation checks with `isSubtypeUnchecked`.
+                    Type::Object(_) => {
+                        self.unchecked = true;
                         Ok(())
                     }
                     _ => Err(()),
@@ -933,7 +939,9 @@ fn invocation(
     }
     let mut solver = applicable?;
     let unchecked = solver.unchecked;
+    // javac injects no return constraints after an unchecked conversion.
     if let Some(target) = target
+        && !unchecked
         && *target != Type::Void
         && result_type != Type::Void
     {
@@ -948,11 +956,17 @@ fn invocation(
         for (slot, p) in inferred[hidden..].iter_mut().zip(&params) {
             *slot = Solver::apply(p, &values);
         }
-        // JLS 15.12.2.6: the return type is the erasure of the declared one.
+        // javac erases the instantiated return type (JDK-8174249), not the declared one.
         return Some(generics::InferredCall {
             params: inferred,
-            result: method.ret.erased(),
-            exceptions: None,
+            result: Solver::apply(&result_type, &values).erased(),
+            exceptions: generics::exception_names(
+                &thrown
+                    .iter()
+                    .map(|t| Solver::apply(t, &values).erased())
+                    .collect::<Vec<_>>(),
+            )
+            .filter(|_| !thrown.is_empty()),
         });
     }
     let mut inferred: Vec<Type> = method.params[..hidden]

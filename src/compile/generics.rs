@@ -89,6 +89,15 @@ fn capture_arguments(
             }
         }
     }
+    // javac's `Types.capture` keeps the bound itself when both bounds are the same type.
+    for arg in args.iter_mut() {
+        if let Type::Capture(c) = arg
+            && let Type::Super(lower) = &c.wildcard
+            && **lower == c.upper
+        {
+            *arg = c.upper.clone();
+        }
+    }
 }
 
 fn capture_upper(
@@ -1962,6 +1971,14 @@ fn common_argument(classes: &Classes<'_>, args: &[Type], visiting: &mut HashSet<
     }
 }
 
+fn class_bound(t: &Type) -> Type {
+    match t {
+        Type::Variable(_, bound) => class_bound(&upper_bound(bound, t)),
+        Type::Capture(c) => class_bound(&c.upper),
+        t => t.clone(),
+    }
+}
+
 fn common_type(
     classes: &Classes<'_>,
     inputs: &[Type],
@@ -1970,6 +1987,14 @@ fn common_type(
     let first = inputs.first()?;
     if inputs.iter().all(|t| t == first) {
         return Some(first.clone());
+    }
+    // Type variables count as their upper bounds; javac's `lub` can also keep a shared bound variable.
+    if inputs
+        .iter()
+        .any(|t| matches!(t, Type::Variable(..) | Type::Capture(_)))
+    {
+        let bounds: Vec<Type> = inputs.iter().map(class_bound).collect();
+        return common_type(classes, &bounds, visiting);
     }
     if let Type::Array(_) = first
         && let Some(components) = inputs

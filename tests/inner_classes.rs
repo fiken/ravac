@@ -190,3 +190,23 @@ public class Main {
         &["-g", "-parameters"],
     );
 }
+
+#[test]
+fn qualified_this_accepts_a_dotted_type_name() {
+    compare_classes(
+        "inner-dotted-this",
+        r#"package demo;
+        public class Main {
+            String name = "outer";
+            class Mid {
+                String name = "mid";
+                class Deep {
+                    String names() { return demo.Main.Mid.this.name + Main.Mid.this.name + Main.this.name; }
+                }
+            }
+            public static void main(String[] args) { System.out.println(new Main().new Mid().new Deep().names()); }
+        }"#,
+        &["Mid$Deep"],
+        &[],
+    );
+}

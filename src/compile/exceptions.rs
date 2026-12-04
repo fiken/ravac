@@ -189,7 +189,17 @@ impl Context<'_, '_> {
                 &common,
                 self.locals.iter().map(|(_, t)| t.clone()).collect(),
             );
-            let ty = Type::Object(common);
+            let alternatives: Vec<_> = catch
+                .alternatives
+                .iter()
+                .map(|a| Type::Object(a.name.clone()))
+                .collect();
+            let ty = match &alternatives[..] {
+                [_, _, ..] => generics::common_reference_type(self.classes, &alternatives)
+                    .filter(|t| t.erased() == Type::Object(common.clone())),
+                _ => None,
+            }
+            .unwrap_or(Type::Object(common));
             let slot = self.declare_validated_at(&catch.name, &ty, Some(catch.name_offset))?;
             let mut caught = vec![];
             for alternative in &catch.alternatives {

@@ -42,6 +42,10 @@ pub(super) fn wrapper_primitive(ty: &Type) -> Option<Type> {
 
 pub(super) fn unchecked_conversion(classes: &Classes<'_>, from: &Type, to: &Type) -> Result<bool> {
     match (from, to) {
+        (Type::Capture(c), _) => unchecked_conversion(classes, &c.upper, to),
+        (Type::Variable(_, bound), _) => {
+            unchecked_conversion(classes, &generics::upper_bound(bound, from), to)
+        }
         (Type::Array(a), Type::Array(b)) => unchecked_conversion(classes, a, b),
         (_, Type::Member(_, inner)) if !to.reifiable() => {
             let name = inner.class_name().ok_or("expected member class")?;
@@ -58,6 +62,24 @@ pub(super) fn unchecked_conversion(classes: &Classes<'_>, from: &Type, to: &Type
         }
         _ => Ok(false),
     }
+}
+
+/// An unchecked conversion javac warns about: `to` is not reifiable (`isUnbounded`).
+pub(super) fn unchecked_warning(classes: &Classes<'_>, from: &Type, to: &Type) -> Result<bool> {
+    let unbounded = |t: &Type| {
+        matches!(t, Type::Wildcard)
+            || matches!(t, Type::Extends(b) if **b == Type::Object("java/lang/Object".into()))
+    };
+    let mut target = to;
+    while let Type::Array(element) = target {
+        target = element;
+    }
+    if let Type::Parameterized(_, args) = target
+        && args.iter().all(unbounded)
+    {
+        return Ok(false);
+    }
+    unchecked_conversion(classes, from, to)
 }
 
 pub(super) fn unchecked_cast(classes: &Classes<'_>, from: &Type, to: &Type) -> Result<bool> {

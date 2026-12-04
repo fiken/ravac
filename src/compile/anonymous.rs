@@ -118,9 +118,19 @@ impl<'a> Context<'a, '_> {
         }
         let mut diamond_arguments = None;
         let mut inferred = if anon.diamond {
-            target
-                .map(|t| generics::constructed_type(self.classes, parent, t))
-                .transpose()?
+            let wildcards = |t: &Type| {
+                matches!(t, Type::Parameterized(_, ts)
+                    if ts.iter().any(|t| matches!(t, Type::Wildcard | Type::Extends(_) | Type::Super(_))))
+            };
+            let jls = target
+                .filter(|t| !args.values.is_empty() && class.interfaces.is_empty() && wildcards(t))
+                .and_then(|t| infer::diamond(self, parent, Some(t), &args.values));
+            match jls {
+                Some(t) => Some(t),
+                None => target
+                    .map(|t| generics::constructed_type(self.classes, parent, t))
+                    .transpose()?,
+            }
         } else {
             None
         };
