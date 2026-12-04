@@ -59,6 +59,22 @@ pub(super) fn after_modifiers(words: &[(usize, &str)], mut pos: usize) -> usize 
 }
 
 impl Parser<'_> {
+    pub(super) fn discard_index_annotations(&mut self) -> Result<()> {
+        let mut parser = self.source.parser(self.lookup, &|_, _| Ok(()));
+        parser.pos = self.pos;
+        parser.package.clone_from(&self.package);
+        parser.imports.clone_from(&self.imports);
+        let result = parser.type_annotations(TypeTarget::Declared);
+        self.pos = parser.pos;
+        self.syntax_error = parser.syntax_error;
+        for (offset, error) in parser.declaration_errors {
+            if error.syntax() {
+                self.report_syntax_error(offset, error);
+            }
+        }
+        result.map(|_| ())
+    }
+
     pub(super) fn variable_annotations(
         &mut self,
         items: &[Annotation],

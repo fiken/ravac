@@ -251,3 +251,54 @@ class M {
         &[],
     );
 }
+
+#[test]
+fn array_dimension_annotations_match_javac() {
+    compare_diagnostics(
+        "incomplete-annotated-array",
+        &[(
+            "X.java",
+            r#"@interface A {}
+class X {
+    String @A [] @A missing;
+    int x @A;
+    int f(int @A i) { return i; }
+    void locals() {
+        int @A plain;
+        final int @A modified;
+        int x @A;
+    }
+}"#,
+        )],
+        &[],
+    );
+    compare_diagnostics(
+        "annotated-array-index",
+        &[(
+            "X.java",
+            r#"@interface A {}
+class X {
+    int[] a;
+    int field = a @A [1];
+    int read(X other) { return other.a @A [0]; }
+    void write() { a @A [1] = 2; }
+}"#,
+        )],
+        &[],
+    );
+    let output = compare_program(
+        "annotated-array-suffix",
+        r#"package demo; public class Main {
+    int[][] data = {{7}};
+    int[] get() { return data[0]; }
+    int sum() {
+        int ignored = (data) @Missing(ret=() -> new Object(){}) [0][0];
+        int target = (data) @java.lang.annotation.Target({java.lang.annotation.ElementType.TYPE, java.lang.annotation.ElementType.TYPE}) [0][0];
+        return ignored + target + (data) @Missing [0][0] + get() @Missing [0]
+            + data[0] @Missing [0] + (this).data @Missing [0][0];
+    }
+    public static void main(String[] args) { System.out.println(new Main().sum()); }
+}"#,
+    );
+    assert_eq!(output, b"42\n");
+}

@@ -1,7 +1,7 @@
 use crate::diagnostics::{DeclarationError, LexicalError, RestrictedUse};
 mod annotations;
 mod declared_types;
-use declared_types::prepend;
+use declared_types::{DimensionMode, prepend};
 mod enums;
 mod identifiers;
 pub(crate) mod imports;
@@ -1887,9 +1887,7 @@ enum ExpressionMode {
 }
 
 struct Parser<'a> {
-    deprecated_docs: &'a [usize],
-    token_ends: &'a std::collections::BTreeMap<usize, usize>,
-    surrogates: &'a std::collections::BTreeMap<usize, u16>,
+    source: &'a Source<'a>,
     last_group: Option<(usize, usize)>,
     /// Starten på uttrykkssetningen som parses nå. javac leser den i `EXPR | TYPE`-modus,
     /// der typeannotasjoner kan stå i et kvalifisert navn (`a.@A B.m()`).
@@ -2102,9 +2100,7 @@ impl<'a> Source<'a> {
         index_local: &'b dyn Fn(&Class, Vec<Declaration>) -> Result<()>,
     ) -> Parser<'b> {
         Parser {
-            token_ends: &self.token_ends,
-            deprecated_docs: &self.deprecated_docs,
-            surrogates: self.surrogates,
+            source: self,
             last_group: None,
             statement_start: None,
             warnings: Default::default(),
@@ -2404,7 +2400,8 @@ impl<'a> Parser<'a> {
     }
     fn previous_end(&self) -> usize {
         let (start, token) = self.words[self.pos.saturating_sub(1)];
-        self.token_ends
+        self.source
+            .token_ends
             .get(&start)
             .copied()
             .unwrap_or(start + token.len())
@@ -2841,7 +2838,7 @@ impl<'a> Parser<'a> {
                 .deprecated_scope(start..self.words[self.pos].0);
             return true;
         }
-        if self.deprecated_docs.binary_search(&start).is_err() {
+        if self.source.deprecated_docs.binary_search(&start).is_err() {
             return false;
         }
         self.warnings
@@ -3702,7 +3699,8 @@ impl<'a> Parser<'a> {
                     let mut positioned = vec![];
                     let (ty, site) = self.located_bound(&mut positioned, TypeTarget::Declared)?;
                     let dim_start = self.words[self.pos].0;
-                    let (dims, _) = self.declared_dimensions(&mut positioned, false)?;
+                    let (dims, _) =
+                        self.declared_dimensions(&mut positioned, DimensionMode::Type)?;
                     annotations.extend(positioned);
                     return_offset = if dims == 0 {
                         site.application.unwrap_or(site.offset)
@@ -3812,7 +3810,8 @@ impl<'a> Parser<'a> {
                 let mut name_offset = name_offset;
                 loop {
                     let mut field_annotations = annotations.clone();
-                    let (dims, _) = self.declared_dimensions(&mut field_annotations, false)?;
+                    let (dims, _) =
+                        self.declared_dimensions(&mut field_annotations, DimensionMode::Type)?;
                     let field_type = self.array_type(ty.clone(), dims, name_offset);
                     if is_interface && self.peek() != "=" {
                         return Err("interface fields must be initialized".into());
@@ -3968,7 +3967,8 @@ impl<'a> Parser<'a> {
                             |p| p.declared_prefix(&mut positioned),
                         )?
                     };
-                    let (dims, varargs) = self.declared_dimensions(&mut positioned, true)?;
+                    let (dims, varargs) =
+                        self.declared_dimensions(&mut positioned, DimensionMode::Varargs)?;
                     let param_site = self.words[self.pos].0;
                     self.warnings.deferred_type_uses.push(Deferral::new(
                         self.words[type_start].0..param_site,
@@ -4119,7 +4119,7 @@ impl<'a> Parser<'a> {
             let ty = if matches!(self.peek(), "[" | "@") && ty != Type::Void {
                 return_offset = self.words[self.pos].0;
                 let mut positioned = annotations.split_off(return_annotations_start);
-                let (dims, _) = self.declared_dimensions(&mut positioned, false)?;
+                let (dims, _) = self.declared_dimensions(&mut positioned, DimensionMode::Type)?;
                 annotations.extend(positioned);
                 self.array_type(ty, dims, name_offset)
             } else {
@@ -5095,7 +5095,11 @@ impl<'a> Parser<'a> {
         Ok(stmt)
     }
     fn local_declaration_start(&self) -> bool {
-        let after = &self.words[self.annotated_name_end(self.end_of_name())..];
+        let end = self.annotated_name_end(self.end_of_name());
+        let after = &self.words[end..];
+        if after[0].1 == "@" && self.annotated_index(end) {
+            return false;
+        }
         matches!(
             self.peek(),
             "int" | "byte" | "short" | "char" | "boolean" | "long" | "double" | "float"
@@ -5119,6 +5123,9 @@ impl<'a> Parser<'a> {
             i = j;
         }
         i
+    }
+    fn annotated_index(&self, start: usize) -> bool {
+        matches!(self.words.get(self.after_annotations(start)..), Some([(_, "["), (_, next), ..]) if *next != "]")
     }
     /// Første ord etter annotasjonene som starter ved `i`.
     fn after_annotations(&self, mut i: usize) -> usize {
@@ -5180,7 +5187,11 @@ impl<'a> Parser<'a> {
             None
         } else if !annotations.is_empty() || readonly || self.local_declaration_start() {
             Some(self.locate_type_arguments(None, |p| {
-                p.declared_type(&mut annotations, TypeTarget::Declared)
+                if annotations.is_empty() && !readonly {
+                    p.declared_value_type(&mut annotations, true, None, DimensionMode::ExprOrType)
+                } else {
+                    p.declared_type(&mut annotations, TypeTarget::Declared)
+                }
             })?)
         } else {
             return Ok(None);
@@ -5222,7 +5233,7 @@ impl<'a> Parser<'a> {
     /// Dimensjoner på en `var`-lokal. javac avviser dem bare når de er uten typeannotasjoner.
     fn var_dimensions(&mut self, var: usize, annotations: &mut Vec<Annotation>) -> Result<()> {
         let before = annotations.len();
-        self.declared_dimensions(annotations, false)?;
+        self.declared_dimensions(annotations, DimensionMode::Type)?;
         if annotations.len() == before {
             self.var_type_error(var, RestrictedUse::Array);
         }
@@ -5240,7 +5251,8 @@ impl<'a> Parser<'a> {
             if matches!(self.peek(), "[" | "@") {
                 if let Some(ty) = local.ty.take() {
                     let site = self.words[self.pos - 1].0;
-                    let (dims, _) = self.declared_dimensions(&mut local.annotations, false)?;
+                    let (dims, _) =
+                        self.declared_dimensions(&mut local.annotations, DimensionMode::Type)?;
                     local.ty = Some(self.array_type(ty, dims, site));
                 } else {
                     self.var_dimensions(var.unwrap(), &mut local.annotations)?;
@@ -5483,7 +5495,7 @@ impl<'a> Parser<'a> {
                     params.push(self.binding_name()?);
                     let dimensions = matches!(self.peek(), "[" | "@");
                     if kind == LambdaParameterKind::Var && dimensions {
-                        self.declared_dimensions(&mut vec![], false)?;
+                        self.declared_dimensions(&mut vec![], DimensionMode::Type)?;
                         if !kinds.mixed {
                             let usage = if self.release >= 11 {
                                 RestrictedUse::Array
@@ -5648,7 +5660,8 @@ impl<'a> Parser<'a> {
     }
 
     fn expression(&mut self, min: u8, offset: &mut usize, mode: ExpressionMode) -> Result<Expr> {
-        let start = self.words[self.pos].0;
+        let first = self.pos;
+        let start = self.words[first].0;
         *offset = start;
         if self.peek() == ";" {
             self.declaration_errors
@@ -5776,7 +5789,7 @@ impl<'a> Parser<'a> {
                     .next()
                     .ok_or("empty character literal")?;
                 let raw = self.words[self.pos - 1].0 + 1;
-                Expr::Char(self.surrogates.get(&raw).copied().unwrap_or(ch))
+                Expr::Char(self.source.surrogates.get(&raw).copied().unwrap_or(ch))
             } else {
                 Expr::String(value)
             }
@@ -5996,6 +6009,13 @@ impl<'a> Parser<'a> {
             }
         };
         loop {
+            if self.peek() == "@" && self.annotated_index(self.pos) {
+                let annotation = self.words[self.pos].0;
+                self.discard_index_annotations()?;
+                if identifier(self.words[first].1) && expr.qualified_name() {
+                    self.report_syntax_error(annotation, DeclarationError::MissingExpression);
+                }
+            }
             if self.take("[") {
                 *offset = self.words[self.pos - 1].0;
                 let index = self.expr(0)?;

@@ -10,7 +10,8 @@ impl Parser<'_> {
                 let mut annotations = self.annotations()?;
                 let mut positioned = vec![];
                 let leaf = self.declared_prefix(&mut positioned)?;
-                let (dims, varargs) = self.declared_dimensions(&mut positioned, true)?;
+                let (dims, varargs) =
+                    self.declared_dimensions(&mut positioned, DimensionMode::Varargs)?;
                 let site = self.words[self.pos].0;
                 let name = self.name()?;
                 let after_name = self.parameter_dimensions(&mut positioned, varargs, true)?;
