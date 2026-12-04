@@ -242,3 +242,28 @@ fn dead_constructor_prologue_store_is_removed_with_its_bytecode() {
         assert_eq!(execute(&out).stdout, b"hit\n");
     }
 }
+
+#[test]
+fn historical_preview_api_diagnostics_match_javac() {
+    let api = [(
+        "T.java",
+        r#"import java.lang.Record;
+import com.sun.source.tree.Tree.Kind;
+@interface K { Kind value() default Kind.RECORD; }
+@K(Kind.RECORD) class T {
+    Record r;
+    java.util.function.Supplier<String> s = ""::stripIndent;
+}"#,
+    )];
+    common::compare_diagnostics("release-preview-api", &api, &["--release", "14"]);
+    let reflective = [(
+        "T.java",
+        "import com.sun.source.tree.Tree.Kind; class T { Kind r = Kind.RECORD; }",
+    )];
+    common::compare_diagnostics(
+        "release-preview-note",
+        &reflective,
+        &["--release", "14", "-Xlint:-preview"],
+    );
+    common::compare_diagnostics("release-preview-final", &api, &["--release", "17"]);
+}

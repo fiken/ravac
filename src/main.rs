@@ -932,6 +932,7 @@ fn compile_sources(
         }
     };
     let direct = syntax::Lookup {
+        historical_signatures: libraries.historical_signatures(),
         bad_class: &|n| libraries.is_bad_class(n),
         bad_sources: &libraries.bad_sources,
         print_type: &|t| diagnostics::TypePrinter::new(&libraries).print(t),
@@ -954,6 +955,7 @@ fn compile_sources(
     // Som javacs TypeEnter: en supertype kan være en medlemstype som en omsluttende klasse arver.
     for _ in 0..3 {
         let inherited = syntax::Lookup {
+            historical_signatures: libraries.historical_signatures(),
             bad_class: &|n| libraries.is_bad_class(n),
             bad_sources: &libraries.bad_sources,
             print_type: &|t| diagnostics::TypePrinter::new(&libraries).print(t),
@@ -974,6 +976,7 @@ fn compile_sources(
         }
     }
     let lookup = syntax::Lookup {
+        historical_signatures: libraries.historical_signatures(),
         bad_class: &|n| libraries.is_bad_class(n),
         bad_sources: &libraries.bad_sources,
         print_type: &|t| diagnostics::TypePrinter::new(&libraries).print(t),
@@ -1592,6 +1595,7 @@ fn compile_sources(
                 draw_diagnostics,
                 false,
                 &mut annotated,
+                |file, offset, symbol| warnings[file].reflective_preview(offset, symbol),
                 |file, offset, msg| diagnostics.push(located(file, offset, msg)),
             )?;
             let mut annotation_errors = diagnostics.len() - before;
@@ -1631,6 +1635,7 @@ fn compile_sources(
                 draw_diagnostics,
                 true,
                 &mut annotated,
+                |file, offset, symbol| warnings[file].reflective_preview(offset, symbol),
                 |file, offset, msg| diagnostics.push(located(file, offset, msg)),
             )?;
             annotation_errors += diagnostics.len() - before;
@@ -1685,6 +1690,7 @@ fn compile_sources(
                 draw_diagnostics,
                 body,
                 &mut annotated,
+                |file, offset, symbol| warnings[file].reflective_preview(offset, symbol),
                 |file, offset, msg| diagnostics.push(located(file, offset, msg)),
             )?;
         }
@@ -1795,13 +1801,47 @@ fn compile_sources(
     // Før indeksene under tas, siden lista krymper.
     attr_checks.extend(kept.iter().map(|(file, offset, _)| (*file, *offset)));
     diagnostics.splice(body_issues.start..body_issues.start, kept);
+    let preview_errors = |file, positions: &mut std::collections::HashSet<_>| {
+        let mut errors = classes.preview_errors.take();
+        errors.sort_by_key(|(pos, _)| *pos);
+        errors
+            .into_iter()
+            .filter_map(move |(offset, symbol)| {
+                positions.insert((file, offset)).then(|| {
+                    let message = lint::preview::disabled_message(&symbol, draw_diagnostics);
+                    located(file, offset, message)
+                })
+            })
+            .collect::<Vec<_>>()
+    };
+    let mut body_preview = Vec::new();
+    for (file, source) in warnings.iter_mut().enumerate() {
+        source.annotation_members(&source_checks[file].annotations, &classes);
+        source.check_used_types(&classes);
+        for error in preview_errors(file, &mut reported_positions) {
+            let offset = error.1;
+            if source
+                .deferred_type_uses
+                .iter()
+                .any(|d| d.span.contains(&offset))
+                || !source
+                    .top_levels
+                    .iter()
+                    .any(|(_, span)| span.contains(&offset))
+            {
+                diagnostics.push(error);
+            } else {
+                body_preview.push(error);
+            }
+        }
+        source.events.append(&mut classes.warnings.borrow_mut());
+        source.resolve_suppressions(&units, &origins, file, &classes);
+    }
     let before_attr = diagnostics.len();
     let has_bound_errors = !bound_errors.is_empty();
     diagnostics.append(&mut bound_errors);
     let body_start = diagnostics.len();
-    for (file, checks) in source_checks.iter().enumerate() {
-        warnings[file].annotation_members(&checks.annotations, &classes);
-    }
+    diagnostics.append(&mut body_preview);
     let inner_statics: Vec<_> = source_checks
         .into_iter()
         .enumerate()
@@ -1821,10 +1861,6 @@ fn compile_sources(
             }
         },
     )?;
-    for (file, source) in warnings.iter_mut().enumerate() {
-        source.check_used_types(&classes);
-        source.resolve_suppressions(&units, &origins, file, &classes);
-    }
     compile::resolve_enum_modifiers(&units, &classes)?;
     let schedule = binary.policy.map(|p| {
         phases::Schedule::new(
@@ -1901,6 +1937,7 @@ fn compile_sources(
         warnings[file]
             .events
             .append(&mut classes.warnings.borrow_mut());
+        diagnostics.extend(preview_errors(file, &mut reported_positions));
         let erasure = classes.erasure_errors.take();
         if !erasure.is_empty() {
             let host = &classes.nest_host(class)?.name;

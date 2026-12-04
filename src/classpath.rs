@@ -501,6 +501,10 @@ impl Libraries {
         })
     }
 
+    pub fn historical_signatures(&self) -> bool {
+        self.path.borrow().signatures.is_some()
+    }
+
     pub fn check_package(&self, package: &str) -> Result<()> {
         if self.source_level < 9 {
             return Ok(());
@@ -605,6 +609,7 @@ pub struct Classes<'a> {
     pub local_hosts: HashMap<&'a str, &'a str>,
     pub local_outputs: RefCell<HashMap<String, crate::compile::ClassOutput>>,
     pub plain_failure: RefCell<Option<(usize, String)>>,
+    pub preview_errors: RefCell<Vec<(usize, String)>>,
     pub erasure_errors: RefCell<Vec<(usize, String)>>,
     pub plain_flow: RefCell<Vec<(usize, String)>>,
     pub rawtypes: bool,
@@ -654,6 +659,7 @@ impl<'a> Classes<'a> {
             reported_pattern_features: Default::default(),
             generate_failed: Default::default(),
             plain_failure: Default::default(),
+            preview_errors: Default::default(),
             erasure_errors: Default::default(),
             plain_flow: Default::default(),
             synthetic_helpers: Default::default(),
@@ -882,6 +888,7 @@ impl<'a> Classes<'a> {
             package,
             name,
             &Lookup {
+                historical_signatures: self.historical_signatures(),
                 bad_class: &|n| self.is_bad_class(n),
                 bad_sources: &self.bad_sources,
                 print_type: &|t| crate::diagnostics::TypePrinter::new(self).print(t),
@@ -1403,7 +1410,7 @@ impl<'a> Classes<'a> {
             self.path
                 .borrow_mut()
                 .read_class(name, self.system_count, |bytes, entry| {
-                    let (class, invalid) = decode(bytes, name)?;
+                    let (class, invalid) = decode(bytes, name, entry.is_none())?;
                     if let Some(member) = invalid {
                         let path = entry.map_or_else(
                             || "ct.sym".into(),
@@ -1630,34 +1637,39 @@ fn value_based_annotation(data: &[u8], pool: &[Slot<'_>]) -> Result<bool> {
     Ok(false)
 }
 
-fn removal_annotation(
+fn marker_annotation(
     data: &[u8],
     pool: &[Slot<'_>],
+    name: &str,
+    option: &str,
 ) -> Result<Option<crate::annotation::Annotation>> {
     let mut r = Reader(data);
     for _ in 0..r.u2()? {
-        if text(pool, r.u2()?)? != "Ljava/lang/Deprecated;" {
+        let desc = text(pool, r.u2()?)?;
+        if desc.strip_prefix('L').and_then(|t| t.strip_suffix(';')) != Some(name) {
             skip_annotation_values(&mut r)?;
             continue;
         }
+        let mut values = vec![];
         for _ in 0..r.u2()? {
-            if text(pool, r.u2()?)? != "forRemoval" {
+            if text(pool, r.u2()?)? != option {
                 skip_element(&mut r)?;
                 continue;
             }
             if r.u1()? != b'Z' {
-                return Err("invalid @Deprecated.forRemoval value".into());
+                return Err(format!("invalid @{name}.{option} value"));
             }
             if matches!(pool.get(usize::from(r.u2()?)), Some(Slot::Int(n)) if *n != 0) {
-                return Ok(Some(crate::annotation::Annotation {
-                    name: "java/lang/Deprecated".into(),
-                    offset: None,
-                    type_use: None,
-                    from_component: false,
-                    values: vec![("forRemoval".into(), crate::annotation::Value::Bool(true))],
-                }));
+                values.push((option.into(), crate::annotation::Value::Bool(true)));
             }
         }
+        return Ok(Some(crate::annotation::Annotation {
+            name: name.into(),
+            offset: None,
+            type_use: None,
+            from_component: false,
+            values,
+        }));
     }
     Ok(None)
 }
@@ -1716,7 +1728,11 @@ fn annotation_definition(
     Ok(())
 }
 
-fn decode(bytes: &[u8], expected: &str) -> Result<(Class, Option<BadMember>)> {
+fn decode(
+    bytes: &[u8],
+    expected: &str,
+    historical_signature: bool,
+) -> Result<(Class, Option<BadMember>)> {
     let mut r = Reader(bytes);
     if r.u4()? != 0xcafebabe {
         return Err("invalid class header".into());
@@ -1798,6 +1814,14 @@ fn decode(bytes: &[u8], expected: &str) -> Result<(Class, Option<BadMember>)> {
                 if attr == "RuntimeVisibleAnnotations" {
                     visible = Some(data);
                 }
+                if historical_signature && attr == "RuntimeInvisibleAnnotations" {
+                    annotations.extend(marker_annotation(
+                        data,
+                        &pool,
+                        crate::lint::preview::SIGNATURE_ANNOTATION,
+                        "reflective",
+                    )?);
+                }
                 if attr == "Deprecated" {
                     deprecated = true;
                 } else if attr == "AnnotationDefault" {
@@ -1854,7 +1878,9 @@ fn decode(bytes: &[u8], expected: &str) -> Result<(Class, Option<BadMember>)> {
             }
             if deprecated
                 && let Some(data) = visible
-                && let Some(annotation) = removal_annotation(data, &pool)?
+                && let Some(annotation) =
+                    marker_annotation(data, &pool, "java/lang/Deprecated", "forRemoval")?
+                        .filter(|a| !a.values.is_empty())
             {
                 annotations.push(annotation);
             }
@@ -2001,6 +2027,14 @@ fn decode(bytes: &[u8], expected: &str) -> Result<(Class, Option<BadMember>)> {
                 }
             }
         } else if name == "RuntimeVisibleAnnotations" || name == "RuntimeInvisibleAnnotations" {
+            if historical_signature && name == "RuntimeInvisibleAnnotations" {
+                class.annotations.extend(marker_annotation(
+                    data,
+                    &pool,
+                    crate::lint::preview::SIGNATURE_ANNOTATION,
+                    "reflective",
+                )?);
+            }
             if value_based_annotation(data, &pool)? {
                 class.annotations.push(crate::annotation::Annotation {
                     name: "jdk/internal/ValueBased".into(),
@@ -2023,7 +2057,8 @@ fn decode(bytes: &[u8], expected: &str) -> Result<(Class, Option<BadMember>)> {
     }
     if class.deprecated
         && let Some(data) = visible
-        && let Some(a) = removal_annotation(data, &pool)?
+        && let Some(a) = marker_annotation(data, &pool, "java/lang/Deprecated", "forRemoval")?
+            .filter(|a| !a.values.is_empty())
     {
         class.annotations.push(a);
     }

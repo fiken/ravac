@@ -80,6 +80,7 @@ pub fn attribute(
     raw: bool,
     body: bool,
     reported: &mut [HashSet<usize>],
+    mut warn_preview: impl FnMut(usize, usize, String),
     mut report: impl FnMut(usize, usize, String),
 ) -> crate::syntax::Result<()> {
     let hosts = hosts(checks, units, origins);
@@ -91,6 +92,7 @@ pub fn attribute(
             }
         };
         let uses = &checks.annotations;
+        let mut preview = |offset, symbol| warn_preview(file, offset, symbol);
         let mut attribution = values::Attribution::new(
             uses,
             &checks.enter_issues,
@@ -98,6 +100,7 @@ pub fn attribute(
             hosts[file],
             raw,
             &mut emit,
+            &mut preview,
         );
         if body {
             for (index, site) in uses.iter().enumerate() {

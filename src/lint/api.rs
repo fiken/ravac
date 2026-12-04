@@ -4,14 +4,14 @@ use crate::classpath::Classes;
 use crate::syntax::{Class, Field, Method};
 use std::ops::Range;
 
-pub struct Use {
+pub struct Deprecation {
     pub order: Option<(usize, usize, usize)>,
     symbol: String,
     owner: String,
     pub removal: bool,
 }
 
-impl Use {
+impl Deprecation {
     fn new(
         symbol: String,
         owner: String,
@@ -133,10 +133,29 @@ impl SourceWarnings {
 
     /// Varsler om bruk av utfasede typer og om hjelpeklasser brukt utenfor sin egen kildefil.
     pub fn check_used_types(&mut self, classes: &Classes<'_>) {
+        let preview_type = |class: &Class, offset| {
+            super::preview::historical_api(
+                classes,
+                &class.annotations,
+                &class.name,
+                Some(offset),
+                || classes.qualified_name(&class.name),
+            )
+        };
+        for (name, offset) in std::mem::take(&mut self.preview_imports) {
+            if let Ok(Some(class)) = classes.find(&name) {
+                preview_type(class, offset);
+            }
+        }
         for (name, offsets) in std::mem::take(&mut self.used_types) {
             let Ok(Some(class)) = classes.find(&name) else {
                 continue;
             };
+            if !class.annotations.is_empty() {
+                for &offset in &offsets {
+                    preview_type(class, offset);
+                }
+            }
             if classes.lint_auxiliary_class
                 && let Some(file) = &class.auxiliary
                 && !self.top_levels.iter().any(|(n, _)| n == &class.name)
@@ -186,7 +205,7 @@ fn same_package(a: &str, b: &str) -> bool {
     a.rsplit_once('/').map(|(p, _)| p) == b.rsplit_once('/').map(|(p, _)| p)
 }
 
-fn class_use(classes: &Classes<'_>, class: &Class) -> Use {
+fn class_use(classes: &Classes<'_>, class: &Class) -> Deprecation {
     let name = &class.name;
     let symbol = classes.qualified_name(name);
     let owner = class
@@ -197,10 +216,13 @@ fn class_use(classes: &Classes<'_>, class: &Class) -> Use {
             name.rsplit_once('/')
                 .map_or(String::new(), |(p, _)| p.replace('/', "."))
         });
-    Use::new(symbol, owner, &class.annotations, class, classes)
+    Deprecation::new(symbol, owner, &class.annotations, class, classes)
 }
 
 pub fn qualifier(classes: &Classes<'_>, caller: &Class, class: &Class, offset: Option<usize>) {
+    super::preview::historical_api(classes, &class.annotations, &class.name, offset, || {
+        classes.qualified_name(&class.name)
+    });
     if class.deprecated
         && let Some(offset) = offset
         && !same_nest(classes, caller, class)
@@ -219,13 +241,16 @@ pub fn field(
     field: &Field,
     offset: Option<usize>,
 ) {
+    super::preview::historical_api(classes, &field.annotations, &owner.name, offset, || {
+        field.name.clone()
+    });
     if field.deprecated
         && let Some(offset) = offset
         && !same_nest(classes, caller, owner)
     {
         classes.warnings.borrow_mut().push(Warning {
             offset,
-            kind: WarningKind::Deprecated(Use::new(
+            kind: WarningKind::Deprecated(Deprecation::new(
                 field.name.clone(),
                 classes.qualified_name(&owner.name),
                 &field.annotations,
@@ -252,6 +277,14 @@ pub fn method(
     method: &Method,
     offset: Option<usize>,
 ) {
+    super::preview::historical_api(classes, &method.annotations, &owner.name, offset, || {
+        let name = if method.name == "<init>" {
+            owner.name.rsplit(['/', '$']).next().unwrap()
+        } else {
+            &method.name
+        };
+        crate::diagnostics::method_symbol(classes, method, name)
+    });
     if method.deprecated
         && let Some(offset) = offset
         && let Some(usage) = method_use(classes, caller, owner, method)
@@ -291,7 +324,7 @@ pub fn method_use(
     caller: &Class,
     owner: &Class,
     method: &Method,
-) -> Option<Use> {
+) -> Option<Deprecation> {
     symbol_use(classes, caller, owner, method, false)
 }
 
@@ -301,7 +334,7 @@ fn symbol_use(
     owner: &Class,
     method: &Method,
     diamond: bool,
-) -> Option<Use> {
+) -> Option<Deprecation> {
     if !method.deprecated || same_nest(classes, caller, owner) {
         return None;
     }
@@ -313,7 +346,7 @@ fn symbol_use(
     } else {
         crate::diagnostics::method_symbol(classes, method, &owner_name)
     };
-    Some(Use::new(
+    Some(Deprecation::new(
         symbol,
         owner_name,
         &method.annotations,

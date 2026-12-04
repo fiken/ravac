@@ -244,6 +244,10 @@ impl Parser<'_> {
             }
             if self.release < 9 || wildcard || is_static {
                 self.warnings.use_type(&binary, self.words[last_dot].0);
+            } else if self.lookup.historical_signatures {
+                self.warnings
+                    .preview_imports
+                    .push((binary.clone(), self.words[last_dot].0));
             }
             let mut inaccessible = None;
             for (index, q) in qualifiers

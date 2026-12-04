@@ -815,6 +815,7 @@ pub enum PackageLookup {
 }
 
 pub struct Lookup<'a> {
+    pub historical_signatures: bool,
     pub bad_class: &'a dyn Fn(&str) -> bool,
     pub bad_sources: &'a HashMap<String, crate::classpath::BadSource>,
     pub print_type: &'a dyn Fn(&Type) -> String,

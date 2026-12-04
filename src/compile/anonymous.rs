@@ -350,7 +350,7 @@ impl<'a> Context<'a, '_> {
             }
             if self.pool.emitting {
                 // Den syntetiserte konstruktøren kaller superkonstruktøren fra klassekroppen.
-                crate::lint::deprecation::method(
+                crate::lint::api::method(
                     self.classes,
                     class,
                     parent,
