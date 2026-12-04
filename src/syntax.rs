@@ -391,6 +391,7 @@ pub struct RecordComponent {
 
 #[derive(Default)]
 pub struct Anonymous {
+    pub qualified: bool,
     pub diamond: bool,
     pub generic_parent: std::cell::OnceCell<Type>,
     pub super_constructor: std::cell::OnceCell<SuperConstructor>,
@@ -412,6 +413,7 @@ pub struct Anonymous {
 /// Superkonstruktøren en anonym klasse kaller. Den anonyme konstruktøren arver parameternavn
 /// og -modifikatorer, og henter superklassens ytre instans og fangster fra sine egne.
 pub struct SuperConstructor {
+    pub qualifier: Option<Type>,
     pub bridge: Option<String>,
     pub descriptor: String,
     pub params: Vec<(String, Type)>,
@@ -1321,6 +1323,7 @@ pub struct TypeTestSite {
 /// `outer.new Inner(..)`.
 #[derive(Clone)]
 pub struct QualifiedNew {
+    pub anonymous: Option<String>,
     /// javacs posisjon for kvalifikatoren foran `.new`.
     pub base_site: usize,
     pub member: String,
@@ -1396,6 +1399,14 @@ pub struct CastSite {
 }
 
 impl Expr {
+    pub fn anonymous_allocation(&self) -> Option<(&str, &InvocationArgs)> {
+        match self {
+            Self::Anonymous(name, args) => Some((name, args)),
+            Self::MemberNew(_, new) => Some((new.anonymous.as_deref()?, &new.args)),
+            _ => None,
+        }
+    }
+
     fn statement_expression(&self) -> bool {
         matches!(
             self,
@@ -1886,6 +1897,7 @@ struct Parser<'a> {
     local_initializers: Vec<(String, bool)>,
     catch_writes: Vec<(String, bool)>,
     lookup: &'a Lookup<'a>,
+    qualified_parents: Option<&'a HashMap<String, Option<Type>>>,
     index_local: &'a dyn Fn(&Class, Vec<Declaration>) -> Result<()>,
     words: &'a [(usize, &'a str)],
     pos: usize,
@@ -2079,6 +2091,7 @@ impl<'a> Source<'a> {
             lambda_names: vec![],
             local_initializers: vec![],
             catch_writes: vec![],
+            qualified_parents: None,
             index_local,
             words: &self.words,
             lookup,
@@ -2117,6 +2130,7 @@ impl<'a> Source<'a> {
         &self,
         lookup: &Lookup<'_>,
         index_local: &dyn Fn(&Class, Vec<Declaration>) -> Result<()>,
+        qualified_parents: &HashMap<String, Option<Type>>,
         checks: &mut SourceChecks,
         locate_bounds: bool,
         warnings: &mut crate::lint::SourceWarnings,
@@ -2124,6 +2138,7 @@ impl<'a> Source<'a> {
     ) -> std::result::Result<Vec<Class>, ParseFailure> {
         let source = self.text;
         let mut parser = self.parser(lookup, index_local);
+        parser.qualified_parents = Some(qualified_parents);
         parser.locate_bounds = locate_bounds;
         if self
             .lexical_errors
@@ -3179,7 +3194,7 @@ impl<'a> Parser<'a> {
 
     fn anonymous_class(
         &mut self,
-        ty: Type,
+        ty: Option<Type>,
         diamond: bool,
         enum_constant: bool,
         class_offset: usize,
@@ -3198,6 +3213,10 @@ impl<'a> Parser<'a> {
             .count()
             + 1;
         let nested = format!("{host}${ordinal}");
+        let qualified = ty.is_none();
+        let ty = ty
+            .or_else(|| self.qualified_parents?.get(&nested)?.clone())
+            .unwrap_or_else(|| Type::Object("java/lang/Object".into()));
         let name = ty
             .class_name()
             .ok_or("expected anonymous superclass")?
@@ -3215,7 +3234,15 @@ impl<'a> Parser<'a> {
         let depth = 1 + self.inner_depths.last().copied().unwrap_or(0);
         let new_annotations = annotations
             .iter()
-            .filter(|a| a.type_use.as_ref().is_some_and(|t| t.path == leaf))
+            .filter(|a| {
+                a.type_use.as_ref().is_some_and(|t| {
+                    if qualified {
+                        t.path.is_empty()
+                    } else {
+                        t.path == leaf
+                    }
+                })
+            })
             .map(|a| {
                 let mut a = a.clone();
                 a.type_use = Some(TypeUse {
@@ -3227,6 +3254,9 @@ impl<'a> Parser<'a> {
             .collect();
         for annotation in &mut annotations {
             if let Some(type_use) = &mut annotation.type_use {
+                if qualified {
+                    type_use.path.splice(0..0, leaf.iter().copied());
+                }
                 type_use.target = TypeTarget::Supertype(if interface { 0 } else { u16::MAX });
             }
         }
@@ -3279,6 +3309,7 @@ impl<'a> Parser<'a> {
             local: None,
             sealing: Sealing::Open,
             anonymous: Some(Box::new(Anonymous {
+                qualified,
                 diamond,
                 generic_parent,
                 enclosing_method: if enum_constant {
@@ -5767,7 +5798,7 @@ impl<'a> Parser<'a> {
                 if self.peek() == "{" {
                     self.variable_use("this");
                     let nested =
-                        self.anonymous_class(ty, diamond, false, class_offset, annotations)?;
+                        self.anonymous_class(Some(ty), diamond, false, class_offset, annotations)?;
                     Expr::Anonymous(nested, args)
                 } else {
                     for annotation in &mut annotations {
@@ -5915,9 +5946,22 @@ impl<'a> Parser<'a> {
                 let mut args = self.args(*offset)?;
                 args.diamond = (types.as_deref() == Some(&[])).then_some(angle);
                 args.constructor_types = constructor_types;
+                let anonymous = if self.peek() == "{" {
+                    self.variable_use("this");
+                    Some(self.anonymous_class(
+                        None,
+                        args.diamond.is_some(),
+                        false,
+                        name_site,
+                        std::mem::take(&mut annotations),
+                    )?)
+                } else {
+                    None
+                };
                 expr = Expr::MemberNew(
                     Box::new(expr),
                     Box::new(QualifiedNew {
+                        anonymous,
                         base_site,
                         member,
                         name_site,

@@ -391,6 +391,9 @@ impl FreeNames<'_, '_> {
             Expr::MemberNew(r, new) => {
                 self.expr(r)?;
                 self.exprs(&new.args.values)?;
+                if let Some(name) = &new.anonymous {
+                    self.class(self.classes.get(name)?)?;
+                }
             }
             Expr::SuperConstructor(r, args) => {
                 self.expr(r)?;

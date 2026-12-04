@@ -1355,15 +1355,14 @@ impl<'e> Solver<'_, '_, 'e> {
         }
         let diamond = match arg {
             Expr::New(ty, inputs, true, _) => Some((ty.class_name()?.into_owned(), inputs, false)),
-            Expr::Anonymous(name, inputs) => {
+            arg => arg.anonymous_allocation().and_then(|(name, inputs)| {
                 let class = ctx.classes.get(name).ok()?;
                 class
                     .anonymous
                     .as_ref()
                     .filter(|a| a.diamond)
                     .map(|_| (class.anonymous_parent().to_owned(), inputs, true))
-            }
-            _ => None,
+            }),
         };
         if let Some((name, inputs, anonymous)) = diamond {
             // A diamond allocation is a poly expression as well. Typing an anonymous
@@ -1721,40 +1720,56 @@ fn diamond_uncached(
     target: Option<&Type>,
     args: &[Expr],
 ) -> Option<Type> {
-    let mut inferred: Option<Type> = None;
-    for ctor in diamond_constructors(owner, args.len())? {
-        let mut solver = Solver::new(ctx.classes);
-        let (params, class_type) = solver.constructor_type(owner, Some(ctor))?;
-        if params.len() != args.len() {
-            return None;
-        }
-        if args
-            .iter()
-            .zip(&params)
-            .any(|(arg, param)| !poly(arg) && solver.argument(ctx, arg, param).is_none())
-        {
-            continue;
-        }
-        if let Some(target) = target {
-            let mut attempt = solver.clone();
-            if attempt.compatible(&class_type, target).is_ok() {
-                solver = attempt;
+    for variable_arity in [false, true] {
+        let mut inferred: Option<Type> = None;
+        for ctor in owner.methods.iter().filter(|m| m.name == "<init>") {
+            let arity = ctor.params.len() - generics::hidden_parameters(owner, ctor);
+            if variable_arity {
+                if ctor.flags & VARARGS == 0 || args.len() + 1 < arity {
+                    continue;
+                }
+            } else if args.len() != arity {
+                continue;
             }
-        }
-        solver.reduce_deferred(ctx);
-        for (arg, param) in args.iter().zip(&params) {
-            if poly(arg) {
-                solver.functional(ctx, arg, param)?;
+            let mut solver = Solver::new(ctx.classes);
+            let (mut params, class_type) = solver.constructor_type(owner, Some(ctor))?;
+            if variable_arity {
+                let Type::Array(component) = params.pop()? else {
+                    return None;
+                };
+                params.resize(args.len(), *component);
             }
+            if args
+                .iter()
+                .zip(&params)
+                .any(|(arg, param)| !poly(arg) && solver.argument(ctx, arg, param).is_none())
+            {
+                continue;
+            }
+            if let Some(target) = target {
+                let mut attempt = solver.clone();
+                if attempt.compatible(&class_type, target).is_ok() {
+                    solver = attempt;
+                }
+            }
+            solver.reduce_deferred(ctx);
+            for (arg, param) in args.iter().zip(&params) {
+                if poly(arg) {
+                    solver.functional(ctx, arg, param)?;
+                }
+            }
+            let values = solver.solve()?;
+            let result = Solver::apply(&class_type, &values);
+            if inferred.as_ref().is_some_and(|t| *t != result) {
+                return None;
+            }
+            inferred = Some(result);
         }
-        let values = solver.solve()?;
-        let result = Solver::apply(&class_type, &values);
-        if inferred.as_ref().is_some_and(|t| *t != result) {
-            return None;
+        if inferred.is_some() {
+            return inferred;
         }
-        inferred = Some(result);
     }
-    inferred
+    None
 }
 
 /// The constructors of `owner` that a diamond allocation with `arity` arguments

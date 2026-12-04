@@ -1332,11 +1332,21 @@ impl<'a> Context<'a, '_> {
                     self.checked_expr(arg, param)?;
                 }
                 param.clone()
-            } else if let Expr::Anonymous(name, arguments) = arg
+            } else if let Some((name, arguments)) = arg.anonymous_allocation()
                 && let class = self.classes.get(name)?
                 && (class.anonymous.as_ref().is_some_and(|a| a.diamond)
                     || self.observe == Some(arguments.offset))
             {
+                let discovered = if self.classes.qualified_parents.is_some()
+                    && let Expr::MemberNew(base, new) = arg
+                {
+                    let receiver = self.type_probe(&mut Pool::default()).expr(base)?;
+                    self.classes
+                        .member_type(&self.object(receiver)?.name, &new.member)?
+                } else {
+                    None
+                };
+                let parent = discovered.as_deref().unwrap_or(class.anonymous_parent());
                 let mut target = None;
                 for method in methods.iter() {
                     let param = if !method.fixed_parameters && method.result == method.ret {
@@ -1351,10 +1361,10 @@ impl<'a> Context<'a, '_> {
                         None
                     }
                     .or_else(|| method.params.get(index).cloned());
-                    if let Some(param @ Type::Parameterized(..)) = param
+                    if let Some(param @ (Type::Parameterized(..) | Type::Member(..))) = param
                         && self
                             .classes
-                            .is_subtype(class.anonymous_parent(), &param.class_name().unwrap())?
+                            .is_subtype(parent, &param.class_name().unwrap())?
                     {
                         if target.as_ref().is_some_and(|t| *t != param) {
                             return Err("ambiguous target for anonymous diamond".into());
@@ -1362,7 +1372,10 @@ impl<'a> Context<'a, '_> {
                         target = Some(param);
                     }
                 }
-                let ty = self.new_anonymous(name, arguments, target.as_ref())?;
+                let ty = match arg {
+                    Expr::MemberNew(base, new) => self.member_new(base, new, target.as_ref())?,
+                    _ => self.new_anonymous(name, arguments, target.as_ref(), None)?,
+                };
                 // javac types a diamond argument by its inferred superclass, not the anonymous class.
                 class
                     .anonymous

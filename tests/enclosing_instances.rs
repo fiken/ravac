@@ -191,3 +191,97 @@ class Statics {
         &[],
     );
 }
+
+#[test]
+fn qualified_anonymous_classes_use_the_receivers_member_type() {
+    let output = common::compare_program(
+        "qualified-anonymous-members",
+        r#"package demo;
+import java.lang.annotation.*;
+@Target(ElementType.TYPE_USE) @Retention(RetentionPolicy.RUNTIME) @interface Mark {}
+public class Main {
+    static int evaluations;
+    static Main receiver(Main q) { evaluations++; return q; }
+    Main(int value) { this.value = value; }
+    int value;
+    static class N { int get() { return -1; } }
+    class I {
+        I(int n) {}
+        class N { int get() { return Main.this.value; } }
+    }
+    I make(Main q, int captured) {
+        return receiver(q).new @Mark I(++evaluations) {
+            int sum() { return new N().get() + Main.this.value + captured; }
+            public String toString() { return Integer.toString(sum()); }
+        };
+    }
+    static class B { class I { int n() { return 2; } } }
+    static class C { class I { int n() { return 3; } } }
+    interface F { int f(B q); }
+    interface G { int f(C q); }
+    static int choose(F f, String s) { return f.f(new B()); }
+    static int choose(G g, Integer i) { return g.f(new C()); }
+    public static void main(String[] args) {
+        Main lexical = new Main(10);
+        try { lexical.make(null, 0); } catch (NullPointerException expected) {}
+        I valid = lexical.make(new Main(20), 4);
+        System.out.println(valid + ":" + evaluations + ":" +
+                valid.getClass().getAnnotatedSuperclass().isAnnotationPresent(Mark.class));
+        System.out.println(choose(q -> q.new I() {}.n(), Integer.valueOf(1)));
+    }
+}"#,
+    );
+    assert_eq!(output, b"34:3:true\n3\n");
+}
+
+#[test]
+fn qualified_anonymous_superclasses_must_be_accessible_and_extensible() {
+    for (name, source) in [
+        (
+            "private",
+            "class A { private class I { public I() {} } } class B { Object f(A a) { return a.new I() {}; } }",
+        ),
+        (
+            "final",
+            "class A { final class I {} Object f(A a) { return a.new I() {}; } }",
+        ),
+    ] {
+        compare_diagnostics(
+            &format!("qualified-anonymous-{name}"),
+            &[("Test.java", source)],
+            &[],
+        );
+    }
+}
+
+#[test]
+fn qualified_anonymous_diamond_preserves_the_owner_and_arguments() {
+    let output = common::compare_program(
+        "qualified-anonymous-diamond",
+        r#"package demo;
+public class Main<T> {
+    interface A<X> {}
+    interface B<X> {}
+    class Inner<U> implements A<U> {
+        Inner(U... values) {}
+    }
+    static void accept(A<String> a) { System.out.println("A"); }
+    static void accept(B<Integer> b) { System.out.println("B"); }
+    static class Box<X> {}
+    static <X> void accept(Box<X> box, X item) {
+        System.out.println(item.getClass().getGenericSuperclass());
+    }
+    public static void main(String[] args) {
+        Main<String> q = new Main<>();
+        var ints = q.new Inner<>(1, 2, 3) {};
+        System.out.println(ints.getClass().getGenericSuperclass());
+        accept(new Box<Main<String>.Inner<String>>(), q.new Inner<>() {});
+        accept(q.new Inner<>() {});
+    }
+}"#,
+    );
+    assert_eq!(
+        output,
+        b"demo.Main<java.lang.String>$Inner<java.lang.Integer>\ndemo.Main<java.lang.String>$Inner<java.lang.String>\nA\n"
+    );
+}
