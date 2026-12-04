@@ -633,6 +633,7 @@ impl<'a> Context<'a, '_> {
             }
         }
         inner.lexical_method = self.lexical_method;
+        inner.attribution_site = Some(lambda.offset);
         inner.probes = self.probes.clone();
         inner.diagnostics = self.diagnostics.as_deref_mut();
         if !is_static {

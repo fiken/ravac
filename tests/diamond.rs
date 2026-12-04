@@ -105,3 +105,52 @@ fn anonymous_diamond_argument_has_its_inferred_superclass_type() {
         &[],
     );
 }
+
+#[test]
+fn anonymous_diamond_requires_accessible_type_arguments() {
+    let api = r#"package p;
+        public class Api<E> {
+            private static class Secret {}
+            public Api() {} public Api(E value) {}
+            public static Secret secret() { return null; }
+            public static void accept(Api<Secret[]> a) {}
+            public static void nested(Api<java.util.List<? extends Hidden>> a) {}
+            public static void inner(Api<Hidden.Member> a) {}
+            public static void accessible(Api<Hidden.Nested> a) {}
+            void sameNest() { accept(new Api<>() {}); }
+        }
+        class Hidden { public class Member {} public static class Nested {} }
+    "#;
+    let valid = r#"import p.Api; class Test { void run() {
+        Api.accept(new Api<>());
+        Api.nested(new Api<>());
+        Api.accessible(new Api<>() {});
+    } }"#;
+    assert!(
+        compare_diagnostics(
+            "diamond-access-ok",
+            &[("p/Api.java", api), ("Test.java", valid)],
+            &[]
+        )
+        .is_empty()
+    );
+    let invalid = r#"import p.Api; class Test {
+        Object field = new Api<>(Api.secret()) {};
+        Object[] fields = {new Api<>(Api.secret()) {}, new Api<>(Api.secret()) {}};
+        Object method() { return new Api<>(Api.secret()) {}; }
+        void run() {
+            Api.accept(  new Api<>() {});
+            Api.nested( new Api<>() {});
+            Api.inner(new Api<>() {});
+            Object value = new Api<>(Api.secret()) {};
+            value = new Api<>(Api.secret()) {};
+            java.util.function.Supplier<Object> lambda = () -> new Api<>(Api.secret()) {};
+        }
+    }"#;
+    let errors = compare_diagnostics(
+        "diamond-access-errors",
+        &[("p/Api.java", api), ("Test.java", invalid)],
+        &[],
+    );
+    assert!(errors.contains("9 errors"));
+}
