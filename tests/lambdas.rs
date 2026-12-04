@@ -330,3 +330,37 @@ fn lambda_object_conflicts_report_each_expression_in_plain_diagnostics() {
     );
     assert!(errors.contains("2 errors"));
 }
+
+#[test]
+fn static_lambda_bodies_check_lexical_receivers_and_captures() {
+    let errors = compare_diagnostics(
+        "lambda-static-receivers",
+        &[(
+            "T.java",
+            r#"class T {
+    int n;
+    static void use(T t) {}
+    static void use(int i) {}
+    static Runnable make(int local) {
+        return () -> { use(this); use(T.this); n++; use(n); use(local); };
+    }
+    void capture(int x) {
+        final int k = 1;
+        class Local {
+            static Runnable bad() { return () -> use(x + k); }
+        }
+    }
+    static class Nested {
+        Runnable bad() { return () -> use(T.this.n + n); }
+    }
+}"#,
+        )],
+        &[],
+    );
+    assert_eq!(
+        errors
+            .matches("compiler.err.non-static.cant.be.ref")
+            .count(),
+        8
+    );
+}

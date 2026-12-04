@@ -840,6 +840,7 @@ pub enum BodyError {
         message: String,
         after_super: usize,
     },
+    NonStaticVariable(String),
     NonStaticMethod(String),
     StaticTypeVariable(String),
     Assignment(AssignmentError, String),
@@ -929,6 +930,9 @@ impl BodyError {
             Self::BeforeConstructor(name) => {
                 format!("cannot reference {name} before supertype constructor has been called")
             }
+            Self::NonStaticVariable(name) => {
+                format!("non-static variable {name} cannot be referenced from a static context")
+            }
             Self::NonStaticMethod(symbol) => {
                 format!("non-static method {symbol} cannot be referenced from a static context")
             }
@@ -1009,6 +1013,9 @@ impl BodyError {
             | BodyError::FlowException(message)
             | BodyError::Exception(message) => {
                 return message.clone();
+            }
+            BodyError::NonStaticVariable(name) => {
+                return format!("compiler.err.non-static.cant.be.ref: kindname.variable, {name}");
             }
             BodyError::NonStaticMethod(symbol) => {
                 return format!("compiler.err.non-static.cant.be.ref: kindname.method, {symbol}");

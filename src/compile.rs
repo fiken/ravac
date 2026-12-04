@@ -1964,6 +1964,23 @@ impl<'a, 'p> Context<'a, 'p> {
         }
     }
 
+    fn non_static_variable(&mut self, name: &str, offset: Option<usize>) -> Result<()> {
+        if self.probing_types {
+            return Ok(());
+        }
+        let kind = BodyError::NonStaticVariable(name.into());
+        let Some(offset) = offset else {
+            return Err(kind.plain_message(self.classes));
+        };
+        if let Some(errors) = &mut self.diagnostics {
+            errors.push(BodyDiagnostic { offset, kind });
+        } else if self.pool.emitting {
+            let message = kind.plain_message(self.classes);
+            self.classes.plain_attr.borrow_mut().push((offset, message));
+        }
+        Ok(())
+    }
+
     fn load_this(&mut self) -> Result<Type> {
         if self.before_super {
             return Err("cannot use this before calling the superclass constructor".into());
@@ -2611,29 +2628,21 @@ impl<'a, 'p> Context<'a, 'p> {
                     return Ok(Member::Missing);
                 }
             }
-            let static_capture = scoped.capture.is_some() && self.method.flags & STATIC != 0;
-            if static_capture && let Some(pos) = offset {
-                self.case_error(
-                    pos,
-                    BodyError::MethodDeclaration(format!(
-                        "compiler.err.non-static.cant.be.ref: kindname.variable, {name}"
-                    )),
-                )?;
-                if !write && let Some(value) = field.constant.get() {
-                    return Ok(Member::CapturedConstant(value, field));
-                }
-            }
             if !write && let Some(value) = self.capture_constant(&scoped)? {
                 return Ok(Member::CapturedConstant(value, field));
             }
             let (reference, address_type) =
                 self.field_reference(owner, scoped.receiver, field, offset)?;
-            if static_capture {
-                self.code.op(0x01, 1);
-            } else if field.flags & STATIC == 0 {
-                self.load_lexical_this(scoped.receiver)?;
-                if let Some(c) = scoped.capture {
-                    c.used.set(true);
+            let mut capture = scoped.capture;
+            if field.flags & STATIC == 0 {
+                if self.try_load_lexical_this(scoped.receiver)? {
+                    if let Some(c) = capture {
+                        c.used.set(true);
+                    }
+                } else {
+                    self.non_static_variable(name, offset)?;
+                    self.code.op(0x01, 1);
+                    capture = None;
                 }
             }
             let ty = generics::field_type(
@@ -2642,13 +2651,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 &generics::instance_type(self.classes, scoped.receiver)?,
                 field,
             )?;
-            return Ok(Member::Field(
-                reference,
-                field,
-                address_type,
-                ty,
-                scoped.capture,
-            ));
+            return Ok(Member::Field(reference, field, address_type, ty, capture));
         }
         let mut receiver_type = None;
         let (owner, qualified, loaded) = match receiver {
@@ -4973,10 +4976,13 @@ impl<'a, 'p> Context<'a, 'p> {
             Expr::This(offset) => {
                 if self.before_super {
                     self.case_error(*offset, BodyError::BeforeConstructor("this".into()))?;
-                    self.code.op(0x01, 1);
-                    return generics::instance_type(self.classes, self.class);
+                } else if self.lexical_method.flags & STATIC != 0 {
+                    self.non_static_variable("this", Some(*offset))?;
+                } else {
+                    return self.load_this();
                 }
-                self.load_this()
+                self.code.op(0x01, 1);
+                generics::instance_type(self.classes, self.class)
             }
             Expr::EnclosingThis(name, offset) => {
                 let class = self.classes.get(name)?;
@@ -4991,8 +4997,9 @@ impl<'a, 'p> Context<'a, 'p> {
                 if let Some(error) = error {
                     self.case_error(*offset, error)?;
                     self.code.op(0x01, 1);
-                } else {
-                    self.load_lexical_this(class)?;
+                } else if !self.try_load_lexical_this(class)? {
+                    self.non_static_variable("this", Some(*offset))?;
+                    self.code.op(0x01, 1);
                 }
                 Ok(Type::Object(name.clone()))
             }
