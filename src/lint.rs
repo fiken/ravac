@@ -21,6 +21,7 @@ pub(crate) struct Lint {
     all: bool,
     pub quiet: bool,
     pub warn_forward_reference: bool,
+    pub force_preview: bool,
     pub werror: bool,
     pub preview: preview::Diagnostics,
     pub warning_count: usize,
@@ -195,6 +196,26 @@ pub(crate) enum Category {
     Unchecked,
     Strictfp,
 }
+
+/// Lint-nøkler i javac 21 som ravac ikke har varsler for.
+const UNIMPLEMENTED: &[&str] = &[
+    "auxiliaryclass",
+    "classfile",
+    "exports",
+    "lossy-conversions",
+    "missing-explicit-ctor",
+    "module",
+    "opens",
+    "overloads",
+    "processing",
+    "requires-automatic",
+    "requires-transitive-automatic",
+    "static",
+    "synchronization",
+    "text-blocks",
+    "this-escape",
+    "varargs",
+];
 
 impl Category {
     fn named(name: &str) -> Option<Self> {
@@ -519,6 +540,11 @@ impl Lint {
                 _ => {
                     let name = option.strip_prefix('-').unwrap_or(option);
                     let Some(category) = Category::named(name) else {
+                        // javac kjenner flere kategorier enn ravac varsler om. De godtas,
+                        // men gir ingen varsler.
+                        if UNIMPLEMENTED.contains(&name) {
+                            continue;
+                        }
                         return false;
                     };
                     let bit = 1 << category as u32;

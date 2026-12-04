@@ -138,7 +138,7 @@ fn run() -> Result<ExitCode> {
         } else if arg == "-XDdev" {
             processing.options.push(arg);
             continue;
-        } else if arg == "-O" {
+        } else if arg == "-O" || arg == "-verbose" {
             continue;
         } else if arg == "-nowarn" {
             lint.quiet = true;
@@ -229,6 +229,26 @@ fn run() -> Result<ExitCode> {
             continue;
         } else if processing.option(arg, &mut args)? {
             continue;
+        } else if arg == "-Xdiags:compact" || arg == "-Xdiags:verbose" {
+            // Valget styrer bare detaljnivået i feilmeldinger. ravac skriver alltid full form.
+        } else if arg == "-XDforcePreview" {
+            lint.force_preview = true;
+        } else if arg == "--add-reads" {
+            // Lesekanter mellom moduler påvirker ikke oppslag i ravac.
+            args.next().ok_or(USAGE)?;
+        } else if arg.to_str().is_some_and(|s| {
+            s.starts_with("--add-reads=")
+                || s == "-Xdoclint"
+                || s.starts_with("-Xdoclint:")
+                || s.starts_with("-Xdoclint/package:")
+        }) {
+            // ravac kjører ikke doclint, så valget har ingen virkning.
+        } else if arg
+            .to_str()
+            .is_some_and(|s| s.starts_with("-XD") || s.starts_with("--debug=") || s == "-doe")
+        {
+            // Som javac godtar ravac vilkårlige -XD-nøkler og skjulte feilsøkingsflagg.
+            // Nøkler ravac ikke kjenner, har ingen virkning.
         } else if arg.to_string_lossy().starts_with('-') {
             return Err(format!(
                 "unsupported option '{}'\n{USAGE}",
@@ -635,6 +655,8 @@ fn compile_sources(
                         diagnostics.push(located(i, source.primary_pos(top), msg.into()));
                     }
                 }
+                // -XDforcePreview merker klassefilene som om kilden brukte en forhåndsfunksjon.
+                let uses_preview = uses_preview || lint.force_preview && binary.preview;
                 if uses_preview
                     || binary.debug.source
                     || binary.debug.lines
