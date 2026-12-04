@@ -132,3 +132,40 @@ fn malformed_annotation_declarations_are_reported_like_javac() {
         &[],
     );
 }
+
+#[test]
+fn package_annotations_outside_package_info_are_rejected() {
+    compare_diagnostics(
+        "package-annotations",
+        &[(
+            "p/X.java",
+            "@Deprecated\npackage p;\nclass X { int x = \"s\"; }",
+        )],
+        &[],
+    );
+}
+
+#[test]
+fn class_literals_of_implicitly_generic_members_are_erased() {
+    let output = compare_program(
+        "erased-class-literal",
+        r#"package demo;
+        import java.lang.annotation.*;
+        public class Main {
+            @Retention(RetentionPolicy.RUNTIME) @interface A { Class<?> value(); }
+            static class Generic<T> {
+                @A(Inner.class) static class Nested {}
+                class Inner {}
+                Class<?> literal() { return Inner.class; }
+            }
+            public static void main(String[] args) {
+                System.out.println(Generic.Nested.class.getAnnotation(A.class).value().getName());
+                System.out.println(new Generic<String>().literal().getName());
+            }
+        }"#,
+    );
+    assert_eq!(
+        String::from_utf8(output).unwrap(),
+        "demo.Main$Generic$Inner\ndemo.Main$Generic$Inner\n"
+    );
+}

@@ -156,6 +156,10 @@ pub enum DeclarationError {
     DefaultOutsideAnnotation,
     InterfaceMethodBody,
     AnnotatedClassLiteral,
+    ThisAsIdentifier,
+    WrongReceiver,
+    VarargsAndReceiver,
+    ArrayAndReceiver,
     RepeatedAnnotationTarget,
     LocalEnum,
     LocalInterface,
@@ -271,6 +275,20 @@ impl DeclarationError {
             }
             (Self::AnnotatedClassLiteral, false) => {
                 "no annotations are allowed in the type of a class literal".into()
+            }
+            (Self::ThisAsIdentifier, true) => "compiler.err.this.as.identifier".into(),
+            (Self::ThisAsIdentifier, false) => {
+                "as of release 8, 'this' is allowed as the parameter name for the receiver type only".into()
+            }
+            (Self::WrongReceiver, true) => "compiler.err.wrong.receiver".into(),
+            (Self::WrongReceiver, false) => "wrong receiver parameter name".into(),
+            (Self::VarargsAndReceiver, true) => "compiler.err.varargs.and.receiver".into(),
+            (Self::VarargsAndReceiver, false) => {
+                "varargs notation not allowed on receiver parameter".into()
+            }
+            (Self::ArrayAndReceiver, true) => "compiler.err.array.and.receiver".into(),
+            (Self::ArrayAndReceiver, false) => {
+                "legacy array notation not allowed on receiver parameter".into()
             }
             (Self::InterfaceMethodBody, true) => "compiler.err.intf.meth.cant.have.body".into(),
             (Self::InterfaceMethodBody, false) => {

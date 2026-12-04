@@ -588,6 +588,8 @@ fn compile_sources(
     let mut diagnostics = Vec::new();
     let mut recoverable = binary.stop.allows(Phase::Attr, true);
     let mut semantic_errors = 0;
+    // Feil fra javacs Enter; de meldes bare når ingen fil har syntaksfeil.
+    let mut enter_errors = vec![];
     let has_lexical_errors = sources.iter().any(|s| !s.lexical_errors.is_empty());
 
     let index_local = |class: &Class, members| libraries.index_local_parents(class, members);
@@ -618,7 +620,19 @@ fn compile_sources(
                     diagnostics.push(located(i, offset, issue.message(draw_diagnostics)))
                 },
             )
-            .and_then(|group| {
+            .and_then(|mut group| {
+                if path.file_name() != Some(std::ffi::OsStr::new("package-info.java"))
+                    && let Some(index) = group.iter().position(|c| c.name.ends_with("package-info"))
+                {
+                    let offset = group[index].annotations[0].offset.unwrap_or(0);
+                    let message = if draw_diagnostics {
+                        "compiler.err.pkg.annotations.sb.in.package-info.java"
+                    } else {
+                        "package annotations should be in file package-info.java"
+                    };
+                    enter_errors.push(located(i, offset, message.into()));
+                    group.remove(index);
+                }
                 for top in group.iter().filter(|c| c.enclosing.is_none()) {
                     check_filename(path, top)?;
                 }
@@ -725,6 +739,10 @@ fn compile_sources(
         }
         diagnostics.sort_by_key(|(file, offset, _)| (*file, *offset));
         return Ok(print_diagnostics(&diagnostics, &[], &[], lint));
+    }
+    if semantic_errors == diagnostics.len() && !enter_errors.is_empty() {
+        semantic_errors += enter_errors.len();
+        diagnostics.splice(0..0, enter_errors);
     }
     // javac attribuerer etter feil som ikke er syntaksfeil, men hopper over flytanalysen.
     recoverable |= semantic_errors > 0

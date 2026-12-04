@@ -284,8 +284,13 @@ impl Parser<'_> {
         formals: &str,
     ) -> Result<()> {
         let expected = if constructor {
+            let local_outer = (class.local.is_some()
+                && self.inner_depths.last().is_some_and(|depth| *depth > 0))
+            .then_some(class.enclosing.as_deref())
+            .flatten();
             let outer = class
                 .outer_instance()
+                .or(local_outer)
                 .ok_or("constructor has no enclosing receiver")?;
             if !qualified || self.qualified(self.peek())? != outer {
                 return Err("expected enclosing instance receiver".into());

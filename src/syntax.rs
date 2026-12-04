@@ -1694,7 +1694,7 @@ struct Parser<'a> {
     generic_owners: Vec<Type>,
     static_boundary: usize,
     /// Antall omsluttende klasser med instans for hver klasse i `generic_owners`.
-    inner_depths: Vec<usize>,
+    pub(super) inner_depths: Vec<usize>,
     has_assertion: bool,
     generated: Vec<Class>,
     enclosing_method: Option<(String, String)>,
@@ -2201,9 +2201,15 @@ impl<'a> Parser<'a> {
         } else {
             self.ty()?
         };
-        if !ty.reifiable() {
+        let mut element = &ty;
+        while let Type::Array(inner) = element {
+            element = inner;
+        }
+        if matches!(element, Type::Variable(..)) {
             return Err("expected a reifiable type".into());
         }
+        // Implisitt parameterisert omsluttende type (`Inner.class` i generisk klasse) slettes.
+        let ty = if ty.reifiable() { ty } else { ty.erased() };
         self.pos += 2;
         Ok(Some(if array_constructor {
             Expr::ArrayConstructor(ty, start)
@@ -2783,7 +2789,9 @@ impl<'a> Parser<'a> {
             declared = Type::Member(Box::new(parent.clone()), Box::new(declared));
         }
         let inner = if class.local.is_some() || class.anonymous.is_some() {
-            class.flags & ENUM == 0 && self.static_boundary < self.generic_owners.len()
+            class.flags & (ENUM | INTERFACE) == 0
+                && class.components.is_none()
+                && self.static_boundary < self.generic_owners.len()
         } else {
             class.enclosing.is_some() && class.flags & STATIC == 0
         };
@@ -3219,13 +3227,30 @@ impl<'a> Parser<'a> {
                     }
                     let qualified = matches!(self.words.get(self.pos..self.pos+3),
                         Some([(_, n), (_, "."), (_, "this")]) if identifier(n));
+                    if (qualified || self.peek() == "this") && !params.is_empty() {
+                        // javac godtar mottaker bare som første parameter; ellers er `this` et navn.
+                        self.pos += if qualified { 2 } else { 0 };
+                        self.declaration_errors
+                            .push((self.words[self.pos].0, DeclarationError::ThisAsIdentifier));
+                        self.pos += 1;
+                        while self.peek() == "[" && self.words[self.pos + 1].1 == "]" {
+                            self.pos += 2;
+                        }
+                        if self.take(")") {
+                            break;
+                        }
+                        self.need(",")?;
+                        continue;
+                    }
                     if qualified || self.peek() == "this" {
-                        if !params.is_empty()
-                            || receiver_annotations.is_some()
-                            || is_final
-                            || dims != 0
-                        {
+                        if receiver_annotations.is_some() || dims != 0 {
                             return Err("invalid receiver parameter".into());
+                        }
+                        if is_final {
+                            self.declaration_errors.push((
+                                param_site,
+                                DeclarationError::IllegalModifier("final".into()),
+                            ));
                         }
                         if flags & STATIC != 0 {
                             self.declaration_errors
@@ -3255,7 +3280,30 @@ impl<'a> Parser<'a> {
                         continue;
                     }
                     first_parameter.get_or_insert(param_site);
-                    let name = self.name()?;
+                    let mut name = self.name()?;
+                    // Første parameter kan være en mottaker; et kvalifisert navn uten `this` er feil.
+                    let dotted = params.is_empty() && self.peek() == ".";
+                    while params.is_empty()
+                        && self.peek() == "."
+                        && identifier(self.words[self.pos + 1].1)
+                    {
+                        self.pos += 1;
+                        name = self.name()?;
+                    }
+                    if dotted {
+                        let error = if varargs {
+                            DeclarationError::VarargsAndReceiver
+                        } else if self.peek() == "[" {
+                            DeclarationError::ArrayAndReceiver
+                        } else {
+                            DeclarationError::WrongReceiver
+                        };
+                        self.declaration_errors
+                            .push((self.words[self.pos].0, error));
+                        while self.peek() == "[" && self.words[self.pos + 1].1 == "]" {
+                            self.pos += 2;
+                        }
+                    }
                     self.warnings.check_deprecated_annotation(
                         &modifiers,
                         self.words[self.pos - 1].0,
