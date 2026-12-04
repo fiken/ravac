@@ -126,12 +126,12 @@ impl<'a> Context<'a, '_> {
         let actual = self.load_super_receiver(target)?;
         let search = self
             .classes
-            .search_field_from(target.owner, name, target.host)?;
-        if let FieldSearch::PackageAccess(declaring) = search {
+            .search_super_field(target.owner, name, target.host)?;
+        if let FieldSearch::Inaccessible(declaring, field) = search {
             self.code.op(0x57, -1);
-            return self.package_field_error(declaring, name, offset);
+            return self.inaccessible_field(declaring, field, offset);
         }
-        let Some((owner, field)) = search.unique(name)? else {
+        let Some((owner, field)) = self.unique_field(search, name, offset)? else {
             let message = self.missing_variable(
                 name,
                 target.owner,

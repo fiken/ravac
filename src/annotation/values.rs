@@ -1,5 +1,5 @@
 use super::UseSite;
-use crate::classpath::Classes;
+use crate::classpath::{Classes, FieldSearch};
 use crate::constant::Constant;
 use crate::syntax::missing::{EnterIssue, Phase};
 use crate::syntax::{Class, ENUM, Expr, Field, PUBLIC, Result, Type};
@@ -61,6 +61,7 @@ enum Problem {
     NameValue,
     NoMember(String, String),
     UnknownElement(String, String),
+    InaccessibleField(String, String, u16),
     UnknownVariable(String, Option<(&'static str, String)>),
 }
 
@@ -128,6 +129,9 @@ impl Problem {
                 "compiler.err.cant.resolve.location.args: kindname.method, {key}, , , (compiler.misc.location: kindname.annotation, {owner}, null)"
             ),
             (Self::UnknownElement(key, owner), false) => format!("unknown @{owner} element {key}"),
+            (Self::InaccessibleField(name, owner, flags), raw) => {
+                crate::diagnostics::member_access_message(&name, &owner, flags, raw)
+            }
             (Self::UnknownVariable(name, None), true) => {
                 format!("compiler.err.cant.resolve: kindname.variable, {name}, , ")
             }
@@ -598,7 +602,22 @@ impl<'u, 'c, 'e> Attribution<'u, 'c, 'e> {
                         _ => Member::Unknown,
                     });
                 };
-                Ok(match self.classes.find_field(owner, name)? {
+                let search = if scope.is_some() {
+                    self.classes.search_field_from(owner, name, context)?
+                } else {
+                    self.classes.search_package_field(owner, name, context)?
+                };
+                if let FieldSearch::Inaccessible(declaring, field) = search {
+                    return Ok(Member::Missing(
+                        offset.unwrap_or(0),
+                        Problem::InaccessibleField(
+                            name.clone(),
+                            self.classes.qualified_name(&declaring.name),
+                            field.flags,
+                        ),
+                    ));
+                }
+                Ok(match search.unique(name)? {
                     Some((_, field)) => Member::Field(field),
                     None => Member::Missing(
                         offset.unwrap_or(0),
@@ -628,7 +647,11 @@ impl<'u, 'c, 'e> Attribution<'u, 'c, 'e> {
         }
         let mut current = scope;
         while let Some(class) = current {
-            if let Some((_, field)) = self.classes.find_field(class, name)? {
+            if let Some((_, field)) = self
+                .classes
+                .search_field_from(class, name, context)?
+                .unique(name)?
+            {
                 return Ok(Member::Field(field));
             }
             current = class

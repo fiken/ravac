@@ -240,3 +240,78 @@ fn package_fields_compete_only_when_accessible_and_inherited() {
     assert!(diagnostics.contains("compiler.err.ref.ambiguous"));
     assert!(diagnostics.contains("compiler.err.not.def.public.cant.access"));
 }
+
+#[test]
+fn protected_fields_compete_only_through_an_accessible_qualifier() {
+    let base = (
+        "p/Base.java",
+        "package p; public class Base { protected int x; protected static int y; protected int only; protected static final int N = 7; }",
+    );
+    let iface = (
+        "p/I.java",
+        "package p; public interface I { int x = 3; int y = 4; }",
+    );
+    let parent = (
+        "p/Parent.java",
+        "package p; public class Parent extends Base implements I {}",
+    );
+    common::compare_class_files(
+        "protected-field-choice",
+        &[
+            base,
+            iface,
+            parent,
+            (
+                "demo/Main.java",
+                r#"package demo;
+import p.Parent;
+import p.Base;
+@interface Number { int value() default Parent.x; }
+@Number(Parent.y)
+public class Main extends Parent {
+    @Number(Base.N)
+    class Inner { int read(Parent p) { return switch(p.x) { case Base.N -> 1; default -> p.x + Main.this.only; }; } }
+    public static void main(String[] args) {
+        Main m = new Main();
+        Parent p = m;
+        System.out.println(Parent.x + p.x + m.new Inner().read(p));
+    }
+}"#,
+            ),
+        ],
+        &[],
+    );
+    let errors = compare_diagnostics(
+        "protected-field-ambiguity",
+        &[
+            base,
+            iface,
+            parent,
+            (
+                "demo/Test.java",
+                r#"package demo;
+import p.Parent;
+class Test extends Parent {
+    void f(Parent p, Test t) {
+        int a = t.x, b = this.x, c = super.x;
+        int d = p.y, e = p.only;
+    }
+    static int g() { return x; }
+}"#,
+            ),
+        ],
+        &[],
+    );
+    assert!(errors.contains("compiler.err.report.access: only, protected, p.Base"));
+    compare_diagnostics(
+        "protected-annotation-constant",
+        &[
+            base,
+            (
+                "demo/Test.java",
+                "package demo; @interface Value { int value(); } @Value(p.Base.N) class Test extends p.Base {}",
+            ),
+        ],
+        &[],
+    );
+}

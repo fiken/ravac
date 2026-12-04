@@ -41,19 +41,12 @@ pub(crate) fn access_message(classes: &Classes, binary: &str, raw: bool) -> Resu
                 .map_or("", |p| p.0)
                 .replace('/', ".")
         });
-    let access = match class.flags & (PRIVATE | PROTECTED) {
-        0 => None,
-        PRIVATE => Some("private"),
-        _ => Some("protected"),
-    };
-    Ok(match (access, raw) {
-        (Some(access), true) => format!("compiler.err.report.access: {name}, {access}, {owner}"),
-        (Some(access), false) => format!("{name} has {access} access in {owner}"),
-        (None, true) => format!("compiler.err.not.def.public.cant.access: {name}, {owner}"),
-        (None, false) => {
-            format!("{name} is not public in {owner}; cannot be accessed from outside package")
-        }
-    })
+    Ok(crate::diagnostics::member_access_message(
+        &name,
+        &owner,
+        class.flags,
+        raw,
+    ))
 }
 
 impl Imports {
