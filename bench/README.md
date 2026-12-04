@@ -63,7 +63,9 @@ Adapteren sender jtregs kildefiler, søkestier og kompilatorflagg til ravac. Den
 
 Resultatmappen inneholder `report/html/report.html`, `report/text/summary.txt`, en `.jtr` per test i `work/`, adapterens kallogg `calls.jsonl` og `summary.json`. Feltet `with_ravac_call` teller tester med minst ett registrert ravac-kall per utfall. Jtreg returnerer en feilkode når testsuiten har avvik. Bruk `--run-ignored` for å kjøre tester merket `@ignore`.
 
-Med ravac `294f8d9` bestod 3 310 av 3 756 tester fra OpenJDK 21 GA, 13 flere enn sist. Alle tidligere beståtte tester bestod igjen. 417 fikk `Failed` og 29 fikk `Error`. Av 3 732 tester med registrert ravac-kall bestod 3 294. Ni tester merket `@ignore` inngår i `Error`. Metodereferanser blir lambdaer der javac gjør det, `InnerClasses` ordnes som i javac, og feil i switch og recordmønstre meldes som i javac. [Maskinlesbart resultat](openjdk-21-javac.json)
+Med ravac `ed85cfe` bestod 3 342 av 3 756 tester fra OpenJDK 21 GA, 32 flere enn sist. Alle tidligere beståtte tester bestod igjen. 385 fikk `Failed` og 29 fikk `Error`. Av 3 732 tester med registrert ravac-kall bestod 3 326. Ni tester merket `@ignore` inngår i `Error`. Unchecked-kall, anonym diamant og multicatch utledes som i javac, og metodereferanser kan ha annoterte og eksplisitte typeargumenter. [Maskinlesbart resultat](openjdk-21-javac.json)
+
+Med ravac `294f8d9` bestod 3 310 av 3 756 tester fra OpenJDK 21 GA, 13 flere enn sist. Alle tidligere beståtte tester bestod igjen. 417 fikk `Failed` og 29 fikk `Error`. Av 3 732 tester med registrert ravac-kall bestod 3 294. Ni tester merket `@ignore` inngår i `Error`. Metodereferanser blir lambdaer der javac gjør det, `InnerClasses` ordnes som i javac, og feil i switch og recordmønstre meldes som i javac.
 
 Med ravac `6a92904` bestod 3 297 av 3 756 tester fra OpenJDK 21 GA, 21 flere enn sist. Alle tidligere beståtte tester bestod igjen. 430 fikk `Failed` og 29 fikk `Error`. Av 3 732 tester med registrert ravac-kall bestod 3 282. Ni tester merket `@ignore` inngår i `Error`. Metodereferanser løses med javacs to søk, og feilene meldes som i javac.
 

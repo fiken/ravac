@@ -48,6 +48,7 @@ tools/javac/6734819/T6734819a.java
 tools/javac/6734819/T6734819b.java
 tools/javac/6734819/T6734819c.java
 tools/javac/6758789/T6758789a.java
+tools/javac/6758789/T6758789b.java
 tools/javac/6835430/T6835430.java
 tools/javac/6840059/T6840059.java
 tools/javac/6863465/T6863465a.java
@@ -81,6 +82,7 @@ tools/javac/7142086/T7142086.java
 tools/javac/7144981/IgnoreIgnorableCharactersInInput.java
 tools/javac/7166455/CheckACC_STRICTFlagOnclinitTest.java
 tools/javac/7167125/DiffResultAfterSameOperationInnerClasses.java
+tools/javac/7182350/T7182350.java
 tools/javac/7199823/InnerClassCannotBeVerified.java
 tools/javac/8000518/DuplicateConstantPoolEntry.java
 tools/javac/8002286/T8002286.java
@@ -558,6 +560,7 @@ tools/javac/T8022053/UnverifiableInitForNestedLocalClassTest.java
 tools/javac/T8022162/IncorrectSignatureDeterminationForInnerClassesTest.java
 tools/javac/T8022186/DeadCodeGeneratedForEmptyTryTest.java
 tools/javac/T8022316/CompilerErrorGenericThrowPlusMethodRefTest.java
+tools/javac/T8023112/SkipLazyConstantCreationForMethodRefTest.java
 tools/javac/T8023545/MisleadingErrorMsgDiamondPlusPrivateCtorTest.java
 tools/javac/T8024039/NoDeadCodeGenerationOnTrySmtTest.java
 tools/javac/T8024398/NPETryTest.java
@@ -904,6 +907,7 @@ tools/javac/annotations/typeAnnotations/classfile/CombinationsTargetTest2.java
 tools/javac/annotations/typeAnnotations/classfile/CombinationsTargetTest3.java
 tools/javac/annotations/typeAnnotations/classfile/DeadCode.java
 tools/javac/annotations/typeAnnotations/classfile/InstanceInitializer.java
+tools/javac/annotations/typeAnnotations/classfile/NewTypeArguments.java
 tools/javac/annotations/typeAnnotations/classfile/NoTargetAnnotations.java
 tools/javac/annotations/typeAnnotations/classfile/Scopes.java
 tools/javac/annotations/typeAnnotations/classfile/StaticInitializer.java
@@ -985,6 +989,7 @@ tools/javac/annotations/typeAnnotations/failures/target/NotTypeParameter.java
 tools/javac/annotations/typeAnnotations/failures/target/NotTypeUse.java
 tools/javac/annotations/typeAnnotations/failures/target/VoidMethod.java
 tools/javac/annotations/typeAnnotations/newlocations/AfterMethodTypeParams.java
+tools/javac/annotations/typeAnnotations/newlocations/AllLocations.java
 tools/javac/annotations/typeAnnotations/newlocations/AnonymousClass.java
 tools/javac/annotations/typeAnnotations/newlocations/BasicTest.java
 tools/javac/annotations/typeAnnotations/newlocations/ClassExtends.java
@@ -993,6 +998,7 @@ tools/javac/annotations/typeAnnotations/newlocations/ConstructorTypeArgs.java
 tools/javac/annotations/typeAnnotations/newlocations/ExceptionParameters.java
 tools/javac/annotations/typeAnnotations/newlocations/Expressions.java
 tools/javac/annotations/typeAnnotations/newlocations/Fields.java
+tools/javac/annotations/typeAnnotations/newlocations/Lambda.java
 tools/javac/annotations/typeAnnotations/newlocations/LocalVariables.java
 tools/javac/annotations/typeAnnotations/newlocations/MethodReturnType.java
 tools/javac/annotations/typeAnnotations/newlocations/MethodTypeArgs.java
@@ -1191,6 +1197,7 @@ tools/javac/cast/7123100/T7123100b.java
 tools/javac/cast/7123100/T7123100c.java
 tools/javac/cast/7123100/T7123100d.java
 tools/javac/cast/7126754/T7126754.java
+tools/javac/cast/8141343/T8141343.java
 tools/javac/cast/BoxedArray.java
 tools/javac/cast/forum/T654170.java
 tools/javac/cast/intersection/DuplicatedCheckcastTest.java
@@ -1601,6 +1608,7 @@ tools/javac/generics/6985719/T6985719e.java
 tools/javac/generics/6985719/T6985719f.java
 tools/javac/generics/6985719/T6985719g.java
 tools/javac/generics/6985719/T6985719h.java
+tools/javac/generics/6987475/T6987475neg.java
 tools/javac/generics/7007615/T7007615.java
 tools/javac/generics/7007615/acc1/AccessibilityCheck01.java
 tools/javac/generics/7007615/acc2/AccessibilityCheck02.java
@@ -1637,6 +1645,7 @@ tools/javac/generics/CyclicInheritance3.java
 tools/javac/generics/CyclicInheritance5.java
 tools/javac/generics/ErasureClashCrash.java
 tools/javac/generics/ExtendedRaw1.java
+tools/javac/generics/ExtendedRaw2.java
 tools/javac/generics/ExtendedRaw3.java
 tools/javac/generics/ExtendedRaw4.java
 tools/javac/generics/FinalBridge.java
@@ -1686,6 +1695,7 @@ tools/javac/generics/T5011073.java
 tools/javac/generics/T5094318.java
 tools/javac/generics/T6391995.java
 tools/javac/generics/T6481655.java
+tools/javac/generics/T6507024.java
 tools/javac/generics/T6557954.java
 tools/javac/generics/T6657499.java
 tools/javac/generics/T6660289.java
@@ -1727,11 +1737,15 @@ tools/javac/generics/diamond/neg/Neg13.java
 tools/javac/generics/diamond/neg/Neg14.java
 tools/javac/generics/diamond/neg/Neg15.java
 tools/javac/generics/diamond/neg/Neg16.java
+tools/javac/generics/diamond/neg/Neg17.java
 tools/javac/generics/diamond/neg/Neg18.java
 tools/javac/generics/diamond/neg/Neg20.java
 tools/javac/generics/diamond/neg/T8078473.java
 tools/javac/generics/diamond/neg/T8078473_2.java
 tools/javac/generics/diamond/pos/NestedDiamondAllocationTest.java
+tools/javac/generics/diamond/pos/Pos01.java
+tools/javac/generics/diamond/pos/Pos02.java
+tools/javac/generics/diamond/pos/Pos04.java
 tools/javac/generics/diamond/pos/Pos05.java
 tools/javac/generics/diamond/pos/Pos06.java
 tools/javac/generics/diamond/pos/Pos07.java
@@ -1747,6 +1761,7 @@ tools/javac/generics/inference/5021635/T5021635.java
 tools/javac/generics/inference/5021635/T6299211.java
 tools/javac/generics/inference/5034571/T5034571.java
 tools/javac/generics/inference/5042462/T5042462.java
+tools/javac/generics/inference/5044646/T5044646.java
 tools/javac/generics/inference/5049523/T5049523.java
 tools/javac/generics/inference/5070671/T5070671.java
 tools/javac/generics/inference/5073060/GenericsAndPackages.java
@@ -1784,6 +1799,7 @@ tools/javac/generics/inference/6650759/T6650759i.java
 tools/javac/generics/inference/6650759/T6650759j.java
 tools/javac/generics/inference/6650759/T6650759k.java
 tools/javac/generics/inference/6650759/T6650759l.java
+tools/javac/generics/inference/6718364/T6718364.java
 tools/javac/generics/inference/6938454/T6938454a.java
 tools/javac/generics/inference/6938454/T6938454b.java
 tools/javac/generics/inference/6995200/T6995200.java
@@ -1803,6 +1819,7 @@ tools/javac/generics/inference/8055963/T8055963.java
 tools/javac/generics/inference/8058199/T8058199.java
 tools/javac/generics/inference/8058511/T8058511a.java
 tools/javac/generics/inference/8058511/T8058511b.java
+tools/javac/generics/inference/8058511/T8058511c.java
 tools/javac/generics/inference/8067767/T8067767.java
 tools/javac/generics/inference/8077306/T8077306.java
 tools/javac/generics/inference/8078024/T8078024.java
@@ -1810,6 +1827,7 @@ tools/javac/generics/inference/8130304/T8130304.java
 tools/javac/generics/inference/8141613/T8141613.java
 tools/javac/generics/inference/8147493/T8147493a.java
 tools/javac/generics/inference/8147493/T8147493b.java
+tools/javac/generics/inference/8148213/T8148213.java
 tools/javac/generics/inference/8152832/T8152832.java
 tools/javac/generics/inference/8156954/T8156954.java
 tools/javac/generics/inference/8157149/T8157149a.java
@@ -1820,6 +1838,8 @@ tools/javac/generics/inference/8159680/T8159680.java
 tools/javac/generics/inference/8164399/T8164399.java
 tools/javac/generics/inference/8168134/T8168134.java
 tools/javac/generics/inference/8170410/T8170410.java
+tools/javac/generics/inference/8174249/T8174249a.java
+tools/javac/generics/inference/8174249/T8174249b.java
 tools/javac/generics/inference/8176534/TestUncheckedCalls.java
 tools/javac/generics/inference/8177097/T8177097a.java
 tools/javac/generics/inference/8177097/T8177097b.java
@@ -1864,7 +1884,9 @@ tools/javac/generics/rare/Rare7.java
 tools/javac/generics/rare/Rare8.java
 tools/javac/generics/rare/Rare9.java
 tools/javac/generics/rawOverride/7062745/GenericOverrideTest.java
+tools/javac/generics/rawOverride/7062745/T7062745neg.java
 tools/javac/generics/rawOverride/7062745/T7062745pos.java
+tools/javac/generics/rawOverride/7157798/Test1.java
 tools/javac/generics/rawOverride/7157798/Test2.java
 tools/javac/generics/rawOverride/7157798/Test3.java
 tools/javac/generics/rawOverride/7157798/Test4.java
@@ -1929,6 +1951,7 @@ tools/javac/generics/wildcards/AssignmentDifferentTypes.java
 tools/javac/generics/wildcards/AssignmentSameType.java
 tools/javac/generics/wildcards/BoundBug.java
 tools/javac/generics/wildcards/ContraArg.java
+tools/javac/generics/wildcards/RefQueueBug.java
 tools/javac/generics/wildcards/T5097548.java
 tools/javac/generics/wildcards/T5097548b.java
 tools/javac/generics/wildcards/T6732484.java
@@ -1942,6 +1965,7 @@ tools/javac/generics/wildcards/neg/CastWarn.java
 tools/javac/generics/wildcards/neg/ParamCast.java
 tools/javac/generics/wildcards/neg/Unbounded.java
 tools/javac/generics/wildcards/pos/AmbiguousCast2.java
+tools/javac/generics/wildcards/pos/BoundsCollision.java
 tools/javac/generics/wildcards/pos/Capture.java
 tools/javac/generics/wildcards/pos/CastTest.java
 tools/javac/generics/wildcards/pos/InstanceOf.java
@@ -2017,6 +2041,7 @@ tools/javac/lambda/8020843/T8020843b.java
 tools/javac/lambda/8021567/T8021567.java
 tools/javac/lambda/8021567/T8021567b.java
 tools/javac/lambda/8023389/T8023389.java
+tools/javac/lambda/8023549/T8023549.java
 tools/javac/lambda/8023558/T8023558a.java
 tools/javac/lambda/8023558/T8023558b.java
 tools/javac/lambda/8023558/T8023558c.java
@@ -2028,6 +2053,7 @@ tools/javac/lambda/8067792/T8067792.java
 tools/javac/lambda/8068399/T8068399.java
 tools/javac/lambda/8068430/T8068430.java
 tools/javac/lambda/8073842/T8073842.java
+tools/javac/lambda/8074381/T8074381a.java
 tools/javac/lambda/8134329/T8134329.java
 tools/javac/lambda/8142876/T8142876.java
 tools/javac/lambda/8148128/T8148128.java
@@ -2182,6 +2208,7 @@ tools/javac/lambda/MethodReference27.java
 tools/javac/lambda/MethodReference28.java
 tools/javac/lambda/MethodReference29.java
 tools/javac/lambda/MethodReference30.java
+tools/javac/lambda/MethodReference31.java
 tools/javac/lambda/MethodReference33.java
 tools/javac/lambda/MethodReference34.java
 tools/javac/lambda/MethodReference35.java
@@ -2267,6 +2294,7 @@ tools/javac/lambda/T8057800/NPEMethodReferenceAndGenericsTest.java
 tools/javac/lambda/T8077605.java
 tools/javac/lambda/T8129740/AllowEnclosingVarCaptureTest.java
 tools/javac/lambda/T8129740/CaptureInCtorChainingTest.java
+tools/javac/lambda/T8129740/QualifiedThisAccessTest.java
 tools/javac/lambda/T8145051.java
 tools/javac/lambda/T8195598.java
 tools/javac/lambda/T8209407/VerifierErrorInnerPlusLambda.java
@@ -2441,6 +2469,7 @@ tools/javac/lambda/methodReferenceExecution/MethodReferenceTestVarArgsSuperDefau
 tools/javac/lambda/methodReferenceExecution/MethodReferenceTestVarArgsThis.java
 tools/javac/lambda/methodReferenceExecution/MethodReferenceTestVarHandle.java
 tools/javac/lambda/methodReferenceExecution/MethodReferenceTestVarHandle_neg.java
+tools/javac/lambda/methodReferenceExecution/MethodReferenceUnionTypeTest.java
 tools/javac/lambda/mostSpecific/StructuralMostSpecificTest.java
 tools/javac/lambda/privateMethodReferences/MethodInvoker.java
 tools/javac/lambda/privateMethodReferences/MethodSupplier.java
@@ -2454,6 +2483,7 @@ tools/javac/lambda/speculative/8147546/T8147546b.java
 tools/javac/lambda/speculative/8154180/T8154180a.java
 tools/javac/lambda/speculative/8154180/T8154180b.java
 tools/javac/lambda/speculative/DiamondFinder.java
+tools/javac/lambda/speculative/InferStrict.java
 tools/javac/lambda/speculative/InferWeak.java
 tools/javac/lambda/speculative/Main.java
 tools/javac/lambda/speculative/NestedLambdaGenerics.java
@@ -2637,6 +2667,7 @@ tools/javac/multicatch/Neg02eff_final.java
 tools/javac/multicatch/Neg03.java
 tools/javac/multicatch/Neg04.java
 tools/javac/multicatch/Neg04eff_final.java
+tools/javac/multicatch/Neg07.java
 tools/javac/multicatch/Pos01.java
 tools/javac/multicatch/Pos02.java
 tools/javac/multicatch/Pos03.java
@@ -2647,6 +2678,7 @@ tools/javac/multicatch/Pos07.java
 tools/javac/multicatch/Pos08.java
 tools/javac/multicatch/Pos08eff_final.java
 tools/javac/multicatch/Pos09.java
+tools/javac/multicatch/Pos10.java
 tools/javac/multicatch/Pos11.java
 tools/javac/multicatch/Pos12.java
 tools/javac/multicatch/T6978574.java
