@@ -50,7 +50,8 @@ Kjør jtreg i `othervm`-modus med JDK 21 og release-bygget av ravac. Kommandoene
 ```sh
 cargo build --release
 git clone --filter=blob:none --depth=1 --single-branch --branch jdk-21+35 --sparse https://github.com/openjdk/jdk.git target/openjdk-21
-git -C target/openjdk-21 sparse-checkout set test/langtools test/jtreg-ext test/lib
+git -C target/openjdk-21 sparse-checkout set test/langtools test/jtreg-ext test/lib \
+  src/java.base/share/classes src/java.compiler/share/classes
 curl -fL 'https://builds.shipilev.net/jtreg/jtreg-7.3.1+1.zip' -o target/jtreg-7.3.1.zip
 unzip -q target/jtreg-7.3.1.zip -d target/jtreg-7.3.1
 python3 bench/openjdk_jtreg.py target/openjdk-21 target/openjdk-javac-21-ga \
