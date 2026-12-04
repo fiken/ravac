@@ -63,7 +63,13 @@ Adapteren sender jtregs kildefiler, kildesøkestier og kompilatorflagg til ravac
 
 Resultatmappen inneholder `report/html/report.html`, `report/text/summary.txt`, en `.jtr` per test i `work/`, adapterens kallogg `calls.jsonl` og `summary.json`. Feltet `with_ravac_call` teller tester med minst ett registrert ravac-kall per utfall. Jtreg returnerer en feilkode når testsuiten har avvik. Bruk `--run-ignored` for å kjøre tester merket `@ignore`.
 
-Med ravac `22060b8` kjørte jtreg 3 756 tester fra OpenJDK 21 GA. 2 669 bestod, 882 fikk `Failed` og 205 fikk `Error`. Alle 2 647 som bestod med `d613de2`, bestod igjen. Av 3 732 tester med registrert ravac-kall bestod 2 654. Av ni `@ignore`-tester kjørt separat bestod én, sju fikk `Failed` og én fikk `Error`. [Maskinlesbart resultat](openjdk-21-javac.json)
+Med ravac `fe39c4c` kjørte jtreg 3 756 tester fra OpenJDK 21 GA. 2 681 bestod, 870 fikk `Failed` og 205 fikk `Error`. Av 3 732 tester med registrert ravac-kall bestod 2 666. Ni `@ignore`-tester inngår i hovedkjøringens `Error`. Kjørt separat bestod én, sju fikk `Failed` og én fikk `Error`. [Maskinlesbart resultat](openjdk-21-javac.json)
+
+Alle 2 669 som bestod med `22060b8`, bestod igjen. Tolv flere tester bestod etter retting av flytanalysen for lokale variabler brukt i lambdaer, anonyme klasser og `try`-ressurser. Elleve fikk forventet diagnostikk. Ravac avviste også ett program som tidligere ble godkjent.
+
+Ravac og javac 21 ga identisk rådiagnostikk og avslutningskode i 420 varianter med lambdaer og anonyme klasser. I faseprøven med 20 programmer og seks kombinasjoner av flagg samsvarte alle 120 avslutningskoder og alle 60 sammenligninger med `-XDrawDiagnostics`. Et kjent avvik er `final Runnable r = () -> System.out.println(r);`. Javac melder at den lokale variabelen mangler verdi. Ravac søker etter et felt og kan godkjenne programmet hvis klassen har et felt med samme navn.
+
+Med ravac `22060b8` kjørte jtreg 3 756 tester fra OpenJDK 21 GA. 2 669 bestod, 882 fikk `Failed` og 205 fikk `Error`. Alle 2 647 som bestod med `d613de2`, bestod igjen. Av 3 732 tester med registrert ravac-kall bestod 2 654. Av ni `@ignore`-tester kjørt separat bestod én, sju fikk `Failed` og én fikk `Error`.
 
 22 flere tester bestod. Blant dem er 14 av 15 `FailOver`-tester og `ClassBlockExitsErrors`, som krever både typefeil og flytfeil for tre initialiseringsblokker. I `FailOver02` rapporterer ravac feil om et unntak fra implisitt `close()` på en klasse som mangler implementasjonen. 20 tester som før stoppet på kommandolinjen, kom videre og fikk `Failed`.
 
