@@ -7,7 +7,7 @@ impl<'a> Context<'a, '_> {
         flags: u16,
         qualifier: &Class,
     ) -> Result<Option<&'a Class>> {
-        if self.classes.release < 11
+        if self.classes.target_level < 11
             && flags & PRIVATE != 0
             && self.class.name != owner.name
             && self.classes.member_accessible(self.class, owner, flags)?
@@ -162,7 +162,7 @@ impl<'a> Context<'a, '_> {
                     name: format!("-access-{index}"),
                     flags: STATIC
                         | 0x1000
-                        | if self.classes.release >= 11 {
+                        | if self.classes.target_level >= 11 {
                             PRIVATE
                         } else if host.flags & INTERFACE != 0 {
                             PUBLIC

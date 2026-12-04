@@ -49,8 +49,14 @@ class ProcessorHost {
         List<String> options = new ArrayList<>(Arrays.asList(args).subList(3, end));
         if (Runtime.version().feature() != 21 && options.stream().noneMatch(
                 s -> s.equals("--release") || s.startsWith("--release="))) {
-            options.addAll(List.of("-source", "21", "-Xlint:-options"));
+            boolean source = options.stream().anyMatch(s ->
+                    s.equals("-source") || s.equals("--source") || s.startsWith("--source="));
+            boolean target = options.stream().anyMatch(s ->
+                    s.equals("-target") || s.equals("--target") || s.startsWith("--target="));
+            if (!source) options.addAll(List.of("-source", "21", "-Xlint:-options"));
+            if (!target) options.addAll(List.of("-target", "21"));
         }
+        if (!only) options.add("-Xlint:-options");
         options.add("-proc:only");
         List<String> classes = new ArrayList<>();
         List<String> sources = new ArrayList<>();

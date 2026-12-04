@@ -795,7 +795,12 @@ pub fn encode(
         } else {
             method
         };
-        u2(&mut body, method.flags);
+        let flags = if classes.target_level >= 17 {
+            method.flags & !crate::syntax::STRICTFP
+        } else {
+            method.flags
+        };
+        u2(&mut body, flags);
         u2(&mut body, pool.utf(&method.name));
         u2(&mut body, pool.utf(&class.binary_descriptor(method)));
         let (n, mut data) = annotations::encode(
@@ -943,7 +948,7 @@ pub fn encode(
         )?;
         n += 1;
     }
-    if classes.release >= 17
+    if classes.target_level >= 17
         && let crate::syntax::Sealing::Sealed(names) = &class.sealing
     {
         let mut permitted = vec![];
@@ -979,7 +984,7 @@ pub fn encode(
         let host = classes.nest_host(class)?;
         let mut names = vec![];
         if let Some(owner) = &class.enclosing {
-            if classes.release >= 11 {
+            if classes.target_level >= 11 {
                 let index = pool.class(&host.name);
                 attribute(
                     &mut data,
@@ -1002,7 +1007,7 @@ pub fn encode(
                 names.push(ancestor);
                 ancestor = classes.get(owner)?;
             }
-        } else if classes.release >= 11 {
+        } else if classes.target_level >= 11 {
             let mut members = vec![];
             count(&mut members, host.nested.len())?;
             for name in &host.nested {
@@ -1052,7 +1057,7 @@ pub fn encode(
     }
     u2(&mut body, n);
     body.extend(data);
-    let mut result = vec![0xca, 0xfe, 0xba, 0xbe, 0, 0, 0, classes.release + 44];
+    let mut result = vec![0xca, 0xfe, 0xba, 0xbe, 0, 0, 0, classes.target_level + 44];
     pool.write(&mut result)?;
     result.extend(body);
     Ok(result)

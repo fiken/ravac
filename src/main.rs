@@ -10,6 +10,7 @@ mod output;
 mod processing;
 mod signature;
 mod syntax;
+mod versions;
 
 use std::{
     env, fs,
@@ -19,7 +20,7 @@ use std::{
 };
 use syntax::{Class, Result};
 
-const USAGE: &str = "usage: ravac [-g|-g:none|-g:lines,vars,source] [-Werror] [-nowarn|-Xlint:none] [-Xmaxerrs number] [-Xmaxwarns number] [-Xlint:unchecked] [-Xlint:rawtypes] [-Xlint:serial] [-Xlint:overrides] [-Xlint:cast] [-Xlint:-strictfp] [-parameters] [-encoding charset] [-processor names] [--processor-path path] [-proc:none|only|full] [-s directory] [-XDrawDiagnostics] [-d directory] [-cp classpath] [--source-path path] [-implicit:none|class] [--add-modules modules] [--add-exports module/package=targets] [--system jdk-home | --release 8..21] Class.java [Other.java ...]";
+const USAGE: &str = "usage: ravac [-g|-g:none|-g:lines,vars,source] [-Werror] [-nowarn|-Xlint:none] [-Xmaxerrs number] [-Xmaxwarns number] [-Xlint:unchecked] [-Xlint:rawtypes] [-Xlint:serial] [-Xlint:overrides] [-Xlint:cast] [-Xlint:-strictfp] [-parameters] [-encoding charset] [-processor names] [--processor-path path] [-proc:none|only|full] [-s directory] [-XDrawDiagnostics] [-d directory] [-cp classpath] [--source-path path] [-implicit:none|class] [--add-modules modules] [--add-exports module/package=targets] [--release 8..21 | [-source 8..21] [-target 8..21] [--system jdk-home]] Class.java [Other.java ...]";
 
 fn check_filename(path: &Path, class: &Class) -> Result<()> {
     if class.flags & syntax::PUBLIC != 0 || class.name.ends_with("/package-info") {
@@ -83,7 +84,7 @@ fn run() -> Result<ExitCode> {
     let mut source_roots = None;
     let mut emit_implicit = true;
     let mut prefer_source = false;
-    let mut release = None;
+    let mut versions = versions::VersionOptions::default();
     let mut explicit_system = false;
     let mut platform = env::var_os("JAVA_HOME").map(PathBuf::from);
     while let Some(arg) = args.next() {
@@ -136,20 +137,20 @@ fn run() -> Result<ExitCode> {
             } else {
                 module_options.exports.push(value);
             }
-        } else if arg == "--release" || arg.to_str().is_some_and(|s| s.starts_with("--release=")) {
-            let value = match arg.to_str().and_then(|s| s.strip_prefix("--release=")) {
-                Some(s) => s.to_owned(),
-                None => args.next().ok_or(USAGE)?.to_str().ok_or(USAGE)?.to_owned(),
+        } else if let Some((option, inline)) = arg.to_str().and_then(|s| {
+            let (k, v) = s.split_once('=').map_or((s, None), |(k, v)| (k, Some(v)));
+            (matches!(k, "--release" | "--source" | "--target")
+                || v.is_none() && matches!(k, "-source" | "-target"))
+            .then_some((k, v))
+        }) {
+            let value = match inline {
+                Some(v) => v,
+                None => args.next().ok_or(USAGE)?.to_str().ok_or(USAGE)?,
             };
-            let Some(version) = value
-                .parse::<u8>()
-                .ok()
-                .filter(|v| (8..=21).contains(v) && v.to_string() == value)
-            else {
-                eprintln!("ravac: release version {value} not supported");
+            if let Err(error) = versions.set(option, value) {
+                eprintln!("error: {error}");
                 return Ok(ExitCode::from(2));
-            };
-            release = Some(version);
+            }
         } else if arg == "--system" {
             explicit_system = true;
             platform = Some(PathBuf::from(args.next().ok_or(USAGE)?));
@@ -177,14 +178,23 @@ fn run() -> Result<ExitCode> {
     if inputs.is_empty() {
         return Err(USAGE.into());
     }
-    if release == Some(8) && !module_options.roots.is_empty() {
-        eprintln!("error: option --add-modules not allowed with target 8");
-        return Ok(ExitCode::from(2));
+    let mut messages = Vec::new();
+    let resolved = versions.resolve(
+        explicit_system,
+        &module_options,
+        draw_diagnostics,
+        &mut lint,
+        &mut messages,
+    );
+    if resolved.is_err() || !processing.only() {
+        for message in messages {
+            eprintln!("{message}");
+        }
     }
-    if release.is_some() && (explicit_system || !module_options.exports.is_empty()) {
-        eprintln!("ravac: combining --release with --system or --add-exports is unsupported");
-        return Ok(ExitCode::from(2));
-    }
+    let versions = match resolved {
+        Ok(v) => v,
+        Err(code) => return Ok(code),
+    };
     for path in &mut paths {
         if path.as_os_str().is_empty() {
             *path = PathBuf::from(".");
@@ -226,34 +236,15 @@ fn run() -> Result<ExitCode> {
     let source_roots = source_roots.unwrap_or_else(|| paths.clone());
     let libraries = classpath::Libraries::new(
         paths,
-        (platform.as_deref(), release),
+        (platform.as_deref(), versions),
         module_options,
         &source_roots,
         prefer_source,
         draw_diagnostics,
         (emit_parameters, debug),
     )?;
-    let mut option_warnings = 0;
+    let mut option_warnings = lint.warning_count;
     if !lint.quiet {
-        if release == Some(8) && lint.options.unwrap_or(true) {
-            let messages = if draw_diagnostics {
-                [
-                    "- compiler.warn.option.obsolete.source: 8",
-                    "- compiler.warn.option.obsolete.target: 8",
-                    "- compiler.warn.option.obsolete.suppression",
-                ]
-            } else {
-                [
-                    "warning: [options] source value 8 is obsolete and will be removed in a future release",
-                    "warning: [options] target value 8 is obsolete and will be removed in a future release",
-                    "warning: [options] To suppress warnings about obsolete options, use -Xlint:-options.",
-                ]
-            };
-            for message in messages.iter().take(lint.warning_limit.0) {
-                eprintln!("{message}");
-            }
-            option_warnings = messages.len();
-        }
         for message in libraries.module_warnings() {
             if option_warnings < lint.warning_limit.0 {
                 eprintln!("{message}");
@@ -370,7 +361,7 @@ fn compile_sources(
     libraries.rawtypes = lint.rawtypes;
     libraries.overrides = lint.overrides;
     libraries.lint_cast = lint.cast;
-    let release = binary.release;
+    let release = binary.source_level;
     let names = elsa::sync::FrozenVec::new();
     let (sources, declarations): (Vec<_>, Vec<_>) = map_source_files(inputs.len(), |i| {
         let source = syntax::Source::new(&texts[i], release, &names)

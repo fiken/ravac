@@ -258,7 +258,7 @@ impl<'a> Context<'a, '_> {
         let member = self.synthetic_member(method, code);
         let kind = if is_static {
             6
-        } else if self.classes.release < 11 {
+        } else if self.classes.target_level < 11 {
             7
         } else if interface {
             9
@@ -838,7 +838,7 @@ impl<'a> Context<'a, '_> {
             - constructor_call.map_or(target.parameter_slots(), |(_, slots)| slots);
         let special = instance
             && bridge.is_none()
-            && self.classes.release < 11
+            && self.classes.target_level < 11
             && target.flags & PRIVATE != 0;
         if interface && instance && !special && bridge.is_none() {
             inner
@@ -996,7 +996,7 @@ impl<'a> Context<'a, '_> {
             && method.ret.descriptor() != method.result.descriptor();
         let implementation = if expand
             || name == "<init>"
-                && self.classes.release < 11
+                && self.classes.target_level < 11
                 && method.flags & PRIVATE != 0
                 && self.class.name != method.owner.name
             || unbox_erased
@@ -1019,7 +1019,7 @@ impl<'a> Context<'a, '_> {
                 8
             } else if is_static {
                 6
-            } else if self.classes.release < 11 && method.flags & PRIVATE != 0 {
+            } else if self.classes.target_level < 11 && method.flags & PRIVATE != 0 {
                 7
             } else if interface {
                 9

@@ -150,7 +150,7 @@ impl Context<'_, '_> {
         };
         let enum_field = match expr {
             Expr::Name(name, _) if enum_selector => Some((self.object(selector.clone())?, name)),
-            Expr::Field(base, name, _) if enum_selector || self.classes.release >= 21 => self
+            Expr::Field(base, name, _) if enum_selector || self.classes.source_level >= 21 => self
                 .class_qualifier(base)?
                 .filter(|c| c.flags & ENUM != 0)
                 .map(|c| (c, name)),
@@ -163,7 +163,7 @@ impl Context<'_, '_> {
                 .any(|f| &f.name == name && f.flags & ENUM != 0)
         {
             let ty = Type::Object(owner.name.clone());
-            if self.classes.release < 21 && matches!(expr, Expr::Field(..)) {
+            if self.classes.source_level < 21 && matches!(expr, Expr::Field(..)) {
                 self.case_error(
                     offset,
                     BodyError::MethodDeclaration(
@@ -605,7 +605,7 @@ impl Context<'_, '_> {
         let scope = self.locals.len();
         let ty = self.expr(&switch.selector)?;
         if ty == Type::Void
-            || self.classes.release < 21
+            || self.classes.source_level < 21
                 && !ty.reference()
                 && !matches!(ty, Type::Int | Type::Short | Type::Byte | Type::Char)
         {
@@ -715,7 +715,7 @@ impl Context<'_, '_> {
                     exits.push(self.code.jump(0xa7, 0));
                 }
                 self.land(edge)?;
-                let (name, constructor, args) = if self.classes.release < 21 {
+                let (name, constructor, args) = if self.classes.source_level < 21 {
                     ("java/lang/IncompatibleClassChangeError", "()V", 0)
                 } else {
                     (

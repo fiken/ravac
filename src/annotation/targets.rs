@@ -59,7 +59,7 @@ impl Site<'_> {
         let allows = def.targets.as_ref().map_or_else(
             || match self.kind {
                 "TYPE_USE" | "RECEIVER" => false,
-                "TYPE_PARAMETER" => classes.release >= 14,
+                "TYPE_PARAMETER" => classes.source_level >= 14,
                 _ => true,
             },
             |targets| {

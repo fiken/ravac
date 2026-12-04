@@ -278,7 +278,8 @@ struct SourceHeader {
 pub struct Libraries {
     pub emit_parameters: bool,
     pub debug: crate::classfile::DebugOptions,
-    pub release: u8,
+    pub source_level: u8,
+    pub target_level: u8,
     modules: OnceCell<SystemModules>,
     system_count: usize,
     missing: RefCell<HashSet<String>>,
@@ -289,15 +290,15 @@ pub struct Libraries {
 impl Libraries {
     pub fn new(
         paths: Vec<PathBuf>,
-        platform: (Option<&Path>, Option<u8>),
+        platform: (Option<&Path>, crate::versions::Versions),
         options: ModuleOptions,
         source_roots: &[PathBuf],
         prefer_source: bool,
         raw: bool,
         output: (bool, crate::classfile::DebugOptions),
     ) -> Result<Self> {
-        let (home, release) = platform;
-        let (system, signatures, descriptors) = match (home, release) {
+        let (home, versions) = platform;
+        let (system, signatures, descriptors) = match (home, versions.release) {
             (Some(home), Some(r)) if !releases::is_current(home, r)? => {
                 let (symbols, descriptors) = Signatures::open(home, r)?;
                 (vec![], Some(symbols), Some(descriptors))
@@ -323,7 +324,8 @@ impl Libraries {
             modules,
             emit_parameters: output.0,
             debug: output.1,
-            release: release.unwrap_or(21),
+            source_level: versions.source,
+            target_level: versions.target,
             missing: RefCell::new(HashSet::new()),
             loaded: FrozenMap::new(),
             path: RefCell::new(SearchPath {
@@ -337,6 +339,9 @@ impl Libraries {
     }
 
     pub fn check_package(&self, package: &str) -> Result<()> {
+        if self.source_level < 9 {
+            return Ok(());
+        }
         if self.modules.get().is_none() {
             let mut path = self.path.borrow_mut();
             let modules = SystemModules::resolve(

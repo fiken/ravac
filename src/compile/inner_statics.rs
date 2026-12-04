@@ -48,7 +48,7 @@ pub(crate) fn check_inner_statics(
                     explicit_static: true,
                 } if class.flags & STATIC == 0 => InnerStatic::ExplicitType,
                 InnerStatic::Annotation { .. }
-                    if classes.release < 16 && class.flags & STATIC == 0 =>
+                    if classes.source_level < 16 && class.flags & STATIC == 0 =>
                 {
                     InnerStatic::Member
                 }

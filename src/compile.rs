@@ -514,7 +514,7 @@ pub fn compile(
             next = target;
         }
     }
-    if classes.release < 11 && (class.enclosing.is_some() || !class.nested.is_empty()) {
+    if classes.target_level < 11 && (class.enclosing.is_some() || !class.nested.is_empty()) {
         return Ok(Some(ClassOutput::LegacyNest(Box::new(pool), methods)));
     }
     protected::emit(class, classes, &mut pool)?;
@@ -1911,7 +1911,7 @@ impl<'a, 'p> Context<'a, 'p> {
             )?;
         }
         let delta = method.ret.width() - method.parameter_slots() - i32::from(!is_static);
-        let special = super_call || self.classes.release < 11 && method.flags & PRIVATE != 0;
+        let special = super_call || self.classes.target_level < 11 && method.flags & PRIVATE != 0;
         if interface && !is_static && !special && bridge.is_none() {
             self.code
                 .invoke_interface(index, method.parameter_slots() as usize, delta)?;
@@ -2129,7 +2129,7 @@ impl<'a, 'p> Context<'a, 'p> {
     fn constructor_call(&mut self, owner: &Class, method: &Method) -> (String, i32) {
         let slots = method.parameter_slots() + i32::from(owner.outer_instance().is_some());
         if let Some(bridge) =
-            protected::constructor_bridge(self.class, owner, method, self.classes.release)
+            protected::constructor_bridge(self.class, owner, method, self.classes.target_level)
         {
             self.code.op(0x01, 1);
             (bridge, slots + 1)

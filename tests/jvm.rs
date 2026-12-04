@@ -9935,6 +9935,108 @@ fn wildcard_imports_from_types_in_jars_respect_scope() {
 }
 
 #[test]
+fn source_target_and_platform_are_independent() {
+    let w = Workspace::new("source-target");
+    fs::write(
+        w.0.join("Main.java"),
+        r#"package demo;
+strictfp class Main {
+    private static String value() { return java.util.List.of("ok").get(0); }
+    static class Nested { static String read() { return value(); } }
+    public static void main(String[] args) { System.out.println(Nested.read()); }
+}"#,
+    )
+    .unwrap();
+    for (args, target) in [
+        (vec!["-source", "1.8", "-target", "8"], 8),
+        (vec!["--source=8", "--target=11"], 11),
+        (vec!["--source", "16"], 21),
+    ] {
+        success(
+            Command::new(env!("CARGO_BIN_EXE_ravac"))
+                .current_dir(&w.0)
+                .args(args)
+                .args(["-Xlint:-options", "-d", ".", "Main.java"]),
+        );
+        for name in ["Main", "Main$Nested"] {
+            let class = w.0.join("demo").join(format!("{name}.class"));
+            assert_eq!(&fs::read(&class).unwrap()[6..8], &[0, target + 44]);
+            let dump =
+                String::from_utf8(success(jdk("javap").arg("-v").arg(class)).stdout).unwrap();
+            assert_eq!(dump.contains("ACC_STRICT"), target < 17);
+            assert_eq!(
+                dump.contains("NestHost:") || dump.contains("NestMembers:"),
+                target >= 11
+            );
+        }
+        assert_eq!(execute(&w.0).stdout, b"ok\n");
+    }
+    fs::write(w.0.join("Pair.java"), "record Pair(int x) {}").unwrap();
+    for (args, valid) in [
+        (vec!["--source=15", "--target=21"], false),
+        (vec!["--source=16", "--target=21"], true),
+        (vec!["--source=17", "--target=16"], false),
+    ] {
+        let run = Command::new(env!("CARGO_BIN_EXE_ravac"))
+            .current_dir(&w.0)
+            .args(&args)
+            .args(["-Xlint:-options", "Pair.java"])
+            .output()
+            .unwrap();
+        assert_eq!(run.status.success(), valid, "{args:?}");
+    }
+}
+
+#[test]
+fn version_option_diagnostics_and_exit_codes() {
+    let w = Workspace::new("version-options");
+    fs::write(w.0.join("A.java"), "class A {}").unwrap();
+    for (args, status, message) in [
+        (
+            "--source=1.8 -Werror -Xmaxwarns 1",
+            1,
+            "- compiler.warn.source.no.bootclasspath: 8\n- compiler.err.warnings.and.werror\n1 error\n1 warning\nonly showing the first 1 warnings, of 3 total; use -Xmaxwarns if you would like to see more\n",
+        ),
+        (
+            "-source 16 --target=16",
+            0,
+            "- compiler.warn.source.no.system.modules.path: 16\n1 warning\n",
+        ),
+        ("-source 1.8 -target 8 -Werror -Xlint:-options", 0, ""),
+        (
+            "--target=1.8",
+            2,
+            "- compiler.warn.target.default.source.conflict: 1.8, 21\n",
+        ),
+        (
+            "-source 1.8 -target 1.7",
+            2,
+            "- compiler.warn.source.target.conflict: 1.8, 8\n",
+        ),
+        (
+            "--source=7 --target=7 -nowarn",
+            2,
+            "- compiler.err.option.removed.source: 7, 8\n- compiler.err.option.removed.target: 7, 8\n",
+        ),
+        (
+            "--release=11 -target 11",
+            2,
+            "error: option --target cannot be used together with --release\n",
+        ),
+        ("--source=1.11", 2, "error: invalid source release: 1.11\n"),
+    ] {
+        let run = Command::new(env!("CARGO_BIN_EXE_ravac"))
+            .current_dir(&w.0)
+            .args(args.split_whitespace())
+            .args(["-XDrawDiagnostics", "A.java"])
+            .output()
+            .unwrap();
+        assert_eq!(run.status.code(), Some(status), "{args}");
+        assert_eq!(String::from_utf8_lossy(&run.stderr), message, "{args}");
+    }
+}
+
+#[test]
 fn release_selects_platform_methods_and_classfile_version() {
     let w = Workspace::new("release-symbols");
     let settings = success(jdk("java").args(["-XshowSettings:properties", "-version"]));
