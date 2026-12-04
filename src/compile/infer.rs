@@ -1436,9 +1436,31 @@ impl<'e> Solver<'_, '_, 'e> {
                         }
                     }
                 }
-                match ctx.lambda_returns(lambda, &params, sam) {
+                match ctx.lambda_returns(lambda, &params, sam, probes::ReturnMode::All) {
                     Some(returns) => returns,
                     None => {
+                        // Standalone returns may fix the target needed by another result expression.
+                        if matches!(lambda.body, LambdaBody::Block(_))
+                            && let Some(values) = ctx.lambda_returns(
+                                lambda,
+                                &params,
+                                sam,
+                                probes::ReturnMode::Standalone,
+                            )
+                            && !values.is_empty()
+                        {
+                            let mut attempt = self.clone();
+                            if values
+                                .iter()
+                                .all(|value| attempt.compatible(value, &result).is_ok())
+                            {
+                                let target = attempt.instantiate(f);
+                                if proper(&target) && ctx.accepts_target(arg, &target) {
+                                    *self = attempt;
+                                    return Some(());
+                                }
+                            }
+                        }
                         // The body cannot be typed yet; that is fine as long as the
                         // result's variables are constrained from elsewhere.
                         let mut bounded = true;

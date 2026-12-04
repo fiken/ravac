@@ -6,9 +6,15 @@ use std::{
 
 pub(super) type Shared = OnceCell<Rc<RefCell<LambdaProbes>>>;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ReturnMode {
+    All,
+    Standalone,
+}
+
 #[derive(PartialEq, Eq)]
 pub(super) enum Query {
-    Returns(Vec<Type>, Vec<String>),
+    Returns(Vec<Type>, Vec<String>, ReturnMode),
     Accepts(Type),
 }
 
@@ -50,6 +56,23 @@ fn contains_capture(ty: &Type) -> bool {
 }
 
 impl Context<'_, '_> {
+    pub(super) fn accepts_target(&self, arg: &Expr, target: &Type) -> bool {
+        let check = || {
+            self.type_probe(&mut Pool::default())
+                .checked_expr(arg, target)
+                .is_ok()
+        };
+        match arg {
+            Expr::Lambda(lambda) => self.probe_lambda(
+                lambda,
+                Query::Accepts(target.clone()),
+                |p| &mut p.accepts,
+                check,
+            ),
+            _ => check(),
+        }
+    }
+
     pub(super) fn probe_lambda<T: Clone>(
         &self,
         lambda: &Lambda,
@@ -59,7 +82,7 @@ impl Context<'_, '_> {
     ) -> T {
         // Capture identity omits the inferred upper bound, which can differ between probes.
         let captures = match &query {
-            Query::Returns(params, _) => params.iter().any(contains_capture),
+            Query::Returns(params, ..) => params.iter().any(contains_capture),
             Query::Accepts(target) => contains_capture(target),
         };
         if captures

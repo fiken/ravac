@@ -1370,22 +1370,7 @@ impl<'a> Context<'a, '_> {
                     }
                 }
                 if targets.len() > 1 {
-                    targets.retain(|ty| {
-                        let check = || {
-                            self.type_probe(&mut Pool::default())
-                                .checked_expr(arg, ty)
-                                .is_ok()
-                        };
-                        match arg {
-                            Expr::Lambda(lambda) => self.probe_lambda(
-                                lambda,
-                                probes::Query::Accepts((*ty).clone()),
-                                |p| &mut p.accepts,
-                                check,
-                            ),
-                            _ => check(),
-                        }
-                    });
+                    targets.retain(|ty| self.accepts_target(arg, ty));
                 }
                 if targets.len() > 1 {
                     let candidates = methods.iter().filter_map(|m| {
