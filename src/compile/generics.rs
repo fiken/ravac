@@ -1921,6 +1921,65 @@ pub(super) fn explicit_arguments(
     Some(())
 }
 
+// javac checks disjointness with both the high and low forms of captured wildcards.
+fn cast_projection(ty: &Type, high: bool) -> Option<Type> {
+    fn wildcard(ty: &Type, bound: Type, high: bool) -> Type {
+        match (ty, high) {
+            (Type::Extends(_), true) => match bound.read_type() {
+                Type::Object(n) if n == "java/lang/Object" => Type::Wildcard,
+                t => Type::Extends(t.into()),
+            },
+            (Type::Super(_), false) => match bound {
+                Type::Super(t) => Type::Super(t),
+                Type::Extends(_) | Type::Wildcard => Type::Wildcard,
+                t => Type::Super(t.into()),
+            },
+            _ => Type::Wildcard,
+        }
+    }
+    match ty {
+        Type::Capture(c) => Some(match &c.wildcard {
+            Type::Extends(t) | Type::Super(t) => wildcard(
+                &c.wildcard,
+                cast_projection(t, high).unwrap_or_else(|| (**t).clone()),
+                high,
+            ),
+            _ => Type::Wildcard,
+        }),
+        Type::Extends(t) | Type::Super(t) => {
+            cast_projection(t, high).map(|b| wildcard(ty, b, high))
+        }
+        Type::Parameterized(name, args) => {
+            let mut projected = None;
+            for (i, arg) in args.iter().enumerate() {
+                if let Some(t) = cast_projection(arg, high) {
+                    projected.get_or_insert_with(|| args.clone())[i] = t;
+                }
+            }
+            projected.map(|args| Type::Parameterized(name.clone(), args))
+        }
+        Type::Member(owner, inner) => {
+            match (cast_projection(owner, high), cast_projection(inner, high)) {
+                (None, None) => None,
+                (outer, member) => Some(Type::Member(
+                    outer.map(Box::new).unwrap_or_else(|| owner.clone()),
+                    member.map(Box::new).unwrap_or_else(|| inner.clone()),
+                )),
+            }
+        }
+        _ => None,
+    }
+}
+
+fn cast_argument_forms(arg: &Type) -> impl Iterator<Item = std::borrow::Cow<'_, Type>> {
+    use std::borrow::Cow;
+    let high = cast_projection(arg, true);
+    let low = high
+        .as_ref()
+        .and_then(|h| cast_projection(arg, false).filter(|l| l != h));
+    std::iter::once(high.map_or(Cow::Borrowed(arg), Cow::Owned)).chain(low.map(Cow::Owned))
+}
+
 fn cast_argument_bounds(ty: &Type) -> (Option<&Type>, Option<&Type>) {
     match ty {
         Type::Extends(t) => (None, Some(t)),
@@ -1976,6 +2035,38 @@ fn cast_arguments_overlap(classes: &Classes<'_>, a: &Type, b: &Type) -> Result<b
         return reference_cast(classes, a, b);
     }
     Ok(true)
+}
+
+pub(super) fn same_class_cast_arguments(
+    classes: &Classes<'_>,
+    source: &Type,
+    target: &Type,
+) -> Result<bool> {
+    match (source, target) {
+        (Type::Member(owner, inner), Type::Member(other, member)) => {
+            Ok(same_class_cast_arguments(classes, owner, other)?
+                && same_class_cast_arguments(classes, inner, member)?)
+        }
+        (Type::Member(_, inner), other) | (other, Type::Member(_, inner)) => {
+            same_class_cast_arguments(classes, inner, other)
+        }
+        (Type::Parameterized(_, a), Type::Parameterized(_, b)) => {
+            if a.len() != b.len() {
+                return Ok(false);
+            }
+            for (a, b) in a.iter().zip(b) {
+                for left in cast_argument_forms(a) {
+                    for right in cast_argument_forms(b) {
+                        if !cast_arguments_overlap(classes, &left, &right)? {
+                            return Ok(false);
+                        }
+                    }
+                }
+            }
+            Ok(true)
+        }
+        _ => Ok(true),
+    }
 }
 
 pub(super) fn compatible_cast_arguments(

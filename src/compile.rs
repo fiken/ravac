@@ -369,6 +369,9 @@ fn reference_cast(classes: &Classes<'_>, source: &Type, target: &Type) -> Result
     ) {
         let left = source.class_name().unwrap();
         let right = target.class_name().unwrap();
+        if left == right {
+            return generics::same_class_cast_arguments(classes, source, target);
+        }
         if !hierarchy::may_share_subtype(classes, classes.get(&left)?, classes.get(&right)?)? {
             return Ok(false);
         }
@@ -5650,11 +5653,14 @@ impl<'a, 'p> Context<'a, 'p> {
             return Ok(self.code.jump(inverse, -1));
         }
         let inverse = if left.reference() && right.reference() {
-            if equality
-                && !reference_cast(self.classes, &left, &right)?
-                && !reference_cast(self.classes, &right, &left)?
-            {
-                self.case_error(offset, BodyError::Incomparable(left, right))?;
+            if equality {
+                let left = generics::capture_conversion(self.classes, left, lhs);
+                let right = generics::capture_conversion(self.classes, right, rhs);
+                if !reference_cast(self.classes, &left, &right)?
+                    && !reference_cast(self.classes, &right, &left)?
+                {
+                    self.case_error(offset, BodyError::Incomparable(left, right))?;
+                }
             }
             match op {
                 Compare::Eq => 0xa6,
