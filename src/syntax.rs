@@ -7,6 +7,7 @@ mod identifiers;
 pub(crate) mod imports;
 pub(crate) mod missing;
 mod modifiers;
+pub mod module;
 mod numbers;
 mod patterns;
 mod records;

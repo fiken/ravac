@@ -8,6 +8,11 @@ pub(crate) struct ModuleOptions {
     pub exports: Vec<String>,
     /// `--patch-module modul=sti[:sti...]` i rekkefølge.
     pub patches: Vec<String>,
+    /// `--add-reads module=other[,other...]`.
+    pub reads: Vec<String>,
+    pub module_path: Vec<std::path::PathBuf>,
+    /// The named module the sources belong to, with the modules it requires.
+    pub module: Option<(String, Vec<String>)>,
 }
 
 /// Deler `modul=sti[:sti...]` fra `--patch-module`.
@@ -32,11 +37,17 @@ impl ModuleOptions {
 
 #[derive(Default)]
 pub(super) struct Descriptor {
-    name: String,
-    requires: Vec<String>,
-    exports: HashSet<String>,
-    packages: HashSet<String>,
+    pub name: String,
+    pub version: Option<String>,
+    pub requires: Vec<String>,
+    transitive: Vec<String>,
+    pub exports: HashSet<String>,
+    /// Packages exported to named modules only.
+    qualified: Vec<(String, Vec<String>)>,
+    pub packages: HashSet<String>,
     resolution: u16,
+    /// A plain JAR on the module path: exports every package and reads every module.
+    pub automatic: bool,
 }
 
 impl Descriptor {
@@ -45,6 +56,16 @@ impl Descriptor {
             .read("module-info.class", "classes/module-info.class")?
             .ok_or("missing module-info.class")?;
         Self::decode(&bytes)
+    }
+
+    pub(super) fn automatic(name: String, packages: HashSet<String>) -> Self {
+        Self {
+            name,
+            exports: packages.clone(),
+            packages,
+            automatic: true,
+            ..Self::default()
+        }
     }
 
     pub(super) fn decode(bytes: &[u8]) -> Result<Self> {
@@ -76,20 +97,31 @@ impl Descriptor {
             match attribute.as_ref() {
                 "Module" => {
                     desc.name = symbol(data.u2()?, true)?;
-                    data.bytes(4)?;
+                    data.u2()?;
+                    desc.version = match data.u2()? {
+                        0 => None,
+                        index => Some(text(&constants, index)?.into_owned()),
+                    };
                     for _ in 0..data.u2()? {
-                        desc.requires.push(symbol(data.u2()?, true)?);
-                        data.bytes(4)?;
+                        let required = symbol(data.u2()?, true)?;
+                        if data.u2()? & crate::classfile::ACC_TRANSITIVE != 0 {
+                            desc.transitive.push(required.clone());
+                        }
+                        desc.requires.push(required);
+                        data.u2()?;
                     }
                     for _ in 0..data.u2()? {
                         let package = symbol(data.u2()?, false)?;
                         data.u2()?;
-                        let targets = data.u2()?;
-                        if targets == 0 {
+                        let targets = (0..data.u2()?)
+                            .map(|_| symbol(data.u2()?, true))
+                            .collect::<Result<Vec<_>>>()?;
+                        if targets.is_empty() {
                             desc.exports.insert(package.clone());
+                        } else {
+                            desc.qualified.push((package.clone(), targets));
                         }
                         desc.packages.insert(package);
-                        data.bytes(usize::from(targets) * 2)?;
                     }
                 }
                 "ModulePackages" => {
@@ -108,15 +140,37 @@ impl Descriptor {
     }
 }
 
+/// Why a package cannot be used from the compiled sources.
+enum Hidden {
+    NotExported,
+    /// Exported, but only to other modules.
+    NotExportedTo,
+    NotRead,
+}
+
+/// What a module declaration needs to know about another observable module.
+pub(crate) struct ModuleFacts {
+    pub version: Option<String>,
+    pub automatic: bool,
+    requires: Vec<String>,
+}
+
 #[derive(Default)]
 pub(crate) struct SystemModules {
     pub warnings: BTreeSet<String>,
-    hidden: HashMap<String, String>,
+    /// The named module the sources belong to. Without one they are in the unnamed module.
+    reader: Option<String>,
+    hidden: HashMap<String, (String, Hidden)>,
+    observable: HashMap<String, ModuleFacts>,
+    resolved: HashSet<String>,
+    /// The module of each package, kept when a named module is compiled.
+    owners: HashMap<String, String>,
 }
 
 impl SystemModules {
     pub(super) fn resolve(
         entries: &mut [Entry],
+        located: Vec<Descriptor>,
         options: ModuleOptions,
         raw: bool,
     ) -> Result<Self> {
@@ -126,32 +180,45 @@ impl SystemModules {
                 Descriptor::read(entry).map_err(|e| format!("{}: {e}", entry.path.display()))
             })
             .collect::<Result<Vec<_>>>()?;
-        Self::from_descriptors(descriptors, options, raw)
+        Self::from_descriptors(descriptors, located, options, raw)
     }
 
+    /// Builds the module graph from the system modules and the modules `located` on the module path.
     pub(super) fn from_descriptors(
-        descriptors: Vec<Descriptor>,
+        system: Vec<Descriptor>,
+        located: Vec<Descriptor>,
         options: ModuleOptions,
         raw: bool,
     ) -> Result<Self> {
-        let mut descriptors: HashMap<_, _> = descriptors
-            .into_iter()
-            .map(|d| (d.name.clone(), d))
-            .collect();
+        let reader = options.module.as_ref().map(|(name, _)| name.as_str());
         let mut pending = vec!["java.base".to_owned()];
-        for desc in descriptors.values() {
-            if !desc.exports.is_empty() && desc.resolution & 1 == 0 {
-                pending.push(desc.name.clone());
-            }
+        match &options.module {
+            Some((_, requires)) => pending.extend(requires.iter().cloned()),
+            None => pending.extend(
+                system
+                    .iter()
+                    .filter(|d| !d.exports.is_empty() && d.resolution & 1 == 0)
+                    .map(|d| d.name.clone()),
+            ),
         }
         for root in options.roots.iter().flat_map(|arg| arg.split(',')) {
             match root {
-                "ALL-SYSTEM" => pending.extend(descriptors.keys().cloned()),
-                "ALL-MODULE-PATH" => {}
-                _ if descriptors.contains_key(root) => pending.push(root.into()),
+                "ALL-SYSTEM" => pending.extend(system.iter().map(|d| d.name.clone())),
+                "ALL-MODULE-PATH" => pending.extend(located.iter().map(|d| d.name.clone())),
+                _ if system.iter().chain(&located).any(|d| d.name == root) => {
+                    pending.push(root.into())
+                }
                 _ => return Err(format!("module not found: {root}")),
             }
         }
+        let mut descriptors: HashMap<_, _> =
+            system.into_iter().map(|d| (d.name.clone(), d)).collect();
+        for desc in located {
+            // Som for klasser vinner den første forekomsten av en modul.
+            descriptors.entry(desc.name.clone()).or_insert(desc);
+        }
+        let automatic = |name: &String| descriptors.get(name).is_some_and(|d| d.automatic);
+        let all_automatic = || descriptors.values().filter(|d| d.automatic);
         let mut resolved = HashSet::new();
         while let Some(name) = pending.pop() {
             if resolved.insert(name.clone())
@@ -160,6 +227,35 @@ impl SystemModules {
                 pending.extend(desc.requires.iter().cloned());
             }
         }
+        // Én automatisk modul i grafen trekker inn alle de andre automatiske modulene.
+        if resolved.iter().any(automatic) {
+            resolved.extend(all_automatic().map(|d| d.name.clone()));
+        }
+        resolved.retain(|name| descriptors.contains_key(name));
+        let reads = options.module.as_ref().map(|(name, requires)| {
+            let added = options
+                .reads
+                .iter()
+                .filter_map(|option| option.split_once('='))
+                .filter(|(module, _)| module == name)
+                .flat_map(|(_, targets)| targets.split(','))
+                .map(str::to_owned);
+            let mut pending: Vec<_> = requires.iter().cloned().chain(added).collect();
+            pending.push("java.base".into());
+            let mut reads = HashSet::new();
+            while let Some(module) = pending.pop() {
+                if resolved.contains(&module)
+                    && reads.insert(module.clone())
+                    && let Some(desc) = descriptors.get(&module)
+                {
+                    pending.extend(desc.transitive.iter().cloned());
+                }
+            }
+            if reads.iter().any(automatic) {
+                reads.extend(all_automatic().map(|d| d.name.clone()));
+            }
+            reads
+        });
         let mut warnings = BTreeSet::new();
         let incubating: BTreeSet<_> = descriptors
             .values()
@@ -174,7 +270,8 @@ impl SystemModules {
                 format!("warning: using incubating module(s): {names}")
             });
         }
-        for export in options.exports {
+        let own = reader.unwrap_or("ALL-UNNAMED");
+        for export in &options.exports {
             let Some((package, targets)) = export.split_once('=') else {
                 return Err(format!("invalid --add-exports: {export}"));
             };
@@ -185,7 +282,11 @@ impl SystemModules {
                 return Err(format!("invalid --add-exports: {export}"));
             }
             let missing = std::iter::once(owner)
-                .chain(targets.split(',').filter(|t| *t != "ALL-UNNAMED"))
+                .chain(
+                    targets
+                        .split(',')
+                        .filter(|t| *t != "ALL-UNNAMED" && Some(*t) != reader),
+                )
                 .filter(|m| !resolved.contains(*m));
             for module in missing {
                 warnings.insert(if raw {
@@ -194,7 +295,7 @@ impl SystemModules {
                     format!("warning: module name in --add-exports option not found: {module}")
                 });
             }
-            if targets.split(',').any(|t| t == "ALL-UNNAMED")
+            if targets.split(',').any(|t| t == own)
                 && let Some(desc) = descriptors.get_mut(owner)
             {
                 desc.exports.insert(package.replace('.', "/"));
@@ -203,25 +304,123 @@ impl SystemModules {
         // Kildene kompileres som en del av en lappet modul og ser alle pakkene i den.
         let patched: HashSet<_> = options.patches.iter().map(|p| patch(p).0).collect();
         let mut hidden = HashMap::new();
+        let mut visible = HashSet::new();
+        let mut observable = HashMap::new();
+        let mut owners = HashMap::new();
         for desc in descriptors.into_values() {
-            let readable = resolved.contains(&desc.name);
+            if reader.is_some() {
+                owners.extend(desc.packages.iter().map(|p| (p.clone(), desc.name.clone())));
+            }
+            let read = reads.as_ref().unwrap_or(&resolved).contains(&desc.name);
             let patched = patched.contains(desc.name.as_str());
-            for package in desc.packages {
-                if !readable || !(patched || desc.exports.contains(&package)) {
-                    hidden.insert(package, desc.name.clone());
+            let qualified: HashSet<_> = desc
+                .qualified
+                .iter()
+                .filter(|(_, targets)| targets.iter().any(|t| Some(t.as_str()) == reader))
+                .map(|(package, _)| package.as_str())
+                .collect();
+            for package in &desc.packages {
+                let exports = patched
+                    || desc.exports.contains(package)
+                    || qualified.contains(package.as_str());
+                if read && exports {
+                    visible.insert(package.clone());
+                } else {
+                    let reason = if !read {
+                        Hidden::NotRead
+                    } else if desc.qualified.iter().any(|(p, _)| p == package) {
+                        Hidden::NotExportedTo
+                    } else {
+                        Hidden::NotExported
+                    };
+                    hidden.insert(package.clone(), (desc.name.clone(), reason));
                 }
             }
+            observable.insert(
+                desc.name,
+                ModuleFacts {
+                    version: desc.version,
+                    automatic: desc.automatic,
+                    requires: desc.requires,
+                },
+            );
         }
-        Ok(Self { hidden, warnings })
+        // En pakke som en lesbar modul eksporterer, skjules ikke av en annen modul med samme pakke.
+        hidden.retain(|package, _| !visible.contains(package));
+        Ok(Self {
+            reader: reader.map(str::to_owned),
+            hidden,
+            warnings,
+            observable,
+            resolved,
+            owners,
+        })
+    }
+
+    pub fn module(&self, name: &str) -> Option<&ModuleFacts> {
+        self.observable.get(name)
+    }
+
+    /// The module that holds `package`, known when a named module is compiled.
+    pub fn package_owner(&self, package: &str) -> Option<&str> {
+        self.owners.get(package).map(String::as_str)
+    }
+
+    pub(super) fn resolved(&self, name: &str) -> bool {
+        self.resolved.contains(name)
+    }
+
+    /// Whether `target` is reachable from `from` through `requires` directives.
+    pub fn requires(&self, from: &str, target: &str) -> bool {
+        let mut seen = HashSet::new();
+        let mut pending = vec![from];
+        while let Some(module) = pending.pop() {
+            if module == target {
+                return true;
+            }
+            if seen.insert(module)
+                && let Some(facts) = self.observable.get(module)
+            {
+                pending.extend(facts.requires.iter().map(String::as_str));
+            }
+        }
+        false
     }
 
     pub fn check_package(&self, package: &str) -> Result<()> {
-        if let Some(owner) = self.hidden.get(package) {
-            return Err(format!(
-                "package {} in module {owner} is not visible",
-                package.replace('/', ".")
+        match self.inaccessible_package(package, false) {
+            Some(message) => Err(message),
+            None => Ok(()),
+        }
+    }
+
+    pub fn inaccessible_package(&self, package: &str, raw: bool) -> Option<String> {
+        let (owner, reason) = self.hidden.get(package)?;
+        let package = package.replace('/', ".");
+        if raw && let Some(reader) = &self.reader {
+            let detail = match reason {
+                Hidden::NotRead => format!("does.not.read: {reader}, {package}, {owner}"),
+                Hidden::NotExportedTo => {
+                    format!("not.exported.to.module: {package}, {owner}, {reader}")
+                }
+                Hidden::NotExported => format!("not.exported: {package}, {owner}"),
+            };
+            return Some(format!(
+                "compiler.err.package.not.visible: {package}, (compiler.misc.not.def.access.{detail})"
             ));
         }
-        Ok(())
+        let headline = format!("package {package} in module {owner} is not visible");
+        Some(match (&self.reader, reason) {
+            (None, _) => headline,
+            (Some(_), Hidden::NotExported) => format!(
+                "{headline}\n  (package {package} is declared in module {owner}, which does not export it)"
+            ),
+            (Some(reader), Hidden::NotExportedTo) => format!(
+                "{headline}\n  (package {package} is declared in module {owner}, which does not export it to module {reader})"
+            ),
+            (Some(reader), Hidden::NotRead) => format!(
+                "{headline}\n  (package {package} is declared in module {owner}, but module {reader} does not read it)"
+            ),
+        })
     }
 }

@@ -12,6 +12,8 @@ Programmet skriver `18` og `5` på hver sin linje. `Main` oppretter en `Worker` 
 
 Med `JAVA_HOME` satt velger `--release 8` til `--release 25` klassefilversjon og JDK-API, opptil versjonen til JDK-en. For eldre utgaver enn JDK-en leser ravac API-signaturene fra JDK-ens `lib/ct.sym`. Klassene i JDK-en selv leses fra `lib/modules`, eller fra `jmods` når JDK-en ikke har `lib/modules`. Fra `--release 25` null-sjekker konstruktører i indre klasser den omsluttende instansen, slik javac 25 gjør.
 
+Ravac kompilerer én navngitt modul per kjøring. Bruk `-p` eller `--module-path` for modulavhengigheter og `--module-version` for å sette versjonen i `module-info.class`.
+
 Kildekodingen er UTF-8 som standard. `-encoding navn` gjelder også kilder funnet på kildesøkestien og i JAR-er. Ravac støtter UTF-8, UTF-16, UTF-16BE, UTF-16LE, US-ASCII, ISO-8859-1 og Windows-1252.
 
 Java-identifikatorer følger tegntabellen i JDK 21. For eksempel er `€pris` et gyldig feltnavn, og `a\u200db` og `ab` betegner samme variabel. En uparret UTF-16-surrogatkode kan brukes i en `char`-literal. I strengliteraler og tekstblokker gir den fortsatt en kompileringsfeil.

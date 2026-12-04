@@ -3,8 +3,10 @@ mod bridge;
 mod debug;
 pub(crate) use debug::DebugOptions;
 mod annotations;
+mod module;
 use crate::classpath::Classes;
 pub(crate) use annotations::{AnnotationScope, LocalTarget};
+pub(crate) use module::{ACC_TRANSITIVE, ModuleOutput, encode_module};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::syntax::{Class, Literal, Result, Type};
@@ -66,6 +68,8 @@ enum Constant {
     Handle(u8, u16),
     MethodType(u16),
     Dynamic(u16, u16),
+    Module(u16),
+    Package(u16),
 }
 
 /// `LambdaMetafactory.altMetafactory`: serialiserbar, markørgrensesnitt og broer med annen
@@ -408,6 +412,14 @@ impl Pool {
                 }
                 Constant::MethodType(index) => {
                     out.push(16);
+                    u2(out, *index);
+                }
+                Constant::Module(index) | Constant::Package(index) => {
+                    out.push(if matches!(item, Constant::Module(_)) {
+                        19
+                    } else {
+                        20
+                    });
                     u2(out, *index);
                 }
                 Constant::Float(v) => {

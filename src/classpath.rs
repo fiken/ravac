@@ -1,5 +1,6 @@
 mod archive;
 mod image;
+mod module_path;
 mod modules;
 mod releases;
 mod source_path;
@@ -425,16 +426,34 @@ impl Libraries {
         };
         let mut entries = system;
         let system_count = entries.len();
+        let (located, located_entries): (Vec<_>, Vec<_>) =
+            module_path::locate(&options.module_path, versions.target)?
+                .into_iter()
+                .unzip();
+        let located_names: Vec<_> = located.iter().map(|d| d.name.clone()).collect();
         let modules = if let Some(descriptors) = descriptors {
-            OnceCell::from(SystemModules::from_descriptors(descriptors, options, raw)?)
+            let modules = SystemModules::from_descriptors(descriptors, located, options, raw)?;
+            OnceCell::from(modules)
         } else if !options.roots.is_empty()
             || !options.exports.is_empty()
             || !options.patches.is_empty()
+            || options.module.is_some()
         {
-            OnceCell::from(SystemModules::resolve(&mut entries, options, raw)?)
+            OnceCell::from(SystemModules::resolve(&mut entries, located, options, raw)?)
         } else {
             OnceCell::new()
         };
+        // Bare modulene i modulgrafen bidrar med klasser.
+        if let Some(modules) = modules.get() {
+            let mut seen = HashSet::new();
+            entries.extend(
+                located_entries
+                    .into_iter()
+                    .zip(&located_names)
+                    .filter(|(_, name)| modules.resolved(name) && seen.insert(*name))
+                    .map(|(entry, _)| entry),
+            );
+        }
         entries.extend(paths.into_iter().map(|p| Entry::new(p, versions.target)));
         let binary_count = entries.len();
         let sources = SourcePath::new(&mut entries, source_roots, prefer_source, versions.target);
@@ -471,16 +490,21 @@ impl Libraries {
         if self.source_level < 9 {
             return Ok(());
         }
+        self.system_modules()?.check_package(package)
+    }
+
+    pub fn system_modules(&self) -> Result<&SystemModules> {
         if self.modules.get().is_none() {
             let mut path = self.path.borrow_mut();
             let modules = SystemModules::resolve(
                 &mut path.entries[..self.system_count],
+                vec![],
                 ModuleOptions::default(),
                 false,
             )?;
             self.modules.get_or_init(|| modules);
         }
-        self.modules.get().unwrap().check_package(package)
+        Ok(self.modules.get().unwrap())
     }
 
     pub fn module_warnings(&self) -> impl Iterator<Item = &String> {
@@ -1844,6 +1868,20 @@ pub(crate) fn auxiliary_source(class: &str, file: &str) -> bool {
 /// Feature version of the JDK at `home`, from its `release` file.
 pub fn platform_version(home: &Path) -> Option<u8> {
     releases::version(home).ok()
+}
+
+/// The module whose descriptor is already compiled into `output`, with the modules it requires.
+pub(crate) fn compiled_module(output: &Path) -> Result<Option<(String, Vec<String>)>> {
+    let path = output.join("module-info.class");
+    match fs::read(&path) {
+        Ok(bytes) => {
+            let descriptor = modules::Descriptor::decode(&bytes)
+                .map_err(|e| format!("{}: {e}", path.display()))?;
+            Ok(Some((descriptor.name, descriptor.requires)))
+        }
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("{}: {e}", path.display())),
+    }
 }
 
 /// The system modules of the JDK at `home`: one entry per module of the
