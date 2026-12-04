@@ -150,3 +150,49 @@ public abstract class A {
     assert!(outputs[0].0.contains("CLASSFILE"), "{}", outputs[0].0);
     assert_eq!(outputs[1], outputs[0]);
 }
+
+#[test]
+fn compiler_options_from_environment_and_files_match_javac() {
+    let w = Workspace::new("argument-files");
+    fs::create_dir(w.0.join("source files")).unwrap();
+    fs::write(w.0.join("source files/T.java"), "class T {}").unwrap();
+    fs::write(w.0.join("@Nested.java"), "class Nested {}").unwrap();
+    fs::write(w.0.join("@Literal.java"), "class Literal {}").unwrap();
+    fs::write(
+        w.0.join("build flags"),
+        "# options\r\n-d 'unused path'\r\n\"source \\\r\n    files/T.java\" @Nested.java",
+    )
+    .unwrap();
+    for (out, mut cmd) in [("reference", jdk("javac")), ("ours", common::ravac())] {
+        fs::create_dir(w.0.join(out)).unwrap();
+        success(
+            cmd.current_dir(&w.0)
+                .env("JDK_JAVAC_OPTIONS", "\"@build flags\"")
+                .args(["-d", out, "@@Literal.java"]),
+        );
+        for class in ["T", "Nested", "Literal"] {
+            assert!(w.0.join(out).join(format!("{class}.class")).is_file());
+        }
+    }
+    for mut compiler in [common::ravac(), jdk("javac")] {
+        let output = compiler
+            .current_dir(&w.0)
+            .env("JDK_JAVAC_OPTIONS", r#""source files/T.java""#)
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        assert!(!w.0.join("source files/T.class").exists());
+    }
+    for (options, args) in [("'unclosed", vec!["-d", "."]), ("", vec!["@missing-file"])] {
+        let run = |mut cmd: Command| {
+            let out = cmd
+                .current_dir(&w.0)
+                .args(&args)
+                .env("JDK_JAVAC_OPTIONS", options)
+                .output()
+                .unwrap();
+            (out.status.code(), out.stderr)
+        };
+        assert_eq!(run(common::ravac()), run(jdk("javac")));
+    }
+}
