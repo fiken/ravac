@@ -855,18 +855,18 @@ fn compile_sources(
             Ok(classes.find(name)?.map(|c| c.flags))
         }
     };
-    let import_root = |classes: &classpath::Classes, n: &str| {
+    let package_type = |classes: &classpath::Classes, n: &str, mode| {
         if let Some(d) = flags.get(n) {
-            Ok(d.owner.is_none() && d.flags & syntax::SYNTHETIC == 0)
+            Ok((d.owner.is_none() && d.flags & syntax::SYNTHETIC == 0).then_some(d.flags))
         } else {
-            Ok(classes.find(n)?.is_some_and(|c| c.enclosing.is_none()))
+            classes.package_type_flags(n, mode)
         }
     };
     let direct = syntax::Lookup {
         print_type: &|t| diagnostics::TypePrinter::new(&libraries).print(t),
         parameters: &|_| Ok(syntax::ClassParameters::None),
         check_package: &|p| libraries.check_package(p),
-        import_root: &|n| import_root(&libraries, n),
+        package_type: &|n, mode| package_type(&libraries, n, mode),
         project: &|_, _| Ok(None),
         flags: &|name| type_flags(&libraries, name),
         member: &|owner, name| {
@@ -885,7 +885,7 @@ fn compile_sources(
             print_type: &|t| diagnostics::TypePrinter::new(&libraries).print(t),
             parameters: &|_| Ok(syntax::ClassParameters::None),
             check_package: &|p| libraries.check_package(p),
-            import_root: &|n| import_root(&libraries, n),
+            package_type: &|n, mode| package_type(&libraries, n, mode),
             project: &|_, _| Ok(None),
             flags: &|name| type_flags(&libraries, name),
             member: &|o, n| libraries.member_type(o, n),
@@ -902,7 +902,7 @@ fn compile_sources(
         print_type: &|t| diagnostics::TypePrinter::new(&libraries).print(t),
         parameters: &|n| libraries.class_parameters(n),
         check_package: &|p| libraries.check_package(p),
-        import_root: &|n| import_root(&libraries, n),
+        package_type: &|n, mode| package_type(&libraries, n, mode),
         project: &|ty, owner| compile::as_super(&libraries, ty, owner),
         flags: &|name| type_flags(&libraries, name),
         member: &|o, n| libraries.member_type(o, n),
@@ -1490,7 +1490,9 @@ fn compile_sources(
                 }
                 Ok(())
             };
+            let before_declarations = diagnostics.len();
             phases(&mut diagnostics, Phase::Declaration)?;
+            let declaration_errors = diagnostics.len() - before_declarations;
             // Feil mottakertype stopper ikke attribueringen, som andre semantiske feil.
             if !missing_types {
                 recoverable |= binary.stop.attributes_after_error();
@@ -1512,7 +1514,7 @@ fn compile_sources(
             let mut annotation_errors = diagnostics.len() - before;
             let start = diagnostics.len();
             recoverable |= missing_types
-                && diagnostics.is_empty()
+                && diagnostics.len() == declaration_errors
                 && errors.is_empty()
                 && !source_checks
                     .iter()

@@ -520,6 +520,7 @@ pub struct SupertypeSite {
 #[derive(Default)]
 pub struct HierarchySites {
     pub start: usize,
+    pub unresolved_supertype: bool,
     pub implicit_enum_abstract: std::cell::Cell<bool>,
     pub parameterized: bool,
     strict_context: bool,
@@ -783,10 +784,16 @@ pub enum ClassParameters {
     Declared,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum PackageLookup {
+    Simple,
+    Qualified,
+}
+
 pub struct Lookup<'a> {
     pub print_type: &'a dyn Fn(&Type) -> String,
     pub parameters: &'a dyn Fn(&str) -> Result<ClassParameters>,
-    pub import_root: &'a dyn Fn(&str) -> Result<bool>,
+    pub package_type: &'a dyn Fn(&str, PackageLookup) -> Result<Option<u16>>,
     pub check_package: &'a dyn Fn(&str) -> Result<()>,
     pub project: &'a dyn Fn(&Type, &str) -> Result<Option<Type>>,
     pub flags: &'a dyn Fn(&str) -> Result<Option<u16>>,
@@ -893,10 +900,11 @@ impl Imports {
         mut qualifiers: Option<&mut Vec<String>>,
     ) -> Result<(String, bool)> {
         if let Some((first, rest)) = name.split_once('/') {
-            let owner = self.resolve(package, first, lookup)?;
-            if let Some(found) = Self::member_path(owner, rest, lookup, qualifiers.as_deref_mut())?
+            let (owner, visible) = self.resolve_qualified(package, first, lookup, None)?;
+            if let Some(found) =
+                Self::member_path(owner, rest, lookup.member, qualifiers.as_deref_mut())?
             {
-                return Ok((found, true));
+                return Ok((found, visible));
             }
             return Self::binary_name(name, lookup, qualifiers);
         }
@@ -928,7 +936,7 @@ impl Imports {
                 | "RuntimeException"
                 | "Throwable"
         );
-        if (lookup.flags)(&local)?.is_some() {
+        if (lookup.package_type)(&local, PackageLookup::Simple)?.is_some() {
             return Ok((local, true));
         }
         let mut found = None;
@@ -937,7 +945,8 @@ impl Imports {
         {
             let binary = format!("{prefix}/{name}");
             if (prefix == "java/lang" && builtin)
-                || (lookup.flags)(&binary)?.is_some_and(|flags| flags & PUBLIC != 0)
+                || (lookup.package_type)(&binary, PackageLookup::Simple)?
+                    .is_some_and(|flags| flags & PUBLIC != 0)
             {
                 if found.as_ref().is_some_and(|prev| prev != &binary) {
                     return Err(format!("ambiguous imported type {name}"));
@@ -976,12 +985,12 @@ impl Imports {
     fn member_path(
         mut owner: String,
         rest: &str,
-        lookup: &Lookup<'_>,
+        member: &dyn Fn(&str, &str) -> Result<Option<String>>,
         mut qualifiers: Option<&mut Vec<String>>,
     ) -> Result<Option<String>> {
         let start = qualifiers.as_ref().map_or(0, |q| q.len());
         for part in rest.split('/') {
-            let Some(member) = (lookup.member)(&owner, part)? else {
+            let Some(member) = member(&owner, part)? else {
                 if let Some(qualifiers) = qualifiers {
                     qualifiers.truncate(start);
                 }
@@ -1000,24 +1009,35 @@ impl Imports {
         lookup: &Lookup<'_>,
         qualifiers: Option<&mut Vec<String>>,
     ) -> Result<(String, bool)> {
-        if (lookup.flags)(name)?.is_some() {
-            (lookup.check_package)(name.rsplit_once('/').map_or("", |p| p.0))?;
-            return Ok((name.to_owned(), true));
-        } else {
-            for (pos, _) in name.rmatch_indices('/') {
-                let owner = &name[..pos];
-                if (lookup.flags)(owner)?.is_some() {
-                    (lookup.check_package)(owner.rsplit_once('/').map_or("", |p| p.0))?;
-                    if let Some(found) =
-                        Self::member_path(owner.to_owned(), &name[pos + 1..], lookup, qualifiers)?
-                    {
-                        return Ok((found, true));
-                    }
-                    break;
-                }
+        let found = Self::package_path(name, lookup.member, qualifiers, |root| {
+            let found = (lookup.package_type)(root, PackageLookup::Qualified)?.is_some();
+            if found {
+                (lookup.check_package)(root.rsplit_once('/').map_or("", |p| p.0))?;
+            }
+            Ok(found)
+        })?;
+        Ok(match found {
+            Some(binary) => (binary, true),
+            None => (name.into(), false),
+        })
+    }
+
+    fn package_path(
+        name: &str,
+        member: &dyn Fn(&str, &str) -> Result<Option<String>>,
+        qualifiers: Option<&mut Vec<String>>,
+        root: impl Fn(&str) -> Result<bool>,
+    ) -> Result<Option<String>> {
+        for end in std::iter::once(name.len()).chain(name.rmatch_indices('/').map(|p| p.0)) {
+            let prefix = &name[..end];
+            if root(prefix)? {
+                return match name.get(end + 1..) {
+                    Some(rest) => Self::member_path(prefix.into(), rest, member, qualifiers),
+                    None => Ok(Some(prefix.into())),
+                };
             }
         }
-        Ok((name.to_owned(), false))
+        Ok(None)
     }
 }
 
@@ -3244,6 +3264,7 @@ impl<'a> Parser<'a> {
             None
         };
         let missing_bounds = self.checks.enter_issues.len() - missing_start;
+        let supertypes_start = self.checks.enter_issues.len();
         let parent_type = if is_record {
             Type::Object("java/lang/Record".into())
         } else if is_enum {
@@ -3311,6 +3332,9 @@ impl<'a> Parser<'a> {
                 }
             }
         }
+        sites.unresolved_supertype = self.checks.enter_issues[supertypes_start..]
+            .iter()
+            .any(|i| i.erroneous_type());
         self.header_errors[header_start..].rotate_left(bound_errors);
         self.checks.enter_issues[annotation_start..]
             .rotate_left(missing_start - annotation_start + missing_bounds);

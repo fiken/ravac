@@ -455,6 +455,12 @@ impl Parser<'_> {
         let result = self.header_type(out, TypeTarget::Supertype(index));
         self.in_supertype = false;
         let (ty, mut site) = result?;
+        if self.checks.enter_issues[issues..]
+            .iter_mut()
+            .any(|issue| issue.recover_missing_supertype(site.offset))
+        {
+            return Ok(None);
+        }
         if let Type::Variable(name, _) = ty {
             self.header_errors
                 .push((site.offset, DeclarationError::ClassRequired(name)));

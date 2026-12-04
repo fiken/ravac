@@ -9,6 +9,11 @@ pub(super) enum Location {
     Record(String),
     Class(String),
     Package(String),
+    BinaryName {
+        binary: String,
+        from: String,
+        through: Option<String>,
+    },
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -102,7 +107,13 @@ pub(crate) fn package_message(
 pub fn resolve_access(issues: &mut Vec<EnterIssue>, classes: &Classes) -> Result<()> {
     let mut resolved = Vec::with_capacity(issues.len());
     for mut issue in issues.drain(..) {
-        if let Problem::Missing { name, context, .. } = &issue.problem {
+        if let Problem::Missing {
+            name,
+            location,
+            context,
+        } = &issue.problem
+            && !matches!(location, Location::BinaryName { .. })
+        {
             for owner in context.iter().rev() {
                 if let Some(member) = inherited_member(classes, owner, name)? {
                     let class = classes.get(&member)?;
@@ -239,6 +250,17 @@ impl EnterIssue {
         self.unresolved() && !self.recoverable
     }
 
+    pub(super) fn recover_missing_supertype(&mut self, offset: usize) -> bool {
+        if self.offset != offset
+            || self.annotation
+            || !matches!(self.problem, Problem::Missing { .. })
+        {
+            return false;
+        }
+        self.recoverable = true;
+        true
+    }
+
     pub(super) fn recover_union_alternative(&mut self) {
         self.recoverable = self.phase == Phase::Body
             && !self.annotation
@@ -282,8 +304,12 @@ impl EnterIssue {
     }
 
     pub fn message(&self, classes: &Classes, raw: bool) -> Result<String> {
-        let (absent, location) = match &self.problem {
-            Problem::Missing { name, location, .. } => (name, location),
+        let (absent, location, context) = match &self.problem {
+            Problem::Missing {
+                name,
+                location,
+                context,
+            } => (name, location, context),
             Problem::Receiver(receiver) => return Ok(receiver.message(classes, raw)),
             Problem::YieldWarning => {
                 return Ok(crate::lint::YieldWarning::Reference.message(raw).into());
@@ -310,6 +336,24 @@ impl EnterIssue {
             Problem::Access { .. } => unreachable!("tilgang avgjøres i resolve_access"),
         };
         let (kind, owner) = match location {
+            Location::BinaryName {
+                binary,
+                from,
+                through,
+            } => {
+                if let Some(class) = classes.find(binary)?
+                    && (through.is_some() && class.flags & PUBLIC == 0
+                        || !accessible(classes, class, context, from)?)
+                {
+                    return super::imports::access_message(classes, binary, raw);
+                }
+                if let Some(owner) = through {
+                    return Ok(super::imports::access_through_message(
+                        classes, binary, owner, raw,
+                    ));
+                }
+                return package_message(classes, package_of(binary), absent, raw);
+            }
             Location::Package(package) => return package_message(classes, package, absent, raw),
             Location::StaticVariable if raw => {
                 return Ok(format!(
@@ -515,14 +559,17 @@ impl Parser<'_> {
                 let dot = dots.get(i).copied().unwrap_or(start + 2 * i + 1);
                 offset = self.words[dot].0;
                 let prefix = &name[..slash];
-                let owner = if import {
-                    Imports::binary_name(prefix, self.lookup, None)?.0
+                let (owner, visible) = if import {
+                    Imports::binary_name(prefix, self.lookup, None)?
                 } else {
-                    self.qualified(prefix)?
+                    self.imports.resolve_qualified(
+                        self.package.trim_end_matches('/'),
+                        prefix,
+                        self.lookup,
+                        None,
+                    )?
                 };
-                if (self.lookup.flags)(&owner)?.is_some()
-                    || (!import && self.imports.contains_local(&owner))
-                {
+                if visible || (!import && self.imports.contains_local(&owner)) {
                     let rest = &name[slash + 1..];
                     let next = rest.split('/').next().unwrap();
                     if (self.lookup.member)(&owner, next)?.is_none() {
@@ -533,7 +580,36 @@ impl Parser<'_> {
                 }
             }
         }
-        let context = if matches!(location, Location::Enclosing(_)) {
+        if matches!(location, Location::Package(_)) && name.contains('$') {
+            let mut owners = Vec::new();
+            let direct_member = |owner: &str, part: &str| {
+                Ok((self.lookup.member)(owner, part)?.filter(|member| {
+                    member
+                        .strip_prefix(owner)
+                        .and_then(|tail| tail.strip_prefix('$'))
+                        == Some(part)
+                }))
+            };
+            let candidate =
+                Imports::package_path(name, &direct_member, Some(&mut owners), |prefix| {
+                    Ok(prefix
+                        .rsplit_once('/')
+                        .is_some_and(|(_, n)| n.contains('$'))
+                        && (self.lookup.flags)(prefix)?.is_some()
+                        && (self.lookup.package_type)(prefix, PackageLookup::Qualified)?.is_none())
+                })?;
+            if let Some(binary) = candidate {
+                location = Location::BinaryName {
+                    binary,
+                    from: self.package.trim_end_matches('/').into(),
+                    through: owners.pop(),
+                };
+            }
+        }
+        let context = if matches!(
+            location,
+            Location::Enclosing(_) | Location::BinaryName { .. }
+        ) {
             self.imports.lexical_owners.clone()
         } else {
             vec![]

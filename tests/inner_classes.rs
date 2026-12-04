@@ -396,6 +396,79 @@ public class Main {
 }
 
 #[test]
+fn package_lookup_uses_declared_names_of_nested_classes() {
+    let library = r#"package p;
+public class Outer {
+    public static class Base { public static class Inherited {} }
+    public static class Inner extends Base {
+        public static class Nested {}
+        static class Hidden {}
+    }
+    private static class Priv {}
+    public static class A$B {}
+    Object anonymous() { return new Object() {}; }
+    Object local() { class Local {} return new Local(); }
+}"#;
+    let w = Workspace::new("flat-name-library");
+    std::fs::write(w.0.join("Outer.java"), library).unwrap();
+    success(
+        jdk("javac")
+            .current_dir(&w.0)
+            .args(["-d", ".", "Outer.java"]),
+    );
+    for field in [
+        "p.Outer.Inner",
+        "p.Outer$Inner",
+        "p.Outer$Inner.Nested",
+        "p.Outer$Inner.Missing",
+        "p.Outer$Inner.Hidden",
+        "p.Outer$Inner.Inherited",
+        "p.Outer$Priv",
+        "p.Outer$1",
+        "p.Outer$1Local",
+        "p.Outer.A$B",
+        "p.Top$Level",
+    ] {
+        let src = format!("package p; class Use {{ {field} field; }} class Top$Level {{}}");
+        common::compare_diagnostics(
+            "flat-name-source",
+            &[("Outer.java", library), ("Use.java", &src)],
+            &[],
+        );
+        common::compare_diagnostics(
+            "flat-name-binary",
+            &[("Use.java", &src)],
+            &["-cp", w.0.to_str().unwrap()],
+        );
+    }
+    for field in ["Outer$Inner", "Outer$Inner.Nested"] {
+        let src = format!("package p; class Use {{ {field} field; }}");
+        common::compare_diagnostics(
+            "flat-name-simple-source",
+            &[("Outer.java", library), ("Use.java", &src)],
+            &[],
+        );
+        common::compare_diagnostics(
+            "flat-name-simple-binary",
+            &[("Use.java", &src)],
+            &["-cp", w.0.to_str().unwrap()],
+        );
+    }
+}
+
+#[test]
+fn missing_supertype_keeps_independent_call_diagnostics() {
+    common::compare_diagnostics(
+        "missing-supertype-call",
+        &[(
+            "T.java",
+            "package p; class T { static class A {} void accept(A a) {} class B extends p.T$A { B(){super(1);} } void f(){accept(new B());} }",
+        )],
+        &[],
+    );
+}
+
+#[test]
 fn anonymous_constructors_throw_what_their_initializers_throw() {
     compare_classes(
         "anonymous-initializer-throws",
