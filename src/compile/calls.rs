@@ -54,16 +54,45 @@ impl SelectedCall<'_, '_> {
         if self.expand
             && let Some(array) = method.params.last()
             && !array.reifiable()
-            && !method
-                .annotations
-                .iter()
-                .any(|a| a.name == "java/lang/SafeVarargs")
+            && !safe_varargs::trusted(classes, method.method)
         {
             classes.warnings.borrow_mut().push(Warning {
                 offset,
                 kind: WarningKind::Array(array.clone()),
             });
         }
+    }
+
+    /// `varargs.unsafe.use.varargs.param` for argumentene, mot de instansierte parametrene.
+    pub(super) fn warn_unsafe_varargs(
+        &self,
+        ctx: &Context<'_, '_>,
+        args: &[Expr],
+        positions: &[usize],
+    ) {
+        let method = self.method;
+        let hidden = generics::hidden_parameters(method.owner, method);
+        let params = method.params.get(hidden..).unwrap_or_default();
+        let declared: Vec<Type> = method
+            .binary_signature
+            .as_deref()
+            .and_then(crate::signature::warning_parameters)
+            .map(|(_, params)| params)
+            .filter(|declared| declared.len() == params.len())
+            .unwrap_or_else(|| {
+                method.method.params[hidden..]
+                    .iter()
+                    .map(|(_, t)| t.clone())
+                    .collect()
+            });
+        ctx.warn_unsafe_varargs_arguments(
+            method.flags & VARARGS != 0,
+            &declared,
+            params,
+            self.expand,
+            args,
+            positions,
+        );
     }
 
     /// javac's `unchecked.meth.invocation.applied` and the unchecked argument conversions.

@@ -93,6 +93,10 @@ pub(crate) enum WarningKind {
     Assignment(Type, Type),
     Varargs(Type),
     Array(Type),
+    UnsafeVarargsUse(String),
+    /// Statisk medlem valgt gjennom et uttrykk: `kindname` og eieren, `None` for en anonym klasse.
+    StaticByExpression(&'static str, Option<String>),
+    RedundantSafeVarargs(Type),
     RawCall {
         name: String,
         owner: String,
@@ -239,6 +243,8 @@ pub(crate) enum Category {
     Rawtypes,
     Unchecked,
     Strictfp,
+    Varargs,
+    Static,
     Analyzer,
 }
 
@@ -253,10 +259,8 @@ const UNIMPLEMENTED: &[&str] = &[
     "processing",
     "requires-automatic",
     "requires-transitive-automatic",
-    "static",
     "text-blocks",
     "this-escape",
-    "varargs",
 ];
 
 impl Category {
@@ -282,6 +286,8 @@ impl Category {
             "synchronization" => Self::Synchronization,
             "lossy-conversions" => Self::LossyConversions,
             "auxiliaryclass" => Self::AuxiliaryClass,
+            "varargs" => Self::Varargs,
+            "static" => Self::Static,
             _ => return None,
         })
     }
@@ -549,6 +555,46 @@ impl WarningKind {
                     )
                 });
             }
+            Self::UnsafeVarargsUse(name) => {
+                return Some(if raw {
+                    format!("compiler.warn.varargs.unsafe.use.varargs.param: {name}")
+                } else {
+                    format!(
+                        "warning: [varargs] Varargs method could cause heap pollution from non-reifiable varargs parameter {name}"
+                    )
+                });
+            }
+            Self::StaticByExpression(kind, owner) => {
+                let owner = owner.as_deref().map(|o| classes.qualified_name(o));
+                return Some(match (owner, raw) {
+                    (Some(owner), true) => {
+                        format!(
+                            "compiler.warn.static.not.qualified.by.type: kindname.{kind}, {owner}"
+                        )
+                    }
+                    (None, true) => {
+                        format!("compiler.warn.static.not.qualified.by.type2: kindname.{kind}")
+                    }
+                    (Some(owner), false) => format!(
+                        "warning: [static] static {kind} should be qualified by type name, {owner}, instead of by an expression"
+                    ),
+                    (None, false) => format!(
+                        "warning: [static] static {kind} should not be used as a member of an anonymous class"
+                    ),
+                });
+            }
+            Self::RedundantSafeVarargs(ty) => {
+                let ty = printer.print(ty);
+                return Some(if raw {
+                    format!(
+                        "compiler.warn.varargs.redundant.trustme.anno: java.lang.SafeVarargs, (compiler.misc.varargs.trustme.on.reifiable.varargs: {ty})"
+                    )
+                } else {
+                    format!(
+                        "warning: [varargs] Redundant SafeVarargs annotation. Varargs element type {ty} is reifiable."
+                    )
+                });
+            }
             Self::Array(ty) => {
                 let ty = printer.print(ty);
                 return Some(if raw {
@@ -785,6 +831,10 @@ impl Lint {
                     WarningKind::EqualsWithoutHash { .. }
                     | WarningKind::Override { varargs: true, .. } => Category::Overrides,
                     WarningKind::RawType(_) => Category::Rawtypes,
+                    WarningKind::UnsafeVarargsUse(_) | WarningKind::RedundantSafeVarargs(_) => {
+                        Category::Varargs
+                    }
+                    WarningKind::StaticByExpression(..) => Category::Static,
                     WarningKind::PotentialLambda
                     | WarningKind::RedundantDiamond
                     | WarningKind::RedundantLocalType => Category::Analyzer,

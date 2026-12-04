@@ -143,6 +143,9 @@ impl<'a> Context<'a, '_> {
         };
         self.classes
             .check_access(target.host, owner, field.flags, name)?;
+        if field.flags & STATIC != 0 {
+            self.warn_static_by_expression(owner, "variable", offset);
+        }
         if self.pool.emitting {
             crate::lint::deprecation::field(self.classes, self.class, owner, field, offset);
         }

@@ -26,6 +26,7 @@ mod probes;
 mod protected;
 mod references;
 mod resources;
+mod safe_varargs;
 mod serialization;
 mod specificity;
 mod strings;
@@ -694,6 +695,16 @@ pub fn compile(
             }
         }
         if let Some(span) = method.source_span {
+            if let Some(error) = safe_varargs::check_declaration(classes, class, method, span.name)
+            {
+                let Some(errors) = diagnostics.as_deref_mut() else {
+                    return Err(error);
+                };
+                errors.push(BodyDiagnostic {
+                    offset: span.name,
+                    kind: BodyError::MethodDeclaration(error),
+                });
+            }
             if span.default_value {
                 let error = DeclarationError::DefaultOutsideAnnotation;
                 declaration_error(&mut diagnostics, span.name, &error)?;
@@ -1479,6 +1490,7 @@ impl<'a, 'p> Context<'a, 'p> {
                         } else if owner.outer_instance().is_some() {
                             self.load_enclosing_instance(owner)?;
                         }
+                        let argument_positions = positions.clone();
                         let Some(call) =
                             self.with_argument_positions((positions, None), |this| {
                                 this.select(
@@ -1495,6 +1507,11 @@ impl<'a, 'p> Context<'a, 'p> {
                         };
                         let method = call.method;
                         call.check_varargs_access(&mut self, access_site, None, &source_types)?;
+                        call.warn_unsafe_varargs(
+                            &self,
+                            args,
+                            argument_positions.as_deref().unwrap_or_default(),
+                        );
                         let offset = constructor_site
                             .or_else(|| self.class.hierarchy_sites.as_ref().map(|s| s.declaration));
                         if self.pool.emitting {
@@ -1854,6 +1871,7 @@ impl<'a, 'p> Context<'a, 'p> {
     }
 
     fn target_expr(&mut self, expr: &Expr, ty: &Type) -> Result<Type> {
+        self.warn_unsafe_varargs_use(expr, ty, false, None);
         // Speculative typing has no observable effect besides its result and the value
         // it leaves on the stack, so a nested generic call is typed once per target
         // instead of once per probe.
@@ -2365,6 +2383,9 @@ impl<'a, 'p> Context<'a, 'p> {
             }
             return Ok(Member::Missing);
         };
+        if loaded && field.flags & STATIC != 0 {
+            self.warn_static_by_expression(owner, "variable", offset);
+        }
         let (reference, address_type) = self.field_reference(owner, qualifier, field, offset)?;
         if field.flags & STATIC != 0 {
             if loaded {
@@ -2413,6 +2434,21 @@ impl<'a, 'p> Context<'a, 'p> {
         Ok(Member::Missing)
     }
 
+    /// javacs `static.not.qualified.by.type` ved punktumet foran medlemmet.
+    fn warn_static_by_expression(&self, owner: &Class, kind: &'static str, offset: Option<usize>) {
+        if self.pool.emitting
+            && let Some(offset) = offset
+        {
+            let owner = owner.anonymous.is_none().then(|| owner.name.clone());
+            self.classes
+                .warnings
+                .borrow_mut()
+                .push(crate::lint::Warning {
+                    offset,
+                    kind: crate::lint::WarningKind::StaticByExpression(kind, owner),
+                });
+        }
+    }
     fn initializer_reference(
         &self,
         field: &Field,
@@ -3185,6 +3221,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 .cloned()
                 .unwrap_or_else(|| [].into());
             call.report_warnings(self.classes, offset, &positions);
+            call.warn_unsafe_varargs(self, args, &positions);
         }
         let method = call.method;
         if self.classes.lint_try
@@ -3202,6 +3239,9 @@ impl<'a, 'p> Context<'a, 'p> {
                     offset: site.selector,
                     kind: crate::lint::WarningKind::ExplicitClose,
                 });
+        }
+        if has_instance == Some(true) && method.flags & STATIC != 0 {
+            self.warn_static_by_expression(method.owner, "method", site.map(|s| s.selector));
         }
         if self.pool.emitting {
             crate::lint::deprecation::method(
@@ -3488,12 +3528,13 @@ impl<'a, 'p> Context<'a, 'p> {
         };
         let method = call.method;
         if self.pool.emitting {
-            crate::lint::deprecation::method(
+            crate::lint::deprecation::constructor(
                 self.classes,
                 self.class,
                 owner,
                 method,
                 Some(allocation_args.offset),
+                allocation_args.diamond.is_some(),
             );
         }
         call.check_varargs_access(
@@ -3513,6 +3554,7 @@ impl<'a, 'p> Context<'a, 'p> {
             };
             call.report_unchecked(self.classes, allocation_args.offset, positions);
         }
+        call.warn_unsafe_varargs(self, args, &allocation_args.positions);
         let actual = call.emit_arguments(
             self,
             Some(allocation_args.offset),
@@ -4127,6 +4169,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     }
                     return Err(format!("invalid cast from {actual:?} to {ty:?}"));
                 }
+                self.warn_unsafe_varargs_use(value, ty, false, Some(site.operand));
                 if self.pool.emitting && conversions::unchecked_cast(self.classes, &actual, ty)? {
                     let from = generics::capture_conversion(self.classes, actual.clone(), value);
                     self.classes

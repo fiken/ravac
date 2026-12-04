@@ -263,22 +263,56 @@ pub fn method(
     }
 }
 
+/// En diamant bruker konstruktøren javac syntetiserer i `Resolve.findDiamond`.
+pub fn constructor(
+    classes: &Classes<'_>,
+    caller: &Class,
+    owner: &Class,
+    method: &Method,
+    offset: Option<usize>,
+    diamond: bool,
+) {
+    if !diamond {
+        return self::method(classes, caller, owner, method, offset);
+    }
+    if method.deprecated
+        && let Some(offset) = offset
+        && let Some(usage) = symbol_use(classes, caller, owner, method, true)
+    {
+        classes.warnings.borrow_mut().push(Warning {
+            offset,
+            kind: WarningKind::Deprecated(usage),
+        });
+    }
+}
+
 pub fn method_use(
     classes: &Classes<'_>,
     caller: &Class,
     owner: &Class,
     method: &Method,
 ) -> Option<Use> {
+    symbol_use(classes, caller, owner, method, false)
+}
+
+fn symbol_use(
+    classes: &Classes<'_>,
+    caller: &Class,
+    owner: &Class,
+    method: &Method,
+    diamond: bool,
+) -> Option<Use> {
     if !method.deprecated || same_nest(classes, caller, owner) {
         return None;
     }
     let owner_name = classes.qualified_name(&owner.name);
-    let name = if method.name == "<init>" {
-        &owner_name
+    let symbol = if method.name != "<init>" {
+        crate::diagnostics::method_symbol(classes, method, &method.name)
+    } else if diamond {
+        crate::diagnostics::diamond_constructor_symbol(classes, owner, method, &owner_name)
     } else {
-        &method.name
+        crate::diagnostics::method_symbol(classes, method, &owner_name)
     };
-    let symbol = crate::diagnostics::method_symbol(classes, method, name);
     Some(Use::new(
         symbol,
         owner_name,

@@ -225,3 +225,29 @@ fn malformed_annotated_method_references_are_rejected_like_javac() {
         &[],
     );
 }
+
+#[test]
+fn annotated_qualifiers_at_statement_start_are_validated() {
+    compare_diagnostics(
+        "annotated_qualifiers",
+        &[(
+            "M.java",
+            r#"import java.lang.annotation.*;
+class M {
+    @interface A {}
+    @Target(ElementType.TYPE_USE) @interface TA {}
+    static class N { static int f; static void g() {} }
+    static public void main(String... args) {
+        java.util.@A Arrays.stream(args);
+        java.util.@TA Arrays.asList().size();
+        M.@TA N.g();
+        M.@A N.g();
+        java.util.@TA List<String> l = null;
+        java.util.@TA List m = null;
+    }
+}
+"#,
+        )],
+        &[],
+    );
+}

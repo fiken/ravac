@@ -153,3 +153,31 @@ class R {
 "#;
     compare_diagnostics("raw-functional-interfaces", &[("R.java", source)], &[]);
 }
+
+#[test]
+fn deprecated_constructors_are_reported_for_diamonds_and_anonymous_classes() {
+    compare_diagnostics(
+        "deprecated_constructors",
+        &[(
+            "D.java",
+            r#"class D {
+    G<Object> a = new G<>();
+    G<Object> b = new G<>(1, "x");
+    G<Object> c = new G<Object>();
+    O.In<String> d = new O.In<>();
+    O.In<String> e = new O.In<>() {};
+    G<String> f = new <Integer>G<String>(1, "y");
+    Object g = new F() {};
+    Object h = new F(1) {};
+}
+class G<T> {
+    @Deprecated G() {}
+    @Deprecated <U> G(U u, T t) {}
+}
+class O { static class In<Y> { @Deprecated In() {} } }
+class F { @Deprecated F() {} @Deprecated F(int x) {} Object own = new F() {}; }
+"#,
+        )],
+        &["-Xlint:deprecation"],
+    );
+}

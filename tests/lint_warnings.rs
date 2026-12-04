@@ -105,3 +105,71 @@ fn interfaces_do_not_inherit_protected_object_methods() {
         &[],
     );
 }
+
+#[test]
+fn static_members_selected_through_expressions_are_reported() {
+    let source = r#"class S extends P {
+    static int sf; static void sm() {}
+    void m(S s, I i) {
+        this.sf = 1; this.sm(); super.pm(); int a = super.pf; ((S) null).sm(); s.sm(); S.this.sm();
+        int b = s.sf++; s.sf += 2; int c = i.K; Object o = s.sf; int d = this.pc; S.sm(); int e = P.pc;
+        var obj = new Object() { static void foo() {} static int k; };
+        obj.foo(); int j = obj.k;
+    }
+    class In { void x() { S.this.sm(); } }
+    @SuppressWarnings("static") void q(S s) { s.sm(); }
+}
+class P { static int pf; static void pm() {} static final int pc = 3; }
+interface I { int K = 1; }
+"#;
+    for flags in [
+        &["-Xlint:static"][..],
+        &["-Xlint:all", "-Werror"],
+        &["-Xlint:all,-static"],
+        &[],
+    ] {
+        compare_diagnostics("static_lint", &[("S.java", source)], flags);
+    }
+}
+
+#[test]
+fn safe_varargs_is_checked_like_javac() {
+    compare_diagnostics(
+        "safe_varargs",
+        &[(
+            "S.java",
+            r#"import java.util.*;
+import java.util.function.Supplier;
+class S {
+    Object f; Object[] fa;
+    S(Object o) {}
+    @SafeVarargs S(int x, List<String>... ls) { this((Object) ls); }
+    @SafeVarargs void virt(List<String>... ls) {}
+    @SafeVarargs static void nonVar(List<String> ls) {}
+    @SafeVarargs static void reif(String... ss) {}
+    @SafeVarargs void virtNon(int x) {}
+    @SafeVarargs final void wild(List<?>... ls) { Object o = ls; }
+    @SafeVarargs final Object uses(List<String>... ls) {
+        Object o = ls; Object[] a = ls; List<String>[] same = ls; f = ls; this.fa = ls;
+        Object[][] nested = {ls}; Object cast = (Object) ls; Object arr = (List<String>[]) ls;
+        take(ls); same(ls); objs(ls, ls); new S(ls);
+        Object c = true ? ls : null; Object d = ls == null ? null : ls;
+        Supplier<Object> s = () -> ls; Supplier<Object> t = () -> { return ls; };
+        String str = ls.length > 0 ? "" : null; Object first = ls[0];
+        return ls;
+    }
+    @SafeVarargs private void priv(List<String>... ls) { Object o = ls; }
+    @SafeVarargs static <T> void gen(T... ts) { T[] same = ts; }
+    @SuppressWarnings("varargs") @SafeVarargs static void quiet(List<String>... ls) { Object o = ls; }
+    static <T> void open(T... ts) {}
+    static void take(Object o) {}
+    @SafeVarargs static void same(List<String>... ls) {}
+    static void objs(Object... os) {}
+    void calls() { virt(List.of()); same(List.of()); }
+}
+interface I { @SafeVarargs default void d(List<String>... ls) {} @SafeVarargs static void s(List<String>... ls) {} }
+"#,
+        )],
+        &["-Xlint:varargs,unchecked"],
+    );
+}

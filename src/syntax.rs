@@ -1423,6 +1423,14 @@ impl Expr {
         )
     }
 
+    fn qualified_name(&self) -> bool {
+        match self {
+            Self::Name(..) | Self::LocalQualifier(..) => true,
+            Self::Field(owner, ..) => owner.qualified_name(),
+            _ => false,
+        }
+    }
+
     fn variable(&self) -> bool {
         matches!(
             self,
@@ -1857,6 +1865,9 @@ struct Parser<'a> {
     token_ends: &'a std::collections::BTreeMap<usize, usize>,
     surrogates: &'a std::collections::BTreeMap<usize, u16>,
     last_group: Option<(usize, usize)>,
+    /// Starten på uttrykkssetningen som parses nå. javac leser den i `EXPR | TYPE`-modus,
+    /// der typeannotasjoner kan stå i et kvalifisert navn (`a.@A B.m()`).
+    statement_start: Option<usize>,
     warnings: crate::lint::SourceWarnings,
     raw_argument_depth: usize,
     locate_bounds: bool,
@@ -2063,6 +2074,7 @@ impl<'a> Source<'a> {
             deprecated_docs: &self.deprecated_docs,
             surrogates: self.surrogates,
             last_group: None,
+            statement_start: None,
             warnings: Default::default(),
             raw_argument_depth: 0,
             locate_bounds: false,
@@ -2668,27 +2680,9 @@ impl<'a> Parser<'a> {
         let word = |i: usize| words.get(i).map_or("", |w| w.1);
         let mut annotated = false;
         let mut skip_annotations = |i: &mut usize| {
-            while word(*i) == "@" && word(*i + 1) != "interface" {
-                annotated = true;
-                *i += 2;
-                while word(*i) == "." && identifier(word(*i + 1)) {
-                    *i += 2;
-                }
-                if word(*i) == "(" {
-                    let mut depth = 0usize;
-                    while !word(*i).is_empty() {
-                        match word(*i) {
-                            "(" => depth += 1,
-                            ")" => depth -= 1,
-                            _ => {}
-                        }
-                        *i += 1;
-                        if depth == 0 {
-                            break;
-                        }
-                    }
-                }
-            }
+            let end = self.after_annotations(*i);
+            annotated |= end != *i;
+            *i = end;
         };
         let mut i = self.pos;
         skip_annotations(&mut i);
@@ -5064,16 +5058,55 @@ impl<'a> Parser<'a> {
         Ok(stmt)
     }
     fn local_declaration_start(&self) -> bool {
-        let after = &self.words[self.end_of_name()..];
+        let after = &self.words[self.annotated_name_end(self.end_of_name())..];
         matches!(
             self.peek(),
             "int" | "byte" | "short" | "char" | "boolean" | "long" | "double" | "float"
         ) || identifier(self.peek())
-            && (matches!(
-                after,
-                [(_, "["), (_, "]"), ..] | [(_, "."), (_, "@"), ..] | [(_, "<" | "@"), ..]
-            ) || after[0].1 == "_"
+            && (matches!(after, [(_, "["), (_, "]"), ..] | [(_, "<" | "@"), ..])
+                || after[0].1 == "_"
                 || identifier(after[0].1))
+    }
+    /// Slutten på et kvalifisert navn med typeannotasjoner (`a.@A B.C`) fra `i`.
+    fn annotated_name_end(&self, mut i: usize) -> usize {
+        let word = |i: usize| self.words.get(i).map_or("", |w| w.1);
+        while word(i) == "." && word(i + 1) == "@" {
+            let mut j = self.after_annotations(i + 1);
+            if !identifier(word(j)) {
+                return i;
+            }
+            j += 1;
+            while word(j) == "." && identifier(word(j + 1)) {
+                j += 2;
+            }
+            i = j;
+        }
+        i
+    }
+    /// Første ord etter annotasjonene som starter ved `i`.
+    fn after_annotations(&self, mut i: usize) -> usize {
+        let word = |i: usize| self.words.get(i).map_or("", |w| w.1);
+        while word(i) == "@" && word(i + 1) != "interface" {
+            i += 2;
+            while word(i) == "." && identifier(word(i + 1)) {
+                i += 2;
+            }
+            if word(i) == "(" {
+                let mut depth = 0usize;
+                while !word(i).is_empty() {
+                    match word(i) {
+                        "(" => depth += 1,
+                        ")" => depth -= 1,
+                        _ => {}
+                    }
+                    i += 1;
+                    if depth == 0 {
+                        break;
+                    }
+                }
+            }
+        }
+        i
     }
     fn local_declaration(&mut self, resource: bool) -> Result<Option<LocalDecl>> {
         let mut annotations = self.annotations()?;
@@ -5266,7 +5299,10 @@ impl<'a> Parser<'a> {
     fn parse_statement_expression(&mut self) -> Result<Stmt> {
         let start = self.words[self.pos].0;
         let mut offset = start;
-        let expr = self.expr_at(0, &mut offset)?;
+        let enclosing = self.statement_start.replace(start);
+        let expr = self.expr_at(0, &mut offset);
+        self.statement_start = enclosing;
+        let expr = expr?;
         let grouped = self.last_group == Some((start, self.pos));
         if grouped || !(expr.statement_expression() || matches!(expr, Expr::SuperConstructor(..))) {
             self.declaration_errors.push((
@@ -5999,6 +6035,16 @@ impl<'a> Parser<'a> {
                 self.variable_use("this");
                 expr = Expr::EnclosingThis(self.qualified(&name)?, *offset);
                 continue;
+            }
+            let after = self.after_annotations(self.pos);
+            if self.peek() == "@"
+                && self.statement_start == Some(start)
+                && expr.qualified_name()
+                && identifier(self.words.get(after).map_or("", |w| w.1))
+                && self.words.get(after + 1).is_some_and(|w| w.1 == ".")
+            {
+                // Typeannotasjonene valideres, men et typenavn som kvalifikator har ingen plass i klassefilen.
+                self.type_annotations(TypeTarget::Declared)?;
             }
             let types = if self.take("<") {
                 Some(Box::new(self.invocation_types(TypeTarget::Invocation)?))

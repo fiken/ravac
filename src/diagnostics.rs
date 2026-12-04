@@ -973,6 +973,46 @@ pub fn method_symbol(classes: &Classes<'_>, method: &crate::syntax::Method, name
     format_method_symbol(classes, method, name, &prefix, &params)
 }
 
+/// Klassens typeparametre foran konstruktørens egne, som i konstruktøren javac
+/// syntetiserer for diamant.
+pub fn diamond_constructor_symbol(
+    classes: &Classes<'_>,
+    owner: &crate::syntax::Class,
+    method: &crate::syntax::Method,
+    name: &str,
+) -> String {
+    let (prefix, params) = method
+        .binary_signature
+        .as_deref()
+        .and_then(crate::signature::warning_parameters)
+        .unwrap_or_else(|| {
+            (
+                String::new(),
+                method.params.iter().map(|(_, t)| t.clone()).collect(),
+            )
+        });
+    let class_formals = owner
+        .signature
+        .as_deref()
+        .and_then(crate::signature::formals)
+        .map(|(formals, _)| {
+            formals
+                .iter()
+                .map(|(n, _)| *n)
+                .collect::<Vec<_>>()
+                .join(",")
+        })
+        .unwrap_or_default();
+    let own = prefix.trim_start_matches('<').trim_end_matches('>');
+    let prefix = match (class_formals.is_empty(), own.is_empty()) {
+        (true, true) => String::new(),
+        (false, true) => format!("<{class_formals}>"),
+        (true, false) => format!("<{own}>"),
+        (false, false) => format!("<{class_formals},{own}>"),
+    };
+    format_method_symbol(classes, method, name, &prefix, &params)
+}
+
 pub fn instantiated_method_symbol(
     classes: &Classes<'_>,
     method: &crate::syntax::Method,

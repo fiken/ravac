@@ -213,6 +213,16 @@ impl<'a> Context<'a, '_> {
                     .unwrap_or(&method.exceptions)
                     .clone(),
             });
+            if self.pool.emitting {
+                // Den syntetiserte konstruktøren kaller superkonstruktøren fra klassekroppen.
+                crate::lint::deprecation::method(
+                    self.classes,
+                    class,
+                    parent,
+                    method,
+                    class.hierarchy_sites.as_ref().map(|s| s.declaration),
+                );
+            }
             if super_init.descriptor != parent.binary_descriptor(method) {
                 return Err("inconsistent superclass constructor for anonymous class".into());
             }
