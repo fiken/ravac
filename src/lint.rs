@@ -192,12 +192,32 @@ impl SourceWarnings {
                 .filter_map(|(class, _)| Some((class, class.hierarchy_sites.as_ref()?)))
                 .filter(|(_, site)| (site.declaration..=site.end).contains(&span.start))
                 .max_by_key(|(_, site)| site.declaration);
-            if let Some((class, _)) = scope
-                && let Some(crate::constant::Constant::Text(key)) =
-                    crate::classfile::AnnotationScope::new(class, 0).constant(&value, classes)
-            {
-                self.suppress(&Value::String(key), &span);
+            if let Some((class, _)) = scope {
+                self.suppress_constant(class, classes, &value, &span);
             }
+        }
+    }
+
+    pub fn descriptor_scope(class: &crate::syntax::Class, classes: &Classes<'_>) -> Self {
+        let mut warnings = Self::default();
+        warnings.scope(&class.annotations, 0..usize::MAX);
+        for (span, value) in std::mem::take(&mut warnings.pending) {
+            warnings.suppress_constant(class, classes, &value, &span);
+        }
+        warnings
+    }
+
+    fn suppress_constant(
+        &mut self,
+        class: &crate::syntax::Class,
+        classes: &Classes<'_>,
+        value: &Value,
+        span: &Range<usize>,
+    ) {
+        if let Some(crate::constant::Constant::Text(key)) =
+            crate::classfile::AnnotationScope::new(class, 0).constant(value, classes)
+        {
+            self.suppress(&Value::String(key), span);
         }
     }
 

@@ -49,9 +49,8 @@ pub struct Provides {
 pub struct ModuleDeclaration {
     pub name: String,
     pub open: bool,
-    /// Single-type imports as dotted names, and the packages imported on demand.
-    pub imports: Vec<String>,
-    pub imported_packages: Vec<String>,
+    pub annotated: bool,
+    pub has_imports: bool,
     pub requires: Vec<Requires>,
     pub exports: Vec<PackageDirective>,
     pub opens: Vec<PackageDirective>,
@@ -64,7 +63,7 @@ pub enum ModuleSyntaxError {
     Expected(&'static str),
     ExpectedIdentifier,
     EndOfInput,
-    Annotation,
+
     Import,
     RepeatedModifier,
     InvalidDirective,
@@ -107,9 +106,6 @@ impl ModuleSyntaxError {
             (Self::InvalidDirective, false) => "module directive keyword or '}' expected".into(),
             (Self::RepeatedModifier, true) => "compiler.err.repeated.modifier".into(),
             (Self::RepeatedModifier, false) => "repeated modifier".into(),
-            (Self::Annotation, _) => {
-                "ravac: annotations on module declarations are not supported".into()
-            }
             (Self::Import, _) => {
                 "ravac: only type imports are supported in module declarations".into()
             }
@@ -238,30 +234,63 @@ impl Cursor<'_, '_> {
 }
 
 impl Source<'_> {
+    pub(crate) fn module_annotations(
+        &self,
+        lookup: &super::Lookup<'_>,
+        raw: bool,
+    ) -> std::result::Result<(super::Class, super::SourceChecks), (usize, String)> {
+        let mut parser = self.parser(lookup, &|_, _| Ok(()));
+        let result = parser
+            .import_declarations()
+            .and_then(|_| parser.annotations());
+        let annotations = result.map_err(|message| {
+            parser
+                .syntax_error
+                .take()
+                .map(|(offset, error)| (offset, error.message(raw)))
+                .unwrap_or((parser.words[parser.pos].0, message))
+        })?;
+        if let Some((offset, error)) = parser.declaration_errors.into_iter().next() {
+            return Err((offset, error.message(raw)));
+        }
+        Ok((
+            super::Class::module_info(annotations, parser.imports),
+            parser.checks,
+        ))
+    }
+
     pub fn ordinary_module_source(&self) -> bool {
-        let mut words = self.words.iter().map(|word| word.1).peekable();
-        while matches!(words.peek(), Some(&"package" | &"import")) {
-            for word in words.by_ref() {
-                if word == ";" {
-                    break;
-                }
+        let mut pos = 0;
+        while matches!(self.words[pos].1, "package" | "import") {
+            let Some(end) = self.words[pos..].iter().position(|(_, w)| *w == ";") else {
+                return false;
+            };
+            pos += end + 1;
+        }
+        while self.words[pos].1 == "@" {
+            if self.words[pos + 1].1 == "interface" {
+                return true;
             }
+            let Some(next) = super::annotations::after_annotation(&self.words, pos) else {
+                return false;
+            };
+            pos = next;
         }
         matches!(
-            words.peek(),
-            None | Some(
-                &"class"
-                    | &"interface"
-                    | &"enum"
-                    | &"record"
-                    | &"public"
-                    | &"abstract"
-                    | &"final"
-                    | &"sealed"
-                    | &";"
-            )
+            self.words[pos].1,
+            "class"
+                | "interface"
+                | "enum"
+                | "record"
+                | "public"
+                | "abstract"
+                | "final"
+                | "sealed"
+                | ";"
+                | "package"
         )
     }
+
     /// The offset of the first token.
     pub fn start(&self) -> usize {
         self.words.first().map_or(0, |w| w.0)
@@ -278,31 +307,39 @@ impl Source<'_> {
             return Err((cursor.offset(), ModuleSyntaxError::PackageDeclaration));
         }
         while cursor.accept("import") {
-            if matches!(cursor.word(), "static" | "module") {
+            module.has_imports = true;
+            cursor.accept("static");
+            if cursor.word() == "module" {
                 return Err((cursor.offset(), ModuleSyntaxError::Import));
             }
-            let (_, mut name) = cursor.identifier()?;
+            cursor.identifier()?;
             if cursor.word() != "." {
                 return Err((cursor.previous_end(), ModuleSyntaxError::Expected("'.'")));
             }
-            let mut on_demand = false;
             while cursor.accept(".") {
                 if cursor.accept("*") {
-                    on_demand = true;
                     break;
                 }
-                name.push('.');
-                name.push_str(&cursor.identifier()?.1);
+                cursor.identifier()?;
             }
             cursor.expect(";", "';'")?;
-            if on_demand {
-                module.imported_packages.push(name);
-            } else {
-                module.imports.push(name);
-            }
         }
-        if cursor.word() == "@" {
-            return Err((cursor.offset(), ModuleSyntaxError::Annotation));
+        module.annotated = cursor.word() == "@";
+        while cursor.word() == "@" {
+            cursor.accept("@");
+            cursor.name()?;
+            if cursor.accept("(") {
+                let mut depth = 1;
+                while depth > 0 {
+                    match cursor.word() {
+                        "" => return Err((cursor.previous_end(), ModuleSyntaxError::PrematureEnd)),
+                        "(" => depth += 1,
+                        ")" => depth -= 1,
+                        _ => {}
+                    }
+                    cursor.pos += 1;
+                }
+            }
         }
         module.open = cursor.word() == "open"
             && cursor

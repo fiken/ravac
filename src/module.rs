@@ -23,9 +23,6 @@ pub fn valid_version(version: &str) -> bool {
         })
 }
 
-/// The access flags an `InnerClasses` entry may carry; a class read from a class file also has ACC_SUPER.
-const INNER_CLASS_FLAGS: u16 = 0x761f;
-
 /// A parsed `module-info.java`.
 pub(crate) struct ModuleUnit {
     path: PathBuf,
@@ -38,34 +35,11 @@ pub(crate) struct ModuleUnit {
 pub(crate) struct Services {
     pub uses: Vec<String>,
     pub provides: Vec<(String, Vec<String>)>,
-    /// The member classes among them, for the `InnerClasses` attribute.
-    pub nested: Vec<Nested>,
 }
 
-pub(crate) struct Nested {
-    pub name: String,
-    pub outer: String,
-    pub simple: String,
-    pub flags: u16,
-}
-
-impl Services {
-    /// Notes `binary` and its enclosing classes if it is a member class.
-    fn note(&mut self, classes: &Classes<'_>, binary: &str) -> syntax::Result<()> {
-        let class = classes.get(binary)?;
-        if let (Some(outer), Some(simple)) = (&class.enclosing, &class.member_name)
-            && !self.nested.iter().any(|n| n.name == binary)
-        {
-            self.note(classes, outer)?;
-            self.nested.push(Nested {
-                name: binary.to_owned(),
-                outer: outer.clone(),
-                simple: simple.clone(),
-                flags: class.classfile_flags() & INNER_CLASS_FLAGS,
-            });
-        }
-        Ok(())
-    }
+pub(crate) struct Annotations {
+    host: syntax::Class,
+    checks: syntax::SourceChecks,
 }
 
 enum Issue {
@@ -288,20 +262,21 @@ pub(crate) struct Compilation<'a> {
     /// `--module-version`.
     pub version: Option<&'a str>,
     pub source_roots: &'a [PathBuf],
-    /// Whether checking the module graph gave warnings.
-    pub warned: bool,
+    pub graph_warnings: &'a [String],
 }
 
 /// A module declaration checked against the classes of the module.
 pub(crate) struct Checked<'a> {
     compilation: &'a Compilation<'a>,
     services: Services,
+    annotations: Option<syntax::Class>,
     pub report: Report,
 }
 
 impl<'a> Compilation<'a> {
     pub fn check(
         &'a self,
+        annotations: Option<Result<Annotations, String>>,
         classes: &Classes<'_>,
         own: HashSet<&str>,
         output: &Path,
@@ -314,16 +289,76 @@ impl<'a> Compilation<'a> {
             output,
             source_roots: self.source_roots,
         };
-        let (mut report, services) = self
-            .unit
-            .check_members(classes, &members, modules, lint, raw)?;
-        let warned = self.warned || !report.warnings.is_empty();
+        let mut errors = Vec::new();
+        let annotations = match annotations {
+            Some(Ok(mut annotation)) => {
+                let mut seen = [HashSet::new()];
+                syntax::missing::resolve_access(&mut annotation.checks.enter_issues, classes)?;
+                for issue in &annotation.checks.enter_issues {
+                    if !seen[0].insert(issue.offset) {
+                        continue;
+                    }
+                    errors.push(self.unit.located(
+                        issue.offset,
+                        &issue.message(classes, raw)?,
+                        raw,
+                    ));
+                }
+                let checks = std::slice::from_ref(&annotation.checks);
+                let hosts = std::slice::from_ref(&annotation.host);
+                let mut emit = |_, offset, message: String| {
+                    errors.push(self.unit.located(offset, &message, raw))
+                };
+                syntax::imports::check(checks, classes, raw, &mut emit)?;
+                crate::annotation::attribute(
+                    checks,
+                    hosts,
+                    &[0],
+                    classes,
+                    raw,
+                    false,
+                    &mut seen,
+                    &mut emit,
+                )?;
+                crate::annotation::check(checks, hosts, &[0], classes, raw, &mut seen, emit)?;
+                Some(annotation.host)
+            }
+            Some(Err(error)) => {
+                errors.push(error);
+                None
+            }
+            None => None,
+        };
+        let suppressions = annotations
+            .as_ref()
+            .map(|host| crate::lint::SourceWarnings::descriptor_scope(host, classes))
+            .unwrap_or_default();
+        let imports = annotations.as_ref().map(|host| &host.imports);
+        let (mut report, services) = self.unit.check_members(
+            classes,
+            &members,
+            modules,
+            imports,
+            &suppressions,
+            lint,
+            raw,
+        )?;
+        errors.append(&mut report.errors);
+        report.errors = errors;
+        if self.unit.declaration.annotated && !suppressions.is_suppressed(Category::Module, 0) {
+            report
+                .warnings
+                .splice(0..0, self.graph_warnings.iter().cloned());
+        }
+        let warned = !report.warnings.is_empty()
+            || !self.unit.declaration.annotated && !self.graph_warnings.is_empty();
         if lint.werror && report.errors.is_empty() && warned {
             report.warnings_error = Some(crate::lint::warnings_error(raw));
         }
         Ok(Checked {
             compilation: self,
             services,
+            annotations,
             report,
         })
     }
@@ -334,6 +369,7 @@ impl Checked<'_> {
     pub fn class_file(
         &self,
         libraries: &crate::classpath::Libraries,
+        classes: &Classes<'_>,
         output: &Path,
     ) -> syntax::Result<(PathBuf, Vec<u8>)> {
         let modules = libraries.system_modules()?;
@@ -341,10 +377,12 @@ impl Checked<'_> {
             &self.compilation.unit.declaration,
             &self.services,
             modules,
+            classes,
             crate::classfile::ModuleOutput {
                 target: libraries.target_level,
                 source_file: libraries.debug.source.then_some(SOURCE),
                 version: self.compilation.version,
+                annotations: self.annotations.as_ref(),
             },
         )?;
         Ok((output.join("module-info.class"), bytes))
@@ -357,6 +395,7 @@ struct Findings<'a> {
     raw: bool,
     errors: Vec<(usize, Issue)>,
     warnings: Vec<(usize, &'static str, Issue)>,
+    suppressions: Option<&'a crate::lint::SourceWarnings>,
 }
 
 impl<'a> Findings<'a> {
@@ -364,6 +403,7 @@ impl<'a> Findings<'a> {
         Self {
             unit,
             raw,
+            suppressions: None,
             errors: vec![],
             warnings: vec![],
         }
@@ -374,7 +414,11 @@ impl<'a> Findings<'a> {
     }
 
     fn warn(&mut self, lint: &crate::lint::Lint, category: Category, offset: usize, issue: Issue) {
-        if lint.enabled(category, true) {
+        if lint.enabled(category, true)
+            && !self
+                .suppressions
+                .is_some_and(|s| s.is_suppressed(category, offset))
+        {
             self.warnings.push((offset, category.name(), issue));
         }
     }
@@ -490,6 +534,20 @@ impl ModuleUnit {
         Ok(Some(unit))
     }
 
+    pub fn annotations(
+        &self,
+        lookup: &syntax::Lookup<'_>,
+        release: u8,
+        names: &elsa::sync::FrozenVec<Box<str>>,
+        raw: bool,
+    ) -> syntax::Result<Result<Annotations, String>> {
+        let source = syntax::Source::new(&self.text, release, names)?;
+        Ok(source
+            .module_annotations(lookup, raw)
+            .map(|(host, checks)| Annotations { host, checks })
+            .map_err(|(offset, message)| self.located(offset, &message, raw)))
+    }
+
     fn located(&self, offset: usize, message: &str, raw: bool) -> String {
         let (line, column) = self.text.position(offset);
         let path = if raw {
@@ -579,10 +637,15 @@ impl ModuleUnit {
         classes: &Classes<'_>,
         members: &Members<'_>,
         modules: &SystemModules,
+        imports: Option<&syntax::Imports>,
+        suppressions: &crate::lint::SourceWarnings,
         lint: &crate::lint::Lint,
         raw: bool,
     ) -> syntax::Result<(Report, Services)> {
         let mut findings = Findings::new(self, raw);
+        findings.suppressions = Some(suppressions);
+        let default_imports = syntax::Imports::default();
+        let imports = imports.unwrap_or(&default_imports);
         let declaration = &self.declaration;
         for PackageDirective { package, .. } in &declaration.exports {
             if !members.has_package(&package.name) {
@@ -611,10 +674,13 @@ impl ModuleUnit {
         let mut services = Services::default();
         // En moduldeklarasjon ligger utenfor alle pakker og når bare offentlige typer.
         let resolve = |findings: &mut Findings, named: &Named| -> syntax::Result<_> {
-            let Some(binary) = self.resolve(classes, &named.name)? else {
+            let binary =
+                classes
+                    .resolve_type_with(imports, "", &named.name.replace('.', "/"), &|_| Ok(()))?;
+            if classes.find(&binary)?.is_none() {
                 findings.error(named.offset, self.missing(classes, &named.name)?);
                 return Ok(None);
-            };
+            }
             if let Some((package, _)) = binary.rsplit_once('/')
                 && let Some(message) = modules.inaccessible_package(package, raw)
             {
@@ -655,7 +721,6 @@ impl ModuleUnit {
             } else if !used.insert(binary.clone()) {
                 findings.error(*directive, Issue::DuplicateUses(dotted(&binary)));
             } else {
-                services.note(classes, &binary)?;
                 services.uses.push(binary);
             }
         }
@@ -670,7 +735,7 @@ impl ModuleUnit {
                 let issue = Issue::RepeatedProvides(dotted(&service));
                 findings.error(provides.service.offset, issue);
             }
-            services.note(classes, &service)?;
+
             let warn_unused = !lint.quiet
                 && members.has_class(&service)
                 && !used.contains(&service)
@@ -711,7 +776,6 @@ impl ModuleUnit {
                     let issue = Issue::DuplicateProvides(dotted(&service), dotted(&implementation));
                     findings.error(named.offset, issue);
                 } else {
-                    services.note(classes, &implementation)?;
                     implementations.push(implementation);
                 }
             }
@@ -727,44 +791,6 @@ impl ModuleUnit {
                 .push(self.located(offset, &issue.message(raw), raw));
         }
         Ok((report, services))
-    }
-
-    /// Resolves a type name of a `uses` or `provides` directive to a binary name.
-    fn resolve(&self, classes: &Classes<'_>, name: &str) -> syntax::Result<Option<String>> {
-        let parts: Vec<_> = name.split('.').collect();
-        let found = |binary: String| Ok(classes.find(&binary)?.map(|_| binary));
-        if let [simple] = parts[..] {
-            let imported = self
-                .declaration
-                .imports
-                .iter()
-                .find(|import| import.rsplit('.').next() == Some(simple));
-            if let Some(import) = imported {
-                return self.resolve(classes, import);
-            }
-            let packages = &self.declaration.imported_packages;
-            for package in packages.iter().map(String::as_str).chain(["java.lang"]) {
-                let binary = format!("{}/{simple}", package.replace('.', "/"));
-                if let Some(binary) = found(binary)? {
-                    return Ok(Some(binary));
-                }
-            }
-            return found(simple.to_owned());
-        }
-        // Pakkenavnet er den lengste forstavelsen som gir en klasse; resten er nestede klasser.
-        for split in (1..parts.len()).rev() {
-            let top = format!("{}/{}", parts[..split].join("/"), parts[split]);
-            if let Some(mut binary) = found(top)? {
-                for member in &parts[split + 1..] {
-                    let Some(nested) = classes.member_type(&binary, member)? else {
-                        return Ok(None);
-                    };
-                    binary = nested;
-                }
-                return Ok(Some(binary));
-            }
-        }
-        Ok(None)
     }
 
     fn missing(&self, classes: &Classes<'_>, name: &str) -> syntax::Result<Issue> {

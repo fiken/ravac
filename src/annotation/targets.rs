@@ -167,12 +167,19 @@ pub fn declaration_sites<'a>(
         };
         let kind = if c.definition.is_some() {
             "ANNOTATION_TYPE"
+        } else if c.name == "module-info" {
+            "MODULE"
         } else if c.name.rsplit('/').next() == Some("package-info") {
             "PACKAGE"
         } else {
             "TYPE"
         };
-        insert(&c.annotations, kind, kind != "PACKAGE", Symbol::Class(c));
+        insert(
+            &c.annotations,
+            kind,
+            !matches!(kind, "PACKAGE" | "MODULE"),
+            Symbol::Class(c),
+        );
         for field in &c.fields {
             insert(
                 &field.annotations,

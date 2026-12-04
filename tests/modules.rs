@@ -747,3 +747,110 @@ fn module_descriptors_are_found_as_javac_finds_them() {
     let missing = rejected(&w, "misnamed", &with(&["-p", "misnamed"]));
     assert!(missing.contains("compiler.err.module.not.found: lib.mod"));
 }
+
+#[test]
+fn annotated_modules_match_javac() {
+    let w = Workspace::new("module-annotations");
+    write(
+        &w.0,
+        "ordinary/module-info.java",
+        "@Deprecated class Legacy {} @interface Marker {}",
+    );
+    accepted(&w, "ordinary", &["ordinary/module-info.java"]);
+    write(
+        &w.0,
+        "p/R.java",
+        r#"package p;
+import java.lang.annotation.*;
+@Target(ElementType.MODULE) @Retention(RetentionPolicy.RUNTIME)
+public @interface R { Class<?> type(); int[] value(); }"#,
+    );
+    write(&w.0, "p/C.java", "package p; public @interface C {}");
+    write(
+        &w.0,
+        "p/S.java",
+        "package p; import java.lang.annotation.*; @Retention(RetentionPolicy.SOURCE) public @interface S {}",
+    );
+    write(
+        &w.0,
+        "p/Main.java",
+        r#"package p;
+public class Main {
+    public static void main(String[] args) {
+        R r = Main.class.getModule().getAnnotation(R.class);
+        if (r.type() != java.util.Map.Entry.class || !java.util.Arrays.equals(r.value(), new int[]{2,3})) throw new AssertionError();
+    }
+}"#,
+    );
+    write(
+        &w.0,
+        "p/Constants.java",
+        "package p; public interface Constants { int BASE=4+5; String CATEGORY=\"mod\"+\"ule\"; }",
+    );
+    let descriptor = "import p.R; import p.*; import static p.Constants.BASE;
+@R(type=java.util.Map.Entry.class, value={BASE - 7, 3}) @C @S open module annotated {}";
+    write(&w.0, "module-info.java", descriptor);
+    let sources = [
+        "module-info.java",
+        "p/R.java",
+        "p/C.java",
+        "p/S.java",
+        "p/Main.java",
+        "p/Constants.java",
+    ];
+    accepted(&w, "all", &sources);
+    for tool in ["javac", "ravac"] {
+        success(
+            jdk("java")
+                .arg("-Xverify:all")
+                .arg("-p")
+                .arg(w.0.join(format!("all-{tool}")))
+                .args(["-m", "annotated/p.Main"]),
+        );
+        let out = w.0.join(format!("binary-{tool}"));
+        fs::create_dir_all(out.join("p")).unwrap();
+        for name in ["R", "C", "S", "Constants"] {
+            let dest = format!("p/{name}.class");
+            fs::copy(w.0.join("all-javac").join(&dest), out.join(dest)).unwrap();
+        }
+    }
+    accepted(&w, "binary", &["module-info.java"]);
+    write(
+        &w.0,
+        "invalid/module-info.java",
+        "import static p.Constants.CATEGORY; @SuppressWarnings({CATEGORY, \"opens\"}) module m { exports p to absent; opens absent; }",
+    );
+    accepted(
+        &w,
+        "warnings",
+        &["-Werror", "invalid/module-info.java", "p/Constants.java"],
+    );
+    write(&w.0, "invalid/module-info.java", "@Absent module m {}");
+    rejected(&w, "unresolved", &["invalid/module-info.java"]);
+    write(
+        &w.0,
+        "invalid/module-info.java",
+        "import static p.Constants.NX; module m {}",
+    );
+    rejected(
+        &w,
+        "bad-static",
+        &["invalid/module-info.java", "p/Constants.java"],
+    );
+    write(
+        &w.0,
+        "invalid/module-info.java",
+        "@java.lang.Override module m {}",
+    );
+    rejected(&w, "bad-target", &["invalid/module-info.java"]);
+    write(
+        &w.0,
+        "invalid/module-info.java",
+        "@p.R(type=String.class) module m {}",
+    );
+    rejected(
+        &w,
+        "missing-value",
+        &["invalid/module-info.java", "p/R.java"],
+    );
+}

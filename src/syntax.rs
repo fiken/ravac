@@ -684,6 +684,26 @@ impl Class {
 
     /// `package` slutter med `/` (tom for den unavngitte pakken).
     pub fn package_info(package: &str, annotations: Vec<Annotation>, imports: Imports) -> Self {
+        Self::descriptor(
+            format!("{package}package-info"),
+            Some("java/lang/Object".into()),
+            0x1600,
+            annotations,
+            imports,
+        )
+    }
+
+    fn module_info(annotations: Vec<Annotation>, imports: Imports) -> Self {
+        Self::descriptor("module-info".into(), None, 0x8000, annotations, imports)
+    }
+
+    fn descriptor(
+        name: String,
+        parent: Option<String>,
+        flags: u16,
+        annotations: Vec<Annotation>,
+        imports: Imports,
+    ) -> Self {
         Class {
             source: None,
             outer_this: Default::default(),
@@ -699,9 +719,9 @@ impl Class {
             member_name: None,
             enclosing: None,
             nested: vec![],
-            name: format!("{package}package-info"),
-            parent: Some("java/lang/Object".into()),
-            flags: 0x1600,
+            name,
+            parent,
+            flags,
             interfaces: vec![],
             annotations,
             signature: None,

@@ -804,13 +804,23 @@ impl<'a> Classes<'a> {
     }
 
     pub fn resolve_type(&self, imports: &Imports, package: &str, name: &str) -> Result<String> {
+        self.resolve_type_with(imports, package, name, &|p| self.check_package(p))
+    }
+
+    pub fn resolve_type_with(
+        &self,
+        imports: &Imports,
+        package: &str,
+        name: &str,
+        check_package: &dyn Fn(&str) -> Result<()>,
+    ) -> Result<String> {
         imports.resolve(
             package,
             name,
             &Lookup {
                 print_type: &|t| crate::diagnostics::TypePrinter::new(self).print(t),
                 parameters: &|n| self.class_parameters(n),
-                check_package: &|p| self.check_package(p),
+                check_package,
                 import_root: &|n| Ok(self.find(n)?.is_some_and(|c| c.enclosing.is_none())),
                 flags: &|n| Ok(self.find(n)?.map(|c| c.flags)),
                 member: &|o, n| self.member_type(o, n),
