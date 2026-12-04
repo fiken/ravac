@@ -458,7 +458,7 @@ impl<'a> Context<'a, '_> {
         }
         let ground = Self::ground_target(target);
         let (params, result) =
-            generics::method_types(self.classes, descriptor.owner, Some(&ground), sam)?
+            generics::member_signature(self.classes, descriptor.owner, &ground, sam)?
                 .unwrap_or_else(|| {
                     (
                         sam.params.iter().map(|(_, t)| t.clone()).collect(),
@@ -1052,8 +1052,8 @@ impl<'a> Context<'a, '_> {
             } else if !method.fixed_parameters
                 && method.generic()
                 && method.owner.hierarchy_sites.is_none()
-                && let Some(params) =
-                    generics::member_parameters(self.classes, method.owner, receiver, &method)?
+                && let Some((params, _)) =
+                    generics::member_signature(self.classes, method.owner, receiver, &method)?
             {
                 method.params = params;
             }
@@ -1126,6 +1126,7 @@ impl<'a> Context<'a, '_> {
                             other,
                             Some(receiver),
                             expand,
+                            None,
                         )?
                     {
                         specific = false;

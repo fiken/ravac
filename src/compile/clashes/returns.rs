@@ -376,7 +376,7 @@ fn member_symbol(
         )));
     }
     Ok(
-        generics::member_parameters(classes, declaring, &site, method)?.map(|params| {
+        generics::member_signature(classes, declaring, &site, method)?.map(|(params, _)| {
             crate::diagnostics::instantiated_method_symbol(classes, method, &method.name, &params)
         }),
     )

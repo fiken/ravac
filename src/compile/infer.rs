@@ -41,7 +41,7 @@ fn visit(t: &Type, f: &mut impl FnMut(usize)) {
     }
 }
 
-fn proper(t: &Type) -> bool {
+pub(super) fn proper(t: &Type) -> bool {
     let mut found = false;
     visit(t, &mut |_| found = true);
     !found
@@ -92,7 +92,7 @@ struct Var {
 }
 
 #[derive(Clone)]
-struct Solver<'c, 'l, 'e> {
+pub(super) struct Solver<'c, 'l, 'e> {
     classes: &'c Classes<'l>,
     vars: Vec<Var>,
     steps: usize,
@@ -235,7 +235,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
     }
 
     /// ‹S <: T› (JLS 18.2.3).
-    fn subtype(&mut self, s: &Type, t: &Type) -> Outcome {
+    pub(super) fn subtype(&mut self, s: &Type, t: &Type) -> Outcome {
         self.step()?;
         if s == t {
             return Ok(());
@@ -382,7 +382,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
     }
 
     /// ‹S = T› (JLS 18.2.4).
-    fn equal(&mut self, s: &Type, t: &Type) -> Outcome {
+    pub(super) fn equal(&mut self, s: &Type, t: &Type) -> Outcome {
         self.step()?;
         if s == t {
             return Ok(());
@@ -988,23 +988,40 @@ impl<'e> Solver<'_, '_, 'e> {
 
 /// JLS 18.5.4 uses a fresh instantiation of the second method for each comparison.
 pub(super) fn more_specific(
-    classes: &Classes<'_>,
+    ctx: &Context<'_, '_>,
     receiver: Option<&Type>,
     left: &[Type],
     right: &calls::Candidate<'_>,
+    right_params: &[Type],
     expand: bool,
+    args: Option<&[Expr]>,
 ) -> Option<bool> {
-    let mut solver = Solver::new(classes);
-    let MethodType { mut params, .. } = solver.method_type(right.owner, receiver, right)?;
-    let left = left.get(generics::hidden_parameters(right.owner, right)..)?;
-    if expand {
-        calls::expand_varargs(&mut params, left.len())?;
-    } else if left.len() != params.len() {
-        return None;
-    }
-    for (i, b) in params.iter().enumerate() {
+    let mut solver = Solver::new(ctx.classes);
+    let hidden = generics::hidden_parameters(right.owner, right);
+    let left = left.get(hidden..)?;
+    let declared;
+    let params = if right.generic() && !right.raw_receiver {
+        let MethodType { mut params, .. } = solver.method_type(right.owner, receiver, right)?;
+        if expand {
+            calls::expand_varargs(&mut params, left.len())?;
+        } else if left.len() != params.len() {
+            return None;
+        }
+        declared = params;
+        &declared[..]
+    } else {
+        right_params.get(hidden..)?
+    };
+    for i in 0..left.len().max(params.len()) {
+        let b = params.get(i).or_else(|| params.last())?;
         let a = left.get(i).or_else(|| left.last())?;
-        if solver.subtype(a, b).is_err() {
+        if let Some(arg) = args.and_then(|args| args.get(hidden + i))
+            && let Some(preferred) = ctx.functional_preference(&mut solver, a, b, arg)
+        {
+            if !preferred {
+                return Some(false);
+            }
+        } else if solver.subtype(a, b).is_err() {
             return Some(false);
         }
     }

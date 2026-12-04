@@ -539,14 +539,13 @@ pub(super) fn field_type(
     Ok(field.ty.clone())
 }
 
-/// Parametrene til `method` som medlem av `receiver` (javacs `memberType`); metodens egne
-/// typevariabler står urørt.
-pub(super) fn member_parameters(
+/// Medlemssignaturen med mottakerens typeargumenter og metodens egne typevariabler.
+pub(super) fn member_signature(
     classes: &Classes<'_>,
     owner: &Class,
     receiver: &Type,
     method: &Method,
-) -> Result<Option<Vec<Type>>> {
+) -> Result<Option<(Vec<Type>, Type)>> {
     let Some(signature) = method.binary_signature.as_deref() else {
         return Ok(None);
     };
@@ -569,14 +568,22 @@ pub(super) fn member_parameters(
     let Some(mut rest) = rest.strip_prefix('(') else {
         return Ok(None);
     };
-    let mut params = vec![];
+    let hidden = hidden_parameters(owner, method);
+    let mut params: Vec<_> = method
+        .params
+        .iter()
+        .take(hidden)
+        .map(|(_, ty)| ty.clone())
+        .collect();
     while !rest.starts_with(')') {
         let Some(param) = ty(&mut rest, &vars) else {
             return Ok(None);
         };
         params.push(param);
     }
-    Ok((params.len() == method.params.len()).then_some(params))
+    Ok(ty(&mut &rest[1..], &vars)
+        .filter(|_| params.len() == method.params.len())
+        .map(|ret| (params, ret)))
 }
 
 pub(super) fn method_types(
