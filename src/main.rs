@@ -2167,6 +2167,12 @@ fn compile_sources(
     }
     let attr_start = attr_start.min(diagnostics.len());
     if count > 0 {
+        if !report.before_errors.is_empty() {
+            let leading = report.warnings.extract_if(.., |(file, pos, _)| {
+                report.before_errors.contains(&(*file, *pos))
+            });
+            diagnostics.splice(attr_start..attr_start, leading);
+        }
         diagnostics.extend(report.warnings);
     }
     if count > 0 || has_bound_errors || has_paren_errors {

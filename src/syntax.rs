@@ -1147,6 +1147,12 @@ pub struct Method {
 }
 
 impl Method {
+    pub(crate) fn generic(&self) -> bool {
+        self.binary_signature
+            .as_ref()
+            .is_some_and(|s| s.starts_with('<'))
+    }
+
     pub fn parameter_slots(&self) -> i32 {
         self.params.iter().map(|(_, t)| t.width()).sum()
     }

@@ -1,5 +1,6 @@
 pub(crate) mod overloads;
 mod overrides;
+pub(super) use overrides::incompatible_throws;
 mod returns;
 use super::*;
 use crate::diagnostics::print_types;

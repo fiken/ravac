@@ -1,3 +1,4 @@
+mod throws;
 use super::*;
 
 /// Mottakere der én klasse gir alle medlemmene; typevariabler og krysninger kan ha flere grenser.
@@ -139,8 +140,11 @@ pub(super) fn joint_abstract_methods<'a>(
         |a: &[Type], b: &[Type]| a.iter().zip(b).all(|(x, y)| x == y || *x == y.erased());
     for &(owner, method, (params, ret)) in &open {
         let mut fits = true;
-        for (_, _, (other_params, other)) in &open {
-            if !subsignature(params, other_params) || !super::assignable(classes, ret, other)? {
+        for (_, other_method, (other_params, other)) in &open {
+            if (method.generic() && !other_method.generic())
+                || !subsignature(params, other_params)
+                || !super::assignable(classes, ret, other)?
+            {
                 fits = false;
                 break;
             }
@@ -640,7 +644,7 @@ impl<'a> Context<'a, '_> {
         } else {
             component
         };
-        let lambda_throws = self.functional_throws(throws_target, sam);
+        let lambda_throws = self.checked_functional_throws(throws_target, sam, lambda.offset)?;
         if let Some(types) = &lambda_throws
             && let Some(names) = generics::exception_names(types)
         {
@@ -1526,72 +1530,6 @@ impl<'a> Context<'a, '_> {
                         .iter()
                         .any(|m| m.name == name && m.flags & PRIVATE == 0)
                 }))
-    }
-
-    pub(super) fn functional_throws(&self, target: &Type, sam: &Method) -> Option<Vec<Type>> {
-        if sam.exceptions.is_empty() {
-            return None;
-        }
-        if let Type::Intersection(bounds) = target {
-            let interfaces = self.intersection_interfaces(bounds).ok()?;
-            let candidates = functional_candidates(self.classes, &interfaces, false).ok()??;
-            let mut common: Option<Vec<Type>> = None;
-            for (owner, method, _) in candidates {
-                let types = generics::receiver_throws(self.classes, owner, Some(target), method)
-                    .unwrap_or_else(|| {
-                        method
-                            .exceptions
-                            .iter()
-                            .cloned()
-                            .map(Type::Object)
-                            .collect()
-                    });
-                common = Some(match common {
-                    None => types,
-                    Some(prior) => calls::intersect_throws(&prior, &types, |a, b| {
-                        assignable(self.classes, a, b)
-                    })
-                    .ok()?,
-                });
-            }
-            return common;
-        }
-        let interface = self.object(target.clone()).ok()?;
-        let (owner, _) = self.functional_method(interface).ok()?;
-        let declared = generics::receiver_throws(self.classes, owner, Some(target), sam);
-        if owner.name == interface.name {
-            return declared;
-        }
-        let clause = |method: &Method| {
-            method
-                .exceptions
-                .iter()
-                .cloned()
-                .map(Type::Object)
-                .collect::<Vec<_>>()
-        };
-        let mut common = declared.unwrap_or_else(|| clause(sam));
-        let descriptor = sam.descriptor();
-        for parent in hierarchy::interfaces(interface, &[], self.classes).ok()? {
-            for method in &parent.methods {
-                if method.flags & ABSTRACT == 0
-                    || method.name != sam.name
-                    || std::ptr::eq(method, sam)
-                    || method.descriptor() != descriptor
-                {
-                    continue;
-                }
-                let other = generics::receiver_throws(self.classes, parent, Some(target), method)
-                    .unwrap_or_else(|| clause(method));
-                common =
-                    calls::intersect_throws(&common, &other, |a, b| assignable(self.classes, a, b))
-                        .ok()?;
-                if common.is_empty() {
-                    return Some(common);
-                }
-            }
-        }
-        Some(common)
     }
 
     pub(super) fn callback_checked_exceptions(
@@ -2645,29 +2583,25 @@ impl<'a> Context<'a, '_> {
             Some(offset),
             usage != FunctionalUse::Assignment,
         )?;
-        let allowed_names = self
-            .functional_throws(target, sam)
-            .and_then(|ts| generics::exception_names(&ts));
-        let exceptions =
-            generics::exception_names(&method.throws()).ok_or("invalid exception type")?;
-        for exception in &exceptions {
-            let mut allowed = false;
-            for bound in allowed_names
-                .as_ref()
-                .unwrap_or(&sam.exceptions)
-                .iter()
-                .map(String::as_str)
-                .chain(["java/lang/RuntimeException", "java/lang/Error"])
+        let allowed = self
+            .checked_functional_throws(target, sam, offset)?
+            .unwrap_or_else(|| sam.exceptions.iter().cloned().map(Type::Object).collect());
+        let exceptions = method.throws();
+        for exception in exceptions.iter() {
+            let name = exception.class_name().ok_or("invalid exception type")?;
+            if self
+                .classes
+                .is_subtype(&name, "java/lang/RuntimeException")?
+                || self.classes.is_subtype(&name, "java/lang/Error")?
+                || allowed
+                    .iter()
+                    .any(|bound| assignable(self.classes, exception, bound).unwrap_or(false))
             {
-                allowed |= self.classes.is_subtype(exception, bound)?;
+                continue;
             }
-            if !allowed && !self.probing_types {
+            if !self.probing_types {
                 if self.diagnostics.is_some() {
-                    let types = exceptions
-                        .iter()
-                        .map(|n| self.classes.qualified_name(n))
-                        .collect::<Vec<_>>()
-                        .join(",");
+                    let types = crate::diagnostics::print_types(self.classes, &exceptions);
                     return self.reference_diagnostic(
                         offset,
                         qualified,
@@ -2675,7 +2609,7 @@ impl<'a> Context<'a, '_> {
                     );
                 }
                 return Err(format!(
-                    "unhandled checked exception {exception} in method reference"
+                    "unhandled checked exception {name} in method reference"
                 ));
             }
         }

@@ -41,6 +41,16 @@ impl<'a> Declaration<'a> {
         outer()?.parameter(classes, name)
     }
 
+    pub(crate) fn class_parameter(
+        self,
+        classes: &'a Classes<'_>,
+        name: &str,
+        owner: &Class,
+    ) -> bool {
+        self.parameter(classes, name)
+            .is_some_and(|(scope, _)| scope.1.is_none() && std::ptr::eq(scope.0, owner))
+    }
+
     fn same(self, other: Self) -> bool {
         std::ptr::eq(self.0, other.0)
             && match (self.1, other.1) {

@@ -221,9 +221,26 @@ pub(super) fn override_problem(
             warnings.push(OverrideProblem::UncheckedReturn);
         }
     }
+    if let Some((t, unchecked)) = incompatible_throws(classes, &a.throws, &b.throws) {
+        let text = a.types_text(classes, std::slice::from_ref(t));
+        if !unchecked {
+            return Some(OverrideProblem::Throws(text));
+        }
+        warnings.push(OverrideProblem::UncheckedThrows(text));
+    } else if varargs {
+        warnings.push(OverrideProblem::Varargs);
+    }
+    default_object.then_some(OverrideProblem::DefaultObject)
+}
+
+pub(in crate::compile) fn incompatible_throws<'a>(
+    classes: &Classes<'_>,
+    thrown: &'a [Type],
+    bounds: &[Type],
+) -> Option<(&'a Type, bool)> {
     let mut unchecked = None;
-    for t in a.throws.iter().rev() {
-        if b.throws.iter().any(|allowed| {
+    for t in thrown.iter().rev() {
+        if bounds.iter().any(|allowed| {
             same_type(t, allowed) || assignable(classes, t, allowed).unwrap_or(false)
         }) {
             continue;
@@ -238,25 +255,15 @@ pub(super) fn override_problem(
         {
             continue;
         }
-        if !b
-            .throws
+        if !bounds
             .iter()
             .any(|allowed| assignable(classes, t, &allowed.erased()).unwrap_or(false))
         {
-            return Some(OverrideProblem::Throws(
-                a.types_text(classes, std::slice::from_ref(t)),
-            ));
+            return Some((t, false));
         }
         unchecked.get_or_insert(t);
     }
-    if let Some(t) = unchecked {
-        warnings.push(OverrideProblem::UncheckedThrows(
-            a.types_text(classes, std::slice::from_ref(t)),
-        ));
-    } else if varargs {
-        warnings.push(OverrideProblem::Varargs);
-    }
-    default_object.then_some(OverrideProblem::DefaultObject)
+    unchecked.map(|t| (t, true))
 }
 
 pub(super) fn record_warnings(
