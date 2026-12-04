@@ -504,6 +504,26 @@ impl<'a> Candidate<'a> {
         Ok(Some(params))
     }
 
+    fn collect_diagnostic_names(
+        &self,
+        classes: &Classes<'_>,
+        names: &mut crate::diagnostics::names::SimpleNames,
+    ) {
+        names.add(classes, &self.owner.declaration_type());
+        for ty in &self.params {
+            names.add(classes, ty);
+        }
+        if let Some((_, params)) = self
+            .binary_signature
+            .as_deref()
+            .and_then(crate::signature::warning_parameters)
+        {
+            for ty in &params {
+                names.add(classes, ty);
+            }
+        }
+    }
+
     pub(super) fn declared_params(&self) -> Vec<Type> {
         self.method
             .params
@@ -1107,8 +1127,13 @@ impl<'a> Context<'a, '_> {
                 first.owner.name, first.name
             ));
         };
+        let _names = crate::diagnostics::names::NameScope::enter(self.classes, |names| {
+            first.collect_diagnostic_names(self.classes, names);
+            second.collect_diagnostic_names(self.classes, names);
+        });
         let symbol = |m: &Candidate<'_>| {
-            let owner = self.classes.qualified_name(&m.owner.name);
+            let owner =
+                crate::diagnostics::TypePrinter::new(self.classes).class_name(&m.owner.name);
             let (kind, name) = if m.name == "<init>" {
                 ("constructor", owner.rsplit('.').next().unwrap())
             } else {

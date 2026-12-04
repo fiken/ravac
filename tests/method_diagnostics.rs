@@ -160,3 +160,75 @@ class C {
         &[],
     );
 }
+
+#[test]
+fn diagnostic_type_names_disambiguate_each_error_separately() {
+    let sources = [
+        (
+            "p/A.java",
+            "package p; public class A { public static class Item {} }",
+        ),
+        (
+            "q/A.java",
+            "package q; public class A { public static class Item {} }",
+        ),
+        (
+            "Use.java",
+            r#"class Use {
+    void one(p.A.Item p) {}
+    void list(java.util.List<p.A.Item> p) {}
+    void test(q.A.Item q, java.util.List<q.A.Item> qs) {
+        one(q);
+        one(1);
+        list(qs);
+        missing(q, new p.A.Item());
+        p.A.Item[] items = new q.A.Item[0];
+        java.util.List<String> names = 1;
+    }
+}"#,
+        ),
+    ];
+    for options in [
+        "simpleNames",
+        "-simpleNames",
+        "simpleNames,-simpleNames",
+        "-simpleNames,simpleNames",
+    ] {
+        compare_diagnostics(
+            "diagnostic_names",
+            &sources,
+            &[&format!("--diags=formatterOptions={options}")],
+        );
+    }
+}
+
+#[test]
+fn diagnostic_names_follow_the_displayed_candidates_and_bounds() {
+    let source = r#"package p;
+import java.util.List;
+class C {
+    class Foo { class Inner {} }
+    class Bar { class Inner {} }
+    void nested(Foo.Inner item) {}
+    void nestedCaller(Bar.Inner item) { nested(item); }
+    void select(java.util.Date first) {}
+    void select(java.sql.Date other, int extra) {}
+    void ambiguous(java.util.Date value) {}
+    void ambiguous(java.time.LocalDate value) {}
+    <T> T pick(T first, T other) { return first; }
+    <T> void take(List<T> first, List<T> second) {}
+    void run(java.sql.Date a, java.util.Date b, List<? extends C> any) {
+        select("");
+        ambiguous(null);
+        Integer result = pick(a, b);
+        take(any, any);
+    }
+}"#;
+    for mode in ["-Xdiags:verbose", "-Xdiags:compact"] {
+        compare_diagnostics(
+            "diagnostic_candidates",
+            &[("C.java", source)],
+            &[mode, "--diags=formatterOptions=simpleNames"],
+        );
+    }
+}

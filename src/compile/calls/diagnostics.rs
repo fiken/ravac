@@ -4,7 +4,20 @@ use crate::diagnostics::{TypePrinter, print_types};
 struct Argument<'e> {
     expr: Option<&'e Expr>,
     ty: Option<Type>,
-    display: String,
+    display: Option<String>,
+}
+
+fn argument_types(classes: &Classes<'_>, arguments: &[Argument]) -> String {
+    let mut printer = TypePrinter::new(classes);
+    arguments
+        .iter()
+        .map(|arg| {
+            arg.display
+                .clone()
+                .unwrap_or_else(|| printer.print(arg.ty.as_ref().unwrap()))
+        })
+        .collect::<Vec<_>>()
+        .join(",")
 }
 
 /// Hvorfor en kandidat ikke passer, slik javacs `MethodCheckDiag` skiller dem.
@@ -94,7 +107,7 @@ impl Context<'_, '_> {
                     Some(format!("@{}", text.position(pos).1))
                 };
                 let (ty, display) = if let Some(pos) = offset {
-                    (None, column(pos)?)
+                    (None, Some(column(pos)?))
                 } else {
                     let ty = known
                         .and_then(|types| types.get(i))
@@ -102,13 +115,13 @@ impl Context<'_, '_> {
                         .or_else(|| self.type_probe(&mut Pool::default()).expr(expr).ok())?;
                     // En poly-betinget er utsatt hos javac og vises med posisjonen sin.
                     let display = match expr {
-                        Expr::Switch(_) => "compiler.misc.type.none".into(),
+                        Expr::Switch(_) => Some("compiler.misc.type.none".into()),
                         Expr::Conditional(_, yes, no, [_, _, _, question, ..])
                             if !super::super::infer::standalone_conditional(self, yes, no) =>
                         {
-                            column(*question)?
+                            Some(column(*question)?)
                         }
-                        _ => TypePrinter::new(self.classes).print(&ty),
+                        _ => None,
                     };
                     (Some(ty), display)
                 };
@@ -441,12 +454,6 @@ impl<'a> Context<'a, '_> {
         let Some(actual) = self.diagnostic_arguments(args, None) else {
             return Ok(false);
         };
-        let actual = actual
-            .iter()
-            .map(|a| a.display.as_str())
-            .collect::<Vec<_>>()
-            .join(",");
-        let params = types.map_or_else(String::new, |t| print_types(self.classes, &t.args));
         let ty = ty.cloned().unwrap_or_else(|| {
             if receiver.is_some() {
                 Type::Object(owner.name.clone())
@@ -454,6 +461,19 @@ impl<'a> Context<'a, '_> {
                 self.class.declaration_type()
             }
         });
+        let _names = crate::diagnostics::names::NameScope::enter(self.classes, |names| {
+            names.add(self.classes, &ty);
+            for arg in actual.iter().filter_map(|arg| arg.ty.as_ref()) {
+                names.add(self.classes, arg);
+            }
+            if let Some(types) = types {
+                for arg in &types.args {
+                    names.add(self.classes, arg);
+                }
+            }
+        });
+        let actual = argument_types(self.classes, &actual);
+        let params = types.map_or_else(String::new, |t| print_types(self.classes, &t.args));
         let printed = TypePrinter::new(self.classes).print(&ty);
         let location =
             match receiver {
@@ -566,7 +586,7 @@ impl<'a> Context<'a, '_> {
             .iter()
             .map(|ty| Argument {
                 expr: None,
-                display: TypePrinter::new(self.classes).print(ty),
+                display: None,
                 ty: Some(ty.clone()),
             })
             .collect::<Vec<_>>();
@@ -626,7 +646,7 @@ impl<'a> Context<'a, '_> {
             .iter()
             .map(|ty| Argument {
                 expr: None,
-                display: TypePrinter::new(self.classes).print(ty),
+                display: None,
                 ty: Some(ty.clone()),
             })
             .collect::<Vec<_>>();
@@ -657,17 +677,6 @@ impl<'a> Context<'a, '_> {
         compact: bool,
         shown: Option<&str>,
     ) -> Result<Option<InapplicableMessage>> {
-        let actual = if let Some(shown) = shown {
-            shown.to_string()
-        } else if arguments.is_empty() {
-            "compiler.misc.no.args".into()
-        } else {
-            arguments
-                .iter()
-                .map(|a| a.display.as_str())
-                .collect::<Vec<_>>()
-                .join(",")
-        };
         let (attempted, method_name, imported, diamond) = match candidates {
             RejectedCandidates::Overloads(methods) => {
                 let Some(first) = methods.first() else {
@@ -699,6 +708,27 @@ impl<'a> Context<'a, '_> {
                 }
             }
             methods
+        };
+        let _names = crate::diagnostics::names::NameScope::enter(self.classes, |names| {
+            for arg in arguments.iter().filter_map(|arg| arg.ty.as_ref()) {
+                names.add(self.classes, arg);
+            }
+            let visible = |m: &Candidate<'_>| {
+                m.generic() && !m.fixed_parameters
+                    || m.parameters_for(arguments.len(), m.flags & VARARGS != 0)
+                        .is_ok_and(|params| params.is_some())
+            };
+            let filter = compact && alternatives.iter().any(visible);
+            for declaration in &alternatives {
+                if !filter || visible(declaration) {
+                    declaration.collect_diagnostic_names(self.classes, names);
+                }
+            }
+        });
+        let actual = match shown {
+            Some(shown) => shown.to_string(),
+            None if arguments.is_empty() => "compiler.misc.no.args".into(),
+            None => argument_types(self.classes, arguments),
         };
         let mut details = Vec::new();
         let types: Option<Vec<Type>> = arguments.iter().map(|a| a.ty.clone()).collect();
@@ -756,7 +786,7 @@ impl<'a> Context<'a, '_> {
                 None
             };
             let params = declared.as_deref().unwrap_or(&declaration.params);
-            let declaring = self.classes.qualified_name(&m.owner.name);
+            let declaring = TypePrinter::new(self.classes).class_name(&m.owner.name);
             let symbol = crate::diagnostics::instantiated_method_symbol(
                 self.classes,
                 m,

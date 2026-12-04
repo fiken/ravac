@@ -162,10 +162,20 @@ fn run() -> Result<ExitCode> {
                 .or_else(|| args.next().and_then(|a| a.to_str()))
                 .ok_or(USAGE)?;
             for option in options.split(';') {
-                let value = option
-                    .strip_prefix("layout=")
-                    .ok_or_else(|| format!("unsupported option '--diags={option}'"))?;
-                lint.layout = Some(diagnostics::layout::Layout::parse(value)?);
+                if let Some(value) = option.strip_prefix("layout=") {
+                    lint.layout = Some(diagnostics::layout::Layout::parse(value)?);
+                } else if let Some(value) = option.strip_prefix("formatterOptions=") {
+                    lint.simple_names = false;
+                    for flag in value.split(',') {
+                        match flag {
+                            "simpleNames" => lint.simple_names = true,
+                            "-simpleNames" => lint.simple_names = false,
+                            _ => return Err(format!("unsupported option '--diags={option}'")),
+                        }
+                    }
+                } else {
+                    return Err(format!("unsupported option '--diags={option}'"));
+                }
             }
         } else if arg == "-XDrawDiagnostics" {
             draw_diagnostics = true;
@@ -645,6 +655,7 @@ fn compile_sources(
     libraries.lint_cast = lint.enabled(lint::Category::Cast, false);
     libraries.analyzers = lint.analyzers;
     // Som javacs `compactMethodDiags`: standard uten rå diagnoser.
+    libraries.simple_names = lint.simple_names.then(Default::default);
     libraries.compact_method_diagnostics = lint.compact_diagnostics.unwrap_or(!draw_diagnostics);
     libraries.warn_forward_reference = lint.warn_forward_reference;
     let release = binary.source_level;

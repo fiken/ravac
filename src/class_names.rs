@@ -167,7 +167,7 @@ pub(crate) fn defined(
     raw: bool,
 ) -> crate::syntax::Result<String> {
     let name = if raw {
-        classes.qualified_name(&class.name)
+        crate::diagnostics::TypePrinter::new(classes).class_name(&class.name)
     } else {
         simple(class).unwrap_or_default().into()
     };
@@ -181,7 +181,7 @@ pub(crate) fn defined(
     let kind = kind_of(class);
     let (owner_kind, owner) = if let Some(parent) = &class.enclosing {
         let parent = classes.get(parent)?;
-        let parent_name = classes.qualified_name(&parent.name);
+        let parent_name = crate::diagnostics::TypePrinter::new(classes).class_name(&parent.name);
         if let Some(local) = &class.local {
             if let Some((method_name, desc)) = class.declaring_method()
                 && let Some(method) = parent

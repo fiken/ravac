@@ -620,12 +620,18 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
     fn failure_message(&self) -> Option<String> {
         let (a, first, second) = self.failure?;
         let var = &self.vars[a];
+        let bounds = |kind: Bound| match kind {
+            Bound::Eq => &var.eq,
+            Bound::Upper => &var.upper,
+            Bound::Lower => &var.lower,
+        };
+        let _names = crate::diagnostics::names::NameScope::enter(self.classes, |names| {
+            for ty in bounds(first).iter().chain(bounds(second)) {
+                names.add(self.classes, ty);
+            }
+        });
         let list = |kind: Bound| {
-            let bounds = match kind {
-                Bound::Eq => &var.eq,
-                Bound::Upper => &var.upper,
-                Bound::Lower => &var.lower,
-            };
+            let bounds = bounds(kind);
             // javac prepends new bounds.
             bounds
                 .iter()
