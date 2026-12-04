@@ -1049,6 +1049,13 @@ impl<'a> Context<'a, '_> {
                 if call.exceptions.is_some() {
                     method.inferred_exceptions = call.exceptions;
                 }
+            } else if !method.fixed_parameters
+                && method.generic()
+                && method.owner.hierarchy_sites.is_none()
+                && let Some(params) =
+                    generics::member_parameters(self.classes, method.owner, receiver, &method)?
+            {
+                method.params = params;
             }
             if constructor {
                 method.result = owner_type.clone();

@@ -560,6 +560,30 @@ fn shown_argument(ty: &Type) -> Type {
     }
 }
 
+fn erased_parameters(raw: &[Type], params: &[Type]) -> bool {
+    raw.len() == params.len() && raw.iter().zip(params).all(|(a, b)| *a == b.erased())
+}
+
+fn signature_subtype(classes: &Classes<'_>, actual: &Type, required: &Type) -> Result<bool> {
+    if actual == required {
+        return Ok(true);
+    }
+    if let (Type::Array(from), Type::Array(to)) = (actual, required) {
+        return Ok(from.reference() && to.reference() && signature_subtype(classes, from, to)?);
+    }
+    if matches!(required, Type::Parameterized(..) | Type::Member(..))
+        && required.reifiable()
+        && let Some(name) = required.class_name()
+        && matches!(
+            generics::as_super(classes, actual, &name)?,
+            Some(Type::Object(_))
+        )
+    {
+        return Ok(false);
+    }
+    assignable(classes, actual, required)
+}
+
 fn maximally_specific<T>(
     candidates: &[T],
     mut as_specific: impl FnMut(&T, &T) -> Result<bool>,
@@ -840,7 +864,9 @@ impl<'a> Context<'a, '_> {
                     let mut overridden = false;
                     for prior in &group.methods {
                         if prior.owner.name != declaring.name
-                            && prior.params == params
+                            && (prior.params == params
+                                || prior.owner.flags & INTERFACE == 0
+                                    && erased_parameters(&prior.params, &params))
                             && self
                                 .classes
                                 .is_subtype(&prior.owner.name, &declaring.name)?
@@ -910,7 +936,12 @@ impl<'a> Context<'a, '_> {
                             .position(|m| m.same_abstract_signature(&candidate))
                     {
                         group.peers.entry(i).or_default().push(candidate);
-                    } else if fresh {
+                    } else if fresh
+                        || !*concrete
+                            && group.methods.iter().any(|m| {
+                                m.owner.name != owner.name && m.erasure_alternative(&candidate)
+                            })
+                    {
                         group.methods.push(candidate);
                     }
                 }
@@ -2008,8 +2039,10 @@ impl<'a> Context<'a, '_> {
         {
             return Ok(specific);
         }
-        if !self.compatible(params, other_params, false)? {
-            return Ok(false);
+        for (from, to) in params.iter().zip(other_params) {
+            if !signature_subtype(self.classes, from, to)? {
+                return Ok(false);
+            }
         }
         if !expand
             && params == other_params
