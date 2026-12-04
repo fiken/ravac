@@ -775,6 +775,7 @@ struct Context<'a, 'p> {
     probes: probes::Shared,
     diagnostics: Option<&'p mut Vec<BodyDiagnostic>>,
     method: &'p Method,
+    lexical_method: &'p Method,
     locals: Vec<(String, Type)>,
     scoped_locals: Vec<ScopedLocal>,
     initializing: Option<String>,
@@ -823,6 +824,7 @@ impl<'a, 'p> Context<'a, 'p> {
             probes: Default::default(),
             diagnostics: None,
             method,
+            lexical_method: method,
             locals: vec![],
             scoped_locals: vec![],
             initializing: None,
@@ -1276,14 +1278,12 @@ impl<'a, 'p> Context<'a, 'p> {
             }
     }
     fn slot(&self, name: &str) -> Option<(usize, Type)> {
-        let mut slot = 0;
-        for (n, ty) in &self.locals {
-            if name == n {
-                return Some((slot, ty.clone()));
-            }
-            slot += ty.width() as usize;
-        }
-        None
+        let index = self.locals.iter().rposition(|(n, _)| n == name)?;
+        let slot = self.locals[..index]
+            .iter()
+            .map(|(_, ty)| ty.width() as usize)
+            .sum();
+        Some((slot, self.locals[index].1.clone()))
     }
     fn truncate_locals(&mut self, scope: usize) {
         self.code.close_locals(scope);
@@ -1302,8 +1302,50 @@ impl<'a, 'p> Context<'a, 'p> {
         self.declare_validated(name, ty)
     }
     fn declare_validated(&mut self, name: &str, ty: &Type) -> Result<usize> {
-        if self.slot(name).is_some() || self.forbidden_locals.contains(name) {
-            return Err(format!("duplicate local '{name}'"));
+        self.declare_validated_at(name, ty, None)
+    }
+    fn duplicate_local(&mut self, name: &str, offset: usize) -> Result<()> {
+        let method = self.lexical_method;
+        let msg = if self.in_initializer_block || method.name == "<clinit>" {
+            let kind = if self.initializer_static == Some(true) {
+                "static"
+            } else {
+                "instance"
+            };
+            let owner = self.classes.qualified_name(&self.class.name);
+            let owner_kind = self.class.diagnostic_kind();
+            format!(
+                "compiler.err.already.defined.in.clinit: kindname.variable, {name}, kindname.{kind}.init, kindname.{owner_kind}, {owner}"
+            )
+        } else {
+            let (kind, method_name) = if method.name == "<init>" {
+                let simple = self
+                    .class
+                    .member_name
+                    .as_deref()
+                    .unwrap_or_else(|| self.class.name.rsplit('/').next().unwrap());
+                ("constructor", simple)
+            } else {
+                ("method", method.name.as_str())
+            };
+            let symbol = crate::diagnostics::method_symbol(self.classes, method, method_name);
+            format!(
+                "compiler.err.already.defined: kindname.variable, {name}, kindname.{kind}, {symbol}"
+            )
+        };
+        self.case_error(offset, BodyError::MethodDeclaration(msg))
+    }
+    fn declare_validated_at(
+        &mut self,
+        name: &str,
+        ty: &Type,
+        offset: Option<usize>,
+    ) -> Result<usize> {
+        if self.locals.iter().any(|(n, _)| n == name) || self.forbidden_locals.contains(name) {
+            let Some(offset) = offset else {
+                return Err(format!("duplicate local '{name}'"));
+            };
+            self.duplicate_local(name, offset)?;
         }
         self.reassigned.remove(name);
         self.capture_uses.remove(name);
@@ -3144,7 +3186,7 @@ impl<'a, 'p> Context<'a, 'p> {
     }
     fn declare_local(&mut self, local: &LocalDecl, ty: &Type, initialized: bool) -> Result<usize> {
         self.check_declared_type(ty, Some(TypeUseSite::At(local.name_offset)))?;
-        let slot = self.declare_validated(&local.name, ty)?;
+        let slot = self.declare_validated_at(&local.name, ty, Some(local.name_offset))?;
         if !initialized {
             self.finals.unassigned.insert(local.name.clone());
         }

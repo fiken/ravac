@@ -3398,6 +3398,34 @@ fn finally_controls_which_checked_exceptions_escape() {
 }
 
 #[test]
+fn inherited_resource_methods_intersect_checked_exceptions() {
+    let source = r#"package demo;
+        import java.io.*;
+        import java.sql.SQLException;
+        class Main {
+            interface Close<E extends Exception> extends AutoCloseable {
+                void close() throws E;
+            }
+            interface Sql extends AutoCloseable { void close() throws SQLException; }
+            interface Both extends Close<IOException>, Sql {}
+            interface Reversed extends Sql, Close<IOException> {}
+            static class Resource implements Both, Reversed {
+                public void close() { System.out.println("closed"); }
+            }
+            static void run(Both a, Reversed b) {
+                try (a; b) { System.out.println("body"); }
+                Runnable close = a::close;
+                close.run();
+            }
+            public static void main(String[] args) { run(new Resource(), new Resource()); }
+        }"#;
+    assert_eq!(
+        compare_program("inherited-resource", source),
+        b"body\nclosed\nclosed\nclosed\n"
+    );
+}
+
+#[test]
 fn checked_exception_diagnostics_match_javac() {
     let w = Workspace::new("catch-diagnostics");
     let declarations = r#"import java.io.*;
@@ -3419,6 +3447,8 @@ class Cases {
         "try { try { read(); } finally { return; } } catch (IOException e) {}",
         "try (R first = existing; R second = existing) { db(); }",
         "try (existing) { }",
+        "try (String wrong = \"x\") { wrong.length(); }",
+        "int x = 1; try (R x = existing) { x.close(); }",
         "Runnable r = () -> new R();",
         "IOException e = make();",
     ] {

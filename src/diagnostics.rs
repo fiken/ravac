@@ -131,6 +131,8 @@ pub enum DeclarationError {
     ExpectedVariable,
     MissingIdentifier,
     MissingExpression,
+    ResourceVariableExpected,
+    PlainTry,
     ArrayDimensions,
     GenericArray,
     StaticMemberOfParameterizedType,
@@ -194,6 +196,16 @@ impl DeclarationError {
             (Self::MissingSemicolon, false) => "expected ';'".into(),
             (Self::MissingIdentifier, true) => "compiler.err.expected: token.identifier".into(),
             (Self::MissingIdentifier, false) => "expected an identifier".into(),
+            (Self::ResourceVariableExpected, true) => {
+                "compiler.err.try.with.resources.expr.needs.var".into()
+            }
+            (Self::ResourceVariableExpected, false) => "expected a resource variable".into(),
+            (Self::PlainTry, true) => {
+                "compiler.err.try.without.catch.finally.or.resource.decls".into()
+            }
+            (Self::PlainTry, false) => {
+                "try requires a catch, finally or resource declaration".into()
+            }
             (Self::MissingExpression, true) => "compiler.err.illegal.start.of.expr".into(),
             (Self::MissingExpression, false) => "expected an expression".into(),
             (Self::RepeatedAnnotationTarget, true) => {

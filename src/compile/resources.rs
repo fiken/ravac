@@ -310,13 +310,26 @@ impl Context<'_, '_> {
             }
         };
         self.initializing = None;
-        expect(
+        check_type(&ty, self.classes)?;
+        let slot = self.declare_validated_at(name, &ty, local.map(|decl| decl.name_offset))?;
+        self.code.store(slot, &ty)?;
+        if !assignable(
             self.classes,
             &ty,
             &Type::Object("java/lang/AutoCloseable".into()),
-        )?;
-        let slot = self.declare(name, &ty)?;
-        self.code.store(slot, &ty)?;
+        )? {
+            let actual = crate::diagnostics::TypePrinter::new(self.classes).print(&ty);
+            self.case_error(offset, BodyError::MethodDeclaration(format!(
+                "compiler.err.prob.found.req: (compiler.misc.try.not.applicable.to.type: (compiler.misc.inconvertible.types: {actual}, java.lang.AutoCloseable))"
+            )))?;
+            if local.is_some() {
+                self.final_locals
+                    .insert(name.into(), (self.loops.len(), AssignmentError::Resource));
+            }
+            let normal = self.block(body)?;
+            self.truncate_locals(scope);
+            return Ok(normal);
+        }
         let scope_start = self.code.position();
         if self.classes.debug.vars && local.is_some() {
             self.code.start_local(self.locals.len(), slot, name, &ty);

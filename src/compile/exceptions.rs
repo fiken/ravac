@@ -190,7 +190,7 @@ impl Context<'_, '_> {
                 self.locals.iter().map(|(_, t)| t.clone()).collect(),
             );
             let ty = Type::Object(common);
-            let slot = self.declare(&catch.name, &ty)?;
+            let slot = self.declare_validated_at(&catch.name, &ty, Some(catch.name_offset))?;
             let mut caught = vec![];
             for alternative in &catch.alternatives {
                 let name = &alternative.name;

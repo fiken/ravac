@@ -898,6 +898,7 @@ pub struct CatchType {
 }
 
 pub struct Catch {
+    pub name_offset: usize,
     pub offset: usize,
     pub effectively_final: bool,
     pub alternatives: Vec<CatchType>,
@@ -1012,6 +1013,7 @@ pub enum LambdaBody {
 }
 
 pub struct Lambda {
+    pub parameter_offsets: Vec<usize>,
     pub offset: usize,
     pub statement_error: Option<usize>,
     pub body_offset: usize,
@@ -3334,7 +3336,7 @@ impl<'a> Parser<'a> {
                     return Err("invalid local variable modifier".into());
                 }
                 let local = self
-                    .local_after_modifiers(annotations, flags == FINAL)?
+                    .local_after_modifiers(annotations, flags == FINAL, false)?
                     .ok_or("expected local variable")?;
                 statements.push(self.local_declarations(local, false)?.at(offset));
                 self.need(";")?;
@@ -3490,42 +3492,42 @@ impl<'a> Parser<'a> {
             return Ok(Stmt::Yield(value));
         }
         if self.take("try") {
+            let try_offset = self.words[self.pos - 1].0;
             let mut resources = vec![];
-            if self.take("(") {
+            let has_resource = self.take("(");
+            if has_resource {
                 loop {
-                    let local = self.local_declaration()?;
-                    let resource_offset = if local.is_some() {
-                        self.words[self.pos - 1].0
+                    let start = self.pos;
+                    let local = self.local_declaration(true)?;
+                    if local.is_none() && matches!(self.peek(), ";" | ")") {
+                        if self.pos == start {
+                            self.declaration_errors
+                                .push((self.words[start].0, DeclarationError::MissingExpression));
+                        }
                     } else {
-                        self.words[self.pos].0
-                    };
-                    if local.is_some() {
-                        self.need("=")?;
+                        if local.is_some() {
+                            self.need("=")?;
+                        }
+                        let (init, offset) = self.operand(0, ExpressionMode::Assignment)?;
+                        if let Some(decl) = local {
+                            let offset = decl.name_offset;
+                            resources.push((Some(decl), init, offset));
+                        } else if matches!(init, Expr::Name(..) | Expr::Field(..))
+                            && identifier(self.words[self.pos - 1].1)
+                        {
+                            self.require_feature("var.in.try.with.resources", self.pos, 9);
+                            resources.push((None, init, offset));
+                        } else {
+                            self.declaration_errors
+                                .push((offset, DeclarationError::ResourceVariableExpected));
+                        }
                     }
-                    let mut expression_offset = resource_offset;
-                    let init = self.expr_at(0, &mut expression_offset)?;
-                    let resource_offset = if local.is_some() {
-                        resource_offset
-                    } else {
-                        expression_offset
-                    };
-                    if local.is_none()
-                        && !(matches!(init, Expr::Name(_, _) | Expr::Field(..))
-                            && identifier(self.words[self.pos - 1].1))
-                    {
-                        return Err("expected a resource variable".into());
-                    }
-                    if local.is_none() {
-                        self.require_feature("var.in.try.with.resources", self.pos, 9);
-                    }
-                    resources.push((local, init, resource_offset));
                     if !self.take(";") || self.peek() == ")" {
                         break;
                     }
                 }
                 self.need(")")?;
             }
-            let has_resource = !resources.is_empty();
             let mut body = self.block()?;
             for (local, init, offset) in resources.into_iter().rev() {
                 body = vec![Stmt::Resource(local, init, body, offset).into()];
@@ -3555,6 +3557,7 @@ impl<'a> Parser<'a> {
                     annotations = self.type_annotations(TypeTarget::Declared)?;
                 }
                 let readonly = explicit_final || alternatives.len() > 1;
+                let name_offset = self.words[self.pos].0;
                 let name = self.binding_name()?;
                 self.variable_annotations(&alternatives[0].annotations, &name, "PARAMETER", true);
                 self.need(")")?;
@@ -3562,6 +3565,7 @@ impl<'a> Parser<'a> {
                 let body = self.block()?;
                 let (_, reassigned) = self.catch_writes.pop().unwrap();
                 catches.push(Catch {
+                    name_offset,
                     offset: catch_offset,
                     alternatives,
                     readonly,
@@ -3573,7 +3577,8 @@ impl<'a> Parser<'a> {
             if !catches.is_empty() {
                 body = vec![Stmt::Try(body, catches).into()];
             } else if !has_resource && self.peek() != "finally" {
-                return Err("try requires catch or finally".into());
+                self.declaration_errors
+                    .push((try_offset, DeclarationError::PlainTry));
             }
             return if self.take("finally") {
                 let cleanup = self.block()?;
@@ -3590,7 +3595,7 @@ impl<'a> Parser<'a> {
         if self.take("for") {
             self.need("(")?;
             let mut scoped = vec![];
-            if let Some(local) = self.local_declaration()? {
+            if let Some(local) = self.local_declaration(false)? {
                 let declaration = self.local_declarations(local, true)?;
                 if matches!(declaration, Stmt::ForEach(..)) {
                     return Ok(declaration);
@@ -3673,7 +3678,7 @@ impl<'a> Parser<'a> {
             self.end_statement();
             return Ok(Stmt::Return(Some(expr)));
         }
-        let stmt = if let Some(local) = self.local_declaration()? {
+        let stmt = if let Some(local) = self.local_declaration(false)? {
             self.local_declarations(local, false)?
         } else {
             self.parse_statement_expression()?
@@ -3693,18 +3698,19 @@ impl<'a> Parser<'a> {
             ) || after[0].1 == "_"
                 || identifier(after[0].1))
     }
-    fn local_declaration(&mut self) -> Result<Option<LocalDecl>> {
+    fn local_declaration(&mut self, resource: bool) -> Result<Option<LocalDecl>> {
         let mut annotations = self.annotations()?;
         let readonly = self.take("final");
         if readonly {
             self.extend_annotations(&mut annotations)?;
         }
-        self.local_after_modifiers(annotations, readonly)
+        self.local_after_modifiers(annotations, readonly, resource)
     }
     fn local_after_modifiers(
         &mut self,
         mut annotations: Vec<Annotation>,
         readonly: bool,
+        resource: bool,
     ) -> Result<Option<LocalDecl>> {
         let type_start = self.words[self.pos].0;
         let ty = if self.release >= 10
@@ -3723,6 +3729,10 @@ impl<'a> Parser<'a> {
         } else {
             return Ok(None);
         };
+        if resource && matches!(self.peek(), ";" | ")") {
+            self.expected_after_token(DeclarationError::MissingIdentifier);
+            return Ok(None);
+        }
         let name = self.binding_name()?;
         self.warnings
             .scope(&annotations, type_start..self.words[self.pos].0);
@@ -3918,6 +3928,7 @@ impl<'a> Parser<'a> {
     fn lambda(&mut self) -> Result<Expr> {
         let offset = self.words[self.pos].0;
         let mut params = vec![];
+        let mut parameter_offsets = vec![];
         let mut explicit_types = vec![];
         let mut parameter_annotations = vec![];
         if self.take("(") {
@@ -3939,6 +3950,7 @@ impl<'a> Parser<'a> {
                         }
                         parameter_annotations.push(annotations);
                     }
+                    parameter_offsets.push(self.words[self.pos].0);
                     params.push(self.binding_name()?);
                     if self.take(")") {
                         break;
@@ -3947,6 +3959,7 @@ impl<'a> Parser<'a> {
                 }
             }
         } else {
+            parameter_offsets.push(self.words[self.pos].0);
             params.push(self.binding_name()?);
         }
         self.need("->")?;
@@ -3969,6 +3982,7 @@ impl<'a> Parser<'a> {
             statement_error,
             body_offset,
             parameter_annotations,
+            parameter_offsets,
             explicit_types,
             params,
             names,

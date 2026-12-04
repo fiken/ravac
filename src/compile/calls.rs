@@ -210,7 +210,43 @@ impl SelectedCall<'_, '_> {
     }
 }
 
-impl Candidate<'_> {
+impl<'a> Candidate<'a> {
+    fn merge_abstract(&mut self, other: Self, classes: &Classes<'a>) -> Result<()> {
+        let left = self
+            .inferred_exceptions
+            .as_ref()
+            .unwrap_or(&self.exceptions);
+        let right = other
+            .inferred_exceptions
+            .as_ref()
+            .unwrap_or(&other.exceptions);
+        let common = if left == right {
+            None
+        } else {
+            let mut common = vec![];
+            for (clause, bounds) in [(left, right), (right, left)] {
+                for exception in clause {
+                    for bound in bounds {
+                        if classes.is_subtype(exception, bound)? {
+                            if !common.contains(exception) {
+                                common.push(exception.clone());
+                            }
+                            break;
+                        }
+                    }
+                }
+            }
+            Some(common)
+        };
+        if self.result != other.result && assignable(classes, &other.result, &self.result)? {
+            *self = other;
+        }
+        if common.is_some() {
+            self.inferred_exceptions = common;
+        }
+        Ok(())
+    }
+
     pub(super) fn report_raw_call(&self, classes: &Classes<'_>, offset: usize) {
         use crate::lint::{Warning, WarningKind};
         if self.raw_receiver
@@ -445,7 +481,12 @@ impl<'a> Context<'a, '_> {
                     self.lookup_class_methods_from(None, class, receiver, name, arity)?
                 {
                     if let Some(prior) = group.iter_mut().find(|m| m.params == candidate.params) {
-                        if prior.result != candidate.result
+                        if prior.flags & candidate.flags & ABSTRACT != 0
+                            && !prior.generic()
+                            && !candidate.generic()
+                        {
+                            prior.merge_abstract(candidate, self.classes)?;
+                        } else if prior.result != candidate.result
                             && assignable(self.classes, &candidate.result, &prior.result)?
                         {
                             *prior = candidate;
@@ -506,7 +547,8 @@ impl<'a> Context<'a, '_> {
                     continue;
                 }
                 let signature: Vec<_> = method.params.iter().map(|(_, t)| t.descriptor()).collect();
-                if seen.insert(signature) {
+                let fresh = seen.insert(signature);
+                if fresh || method.flags & ABSTRACT != 0 {
                     let (params, result) =
                         generics::method_types(self.classes, declaring, receiver, method)?
                             .unwrap_or_else(|| {
@@ -580,7 +622,16 @@ impl<'a> Context<'a, '_> {
                     {
                         candidate.erase();
                     }
-                    methods.push(candidate);
+                    if candidate.flags & ABSTRACT != 0
+                        && !candidate.generic()
+                        && let Some(prior) = methods.iter_mut().find(|m| {
+                            m.flags & ABSTRACT != 0 && !m.generic() && m.params == candidate.params
+                        })
+                    {
+                        prior.merge_abstract(candidate, self.classes)?;
+                    } else if fresh {
+                        methods.push(candidate);
+                    }
                 }
             }
         }

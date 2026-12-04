@@ -166,12 +166,10 @@ impl<'a> Context<'a, '_> {
                 "declared lambda parameter types differ from the functional interface".into(),
             );
         }
-        if lambda
-            .params
-            .iter()
-            .any(|n| self.slot(n).is_some() || self.forbidden_locals.contains(n))
-        {
-            return Err("lambda parameter shadows a local variable".into());
+        for (name, offset) in lambda.params.iter().zip(&lambda.parameter_offsets) {
+            if self.slot(name).is_some() || self.forbidden_locals.contains(name) {
+                self.duplicate_local(name, *offset)?;
+            }
         }
         let is_static = self.before_super
             || self.method.flags & STATIC != 0
@@ -189,7 +187,10 @@ impl<'a> Context<'a, '_> {
             }
         }
         for (name, ty) in &self.locals {
-            if name == "this" || !(lambda.names.contains(name) || implicit.contains(name)) {
+            if name == "this"
+                || lambda.params.contains(name)
+                || !(lambda.names.contains(name) || implicit.contains(name))
+            {
                 continue;
             }
             if let Some(value) = self.local_constants.get(name) {
@@ -222,6 +223,7 @@ impl<'a> Context<'a, '_> {
             return Err("too many lambda parameters".into());
         }
         let mut inner = Context::new(self.class, self.classes, &method, self.pool);
+        inner.lexical_method = self.lexical_method;
         inner.probes = self.probes.clone();
         inner.diagnostics = self.diagnostics.as_deref_mut();
         if !is_static {
