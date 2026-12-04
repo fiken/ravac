@@ -297,19 +297,19 @@ fn replace_variable(bound: &Type, name: &str, replacement: &Type) -> Type {
 }
 
 pub(crate) fn as_super(classes: &Classes<'_>, actual: &Type, target: &str) -> Result<Option<Type>> {
-    let mut pending = vec![actual.clone()];
+    let mut pending = vec![(actual.clone(), false)];
     let mut seen = HashSet::new();
-    while let Some(t) = pending.pop() {
+    while let Some((t, erased)) = pending.pop() {
         if let Type::Capture(c) = t {
-            pending.push(c.upper);
+            pending.push((c.upper, erased));
             continue;
         }
         if let Type::Variable(_, bound) = &t {
-            pending.push(upper_bound(bound, &t));
+            pending.push((upper_bound(bound, &t), erased));
             continue;
         }
         if let Type::Intersection(bounds) = t {
-            pending.extend(bounds.into_iter().rev());
+            pending.extend(bounds.into_iter().rev().map(|b| (b, erased)));
             continue;
         }
         if !matches!(
@@ -322,14 +322,23 @@ pub(crate) fn as_super(classes: &Classes<'_>, actual: &Type, target: &str) -> Re
             continue;
         };
         if name == target {
-            return Ok(Some(t));
+            return Ok(Some(if erased { t.erased() } else { t }));
         }
         if !seen.insert(name.to_string()) {
             continue;
         }
         if let Some(local) = classes.local_parents.get(name.as_ref()) {
+            let raw = erased
+                || matches!(
+                    (&local.declaration, &t),
+                    (Type::Parameterized(..), Type::Object(_))
+                );
             for parent in &local.types {
-                pending.push(match (&local.declaration, &t) {
+                if raw {
+                    pending.push((parent.erased(), true));
+                    continue;
+                }
+                let parent = match (&local.declaration, &t) {
                     (Type::Parameterized(_, vars), Type::Parameterized(_, args)) => {
                         map_variables(parent, &|n, _| {
                             vars.iter().zip(args).find_map(|(v, a)| {
@@ -337,9 +346,9 @@ pub(crate) fn as_super(classes: &Classes<'_>, actual: &Type, target: &str) -> Re
                             })
                         })
                     }
-                    (Type::Parameterized(..), _) => parent.erased(),
                     _ => parent.clone(),
-                });
+                };
+                pending.push((parent, false));
             }
             continue;
         }
@@ -347,9 +356,26 @@ pub(crate) fn as_super(classes: &Classes<'_>, actual: &Type, target: &str) -> Re
             continue;
         }
         let class = classes.get(&name)?;
-        pending.extend(direct_parents(classes, class, &t)?);
+        if erased || has_erased_supertypes(classes, class, &t)? {
+            return Ok(Some(Type::Object(target.into())));
+        }
+        pending.extend(
+            instantiated_parents(classes, class, &t)?
+                .into_iter()
+                .map(|p| (p, false)),
+        );
     }
     Ok(None)
+}
+
+fn has_erased_supertypes(classes: &Classes<'_>, class: &Class, actual: &Type) -> Result<bool> {
+    Ok(matches!(actual, Type::Object(_))
+        && (class
+            .signature
+            .as_deref()
+            .is_some_and(|s| s.starts_with('<'))
+            || class.outer_instance().is_some()
+                && matches!(instance_type(classes, class)?, Type::Member(..))))
 }
 
 pub(crate) fn direct_parents(
@@ -357,6 +383,19 @@ pub(crate) fn direct_parents(
     class: &Class,
     actual: &Type,
 ) -> Result<Vec<Type>> {
+    if has_erased_supertypes(classes, class, actual)? {
+        return Ok(class
+            .parent
+            .iter()
+            .chain(&class.interfaces)
+            .cloned()
+            .map(Type::Object)
+            .collect());
+    }
+    instantiated_parents(classes, class, actual)
+}
+
+fn instantiated_parents(classes: &Classes<'_>, class: &Class, actual: &Type) -> Result<Vec<Type>> {
     if let Some(parent) = class
         .anonymous
         .as_ref()
@@ -366,13 +405,6 @@ pub(crate) fn direct_parents(
     }
     let parents = class.parent.iter().chain(&class.interfaces);
     let mut signature = class.signature.as_deref().unwrap_or("");
-    if matches!(actual, Type::Object(_))
-        && (signature.starts_with('<')
-            || class.outer_instance().is_some()
-                && matches!(instance_type(classes, class)?, Type::Member(..)))
-    {
-        return Ok(parents.cloned().map(Type::Object).collect());
-    }
     if signature.starts_with('<') {
         signature = formals(signature).map_or("", |(_, tail)| tail);
     }
