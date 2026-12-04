@@ -245,6 +245,8 @@ tools/javac/Diagnostics/7010608/Test.java
 tools/javac/Diagnostics/7039014/T7039014.java
 tools/javac/Diagnostics/7116676/T7116676.java
 tools/javac/Diagnostics/8295024/T8295024.java
+tools/javac/Diagnostics/compressed/T8012003a.java
+tools/javac/Diagnostics/compressed/T8020286.java
 tools/javac/DivByZero.java
 tools/javac/DuplicateImport.java
 tools/javac/EarlyAssert.java
@@ -304,6 +306,7 @@ tools/javac/InterfaceAssert.java
 tools/javac/InterfaceFieldParsing_1.java
 tools/javac/InterfaceInInner.java
 tools/javac/InterfaceObjectIncompatibility.java
+tools/javac/InterfaceObjectInheritance.java
 tools/javac/InterfaceOverrideCheck.java
 tools/javac/InterfaceOverrideFinal.java
 tools/javac/InterfaceOverrideObject.java
@@ -1338,6 +1341,8 @@ tools/javac/desugar/TestReturnTypeOfIterator.java
 tools/javac/diags/CheckExamples.java
 tools/javac/diags/CheckResourceKeys.java
 tools/javac/diags/CompletionFailureInDiags.java
+tools/javac/diags/DiagnosticRewriterTest.java
+tools/javac/diags/DiagnosticRewriterTest2.java
 tools/javac/diags/DiagnosticRewriterTest3.java
 tools/javac/diags/EagerInitCheck.java
 tools/javac/diags/MessageInfo.java
@@ -1991,6 +1996,7 @@ tools/javac/lambda/BadBreakContinue.java
 tools/javac/lambda/BadConv03.java
 tools/javac/lambda/BadLambdaExpr.java
 tools/javac/lambda/BadLambdaPos.java
+tools/javac/lambda/BadMethodCall2.java
 tools/javac/lambda/BadReturn.java
 tools/javac/lambda/BadStatementInLambda.java
 tools/javac/lambda/BadStatementInLambda02.java
@@ -2424,6 +2430,7 @@ tools/javac/links/LinksTest.java
 tools/javac/lint/Deprecation.java
 tools/javac/lint/DeprecationTest.java
 tools/javac/lint/FallThrough.java
+tools/javac/lint/LossyConversions.java
 tools/javac/lint/NoWarn.java
 tools/javac/lint/Unchecked.java
 tools/javac/literals/BadBinaryLiterals.java
@@ -3159,6 +3166,8 @@ tools/javac/versions/Versions.java
 tools/javac/warnings/6594914/ImplicitCompilation.java
 tools/javac/warnings/6594914/T6594914a.java
 tools/javac/warnings/6885255/T6885255.java
+tools/javac/warnings/AuxiliaryClass/ClassUsingAnotherAuxiliary.java
+tools/javac/warnings/AuxiliaryClass/ClassUsingAuxiliary.java
 tools/javac/warnings/AuxiliaryClass/SelfClassWithAux.java
 tools/javac/warnings/DefaultCtor/DefaultCtorWarningToolBox.java
 tools/javac/warnings/DefaultCtor/NoWarningCases.java
