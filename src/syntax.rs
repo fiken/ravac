@@ -775,13 +775,13 @@ pub struct Catch {
 }
 
 pub enum CaseLabel {
-    Default,
+    Default(usize),
     Value {
         expr: Expr,
         start: usize,
         offset: usize,
     },
-    Pattern(ComponentPattern),
+    Pattern(ComponentPattern, usize),
 }
 
 pub struct Switch {
@@ -795,7 +795,7 @@ pub struct SwitchGroup {
     pub offset: usize,
     pub end: usize,
     pub labels: Vec<CaseLabel>,
-    pub guard: Option<Expr>,
+    pub guard: Option<(Expr, usize)>,
     pub body: Vec<Statement>,
     pub arrow: bool,
 }
@@ -960,6 +960,12 @@ impl ComponentPattern {
     }
 }
 
+#[derive(Clone, Copy)]
+pub struct TypeTestSite {
+    pub value: usize,
+    pub operator: usize,
+}
+
 pub enum Expr {
     Switch(Switch),
     Float(f32),
@@ -975,7 +981,13 @@ pub enum Expr {
     MethodReference(Box<Expr>, String, usize),
     ArrayConstructor(Type),
     Conditional(Box<Expr>, Box<Expr>, Box<Expr>, [usize; 3]),
-    InstanceOf(Box<Expr>, Type, Option<String>, Box<[Annotation]>),
+    InstanceOf(
+        Box<Expr>,
+        Type,
+        Option<String>,
+        Box<[Annotation]>,
+        TypeTestSite,
+    ),
     RecordPattern(Box<Expr>, Type, Vec<ComponentPattern>),
     Increment(Box<Expr>, bool, bool),
     Compound(Box<Expr>, BinaryOp, Box<Expr>, usize),
@@ -1050,7 +1062,7 @@ impl Expr {
 
     pub fn any_binding(&self, outcome: bool, matches: &impl Fn(&str) -> bool) -> bool {
         match self {
-            Self::InstanceOf(_, _, Some(name), _) => outcome && matches(name),
+            Self::InstanceOf(_, _, Some(name), ..) => outcome && matches(name),
             Self::RecordPattern(_, _, children) => {
                 outcome && children.iter().any(|p| p.any_binding(matches))
             }
@@ -4165,7 +4177,22 @@ impl<'a> Parser<'a> {
                 } else {
                     None
                 };
-                expr = Expr::InstanceOf(left, ty, binding, annotations.into_boxed_slice());
+                if !ty.reference() {
+                    self.declaration_errors.push((
+                        self.words[type_start].0,
+                        DeclarationError::ReferenceTypeRequired(self.words[type_start].1.into()),
+                    ));
+                }
+                expr = Expr::InstanceOf(
+                    left,
+                    ty,
+                    binding,
+                    annotations.into_boxed_slice(),
+                    TypeTestSite {
+                        value: left_offset,
+                        operator: *offset,
+                    },
+                );
                 continue;
             }
             let right_start = self.words[self.pos].0;

@@ -1,3 +1,4 @@
+use super::patterns::TypedPattern;
 use super::*;
 use crate::constant::Constant;
 
@@ -103,33 +104,7 @@ fn merge_state(join: &mut Option<FinalAssignments>, state: &FinalAssignments) {
 }
 
 impl Context<'_, '_> {
-    fn covered_by_patterns(
-        &self,
-        class: &Class,
-        cases: &HashSet<String>,
-        path: &mut HashSet<String>,
-    ) -> Result<bool> {
-        for name in cases {
-            if self.classes.is_subtype(&class.name, name)? {
-                return Ok(true);
-            }
-        }
-        let Sealing::Sealed(children) = &class.sealing else {
-            return Ok(false);
-        };
-        if !path.insert(class.name.clone()) {
-            return Err("cyclic sealed hierarchy".into());
-        }
-        for child in children {
-            if !self.covered_by_patterns(self.classes.get(child)?, cases, path)? {
-                path.remove(&class.name);
-                return Ok(false);
-            }
-        }
-        path.remove(&class.name);
-        Ok(!children.is_empty())
-    }
-    fn case_error(&mut self, offset: usize, kind: BodyError) -> Result<()> {
+    pub(super) fn case_error(&mut self, offset: usize, kind: BodyError) -> Result<()> {
         if let BodyError::SwitchFlow(message) = kind {
             return self.flow_issue(Some(offset), kind, || message.into());
         }
@@ -276,8 +251,9 @@ impl Context<'_, '_> {
         let mut default = None;
         let mut groups = vec![];
         let mut total_pattern = false;
-        let mut coverage = HashSet::new();
-        let mut dominating_types = Vec::new();
+        let mut prior_patterns: Vec<TypedPattern> = Vec::new();
+        let mut default_with_null = false;
+        let mut reported_default_dominance = false;
         let handles_null = switch.groups.iter().flat_map(|g| &g.labels).any(|l| {
             matches!(
                 l,
@@ -290,7 +266,7 @@ impl Context<'_, '_> {
         let patterns = switch
             .groups
             .iter()
-            .any(|g| matches!(g.labels.first(), Some(CaseLabel::Pattern(_))));
+            .any(|g| matches!(g.labels.first(), Some(CaseLabel::Pattern(..))));
         let primitive = conversions::unboxed(ty).filter(|p| {
             !patterns && matches!(p, Type::Int | Type::Short | Type::Byte | Type::Char)
         });
@@ -318,67 +294,90 @@ impl Context<'_, '_> {
         };
         for (index, group) in switch.groups.iter().enumerate() {
             let mut arm = Arm::default();
-            let previous_types = dominating_types.len();
+            let mut group_patterns = Vec::new();
             let mut unconditional = true;
             for (label_index, label) in group.labels.iter().enumerate() {
-                if matches!(label, CaseLabel::Default) {
-                    if default.replace(index).is_some() {
-                        return Err("duplicate default".into());
+                if let CaseLabel::Default(pos) = label {
+                    let error = if default.is_some() {
+                        Some("compiler.err.duplicate.default.label")
+                    } else if total_pattern {
+                        Some("compiler.err.unconditional.pattern.and.default")
+                    } else {
+                        None
+                    };
+                    if let Some(key) = error {
+                        self.case_error(*pos, BodyError::MethodDeclaration(key.into()))?;
+                        invalid_labels = true;
                     }
+                    default.get_or_insert(index);
+                    default_with_null |= group.labels.len() > 1;
                     continue;
                 }
-                if let CaseLabel::Pattern(pattern) = label {
+                if let CaseLabel::Pattern(pattern, pos) = label {
                     let scope = self.locals.len();
-                    let (pattern_type, mut misses, covers_type) = match pattern {
+                    let (shape, mut misses) = match pattern {
                         ComponentPattern::Bind(local) => {
                             let target = local.ty.as_ref().ok_or("expected a type pattern")?;
-                            if !reference_cast(self.classes, ty, target)? {
-                                return Err("incompatible switch pattern".into());
-                            }
+
                             (
-                                target,
-                                vec![self.pattern_jump(selector, target, &local.name)?],
-                                true,
+                                TypedPattern::binding(target),
+                                vec![self.pattern_jump(
+                                    selector,
+                                    target,
+                                    &local.name,
+                                    crate::syntax::TypeTestSite {
+                                        value: *pos,
+                                        operator: *pos,
+                                    },
+                                )?],
                             )
                         }
                         ComponentPattern::Record(target, components) => {
-                            let (misses, covers) =
-                                self.record_case(selector, target, components)?;
-                            (target, misses, covers)
+                            self.record_case(selector, target, components)?
                         }
                     };
-                    for prior in &dominating_types {
-                        if assignable(self.classes, pattern_type, prior)? {
-                            return Err("dominated switch pattern".into());
-                        }
-                    }
                     if group.labels.len() > 1 {
                         self.truncate_locals(scope);
                     }
-                    if let Some(guard) = &group.guard {
+                    if let Some((guard, guard_offset)) = &group.guard {
                         if label_index + 1 == group.labels.len() {
                             self.land_all(std::mem::take(&mut arm.jumps))?;
                             misses.extend(self.condition_jumps(guard, false)?.jumps);
                         }
                         unconditional = match self.constant(guard)? {
-                            Some(Constant::Bool(false)) => return Err("false switch guard".into()),
+                            Some(Constant::Bool(false)) => {
+                                if label_index + 1 == group.labels.len() {
+                                    self.case_error(
+                                        *guard_offset,
+                                        BodyError::MethodDeclaration(
+                                            "compiler.err.guard.has.constant.expression.false"
+                                                .into(),
+                                        ),
+                                    )?;
+                                    invalid_labels = true;
+                                }
+                                false
+                            }
                             Some(Constant::Bool(true)) => true,
                             _ => false,
                         };
                     }
-                    if unconditional && covers_type {
-                        coverage.insert(
-                            pattern_type
-                                .class_name()
-                                .ok_or("expected reference pattern")?
-                                .into_owned(),
-                        );
+                    let total = matches!(pattern, ComponentPattern::Bind(_))
+                        && unconditional
+                        && assignable(self.classes, &ty.erased(), &shape.ty)?;
+                    let conflict = if total && total_pattern {
+                        Some("compiler.err.duplicate.unconditional.pattern")
+                    } else if total && default.is_some() {
+                        Some("compiler.err.unconditional.pattern.and.default")
+                    } else {
+                        None
+                    };
+                    total_pattern |= total;
+                    if let Some(key) = conflict {
+                        self.case_error(*pos, BodyError::MethodDeclaration(key.into()))?;
+                        invalid_labels = true;
                     }
-                    if matches!(pattern, ComponentPattern::Bind(_)) {
-                        total_pattern |=
-                            unconditional && assignable(self.classes, ty, pattern_type)?;
-                        dominating_types.push(pattern_type.clone());
-                    }
+                    group_patterns.push((*pos, shape, conflict.is_some()));
                     arm.jumps.push(self.code.jump(0xa7, 0));
                     arm.bindings = self
                         .locals
@@ -416,23 +415,29 @@ impl Context<'_, '_> {
                     invalid_labels = true;
                     continue;
                 }
-                if !dominating_types.is_empty() && key != Key::Null {
+                let mut dominated = default.is_some()
+                    && (key == Key::Null || default_with_null && !reported_default_dominance);
+                if dominated && key != Key::Null {
+                    reported_default_dominance = true;
+                }
+                if !dominated && key != Key::Null && !prior_patterns.is_empty() {
                     let constant_type = match &key {
                         Key::Enum(owner, _) => &Type::Object(owner.clone()),
                         _ => ty,
                     };
-                    let mut dominated = false;
-                    for prior in &dominating_types {
-                        dominated |= assignable(self.classes, constant_type, prior)?;
+                    for prior in &prior_patterns {
+                        if assignable(self.classes, constant_type, &prior.ty)? {
+                            dominated = true;
+                            break;
+                        }
                     }
-                    if dominated {
-                        self.case_error(
-                            *start,
-                            BodyError::MethodDeclaration("compiler.err.pattern.dominated".into()),
-                        )?;
-                        invalid_labels = true;
-                        continue;
-                    }
+                }
+                if dominated {
+                    self.case_error(
+                        *start,
+                        BodyError::MethodDeclaration("compiler.err.pattern.dominated".into()),
+                    )?;
+                    invalid_labels = true;
                 }
                 if let Key::Enum(owner, _) = &key {
                     *enum_counts.entry(owner.clone()).or_insert(0usize) += 1;
@@ -445,13 +450,33 @@ impl Context<'_, '_> {
                 arm.jumps.push(jump);
                 seen.insert(key);
             }
+            let prior_count = prior_patterns.len();
+            for (pos, pattern, conflict) in group_patterns {
+                let mut dominated = default.is_some() && !reported_default_dominance;
+                reported_default_dominance |= dominated;
+                if !conflict {
+                    for prior in &prior_patterns {
+                        if prior.dominates(&pattern, self.classes)? {
+                            dominated = true;
+                            break;
+                        }
+                    }
+                    if dominated {
+                        self.case_error(
+                            pos,
+                            BodyError::MethodDeclaration("compiler.err.pattern.dominated".into()),
+                        )?;
+                        invalid_labels = true;
+                    }
+                }
+                if unconditional || self.classes.finalized_unnamed_variables {
+                    prior_patterns.push(pattern);
+                }
+            }
             if !unconditional {
-                dominating_types.truncate(previous_types);
+                prior_patterns.truncate(prior_count);
             }
             groups.push(arm);
-        }
-        if total_pattern && default.is_some() {
-            return Err("unconditional pattern and default in the same switch".into());
         }
         let legacy_selector = match ty {
             Type::Object(n) => {
@@ -468,19 +493,13 @@ impl Context<'_, '_> {
         for (owner, labels) in enum_counts {
             let class = self.classes.get(&owner)?;
             if labels == class.fields.iter().filter(|f| f.flags & ENUM != 0).count() {
-                coverage.insert(owner);
+                prior_patterns.push(TypedPattern::binding(&Type::Object(owner)));
             }
         }
         let exhaustive = default.is_some()
             || total_pattern
-            || if let Type::Object(owner) | Type::Parameterized(owner, _) = ty {
-                let class = self.classes.get(owner)?;
-                (!coverage.is_empty()
-                    && self.covered_by_patterns(class, &coverage, &mut HashSet::new())?)
-                    || class.flags & ENUM != 0 && class.fields.iter().all(|f| f.flags & ENUM == 0)
-            } else {
-                false
-            };
+            || TypedPattern::exhaustive(self.classes, ty, &prior_patterns)?
+            || matches!(ty, Type::Object(owner) if { let class = self.classes.get(owner)?; class.flags & ENUM != 0 && class.fields.iter().all(|f| f.flags & ENUM == 0) });
         let unmatched = if let Some(index) = default {
             groups[index].jumps.push(self.code.jump(0xa7, 0));
             None

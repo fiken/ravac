@@ -5721,9 +5721,6 @@ fn unnamed_bindings_and_grouped_switch_patterns_match_javac() {
             "String _ when flag, Integer _",
             "String _, Object _",
         ] {
-            if reference && jdk21 && labels == "CharSequence _, String _ when flag" {
-                continue;
-            }
             fs::write(
                 &invalid,
                 format!(
@@ -5732,10 +5729,84 @@ fn unnamed_bindings_and_grouped_switch_patterns_match_javac() {
                 ),
             )
             .unwrap();
-            assert!(
-                !compile(&invalid).output().unwrap().status.success(),
+            assert_eq!(
+                compile(&invalid).output().unwrap().status.success(),
+                jdk21 && labels == "CharSequence _, String _ when flag",
                 "{labels}"
             );
+        }
+    }
+}
+
+#[test]
+fn nested_record_switch_preserves_component_combinations() {
+    let w = Workspace::new("nested-record-coverage");
+    let source = w.0.join("Main.java");
+    let template = r#"package demo;
+class Main {
+    sealed interface I permits A, B {}
+    record A() implements I {}
+    record B() implements I {}
+    record Pair(I x, I y) {}
+    record Box(Pair p) {}
+    static int score(Box box) {
+        return switch (box) {
+            case Box(Pair(A a, A b)) -> 1;
+            case Box(Pair(A a, B b)) -> 2;
+            case Box(Pair(B a, A b)) -> 3;
+            case Box(Pair(B a, B b)) -> 4;
+        };
+    }
+    public static void main(String[] args) {
+        I[] values = {new A(), new B()};
+        for (I x : values) for (I y : values)
+            System.out.println(score(new Box(new Pair(x, y))));
+        try { score(new Box(new Pair(null, new A()))); }
+        catch (MatchException expected) { System.out.println("unmatched"); }
+    }
+}"#;
+    let mut expected_errors = Vec::new();
+    for reference in [true, false] {
+        let out = w.0.join(if reference { "javac" } else { "ravac" });
+        fs::create_dir(&out).unwrap();
+        let compile = || {
+            let mut cmd = if reference {
+                jdk("javac")
+            } else {
+                Command::new(env!("CARGO_BIN_EXE_ravac"))
+            };
+            cmd.current_dir(&w.0)
+                .args(["--release", "21", "-XDrawDiagnostics", "-d"])
+                .arg(&out)
+                .arg("Main.java");
+            cmd
+        };
+        fs::write(&source, template).unwrap();
+        success(&mut compile());
+        assert_eq!(execute(&out).stdout, b"1\n2\n3\n4\nunmatched\n");
+        for (index, replacement) in [
+            "",
+            "case Box(Pair(A x, B y)) -> 4;",
+            "case Box(Pair(B x, B y)) when false -> 4;",
+        ]
+        .iter()
+        .enumerate()
+        {
+            fs::write(
+                &source,
+                template.replace("case Box(Pair(B a, B b)) -> 4;", replacement),
+            )
+            .unwrap();
+            let result = compile().output().unwrap();
+            assert!(!result.status.success());
+            if reference {
+                expected_errors.push(result.stderr);
+            } else {
+                assert_eq!(
+                    String::from_utf8_lossy(&result.stderr),
+                    String::from_utf8_lossy(&expected_errors[index])
+                );
+            }
         }
     }
 }

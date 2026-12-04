@@ -16,7 +16,7 @@ impl Parser<'_> {
             let group_offset = self.words[self.pos].0;
             let mut labels = vec![];
             if self.take("default") {
-                labels.push(CaseLabel::Default);
+                labels.push(CaseLabel::Default(group_offset));
             } else {
                 self.need("case")?;
                 loop {
@@ -33,7 +33,7 @@ impl Parser<'_> {
                         ) {
                             return Err("default can only follow case null".into());
                         }
-                        CaseLabel::Default
+                        CaseLabel::Default(self.words[self.pos - 1].0)
                     } else if identifier(self.peek())
                         && (identifier(self.words[self.end_of_name()].1)
                             || matches!(self.words[self.end_of_name()].1, "_" | "<" | "("))
@@ -59,7 +59,7 @@ impl Parser<'_> {
                                 annotations: vec![],
                             })
                         };
-                        CaseLabel::Pattern(pattern)
+                        CaseLabel::Pattern(pattern, self.words[type_start].0)
                     } else {
                         let start = self.words[self.pos].0;
                         let mut offset = start;
@@ -80,17 +80,17 @@ impl Parser<'_> {
                     }
                 }
             }
-            let patterns = labels.iter().any(|l| matches!(l, CaseLabel::Pattern(_)));
+            let patterns = labels.iter().any(|l| matches!(l, CaseLabel::Pattern(..)));
             if patterns
                 && labels.len() > 1
                 && !labels.iter().all(
-                    |label| matches!(label, CaseLabel::Pattern(p) if !p.any_binding(&|_| true)),
+                    |label| matches!(label, CaseLabel::Pattern(p, _) if !p.any_binding(&|_| true)),
                 )
             {
                 return Err("a case with several patterns requires unnamed patterns".into());
             }
             let guard = if patterns && self.take("when") {
-                Some(self.expr(1)?)
+                Some(self.operand(1)?)
             } else {
                 None
             };

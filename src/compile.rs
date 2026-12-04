@@ -2655,18 +2655,16 @@ impl<'a, 'p> Context<'a, 'p> {
             Expr::Compound(place, op, rhs, offset) => self.compound(place, *op, rhs, *offset),
             Expr::Increment(place, up, prefix) => self.increment(place, *up, *prefix),
             Expr::Assign(lhs, rhs) => self.assignment(lhs, rhs, true),
-            Expr::InstanceOf(value, ty, binding, annotations) => {
+            Expr::InstanceOf(value, ty, binding, annotations, site) => {
                 if let Some(name) = binding
                     && (self.slot(name).is_some() || self.forbidden_locals.contains(name))
                 {
                     return Err(format!("duplicate local '{name}'"));
                 }
-                if !self.expr(value)?.reference() {
-                    return Err("instanceof requires a reference".into());
-                }
-                let Some(name) = ty.class_name().filter(|_| ty.reifiable()) else {
-                    return Err("unsupported instanceof type".into());
-                };
+                self.type_test_operand(value, ty, binding.is_some(), *site)?;
+                let name = ty
+                    .class_name()
+                    .ok_or("instanceof requires a reference type")?;
                 check_type(ty, self.classes)?;
                 self.instruction_annotations(annotations)?;
                 self.code.indexed(0xc1, self.pool.class(&name), 0);
@@ -3389,14 +3387,64 @@ impl<'a, 'p> Context<'a, 'p> {
         self.finish_break_target(true)?;
         Ok(())
     }
-    fn pattern_jump(&mut self, value: &Expr, ty: &Type, name: &str) -> Result<usize> {
-        let Some(class) = ty.class_name().filter(|_| ty.reifiable()) else {
-            return Err("pattern requires a reifiable reference type".into());
-        };
+    fn type_test_operand(
+        &mut self,
+        value: &Expr,
+        ty: &Type,
+        binding: bool,
+        site: crate::syntax::TypeTestSite,
+    ) -> Result<()> {
         let source = self.expr(value)?;
         if !source.reference() {
             return Err("instanceof requires a reference".into());
         }
+        if !reference_cast(self.classes, &source, ty)? {
+            self.case_error(site.value, BodyError::TypeMismatch(source, ty.clone()))?;
+            return Ok(());
+        }
+        let legacy = if self.classes.source_level < 16 && !ty.reifiable() {
+            Some((1, "reifiable.types.instanceof", 16))
+        } else if binding
+            && self.classes.source_level < 21
+            && assignable(self.classes, &source, ty)?
+        {
+            Some((2, "unconditional.patterns.in.instanceof", 21))
+        } else {
+            None
+        };
+        if let Some((bit, feature, since)) = legacy {
+            let reported = &self.classes.reported_pattern_features;
+            if self.pool.emitting && reported.get() & bit == 0 {
+                reported.set(reported.get() | bit);
+                let msg = crate::diagnostics::DeclarationError::Feature(
+                    feature,
+                    self.classes.source_level,
+                    since,
+                )
+                .message(true);
+                self.case_error(site.operator, BodyError::MethodDeclaration(msg))?;
+            }
+        } else if conversions::unchecked_cast(self.classes, &source, ty)? {
+            let mut printer = crate::diagnostics::TypePrinter::new(self.classes);
+            let message = format!(
+                "compiler.err.instanceof.reifiable.not.safe: {}, {}",
+                printer.print(&source),
+                printer.print(ty)
+            );
+            self.case_error(site.value, BodyError::MethodDeclaration(message))?;
+        }
+        Ok(())
+    }
+
+    fn pattern_jump(
+        &mut self,
+        value: &Expr,
+        ty: &Type,
+        name: &str,
+        site: crate::syntax::TypeTestSite,
+    ) -> Result<usize> {
+        self.type_test_operand(value, ty, true, site)?;
+        let class = ty.class_name().ok_or("pattern requires a reference type")?;
         if name == "_" {
             self.code.indexed(0xc1, self.pool.class(&class), 0);
             return Ok(self.code.jump(0x99, -1));
@@ -3421,8 +3469,8 @@ impl<'a, 'p> Context<'a, 'p> {
             Expr::RecordPattern(value, ty, children) => {
                 (self.record_jumps(value, ty, children, when_true)?, true)
             }
-            Expr::InstanceOf(value, ty, Some(name), _) if !when_true => {
-                (vec![self.pattern_jump(value, ty, name)?], true)
+            Expr::InstanceOf(value, ty, Some(name), _, site) if !when_true => {
+                (vec![self.pattern_jump(value, ty, name, *site)?], true)
             }
             Expr::Not(value) => {
                 let mut branch = self.condition_jumps(value, !when_true)?;

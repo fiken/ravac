@@ -115,6 +115,7 @@ impl NumberError {
 }
 
 pub enum DeclarationError {
+    ReferenceTypeRequired(String),
     Number(NumberError),
     MissingSemicolon,
     MissingImportDot,
@@ -256,6 +257,12 @@ impl DeclarationError {
             }
             (Self::ConflictingModifiers(a, b), true) => {
                 format!("compiler.err.illegal.combination.of.modifiers: {a}, {b}")
+            }
+            (Self::ReferenceTypeRequired(ty), true) => {
+                format!("compiler.err.type.found.req: {ty}, (compiler.misc.type.req.class.array)")
+            }
+            (Self::ReferenceTypeRequired(ty), false) => {
+                format!("reference type required, found {ty}")
             }
             (Self::ConflictingModifiers(a, b), false) => format!("{a} and {b} cannot be combined"),
             (Self::NativeBody, true) => "compiler.err.native.meth.cant.have.body".into(),

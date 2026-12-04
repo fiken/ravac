@@ -504,6 +504,7 @@ pub struct LocalParents {
 
 pub struct Classes<'a> {
     pub recover_missing: bool,
+    pub reported_pattern_features: std::cell::Cell<u8>,
     pub plain_flow: RefCell<Vec<(usize, String)>>,
     pub rawtypes: bool,
     pub overrides: bool,
@@ -530,6 +531,7 @@ impl<'a> Classes<'a> {
         Self {
             libraries,
             recover_missing: false,
+            reported_pattern_features: Default::default(),
             plain_flow: Default::default(),
             rawtypes: false,
             overrides: false,
