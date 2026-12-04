@@ -2,6 +2,7 @@ mod anonymous;
 mod local_classes;
 use crate::diagnostics::{CaptureKind, CaptureSites};
 mod calls;
+pub(crate) use calls::MethodIndex;
 mod clashes;
 pub(crate) use clashes::{bound_conflict, duplicate as duplicate_method};
 mod conversions;

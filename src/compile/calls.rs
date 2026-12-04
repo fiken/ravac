@@ -1,6 +1,77 @@
 mod diagnostics;
 use super::*;
 
+#[derive(Default)]
+pub(crate) struct MethodIndex {
+    owners: Vec<String>,
+    declarations: HashMap<String, Vec<(usize, usize)>>,
+}
+
+impl<'a> Context<'a, '_> {
+    fn method_index(&self, owner: &'a Class) -> Result<&'a MethodIndex> {
+        let index = &self.classes.method_indices;
+        if let Some(found) = index.get(&owner.name) {
+            return Ok(found);
+        }
+        let supers = self.classes.superclasses(&owner.name)?;
+        let interfaces = hierarchy::interfaces(owner, &supers, self.classes)?;
+        let object = if owner.name != "java/lang/Object" {
+            self.classes.find("java/lang/Object")?
+        } else {
+            None
+        };
+        let mut found = MethodIndex::default();
+        for (i, declaring) in std::iter::once(owner)
+            .chain(supers)
+            .chain(interfaces)
+            .chain(object)
+            .enumerate()
+        {
+            found.owners.push(declaring.name.clone());
+            for (j, m) in declaring.methods.iter().enumerate() {
+                if m.name != "<init>" && hierarchy::method_in_scope(m, declaring, owner) {
+                    found
+                        .declarations
+                        .entry(m.name.clone())
+                        .or_default()
+                        .push((i, j));
+                }
+            }
+        }
+        Ok(index.insert(owner.name.clone(), Box::new(found)))
+    }
+
+    pub(super) fn has_method_name(&self, owner: &'a Class, name: &str) -> Result<bool> {
+        Ok(self.method_index(owner)?.declarations.contains_key(name))
+    }
+
+    fn named_methods(&self, owner: &'a Class, name: &str) -> Result<Vec<(&'a Class, &'a Method)>> {
+        if name == "<init>" {
+            return Ok(owner
+                .methods
+                .iter()
+                .filter(|m| m.name == name)
+                .map(|m| (owner, m))
+                .collect());
+        }
+        let index = self.method_index(owner)?;
+        let Some(locations) = index.declarations.get(name) else {
+            return Ok(vec![]);
+        };
+        locations
+            .iter()
+            .map(|&(i, j)| {
+                let declaring = if i == 0 {
+                    owner
+                } else {
+                    self.classes.get(&index.owners[i])?
+                };
+                Ok((declaring, &declaring.methods[j]))
+            })
+            .collect()
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct Candidate<'a> {
     method: &'a Method,
@@ -450,105 +521,88 @@ impl<'a> Context<'a, '_> {
         arity: Option<usize>,
     ) -> Result<Vec<Candidate<'a>>> {
         let scope = super_host.unwrap_or(self.class);
-        let mut owners = vec![owner];
-        if name != "<init>" {
-            let supers = self.classes.superclasses(&owner.name)?;
-            let interfaces = hierarchy::interfaces(owner, &supers, self.classes)?;
-            owners.extend(supers);
-            owners.extend(interfaces);
-            if owner.name != "java/lang/Object"
-                && let Some(object) = self.classes.find("java/lang/Object")?
-            {
-                owners.push(object);
-            }
-        }
         let mut methods: Vec<Candidate<'a>> = vec![];
         let mut seen = HashSet::new();
-        for declaring in owners {
-            for method in declaring.methods.iter().filter(|m| m.name == name) {
-                if method.flags & 0x0040 != 0
-                    || arity.is_some_and(|n| {
-                        method.params.len() != n
-                            && !(method.flags & VARARGS != 0 && method.params.len() <= n + 1)
-                    })
+        for (declaring, method) in self.named_methods(owner, name)? {
+            if method.flags & 0x0040 != 0
+                || arity.is_some_and(|n| {
+                    method.params.len() != n
+                        && !(method.flags & VARARGS != 0 && method.params.len() <= n + 1)
+                })
+            {
+                continue;
+            }
+            let signature: Vec<_> = method.params.iter().map(|(_, t)| t.descriptor()).collect();
+            if seen.insert(signature) {
+                let (params, result) =
+                    generics::method_types(self.classes, declaring, receiver, method)?
+                        .unwrap_or_else(|| {
+                            (
+                                method.params.iter().map(|(_, t)| t.clone()).collect(),
+                                method.ret.clone(),
+                            )
+                        });
+                let mut overridden = false;
+                for prior in &methods {
+                    if prior.owner.name != declaring.name
+                        && prior.params == params
+                        && self
+                            .classes
+                            .is_subtype(&prior.owner.name, &declaring.name)?
+                    {
+                        overridden = true;
+                        break;
+                    }
+                }
+                if overridden {
+                    continue;
+                }
+                let mut candidate = Candidate {
+                    raw_receiver: false,
+                    imported: false,
+                    boxed_target: None,
+                    inference_target: None,
+                    inferred_exceptions: generics::receiver_throws(
+                        self.classes,
+                        declaring,
+                        receiver,
+                        method,
+                    )
+                    .and_then(|ts| generics::exception_names(&ts)),
+                    fixed_parameters: false,
+                    access_from: scope,
+                    owner: declaring,
+                    qualifier: owner,
+                    method,
+                    params,
+                    result,
+                };
+                if super_host.is_none()
+                    && name != "<init>"
+                    && let Some(host) = self.protected_host(declaring, method.flags, owner)?
+                {
+                    candidate.access_from = host;
+                } else if !self
+                    .classes
+                    .member_accessible(scope, declaring, method.flags)?
                 {
                     continue;
                 }
-                if !hierarchy::method_in_scope(method, declaring, owner) {
-                    continue;
+                if name != "<init>"
+                    && method.flags & STATIC == 0
+                    && declaring
+                        .signature
+                        .as_ref()
+                        .is_some_and(|s| s.starts_with('<'))
+                    && let Some(ty) = receiver
+                    && matches!(
+                        generics::as_super(self.classes, ty, &declaring.name)?,
+                        Some(Type::Object(_))
+                    )
+                {
+                    candidate.erase();
                 }
-                let signature: Vec<_> = method.params.iter().map(|(_, t)| t.descriptor()).collect();
-                if seen.insert(signature) {
-                    let (params, result) =
-                        generics::method_types(self.classes, declaring, receiver, method)?
-                            .unwrap_or_else(|| {
-                                (
-                                    method.params.iter().map(|(_, t)| t.clone()).collect(),
-                                    method.ret.clone(),
-                                )
-                            });
-                    let mut overridden = false;
-                    for prior in &methods {
-                        if prior.owner.name != declaring.name
-                            && prior.params == params
-                            && self
-                                .classes
-                                .is_subtype(&prior.owner.name, &declaring.name)?
-                        {
-                            overridden = true;
-                            break;
-                        }
-                    }
-                    if overridden {
-                        continue;
-                    }
-                    let mut candidate = Candidate {
-                        raw_receiver: false,
-                        imported: false,
-                        boxed_target: None,
-                        inference_target: None,
-                        inferred_exceptions: generics::receiver_throws(
-                            self.classes,
-                            declaring,
-                            receiver,
-                            method,
-                        )
-                        .and_then(|ts| generics::exception_names(&ts)),
-                        fixed_parameters: false,
-                        access_from: scope,
-                        owner: declaring,
-                        qualifier: owner,
-                        method,
-                        params,
-                        result,
-                    };
-                    if super_host.is_none()
-                        && name != "<init>"
-                        && let Some(host) = self.protected_host(declaring, method.flags, owner)?
-                    {
-                        candidate.access_from = host;
-                    } else if !self
-                        .classes
-                        .member_accessible(scope, declaring, method.flags)?
-                    {
-                        continue;
-                    }
-                    if name != "<init>"
-                        && method.flags & STATIC == 0
-                        && declaring
-                            .signature
-                            .as_ref()
-                            .is_some_and(|s| s.starts_with('<'))
-                        && let Some(ty) = receiver
-                        && matches!(
-                            generics::as_super(self.classes, ty, &declaring.name)?,
-                            Some(Type::Object(_))
-                        )
-                    {
-                        candidate.erase();
-                    }
-                    methods.push(candidate);
-                }
+                methods.push(candidate);
             }
         }
         Ok(methods)
@@ -859,8 +913,8 @@ impl<'a> Context<'a, '_> {
         context: CallContext,
         offset: Option<usize>,
     ) -> Result<(Vec<Type>, Vec<Code>)> {
-        let mut actual = vec![];
-        let mut code = vec![];
+        let mut actual = Vec::with_capacity(args.len());
+        let mut code = Vec::with_capacity(args.len());
         let capture = methods.iter().any(|m| {
             !m.fixed_parameters
                 && m.binary_signature

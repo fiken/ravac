@@ -418,19 +418,7 @@ impl<'a> Context<'a, '_> {
             return Ok(Some(scope));
         }
         loop {
-            let parents = self.classes.superclasses(&scope.name)?;
-            let interfaces = hierarchy::interfaces(scope, &parents, self.classes)?;
-            if std::iter::once(scope)
-                .chain(parents)
-                .chain(interfaces)
-                .chain(self.classes.find("java/lang/Object")?)
-                .any(|owner| {
-                    owner
-                        .methods
-                        .iter()
-                        .any(|m| m.name == name && hierarchy::method_in_scope(m, owner, scope))
-                })
-            {
+            if self.has_method_name(scope, name)? {
                 return Ok(Some(scope));
             }
             let Some(outer) = &scope.enclosing else { break };
