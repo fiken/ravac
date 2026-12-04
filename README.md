@@ -34,7 +34,9 @@ Bruk `-parameters` når rammeverk leser parameternavn via refleksjon.
 
 `-processor navn` velger prosessorer. Med `--processor-path katalog-eller-jar` eller `-proc:full` kan ravac også finne dem via `META-INF/services/javax.annotation.processing.Processor`. Uten egen prosessorsti brukes classpath. `-Akey=value` sender valg til prosessoren. `-s katalog` velger hvor genererte Java-kilder skrives.
 
-Ved eksplisitt annotasjonsbehandling starter ravac en JVM fra `JAVA_HOME` eller `PATH`. Prosessorene bruker JDK-ens JSR 269-implementasjon og språkmodell. Ravac kompilerer deretter de opprinnelige og genererte Java-kildene. `-proc:only` avslutter etter prosessorrundene. Ved vanlige bygg og med `-proc:none` kjører hele kompileringen i Rust.
+Ved eksplisitt annotasjonsbehandling starter ravac en JVM fra `JAVA_HOME` eller `PATH`. Prosessorene bruker JDK-ens JSR 269-implementasjon og språkmodell. Ravac kompilerer deretter de opprinnelige og genererte Java-kildene. `-proc:only` avslutter etter prosessorrundene. Vanlige bygg kjører i Rust.
+
+`-Xplugin:navn` slår opp javac-plugins med JDK-ens `ServiceLoader`. Kjøring av en funnet plugin krever en `JavacTask`, som ravac foreløpig mangler.
 
 ## Verifisering
 

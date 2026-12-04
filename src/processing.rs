@@ -7,9 +7,12 @@ use std::process::{Command, ExitCode};
 #[derive(Default)]
 pub(crate) struct Processing<'a> {
     pub options: Vec<&'a OsString>,
+    pub plugins: Vec<&'a str>,
     vm: Vec<&'a str>,
     mode: Option<&'a str>,
     requested: bool,
+    processor_path: bool,
+    processor_module_path: bool,
     print: bool,
 }
 
@@ -24,11 +27,18 @@ impl<'a> Processing<'a> {
         };
         match option {
             "-proc:none" | "-proc:only" | "-proc:full" => self.mode = Some(option),
-            "-processor" | "-processorpath" | "--processor-path" | "-s" => {
+            "-processor"
+            | "-processorpath"
+            | "--processor-path"
+            | "--processor-module-path"
+            | "-s" => {
+                self.processor_path |= matches!(option, "-processorpath" | "--processor-path");
+                self.processor_module_path |= option == "--processor-module-path";
                 self.requested |= option != "-s";
                 self.options.push(arg);
                 self.options.push(args.next().ok_or(crate::USAGE)?);
             }
+            s if s.starts_with("-Xplugin:") => self.plugins.push(&s["-Xplugin:".len()..]),
             "-Xprint" => {
                 self.print = true;
                 self.options.push(arg);
@@ -39,7 +49,11 @@ impl<'a> Processing<'a> {
             | "-Xlint:processing"
             | "-Xlint:-processing" => self.options.push(arg),
             s if s.starts_with("-A") => self.options.push(arg),
-            s if s.starts_with("--processor-path=") => {
+            s if s.starts_with("--processor-path=")
+                || s.starts_with("--processor-module-path=") =>
+            {
+                self.processor_path |= s.starts_with("--processor-path=");
+                self.processor_module_path |= s.starts_with("--processor-module-path=");
                 self.requested = true;
                 self.options.push(arg);
             }
@@ -47,6 +61,10 @@ impl<'a> Processing<'a> {
             _ => return Ok(false),
         }
         Ok(true)
+    }
+
+    pub fn conflicting_paths(&self) -> bool {
+        self.processor_path && self.processor_module_path
     }
 
     pub fn enabled(&self) -> bool {
@@ -65,6 +83,38 @@ impl<'a> Processing<'a> {
     }
 
     pub fn run(&self, inputs: &[PathBuf], dest: &Path, scratch: &Scratch) -> Result<ExitCode> {
+        let mode = if self.only() { "only" } else { "full" };
+        host_status(self.host(mode, dest, scratch)?.args(inputs))
+    }
+
+    pub fn check_plugins(
+        &self,
+        dest: &Path,
+        raw: bool,
+        lint: &mut crate::lint::Lint,
+    ) -> Result<ExitCode> {
+        let scratch = Scratch::new()?;
+        let status = host_status(
+            self.host("plugins", dest, &scratch)?
+                .arg(raw.to_string())
+                .args(&self.plugins),
+        )?;
+        if status != ExitCode::SUCCESS {
+            return Ok(status);
+        }
+        let errors =
+            fs::read_to_string(scratch.0.join("plugin-errors")).map_err(|e| e.to_string())?;
+        for error in errors.split_terminator('\0') {
+            if lint.error_count < lint.error_limit.0 {
+                eprintln!("{error}");
+            }
+            lint.error_count += 1;
+        }
+        lint.print_counts();
+        Ok(ExitCode::FAILURE)
+    }
+
+    fn host(&self, mode: &str, dest: &Path, scratch: &Scratch) -> Result<Command> {
         let java = std::env::var_os("JAVA_HOME").map_or_else(
             || PathBuf::from("java"),
             |home| PathBuf::from(home).join("bin/java"),
@@ -72,29 +122,34 @@ impl<'a> Processing<'a> {
         let host = scratch.0.join("ProcessorHost.java");
         fs::write(&host, include_str!("processing/ProcessorHost.java"))
             .map_err(|e| e.to_string())?;
-        let status = Command::new(java)
+        let mut command = Command::new(java);
+        command
             .args(&self.vm)
             .arg("--class-path")
             .arg(&scratch.0)
             .arg(host)
             .arg(&scratch.0)
-            .arg(if self.only() { "only" } else { "full" })
+            .arg(mode)
             .arg((self.options.len() + 4).to_string())
             .arg("-classpath")
             .arg(std::env::var_os("CLASSPATH").unwrap_or_else(|| ".".into()))
             .arg("-d")
             .arg(dest)
-            .args(&self.options)
-            .args(inputs)
-            .status()
-            .map_err(|e| format!("cannot launch annotation processor host: {e}"))?;
-        Ok(ExitCode::from(
-            status
-                .code()
-                .and_then(|n| u8::try_from(n).ok())
-                .unwrap_or(1),
-        ))
+            .args(&self.options);
+        Ok(command)
     }
+}
+
+fn host_status(command: &mut Command) -> Result<ExitCode> {
+    let status = command
+        .status()
+        .map_err(|e| format!("cannot launch compiler extension host: {e}"))?;
+    Ok(ExitCode::from(
+        status
+            .code()
+            .and_then(|n| u8::try_from(n).ok())
+            .unwrap_or(1),
+    ))
 }
 
 pub(crate) struct Scratch(pub PathBuf);

@@ -361,6 +361,10 @@ fn run() -> Result<ExitCode> {
             .extend(&arguments[start..arguments.len() - args.len()]);
     }
     if inputs.is_empty() {
+        if !processing.plugins.is_empty() {
+            eprintln!("error: no source files");
+            return Ok(ExitCode::from(2));
+        }
         return Err(USAGE.into());
     }
     lint.analyzers = analyzers;
@@ -386,7 +390,7 @@ fn run() -> Result<ExitCode> {
         &mut lint,
         &mut messages,
     );
-    if resolved.is_err() || !processing.only() {
+    if resolved.is_err() || !processing.only() || !processing.plugins.is_empty() {
         for message in messages {
             eprintln!("{message}");
         }
@@ -395,6 +399,7 @@ fn run() -> Result<ExitCode> {
         Ok(v) => v,
         Err(code) => return Ok(code),
     };
+    let mut invalid = false;
     if let Some(layout) = &module_options.module_source_path {
         if let Some(name) = layout.invalid_mapping() {
             if draw_diagnostics {
@@ -408,7 +413,6 @@ fn run() -> Result<ExitCode> {
             }
             return Ok(ExitCode::from(2));
         }
-        let mut invalid = false;
         for (present, key, message) in [
             (
                 source_path_pos.is_some(),
@@ -430,17 +434,25 @@ fn run() -> Result<ExitCode> {
                 invalid = true;
             }
         }
-        if dest.exists() && !dest.is_dir() {
-            if draw_diagnostics {
-                eprintln!("- compiler.err.file.not.directory: {}", dest.display());
-            } else {
-                eprintln!("error: not a directory: {}", dest.display());
-            }
-            invalid = true;
+    }
+    if explicit_dest && dest.exists() && !dest.is_dir() {
+        if draw_diagnostics {
+            eprintln!("- compiler.err.file.not.directory: {}", dest.display());
+        } else {
+            eprintln!("error: not a directory: {}", dest.display());
         }
-        if invalid {
-            return Ok(ExitCode::from(2));
+        invalid = true;
+    }
+    if processing.conflicting_paths() {
+        if draw_diagnostics {
+            eprintln!("- compiler.err.processorpath.no.processormodulepath");
+        } else {
+            eprintln!("error: illegal combination of -processorpath and --processor-module-path");
         }
+        invalid = true;
+    }
+    if invalid {
+        return Ok(ExitCode::from(2));
     }
     let concat_mode = match (versions.target, concat_mode) {
         (8, Some(compile::ConcatMode::Indy | compile::ConcatMode::IndyWithConstants)) => {
@@ -460,6 +472,16 @@ fn run() -> Result<ExitCode> {
     let mut known_paths = std::collections::HashSet::with_capacity(inputs.len());
     let is_source = |path: &Path| path.as_os_str().as_encoded_bytes().ends_with(b".java");
     inputs.retain(|path| !is_source(path) || known_paths.insert(source_identity(path)));
+    if !processing.plugins.is_empty() {
+        if let Some(file) = inputs.iter().find(|path| is_source(path) && !path.exists()) {
+            eprintln!(
+                "error: file not found: {}\nUsage: javac <options> <source files>\nuse --help for a list of possible options",
+                file.display()
+            );
+            return Ok(ExitCode::from(2));
+        }
+        return processing.check_plugins(&dest, draw_diagnostics, &mut lint);
+    }
     let error_limit = lint.error_limit;
     let Some(encoding) = encoding::Encoding::named(encoding_name) else {
         let sources: std::collections::HashSet<_> = inputs.iter().collect();

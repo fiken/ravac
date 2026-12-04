@@ -290,3 +290,76 @@ fn repeated_source_arguments_match_javac() {
         compare(&["-Xprint", "A.java", "java.lang.Void"], true);
     }
 }
+
+#[test]
+fn explicit_plugins_resolve_on_the_processor_path_even_with_processing_disabled() {
+    let w = Workspace::new("explicit-plugins");
+    fs::write(w.0.join("T.java"), "class T {}").unwrap();
+    fs::write(
+        w.0.join("Provider.java"),
+        r#"import com.sun.source.util.*;
+public class Provider implements Plugin {
+    public String getName() { return "chosen"; }
+    public void init(JavacTask task, String... args) { }
+}"#,
+    )
+    .unwrap();
+    let service = w.0.join("providers/META-INF/services");
+    fs::create_dir_all(&service).unwrap();
+    fs::write(service.join("com.sun.source.util.Plugin"), "Provider\n").unwrap();
+    success(
+        jdk("javac")
+            .current_dir(&w.0)
+            .args(["-d", "providers", "Provider.java"]),
+    );
+    for path in ["-classpath", "--processor-path"] {
+        let out = common::ravac()
+            .current_dir(&w.0)
+            .args([
+                path,
+                "providers",
+                "-proc:none",
+                "-Xplugin:chosen argument",
+                "T.java",
+            ])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1));
+        assert!(
+            String::from_utf8(out.stderr)
+                .unwrap()
+                .contains("cannot run javac plug-in chosen")
+        );
+    }
+    for options in [
+        vec![
+            "-classpath",
+            "providers",
+            "--processor-path",
+            ".",
+            "-XDrawDiagnostics",
+            "-Xplugin:chosen a",
+            "-Xplugin:chosen b",
+            "-Xplugin:chosen a",
+            "-Xmaxerrs",
+            "1",
+            "T.java",
+        ],
+        vec![
+            "-XDrawDiagnostics",
+            "--processor-path=.",
+            "--processor-module-path",
+            ".",
+            "T.java",
+        ],
+        vec!["-Xplugin:chosen", "Missing.java"],
+        vec!["-Xplugin:chosen", "-encoding", "bad", "T.java"],
+    ] {
+        let run = |mut tool: Command| tool.current_dir(&w.0).args(&options).output().unwrap();
+        let ours = run(common::ravac());
+        let javac = run(jdk("javac"));
+        assert_eq!(ours.status.code(), javac.status.code(), "{options:?}");
+        assert_eq!(ours.stderr, javac.stderr, "{options:?}");
+    }
+    assert!(!w.0.join("T.class").exists());
+}
