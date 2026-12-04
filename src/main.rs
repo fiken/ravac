@@ -78,7 +78,7 @@ fn run() -> Result<ExitCode> {
         Err(code) => return Ok(code),
     };
     let mut args = arguments.iter();
-    let mut processing = processing::Processing::new(vm);
+    let mut processing = processing::Processing::new(&vm);
     let mut encoding_name = "UTF-8";
     let mut explicit_dest = false;
     let mut dest = PathBuf::from(".");
@@ -278,18 +278,13 @@ fn run() -> Result<ExitCode> {
         } else if let Some(path) = arg.to_str().and_then(|s| s.strip_prefix("--class-path=")) {
             class_path_pos.get_or_insert(start);
             paths = env::split_paths(path).collect();
-        } else if let Some((option, value)) = arg.to_str().and_then(|s| {
-            let (key, value) = s.split_once('=').map_or((s, None), |(k, v)| (k, Some(v)));
-            matches!(key, "--add-modules" | "--add-exports").then_some((key, value))
-        }) {
-            let value = match value {
-                Some(v) => v.to_owned(),
-                None => args.next().ok_or(USAGE)?.to_str().ok_or(USAGE)?.to_owned(),
+        } else if arg == "--inherit-runtime-environment" {
+            let options = match arguments::runtime_module_options(&vm) {
+                Ok(options) => options,
+                Err(code) => return Ok(code),
             };
-            if option == "--add-modules" {
-                module_options.roots.push(value);
-            } else {
-                module_options.exports.push(value);
+            for (key, value) in options {
+                module_options.set_graph_option(&key, &value)?;
             }
         } else if let Some((option, inline)) = arg.to_str().and_then(|s| {
             let (k, v) = s.split_once('=').map_or((s, None), |(k, v)| (k, Some(v)));
@@ -320,24 +315,36 @@ fn run() -> Result<ExitCode> {
             analyzers.set(kinds);
         } else if arg == "-Xdiags:compact" || arg == "-Xdiags:verbose" {
             lint.compact_diagnostics = Some(arg == "-Xdiags:compact");
-        } else if arg == "--patch-module" {
-            module_options
-                .patches
-                .push(args.next().ok_or(USAGE)?.to_str().ok_or(USAGE)?.to_owned());
-        } else if let Some(patch) = arg.to_str().and_then(|s| s.strip_prefix("--patch-module=")) {
-            module_options.patches.push(patch.to_owned());
         } else if arg == "-XDforcePreview" {
             lint.force_preview = true;
         } else if let Some((option, inline)) = arg.to_str().and_then(|s| {
             let (k, v) = s.split_once('=').map_or((s, None), |(k, v)| (k, Some(v)));
-            (matches!(k, "--module-path" | "--module-version" | "--add-reads")
-                || v.is_none() && k == "-p")
+            (matches!(
+                k,
+                "--module-path"
+                    | "--module-version"
+                    | "--add-reads"
+                    | "--add-modules"
+                    | "--add-exports"
+                    | "--patch-module"
+            ) || v.is_none() && k == "-p")
                 .then_some((k, v))
         }) {
             let value = match inline {
                 Some(v) => v,
                 None => args.next().ok_or(USAGE)?.to_str().ok_or(USAGE)?,
             };
+            if option == "--add-modules" && value.trim_matches(',').is_empty() {
+                let message = if value.is_empty() {
+                    "no value for --add-modules option".to_owned()
+                } else {
+                    format!("bad value for --add-modules option: '{value}'")
+                };
+                diagnosticln!(
+                    "error: {message}\nUsage: javac <options> <source files>\nuse --help for a list of possible options"
+                );
+                return Ok(ExitCode::from(2));
+            }
             match option {
                 "--module-version" => {
                     if !module::valid_version(value) {
@@ -346,8 +353,7 @@ fn run() -> Result<ExitCode> {
                     }
                     module_version = Some(value.to_owned());
                 }
-                "--add-reads" => module_options.reads.push(value.to_owned()),
-                _ => module_options.module_path = env::split_paths(value).collect(),
+                _ => module_options.set_graph_option(option, value)?,
             }
         } else if arg.to_str().is_some_and(|s| {
             s == "-Xdoclint" || s.starts_with("-Xdoclint:") || s.starts_with("-Xdoclint/package:")
@@ -425,6 +431,22 @@ fn run() -> Result<ExitCode> {
         Ok(v) => v,
         Err(code) => return Ok(code),
     };
+    let mut invalid_roots = false;
+    for root in module_options.roots.iter().flat_map(|s| s.split(',')) {
+        if !matches!(root, "" | "ALL-SYSTEM" | "ALL-MODULE-PATH")
+            && !syntax::valid_qualified_name(root)
+        {
+            if draw_diagnostics {
+                diagnosticln!("- compiler.err.bad.name.for.option: --add-modules, {root}");
+            } else {
+                diagnosticln!("error: bad name in value for --add-modules option: '{root}'");
+            }
+            invalid_roots = true;
+        }
+    }
+    if invalid_roots {
+        return Ok(ExitCode::from(2));
+    }
     let mut invalid = false;
     if let Some(layout) = &module_options.module_source_path {
         if let Some(name) = layout.invalid_mapping() {

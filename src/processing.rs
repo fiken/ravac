@@ -8,7 +8,7 @@ use std::process::{Command, ExitCode};
 pub(crate) struct Processing<'a> {
     pub options: Vec<&'a OsString>,
     pub plugins: Vec<&'a str>,
-    vm: Vec<OsString>,
+    vm: &'a [OsString],
     mode: Option<&'a str>,
     requested: bool,
     processor_path: bool,
@@ -17,7 +17,7 @@ pub(crate) struct Processing<'a> {
 }
 
 impl<'a> Processing<'a> {
-    pub fn new(vm: Vec<OsString>) -> Self {
+    pub fn new(vm: &'a [OsString]) -> Self {
         Self {
             vm,
             ..Self::default()
@@ -148,7 +148,7 @@ impl<'a> Processing<'a> {
         }
         let mut command = Command::new(java);
         command
-            .args(&self.vm)
+            .args(self.vm)
             .arg("--class-path")
             .arg(&scratch.0)
             .arg("ProcessorHost")
