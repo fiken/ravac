@@ -2214,8 +2214,15 @@ impl<'a, 'p> Context<'a, 'p> {
                 "compiler.err.cant.resolve.location: {key}, (compiler.misc.location.1: kindname.variable, {var}, {printed})"
             );
         }
+        if actual.is_some_and(|ty| ty.intersection_bounds().is_some()) {
+            return if raw {
+                format!("compiler.err.cant.resolve: {key}")
+            } else {
+                crate::diagnostics::missing_symbol("variable", name, None)
+            };
+        }
         let ty = match actual {
-            Some(ty) => printer.print(ty),
+            Some(ty) => printer.print(ty.member_lookup_bound()),
             None if raw => location_name(self.classes, owner, receiver.is_some()),
             None => crate::diagnostics::TypePrinter::new(self.classes)
                 .qualified(false)
@@ -2476,11 +2483,15 @@ impl<'a, 'p> Context<'a, 'p> {
                         self.code.op(0x57, -1);
                         return Ok(Member::Missing);
                     }
-                    if matches!(ty, Type::Array(_)) && name == "length" {
-                        return Ok(Member::ArrayLength);
-                    }
                     let ty = generics::capture_receiver(self.classes, ty, base);
-                    let owner = self.object(ty.clone())?;
+                    let owner = if matches!(ty.member_lookup_bound(), Type::Array(_)) {
+                        if name == "length" {
+                            return Ok(Member::ArrayLength);
+                        }
+                        self.classes.get("java/lang/Object")?
+                    } else {
+                        self.object(ty.clone())?
+                    };
                     receiver_type = Some(ty);
                     (owner, false, true)
                 }
@@ -2715,23 +2726,25 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         Ok(result)
     }
-    /// Klassen som deklarerer feltet `name`, når det velges gjennom en type som ikke er
-    /// tilgjengelig herfra (javacs `AccessError` med utilgjengelig `site`).
-    fn inaccessible_site(&self, site: &Type, name: &str) -> Result<Option<String>> {
-        let mut leaf = site;
+    fn inaccessible_receiver_class(&self, site: &Type) -> Result<Option<&'a Class>> {
+        let mut leaf = site.member_lookup_bound();
         while let Type::Array(component) = leaf {
-            leaf = component;
+            leaf = component.member_lookup_bound();
         }
-        let Some(class) = leaf.class_name() else {
+        let Some(name) = leaf.class_name() else {
             return Ok(None);
         };
-        let Some(class) = self.classes.find(&class)? else {
+        let Some(class) = self.classes.find(&name)? else {
             return Ok(None);
         };
-        if self.type_accessible(class)? {
+        Ok((!self.type_accessible(class)?).then_some(class))
+    }
+    /// Klassen som deklarerer feltet valgt gjennom en utilgjengelig mottakertype.
+    fn inaccessible_site(&self, site: &Type, name: &str) -> Result<Option<String>> {
+        let Some(class) = self.inaccessible_receiver_class(site)? else {
             return Ok(None);
-        }
-        if matches!(site, Type::Array(_)) {
+        };
+        if matches!(site.member_lookup_bound(), Type::Array(_)) {
             return Ok((name == "length").then(|| "Array".into()));
         }
         Ok(match self.classes.search_field(class, name)? {
@@ -3101,6 +3114,7 @@ impl<'a, 'p> Context<'a, 'p> {
             _ => None,
         };
         let super_call = super_target.is_some();
+        let mut inaccessible_array = false;
         let mut receiver_type = None;
         let mut imported = None;
         let (owner, has_instance) = match receiver {
@@ -3157,8 +3171,20 @@ impl<'a, 'p> Context<'a, 'p> {
                         return Ok(self.failed_call_value(context, &Type::Null, Some(site), None));
                     }
                     let ty = generics::capture_receiver(self.classes, ty, expr);
-                    let owner = if matches!(ty, Type::Array(_)) {
+                    let owner = if matches!(ty.member_lookup_bound(), Type::Array(_)) {
+                        inaccessible_array = self.inaccessible_receiver_class(&ty)?.is_some();
                         if name == "clone" && args.is_empty() {
+                            if inaccessible_array && let Some(site) = site {
+                                self.case_error(site.selector, BodyError::Invocation(
+                                    "compiler.err.not.def.access.class.intf.cant.access: clone(), Array".into()
+                                ))?;
+                                return Ok(self.failed_call_value(
+                                    context,
+                                    &Type::Null,
+                                    Some(site),
+                                    Some(true),
+                                ));
+                            }
                             if let Some(types) = types {
                                 for arg in &types.args {
                                     check_type(arg, self.classes)?;
@@ -3170,8 +3196,7 @@ impl<'a, 'p> Context<'a, 'p> {
                                     self.classes,
                                 )?;
                             }
-                            self.code.clone_array(&ty, self.pool);
-                            return Ok(ty);
+                            return Ok(self.code.clone_array(ty, self.pool));
                         }
                         self.classes.get("java/lang/Object")?
                     } else {
@@ -3182,7 +3207,8 @@ impl<'a, 'p> Context<'a, 'p> {
                 }
             },
         };
-        let inaccessible = receiver.is_some() && !super_call && !self.type_accessible(owner)?;
+        let inaccessible = inaccessible_array
+            || receiver.is_some() && !super_call && !self.type_accessible(owner)?;
         if inaccessible && has_instance != Some(true) {
             return Err(format!("inaccessible receiver type '{}'", owner.name));
         }

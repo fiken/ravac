@@ -711,14 +711,19 @@ impl Code {
         self.bytes.push(count);
         Ok(())
     }
-    pub fn clone_array(&mut self, ty: &Type, pool: &mut Pool) {
+    pub fn clone_array(&mut self, ty: Type, pool: &mut Pool) -> Type {
         let descriptor = ty.descriptor();
         self.indexed(
             0xb6,
             pool.method(&descriptor, "clone", "()Ljava/lang/Object;"),
             0,
         );
-        self.indexed(0xc0, pool.class(&descriptor), 0);
+        if matches!(ty, Type::Array(_)) {
+            self.indexed(0xc0, pool.class(&descriptor), 0);
+            ty
+        } else {
+            Type::Object("java/lang/Object".into())
+        }
     }
     pub fn new_array(&mut self, descriptor: &str, pool: &mut Pool) -> Result<()> {
         let element = descriptor

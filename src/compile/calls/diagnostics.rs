@@ -7,8 +7,7 @@ struct Argument<'e> {
     display: Option<String>,
 }
 
-fn argument_types(classes: &Classes<'_>, arguments: &[Argument]) -> String {
-    let mut printer = TypePrinter::new(classes);
+fn argument_types<'a>(printer: &mut TypePrinter<'a>, arguments: &'a [Argument]) -> String {
     arguments
         .iter()
         .map(|arg| {
@@ -463,33 +462,40 @@ impl<'a> Context<'a, '_> {
                 self.class.declaration_type()
             }
         });
+        let (location_type, variable) = match receiver {
+            Some(Expr::This(_) | Expr::Super(_) | Expr::EnclosingThis(..)) => (None, None),
+            Some(
+                expr
+                @ (Expr::Name(var, _) | Expr::Field(_, var, _) | Expr::LocalQualifier(var, ..)),
+            ) if self.class_qualifier(expr)?.is_none() => (Some(&ty), Some(var)),
+            _ if intersection => (None, None),
+            _ => (Some(ty.member_lookup_bound()), None),
+        };
+        let explicit = types.map_or(&[][..], |t| &t.args);
         let _names = crate::diagnostics::names::NameScope::enter(self.classes, |names| {
-            names.add(self.classes, &ty);
-            for arg in actual.iter().filter_map(|arg| arg.ty.as_ref()) {
-                names.add(self.classes, arg);
-            }
-            if let Some(types) = types {
-                for arg in &types.args {
-                    names.add(self.classes, arg);
-                }
+            for ty in explicit
+                .iter()
+                .chain(actual.iter().filter_map(|a| a.ty.as_ref()))
+                .chain(location_type)
+            {
+                names.add(self.classes, ty);
             }
         });
-        let actual = argument_types(self.classes, &actual);
-        let params = types.map_or_else(String::new, |t| print_types(self.classes, &t.args));
-        let printed = TypePrinter::new(self.classes).print(&ty);
-        let location =
-            match receiver {
-                Some(Expr::This(_) | Expr::Super(_) | Expr::EnclosingThis(..)) => None,
-                Some(
-                    Expr::Name(var, _) | Expr::Field(_, var, _) | Expr::LocalQualifier(var, ..),
-                ) if self.class_qualifier(receiver.unwrap())?.is_none() => Some(format!(
-                    "(compiler.misc.location.1: kindname.variable, {var}, {printed})"
-                )),
-                _ => Some(format!(
+        let mut printer = TypePrinter::new(self.classes);
+        let params = printer.print_types(explicit);
+        let actual = argument_types(&mut printer, &actual);
+        let location = location_type.map(|ty| {
+            let printed = printer.print(ty);
+            match variable {
+                Some(var) => {
+                    format!("(compiler.misc.location.1: kindname.variable, {var}, {printed})")
+                }
+                None => format!(
                     "(compiler.misc.location: kindname.{}, {printed}, null)",
                     owner.diagnostic_kind()
-                )),
-            };
+                ),
+            }
+        });
         let suffix = if params.is_empty() { "" } else { ".params" };
         let key = if location.is_some() {
             "cant.resolve.location.args"
@@ -730,7 +736,7 @@ impl<'a> Context<'a, '_> {
         let actual = match shown {
             Some(shown) => shown.to_string(),
             None if arguments.is_empty() => "compiler.misc.no.args".into(),
-            None => argument_types(self.classes, arguments),
+            None => argument_types(&mut TypePrinter::new(self.classes), arguments),
         };
         let mut details = Vec::new();
         let types: Option<Vec<Type>> = arguments.iter().map(|a| a.ty.clone()).collect();

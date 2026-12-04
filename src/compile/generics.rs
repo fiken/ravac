@@ -56,13 +56,16 @@ pub(super) fn capture_conversion(classes: &Classes<'_>, actual: Type, expr: &Exp
 
 pub(super) fn capture_receiver(classes: &Classes<'_>, mut receiver: Type, expr: &Expr) -> Type {
     let mut base = &mut receiver;
-    while let Type::Variable(_, bound) = base {
-        match &**bound {
-            Type::Variable(..) | Type::Member(..) => {}
-            Type::Parameterized(_, args) if has_wildcard(args) => {}
-            _ => return receiver,
+    loop {
+        match base {
+            Type::Variable(_, bound) => match &**bound {
+                Type::Variable(..) | Type::Capture(_) | Type::Member(..) => base = bound,
+                Type::Parameterized(_, args) if has_wildcard(args) => base = bound,
+                _ => return receiver,
+            },
+            Type::Capture(c) => base = &mut c.upper,
+            _ => break,
         }
-        base = bound;
     }
     capture_arguments(classes, base, std::ptr::from_ref(expr) as usize, None);
     receiver
