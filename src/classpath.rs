@@ -21,7 +21,7 @@ use elsa::FrozenMap;
 use crate::annotation::{Definition, Element, ElementDefault, Retention};
 use crate::syntax::{
     Class, Declaration, Field, INTERFACE, Imports, Literal, Lookup, Method, PRIVATE, PROTECTED,
-    PUBLIC, Result, STATIC, Type,
+    PUBLIC, PackageLookup, Result, STATIC, Type,
 };
 
 pub(crate) fn check_search_path(
@@ -809,6 +809,19 @@ impl<'a> Classes<'a> {
         Ok(())
     }
 
+    /// javac kan laste en medlemstype direkte fra klassefil ved oppslag på enkelt navn.
+    pub fn package_type_flags(&self, name: &str, mode: PackageLookup) -> Result<Option<u16>> {
+        Ok(self
+            .find(name)?
+            .filter(|class| {
+                class.enclosing.is_none()
+                    || mode == PackageLookup::Simple
+                        && !self.headers.contains_key(name)
+                        && self.source_class(name).is_none()
+            })
+            .map(|class| class.flags))
+    }
+
     pub fn resolve_type(&self, imports: &Imports, package: &str, name: &str) -> Result<String> {
         self.resolve_type_with(imports, package, name, &|p| self.check_package(p))
     }
@@ -827,7 +840,7 @@ impl<'a> Classes<'a> {
                 print_type: &|t| crate::diagnostics::TypePrinter::new(self).print(t),
                 parameters: &|n| self.class_parameters(n),
                 check_package,
-                import_root: &|n| Ok(self.find(n)?.is_some_and(|c| c.enclosing.is_none())),
+                package_type: &|n, mode| self.package_type_flags(n, mode),
                 flags: &|n| Ok(self.find(n)?.map(|c| c.flags)),
                 member: &|o, n| self.member_type(o, n),
                 project: &|ty, owner| crate::compile::as_super(self, ty, owner),

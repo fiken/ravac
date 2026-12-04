@@ -27,6 +27,16 @@ pub enum Check {
     },
 }
 
+pub(super) fn access_through_message(classes: &Classes, c: &str, owner: &str, raw: bool) -> String {
+    let name = classes.qualified_name(c);
+    let owner = classes.qualified_name(owner);
+    if raw {
+        format!("compiler.err.not.def.access.class.intf.cant.access: {name}, {owner}")
+    } else {
+        format!("{name} is inaccessible through {owner}")
+    }
+}
+
 /// javacs `report.access` eller `not.def.public.cant.access` for en utilgjengelig klasse.
 pub(crate) fn access_message(classes: &Classes, binary: &str, raw: bool) -> Result<String> {
     let class = classes.get(binary)?;
@@ -158,7 +168,10 @@ impl Parser<'_> {
             let mut root = None;
             for end in std::iter::once(path.len()).chain(path.rmatch_indices('/').map(|p| p.0)) {
                 let candidate = &path[..end];
-                if candidate.contains('/') && (self.lookup.import_root)(candidate)? {
+                if candidate.contains('/')
+                    && (self.lookup.package_type)(candidate, super::PackageLookup::Qualified)?
+                        .is_some()
+                {
                     root = Some(candidate);
                     break;
                 }
@@ -170,7 +183,7 @@ impl Parser<'_> {
                         Some(rest) => Imports::member_path(
                             r.into(),
                             rest,
-                            self.lookup,
+                            self.lookup.member,
                             Some(&mut qualifiers),
                         )?,
                         None => Some(r.into()),
@@ -386,17 +399,7 @@ pub fn check(
                     }
                 }
                 Check::Access(c) => access_message(classes, c, raw)?,
-                Check::AccessThrough(c, owner) => {
-                    let name = classes.qualified_name(c);
-                    let owner = classes.qualified_name(owner);
-                    if raw {
-                        format!(
-                            "compiler.err.not.def.access.class.intf.cant.access: {name}, {owner}"
-                        )
-                    } else {
-                        format!("{name} is inaccessible through {owner}")
-                    }
-                }
+                Check::AccessThrough(c, owner) => access_through_message(classes, c, owner, raw),
                 Check::Conflict(c, is_static) => {
                     let name = classes.qualified_name(c);
                     let kind = if *is_static { "static." } else { "" };

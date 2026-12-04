@@ -522,6 +522,13 @@ pub fn compile(
     mut diagnostics: Option<&mut Vec<BodyDiagnostic>>,
 ) -> Result<Option<ClassOutput>> {
     if classes.recover_missing {
+        if class
+            .hierarchy_sites
+            .as_ref()
+            .is_some_and(|s| s.unresolved_supertype)
+        {
+            return Ok(None);
+        }
         for parent in class.parent.iter().chain(&class.interfaces) {
             if classes.find(parent)?.is_none() {
                 return Ok(None);
