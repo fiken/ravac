@@ -390,6 +390,7 @@ pub const ABSTRACT: u16 = 0x0400;
 pub const STRICTFP: u16 = 0x0800;
 pub const SYNTHETIC: u16 = 0x1000;
 const VOLATILE: u16 = 0x0040;
+pub(crate) const BRIDGE: u16 = 0x0040;
 const SYNCHRONIZED: u16 = 0x0020;
 pub const TRANSIENT: u16 = 0x0080;
 pub const VARARGS: u16 = 0x0080;

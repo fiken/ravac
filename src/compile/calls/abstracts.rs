@@ -115,6 +115,7 @@ impl<'a> Candidate<'a> {
 
     pub(super) fn same_abstract_signature(&self, other: &Self) -> bool {
         self.flags & other.flags & ABSTRACT != 0
+            && (self.flags ^ other.flags) & BRIDGE == 0
             && !self.generic()
             && !other.generic()
             && self.params == other.params

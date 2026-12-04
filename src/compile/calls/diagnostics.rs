@@ -445,7 +445,9 @@ impl<'a> Context<'a, '_> {
                 .chain(interfaces)
                 .any(|c| {
                     c.methods.iter().any(|m| {
-                        m.name == name && (!intersection || hierarchy::inheritable_method(m, c))
+                        m.name == name
+                            && lookup_method(c, m)
+                            && (!intersection || hierarchy::inheritable_method(m, c))
                     })
                 })
         {

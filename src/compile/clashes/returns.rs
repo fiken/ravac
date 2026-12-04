@@ -281,7 +281,9 @@ impl Inheritance<'_> {
                 continue;
             }
             for (j, b) in group.iter().enumerate() {
-                if a.owner.name == b.owner.name
+                let same_owner = a.owner.name == b.owner.name;
+                if i == j
+                    || same_owner && a.owner.hierarchy_sites.is_some()
                     || b.owner.flags & INTERFACE == 0
                     || b.method.flags & (PRIVATE | STATIC) != 0
                     || b.method.flags & ABSTRACT == 0 && j < i
@@ -295,7 +297,7 @@ impl Inheritance<'_> {
                     continue;
                 };
                 if !(l.subsignature(r) || r.subsignature(l))
-                    || self.shares_branch(a.owner, b.owner)
+                    || !same_owner && self.shares_branch(a.owner, b.owner)
                     || self.shadowed(a, group, false)
                     || self.shadowed(b, group, false)
                 {

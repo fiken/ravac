@@ -1114,40 +1114,16 @@ impl<'a> Context<'a, '_> {
                 n if n == applicable.len() => StaticKind::Static,
                 _ => StaticKind::Both,
             };
-            let mut best = None;
-            for (method, types) in &applicable {
-                let mut specific = true;
-                for (candidate, other) in &applicable {
-                    if types.len() != other.len()
-                        || !self.at_least_as_specific(
-                            method,
-                            types,
-                            candidate,
-                            other,
-                            Some(receiver),
-                            expand,
-                        )?
-                    {
-                        specific = false;
-                        break;
-                    }
+            let maximal = calls::maximally_specific(&applicable, |a, b| {
+                self.at_least_as_specific(a.0, &a.1, b.0, &b.1, Some(receiver), expand)
+            })?;
+            let maximal = self.override_equivalent_choice(&applicable, maximal)?;
+            let first = applicable[maximal[0]].0.clone();
+            return Ok(match maximal.as_slice() {
+                [_, second, ..] => {
+                    ReferenceSearch::Ambiguous((first, applicable[*second].0.clone()), kind)
                 }
-                if specific && let Some(previous) = best.replace(*method) {
-                    return Ok(ReferenceSearch::Ambiguous(
-                        ((*previous).clone(), (*method).clone()),
-                        kind,
-                    ));
-                }
-            }
-            return Ok(match best {
-                Some(method) => ReferenceSearch::Found(method.clone(), expand, kind),
-                None => ReferenceSearch::Ambiguous(
-                    (
-                        applicable[0].0.clone(),
-                        applicable[applicable.len() - 1].0.clone(),
-                    ),
-                    kind,
-                ),
+                _ => ReferenceSearch::Found(first, expand, kind),
             });
         }
         if let Some(method) = hidden {
