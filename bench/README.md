@@ -63,7 +63,11 @@ Adapteren sender jtregs kildefiler, søkestier og kompilatorflagg til ravac. Den
 
 Resultatmappen inneholder `report/html/report.html`, `report/text/summary.txt`, en `.jtr` per test i `work/`, adapterens kallogg `calls.jsonl` og `summary.json`. Feltet `with_ravac_call` teller tester med minst ett registrert ravac-kall per utfall. Jtreg returnerer en feilkode når testsuiten har avvik. Bruk `--run-ignored` for å kjøre tester merket `@ignore`.
 
-Med ravac `d60375d` bestod 2 763 av 3 756 tester fra OpenJDK 21 GA. 855 fikk `Failed` og 138 fikk `Error`. Alle de 2 750 som bestod forrige gang, bestod igjen. Av 3 732 tester med et registrert ravac-kall bestod 2 748. Av de ni testene merket `@ignore` bestod én i en separat kjøring. [Maskinlesbart resultat](openjdk-21-javac.json)
+Med ravac `c7e0074` bestod 2 774 av 3 756 tester fra OpenJDK 21 GA. 844 fikk `Failed` og 138 fikk `Error`. Alle de 2 763 som bestod forrige gang, bestod igjen. Av 3 732 tester med et registrert ravac-kall bestod 2 759. De ni testene merket `@ignore` inngår i `Error`. Kjørt separat bestod én. [Maskinlesbart resultat](openjdk-21-javac.json)
+
+11 flere tester bestod, blant dem `T8312163`, `patterns/Domination` og `patterns/NestedDeconstructionPattern`. Ravac sjekker om en tidligere gren dekker et senere record-mønster, og om grenene til sammen dekker alle kombinasjoner av komponenttypene. I 56 sammenligninger med javac 21 samsvarte avslutningskode og rådiagnostikk. `patterns/Reifiable` feiler fortsatt når et typeargument bryter en generisk grense.
+
+Med ravac `d60375d` bestod 2 763 av 3 756 tester fra OpenJDK 21 GA. 855 fikk `Failed` og 138 fikk `Error`. Alle de 2 750 som bestod forrige gang, bestod igjen. Av 3 732 tester med et registrert ravac-kall bestod 2 748. Av de ni testene merket `@ignore` bestod én i en separat kjøring.
 
 13 flere tester bestod, blant dem `patterns/Unnamed` og `unnamedclass/NestedEnum`. Med `--enable-preview --release 21` merker ravac klassefilene fra kildefiler som bruker navnløse klasser eller variabler med versjon 65.65535. Ordinære kildefiler får 65.0 i samme kompilering. Ravac kontrollerer også preview-klassefiler på classpath. Tre lambdatester som tidligere feilet, bestod med den nye parameterparsingen. I 70 separate sammenligninger med javac 21 samsvarte alle avslutningskodene. 63 hadde også identisk rådiagnostikk. For `instanceof String _` ga javac to preview-varsler på samme posisjon. For `case C(_)` plasserte javac varselet på den påfølgende parentesen.
 
