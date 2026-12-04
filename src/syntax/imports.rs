@@ -56,6 +56,15 @@ pub(crate) fn access_message(classes: &Classes, binary: &str, raw: bool) -> Resu
     })
 }
 
+impl Imports {
+    pub(crate) fn named_type_import(&self, simple: &str, binary: &str) -> bool {
+        self.file
+            .singles
+            .get(simple)
+            .is_some_and(|s| !s.is_static && s.binary == binary)
+    }
+}
+
 impl Parser<'_> {
     fn single_import(
         &mut self,

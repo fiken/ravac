@@ -216,3 +216,39 @@ fn filename_errors_precede_inheritance_and_body_diagnostics() {
         compare_diagnostics(&format!("filename-{name}"), &[("File.java", source)], &[]);
     }
 }
+
+#[test]
+fn member_supertypes_complete_their_qualifier() {
+    let base = "package p; class A implements B { public interface I {} }";
+    for (import, ty) in [
+        ("", "A.I"),
+        ("import p.A.I;", "I"),
+        ("import p.A.*;", "I"),
+        ("import static p.A.I;", "I"),
+    ] {
+        let source = format!("package p; {import} interface B extends {ty} {{}}");
+        let sources = [("p/B.java", source.as_str()), ("p/A.java", base)];
+        assert!(
+            compare_diagnostics("member-supertype-cycle", &sources, &[])
+                .contains("compiler.err.cyclic.inheritance")
+        );
+        let valid = [
+            sources[0],
+            ("p/A.java", "package p; class A { public interface I {} }"),
+        ];
+        assert!(compare_diagnostics("member-supertype-ok", &valid, &[]).is_empty());
+    }
+}
+
+#[test]
+fn intersecting_member_supertype_cycles_report_one_error() {
+    let text = compare_diagnostics(
+        "member-supertype-intersecting-cycles",
+        &[(
+            "A.java",
+            "interface A extends B.I, C.I {} interface B extends A { interface I {} } interface C extends A { interface I {} }",
+        )],
+        &[],
+    );
+    assert!(text.contains("compiler.err.cyclic.inheritance: B"));
+}
