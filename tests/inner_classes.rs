@@ -27,6 +27,50 @@ fn compare_classes(name: &str, source: &str, classes: &[&str], flags: &[&str]) {
     }
 }
 
+#[test]
+fn member_type_modifiers_follow_the_enclosing_declaration() {
+    common::compare_diagnostics(
+        "interface-member-type-modifiers",
+        &[(
+            "X.java",
+            r#"interface X {
+            protected class A {} private interface B {} protected enum C { ONE }
+            private record D() {} private @interface E {}
+            public private protected class F {}
+            native private class G {} abstract private record H() {}
+            private final interface I {} default protected class J {}
+        }
+        interface Clash { public private void bad(); private class Clash {} }
+        class Outer {
+            protected private class A {}
+            private interface B { protected class C {} }
+            protected record R() {}
+            void f() { interface Local { private class A {} private @interface B {} } }
+        }"#,
+        )],
+        &[],
+    );
+    compare_classes(
+        "valid-interface-member-types",
+        r#"package demo;
+        public class Main {
+            interface I {
+                class C {} public static interface N {}
+                enum E { ONE } @interface A {} record R() {}
+            }
+            static class Ordinary { private class C {} protected interface N {} }
+            public static void main(String[] args) {
+                System.out.println(I.C.class.getModifiers() + ":" + I.N.class.getModifiers()
+                    + ":" + I.E.class.getModifiers() + ":" + I.A.class.getModifiers()
+                    + ":" + I.R.class.getModifiers() + ":" + Ordinary.C.class.getModifiers()
+                    + ":" + Ordinary.N.class.getModifiers());
+            }
+        }"#,
+        &[],
+        &[],
+    );
+}
+
 const CAPTURES: &str = r#"
 package demo;
 

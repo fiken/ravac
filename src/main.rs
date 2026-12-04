@@ -1056,15 +1056,19 @@ fn compile_sources(
         }
         semantic_errors = checked.len();
     }
-    if semantic_errors == diagnostics.len() && !enter_errors.is_empty() {
+    let type_enter_count = if semantic_errors == diagnostics.len() && !enter_errors.is_empty() {
         reported_positions.extend(
             enter_errors
                 .iter()
                 .map(|(file, offset, _)| (*file, *offset)),
         );
         semantic_errors += enter_errors.len();
+        let count = enter_errors.len();
         diagnostics.splice(0..0, enter_errors);
-    }
+        count
+    } else {
+        0
+    };
     // javac attribuerer etter feil som ikke er syntaksfeil, men hopper over flytanalysen.
     recoverable |= semantic_errors > 0
         && semantic_errors == diagnostics.len()
@@ -1142,6 +1146,7 @@ fn compile_sources(
         if let Some((other, local)) = class_names::enclosing_conflict(class, &classes)
             && let Some(site) = &class.hierarchy_sites
         {
+            reported_positions.insert((file, site.declaration));
             let entry = located(
                 file,
                 site.declaration,
@@ -1157,8 +1162,35 @@ fn compile_sources(
             }
         }
     }
-    if !name_errors.is_empty() {
+    // Javac fullfører medlemmer når Enter lager diagnosen for en navnekollisjon.
+    let first_name_error = name_errors.iter().map(|(file, pos, _)| (*file, *pos)).min();
+    let mut type_errors = Vec::new();
+    for (file, checks) in source_checks.iter_mut().enumerate() {
+        for (offset, issue, local_owner) in checks.member_type_errors.drain(..) {
+            if !reported_positions.insert((file, offset)) {
+                continue;
+            }
+            let entry = located(file, offset, issue.message(draw_diagnostics));
+            if let Some(owner) = local_owner {
+                let host = classes.nest_host(classes.get(&owner)?)?;
+                member_errors
+                    .entry(host.name.clone())
+                    .or_default()
+                    .push(entry);
+            } else if first_name_error.is_some_and(|first| first < (file, offset)) {
+                name_errors.push(entry);
+            } else {
+                type_errors.push(entry);
+            }
+        }
+    }
+    if !type_errors.is_empty() || !name_errors.is_empty() {
         recoverable |= diagnostics.is_empty() && binary.stop.attributes_after_error();
+        if !type_errors.is_empty() {
+            let end = type_enter_count + type_errors.len();
+            diagnostics.splice(type_enter_count..type_enter_count, type_errors);
+            diagnostics[..end].sort_by_key(|(file, offset, _)| (*file, *offset));
+        }
         name_errors.sort_by_key(|(file, offset, _)| (*file, *offset));
         diagnostics.append(&mut name_errors);
     }

@@ -521,7 +521,7 @@ impl DeclarationError {
             (Self::ReferenceTypeRequired(ty), false) => {
                 format!("reference type required, found {ty}")
             }
-            (Self::ConflictingModifiers(a, b), false) => format!("{a} and {b} cannot be combined"),
+            (Self::ConflictingModifiers(a, b), false) => format!("illegal combination of modifiers: {a} and {b}"),
             (Self::NativeBody, true) => "compiler.err.native.meth.cant.have.body".into(),
             (Self::NativeBody, false) => "native methods cannot have a body".into(),
             (Self::StaticReceiver, true) => {
@@ -552,7 +552,7 @@ impl DeclarationError {
                 "annotations not allowed on record patterns".into()
             }
             (Self::LocalAnnotation, true) => "compiler.err.annotation.decl.not.allowed.here".into(),
-            (Self::LocalAnnotation, false) => "annotation type declaration not allowed here".into(),
+            (Self::LocalAnnotation, false) => "annotation interface declaration not allowed here".into(),
             (Self::LocalEnum, true) => "compiler.err.local.enum".into(),
             (Self::LocalEnum, false) => "enum types must not be local".into(),
             (Self::LocalInterface, true) => "compiler.err.intf.not.allowed.here".into(),

@@ -1867,6 +1867,7 @@ pub struct SourceChecks {
     pub unnamed_variables: Vec<usize>,
     pub imports: Vec<(usize, imports::Check)>,
     pub inner_statics: Vec<InnerStaticSite>,
+    pub member_type_errors: Vec<(usize, DeclarationError, Option<String>)>,
     pub enter_issues: Vec<missing::EnterIssue>,
     pub name_parens: std::collections::BTreeMap<usize, unicode::NameParens>,
     /// javacs posisjon for hvert argument i metodekall, etter posisjonen til `(`.
@@ -3621,13 +3622,8 @@ impl<'a> Parser<'a> {
             if self.annotation_declaration()
                 || matches!(self.peek(), "class" | "interface" | "record" | "enum")
             {
-                if (flags & (PUBLIC | PROTECTED | PRIVATE)).count_ones() > 1 {
-                    return Err("conflicting member modifiers".into());
-                }
-                if flags & (NATIVE | TRANSIENT | VOLATILE | 0x20) != 0 {
-                    return Err("invalid nested type modifier".into());
-                }
                 let annotation = self.annotation_declaration();
+                let (offset, keyword) = self.words[self.pos + usize::from(annotation)];
                 if legacy_inner || annotation && class.enclosing.is_some() {
                     let kind = match self.peek() {
                         "enum" => Some(InnerStatic::Enum),
@@ -3640,7 +3636,6 @@ impl<'a> Parser<'a> {
                         _ => None,
                     };
                     if let Some(kind) = kind {
-                        let offset = self.words[self.pos + usize::from(annotation)].0;
                         self.checks
                             .inner_statics
                             .push((class.name.clone(), offset, kind));
@@ -3648,6 +3643,12 @@ impl<'a> Parser<'a> {
                 }
                 if is_interface {
                     flags |= PUBLIC | STATIC;
+                }
+                if let Some(error) = modifiers::member_type(&mut flags, keyword, default_method)
+                    && !(annotation && self.in_local_class)
+                {
+                    let owner = self.in_local_class.then(|| class.name.clone());
+                    self.checks.member_type_errors.push((offset, error, owner));
                 }
                 if self.peek() != "class" {
                     flags |= STATIC;
