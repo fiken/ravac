@@ -142,6 +142,8 @@ pub enum DeclarationError {
     SizedArrayInitializer,
     ConflictingModifiers(&'static str, &'static str),
     IllegalModifier(String),
+    /// javacs `checkNoMods` i parseren.
+    ModifierNotAllowed(String),
     RepeatedModifier,
     RecordPatternAnnotation,
     DefaultLabelNotAllowed,
@@ -170,6 +172,28 @@ pub enum DeclarationError {
     BoundAfterVariable,
     InterfaceExpected,
     VariableAsInterface(String),
+    /// Token javac forventet, slik `JavacParser.accept` melder dem.
+    Expected(Vec<String>),
+    PrematureEof,
+    IllegalStartOfType,
+    ElseWithoutIf,
+    ExtraneousSemicolon,
+    EnumGeneric,
+    FinallyWithoutTry,
+    CatchWithoutTry,
+    /// En variabeldeklarasjon der javac krever en setning, som i `if (b) int x;`.
+    VariableNotAllowed,
+    /// En parameter med typen `void`. Parameteren får typen `Object` videre.
+    VoidParameter,
+}
+
+/// Et token slik javacs `TokenKind.toString` viser det i diagnoser.
+fn token_name(token: &str, raw: bool) -> String {
+    match token {
+        "<identifier>" if raw => "token.identifier".into(),
+        "." | "," | ";" | "(" | ")" | "[" | "]" | "{" | "}" => format!("'{token}'"),
+        _ => token.into(),
+    }
 }
 
 impl DeclarationError {
@@ -178,14 +202,69 @@ impl DeclarationError {
         matches!(self, Self::MissingSemicolon) || self.semantic()
     }
 
+    /// Feil javacs parser melder. Da stopper javac før `Check`, så [`Self::semantic`] faller bort.
+    pub fn syntax(&self) -> bool {
+        matches!(
+            self,
+            Self::MissingSemicolon
+                | Self::MissingImportDot
+                | Self::MissingBracket
+                | Self::MissingIdentifier
+                | Self::MissingExpression
+                | Self::NotStatement
+                | Self::RepeatedModifier
+                | Self::ModifierNotAllowed(_)
+                | Self::Expected(_)
+                | Self::PrematureEof
+                | Self::IllegalStartOfType
+                | Self::ElseWithoutIf
+                | Self::FinallyWithoutTry
+                | Self::CatchWithoutTry
+                | Self::EnumGeneric
+                | Self::ExtraneousSemicolon
+                | Self::VariableNotAllowed
+        )
+    }
+
     /// Feil javac gir i `Check` og ikke i parseren; de stopper ikke attribueringen.
     pub fn semantic(&self) -> bool {
-        matches!(self, Self::IllegalModifier(_))
+        matches!(self, Self::IllegalModifier(_) | Self::VoidParameter)
     }
 
     pub fn message(&self, raw: bool) -> String {
         match (self, raw) {
             (Self::Number(e), _) => e.message(raw),
+            (Self::Expected(tokens), _) => {
+                let names: Vec<_> = tokens.iter().map(|t| token_name(t, raw)).collect();
+                match (names.as_slice(), raw) {
+                    ([one], true) => format!("compiler.err.expected: {one}"),
+                    (names, true) => {
+                        format!("compiler.err.expected{}: {}", names.len(), names.join(", "))
+                    }
+                    ([one], false) => format!("{one} expected"),
+                    ([first, second], false) => format!("{first} or {second} expected"),
+                    ([init @ .., last], false) => format!("{}, or {last} expected", init.join(", ")),
+                    ([], false) => unreachable!(),
+                }
+            }
+            (Self::PrematureEof, true) => "compiler.err.premature.eof".into(),
+            (Self::PrematureEof, false) => "reached end of file while parsing".into(),
+            (Self::VariableNotAllowed, true) => "compiler.err.variable.not.allowed".into(),
+            (Self::VariableNotAllowed, false) => "variable declaration not allowed here".into(),
+            (Self::EnumGeneric, true) => "compiler.err.enum.cant.be.generic".into(),
+            (Self::EnumGeneric, false) => "enums cannot be generic".into(),
+            (Self::ExtraneousSemicolon, true) => "compiler.err.extraneous.semicolon".into(),
+            (Self::ExtraneousSemicolon, false) => "extraneous semicolon".into(),
+            (Self::ElseWithoutIf, true) => "compiler.err.else.without.if".into(),
+            (Self::ElseWithoutIf, false) => "'else' without 'if'".into(),
+            (Self::FinallyWithoutTry, true) => "compiler.err.finally.without.try".into(),
+            (Self::FinallyWithoutTry, false) => "'finally' without 'try'".into(),
+            (Self::CatchWithoutTry, true) => "compiler.err.catch.without.try".into(),
+            (Self::CatchWithoutTry, false) => "'catch' without 'try'".into(),
+            (Self::IllegalStartOfType, true) => "compiler.err.illegal.start.of.type".into(),
+            (Self::IllegalStartOfType, false) => "illegal start of type".into(),
+            (Self::VoidParameter, true) => "compiler.err.void.not.allowed.here".into(),
+            (Self::VoidParameter, false) => "'void' type not allowed here".into(),
             (Self::ParenthesizedQualifier, true) => {
                 "compiler.err.illegal.parenthesized.expression".into()
             }
@@ -346,8 +425,12 @@ impl DeclarationError {
                 "compiler.err.non-static.cant.be.ref: kindname.variable, this".into()
             }
             (Self::StaticReceiver, false) => "static methods cannot declare a receiver".into(),
-            (Self::IllegalModifier(m), true) => format!("compiler.err.mod.not.allowed.here: {m}"),
-            (Self::IllegalModifier(m), false) => format!("modifier {m} not allowed here"),
+            (Self::IllegalModifier(m) | Self::ModifierNotAllowed(m), true) => {
+                format!("compiler.err.mod.not.allowed.here: {m}")
+            }
+            (Self::IllegalModifier(m) | Self::ModifierNotAllowed(m), false) => {
+                format!("modifier {m} not allowed here")
+            }
             (Self::RepeatedModifier, true) => "compiler.err.repeated.modifier".into(),
             (Self::RepeatedModifier, false) => "repeated modifier".into(),
             (Self::DefaultLabelNotAllowed, true) => "compiler.err.default.label.not.allowed".into(),

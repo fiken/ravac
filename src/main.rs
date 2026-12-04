@@ -595,12 +595,16 @@ fn compile_sources(
     let mut diagnostics = Vec::new();
     let mut recoverable = binary.stop.allows(Phase::Attr, true);
     let mut semantic_errors = 0;
+    // Feil fra javacs `Check` faller bort når en fil har syntaksfeil.
+    let mut checked = vec![];
+    let mut syntax_errors = false;
     // Feil fra javacs Enter; de meldes bare når ingen fil har syntaksfeil.
     let mut enter_errors = vec![];
     let has_lexical_errors = sources.iter().any(|s| !s.lexical_errors.is_empty());
 
     let index_local = |class: &Class, members| libraries.index_local_parents(class, members);
     let mut source_checks = Vec::with_capacity(sources.len());
+    let mut syntax_failed = false;
     let mut grouped_names = vec![];
     for (i, source) in sources.into_iter().enumerate() {
         source_checks.push(syntax::SourceChecks::default());
@@ -614,6 +618,8 @@ fn compile_sources(
             diagnostics.push((i, *anchor, message));
         }
         let unnamed = !source.unnamed_sites.is_empty();
+        let mut reported = std::collections::HashSet::new();
+        let lexical: Vec<_> = source.lexical_errors.iter().map(|e| e.1).collect();
         let parsed = source
             .parse(
                 &lookup,
@@ -622,8 +628,15 @@ fn compile_sources(
                 draw_diagnostics,
                 &mut warnings[i],
                 |offset, issue| {
+                    // Som javacs `Log.shouldReport`: én feil per posisjon.
+                    if lexical.contains(&offset) || !reported.insert(offset) {
+                        return;
+                    }
                     recoverable &= issue.recoverable();
-                    semantic_errors += usize::from(issue.semantic());
+                    syntax_errors |= issue.syntax();
+                    if issue.semantic() {
+                        checked.push(diagnostics.len());
+                    }
                     diagnostics.push(located(i, offset, issue.message(draw_diagnostics)))
                 },
             )
@@ -737,7 +750,10 @@ fn compile_sources(
                 origins.extend(std::iter::repeat_n(i, group.len()));
                 units.extend(group);
             }
-            Err(err) => errors.push(format!("{}: {err}", path.display())),
+            Err(syntax::ParseFailure::Reported) => syntax_failed = true,
+            Err(syntax::ParseFailure::Message(err)) => {
+                errors.push(format!("{}: {err}", path.display()))
+            }
         }
     }
     if has_lexical_errors {
@@ -746,6 +762,13 @@ fn compile_sources(
         }
         diagnostics.sort_by_key(|(file, offset, _)| (*file, *offset));
         return Ok(print_diagnostics(&diagnostics, &[], &[], lint));
+    }
+    if syntax_errors || syntax_failed {
+        for index in checked.into_iter().rev() {
+            diagnostics.remove(index);
+        }
+    } else {
+        semantic_errors = checked.len();
     }
     if semantic_errors == diagnostics.len() && !enter_errors.is_empty() {
         semantic_errors += enter_errors.len();
@@ -757,7 +780,8 @@ fn compile_sources(
         && binary.stop.attributes_after_error();
     let missing_types = (diagnostics.is_empty() || recoverable)
         && source_checks.iter().any(|c| !c.missing_types.is_empty());
-    if !errors.is_empty() && !missing_types {
+    // Som javac stopper før Enter etter syntaksfeil, med mindre stoppolicyen sier noe annet.
+    if (!errors.is_empty() || syntax_failed || syntax_errors && !recoverable) && !missing_types {
         if !diagnostics.is_empty() && !binary.discovering() {
             return Ok(print_diagnostics(&diagnostics, &errors, &[], lint));
         }

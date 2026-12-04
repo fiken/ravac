@@ -1,0 +1,151 @@
+mod common;
+
+use common::compare_diagnostics;
+
+fn compare(name: &str, file: &str, source: &str, flags: &[&str]) {
+    compare_diagnostics(name, &[(file, source)], flags);
+}
+
+#[test]
+fn orphan_clauses_are_reported_after_their_bodies() {
+    compare(
+        "orphans",
+        "Orphans.java",
+        r#"class Orphans {
+    void m() {
+        catch (Exception e) {}
+        else {}
+        finally {}
+        catch (Exception e) {catch (Exception e) {}}
+        else {else {}}
+        finally {finally {}}
+    }
+}
+"#,
+        &["-XDrawDiagnostics"],
+    );
+}
+
+#[test]
+fn block_recovery_stops_at_member_declarations() {
+    compare(
+        "missing_brace",
+        "MissingBrace.java",
+        r#"class MissingBrace {
+    void m(int i) {
+        if (i > 0) {
+
+    private int j;
+}
+"#,
+        &["-XDrawDiagnostics"],
+    );
+}
+
+#[test]
+fn errors_inside_statements_continue_with_the_next_statement() {
+    compare(
+        "class_literals",
+        "Literals.java",
+        r#"class Literals {
+    void m() {
+        Class<?> a = this.class;
+        Class<?> b = "".class;
+        Object x = null;
+        Class<?> c = x.toString().class;
+    }
+}
+"#,
+        &["-XDrawDiagnostics"],
+    );
+}
+
+#[test]
+fn missing_tokens_are_reported_where_javac_reports_them() {
+    for (name, source) in [
+        ("eof_field", "class A {\n    int x\n"),
+        ("eof_void", "class A {\n    static void m\n"),
+        ("enum_comma", "enum A { X Y }\n"),
+    ] {
+        compare(name, "A.java", source, &["-XDrawDiagnostics"]);
+    }
+}
+
+#[test]
+fn check_errors_are_reported_without_syntax_errors() {
+    compare(
+        "modifiers",
+        "Mods.java",
+        "synchronized class Mods {\n    void m(void v) {}\n}\n",
+        &["-XDrawDiagnostics"],
+    );
+}
+
+#[test]
+fn syntax_errors_suppress_check_errors() {
+    compare(
+        "declarations",
+        "Decl.java",
+        r#"synchronized class Decl {
+    void m(void v) {}
+    void n(boolean b) {
+        if (b) int x = 1;
+        while (b) final String s = "";
+    }
+}
+"#,
+        &["-XDrawDiagnostics"],
+    );
+}
+
+#[test]
+fn enums_cannot_be_generic() {
+    compare(
+        "generic_enums",
+        "Enums.java",
+        r#"class Enums {
+    enum A<> {}
+    enum B<T extends Comparable<T>> {}
+    enum C<T, T> {}
+}
+"#,
+        &["-XDrawDiagnostics"],
+    );
+}
+
+#[test]
+fn semicolons_before_imports_depend_on_the_release() {
+    let source = "import java.util.Map;;\nimport java.util.Set;\n\nclass Imports {}\n";
+    for release in ["21", "20"] {
+        compare(
+            &format!("imports_{release}"),
+            "Imports.java",
+            source,
+            &["-XDrawDiagnostics", "--release", release],
+        );
+    }
+}
+
+#[test]
+fn local_classes_are_scoped_to_their_switch_group() {
+    compare(
+        "switch_scope",
+        "Scope.java",
+        r#"class Scope {
+    void m(int i) {
+        switch (i) {
+        case 0:
+            final int k = 1;
+            class Local {
+                int j = k;
+            }
+            new Local();
+        case 1:
+            Object o = new Local();
+        }
+    }
+}
+"#,
+        &["-XDrawDiagnostics"],
+    );
+}

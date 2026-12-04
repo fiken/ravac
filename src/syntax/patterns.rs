@@ -55,7 +55,7 @@ impl Parser<'_> {
         let (name, _) = MODIFIERS.iter().find(|(_, f)| *f == lowest).unwrap();
         self.declaration_errors.push((
             self.words[self.pos].0,
-            DeclarationError::IllegalModifier((*name).into()),
+            DeclarationError::ModifierNotAllowed((*name).into()),
         ));
     }
 

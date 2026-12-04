@@ -372,6 +372,7 @@ pub const ABSTRACT: u16 = 0x0400;
 pub const STRICTFP: u16 = 0x0800;
 pub const SYNTHETIC: u16 = 0x1000;
 const VOLATILE: u16 = 0x0040;
+const SYNCHRONIZED: u16 = 0x0020;
 pub const TRANSIENT: u16 = 0x0080;
 pub const VARARGS: u16 = 0x0080;
 pub const ANNOTATION: u16 = 0x2000;
@@ -1710,6 +1711,10 @@ struct Parser<'a> {
     checks: SourceChecks,
     header_errors: Vec<(usize, DeclarationError)>,
     declaration_errors: Vec<(usize, DeclarationError)>,
+    /// Syntaksfeilen som stoppet parseren, med posisjon.
+    syntax_error: Option<(usize, DeclarationError)>,
+    /// Posisjonen til sist meldte syntaksfeil, javacs `S.errPos()`.
+    syntax_error_end: Option<usize>,
     /// Feil javac først finner når klassen attribueres.
     generic_owners: Vec<Type>,
     static_boundary: usize,
@@ -1887,6 +1892,8 @@ impl<'a> Source<'a> {
             checks: SourceChecks::default(),
             header_errors: vec![],
             declaration_errors: vec![],
+            syntax_error: None,
+            syntax_error_end: None,
             generic_owners: vec![],
             static_boundary: 0,
             inner_depths: vec![],
@@ -1940,10 +1947,15 @@ impl<'a> Source<'a> {
         locate_bounds: bool,
         warnings: &mut crate::lint::SourceWarnings,
         mut report: impl FnMut(usize, DeclarationError),
-    ) -> Result<Vec<Class>> {
+    ) -> std::result::Result<Vec<Class>, ParseFailure> {
         let source = self.text;
         let mut parser = self.parser(lookup, index_local);
         parser.locate_bounds = locate_bounds;
+        if !self.lexical_errors.is_empty() {
+            // javacs `errPos` starter ved den leksikalske feilen, og feiltokenet javac parser
+            // videre fra finnes ikke her. Egne syntaksfeil etter den meldes derfor ikke.
+            parser.syntax_error_end = Some(usize::MAX);
+        }
         parser.warnings.rawtypes = warnings.rawtypes;
         parser.warnings.serial = warnings.serial;
         let result = parser.compilation_unit();
@@ -1957,11 +1969,37 @@ impl<'a> Source<'a> {
             report(offset, error);
         }
         result.map_err(|msg| {
+            if let Some((offset, error)) = parser.syntax_error {
+                if parser.syntax_error_end.is_none_or(|end| offset > end) {
+                    report(offset, error);
+                }
+                return ParseFailure::Reported;
+            }
             let offset = parser.words[parser.pos].0;
             let line = source[..offset].bytes().filter(|&b| b == b'\n').count() + 1;
-            format!("line {line}: {msg}")
+            ParseFailure::Message(format!("line {line}: {msg}"))
         })
     }
+}
+
+/// Hvorfor en kildefil ikke kunne leses inn.
+pub enum ParseFailure {
+    /// Syntaksfeilen er meldt med posisjon; kompileringen stopper etter parsingen, som i javac.
+    Reported,
+    Message(String),
+}
+
+impl From<String> for ParseFailure {
+    fn from(message: String) -> Self {
+        Self::Message(message)
+    }
+}
+
+pub(crate) fn primitive_keyword(word: &str) -> bool {
+    matches!(
+        word,
+        "void" | "boolean" | "byte" | "char" | "short" | "int" | "long" | "float" | "double"
+    )
 }
 
 pub(crate) fn map_variables(t: &Type, replace: &impl Fn(&str, &Type) -> Option<Type>) -> Type {
@@ -2056,16 +2094,56 @@ impl<'a> Parser<'a> {
         if self.take(s) {
             Ok(())
         } else {
-            Err(format!("expected '{s}', found '{}'", self.peek()))
+            Err(self.expected(&[s]))
         }
     }
     fn name(&mut self) -> Result<String> {
         let name = self.peek();
         if !identifier(name) {
-            return Err(format!("expected identifier, found '{name}'"));
+            return Err(self.expected(&["<identifier>"]));
         }
         self.pos += 1;
         Ok(name.into())
+    }
+    /// Melder at et av `tokens` manglet, ved slutten av forrige token som javac gjør.
+    /// Returnerer meldingen parseren avbryter med.
+    fn expected(&mut self, tokens: &[&str]) -> String {
+        self.expected_at(self.previous_end(), tokens)
+    }
+    /// Som [`Self::expected`], men ved tokenet som står for tur, slik javacs `syntaxError(token.pos, ..)`.
+    fn expected_here(&mut self, tokens: &[&str]) -> String {
+        self.expected_at(self.words[self.pos].0, tokens)
+    }
+    fn expected_at(&mut self, offset: usize, tokens: &[&str]) -> String {
+        let error = if self.peek().is_empty() {
+            DeclarationError::PrematureEof
+        } else {
+            DeclarationError::Expected(tokens.iter().map(|t| t.to_string()).collect())
+        };
+        self.syntax_failure(offset, error)
+    }
+    fn syntax_failure(&mut self, offset: usize, error: DeclarationError) -> String {
+        let message = format!("{}, found '{}'", error.message(false), self.peek());
+        self.syntax_error = Some((offset, error));
+        message
+    }
+    /// javacs `illegal()`: tokenet kan ikke starte et uttrykk eller en type.
+    fn illegal_start(&mut self, expression: bool) -> String {
+        let error = if self.peek().is_empty() {
+            DeclarationError::PrematureEof
+        } else if expression {
+            DeclarationError::MissingExpression
+        } else {
+            DeclarationError::IllegalStartOfType
+        };
+        self.syntax_failure(self.words[self.pos].0, error)
+    }
+    fn previous_end(&self) -> usize {
+        let (start, token) = self.words[self.pos.saturating_sub(1)];
+        self.token_ends
+            .get(&start)
+            .copied()
+            .unwrap_or(start + token.len())
     }
     fn take_unnamed(&mut self) -> bool {
         if !self.take("_") {
@@ -2189,6 +2267,9 @@ impl<'a> Parser<'a> {
         None
     }
     fn type_expression(&mut self) -> Result<Option<Expr>> {
+        if !identifier(self.peek()) && !primitive_keyword(self.peek()) {
+            return Ok(None);
+        }
         let start = self.words[self.pos].0;
         let name_end = self.end_of_name();
         if matches!(
@@ -2278,10 +2359,7 @@ impl<'a> Parser<'a> {
         let mut i = self.pos;
         skip_annotations(&mut i);
         let base = i;
-        let primitive = matches!(
-            word(i),
-            "void" | "boolean" | "byte" | "char" | "short" | "int" | "long" | "float" | "double"
-        );
+        let primitive = primitive_keyword(word(i));
         if !identifier(word(i)) && !primitive {
             return Ok(None);
         }
@@ -2455,6 +2533,13 @@ impl<'a> Parser<'a> {
                 "strictfp" => STRICTFP,
                 "public" => PUBLIC,
                 "final" => FINAL,
+                "private" => PRIVATE,
+                "protected" => PROTECTED,
+                "static" => STATIC,
+                "synchronized" => SYNCHRONIZED,
+                "volatile" => VOLATILE,
+                "transient" => TRANSIENT,
+                "native" => NATIVE,
                 _ => break,
             };
             if flags & flag != 0
@@ -2464,6 +2549,27 @@ impl<'a> Parser<'a> {
             }
             self.pos += 1;
             flags |= flag;
+        }
+        let illegal = flags & !(ABSTRACT | STRICTFP | PUBLIC | FINAL);
+        if illegal != 0 {
+            let names: Vec<_> = [
+                (PRIVATE, "private"),
+                (PROTECTED, "protected"),
+                (STATIC, "static"),
+                (SYNCHRONIZED, "synchronized"),
+                (VOLATILE, "volatile"),
+                (TRANSIENT, "transient"),
+                (NATIVE, "native"),
+            ]
+            .into_iter()
+            .filter(|(flag, _)| illegal & flag != 0)
+            .map(|(_, name)| name)
+            .collect();
+            self.declaration_errors.push((
+                self.words[self.pos].0,
+                DeclarationError::IllegalModifier(names.join(",")),
+            ));
+            flags &= !illegal;
         }
         self.type_declaration(start, None, flags, annotations, sealing)
     }
@@ -2566,6 +2672,28 @@ impl<'a> Parser<'a> {
             && self.peek() == "<"
         {
             definition.type_parameters = Some(self.words[self.pos + 1].0);
+        }
+        if flags & ENUM != 0 && self.peek() == "<" {
+            // Som javac: ved `<>` meldes `<`, ellers første typeparameter.
+            let (offset, first) = (self.words[self.pos].0, self.words[self.pos + 1]);
+            let offset = if first.1 == ">" { offset } else { first.0 };
+            let mut depth = 0usize;
+            loop {
+                match self.peek() {
+                    "<" => depth += 1,
+                    "" | "{" => return Err(self.expected(&[">"])),
+                    token if token.bytes().all(|b| b == b'>') => {
+                        depth = depth.saturating_sub(token.len())
+                    }
+                    _ => {}
+                }
+                self.pos += 1;
+                if depth == 0 {
+                    break;
+                }
+            }
+            self.declaration_errors
+                .push((offset, DeclarationError::EnumGeneric));
         }
         let header_start = self.header_errors.len();
         let missing_start = self.checks.missing_types.len();
@@ -2856,6 +2984,10 @@ impl<'a> Parser<'a> {
             vec![]
         };
         while !self.take("}") {
+            if self.peek().is_empty() {
+                // Som javacs `accept(RBRACE)`: ved slutten av forrige token.
+                return Err(self.expected(&["}"]));
+            }
             if self.take(";") {
                 continue;
             }
@@ -2883,7 +3015,7 @@ impl<'a> Parser<'a> {
                     "protected" => PROTECTED,
                     "abstract" => ABSTRACT,
                     "static" => STATIC,
-                    "synchronized" => 0x20,
+                    "synchronized" => SYNCHRONIZED,
                     "native" => NATIVE,
                     "strictfp" => STRICTFP,
                     "transient" => TRANSIENT,
@@ -3229,7 +3361,16 @@ impl<'a> Parser<'a> {
                 }
                 records::parameters(components)
             } else {
-                self.need("(")?;
+                if self.peek() != "(" {
+                    // Som javac: uten `(` er dette et felt med manglende `;`, med mindre
+                    // returtypen eller typeparametrene viser at det må være en metode.
+                    return Err(if ty == Type::Void || !formals.is_empty() {
+                        self.expected_here(&["("])
+                    } else {
+                        self.expected(&[";"])
+                    });
+                }
+                self.pos += 1;
                 vec![]
             };
             let mut final_params = HashSet::new();
@@ -3249,10 +3390,18 @@ impl<'a> Parser<'a> {
                     self.extend_annotations(&mut modifiers)?;
                     let mut positioned = vec![];
                     let type_start = self.pos;
-                    let parameter = self.locate_type_arguments(
-                        Some(TypeUseSite::Parameter(name_offset, params.len())),
-                        |p| p.declared_prefix(&mut positioned),
-                    )?;
+                    let parameter =
+                        if self.peek() == "void" && identifier(self.words[self.pos + 1].1) {
+                            self.declaration_errors
+                                .push((self.words[self.pos].0, DeclarationError::VoidParameter));
+                            self.pos += 1;
+                            Type::Object("java/lang/Object".into())
+                        } else {
+                            self.locate_type_arguments(
+                                Some(TypeUseSite::Parameter(name_offset, params.len())),
+                                |p| p.declared_prefix(&mut positioned),
+                            )?
+                        };
                     let (dims, varargs) = self.declared_dimensions(&mut positioned, true)?;
                     let param_site = self.words[self.pos].0;
                     if class.definition.is_some() && params.is_empty() {
@@ -3728,50 +3877,186 @@ impl<'a> Parser<'a> {
         self.need("{")?;
         let scope = self.imports.local_types.len();
         let mut statements = vec![];
+        let mut last_error = None;
         while !self.take("}") {
-            let offset = self.words[self.pos].0;
-            let mut annotations = self.annotations()?;
-            let mut flags = 0;
-            loop {
-                let flag = match self.peek() {
-                    "final" => FINAL,
-                    "abstract" => ABSTRACT,
-                    "strictfp" => STRICTFP,
-                    _ => break,
-                };
-                if flags & flag != 0
-                    || flag & (ABSTRACT | FINAL) != 0 && flags & (ABSTRACT | FINAL) != 0
-                {
-                    return Err("conflicting local modifiers".into());
-                }
-                flags |= flag;
-                self.pos += 1;
-                self.extend_annotations(&mut annotations)?;
+            if self.peek().is_empty() {
+                // Som javacs `accept(RBRACE)`: ved slutten av forrige token.
+                return Err(self.expected(&["}"]));
             }
-            let local_record = matches!(self.words.get(self.pos..self.pos + 3),
-                Some([(_, "record"), (_, name), (_, "(" | "<")]) if type_identifier(name, self.release));
-            if matches!(self.peek(), "class" | "enum" | "interface")
-                || local_record
-                || self.annotation_declaration()
-            {
-                if let Some(name) = self.local_class(offset, flags, annotations)? {
-                    statements.push(Stmt::LocalClass(name).at(offset));
-                }
-            } else if !annotations.is_empty() || flags != 0 {
-                if flags & (ABSTRACT | STRICTFP) != 0 {
-                    return Err("invalid local variable modifier".into());
-                }
-                let local = self
-                    .local_after_modifiers(annotations, flags == FINAL, false)?
-                    .ok_or("expected local variable")?;
-                statements.push(self.local_declarations(local, false)?.at(offset));
-                self.need(";")?;
-            } else {
-                statements.push(self.statement()?);
+            if !self.recovering_block_statement(&mut statements, &mut last_error)? {
+                break;
             }
         }
         self.imports.local_types.truncate(scope);
         Ok(statements)
+    }
+    /// Parser en blokksetning og gjenoppretter etter syntaksfeil som javacs `blockStatements`.
+    /// Gir `false` når parseren står fast der forrige feil stoppet: Da slutter blokken, og den
+    /// manglende `}` meldes ikke.
+    pub(super) fn recovering_block_statement(
+        &mut self,
+        statements: &mut Vec<Statement>,
+        last_error: &mut Option<usize>,
+    ) -> Result<bool> {
+        let start = self.pos;
+        let Err(err) = self.block_statement(statements) else {
+            return Ok(true);
+        };
+        if !self.recover_syntax_error() {
+            return Err(err);
+        }
+        if self.pos > start {
+            // javac gjenoppretter inne i setningen og leser den til slutt.
+            self.skip_statement();
+            return Ok(true);
+        }
+        if *last_error == Some(self.pos) {
+            return Ok(false);
+        }
+        self.skip_to_statement();
+        *last_error = Some(self.pos);
+        Ok(true)
+    }
+    /// Melder en syntaksfeil parseren kan fortsette etter. Som javacs `reportSyntaxError` meldes
+    /// den bare etter forrige syntaksfeil. Slutten av filen kan ikke gjenopprettes.
+    fn recover_syntax_error(&mut self) -> bool {
+        match self.syntax_error.take() {
+            Some(error @ (_, DeclarationError::PrematureEof)) => {
+                self.syntax_error = Some(error);
+                false
+            }
+            Some((offset, error)) => {
+                self.report_syntax_error(offset, error);
+                true
+            }
+            None => false,
+        }
+    }
+    pub(super) fn report_syntax_error(&mut self, offset: usize, error: DeclarationError) {
+        if self.syntax_error_end.is_none_or(|end| offset > end) {
+            self.syntax_error_end = Some(offset);
+            self.declaration_errors.push((offset, error));
+        }
+    }
+    fn skip_statement(&mut self) {
+        let mut depth = 0usize;
+        loop {
+            match self.peek() {
+                "" => return,
+                "}" | "case" | "default" if depth == 0 => return,
+                ";" if depth == 0 => {
+                    self.pos += 1;
+                    return;
+                }
+                "{" => depth += 1,
+                "}" => depth -= 1,
+                _ => {}
+            }
+            self.pos += 1;
+        }
+    }
+    /// javacs `skip(false, true, true, true)`: til et token som kan starte en setning eller et
+    /// medlem, eller etter neste `;`.
+    fn skip_to_statement(&mut self) {
+        loop {
+            let token = self.peek();
+            if token == ";" {
+                self.pos += 1;
+                return;
+            }
+            if token.is_empty()
+                || identifier(token)
+                || primitive_keyword(token)
+                || matches!(
+                    token,
+                    "public"
+                        | "final"
+                        | "abstract"
+                        | "@"
+                        | "class"
+                        | "interface"
+                        | "enum"
+                        | "{"
+                        | "}"
+                        | "private"
+                        | "protected"
+                        | "static"
+                        | "transient"
+                        | "native"
+                        | "volatile"
+                        | "synchronized"
+                        | "strictfp"
+                        | "<"
+                        | "void"
+                        | "_"
+                        | "case"
+                        | "default"
+                        | "if"
+                        | "for"
+                        | "while"
+                        | "do"
+                        | "try"
+                        | "switch"
+                        | "return"
+                        | "throw"
+                        | "break"
+                        | "continue"
+                        | "else"
+                        | "finally"
+                        | "catch"
+                        | "this"
+                        | "super"
+                        | "new"
+                        | "assert"
+                )
+            {
+                return;
+            }
+            self.pos += 1;
+        }
+    }
+    pub(super) fn block_statement(&mut self, statements: &mut Vec<Statement>) -> Result<()> {
+        let offset = self.words[self.pos].0;
+        let mut annotations = self.annotations()?;
+        let mut flags = 0;
+        loop {
+            let flag = match self.peek() {
+                "final" => FINAL,
+                "abstract" => ABSTRACT,
+                "strictfp" => STRICTFP,
+                _ => break,
+            };
+            if flags & flag != 0
+                || flag & (ABSTRACT | FINAL) != 0 && flags & (ABSTRACT | FINAL) != 0
+            {
+                return Err("conflicting local modifiers".into());
+            }
+            flags |= flag;
+            self.pos += 1;
+            self.extend_annotations(&mut annotations)?;
+        }
+        let local_record = matches!(self.words.get(self.pos..self.pos + 3),
+            Some([(_, "record"), (_, name), (_, "(" | "<")]) if type_identifier(name, self.release));
+        if matches!(self.peek(), "class" | "enum" | "interface")
+            || local_record
+            || self.annotation_declaration()
+        {
+            if let Some(name) = self.local_class(offset, flags, annotations)? {
+                statements.push(Stmt::LocalClass(name).at(offset));
+            }
+        } else if !annotations.is_empty() || flags != 0 {
+            if flags & (ABSTRACT | STRICTFP) != 0 {
+                return Err("invalid local variable modifier".into());
+            }
+            let local = self
+                .local_after_modifiers(annotations, flags == FINAL, false)?
+                .ok_or("expected local variable")?;
+            statements.push(self.local_declarations(local, false)?.at(offset));
+            self.need(";")?;
+        } else {
+            statements.push(self.statement()?);
+        }
+        Ok(())
     }
     fn local_class(
         &mut self,
@@ -3865,16 +4150,92 @@ impl<'a> Parser<'a> {
             });
         }
         let stmt = self.statement()?;
-        if matches!(stmt.kind, Stmt::Local(..) | Stmt::Locals(..)) {
-            return Err("local declaration requires a block".into());
+        let first = match &stmt.kind {
+            Stmt::Locals(locals) => locals.first().map(|s| &s.kind),
+            kind => Some(kind),
+        };
+        if let Some(Stmt::Local(local, _)) = first {
+            self.declaration_errors
+                .push((local.name_offset, DeclarationError::VariableNotAllowed));
         }
         Ok(vec![stmt])
+    }
+
+    /// En `catch`-blokk etter at `catch` er lest.
+    fn catch_clause(&mut self) -> Result<Catch> {
+        let catch_offset = self.words[self.pos - 1].0;
+        self.need("(")?;
+        let mut annotations = self.annotations()?;
+        let explicit_final = self.take("final");
+        self.extend_annotations(&mut annotations)?;
+        let mut alternatives = vec![];
+        loop {
+            let mut site = SupertypeSite::default();
+            let ty = self.declared_prefix_at(&mut annotations, Some(&mut site), true)?;
+            let Type::Object(name) = ty else {
+                return Err("expected exception class".into());
+            };
+            alternatives.push(CatchType {
+                name,
+                annotations,
+                offset: site.offset,
+            });
+            if !self.take("|") {
+                break;
+            }
+            annotations = self.type_annotations(TypeTarget::Declared)?;
+        }
+        let readonly = explicit_final || alternatives.len() > 1;
+        let name_offset = self.words[self.pos].0;
+        let name = self.binding_name()?;
+        self.variable_annotations(&alternatives[0].annotations, &name, "PARAMETER", true);
+        self.need(")")?;
+        self.catch_writes.push((name.clone(), false));
+        let body = self.block()?;
+        let (_, reassigned) = self.catch_writes.pop().unwrap();
+        Ok(Catch {
+            name_offset,
+            offset: catch_offset,
+            alternatives,
+            readonly,
+            name,
+            body,
+            effectively_final: !reassigned,
+        })
     }
     fn statement(&mut self) -> Result<Statement> {
         let offset = self.words[self.pos].0;
         Ok(self.statement_kind()?.at(offset))
     }
     fn statement_kind(&mut self) -> Result<Stmt> {
+        let orphan = match self.peek() {
+            "else" => Some(DeclarationError::ElseWithoutIf),
+            "finally" => Some(DeclarationError::FinallyWithoutTry),
+            "catch" => Some(DeclarationError::CatchWithoutTry),
+            _ => None,
+        };
+        if let Some(error) = orphan {
+            // Som javacs `doRecover`: resten parses, og feilen meldes etter feilene inni.
+            let offset = self.words[self.pos].0;
+            let error_end = self.syntax_error_end;
+            let body = if self.take("catch") {
+                self.catch_clause().map(|c| c.body)
+            } else {
+                self.pos += 1;
+                self.arm()
+            };
+            let body = match body {
+                Ok(body) => body,
+                Err(err) if !self.recover_syntax_error() => return Err(err),
+                Err(_) => {
+                    self.skip_statement();
+                    vec![]
+                }
+            };
+            self.syntax_error_end = error_end;
+            self.report_syntax_error(offset, error);
+            return Ok(Stmt::Block(body));
+        }
         if identifier(self.peek()) && self.words.get(self.pos + 1).is_some_and(|t| t.1 == ":") {
             let label = self.name()?;
             self.need(":")?;
@@ -3974,45 +4335,7 @@ impl<'a> Parser<'a> {
             }
             let mut catches = vec![];
             while self.take("catch") {
-                let catch_offset = self.words[self.pos - 1].0;
-                self.need("(")?;
-                let mut annotations = self.annotations()?;
-                let explicit_final = self.take("final");
-                self.extend_annotations(&mut annotations)?;
-                let mut alternatives = vec![];
-                loop {
-                    let mut site = SupertypeSite::default();
-                    let ty = self.declared_prefix_at(&mut annotations, Some(&mut site), true)?;
-                    let Type::Object(name) = ty else {
-                        return Err("expected exception class".into());
-                    };
-                    alternatives.push(CatchType {
-                        name,
-                        annotations,
-                        offset: site.offset,
-                    });
-                    if !self.take("|") {
-                        break;
-                    }
-                    annotations = self.type_annotations(TypeTarget::Declared)?;
-                }
-                let readonly = explicit_final || alternatives.len() > 1;
-                let name_offset = self.words[self.pos].0;
-                let name = self.binding_name()?;
-                self.variable_annotations(&alternatives[0].annotations, &name, "PARAMETER", true);
-                self.need(")")?;
-                self.catch_writes.push((name.clone(), false));
-                let body = self.block()?;
-                let (_, reassigned) = self.catch_writes.pop().unwrap();
-                catches.push(Catch {
-                    name_offset,
-                    offset: catch_offset,
-                    alternatives,
-                    readonly,
-                    name,
-                    body,
-                    effectively_final: !reassigned,
-                });
+                catches.push(self.catch_clause()?);
             }
             if !catches.is_empty() {
                 body = vec![Stmt::Try(body, catches).into()];
@@ -4334,7 +4657,9 @@ impl<'a> Parser<'a> {
                 if self.take(")") {
                     break;
                 }
-                self.need(",")?;
+                if !self.take(",") {
+                    return Err(self.expected(&[")", ","]));
+                }
             }
         }
         Ok(InvocationArgs {
@@ -4483,12 +4808,7 @@ impl<'a> Parser<'a> {
     }
 
     fn expected_after_token(&mut self, error: DeclarationError) {
-        let (start, token) = self.words[self.pos - 1];
-        let end = self
-            .token_ends
-            .get(&start)
-            .copied()
-            .unwrap_or(start + token.len());
+        let end = self.previous_end();
         self.declaration_errors.push((end, error));
     }
 
@@ -4773,6 +5093,9 @@ impl<'a> Parser<'a> {
         } else if numbers::is_literal(self.peek()) {
             self.number(false)
         } else {
+            if !identifier(self.peek()) {
+                return Err(self.illegal_start(true));
+            }
             let name = self.name()?;
             if self.peek() == "(" {
                 *offset = self.words[self.pos].0;
@@ -4882,6 +5205,15 @@ impl<'a> Parser<'a> {
                 None
             };
             let name = self.name()?;
+            let types = match types {
+                // javac flytter typeargumentene til neste ledd, der nye typeargumenter erstatter dem.
+                Some(_) if self.peek() == "." && self.words[self.pos + 1].1 == "<" => None,
+                Some(_) if self.peek() != "(" => {
+                    self.take(".");
+                    return Err(self.illegal_start(true));
+                }
+                types => types,
+            };
             expr = if self.peek() == "(" || types.is_some() {
                 let selector = *offset;
                 *offset = self.words[self.pos].0;

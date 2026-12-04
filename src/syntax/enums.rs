@@ -56,6 +56,9 @@ impl Parser<'_> {
                 subclass,
             });
             if !self.take(",") {
+                if !matches!(self.peek(), ";" | "}") {
+                    return Err(self.expected(&[",", "}", ";"]));
+                }
                 break;
             }
         }

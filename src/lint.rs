@@ -79,6 +79,7 @@ pub(crate) enum WarningKind {
         description: String,
     },
     RestrictedType(String),
+    ExtraneousSemicolon,
     Strictfp,
     MissingDeprecatedAnnotation(usize),
     RawType(String),
@@ -196,6 +197,7 @@ pub(crate) enum Category {
     UnreachableCatch,
     InexactVarargs,
     RestrictedType,
+    Parser,
     Rawtypes,
     Unchecked,
     Strictfp,
@@ -456,6 +458,13 @@ impl WarningKind {
                     )
                 });
             }
+            Self::ExtraneousSemicolon => {
+                return Some(if raw {
+                    "compiler.warn.extraneous.semicolon".into()
+                } else {
+                    "warning: extraneous semicolon".into()
+                });
+            }
             Self::Strictfp => {
                 return Some(if raw {
                     "compiler.warn.strictfp".into()
@@ -653,6 +662,7 @@ impl Lint {
                     WarningKind::InexactVarargs(_) => Category::InexactVarargs,
                     WarningKind::UnreachableCatch(_) => Category::UnreachableCatch,
                     WarningKind::RestrictedType(_) => Category::RestrictedType,
+                    WarningKind::ExtraneousSemicolon => Category::Parser,
                     WarningKind::Strictfp => Category::Strictfp,
                     WarningKind::MissingDeprecatedAnnotation(_) => Category::DepAnn,
                     WarningKind::Serial(_) => Category::Serial,
@@ -703,6 +713,7 @@ impl Lint {
                     Category::InitializerReference
                     | Category::UnreachableCatch
                     | Category::RestrictedType
+                    | Category::Parser
                     | Category::InexactVarargs
                     | Category::Analyzer => true,
                     Category::Removal | Category::Unchecked => true,

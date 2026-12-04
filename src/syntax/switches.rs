@@ -98,9 +98,13 @@ impl Parser<'_> {
                 }
             } else {
                 self.need(":")?;
-                while !matches!(self.peek(), "case" | "default" | "}") {
-                    body.push(self.statement()?);
+                let scope = self.imports.local_types.len();
+                let mut last_error = None;
+                while !matches!(self.peek(), "case" | "default" | "}" | "")
+                    && self.recovering_block_statement(&mut body, &mut last_error)?
+                {
                 }
+                self.imports.local_types.truncate(scope);
             }
             groups.push(SwitchGroup {
                 offset: group_offset,

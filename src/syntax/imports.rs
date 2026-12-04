@@ -94,7 +94,7 @@ impl Parser<'_> {
             self.need(";")?;
         }
         let mut file = FileImports::default();
-        while self.take("import") {
+        while self.import_after_semicolons() {
             let offset = self.words[self.pos - 1].0;
             let is_static = self.take("static");
             let start = self.pos;
@@ -479,4 +479,31 @@ fn has_static(classes: &Classes<'_>, owner: &Class, name: &str, package: &str) -
         }
     }
     Ok(false)
+}
+
+impl Parser<'_> {
+    /// Tar `import`, også etter overflødige `;` foran, som javac melder fra release 21 og
+    /// ellers varsler om.
+    fn import_after_semicolons(&mut self) -> bool {
+        let start = self.pos;
+        while self.peek() == ";" {
+            self.pos += 1;
+        }
+        if !self.take("import") {
+            self.pos = start;
+            return false;
+        }
+        if self.pos - 1 > start {
+            let offset = self.words[start].0;
+            if self.release >= 21 {
+                self.report_syntax_error(offset, DeclarationError::ExtraneousSemicolon);
+            } else {
+                self.warnings.events.push(crate::lint::Warning {
+                    offset,
+                    kind: crate::lint::WarningKind::ExtraneousSemicolon,
+                });
+            }
+        }
+        true
+    }
 }

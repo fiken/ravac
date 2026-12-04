@@ -769,6 +769,9 @@ impl Parser<'_> {
         mut site: Option<&mut SupertypeSite>,
         annotated_names: &mut Vec<usize>,
     ) -> Result<String> {
+        if !identifier(self.peek()) && !primitive_keyword(self.peek()) {
+            return Err(self.illegal_start(false));
+        }
         let start = self.pos;
         let end = self.end_of_name();
         self.restricted_type_warning(end - 1);
