@@ -746,6 +746,7 @@ pub fn encode(
         .anonymous
         .iter()
         .flat_map(|a| a.captures())
+        .chain(class.local_captures())
         .map(|c| &c.field)
         .collect();
     let outer = class.outer_instance();
@@ -874,7 +875,12 @@ pub fn encode(
                 .binary_signature
                 .clone()
                 .unwrap_or_else(|| method.signature_from_types());
-            n += signature(&mut data, &mut pool, sig, &method.descriptor())?;
+            let descriptor = if method.name == "<init>" && class.local_captures().next().is_some() {
+                class.binary_descriptor(method)
+            } else {
+                method.descriptor()
+            };
+            n += signature(&mut data, &mut pool, sig, &descriptor)?;
         }
         let canonical = method.name == "<init>"
             && class.components.as_ref().is_some_and(|components| {
@@ -884,12 +890,17 @@ pub fn encode(
                     .eq(method.params.iter().map(|(name, ty)| (name, ty)))
             });
         let outer_param = method.name == "<init>" && outer.is_some();
+        let capture_params = if method.name == "<init>" {
+            class.local_captures().count()
+        } else {
+            0
+        };
         if canonical
             || classes.emit_parameters
                 && (method.flags & 0x1000 == 0 || bridge)
-                && (outer_param || !method.params.is_empty())
+                && (outer_param || !method.params.is_empty() || capture_params != 0)
         {
-            let count = method.params.len() + usize::from(outer_param);
+            let count = method.params.len() + usize::from(outer_param) + capture_params;
             let mut parameters =
                 vec![u8::try_from(count).map_err(|_| "too many method parameters")?];
             if outer_param {
@@ -923,6 +934,12 @@ pub fn encode(
                 };
                 u2(&mut parameters, index);
                 u2(&mut parameters, flags | if bridge { 0x1000 } else { 0 });
+            }
+            if capture_params != 0 {
+                for c in class.local_captures() {
+                    u2(&mut parameters, pool.utf(&c.field.name));
+                    u2(&mut parameters, 0x1000 | crate::syntax::FINAL);
+                }
             }
             attribute(&mut data, pool.utf("MethodParameters"), parameters)?;
             n += 1;
@@ -1036,9 +1053,24 @@ pub fn encode(
             }
             if class.member_name.is_none() {
                 let mut enclosing = pool.class(owner).to_be_bytes().to_vec();
-                let method = class
-                    .enclosing_method()
-                    .map_or(0, |(name, desc)| pool.member(owner, name, desc).1);
+                let method = if let Some((name, desc)) = class.enclosing_method() {
+                    let parent = classes.get(owner)?;
+                    let constructor = (name == "<init>" && parent.local.is_some())
+                        .then(|| {
+                            parent
+                                .methods
+                                .iter()
+                                .find(|m| m.name == *name && m.descriptor() == *desc)
+                        })
+                        .flatten();
+                    if let Some(m) = constructor {
+                        pool.member(owner, name, &parent.binary_descriptor(m)).1
+                    } else {
+                        pool.member(owner, name, desc).1
+                    }
+                } else {
+                    0
+                };
                 u2(&mut enclosing, method);
                 attribute(&mut data, pool.utf("EnclosingMethod"), enclosing)?;
                 n += 1;

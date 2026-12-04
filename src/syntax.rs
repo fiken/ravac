@@ -388,6 +388,8 @@ pub struct Capture {
 }
 
 pub struct LocalClass {
+    pub bindings: std::cell::OnceCell<Vec<Capture>>,
+    pub has_outer: std::cell::Cell<bool>,
     pub name: String,
     pub enclosing_method: Option<(String, String)>,
 }
@@ -527,7 +529,10 @@ impl Class {
         !self.initializer_blocks.is_empty() || self.fields.iter().any(|f| f.initializer.is_some())
     }
     pub fn outer_instance(&self) -> Option<&str> {
-        if self.member_name.is_some() && self.flags & STATIC == 0 {
+        if self.flags & STATIC == 0
+            && (self.member_name.is_some()
+                || self.local.as_ref().is_some_and(|l| l.has_outer.get()))
+        {
             self.enclosing.as_deref()
         } else {
             None
@@ -549,7 +554,22 @@ impl Class {
         {
             desc.insert_str(1, &format!("L{outer};"));
         }
+        if method.name == "<init>" && method.flags & SYNTHETIC == 0 {
+            let end = desc.find(')').unwrap();
+            for c in self.local_captures().rev() {
+                desc.insert_str(end, &c.field.ty.descriptor());
+            }
+        }
         desc
+    }
+
+    pub fn local_captures(&self) -> impl DoubleEndedIterator<Item = &Capture> {
+        self.local
+            .as_ref()
+            .and_then(|l| l.bindings.get())
+            .into_iter()
+            .flatten()
+            .filter(|c| c.field.constant.get().is_none())
     }
 
     pub fn anonymous_parent(&self) -> &str {
@@ -948,6 +968,7 @@ impl From<Stmt> for Statement {
 }
 
 pub enum Stmt {
+    LocalClass(String),
     Assert(Expr, Option<Expr>),
     Synchronized(Expr, Vec<Statement>),
     Switch(Switch),
@@ -991,6 +1012,7 @@ pub struct Lambda {
     pub explicit_types: Vec<Type>,
     pub params: Vec<String>,
     pub names: HashSet<String>,
+    pub local_constructors: Vec<String>,
     pub body: LambdaBody,
 }
 
@@ -1492,11 +1514,11 @@ struct Parser<'a> {
     generated: Vec<Class>,
     enclosing_method: Option<(String, String)>,
     type_variables: HashMap<String, TypeVariable>,
-    lambda_names: Vec<HashSet<String>>,
+    lambda_names: Vec<(HashSet<String>, Vec<String>)>,
     local_initializers: Vec<(String, bool)>,
     catch_writes: Vec<(String, bool)>,
     lookup: &'a Lookup<'a>,
-    index_local: &'a dyn Fn(&Class) -> Result<()>,
+    index_local: &'a dyn Fn(&Class, Vec<Declaration>) -> Result<()>,
     words: &'a [(usize, &'a str)],
     pos: usize,
     package: String,
@@ -1536,15 +1558,25 @@ impl<'a> Source<'a> {
         Ok(source)
     }
 
-    fn scan_declarations(&self, mut start_item: impl FnMut(usize)) -> Vec<Declaration> {
+    fn scan_declarations(&self, start_item: impl FnMut(usize)) -> Vec<Declaration> {
+        Self::scan_types(&self.words, self.release, None, start_item)
+    }
+
+    fn scan_types(
+        words: &[(usize, &str)],
+        release: u8,
+        owner: Option<(String, bool)>,
+        mut start_item: impl FnMut(usize),
+    ) -> Vec<Declaration> {
         let mut declarations = Vec::new();
-        let mut scopes: Vec<Option<(String, bool)>> = Vec::new();
+        let owner_body = owner.is_some();
+        let mut scopes: Vec<Option<(String, bool)>> = owner.map(Some).into_iter().collect();
         let mut pending = None;
         let mut parens = 0usize;
         let mut flags = 0;
         let mut package = String::new();
         let mut start = true;
-        for (i, &(_, word)) in self.words.iter().enumerate() {
+        for (i, &(_, word)) in words.iter().enumerate() {
             if start && !word.is_empty() && word != ";" {
                 start_item(i);
                 start = false;
@@ -1554,7 +1586,7 @@ impl<'a> Source<'a> {
                 ")" => parens = parens.saturating_sub(1),
                 _ if parens != 0 => continue,
                 "package" if scopes.is_empty() => {
-                    for &(_, part) in self.words[i + 1..].iter().take_while(|t| t.1 != ";") {
+                    for &(_, part) in words[i + 1..].iter().take_while(|t| t.1 != ";") {
                         package.push_str(if part == "." { "/" } else { part });
                     }
                     package.push('/');
@@ -1569,6 +1601,9 @@ impl<'a> Source<'a> {
                 }
                 "}" => {
                     scopes.pop();
+                    if owner_body && scopes.is_empty() {
+                        break;
+                    }
                     start = scopes.is_empty();
                     flags = 0;
                 }
@@ -1579,8 +1614,8 @@ impl<'a> Source<'a> {
                 "class" | "record" | "enum" | "interface"
                     if scopes.last().is_none_or(Option::is_some) =>
                 {
-                    if let Some(&(_, simple)) = self.words.get(i + 1)
-                        && type_identifier(simple, self.release)
+                    if let Some(&(_, simple)) = words.get(i + 1)
+                        && type_identifier(simple, release)
                     {
                         let binary = match scopes.last() {
                             Some(Some((owner, interface))) => {
@@ -1598,14 +1633,14 @@ impl<'a> Source<'a> {
                             name: binary.clone(),
                             flags: flags
                                 | match word {
-                                    "interface" if i > 0 && self.words[i - 1].1 == "@" => {
+                                    "interface" if i > 0 && words[i - 1].1 == "@" => {
                                         INTERFACE | ANNOTATION
                                     }
                                     "interface" => INTERFACE,
                                     "enum" => ENUM,
                                     _ => 0,
                                 },
-                            pos: if i > 0 && self.words[i - 1].1 == "@" {
+                            pos: if i > 0 && words[i - 1].1 == "@" {
                                 i - 1
                             } else {
                                 i
@@ -1627,7 +1662,7 @@ impl<'a> Source<'a> {
     fn parser<'b>(
         &'b self,
         lookup: &'b Lookup<'b>,
-        index_local: &'b dyn Fn(&Class) -> Result<()>,
+        index_local: &'b dyn Fn(&Class, Vec<Declaration>) -> Result<()>,
     ) -> Parser<'b> {
         Parser {
             token_ends: &self.token_ends,
@@ -1669,7 +1704,7 @@ impl<'a> Source<'a> {
         lookup: &Lookup<'_>,
         headers: &mut HashMap<String, Class>,
     ) {
-        let mut parser = self.parser(lookup, &|_| Ok(()));
+        let mut parser = self.parser(lookup, &|_, _| Ok(()));
         if parser.import_declarations().is_err() {
             return;
         }
@@ -1691,7 +1726,7 @@ impl<'a> Source<'a> {
     pub fn parse(
         &self,
         lookup: &Lookup<'_>,
-        index_local: &dyn Fn(&Class) -> Result<()>,
+        index_local: &dyn Fn(&Class, Vec<Declaration>) -> Result<()>,
         checks: &mut SourceChecks,
         locate_bounds: bool,
         warnings: &mut crate::lint::SourceWarnings,
@@ -2388,7 +2423,13 @@ impl<'a> Parser<'a> {
             .as_ref()
             .map_or(self.words[self.pos].0, |sites| sites.declaration);
         if class.local.is_some() || class.anonymous.is_some() {
-            (self.index_local)(&class)?;
+            let members = Source::scan_types(
+                &self.words[self.pos + 1..],
+                self.release,
+                Some((class.name.clone(), class.flags & INTERFACE != 0)),
+                |_| {},
+            );
+            (self.index_local)(&class, members)?;
         }
         let mut declared = class.declaration_type();
         if let Some(outer) = class.outer_instance()
@@ -3236,7 +3277,9 @@ impl<'a> Parser<'a> {
                 || local_record
                 || self.annotation_declaration()
             {
-                self.local_class(offset, flags, annotations)?;
+                if let Some(name) = self.local_class(offset, flags, annotations)? {
+                    statements.push(Stmt::LocalClass(name).at(offset));
+                }
             } else if !annotations.is_empty() || flags != 0 {
                 if flags & (ABSTRACT | STRICTFP) != 0 {
                     return Err("invalid local variable modifier".into());
@@ -3258,7 +3301,7 @@ impl<'a> Parser<'a> {
         start: usize,
         mut flags: u16,
         annotations: Vec<Annotation>,
-    ) -> Result<()> {
+    ) -> Result<Option<String>> {
         if self.release < 16 {
             let error = match self.peek() {
                 "interface" => Some(DeclarationError::LocalInterface),
@@ -3314,6 +3357,8 @@ impl<'a> Parser<'a> {
         let mut class = self.type_header(Some(&host), Some(binary), flags, annotations)?;
         class.member_name = None;
         class.local = Some(LocalClass {
+            bindings: Default::default(),
+            has_outer: Default::default(),
             name: simple.clone(),
             enclosing_method: enclosing_method.clone(),
         });
@@ -3324,11 +3369,12 @@ impl<'a> Parser<'a> {
             offset,
             self.words[self.pos - 1].0,
         );
+        let deferred = (class.flags & STATIC == 0).then(|| class.name.clone());
         self.generated.push(class);
         self.enclosing_method = enclosing_method;
         self.type_variables = variables;
         self.imports = imports;
-        Ok(())
+        Ok(deferred)
     }
 
     fn arm(&mut self) -> Result<Vec<Statement>> {
@@ -3853,7 +3899,7 @@ impl<'a> Parser<'a> {
             params.push(self.binding_name()?);
         }
         self.need("->")?;
-        self.lambda_names.push(HashSet::new());
+        self.lambda_names.push(Default::default());
         let body_offset = self.words[self.pos].0;
         let mut statement_error = None;
         let body = if self.peek() == "{" {
@@ -3866,7 +3912,7 @@ impl<'a> Parser<'a> {
             }
             LambdaBody::Value(Box::new(value))
         };
-        let names = self.lambda_names.pop().unwrap();
+        let (names, local_constructors) = self.lambda_names.pop().unwrap();
         Ok(Expr::Lambda(Lambda {
             statement_error,
             body_offset,
@@ -3874,6 +3920,7 @@ impl<'a> Parser<'a> {
             explicit_types,
             params,
             names,
+            local_constructors,
             body,
         }))
     }
@@ -3886,9 +3933,20 @@ impl<'a> Parser<'a> {
         }
     }
 
+    fn note_local_constructor(&mut self, name: &str) {
+        if !self.lambda_names.is_empty()
+            && self.imports.local_types.iter().any(|t| t.binary == name)
+        {
+            for (_, types) in &mut self.lambda_names {
+                if !types.iter().any(|n| n == name) {
+                    types.push(name.into());
+                }
+            }
+        }
+    }
     fn variable_use(&mut self, name: &str) {
         self.note_initializer_name(name);
-        for names in &mut self.lambda_names {
+        for (names, _) in &mut self.lambda_names {
             names.insert(name.into());
         }
     }
@@ -4147,6 +4205,9 @@ impl<'a> Parser<'a> {
                 ) {
                     return Err("expected a class to instantiate".into());
                 }
+                if let Some(name) = ty.declared_name() {
+                    self.note_local_constructor(name);
+                }
                 let mut args = self.args(start)?;
                 args.diamond = diamond_site;
                 if self.peek() == "{" {
@@ -4203,7 +4264,8 @@ impl<'a> Parser<'a> {
                         .as_ref()
                         == Some(&local.binary)
                 {
-                    Expr::LocalQualifier(name, local.binary.clone(), self.words[self.pos - 1].0)
+                    let binary = local.binary.clone();
+                    Expr::LocalQualifier(name, binary, self.words[self.pos - 1].0)
                 } else {
                     Expr::Name(name, Some(self.words[self.pos - 1].0))
                 }
@@ -4281,6 +4343,9 @@ impl<'a> Parser<'a> {
             *offset = start;
             let name = if self.take("new") {
                 self.variable_use("this");
+                if let Expr::LocalQualifier(_, binary, _) = &expr {
+                    self.note_local_constructor(binary);
+                }
                 "<init>".into()
             } else {
                 self.name()?

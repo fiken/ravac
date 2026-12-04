@@ -507,6 +507,9 @@ pub struct LocalParents {
 pub struct Classes<'a> {
     pub recover_missing: bool,
     pub reported_pattern_features: std::cell::Cell<u8>,
+    pub local_groups: HashMap<&'a str, Vec<&'a Class>>,
+    pub local_hosts: HashMap<&'a str, &'a str>,
+    pub local_outputs: RefCell<HashMap<String, crate::compile::ClassOutput>>,
     pub plain_flow: RefCell<Vec<(usize, String)>>,
     pub rawtypes: bool,
     pub overrides: bool,
@@ -516,6 +519,7 @@ pub struct Classes<'a> {
     pub warnings: RefCell<Vec<crate::lint::Warning>>,
     libraries: &'a Libraries,
     headers: HashMap<String, SourceHeader>,
+    local_members: FrozenMap<String, Box<(String, u16)>>,
     pub local_parents: FrozenMap<String, Box<LocalParents>>,
     source: HashMap<&'a str, &'a Class>,
 }
@@ -535,6 +539,9 @@ impl<'a> Classes<'a> {
             recover_missing: false,
             reported_pattern_features: Default::default(),
             plain_flow: Default::default(),
+            local_groups: Default::default(),
+            local_hosts: Default::default(),
+            local_outputs: Default::default(),
             rawtypes: false,
             overrides: false,
             lint_cast: false,
@@ -542,6 +549,7 @@ impl<'a> Classes<'a> {
             warn_forward_reference: false,
             warnings: Default::default(),
             headers: HashMap::new(),
+            local_members: FrozenMap::new(),
             local_parents: FrozenMap::new(),
             source: HashMap::new(),
         }
@@ -565,7 +573,15 @@ impl<'a> Classes<'a> {
         }
     }
 
-    pub fn index_local_parents(&self, class: &Class) -> Result<()> {
+    pub fn local_member_flags(&self, name: &str) -> Option<u16> {
+        self.local_members.get(name).map(|m| m.1)
+    }
+
+    pub fn index_local_parents(&self, class: &Class, members: Vec<Declaration>) -> Result<()> {
+        for m in members {
+            self.local_members
+                .insert(m.name.clone(), Box::new((m.name, m.flags)));
+        }
         let declaration = class.declaration_type();
         let types = crate::compile::direct_parents(self, class, &declaration)?;
         self.local_parents.insert(
@@ -629,6 +645,11 @@ impl<'a> Classes<'a> {
                 .map(String::as_str)
                 .collect();
             header.members.get(name).map(|(n, f)| (n.as_str(), *f))
+        } else if !self.local_members.is_empty()
+            && let Some(m) = self.local_members.get(&format!("{owner}${name}"))
+        {
+            parents = vec![];
+            Some((m.0.as_str(), m.1))
         } else if let Some(local) = self.local_parents.get(owner) {
             parents = local.types.iter().filter_map(Type::declared_name).collect();
             None
@@ -693,6 +714,29 @@ impl<'a> Classes<'a> {
         for unit in units {
             if source.insert(unit.name.as_str(), unit).is_some() {
                 return Err(format!("duplicate class {}", unit.name));
+            }
+        }
+        if units
+            .iter()
+            .any(|c| c.local.is_some() && c.flags & STATIC == 0)
+        {
+            for c in units.iter().rev() {
+                let host = if c.local.is_some() && c.flags & STATIC == 0 {
+                    Some(c.name.as_str())
+                } else {
+                    c.enclosing
+                        .as_deref()
+                        .and_then(|p| self.local_hosts.get(p).copied())
+                };
+                if let Some(host) = host {
+                    self.local_hosts.insert(c.name.as_str(), host);
+                    if c.anonymous.is_none() {
+                        self.local_groups.entry(host).or_default().push(c);
+                    }
+                }
+            }
+            for members in self.local_groups.values_mut() {
+                members.reverse();
             }
         }
         for h in self.headers.values_mut() {

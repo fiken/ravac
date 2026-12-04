@@ -1,4 +1,5 @@
 mod anonymous;
+mod local_classes;
 use crate::diagnostics::{CaptureKind, CaptureSites};
 mod calls;
 mod clashes;
@@ -880,6 +881,11 @@ impl<'a, 'p> Context<'a, 'p> {
             )?;
             self.declare_validated(name, ty)?;
         }
+        if method.name == "<init>" {
+            for c in self.class.local_captures() {
+                self.declare_validated(&format!("<capture:{}>", c.local), &c.field.ty)?;
+            }
+        }
         self.check_declared_type(
             &method.ret,
             method.source_span.map(|s| TypeUseSite::At(s.name)),
@@ -932,6 +938,19 @@ impl<'a, 'p> Context<'a, 'p> {
                 body = invocation;
             }
             let delegating = matches!(body.first().map(|s| &s.kind), Some(Stmt::This(_)));
+            if !delegating {
+                for c in self.class.local_captures() {
+                    let (slot, ty) = self
+                        .slot(&format!("<capture:{}>", c.local))
+                        .ok_or("missing local class capture parameter")?;
+                    self.code.op(0x2a, 1);
+                    self.code.load(slot, &ty)?;
+                    let field = self
+                        .pool
+                        .field(&self.class.name, &c.field.name, &ty.descriptor());
+                    self.code.indexed(0xb5, field, -ty.width() - 1);
+                }
+            }
             if !delegating && let Some(outer) = self.class.outer_instance() {
                 self.code.op(0x2a, 1);
                 self.code.op(0x2b, 1);
@@ -1098,7 +1117,7 @@ impl<'a, 'p> Context<'a, 'p> {
                             );
                         }
                         call.emit_arguments(&mut self, offset, last_arg)?;
-                        self.constructor_call(owner, method)
+                        self.constructor_call(owner, method)?
                     };
                 self.truncate_locals(scope);
                 self.before_super = false;
@@ -1517,12 +1536,26 @@ impl<'a, 'p> Context<'a, 'p> {
         {
             let owner = scoped.owner;
             let field = scoped.field;
+            let static_capture = scoped.capture.is_some() && self.method.flags & STATIC != 0;
+            if static_capture && let Some(pos) = offset {
+                self.case_error(
+                    pos,
+                    BodyError::MethodDeclaration(format!(
+                        "compiler.err.non-static.cant.be.ref: kindname.variable, {name}"
+                    )),
+                )?;
+                if !write && let Some(value) = field.constant.get() {
+                    return Ok(Member::CapturedConstant(value, field));
+                }
+            }
             if !write && let Some(value) = self.capture_constant(&scoped)? {
                 return Ok(Member::CapturedConstant(value, field));
             }
             let (reference, address_type) =
                 self.field_reference(owner, scoped.receiver, field, offset)?;
-            if field.flags & STATIC == 0 {
+            if static_capture {
+                self.code.op(0x01, 1);
+            } else if field.flags & STATIC == 0 {
                 self.load_lexical_this(scoped.receiver)?;
                 if let Some(c) = scoped.capture {
                     c.used.set(true);
@@ -2420,8 +2453,19 @@ impl<'a, 'p> Context<'a, 'p> {
         )?;
         self.construct(&name, args, false, expected, None)
     }
-    fn constructor_call(&mut self, owner: &Class, method: &Method) -> (String, i32) {
-        let slots = method.parameter_slots() + i32::from(owner.outer_instance().is_some());
+    fn constructor_call(&mut self, owner: &Class, method: &Method) -> Result<(String, i32)> {
+        for c in owner.local_captures() {
+            self.load_capture_argument(owner, c)?;
+        }
+        Ok(self.constructor_target(owner, method))
+    }
+    fn constructor_target(&mut self, owner: &Class, method: &Method) -> (String, i32) {
+        let slots = method.parameter_slots()
+            + i32::from(owner.outer_instance().is_some())
+            + owner
+                .local_captures()
+                .map(|c| c.field.ty.width())
+                .sum::<i32>();
         if let Some(bridge) =
             protected::constructor_bridge(self.class, owner, method, self.classes.target_level)
         {
@@ -2461,7 +2505,7 @@ impl<'a, 'p> Context<'a, 'p> {
             args,
             outer_slot,
         )?;
-        let (desc, slots) = self.constructor_call(owner, method);
+        let (desc, slots) = self.constructor_call(owner, method)?;
         let index = self.pool.method(&owner.name, "<init>", &desc);
         self.code.indexed(0xb7, index, -slots - 1);
         if generics::needs_diamond(owner, receiver) {
@@ -2735,6 +2779,14 @@ impl<'a, 'p> Context<'a, 'p> {
                     } else if let Some(sites) = self.lambda_inputs.get_mut(name) {
                         sites.extend(expr.member_offset().map(|p| (p, CaptureKind::Lambda)));
                     }
+                    self.code.load(slot, &ty)?;
+                    return Ok(ty);
+                }
+                if self.before_super
+                    && let Some(c) = self.class.local_captures().find(|c| c.local == *name)
+                    && let Some((slot, ty)) = self.slot(&format!("<capture:{name}>"))
+                {
+                    self.capture_access(c, expr.member_offset(), false, true);
                     self.code.load(slot, &ty)?;
                     return Ok(ty);
                 }
@@ -3849,6 +3901,9 @@ impl<'a, 'p> Context<'a, 'p> {
     fn statement(&mut self, stmt: &Statement) -> Result<bool> {
         self.source_line(stmt.offset);
         match &stmt.kind {
+            Stmt::LocalClass(binary) => {
+                self.prepare_local_class(binary)?;
+            }
             Stmt::Assert(condition, detail) => {
                 let scope = self.locals.len();
                 let before = self.finals.clone();

@@ -153,8 +153,14 @@ impl<'a> Context<'a, '_> {
         if !is_static {
             captures.push(self.load_this()?);
         }
+        let mut implicit = HashSet::new();
+        for binary in &lambda.local_constructors {
+            for c in self.classes.get(binary)?.local_captures() {
+                implicit.insert(&c.local);
+            }
+        }
         for (name, ty) in &self.locals {
-            if name == "this" || !lambda.names.contains(name) {
+            if name == "this" || !(lambda.names.contains(name) || implicit.contains(name)) {
                 continue;
             }
             if let Some(value) = self.local_constants.get(name) {
@@ -834,8 +840,17 @@ impl<'a> Context<'a, '_> {
             inner.code.load(0, &inputs[0])?;
             inner.convert(&inputs[0], &Type::Object(owner.clone()))?;
         }
-        let args = &inputs[usize::from(instance || outer)..];
-        let mut slot = usize::from(instance || outer);
+        let start = usize::from(instance || outer);
+        let hidden = if constructor {
+            target.owner.local_captures().count()
+        } else {
+            0
+        };
+        let args = &inputs[start + hidden..];
+        let mut slot = inputs[..start + hidden]
+            .iter()
+            .map(|t| t.width() as usize)
+            .sum();
         let mut loads = vec![];
         for arg in args {
             let mut load = Code::default();
@@ -845,7 +860,12 @@ impl<'a> Context<'a, '_> {
         }
         inner.emit_arguments(target, args, loads, expand)?;
         let interface = target.binary_owner().flags & INTERFACE != 0;
-        let constructor_call = constructor.then(|| inner.constructor_call(target.owner, target));
+        let mut capture_slot = start;
+        for ty in &inputs[start..start + hidden] {
+            inner.code.load(capture_slot, ty)?;
+            capture_slot += ty.width() as usize;
+        }
+        let constructor_call = constructor.then(|| inner.constructor_target(target.owner, target));
         let member = if let Some((desc, _)) = &constructor_call {
             inner.pool.method(owner, "<init>", desc)
         } else if let Some(index) = bridge {
@@ -1022,6 +1042,12 @@ impl<'a> Context<'a, '_> {
             self.load_enclosing_instance(outer)?;
             captures.push(Type::Object(outer.into()));
         }
+        if name == "<init>" {
+            for c in receiver.local_captures() {
+                self.load_capture_argument(receiver, c)?;
+                captures.push(c.field.ty.clone());
+            }
+        }
         let is_static = method.flags & STATIC != 0;
         let bridge = if let Some(target) = super_target {
             Some(self.super_call_index(target, &method))
@@ -1033,6 +1059,7 @@ impl<'a> Context<'a, '_> {
             && method.ret.reference()
             && method.ret.descriptor() != method.result.descriptor();
         let implementation = if expand
+            || (name == "<init>" && receiver.local_captures().next().is_some())
             || name == "<init>"
                 && self.classes.target_level < 11
                 && method.flags & PRIVATE != 0
@@ -1084,7 +1111,7 @@ impl<'a> Context<'a, '_> {
             &descriptor(&params, &result),
         )?;
         self.code
-            .invoke_dynamic(index, i32::from(captures.is_empty()));
+            .invoke_dynamic(index, 1 - captures.iter().map(Type::width).sum::<i32>());
         Ok(())
     }
 }

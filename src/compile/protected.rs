@@ -238,6 +238,11 @@ pub(super) fn constructor_bridge(
     }) {
         marker = Type::Array(Box::new(marker));
     }
+    params.extend(
+        owner
+            .local_captures()
+            .map(|c| (c.field.name.clone(), c.field.ty.erased())),
+    );
     params.push(("<access>".into(), marker));
     let bridge = Method {
         name: "<init>".into(),

@@ -52,6 +52,40 @@ impl Anonymous {
 }
 
 impl<'a> Context<'a, '_> {
+    pub(super) fn capture_binding(&self, local: &str, ty: &Type, field_name: String) -> Capture {
+        Capture {
+            initially_unassigned: self.finals.unassigned.contains(local)
+                || self.initializing.as_deref() == Some(local),
+            readonly: self.final_locals.contains_key(local)
+                || self.method.final_params.contains(local),
+            reads: Default::default(),
+            writes: Default::default(),
+            uninitialized: Default::default(),
+            local: local.to_owned(),
+            field: Field {
+                offset: None,
+                binary_signature: None,
+                name: field_name,
+                ty: ty.clone(),
+                flags: FINAL | 0x1000,
+                annotations: vec![],
+                initializer: None,
+                deprecated: false,
+                constant: self
+                    .local_constants
+                    .get(local)
+                    .filter(|_| {
+                        !self.finals.unassigned.contains(local)
+                            && self.initializing.as_deref() != Some(local)
+                    })
+                    .cloned()
+                    .map(Into::into)
+                    .unwrap_or_default(),
+            },
+            used: Default::default(),
+        }
+    }
+
     pub(super) fn new_anonymous(
         &mut self,
         binary: &str,
@@ -101,6 +135,9 @@ impl<'a> Context<'a, '_> {
                 .candidates(parent, receiver, "<init>", args.values.len())?;
             let (method, actual) =
                 self.allocation_arguments(binary, parent, receiver, &mut candidates, args, None)?;
+            for c in parent.local_captures() {
+                self.load_capture_argument(parent, c)?;
+            }
             let super_init = anon.super_constructor.get_or_init(|| SuperConstructor {
                 bridge: protected::constructor_bridge(
                     class,
@@ -114,6 +151,7 @@ impl<'a> Context<'a, '_> {
                     .map(|n| Type::Object(n.into()))
                     .into_iter()
                     .chain(method.declared_params())
+                    .chain(parent.local_captures().map(|c| c.field.ty.clone()))
                     .collect(),
                 exceptions: method
                     .inferred_exceptions
@@ -145,44 +183,30 @@ impl<'a> Context<'a, '_> {
             }
         }
         if anon.bytecode.get().is_none() {
-            let bindings = self
+            let mut bindings: Vec<_> = self
                 .locals
                 .iter()
                 .filter(|(name, _)| {
                     !name.starts_with('<') && (name != "this" || !self.before_super)
                 })
-                .map(|(local, ty)| Capture {
-                    initially_unassigned: self.finals.unassigned.contains(local)
-                        || self.initializing.as_ref() == Some(local),
-                    readonly: self.final_locals.contains_key(local)
-                        || self.method.final_params.contains(local),
-                    reads: Default::default(),
-                    writes: Default::default(),
-                    uninitialized: Default::default(),
-                    local: local.clone(),
-                    field: Field {
-                        offset: None,
-                        binary_signature: None,
-                        name: format!("-capture-{local}"),
-                        ty: ty.clone(),
-                        flags: FINAL | 0x1000,
-                        annotations: vec![],
-                        initializer: None,
-                        deprecated: false,
-                        constant: self
-                            .local_constants
-                            .get(local)
-                            .filter(|_| {
-                                !self.finals.unassigned.contains(local)
-                                    && self.initializing.as_ref() != Some(local)
-                            })
-                            .cloned()
-                            .map(Into::into)
-                            .unwrap_or_default(),
-                    },
-                    used: Default::default(),
-                })
+                .map(|(name, ty)| self.capture_binding(name, ty, format!("-capture-{name}")))
                 .collect();
+            if self.before_super {
+                if let Some((_, ty)) = self.slot("<outer>") {
+                    bindings.push(self.capture_binding("<outer>", &ty, "-capture-outer".into()));
+                }
+                for c in self
+                    .class
+                    .local_captures()
+                    .filter(|c| self.slot(&c.local).is_none())
+                {
+                    bindings.push(self.capture_binding(
+                        &c.local,
+                        &c.field.ty,
+                        format!("-capture-{}", c.local),
+                    ));
+                }
+            }
             anon.bindings
                 .set(bindings)
                 .map_err(|_| "recursive anonymous class allocation")?;
@@ -193,22 +217,14 @@ impl<'a> Context<'a, '_> {
         }
         for c in anon.captures() {
             let name = &c.local;
-            for &offset in c.uninitialized.borrow().iter() {
-                self.assignment_error(AssignmentError::Uninitialized, name, Some(offset))?;
-            }
-            let writes = c.writes.borrow();
-            for &(offset, kind) in writes.iter() {
-                if c.readonly {
-                    self.assignment_error(AssignmentError::FinalLocal, name, Some(offset))?;
-                } else {
-                    self.capture_error(name, kind, offset)?;
-                }
-            }
-            if !c.readonly {
-                self.remember_capture(name, c.reads.borrow().iter().copied())?;
-            }
+            self.check_capture(c)?;
             let (slot, ty) = self
                 .slot(name)
+                .or_else(|| {
+                    self.before_super
+                        .then(|| self.slot(&format!("<capture:{name}>")))
+                        .flatten()
+                })
                 .ok_or_else(|| format!("missing capture {name}"))?;
             self.code.load(slot, &ty)?;
         }
@@ -219,6 +235,25 @@ impl<'a> Context<'a, '_> {
         let index = self.pool.method(binary, "<init>", &init.descriptor());
         self.code.indexed(0xb7, index, -1 - init.parameter_slots());
         Ok(Type::Object(binary.into()))
+    }
+
+    pub(super) fn check_capture(&mut self, c: &Capture) -> Result<()> {
+        let name = &c.local;
+        for &offset in c.uninitialized.borrow().iter() {
+            self.assignment_error(AssignmentError::Uninitialized, name, Some(offset))?;
+        }
+        let writes = c.writes.borrow();
+        for &(offset, kind) in writes.iter() {
+            if c.readonly {
+                self.assignment_error(AssignmentError::FinalLocal, name, Some(offset))?;
+            } else {
+                self.capture_error(name, kind, offset)?;
+            }
+        }
+        if !c.readonly {
+            self.remember_capture(name, c.reads.borrow().iter().copied())?;
+        }
+        Ok(())
     }
 
     pub(super) fn capture_access(
@@ -263,7 +298,20 @@ impl<'a> Context<'a, '_> {
                     capture: None,
                 }));
             }
-            if let Some(c) = scope.anonymous.as_ref().and_then(|a| a.binding(name)) {
+            if let Some(c) = scope
+                .anonymous
+                .as_ref()
+                .and_then(|a| a.binding(name))
+                .or_else(|| {
+                    scope
+                        .local
+                        .as_ref()?
+                        .bindings
+                        .get()?
+                        .iter()
+                        .find(|c| c.local == name)
+                })
+            {
                 return Ok(Some(ScopedField {
                     receiver: scope,
                     owner: scope,
@@ -319,7 +367,7 @@ impl<'a> Context<'a, '_> {
             let enclosing = scope
                 .anonymous
                 .as_ref()
-                .and_then(|a| a.binding("this"))
+                .and_then(|a| a.binding("this").or_else(|| a.binding("<outer>")))
                 .ok_or_else(|| format!("{} needs an enclosing instance", owner.name))?;
             enclosing.used.set(true);
             let field = &enclosing.field;
@@ -327,7 +375,12 @@ impl<'a> Context<'a, '_> {
                 .pool
                 .field(&scope.name, &field.name, &field.ty.descriptor());
             self.code.indexed(0xb4, index, 0);
-            scope = self.classes.get(scope.enclosing.as_ref().unwrap())?;
+            scope = self.classes.get(
+                field
+                    .ty
+                    .declared_name()
+                    .ok_or("invalid enclosing instance")?,
+            )?;
         }
         Ok(())
     }

@@ -12809,3 +12809,42 @@ fn preview_options_diagnostics_and_classpath_match_javac_21() {
         );
     }
 }
+
+#[test]
+fn named_local_class_captures_follow_the_declaration() {
+    let output = compare_program(
+        "named-local-captures",
+        r#"package demo;
+        import java.util.function.IntFunction;
+        import java.util.function.Supplier;
+        class Main {
+            int base = 1;
+            long run(long x, double y) {
+                class Local {
+                    final long value;
+                    private Local(int n) { this((long)n); }
+                    Local(long n) { value = x + (long)y + n + base; }
+                }
+                class Factory {
+                    long make(long x) {
+                        Supplier<IntFunction<Local>> s = () -> Local::new;
+                        return s.get().apply(3).value;
+                    }
+                }
+                return new Factory().make(100);
+            }
+            static long nested(long value) {
+                class Outer {
+                    long read() { return new Inner().read(); }
+                    class Inner { long read() { return value; } }
+                }
+                return new Outer().read();
+            }
+            public static void main(String[] args) {
+                System.out.println(new Main().run(4, 2.5));
+                System.out.println(nested(7));
+            }
+        }"#,
+    );
+    assert_eq!(output, b"10\n7\n");
+}

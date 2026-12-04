@@ -1,0 +1,402 @@
+use super::*;
+
+impl<'a> Context<'a, '_> {
+    pub(super) fn prepare_local_class(&mut self, name: &str) -> Result<()> {
+        if self.probing_types || !self.pool.emitting {
+            return Ok(());
+        }
+        let class = self.classes.get(name)?;
+        let local = class.local.as_ref().ok_or("expected local class")?;
+        if local.bindings.get().is_none() {
+            local
+                .has_outer
+                .set(self.slot("this").is_some() && !self.before_super);
+            let visible: HashSet<_> = self
+                .locals
+                .iter()
+                .map(|(n, _)| n.as_str())
+                .filter(|n| *n != "this" && !n.starts_with('<'))
+                .collect();
+            let mut free = FreeNames {
+                classes: self.classes,
+                root: class,
+                visible,
+                hidden: vec![],
+                used: indexmap::IndexSet::new(),
+            };
+            free.class(class)?;
+            let mut bindings = Vec::new();
+            for n in free.used {
+                let (_, ty) = self.slot(&n).ok_or("missing enclosing variable")?;
+                bindings.push(self.capture_binding(&n, &ty, format!("val${n}")));
+            }
+            self.check_capture_field_names(class, &bindings)?;
+            local
+                .bindings
+                .set(bindings)
+                .map_err(|_| "duplicate local class declaration")?;
+            for member in &self.classes.local_groups[name] {
+                if let Some(output) =
+                    compile(member, self.classes, self.diagnostics.as_deref_mut())?
+                {
+                    self.classes
+                        .local_outputs
+                        .borrow_mut()
+                        .insert(member.name.clone(), output);
+                }
+            }
+        }
+        for c in local.bindings.get().unwrap() {
+            self.check_capture(c)?;
+        }
+        Ok(())
+    }
+
+    fn check_capture_field_names(&mut self, class: &Class, bindings: &[Capture]) -> Result<()> {
+        let conflicts: Vec<_> = class
+            .fields
+            .iter()
+            .filter(|f| {
+                bindings.iter().any(|c| {
+                    c.field.constant.get().is_none()
+                        && c.field.name == f.name
+                        && c.field.ty.erased() == f.ty.erased()
+                })
+            })
+            .collect();
+        if let Some(last) = conflicts.last() {
+            let name = &class.local.as_ref().unwrap().name;
+            let declaration = class.hierarchy_sites.as_ref().unwrap().declaration;
+            for (offset, field) in std::iter::once((declaration, *last)).chain(
+                conflicts
+                    .iter()
+                    .filter_map(|f| f.offset.map(|pos| (pos, *f))),
+            ) {
+                self.case_error(offset, BodyError::MethodDeclaration(format!(
+                    "compiler.err.cannot.generate.class: {name}, (compiler.misc.synthetic.name.conflict: {}, {name})", field.name
+                )))?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn load_capture_argument(&mut self, owner: &Class, c: &Capture) -> Result<()> {
+        let mut scope = self.class;
+        while Some(&scope.name) != owner.enclosing.as_ref() {
+            if scope.local.is_some()
+                && scope.enclosing == owner.enclosing
+                && scope.enclosing_method() == owner.enclosing_method()
+                && let Some(binding) = scope.local_captures().find(|b| b.local == c.local)
+            {
+                if self.before_super && scope.name == self.class.name {
+                    let (slot, ty) = self
+                        .slot(&format!("<capture:{}>", c.local))
+                        .ok_or("missing capture parameter")?;
+                    return self.code.load(slot, &ty);
+                }
+                self.load_lexical_this(scope)?;
+                let field = self.pool.field(
+                    &scope.name,
+                    &binding.field.name,
+                    &binding.field.ty.descriptor(),
+                );
+                self.code.indexed(0xb4, field, binding.field.ty.width() - 1);
+                return Ok(());
+            }
+            let Some(parent) = &scope.enclosing else {
+                break;
+            };
+            scope = self.classes.get(parent)?;
+        }
+        if let Some((slot, ty)) = self.slot(&c.local) {
+            return self.code.load(slot, &ty);
+        }
+        self.read_field(None, &c.local, None)?;
+        Ok(())
+    }
+}
+
+struct FreeNames<'a, 'b> {
+    classes: &'a Classes<'a>,
+    root: &'a Class,
+    visible: HashSet<&'b str>,
+    hidden: Vec<String>,
+    used: indexmap::IndexSet<String>,
+}
+
+impl FreeNames<'_, '_> {
+    fn name(&mut self, n: &str) {
+        if self.visible.contains(n) && !self.hidden.iter().any(|h| h == n) {
+            self.used.insert(n.into());
+        }
+    }
+    fn constructor(&mut self, name: &str) -> Result<()> {
+        if let Some(c) = self.classes.local_groups.get(name).and_then(|g| g.last()) {
+            for capture in c.local_captures() {
+                if c.enclosing == self.root.enclosing
+                    && c.enclosing_method() == self.root.enclosing_method()
+                    && self.visible.contains(capture.local.as_str())
+                {
+                    self.used.insert(capture.local.clone());
+                }
+            }
+        }
+        Ok(())
+    }
+    fn class(&mut self, c: &Class) -> Result<()> {
+        let scope = self.hidden.len();
+        if let Some(parent) = &c.parent {
+            self.constructor(parent)?;
+        }
+        for &name in &self.visible {
+            if self.classes.find_field(c, name)?.is_some() {
+                self.hidden.push(name.into());
+            }
+        }
+        for f in &c.fields {
+            if let Some(i) = &f.initializer {
+                self.expr(&i.expr)?;
+            }
+        }
+        for b in &c.initializer_blocks {
+            self.block(&b.body)?;
+        }
+        for m in &c.methods {
+            let start = self.hidden.len();
+            self.hidden.extend(m.params.iter().map(|(n, _)| n.clone()));
+            self.block(&m.body)?;
+            self.hidden.truncate(start);
+        }
+        if let Some(host) = self.classes.local_hosts.get(c.name.as_str()) {
+            for member in &self.classes.local_groups[host] {
+                if member.member_name.is_some() && member.enclosing.as_deref() == Some(&c.name) {
+                    self.class(member)?;
+                }
+            }
+        }
+        self.hidden.truncate(scope);
+        Ok(())
+    }
+    fn block(&mut self, body: &[Statement]) -> Result<()> {
+        let scope = self.hidden.len();
+        self.statements(body)?;
+        self.hidden.truncate(scope);
+        Ok(())
+    }
+    fn statements(&mut self, body: &[Statement]) -> Result<()> {
+        for s in body {
+            match &s.kind {
+                Stmt::LocalClass(n) => self.class(self.classes.get(n)?)?,
+                Stmt::Local(l, v) => {
+                    self.hidden.push(l.name.clone());
+                    if let Some(v) = v {
+                        self.expr(&v.expr)?;
+                    }
+                }
+                Stmt::Assert(e, v) => {
+                    self.expr(e)?;
+                    if let Some(v) = v {
+                        self.expr(v)?;
+                    }
+                }
+                Stmt::Synchronized(e, b) => {
+                    self.expr(e)?;
+                    self.block(b)?;
+                }
+                Stmt::Switch(s) => self.switch(s)?,
+                Stmt::InitStatic(_, v) => self.expr(&v.expr)?,
+                Stmt::Yield(e) | Stmt::Throw(e) | Stmt::Eval(e) => self.expr(e)?,
+                Stmt::Return(Some(v)) => self.expr(&v.expr)?,
+                Stmt::Assign(e, v) => {
+                    self.expr(e)?;
+                    self.expr(&v.expr)?;
+                }
+                Stmt::Block(b) | Stmt::StaticBlock(_, b) | Stmt::Labeled(_, _, b) => {
+                    self.block(b)?
+                }
+                Stmt::Locals(b) => self.statements(b)?,
+                Stmt::Loop(e, b, u, _) => {
+                    if let Some(e) = e {
+                        self.expr(e)?;
+                    }
+                    self.block(b)?;
+                    self.block(u)?;
+                }
+                Stmt::DoWhile(b, e) => {
+                    self.block(b)?;
+                    self.expr(e)?;
+                }
+                Stmt::If(e, a, b) => {
+                    self.expr(e)?;
+                    let scope = self.hidden.len();
+                    self.hide_patterns(e, true);
+                    self.block(a)?;
+                    self.hidden.truncate(scope);
+                    self.hide_patterns(e, false);
+                    self.block(b)?;
+                    self.hidden.truncate(scope);
+                }
+                Stmt::Try(b, cs) => {
+                    self.block(b)?;
+                    for c in cs {
+                        self.hidden.push(c.name.clone());
+                        self.block(&c.body)?;
+                        self.hidden.pop();
+                    }
+                }
+                Stmt::Finally(b, f, _) => {
+                    self.block(b)?;
+                    self.block(f)?;
+                }
+                Stmt::Resource(l, e, b, _) => {
+                    self.expr(e)?;
+                    let n = self.hidden.len();
+                    self.hidden.extend(l.iter().map(|l| l.name.clone()));
+                    self.block(b)?;
+                    self.hidden.truncate(n);
+                }
+                Stmt::ForEach(l, e, b) => {
+                    self.expr(e)?;
+                    self.hidden.push(l.name.clone());
+                    self.block(b)?;
+                    self.hidden.pop();
+                }
+                Stmt::Super(e, args) => {
+                    if let Some(e) = e {
+                        self.expr(e)?;
+                    }
+                    self.exprs(&args.values)?;
+                }
+                Stmt::This(args) => self.exprs(&args.values)?,
+                _ => (),
+            }
+        }
+        Ok(())
+    }
+    fn hide_patterns(&mut self, expr: &Expr, outcome: bool) {
+        self.hidden.extend(
+            self.visible
+                .iter()
+                .filter(|n| expr.any_binding(outcome, &|bound| bound == **n))
+                .map(|n| (*n).to_owned()),
+        );
+    }
+    fn pattern(&mut self, p: &ComponentPattern) {
+        match p {
+            ComponentPattern::Bind(l) => self.hidden.push(l.name.clone()),
+            ComponentPattern::Record(_, ps) => {
+                for p in ps {
+                    self.pattern(p);
+                }
+            }
+        }
+    }
+    fn switch(&mut self, s: &Switch) -> Result<()> {
+        self.expr(&s.selector)?;
+        for g in &s.groups {
+            let scope = self.hidden.len();
+            for l in &g.labels {
+                match l {
+                    CaseLabel::Value { expr, .. } => self.expr(expr)?,
+                    CaseLabel::Pattern(p, _) => self.pattern(p),
+                    _ => (),
+                }
+            }
+            if let Some((guard, _)) = &g.guard {
+                self.expr(guard)?;
+            }
+            self.block(&g.body)?;
+            self.hidden.truncate(scope);
+        }
+        Ok(())
+    }
+    fn exprs(&mut self, es: &[Expr]) -> Result<()> {
+        for e in es {
+            self.expr(e)?;
+        }
+        Ok(())
+    }
+    fn expr(&mut self, e: &Expr) -> Result<()> {
+        match e {
+            Expr::Name(n, _) | Expr::LocalQualifier(n, ..) => self.name(n),
+            Expr::Anonymous(n, args) => {
+                self.exprs(&args.values)?;
+                self.class(self.classes.get(n)?)?;
+            }
+            Expr::New(t, args, ..) => {
+                if let Some(n) = t.declared_name() {
+                    self.constructor(n)?;
+                }
+                self.exprs(&args.values)?;
+            }
+            Expr::Lambda(l) => {
+                let n = self.hidden.len();
+                self.hidden.extend(l.params.iter().cloned());
+                match &l.body {
+                    LambdaBody::Value(v) => self.expr(v)?,
+                    LambdaBody::Block(b) => self.block(b)?,
+                };
+                self.hidden.truncate(n);
+            }
+            Expr::Call(r, _, args, ..) => {
+                if let Some(r) = r {
+                    self.expr(r)?;
+                }
+                self.exprs(args)?;
+            }
+            Expr::EnumNew(args) => self.exprs(&args.values)?,
+            Expr::MemberNew(r, _, _, _, args) | Expr::SuperConstructor(r, args) => {
+                self.expr(r)?;
+                self.exprs(&args.values)?;
+            }
+            Expr::ArrayInit(_, es, _) => self.exprs(es)?,
+            Expr::NewArray(_, es, _) => {
+                for v in es {
+                    self.expr(&v.expr)?;
+                }
+            }
+            Expr::And(a, b) | Expr::Or(a, b) => {
+                self.expr(a)?;
+                let scope = self.hidden.len();
+                self.hide_patterns(a, matches!(e, Expr::And(..)));
+                self.expr(b)?;
+                self.hidden.truncate(scope);
+            }
+            Expr::Index(a, b)
+            | Expr::Compare(a, _, b)
+            | Expr::Binary(a, _, b, _)
+            | Expr::Compound(a, _, b, _) => {
+                self.expr(a)?;
+                self.expr(b)?;
+            }
+            Expr::Assign(a, b) => {
+                self.expr(a)?;
+                self.expr(&b.expr)?;
+            }
+            Expr::Conditional(a, b, c, _) => {
+                self.expr(a)?;
+                self.expr(b)?;
+                self.expr(c)?;
+            }
+            Expr::MethodReference(receiver, member, _) => {
+                if member == "<init>"
+                    && let Expr::LocalQualifier(_, binary, _) = receiver.as_ref()
+                {
+                    self.constructor(binary)?;
+                }
+                self.expr(receiver)?;
+            }
+            Expr::Not(e)
+            | Expr::Neg(e)
+            | Expr::Plus(e)
+            | Expr::Increment(e, ..)
+            | Expr::Field(e, ..)
+            | Expr::RecordPattern(e, ..)
+            | Expr::InstanceOf(e, ..)
+            | Expr::ReferenceCast(_, e, ..) => self.expr(e)?,
+            Expr::Switch(s) => self.switch(s)?,
+            _ => (),
+        }
+        Ok(())
+    }
+}

@@ -488,6 +488,8 @@ fn compile_sources(
     let type_flags = |classes: &classpath::Classes, name: &str| {
         if let Some(&value) = flags.get(name) {
             Ok((value.flags & syntax::SYNTHETIC == 0).then_some(value.flags))
+        } else if let Some(flags) = classes.local_member_flags(name) {
+            Ok(Some(flags))
         } else {
             Ok(classes.find(name)?.map(|c| c.flags))
         }
@@ -531,7 +533,7 @@ fn compile_sources(
     let mut recoverable = binary.stop.allows(Phase::Attr, true);
     let has_lexical_errors = sources.iter().any(|s| !s.lexical_errors.is_empty());
 
-    let index_local = |class: &Class| libraries.index_local_parents(class);
+    let index_local = |class: &Class, members| libraries.index_local_parents(class, members);
     let mut source_checks = Vec::with_capacity(sources.len());
     let mut grouped_names = vec![];
     for (i, source) in sources.into_iter().enumerate() {
@@ -883,7 +885,7 @@ fn compile_sources(
             lint::serial::check(class, &classes, &mut warnings[file])?;
         }
         let path = &inputs[file];
-        if class.anonymous.is_some() {
+        if class.anonymous.is_some() || classes.local_hosts.contains_key(class.name.as_str()) {
             continue;
         }
         let mut mismatches = Vec::new();
@@ -1021,6 +1023,9 @@ fn compile_sources(
                 lint::warnings_error(draw_diagnostics).into(),
             ));
         }
+    }
+    for (name, output) in classes.local_outputs.take() {
+        compiled.push((classes.get(&name)?, output));
     }
     if let Some(mut schedule) = schedule {
         lint.preview.flush_warnings();
