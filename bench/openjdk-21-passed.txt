@@ -100,6 +100,7 @@ tools/javac/8138840/T8139243.java
 tools/javac/8138840/T8139249.java
 tools/javac/8161985/T8161985a.java
 tools/javac/8167000/T8167000.java
+tools/javac/8167000/T8167000b.java
 tools/javac/8169345/T8169345a.java
 tools/javac/8169345/T8169345b.java
 tools/javac/8169345/T8169345c.java
@@ -784,6 +785,7 @@ tools/javac/annotations/6550655/T6550655.java
 tools/javac/annotations/6881115/T6881115.java
 tools/javac/annotations/8145489/T8145489.java
 tools/javac/annotations/8218152/MalformedAnnotationProcessorTests.java
+tools/javac/annotations/8254023/T8254023.java
 tools/javac/annotations/8261088/T8261088.java
 tools/javac/annotations/AnnotationTypeElementModifiers.java
 tools/javac/annotations/ApplicableAnnotationsOnRecords.java
@@ -970,6 +972,8 @@ tools/javac/annotations/typeAnnotations/failures/AnnotationVersion.java
 tools/javac/annotations/typeAnnotations/failures/BadCast.java
 tools/javac/annotations/typeAnnotations/failures/CantAnnotateStaticClass.java
 tools/javac/annotations/typeAnnotations/failures/CheckForDeclAnnoNPE.java
+tools/javac/annotations/typeAnnotations/failures/IncompleteArray.java
+tools/javac/annotations/typeAnnotations/failures/IndexArray.java
 tools/javac/annotations/typeAnnotations/failures/LazyConstantValue.java
 tools/javac/annotations/typeAnnotations/failures/LintCast.java
 tools/javac/annotations/typeAnnotations/failures/Scopes.java
@@ -1028,6 +1032,7 @@ tools/javac/annotations/typeAnnotations/failures/common/wildcards/InvalidLocatio
 tools/javac/annotations/typeAnnotations/failures/common/wildcards/MissingAnnotationValue.java
 tools/javac/annotations/typeAnnotations/failures/target/Constructor.java
 tools/javac/annotations/typeAnnotations/failures/target/DotClass.java
+tools/javac/annotations/typeAnnotations/failures/target/IncompleteArray.java
 tools/javac/annotations/typeAnnotations/failures/target/NotTypeParameter.java
 tools/javac/annotations/typeAnnotations/failures/target/NotTypeUse.java
 tools/javac/annotations/typeAnnotations/failures/target/VoidMethod.java
@@ -1646,6 +1651,7 @@ tools/javac/generics/6476118/T6476118b.java
 tools/javac/generics/6476118/T6476118c.java
 tools/javac/generics/6476118/T6476118d.java
 tools/javac/generics/6487370/T6487370.java
+tools/javac/generics/6495506/T6495506.java
 tools/javac/generics/6531075/T6531075.java
 tools/javac/generics/6531090/T6531090a.java
 tools/javac/generics/6531090/T6531090b.java
@@ -1669,6 +1675,7 @@ tools/javac/generics/6985719/T6985719f.java
 tools/javac/generics/6985719/T6985719g.java
 tools/javac/generics/6985719/T6985719h.java
 tools/javac/generics/6987475/T6987475neg.java
+tools/javac/generics/6987475/T6987475pos.java
 tools/javac/generics/7007615/T7007615.java
 tools/javac/generics/7007615/acc1/AccessibilityCheck01.java
 tools/javac/generics/7007615/acc2/AccessibilityCheck02.java
@@ -1683,6 +1690,7 @@ tools/javac/generics/7034019/T7034019b.java
 tools/javac/generics/7034511/T7034511a.java
 tools/javac/generics/7034511/T7034511b.java
 tools/javac/generics/7034511/T7041019.java
+tools/javac/generics/7151070/T7151070.java
 tools/javac/generics/8004094/T8004094.java
 tools/javac/generics/8064803/T8064803.java
 tools/javac/generics/ArrayClone.java
@@ -1720,6 +1728,7 @@ tools/javac/generics/GenericOverride.java
 tools/javac/generics/GenericThrowable.java
 tools/javac/generics/GetClass.java
 tools/javac/generics/GetClass2.java
+tools/javac/generics/InheritanceConflict.java
 tools/javac/generics/InheritanceConflict2.java
 tools/javac/generics/InnerInterface1.java
 tools/javac/generics/InnerInterface2.java
@@ -1814,6 +1823,7 @@ tools/javac/generics/diamond/neg/T8078473_2.java
 tools/javac/generics/diamond/pos/NestedDiamondAllocationTest.java
 tools/javac/generics/diamond/pos/Pos01.java
 tools/javac/generics/diamond/pos/Pos02.java
+tools/javac/generics/diamond/pos/Pos03.java
 tools/javac/generics/diamond/pos/Pos04.java
 tools/javac/generics/diamond/pos/Pos05.java
 tools/javac/generics/diamond/pos/Pos06.java
