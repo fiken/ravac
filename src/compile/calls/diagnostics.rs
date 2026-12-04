@@ -477,8 +477,8 @@ impl<'a> Context<'a, '_> {
         // Et argument som er en referanse til et ukjent navn, er feilen javac melder.
         let mut unknown = false;
         for arg in args {
-            if let Expr::MethodReference(base, name, site, _) = arg
-                && let Some(message) = self.erroneous_reference(base, name)
+            if let Expr::MethodReference(base, name, site, types) = arg
+                && let Some(message) = self.erroneous_reference(base, name, types.as_deref())
             {
                 self.case_error(*site, BodyError::Invocation(message))?;
                 unknown = true;

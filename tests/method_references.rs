@@ -138,6 +138,25 @@ fn constructor_references_reject_abstract_types_and_enums() {
 }
 
 #[test]
+fn primitive_method_reference_diagnostics() {
+    compare_diagnostics(
+        "mref-primitive",
+        &[(
+            "Main.java",
+            r#"import java.util.function.*;
+            class Main {
+                static <T> T infer(Supplier<T> s) { return s.get(); }
+                Object a = int::new;
+                Object b = infer(byte::new);
+                Function<String, Integer> c = short::<String>hashCode;
+                IntFunction<int[]> d = int[]::new;
+            }"#,
+        )],
+        &[],
+    );
+}
+
+#[test]
 fn inaccessible_method_references_report_access() {
     compare_diagnostics(
         "mref-access",

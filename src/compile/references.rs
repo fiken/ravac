@@ -1313,10 +1313,42 @@ impl<'a> Context<'a, '_> {
         ))
     }
 
+    fn primitive_reference_error(
+        &self,
+        ty: &Type,
+        name: &str,
+        types: Option<&InvocationTypes>,
+        params: &[Type],
+    ) -> String {
+        let ty = crate::diagnostics::TypePrinter::new(self.classes).print(ty);
+        if name == "<init>" {
+            return DeclarationError::ReferenceTypeRequired(ty).message(true);
+        }
+        let explicit = types
+            .and_then(InvocationTypes::explicit)
+            .unwrap_or_default();
+        let suffix = if explicit.is_empty() { "" } else { ".params" };
+        let explicit = crate::diagnostics::print_types(self.classes, explicit);
+        let params = crate::diagnostics::print_types(self.classes, params);
+        format!(
+            "compiler.err.invalid.mref: kindname.method, (compiler.misc.cant.resolve.location.args{suffix}: kindname.method, {name}, {explicit}, {params}, (compiler.misc.location: kindname.class, {ty}, null))"
+        )
+    }
+
     /// javacs feil ved selve referansen, uavhengig av målet: en type som ikke kan konstrueres,
     /// eller et navn typen ikke har (uten argumenttyper, slik javac melder det når målet ikke
     /// kan velges).
-    pub(super) fn erroneous_reference(&self, base: &Expr, name: &str) -> Option<String> {
+    pub(super) fn erroneous_reference(
+        &self,
+        base: &Expr,
+        name: &str,
+        types: Option<&InvocationTypes>,
+    ) -> Option<String> {
+        if let Expr::TypeQualifier(ty, _) = base
+            && !ty.reference()
+        {
+            return Some(self.primitive_reference_error(ty, name, types, &[]));
+        }
         let mut pool = Pool::default();
         let mut probe = self.type_probe(&mut pool);
         let (owner_type, qualified, super_target) = probe.reference_receiver(base, None).ok()?;
@@ -2301,6 +2333,13 @@ impl<'a> Context<'a, '_> {
         offset: usize,
         argument: bool,
     ) -> Result<()> {
+        if name == "<init>"
+            && let Expr::TypeQualifier(ty, _) = base
+            && !ty.reference()
+        {
+            let message = self.primitive_reference_error(ty, name, types, &[]);
+            return self.reference_diagnostic(offset, true, message);
+        }
         if !argument && self.report_functional_target(target, offset)? {
             return Ok(());
         }
@@ -2312,6 +2351,10 @@ impl<'a> Context<'a, '_> {
         let (sam, params, result) = self.functional_signature(target)?;
         let (owner_type, qualified, super_target) =
             self.reference_receiver(base, (name == "<init>").then_some(&result))?;
+        if qualified && !owner_type.reference() {
+            let message = self.primitive_reference_error(&owner_type, name, types, &params);
+            return self.reference_diagnostic(offset, true, message);
+        }
         if name == "<init>"
             && qualified
             && let Type::Variable(var, _) = &owner_type
