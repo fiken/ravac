@@ -69,7 +69,7 @@ type Cache<T> = HashMap<usize, Vec<(ProbeInputs, T)>>;
 pub(super) struct LambdaProbes {
     pub(super) returns: Cache<Option<LambdaReturns>>,
     pub(super) accepts: Cache<bool>,
-    pub(super) diamonds: HashMap<(usize, u64), Option<infer::Diamond>>,
+    pub(super) diamonds: HashMap<(usize, u64), Result<Option<infer::Diamond>>>,
     pub(super) evidence: HashMap<(usize, u64), Option<Type>>,
     pub(super) typed: HashMap<(usize, u64), Result<Type>>,
 }

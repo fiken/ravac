@@ -2082,9 +2082,10 @@ pub(super) fn diamond(
     target: Option<&Type>,
     args: &[Expr],
     anonymous: bool,
-) -> Option<Diamond> {
+) -> Result<Option<Diamond>> {
+    let compute = || diamond_uncached(ctx, owner, enclosing, target, args, anonymous).transpose();
     if args.is_empty() {
-        return diamond_uncached(ctx, owner, enclosing, target, args, anonymous);
+        return compute();
     }
     let key = ctx.memo_key(
         args.as_ptr() as usize,
@@ -2095,7 +2096,7 @@ pub(super) fn diamond(
     if let Some(cached) = probes.borrow().diamonds.get(&key) {
         return cached.clone();
     }
-    let result = diamond_uncached(ctx, owner, enclosing, target, args, anonymous);
+    let result = compute();
     probes.borrow_mut().diamonds.insert(key, result.clone());
     result
 }
@@ -2107,7 +2108,7 @@ fn diamond_uncached(
     target: Option<&Type>,
     args: &[Expr],
     anonymous: bool,
-) -> Option<Diamond> {
+) -> Option<Result<Diamond>> {
     if owner.flags & INTERFACE != 0 && args.is_empty() {
         if target.is_none() && ctx.probing_types {
             return None;
@@ -2118,10 +2119,10 @@ fn diamond_uncached(
             solver.compatible(&result, target).ok()?;
         }
         let values = solver.solve()?;
-        return Some(Diamond {
+        return Some(Ok(Diamond {
             ty: Solver::apply(&result, &values),
             constructor: None,
-        });
+        }));
     }
     let accessible = |ctor: &Method| {
         anonymous && ctor.flags & PROTECTED != 0
@@ -2130,6 +2131,9 @@ fn diamond_uncached(
                 .member_accessible(ctx.class, owner, ctor.flags & !PROTECTED)
                 .unwrap_or(false)
     };
+    let mut only_bound_failures = true;
+    let mut failed_solver = None;
+
     for expand in [false, true] {
         let mut candidates = vec![];
         for (index, ctor) in owner
@@ -2152,21 +2156,50 @@ fn diamond_uncached(
             if expand {
                 calls::expand_varargs(&mut sig.params, args.len())?;
             }
-            if args.iter().zip(&sig.params).all(|(arg, p)| {
-                (!matches!(arg, Expr::Null) || p.reference())
-                    && (if poly(arg) {
+            let mut applicable = true;
+            let mut bound_error = None;
+            for (i, (arg, p)) in args.iter().zip(&sig.params).enumerate() {
+                let compatible = (!matches!(arg, Expr::Null) || p.reference())
+                    && if poly(arg) {
                         !matches!(p, Type::Array(_))
                     } else {
                         solver.argument(ctx, arg, p).is_some()
-                    })
-            }) {
+                    };
+                if !compatible {
+                    applicable = false;
+                    if let Some(error) = solver.failure.take() {
+                        bound_error.get_or_insert(error);
+                        continue;
+                    }
+                    // A non-array argument can only use a varargs constructor in expanded form.
+                    let expanded_only = !expand
+                        && ctor.flags & VARARGS != 0
+                        && i + 1 == arity
+                        && ctx.evidence(arg).is_some_and(|a| {
+                            matches!(a, Type::Object(_) | Type::Parameterized(..)) || !a.reference()
+                        });
+                    if !expanded_only {
+                        only_bound_failures = false;
+                    }
+                    break;
+                }
+            }
+            if applicable {
                 candidates.push((index, solver, sig));
+            } else if let Some(error) = bound_error {
+                solver.failure = Some(error);
+                failed_solver.get_or_insert(solver);
             }
         }
         if candidates.len() > 1 {
             candidates.retain(|(_, solver, sig)| {
                 let mut attempt = solver.clone();
-                attempt.diamond_solution(ctx, args, &sig.params).is_some()
+                let applicable = attempt.diamond_solution(ctx, args, &sig.params).is_some();
+                if !applicable {
+                    only_bound_failures &= attempt.failure.is_some();
+                    failed_solver.get_or_insert(attempt);
+                }
+                applicable
             });
         }
         if candidates.is_empty() {
@@ -2209,8 +2242,13 @@ fn diamond_uncached(
             attempt.compatible(&sig.result, target).ok()?;
             attempt.diamond_solution(ctx, args, &sig.params)
         });
-        let values = contextual.or_else(|| solver.diamond_solution(ctx, args, &sig.params))?;
-        return Some(Diamond {
+        let Some(values) = contextual.or_else(|| solver.diamond_solution(ctx, args, &sig.params))
+        else {
+            only_bound_failures &= solver.failure.is_some();
+            failed_solver.get_or_insert(solver);
+            continue;
+        };
+        return Some(Ok(Diamond {
             ty: if raw {
                 sig.result.erased()
             } else {
@@ -2227,7 +2265,25 @@ fn diamond_uncached(
                         .collect()
                 }),
             }),
-        });
+        }));
+    }
+    if only_bound_failures && let Some(solver) = failed_solver {
+        let name = crate::diagnostics::TypePrinter::new(ctx.classes).class_name(&owner.name);
+        let diamond = format!("(compiler.misc.diamond: {name})");
+        return Some(Err(
+            if owner
+                .methods
+                .iter()
+                .filter(|m| m.name == "<init>")
+                .nth(1)
+                .is_some()
+            {
+                format!("compiler.err.cant.apply.diamond: {diamond}, null")
+            } else {
+                let reason = solver.failure_message()?;
+                format!("compiler.err.cant.apply.diamond.1: {diamond}, {reason}")
+            },
+        ));
     }
     None
 }
@@ -2310,7 +2366,9 @@ fn lifted_constructor(
         })),
         [] if owner.flags & INTERFACE != 0 && args.is_empty() => Some(None),
         _ => {
-            let selected = diamond(ctx, owner, enclosing, None, args, anonymous)?.constructor?;
+            let selected = diamond(ctx, owner, enclosing, None, args, anonymous)
+                .ok()??
+                .constructor?;
             selected.ambiguous.is_none().then_some(Some(selected))
         }
     }

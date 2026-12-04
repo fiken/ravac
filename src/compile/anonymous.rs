@@ -214,12 +214,17 @@ impl<'a> Context<'a, '_> {
                     .methods
                     .iter()
                     .any(|m| m.name == "<init>" && m.flags & VARARGS != 0 && m.params.len() == 1);
-            let jls =
-                if !class.interfaces.is_empty() || enclosing.is_some() || constructor_arguments {
-                    infer::diamond(self, parent, enclosing, target, &args.values, true)
-                } else {
-                    None
-                };
+            let jls = if !class.interfaces.is_empty()
+                || enclosing.is_some()
+                || constructor_arguments
+            {
+                match infer::diamond(self, parent, enclosing, target, &args.values, true) {
+                    Ok(inferred) => inferred,
+                    Err(message) => return self.rejected_diamond(parent, target, args, message),
+                }
+            } else {
+                None
+            };
             match jls {
                 Some(d) => {
                     constructor = d.constructor;
