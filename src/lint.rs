@@ -259,6 +259,9 @@ pub(crate) enum Category {
     Varargs,
     Static,
     Analyzer,
+    Module,
+    Opens,
+    RequiresTransitiveAutomatic,
 }
 
 /// Lint-nøkler i javac 21 som ravac ikke har varsler for.
@@ -266,11 +269,8 @@ const UNIMPLEMENTED: &[&str] = &[
     "classfile",
     "exports",
     "missing-explicit-ctor",
-    "module",
-    "opens",
     "processing",
     "requires-automatic",
-    "requires-transitive-automatic",
     "text-blocks",
     "this-escape",
 ];
@@ -301,8 +301,20 @@ impl Category {
             "auxiliaryclass" => Self::AuxiliaryClass,
             "varargs" => Self::Varargs,
             "static" => Self::Static,
+            "module" => Self::Module,
+            "opens" => Self::Opens,
+            "requires-transitive-automatic" => Self::RequiresTransitiveAutomatic,
             _ => return None,
         })
+    }
+
+    /// The `-Xlint` key of the categories that module declarations warn in.
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Opens => "opens",
+            Self::RequiresTransitiveAutomatic => "requires-transitive-automatic",
+            _ => "module",
+        }
     }
 }
 

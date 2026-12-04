@@ -1,0 +1,153 @@
+//! Finds the modules on `--module-path`: modular JARs, JMOD files, exploded
+//! modules and plain JARs, which become automatic modules.
+
+use super::modules::Descriptor;
+use super::{Entry, EntryKind, Result};
+use std::collections::HashSet;
+use std::fs;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+
+const DESCRIPTOR: &str = "module-info.class";
+
+/// The modules on `paths`, in path order. Each element is a module or a directory of modules.
+pub(super) fn locate(paths: &[PathBuf], release: u8) -> Result<Vec<(Descriptor, Entry)>> {
+    let mut modules = Vec::new();
+    for path in paths {
+        if let Some(module) = module(path, release)? {
+            modules.push(module);
+        } else if path.is_dir() {
+            let mut children = fs::read_dir(path)
+                .map_err(|e| format!("{}: {e}", path.display()))?
+                .map(|child| child.map(|c| c.path()).map_err(|e| e.to_string()))
+                .collect::<Result<Vec<_>>>()?;
+            children.sort();
+            for child in children {
+                // En utpakket modul i en modulkatalog må ligge i en katalog med modulens navn.
+                let exploded = child.is_dir();
+                modules.extend(module(&child, release)?.filter(|(descriptor, _)| {
+                    !exploded || child.file_name().is_some_and(|n| *n == *descriptor.name)
+                }));
+            }
+        }
+    }
+    Ok(modules)
+}
+
+fn module(path: &Path, release: u8) -> Result<Option<(Descriptor, Entry)>> {
+    let located = |e: String| format!("{}: {e}", path.display());
+    let archive = path
+        .extension()
+        .is_some_and(|ext| ext == "jar" || ext == "jmod");
+    if !(archive && path.is_file() || path.join(DESCRIPTOR).is_file()) {
+        return Ok(None);
+    }
+    let mut entry = Entry::new(path.to_owned(), release);
+    let packages = packages(&mut entry).map_err(located)?;
+    let descriptor = match entry
+        .read(DESCRIPTOR, "classes/module-info.class")
+        .map_err(located)?
+    {
+        Some(bytes) => {
+            let mut descriptor = Descriptor::decode(&bytes).map_err(located)?;
+            descriptor.packages.extend(packages);
+            descriptor
+        }
+        None if matches!(entry.kind, EntryKind::Jar(_)) => {
+            let name = match manifest_name(&mut entry).map_err(located)? {
+                Some(name) => name,
+                None => derived_name(path),
+            };
+            Descriptor::automatic(name, packages)
+        }
+        None => return Ok(None),
+    };
+    Ok(Some((descriptor, entry)))
+}
+
+fn packages(entry: &mut Entry) -> Result<HashSet<String>> {
+    let mut packages = HashSet::new();
+    let prefix = match entry.kind {
+        EntryKind::Directory => {
+            directory_packages(&entry.path, "", &mut packages)?;
+            return Ok(packages);
+        }
+        EntryKind::Jmod => "classes/",
+        _ => "",
+    };
+    for member in entry.archive()?.names() {
+        if let Some(class) = member.strip_prefix(prefix)
+            && !class.starts_with("META-INF/")
+            && class.ends_with(".class")
+            && let Some((package, _)) = class.rsplit_once('/')
+        {
+            packages.insert(package.to_owned());
+        }
+    }
+    Ok(packages)
+}
+
+fn directory_packages(
+    directory: &Path,
+    package: &str,
+    packages: &mut HashSet<String>,
+) -> Result<()> {
+    for child in fs::read_dir(directory).map_err(|e| e.to_string())? {
+        let child = child.map_err(|e| e.to_string())?;
+        let name = child.file_name().to_string_lossy().into_owned();
+        if child.path().is_dir() {
+            let nested = if package.is_empty() {
+                name
+            } else {
+                format!("{package}/{name}")
+            };
+            directory_packages(&child.path(), &nested, packages)?;
+        } else if name.ends_with(".class") && !package.is_empty() {
+            packages.insert(package.to_owned());
+        }
+    }
+    Ok(())
+}
+
+/// The `Automatic-Module-Name` attribute of the JAR manifest.
+fn manifest_name(entry: &mut Entry) -> Result<Option<String>> {
+    let mut manifest = String::new();
+    match entry.archive()?.zip.by_name("META-INF/MANIFEST.MF") {
+        Ok(mut file) => file
+            .read_to_string(&mut manifest)
+            .map_err(|e| e.to_string())?,
+        Err(_) => return Ok(None),
+    };
+    // Bare hoveddelen av manifestet gjelder, og den slutter ved første tomme linje.
+    Ok(manifest
+        .lines()
+        .take_while(|line| !line.is_empty())
+        .find_map(|line| line.strip_prefix("Automatic-Module-Name:"))
+        .map(|name| name.trim().to_owned()))
+}
+
+/// The module name derived from a JAR file name, as `ModuleFinder` specifies:
+/// the version suffix is dropped and other characters than letters and digits become dots.
+fn derived_name(path: &Path) -> String {
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    let bytes = stem.as_bytes();
+    let version = (0..bytes.len()).find(|&i| {
+        let digits = bytes[i + 1..]
+            .iter()
+            .take_while(|b| b.is_ascii_digit())
+            .count();
+        bytes[i] == b'-' && digits > 0 && matches!(bytes.get(i + 1 + digits), None | Some(b'.'))
+    });
+    let base = &stem[..version.unwrap_or(stem.len())];
+    let mut name = String::new();
+    for part in base
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|part| !part.is_empty())
+    {
+        if !name.is_empty() {
+            name.push('.');
+        }
+        name.push_str(part);
+    }
+    name
+}

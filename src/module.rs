@@ -1,0 +1,874 @@
+//! The module declaration of a compilation: finds `module-info.java`, checks
+//! it against the module graph and the compiled classes, and writes
+//! `module-info.class`.
+
+use crate::classpath::{Classes, SystemModules};
+use crate::lint::Category;
+use crate::syntax::module::{ModuleDeclaration, Named, PackageDirective};
+use crate::syntax::unicode::Translated;
+use crate::syntax::{self, ABSTRACT, ENUM, PUBLIC, STATIC};
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+const SOURCE: &str = "module-info.java";
+
+pub fn valid_version(version: &str) -> bool {
+    version.as_bytes().first().is_some_and(u8::is_ascii_digit)
+        && version.split_once(['-', '+']).is_none_or(|(_, rest)| {
+            !rest.is_empty()
+                && rest
+                    .split_once('+')
+                    .is_none_or(|(_, build)| !build.is_empty())
+        })
+}
+
+/// The access flags an `InnerClasses` entry may carry; a class read from a class file also has ACC_SUPER.
+const INNER_CLASS_FLAGS: u16 = 0x761f;
+
+/// A parsed `module-info.java`.
+pub(crate) struct ModuleUnit {
+    path: PathBuf,
+    text: Translated,
+    pub declaration: ModuleDeclaration,
+}
+
+/// The types named by the `uses` and `provides` directives, as binary names.
+#[derive(Default)]
+pub(crate) struct Services {
+    pub uses: Vec<String>,
+    pub provides: Vec<(String, Vec<String>)>,
+    /// The member classes among them, for the `InnerClasses` attribute.
+    pub nested: Vec<Nested>,
+}
+
+pub(crate) struct Nested {
+    pub name: String,
+    pub outer: String,
+    pub simple: String,
+    pub flags: u16,
+}
+
+impl Services {
+    /// Notes `binary` and its enclosing classes if it is a member class.
+    fn note(&mut self, classes: &Classes<'_>, binary: &str) -> syntax::Result<()> {
+        let class = classes.get(binary)?;
+        if let (Some(outer), Some(simple)) = (&class.enclosing, &class.member_name)
+            && !self.nested.iter().any(|n| n.name == binary)
+        {
+            self.note(classes, outer)?;
+            self.nested.push(Nested {
+                name: binary.to_owned(),
+                outer: outer.clone(),
+                simple: simple.clone(),
+                flags: class.classfile_flags() & INNER_CLASS_FLAGS,
+            });
+        }
+        Ok(())
+    }
+}
+
+enum Issue {
+    ModuleNotFound(String),
+    DuplicateRequires(String),
+    CyclicRequires(String),
+    Conflicting(&'static str, String),
+    ConflictingTarget(&'static str, String),
+    OpensInOpenModule,
+    PackageNotFound(String),
+    MissingType(String, Option<String>),
+    MissingPackage(String),
+    InaccessiblePackage(String),
+    DuplicateUses(String),
+    DuplicateProvides(String, String),
+    RepeatedProvides(String),
+    ServiceIsEnum(String),
+    NotSubtype,
+    ProviderNotSubtype,
+    Abstract(String),
+    Inner(String),
+    NoConstructor(String),
+    ConstructorNotPublic(String),
+    WrongModule(String),
+    NotPublic(String, String),
+    TransitiveAutomatic,
+}
+
+impl Issue {
+    fn message(&self, raw: bool) -> String {
+        let (key, arguments, text) = match self {
+            Self::ModuleNotFound(m) => ("module.not.found", m.clone(), "module not found"),
+            Self::DuplicateRequires(m) => ("duplicate.requires", m.clone(), "duplicate requires"),
+            Self::CyclicRequires(m) => {
+                ("cyclic.requires", m.clone(), "cyclic dependence involving")
+            }
+            Self::Conflicting(kind, package) => {
+                return if raw {
+                    format!("compiler.err.conflicting.{kind}: {package}")
+                } else {
+                    format!("duplicate or conflicting {kind}: {package}")
+                };
+            }
+            Self::ConflictingTarget(kind, module) => {
+                return if raw {
+                    format!("compiler.err.conflicting.{kind}.to.module: {module}")
+                } else {
+                    format!("duplicate or conflicting {kind} to module: {module}")
+                };
+            }
+            Self::OpensInOpenModule => (
+                "no.opens.unless.strong",
+                String::new(),
+                "'opens' only allowed in strong modules",
+            ),
+            Self::PackageNotFound(p) => (
+                "package.empty.or.not.found",
+                p.clone(),
+                "package is empty or does not exist",
+            ),
+            Self::MissingType(name, package) => {
+                return match (raw, package) {
+                    (true, Some(package)) => format!(
+                        "compiler.err.cant.resolve.location: kindname.class, {name}, , , (compiler.misc.location: kindname.package, {package}, null)"
+                    ),
+                    (true, None) => {
+                        format!("compiler.err.cant.resolve: kindname.class, {name}, , ")
+                    }
+                    (false, Some(package)) => format!(
+                        "cannot find symbol\n  symbol:   class {name}\n  location: package {package}"
+                    ),
+                    (false, None) => format!("cannot find symbol\n  symbol: class {name}"),
+                };
+            }
+            Self::InaccessiblePackage(message) => return message.clone(),
+            Self::MissingPackage(p) => ("doesnt.exist", p.clone(), "package does not exist"),
+            Self::DuplicateUses(s) => ("duplicate.uses", s.clone(), "duplicate uses"),
+            Self::DuplicateProvides(service, implementation) => {
+                return if raw {
+                    format!("compiler.err.duplicate.provides: {service}, {implementation}")
+                } else {
+                    format!(
+                        "duplicate provides: service {service}, implementation {implementation}"
+                    )
+                };
+            }
+            Self::RepeatedProvides(s) => {
+                return if raw {
+                    format!("compiler.err.repeated.provides.for.service: {s}")
+                } else {
+                    format!("multiple 'provides' for service {s}")
+                };
+            }
+            Self::ServiceIsEnum(s) => (
+                "service.definition.is.enum",
+                s.clone(),
+                "the service definition is an enum",
+            ),
+            Self::NotSubtype => (
+                "service.implementation.must.be.subtype.of.service.interface",
+                String::new(),
+                "the service implementation type must be a subtype of the service interface type, or have a public static no-args method named \"provider\" returning the service implementation",
+            ),
+            Self::ProviderNotSubtype => (
+                "service.implementation.provider.return.must.be.subtype.of.service.interface",
+                String::new(),
+                "the \"provider\" method return type must be a subtype of the service interface type",
+            ),
+            Self::Abstract(i) => (
+                "service.implementation.is.abstract",
+                i.clone(),
+                "the service implementation is an abstract class",
+            ),
+            Self::Inner(i) => (
+                "service.implementation.is.inner",
+                i.clone(),
+                "the service implementation is an inner class",
+            ),
+            Self::NoConstructor(i) => (
+                "service.implementation.doesnt.have.a.no.args.constructor",
+                i.clone(),
+                "the service implementation does not have a default constructor",
+            ),
+            Self::ConstructorNotPublic(i) => (
+                "service.implementation.no.args.constructor.not.public",
+                i.clone(),
+                "the no arguments constructor of the service implementation is not public",
+            ),
+            Self::WrongModule(module) => {
+                return if raw {
+                    format!("compiler.err.service.implementation.not.in.right.module: {module}")
+                } else {
+                    "service implementation must be defined in the same module as the provides directive".into()
+                };
+            }
+            Self::NotPublic(name, owner) => {
+                return if raw {
+                    format!("compiler.err.not.def.public: {name}, {owner}")
+                } else {
+                    format!(
+                        "{name} is not public in {owner}; cannot be accessed from outside package"
+                    )
+                };
+            }
+            Self::TransitiveAutomatic => (
+                "requires.transitive.automatic",
+                String::new(),
+                "requires transitive directive for an automatic module",
+            ),
+        };
+        match (raw, arguments.is_empty()) {
+            (true, true) => format!("compiler.err.{key}"),
+            (true, false) => format!("compiler.err.{key}: {arguments}"),
+            (false, true) => text.to_owned(),
+            (false, false) => format!("{text}: {arguments}"),
+        }
+    }
+
+    fn warning(&self, category: &str, raw: bool) -> String {
+        let message = self.message(raw);
+        if raw {
+            message.replacen("compiler.err.", "compiler.warn.", 1)
+        } else {
+            format!("warning: [{category}] {message}")
+        }
+    }
+}
+
+/// Diagnostics of one check, in the order javac reports them.
+#[derive(Default)]
+pub(crate) struct Report {
+    pub errors: Vec<String>,
+    pub warnings: Vec<String>,
+    /// Set when `-Werror` turns the warnings into a failure.
+    warnings_error: Option<&'static str>,
+}
+
+impl Report {
+    pub fn failure(error: String) -> Self {
+        Self {
+            errors: vec![error],
+            ..Self::default()
+        }
+    }
+
+    pub fn error_count(&self) -> usize {
+        self.errors.len() + usize::from(self.warnings_error.is_some())
+    }
+
+    /// Prints the diagnostics and adds them to the counts of `lint`.
+    pub fn print(&self, lint: &mut crate::lint::Lint) -> ExitCode {
+        for message in self
+            .errors
+            .iter()
+            .take(lint.error_limit.0.saturating_sub(lint.error_count))
+            .chain(
+                self.warnings
+                    .iter()
+                    .take(lint.warning_limit.0.saturating_sub(lint.warning_count)),
+            )
+        {
+            eprintln!("{message}");
+        }
+        if let Some(message) = self.warnings_error {
+            eprintln!("{message}");
+        }
+        lint.error_count += self.error_count();
+        lint.warning_count += self.warnings.len();
+        if self.error_count() == 0 {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// The module declaration of a run with what is needed to finish it after the classes.
+pub(crate) struct Compilation<'a> {
+    pub unit: &'a ModuleUnit,
+    /// `--module-version`.
+    pub version: Option<&'a str>,
+    pub source_roots: &'a [PathBuf],
+    /// Whether checking the module graph gave warnings.
+    pub warned: bool,
+}
+
+/// A module declaration checked against the classes of the module.
+pub(crate) struct Checked<'a> {
+    compilation: &'a Compilation<'a>,
+    services: Services,
+    pub report: Report,
+}
+
+impl<'a> Compilation<'a> {
+    pub fn check(
+        &'a self,
+        classes: &Classes<'_>,
+        own: HashSet<&str>,
+        output: &Path,
+        modules: &SystemModules,
+        lint: &crate::lint::Lint,
+        raw: bool,
+    ) -> syntax::Result<Checked<'a>> {
+        let members = Members {
+            classes: own,
+            output,
+            source_roots: self.source_roots,
+        };
+        let (mut report, services) = self
+            .unit
+            .check_members(classes, &members, modules, lint, raw)?;
+        let warned = self.warned || !report.warnings.is_empty();
+        if lint.werror && report.errors.is_empty() && warned {
+            report.warnings_error = Some(crate::lint::warnings_error(raw));
+        }
+        Ok(Checked {
+            compilation: self,
+            services,
+            report,
+        })
+    }
+}
+
+impl Checked<'_> {
+    /// The path and contents of `module-info.class`.
+    pub fn class_file(
+        &self,
+        libraries: &crate::classpath::Libraries,
+        output: &Path,
+    ) -> syntax::Result<(PathBuf, Vec<u8>)> {
+        let modules = libraries.system_modules()?;
+        let bytes = crate::classfile::encode_module(
+            &self.compilation.unit.declaration,
+            &self.services,
+            modules,
+            crate::classfile::ModuleOutput {
+                target: libraries.target_level,
+                source_file: libraries.debug.source.then_some(SOURCE),
+                version: self.compilation.version,
+            },
+        )?;
+        Ok((output.join("module-info.class"), bytes))
+    }
+}
+
+/// Collects positioned issues and prints them in source order.
+struct Findings<'a> {
+    unit: &'a ModuleUnit,
+    raw: bool,
+    errors: Vec<(usize, Issue)>,
+    warnings: Vec<(usize, &'static str, Issue)>,
+}
+
+impl<'a> Findings<'a> {
+    fn new(unit: &'a ModuleUnit, raw: bool) -> Self {
+        Self {
+            unit,
+            raw,
+            errors: vec![],
+            warnings: vec![],
+        }
+    }
+
+    fn error(&mut self, offset: usize, issue: Issue) {
+        self.errors.push((offset, issue));
+    }
+
+    fn warn(&mut self, lint: &crate::lint::Lint, category: Category, offset: usize, issue: Issue) {
+        if lint.enabled(category, true) {
+            self.warnings.push((offset, category.name(), issue));
+        }
+    }
+
+    fn report(mut self) -> Report {
+        self.errors.sort_by_key(|e| e.0);
+        self.warnings.sort_by_key(|w| w.0);
+        Report {
+            errors: self
+                .errors
+                .iter()
+                .map(|(offset, issue)| {
+                    self.unit
+                        .located(*offset, &issue.message(self.raw), self.raw)
+                })
+                .collect(),
+            warnings: self
+                .warnings
+                .iter()
+                .map(|(offset, category, issue)| {
+                    let message = issue.warning(category, self.raw);
+                    self.unit.located(*offset, &message, self.raw)
+                })
+                .collect(),
+            warnings_error: None,
+        }
+    }
+}
+
+impl ModuleUnit {
+    /// Finds the module declaration among `inputs` and takes it out of them.
+    /// Without one, a `module-info.java` on an explicit source path is compiled too.
+    pub fn locate(
+        inputs: &mut Vec<PathBuf>,
+        source_roots: Option<&[PathBuf]>,
+        load: impl Fn(&Path) -> syntax::Result<Translated>,
+        versions: crate::versions::Versions,
+        raw: bool,
+    ) -> syntax::Result<Result<Option<Self>, String>> {
+        let named = |path: &PathBuf| path.file_name().is_some_and(|name| name == SOURCE);
+        let mut found: Vec<_> = inputs.iter().filter(|p| named(p)).cloned().collect();
+        if found.is_empty() && versions.source >= 9 {
+            let implicit = source_roots
+                .into_iter()
+                .flatten()
+                .map(|root| root.join(SOURCE))
+                .find(|path| path.is_file());
+            found.extend(implicit);
+        }
+        let mut units = Vec::new();
+        let mut seen = HashSet::new();
+        for path in found {
+            if !seen.insert(path.clone()) {
+                continue;
+            }
+            let text = load(&path)?;
+            match Self::parse(path, text, versions, raw) {
+                Ok(Some(unit)) => {
+                    inputs.retain(|input| input != &unit.path);
+                    units.push(unit);
+                }
+                Ok(None) => {}
+                Err(diagnostic) => return Ok(Err(diagnostic)),
+            }
+        }
+        let mut units = units.into_iter();
+        let Some(unit) = units.next() else {
+            return Ok(Ok(None));
+        };
+        if let Some(other) = units.next() {
+            let name = &other.declaration.name;
+            let message = match (name == &unit.declaration.name, raw) {
+                (true, true) => format!("compiler.err.duplicate.module: {name}"),
+                (true, false) => format!("duplicate module: {name}"),
+                (false, true) => "compiler.err.too.many.modules".into(),
+                (false, false) => "too many module declarations found".into(),
+            };
+            return Ok(Err(other.located(0, &message, raw)));
+        }
+        Ok(Ok(Some(unit)))
+    }
+
+    fn parse(
+        path: PathBuf,
+        text: Translated,
+        versions: crate::versions::Versions,
+        raw: bool,
+    ) -> Result<Option<Self>, String> {
+        let mut unit = Self {
+            path,
+            text,
+            declaration: ModuleDeclaration::default(),
+        };
+        let names = elsa::sync::FrozenVec::new();
+        let source = syntax::Source::new(&unit.text, versions.source, &names)
+            .map_err(|e| format!("{}: {e}", unit.path.display()))?;
+        if let Some((_, offset, issue)) = source.lexical_errors.first() {
+            return Err(unit.located(*offset, &issue.message(raw), raw));
+        }
+        if source.ordinary_module_source() {
+            return Ok(None);
+        }
+        if versions.source < 9 {
+            let issue =
+                crate::diagnostics::DeclarationError::Feature("modules", versions.source, 9);
+            return Err(unit.located(source.start(), &issue.message(raw), raw));
+        }
+        let declaration = source
+            .module_declaration(versions.latest)
+            .map_err(|(offset, issue)| unit.located(offset, &issue.message(raw), raw))?;
+        drop(source);
+        unit.declaration = declaration;
+        Ok(Some(unit))
+    }
+
+    fn located(&self, offset: usize, message: &str, raw: bool) -> String {
+        let (line, column) = self.text.position(offset);
+        let path = if raw {
+            Path::new(self.path.file_name().unwrap_or_default())
+        } else {
+            &self.path
+        };
+        format!("{}:{line}:{column}: {message}", path.display())
+    }
+
+    pub fn name(&self) -> &str {
+        &self.declaration.name
+    }
+
+    /// The module with the names of the modules it requires, for building the module graph.
+    pub fn dependences(&self) -> (String, Vec<String>) {
+        let requires = &self.declaration.requires;
+        (
+            self.declaration.name.clone(),
+            requires.iter().map(|r| r.module.name.clone()).collect(),
+        )
+    }
+
+    /// Checks the directives against the module graph. Errors here stop the compilation.
+    pub fn check_graph(
+        &self,
+        modules: &SystemModules,
+        lint: &crate::lint::Lint,
+        raw: bool,
+    ) -> Report {
+        let mut findings = Findings::new(self, raw);
+        let own = self.name();
+        let mut required = HashSet::new();
+        for requires in &self.declaration.requires {
+            let Named { offset, name, .. } = &requires.module;
+            if name == own || modules.requires(name, own) {
+                findings.error(*offset, Issue::CyclicRequires(name.clone()));
+            } else if modules.module(name).is_none() {
+                findings.error(*offset, Issue::ModuleNotFound(name.clone()));
+            } else if !required.insert(name) {
+                findings.error(*offset, Issue::DuplicateRequires(name.clone()));
+            }
+        }
+        let directives = [
+            ("exports", &self.declaration.exports),
+            ("opens", &self.declaration.opens),
+        ];
+        for (kind, directives) in directives {
+            let mut packages = HashSet::new();
+            for directive in directives {
+                let package = &directive.package;
+                if kind == "opens" && self.declaration.open {
+                    findings.error(directive.offset, Issue::OpensInOpenModule);
+                    continue;
+                }
+                if !packages.insert(&package.name) {
+                    findings.error(
+                        package.offset,
+                        Issue::Conflicting(kind, package.name.clone()),
+                    );
+                }
+                let mut targets = HashSet::new();
+                for target in &directive.targets {
+                    if modules.module(&target.name).is_none() && target.name != own {
+                        let issue = Issue::ModuleNotFound(target.name.clone());
+                        findings.warn(lint, Category::Module, target.offset, issue);
+                    }
+                    if !targets.insert(&target.name) {
+                        let issue = Issue::ConflictingTarget(kind, target.name.clone());
+                        findings.error(target.offset, issue);
+                    }
+                }
+            }
+        }
+        let mut report = findings.report();
+        // javac holder varslene tilbake når modulgrafen har feil.
+        if !report.errors.is_empty() {
+            report.warnings.clear();
+        }
+        report
+    }
+
+    /// Checks the directives that name packages and types of the module itself,
+    /// once its classes are known.
+    pub fn check_members(
+        &self,
+        classes: &Classes<'_>,
+        members: &Members<'_>,
+        modules: &SystemModules,
+        lint: &crate::lint::Lint,
+        raw: bool,
+    ) -> syntax::Result<(Report, Services)> {
+        let mut findings = Findings::new(self, raw);
+        let declaration = &self.declaration;
+        for PackageDirective { package, .. } in &declaration.exports {
+            if !members.has_package(&package.name) {
+                findings.error(package.offset, Issue::PackageNotFound(package.name.clone()));
+            }
+        }
+        for PackageDirective { package, .. } in &declaration.opens {
+            if !members.has_package(&package.name) {
+                let issue = Issue::PackageNotFound(package.name.clone());
+                findings.warn(lint, Category::Opens, package.offset, issue);
+            }
+        }
+        for requires in &declaration.requires {
+            let automatic = modules
+                .module(&requires.module.name)
+                .is_some_and(|m| m.automatic);
+            if requires.transitive && automatic {
+                findings.warn(
+                    lint,
+                    Category::RequiresTransitiveAutomatic,
+                    requires.module.offset,
+                    Issue::TransitiveAutomatic,
+                );
+            }
+        }
+        let mut services = Services::default();
+        // En moduldeklarasjon ligger utenfor alle pakker og når bare offentlige typer.
+        let resolve = |findings: &mut Findings, named: &Named| -> syntax::Result<_> {
+            let Some(binary) = self.resolve(classes, &named.name)? else {
+                findings.error(named.offset, self.missing(classes, &named.name)?);
+                return Ok(None);
+            };
+            if let Some((package, _)) = binary.rsplit_once('/')
+                && let Some(message) = modules.inaccessible_package(package, raw)
+            {
+                let position = named.package_position(package);
+                findings.error(position, Issue::InaccessiblePackage(message));
+                return Ok(None);
+            }
+            let mut current = Some(binary.as_str());
+            let mut inaccessible = None;
+            while let Some(name) = current {
+                let class = classes.get(name)?;
+                if class.flags & PUBLIC == 0 {
+                    inaccessible = Some(class);
+                }
+                current = class.enclosing.as_deref();
+            }
+            if let Some(class) = inaccessible {
+                let owner = match &class.enclosing {
+                    Some(outer) => outer.as_str(),
+                    None => class.name.rsplit_once('/').map_or("", |p| p.0),
+                };
+                let issue = Issue::NotPublic(dotted(&class.name), dotted(owner));
+                findings.error(named.offset, issue);
+                return Ok(Some((binary, false)));
+            }
+            Ok(Some((binary, true)))
+        };
+        // javac melder feil modul for en implementasjon etter de andre feilene.
+        let mut misplaced = vec![];
+        let mut service_warnings = Vec::new();
+        let mut used = HashSet::new();
+        for (directive, service) in &declaration.uses {
+            let Some((binary, true)) = resolve(&mut findings, service)? else {
+                continue;
+            };
+            if classes.get(&binary)?.flags & ENUM != 0 {
+                findings.error(service.offset, Issue::ServiceIsEnum(service.name.clone()));
+            } else if !used.insert(binary.clone()) {
+                findings.error(*directive, Issue::DuplicateUses(dotted(&binary)));
+            } else {
+                services.note(classes, &binary)?;
+                services.uses.push(binary);
+            }
+        }
+        let mut warned = HashSet::new();
+        let mut provided: HashMap<String, HashSet<String>> = HashMap::new();
+        for provides in &declaration.provides {
+            let Some((service, true)) = resolve(&mut findings, &provides.service)? else {
+                continue;
+            };
+            let repeated = provided.contains_key(&service);
+            if repeated {
+                let issue = Issue::RepeatedProvides(dotted(&service));
+                findings.error(provides.service.offset, issue);
+            }
+            services.note(classes, &service)?;
+            let warn_unused = !lint.quiet
+                && members.has_class(&service)
+                && !used.contains(&service)
+                && service.rsplit_once('/').is_some_and(|(package, _)| {
+                    !declaration
+                        .exports
+                        .iter()
+                        .any(|export| export.package.name == dotted(package))
+                });
+            let known = provided.entry(service.clone()).or_default();
+            let mut implementations = vec![];
+            for named in &provides.implementations {
+                let Some((implementation, accessible)) = resolve(&mut findings, named)? else {
+                    continue;
+                };
+                if warn_unused && warned.insert((service.clone(), implementation.clone())) {
+                    let message = if raw {
+                        format!(
+                            "compiler.warn.service.provided.but.not.exported.or.used: {}",
+                            dotted(&service)
+                        )
+                    } else {
+                        "warning: service interface provided but not exported or used".to_owned()
+                    };
+                    service_warnings.push(self.located(provides.offset, &message, raw));
+                }
+                if !accessible {
+                    continue;
+                }
+                if !members.has_class(&implementation) {
+                    let package = implementation.rsplit_once('/').map_or("", |p| p.0);
+                    let owner = modules.package_owner(package).unwrap_or_default();
+                    misplaced.push((provides.offset, Issue::WrongModule(owner.to_owned())));
+                }
+                if let Some(issue) = provider_issue(classes, &service, &implementation)? {
+                    findings.error(named.offset, issue);
+                } else if !known.insert(implementation.clone()) {
+                    let issue = Issue::DuplicateProvides(dotted(&service), dotted(&implementation));
+                    findings.error(named.offset, issue);
+                } else {
+                    services.note(classes, &implementation)?;
+                    implementations.push(implementation);
+                }
+            }
+            if !repeated {
+                services.provides.push((service, implementations));
+            }
+        }
+        let mut report = findings.report();
+        report.warnings.extend(service_warnings);
+        for (offset, issue) in misplaced {
+            report
+                .errors
+                .push(self.located(offset, &issue.message(raw), raw));
+        }
+        Ok((report, services))
+    }
+
+    /// Resolves a type name of a `uses` or `provides` directive to a binary name.
+    fn resolve(&self, classes: &Classes<'_>, name: &str) -> syntax::Result<Option<String>> {
+        let parts: Vec<_> = name.split('.').collect();
+        let found = |binary: String| Ok(classes.find(&binary)?.map(|_| binary));
+        if let [simple] = parts[..] {
+            let imported = self
+                .declaration
+                .imports
+                .iter()
+                .find(|import| import.rsplit('.').next() == Some(simple));
+            if let Some(import) = imported {
+                return self.resolve(classes, import);
+            }
+            let packages = &self.declaration.imported_packages;
+            for package in packages.iter().map(String::as_str).chain(["java.lang"]) {
+                let binary = format!("{}/{simple}", package.replace('.', "/"));
+                if let Some(binary) = found(binary)? {
+                    return Ok(Some(binary));
+                }
+            }
+            return found(simple.to_owned());
+        }
+        // Pakkenavnet er den lengste forstavelsen som gir en klasse; resten er nestede klasser.
+        for split in (1..parts.len()).rev() {
+            let top = format!("{}/{}", parts[..split].join("/"), parts[split]);
+            if let Some(mut binary) = found(top)? {
+                for member in &parts[split + 1..] {
+                    let Some(nested) = classes.member_type(&binary, member)? else {
+                        return Ok(None);
+                    };
+                    binary = nested;
+                }
+                return Ok(Some(binary));
+            }
+        }
+        Ok(None)
+    }
+
+    fn missing(&self, classes: &Classes<'_>, name: &str) -> syntax::Result<Issue> {
+        Ok(match name.rsplit_once('.') {
+            None => Issue::MissingType(name.to_owned(), None),
+            Some((package, simple)) => {
+                if classes.has_package(&package.replace('.', "/"), false)? {
+                    Issue::MissingType(simple.to_owned(), Some(package.to_owned()))
+                } else {
+                    Issue::MissingPackage(package.to_owned())
+                }
+            }
+        })
+    }
+}
+
+/// The packages and classes that belong to the module being compiled.
+pub(crate) struct Members<'a> {
+    /// Binary names of the classes compiled in this run.
+    pub classes: HashSet<&'a str>,
+    /// Where earlier compiled classes and other sources of the module are.
+    pub output: &'a Path,
+    pub source_roots: &'a [PathBuf],
+}
+
+impl Members<'_> {
+    fn has_package(&self, package: &str) -> bool {
+        let path = package.replace('.', "/");
+        let compiled = self
+            .classes
+            .iter()
+            .any(|class| class.rsplit_once('/').is_some_and(|(p, _)| p == path));
+        let holds = |root: &Path, extension: &str| {
+            std::fs::read_dir(root.join(&path)).is_ok_and(|entries| {
+                entries
+                    .flatten()
+                    .any(|e| e.path().extension().is_some_and(|ext| ext == extension))
+            })
+        };
+        compiled
+            || holds(self.output, "class")
+            || self.source_roots.iter().any(|root| holds(root, "java"))
+    }
+
+    fn has_class(&self, binary: &str) -> bool {
+        let top = binary.split('$').next().unwrap_or(binary);
+        self.classes.contains(binary)
+            || self.output.join(format!("{binary}.class")).is_file()
+            || self
+                .source_roots
+                .iter()
+                .any(|root| root.join(format!("{top}.java")).is_file())
+    }
+}
+
+/// A binary name as it is written in source.
+fn dotted(binary: &str) -> String {
+    binary.replace(['/', '$'], ".")
+}
+
+/// Why `implementation` cannot be a provider of `service` (JLS 7.7.4).
+fn provider_issue(
+    classes: &Classes<'_>,
+    service: &str,
+    implementation: &str,
+) -> syntax::Result<Option<Issue>> {
+    let class = classes.get(implementation)?;
+    let dotted = dotted(implementation);
+    let provider = class.methods.iter().find(|m| {
+        m.name == "provider"
+            && m.params.is_empty()
+            && m.flags & (PUBLIC | STATIC) == PUBLIC | STATIC
+    });
+    if let Some(provider) = provider {
+        let returned = provider.ret.class_name();
+        let conforms = match &returned {
+            Some(returned) => classes.is_subtype(returned, service)?,
+            None => false,
+        };
+        return Ok((!conforms).then_some(Issue::ProviderNotSubtype));
+    }
+    if !classes.is_subtype(implementation, service)? {
+        return Ok(Some(Issue::NotSubtype));
+    }
+    if class.flags & ABSTRACT != 0 {
+        return Ok(Some(Issue::Abstract(dotted)));
+    }
+    if class.outer_instance().is_some() {
+        return Ok(Some(Issue::Inner(dotted)));
+    }
+    let mut constructors = class
+        .methods
+        .iter()
+        .filter(|m| m.name == "<init>")
+        .peekable();
+    if constructors.peek().is_none() {
+        // Standardkonstruktøren har samme tilgang som klassen.
+        return Ok((class.flags & PUBLIC == 0).then_some(Issue::ConstructorNotPublic(dotted)));
+    }
+    Ok(match constructors.find(|m| m.params.is_empty()) {
+        None => Some(Issue::NoConstructor(dotted)),
+        Some(constructor) if constructor.flags & PUBLIC == 0 => {
+            Some(Issue::ConstructorNotPublic(dotted))
+        }
+        Some(_) => None,
+    })
+}
