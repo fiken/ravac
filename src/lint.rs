@@ -112,6 +112,10 @@ pub(crate) enum WarningKind {
         anonymous: bool,
         end: usize,
     },
+    FunctionalThrows {
+        diagnostic: String,
+        description: String,
+    },
     Override {
         scope: usize,
         varargs: bool,
@@ -517,7 +521,11 @@ impl WarningKind {
                     format!("warning: preceding catch blocks already handle {names}")
                 });
             }
-            Self::Override {
+            Self::FunctionalThrows {
+                diagnostic,
+                description,
+            }
+            | Self::Override {
                 diagnostic,
                 description,
                 ..
@@ -798,6 +806,7 @@ pub(crate) type Located = (usize, usize, String);
 #[derive(Default)]
 pub(crate) struct Report {
     pub warnings: Vec<Located>,
+    pub before_errors: HashSet<(usize, usize)>,
     pub flow_warnings: Vec<Located>,
     pub notes: Vec<String>,
 }
@@ -1031,6 +1040,9 @@ impl Lint {
                         self.warning_count += 1;
                         if !visible {
                             continue;
+                        }
+                        if matches!(event.kind, WarningKind::FunctionalThrows { .. }) {
+                            result.before_errors.insert((i, pos));
                         }
                         let (line, col) = texts[i].position(event.offset);
                         let warnings = if flow && scheduled {

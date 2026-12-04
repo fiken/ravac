@@ -150,3 +150,47 @@ fn generic_functional_overloads_share_constraints_across_arguments() {
     );
     assert_eq!(output, b"fixed\ngeneric\n2\n1\n");
 }
+
+#[test]
+fn merged_callback_throws_keep_the_interface_declaration_scope() {
+    let interfaces = r#"interface A { Integer m() throws Throwable; }
+    interface B<Y extends Throwable> { Object m() throws Y; }
+    interface E<T extends Throwable> extends A, B<T> {
+        default E<T> keep(T t) { return () -> {throw t;}; }
+    }"#;
+    for (name, body) in [
+        ("foreign", "E<T> a = () -> {throw t;};"),
+        ("reference", "E<T> a = this::value;"),
+        ("concrete", "E<Exception> a = () -> null;"),
+    ] {
+        let source = format!(
+            "class C<T extends Throwable> {{ {interfaces} Integer value() throws T {{return null;}} void check(T t) {{ {body} }} }}"
+        );
+        compare_diagnostics(name, &[("C.java", &source)], &["-Xlint:unchecked"]);
+    }
+    for (name, a, b, throws) in [
+        (
+            "erased-throws",
+            "<T extends Exception> void m() throws T;",
+            "void m() throws Exception;",
+            "throws Exception",
+        ),
+        (
+            "erased-peer",
+            "void m() throws Throwable;",
+            "<T extends Exception> void m() throws T;",
+            "throws Exception",
+        ),
+        (
+            "adapted-throws",
+            "<S extends Exception> void m() throws S;",
+            "<T extends Exception> void m() throws T;",
+            "",
+        ),
+    ] {
+        let source = format!(
+            "class C {{interface A {{ {a} }} interface B {{ {b} }} interface E extends A,B {{}} static void a() {throws} {{}} E ref=C::a; }}"
+        );
+        compare_diagnostics(name, &[("C.java", &source)], &["-Xlint:unchecked"]);
+    }
+}

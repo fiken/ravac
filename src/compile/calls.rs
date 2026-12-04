@@ -510,12 +510,6 @@ impl<'a> Candidate<'a> {
         }
     }
 
-    pub(super) fn generic(&self) -> bool {
-        self.binary_signature
-            .as_ref()
-            .is_some_and(|s| s.starts_with('<'))
-    }
-
     /// Whether the type of parameter `index` mentions the method's own type
     /// parameters, so that only the invocation's inference determines it.
     pub(super) fn inferred_parameter(&self, index: usize) -> bool {
