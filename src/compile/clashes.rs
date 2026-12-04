@@ -5,7 +5,7 @@ use crate::diagnostics::print_types;
 use crate::signature::{formals, ty};
 use overrides::declared_problem;
 use returns::Inheritance;
-pub(super) use returns::missing_method;
+pub(super) use returns::{class_label, missing_method};
 use std::cell::OnceCell;
 
 struct Signature {

@@ -6,6 +6,10 @@ pub(super) struct SuperReceiver<'a> {
     pub owner: &'a Class,
     /// Kvalifikatoren er allerede rapportert som ulovlig.
     pub invalid: bool,
+    /// Feilen er meldt og mottakeren finnes ikke; `null` står i stedet for den.
+    pub erroneous: bool,
+    /// Punktumet i `C.super`.
+    pub site: Option<usize>,
 }
 
 impl<'a> Context<'a, '_> {
@@ -14,11 +18,23 @@ impl<'a> Context<'a, '_> {
         qualifier: Option<&(String, usize)>,
     ) -> Result<SuperReceiver<'a>> {
         let mut host = self.class;
+        let site = qualifier.map(|q| q.1);
+        let receiver = |host, owner, invalid, erroneous| SuperReceiver {
+            host,
+            owner,
+            invalid,
+            erroneous,
+            site,
+        };
         if let Some((name, offset)) = qualifier {
             let owner = self.classes.get(name)?;
             if owner.flags & INTERFACE != 0 {
                 if !host.interfaces.contains(&owner.name) {
                     return Err(format!("{name} is not a direct superinterface"));
+                }
+                if self.before_super {
+                    self.case_error(*offset, BodyError::BeforeConstructor("super".into()))?;
+                    return Ok(receiver(host, owner, true, true));
                 }
                 let mut redundant = None;
                 for other in host.interfaces.iter().chain(&host.parent) {
@@ -38,18 +54,21 @@ impl<'a> Context<'a, '_> {
                         )),
                     )?;
                 }
-                return Ok(SuperReceiver {
-                    host,
-                    owner,
-                    invalid,
-                });
+                return Ok(receiver(host, owner, invalid, false));
             }
             while &host.name != name {
-                host = self.classes.get(
-                    host.enclosing
-                        .as_deref()
-                        .ok_or_else(|| format!("{name} is not an enclosing class"))?,
-                )?;
+                let Some(enclosing) = host.enclosing.as_deref() else {
+                    self.case_error(*offset, BodyError::NotEnclosingClass(name.clone()))?;
+                    return Ok(receiver(self.class, owner, true, true));
+                };
+                host = self.classes.get(enclosing)?;
+            }
+            if host.name == self.class.name && self.before_super {
+                self.case_error(*offset, BodyError::BeforeConstructor("super".into()))?;
+                let parent = self
+                    .classes
+                    .get(host.parent.as_deref().ok_or("no superclass")?)?;
+                return Ok(receiver(host, parent, true, true));
             }
         }
         if host.flags & INTERFACE != 0 {
@@ -58,26 +77,32 @@ impl<'a> Context<'a, '_> {
         let owner = self
             .classes
             .get(host.parent.as_deref().ok_or("no superclass")?)?;
-        Ok(SuperReceiver {
-            host,
-            owner,
-            invalid: false,
-        })
+        Ok(receiver(host, owner, false, false))
     }
 
     pub(super) fn load_super_receiver(&mut self, target: SuperReceiver<'a>) -> Result<Type> {
-        self.load_lexical_this(target.host)?;
+        if target.erroneous {
+            self.code.op(0x01, 1);
+        } else {
+            self.load_lexical_this(target.host)?;
+        }
         self.super_receiver_type(target)
     }
 
     pub(super) fn super_receiver_type(&self, target: SuperReceiver<'a>) -> Result<Type> {
         let actual = generics::instance_type(self.classes, target.host)?;
-        generics::as_super(self.classes, &actual, &target.owner.name)?.ok_or_else(|| {
-            format!(
-                "{} has no supertype {}",
-                target.host.name, target.owner.name
-            )
-        })
+        generics::as_super(self.classes, &actual, &target.owner.name)?
+            .or_else(|| {
+                target
+                    .erroneous
+                    .then(|| Type::Object(target.owner.name.clone()))
+            })
+            .ok_or_else(|| {
+                format!(
+                    "{} has no supertype {}",
+                    target.host.name, target.owner.name
+                )
+            })
     }
 
     pub(super) fn super_field(
@@ -87,7 +112,16 @@ impl<'a> Context<'a, '_> {
         offset: Option<usize>,
     ) -> Result<Member<'a>> {
         if target.owner.flags & INTERFACE != 0 {
-            return Err("a superinterface qualifier requires a method".into());
+            if !target.erroneous {
+                let site = target
+                    .site
+                    .ok_or("a superinterface qualifier requires a method")?;
+                self.case_error(
+                    site,
+                    BodyError::NotEnclosingClass(target.owner.name.clone()),
+                )?;
+            }
+            return Ok(Member::Missing);
         }
         let actual = self.load_super_receiver(target)?;
         let Some((owner, field)) = self.find_field(target.owner, name)? else {

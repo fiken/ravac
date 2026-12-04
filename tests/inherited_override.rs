@@ -82,3 +82,49 @@ class E7 implements GI<String> { }
 "#;
     compare_diagnostics("missing-member-methods", &[("C.java", source)], &[]);
 }
+
+#[test]
+fn package_private_abstract_methods_need_an_implementation_in_their_package() {
+    compare_diagnostics(
+        "hidden-abstract",
+        &[
+            (
+                "one/Parent.java",
+                "package one;\n\npublic abstract class Parent {\n    abstract void method();\n}\n",
+            ),
+            (
+                "one/Middle.java",
+                "package one;\n\npublic abstract class Middle extends Parent {}\n",
+            ),
+            (
+                "one/Done.java",
+                "package one;\n\npublic class Done extends Parent {\n    void method() {}\n}\n",
+            ),
+            (
+                "two/Child.java",
+                "package two;\n\npublic class Child extends one.Middle {\n    void method() {}\n}\n",
+            ),
+            (
+                "two/Kept.java",
+                "package two;\n\npublic class Kept extends one.Done {\n    void method() {}\n}\n",
+            ),
+            (
+                "one/Widened.java",
+                "package one;\n\npublic abstract class Widened extends Parent {\n    protected abstract void method();\n}\n",
+            ),
+            (
+                "one/Narrow.java",
+                "package one;\n\npublic abstract class Narrow extends Parent {\n    abstract void method();\n}\n",
+            ),
+            (
+                "two/Public.java",
+                "package two;\n\nclass Public extends one.Widened {\n    public void method() {}\n}\n",
+            ),
+            (
+                "two/Hidden.java",
+                "package two;\n\nclass Hidden extends one.Narrow {\n    public void method() {}\n}\n",
+            ),
+        ],
+        &[],
+    );
+}

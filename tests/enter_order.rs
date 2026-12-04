@@ -97,3 +97,22 @@ fn annotations_are_validated_despite_missing_types() {
         &[],
     );
 }
+
+#[test]
+fn packages_cannot_share_a_name_with_a_class() {
+    compare_diagnostics(
+        "package-clash",
+        &[
+            (
+                "java/lang/String/E.java",
+                "package java.lang.String;\n\nclass E {}\n",
+            ),
+            (
+                "java/lang/Object/x/F.java",
+                "package java.lang.Object.x;\n\nclass F {\n    int x = \"s\";\n}\n",
+            ),
+            ("ok/G.java", "package ok;\n\nclass G {}\n"),
+        ],
+        &[],
+    );
+}

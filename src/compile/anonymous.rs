@@ -315,11 +315,40 @@ impl<'a> Context<'a, '_> {
             }
         }
         if anon.bytecode.get().is_none() {
+            if !self.before_super {
+                let unassigned: HashSet<String> = self
+                    .class
+                    .fields
+                    .iter()
+                    .filter(|f| {
+                        self.initializes_final(f)
+                            && !self.finals.definite.contains(&f.name)
+                            && self.class.field_initializer(f).is_none()
+                    })
+                    .map(|f| f.name.clone())
+                    .collect();
+                if !unassigned.is_empty() {
+                    let _ = anon
+                        .unassigned_fields
+                        .set((self.class.name.clone(), unassigned.into()));
+                }
+            }
             let bindings = self.anonymous_bindings(class, parent)?;
             anon.bindings
                 .set(bindings)
                 .map_err(|_| "recursive anonymous class allocation")?;
             let bytes = compile(class, self.classes, self.diagnostics.as_deref_mut())?;
+            if let Some((_, remaining)) = anon.unassigned_fields.get() {
+                let remaining = remaining.borrow();
+                for field in self.class.fields.iter() {
+                    if self.initializes_final(field)
+                        && !self.finals.definite.contains(&field.name)
+                        && !remaining.contains(&field.name)
+                    {
+                        self.finals.definite.insert(field.name.clone());
+                    }
+                }
+            }
             anon.bytecode
                 .set(std::cell::RefCell::new(bytes))
                 .map_err(|_| "duplicate anonymous class")?;
@@ -593,13 +622,23 @@ impl<'a> Context<'a, '_> {
     /// Den leksikalt omsluttende klassen som gir `class` sin ytre instans, som javacs
     /// `resolveSelfContaining`.
     pub(super) fn enclosing_instance(&self, class: &Class) -> Result<Option<&'a Class>> {
+        self.enclosing_instance_from(class, self.before_super)
+    }
+
+    /// Med `skip_self` søker javac fra klassen utenfor, som for den implisitte ytre instansen
+    /// i et superkonstruktørkall.
+    pub(super) fn enclosing_instance_from(
+        &self,
+        class: &Class,
+        skip_self: bool,
+    ) -> Result<Option<&'a Class>> {
         let outer = class
             .outer_instance()
             .ok_or_else(|| format!("{} has no enclosing instance", class.name))?;
         let precise = self.classes.is_lexically_local(class)?;
         let mut scope = self.class;
         loop {
-            if (!self.before_super || scope.name != self.class.name)
+            if (!skip_self || scope.name != self.class.name)
                 && if precise {
                     scope.name == outer
                 } else {

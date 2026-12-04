@@ -417,6 +417,11 @@ pub(super) fn check_implementations<'a>(
             let declared = std::iter::once(class)
                 .chain(supers.iter().copied())
                 .chain(object)
+                // En pakkeprivat metode overstyres bare fra samme pakke.
+                .filter(|c| {
+                    required.flags & (PUBLIC | PROTECTED) != 0
+                        || package(&c.name) == package(&owner.name)
+                })
                 .find_map(|c| {
                     c.methods
                         .iter()
@@ -424,6 +429,15 @@ pub(super) fn check_implementations<'a>(
                         .map(|m| (c, m))
                 });
             let implemented = match declared {
+                // Som javacs `firstUnimplementedAbstract`: en abstrakt overstyring i en subklasse
+                // sjekkes som eget krav.
+                Some((declaring, m))
+                    if m.flags & ABSTRACT != 0
+                        && owner.flags & INTERFACE == 0
+                        && declaring.name != owner.name =>
+                {
+                    true
+                }
                 Some((declaring, m)) => {
                     m.flags & (STATIC | PRIVATE | ABSTRACT) == 0
                         && (required.flags & PUBLIC == 0 || m.flags & PUBLIC != 0)
@@ -840,4 +854,8 @@ pub(super) fn check_sealing(class: &Class, classes: &Classes<'_>) -> Result<()> 
         }
         _ => Ok(()),
     }
+}
+
+fn package(binary: &str) -> &str {
+    binary.rsplit_once('/').map_or("", |p| p.0)
 }

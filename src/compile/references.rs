@@ -2488,8 +2488,8 @@ impl<'a> Context<'a, '_> {
             // Som javacs `makeNullCheck`: `this`, `X.this` og `new` er aldri null.
             if !matches!(
                 base,
-                Expr::This
-                    | Expr::EnclosingThis(_)
+                Expr::This(_)
+                    | Expr::EnclosingThis(..)
                     | Expr::New(..)
                     | Expr::MemberNew(..)
                     | Expr::Anonymous(..)

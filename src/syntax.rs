@@ -402,6 +402,9 @@ pub struct Anonymous {
     /// konstruktøren den ytre instansen som første parameter, som for indre klasser.
     pub has_outer: std::cell::Cell<bool>,
     pub constructor: std::cell::OnceCell<Method>,
+    /// Finale felt i klassen som oppretter den anonyme klassen, som ennå ikke er tilordnet der;
+    /// javac melder lesing av dem i den anonyme klassens initialiserere.
+    pub unassigned_fields: std::cell::OnceCell<(String, std::cell::RefCell<HashSet<String>>)>,
     pub bytecode: std::cell::OnceCell<std::cell::RefCell<Option<crate::compile::ClassOutput>>>,
 }
 
@@ -1316,6 +1319,8 @@ pub struct TypeTestSite {
 /// `outer.new Inner(..)`.
 #[derive(Clone)]
 pub struct QualifiedNew {
+    /// javacs posisjon for kvalifikatoren foran `.new`.
+    pub base_site: usize,
     pub member: String,
     pub name_site: usize,
     pub types: Option<Vec<Type>>,
@@ -1334,7 +1339,8 @@ pub enum Expr {
     ArrayInit(Type, Vec<Expr>, Vec<Annotation>, bool),
     NewArray(Type, Vec<LocatedExpr>, Vec<Annotation>),
     Anonymous(String, InvocationArgs),
-    EnclosingThis(String),
+    /// `C.this`, med posisjonen til punktumet.
+    EnclosingThis(String, usize),
     Index(Box<Expr>, Box<Expr>),
     MemberNew(Box<Expr>, Box<QualifiedNew>),
     /// Siste felt: eksplisitte typeargumenter og typeannotasjoner (`@A T::<@B U>m`).
@@ -1360,7 +1366,7 @@ pub enum Expr {
     Int(i32),
     String(String),
     Name(String, Option<usize>),
-    This,
+    This(usize),
     /// Kvalifisert `T.super` har med posisjonen til punktumet.
     Super(Option<(String, usize)>),
     SuperConstructor(Box<Expr>, InvocationArgs),
@@ -5756,7 +5762,7 @@ impl<'a> Parser<'a> {
             Expr::Super(None)
         } else if self.take("this") {
             self.variable_use("this");
-            Expr::This
+            Expr::This(self.words[self.pos - 1].0)
         } else if numbers::is_literal(self.peek()) {
             self.number(false)
         } else {
@@ -5822,6 +5828,7 @@ impl<'a> Parser<'a> {
             if !self.take(".") {
                 break;
             }
+            let base_site = *offset;
             *offset = self.words[self.pos - 1].0;
             if self.take("super") {
                 let mut args = self.args(self.words[self.pos].0)?;
@@ -5862,6 +5869,7 @@ impl<'a> Parser<'a> {
                 expr = Expr::MemberNew(
                     Box::new(expr),
                     Box::new(QualifiedNew {
+                        base_site,
                         member,
                         name_site,
                         types,
@@ -5884,7 +5892,7 @@ impl<'a> Parser<'a> {
                     expr => path(expr).ok_or("expected an enclosing type name before .this")?,
                 };
                 self.variable_use("this");
-                expr = Expr::EnclosingThis(self.qualified(&name)?);
+                expr = Expr::EnclosingThis(self.qualified(&name)?, *offset);
                 continue;
             }
             let types = if self.take("<") {

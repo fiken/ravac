@@ -112,6 +112,7 @@ impl Parser<'_> {
             self.pos = start;
         }
         if self.take("package") {
+            let offset = self.words[self.pos - 1].0;
             loop {
                 let name = self.name()?;
                 self.package.push_str(&name);
@@ -121,6 +122,8 @@ impl Parser<'_> {
                 }
             }
             self.need(";")?;
+            let package = self.package.trim_end_matches('/').to_owned();
+            self.package_issue(offset, package);
         }
         let mut file = FileImports::default();
         while self.import_after_semicolons() {

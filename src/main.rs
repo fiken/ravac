@@ -1254,6 +1254,22 @@ fn compile_sources(
     if binary.discovering() {
         return Ok(ExitCode::SUCCESS);
     }
+    // javac finner konflikter med syntetiske felt i Lower, som bare kjører uten tidligere feil.
+    if schedule.is_none()
+        && binary.stop.allows(Phase::Lower, false)
+        && diagnostics.is_empty()
+        && errors.is_empty()
+        && header_errors.is_empty()
+    {
+        for (class, &file) in units.iter().zip(&origins) {
+            if file < emit_count
+                && let Some((offset, message)) =
+                    compile::synthetic_conflict(class, &classes, draw_diagnostics)?
+            {
+                diagnostics.push(located(file, offset, message));
+            }
+        }
+    }
     if !header_errors.is_empty() {
         header_errors.sort_by_key(|(file, offset, _)| (*file, *offset));
         let mut headers = header_errors.into_iter().peekable();

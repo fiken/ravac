@@ -738,6 +738,12 @@ pub enum BodyError {
     VoidNotAllowed,
     /// Superklassen er en indre klasse uten omsluttende instans (javacs `encl.class.required`).
     EnclosingInstanceRequired(String),
+    /// `this`, `super` eller et medlem brukt før superkonstruktøren er kalt (`cant.ref.before.ctor.called`).
+    BeforeConstructor(String),
+    /// `C.this` eller `C.super` der `C` ikke er en omsluttende klasse (binært navn).
+    NotEnclosingClass(String),
+    /// `q.new C()` der `C` er statisk (binært navn).
+    QualifiedNewOfStatic(String),
     /// Feltnavn og de binære navnene til klassene som deklarerer de to kandidatene.
     AmbiguousField(String, [String; 2]),
 }
@@ -779,6 +785,13 @@ impl BodyError {
                 }
             }
             Self::VoidNotAllowed => "'void' type not allowed here".into(),
+            Self::BeforeConstructor(name) => {
+                format!("cannot reference {name} before supertype constructor has been called")
+            }
+            Self::NotEnclosingClass(class) => {
+                format!("not an enclosing class: {}", classes.qualified_name(class))
+            }
+            Self::QualifiedNewOfStatic(_) => "qualified new of static class".into(),
             Self::EnclosingInstanceRequired(class) => format!(
                 "an enclosing instance that contains {} is required",
                 classes.qualified_name(class)
@@ -813,6 +826,21 @@ impl BodyError {
             }
             BodyError::EnumStaticReference => return "compiler.err.illegal.enum.static.ref".into(),
             BodyError::VoidNotAllowed => return "compiler.err.void.not.allowed.here".into(),
+            BodyError::BeforeConstructor(name) => {
+                return format!("compiler.err.cant.ref.before.ctor.called: {name}");
+            }
+            BodyError::NotEnclosingClass(class) => {
+                return format!(
+                    "compiler.err.not.encl.class: {}",
+                    classes.qualified_name(class)
+                );
+            }
+            BodyError::QualifiedNewOfStatic(class) => {
+                return format!(
+                    "compiler.err.qualified.new.of.static.class: {}",
+                    classes.qualified_name(class)
+                );
+            }
             BodyError::EnclosingInstanceRequired(class) => {
                 return format!(
                     "compiler.err.encl.class.required: {}",

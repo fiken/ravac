@@ -2066,7 +2066,7 @@ impl<'a, 'p> Context<'a, 'p> {
         let key = format!("kindname.variable, {name}, , ");
         if matches!(
             receiver,
-            Some(Expr::This | Expr::Super(_) | Expr::EnclosingThis(_))
+            Some(Expr::This(_) | Expr::Super(_) | Expr::EnclosingThis(..))
         ) || receiver.is_none() && owner.anonymous.is_some()
         {
             return format!("compiler.err.cant.resolve: {key}");
@@ -2210,6 +2210,19 @@ impl<'a, 'p> Context<'a, 'p> {
         {
             let owner = scoped.owner;
             let field = scoped.field;
+            if !write
+                && !self.probing_types
+                && self.method.name == "<init>"
+                && let Some((creator, unassigned)) = self
+                    .class
+                    .anonymous
+                    .as_ref()
+                    .and_then(|a| a.unassigned_fields.get())
+                && *creator == scoped.receiver.name
+                && unassigned.borrow_mut().remove(name)
+            {
+                self.assignment_error(AssignmentError::Uninitialized, name, offset)?;
+            }
             if let Some(other) = scoped.ambiguous_with {
                 let search = FieldSearch::Ambiguous([(owner, field), (other, field)]);
                 self.unique_field(search, name, offset)?;
@@ -2446,7 +2459,7 @@ impl<'a, 'p> Context<'a, 'p> {
             && field.constant.get().is_none()
             && self.class.fields.iter().any(|f| std::ptr::eq(f, field))
             && field.initializer.is_none()
-            && matches!(receiver, None | Some(Expr::This))
+            && matches!(receiver, None | Some(Expr::This(_)))
             && !self.finals.definite.contains(name)
         {
             self.assignment_error(AssignmentError::Uninitialized, name, offset)?;
@@ -2454,7 +2467,7 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         if let Some(value) = field.constant.get() {
             if field.flags & STATIC == 0 {
-                if receiver.is_some() && !matches!(receiver, Some(Expr::This | Expr::Super(_))) {
+                if receiver.is_some() && !matches!(receiver, Some(Expr::This(_) | Expr::Super(_))) {
                     let check = self.pool.method(
                         "java/util/Objects",
                         "requireNonNull",
@@ -3431,6 +3444,13 @@ impl<'a, 'p> Context<'a, 'p> {
         self.code.op(0x57, -1);
     }
 
+    fn missing_member_class(&self, receiver: &Type, kind: &str, member: &str) -> String {
+        format!(
+            "compiler.err.cant.resolve.location: kindname.class, {member}, , , (compiler.misc.location: kindname.{kind}, {}, null)",
+            crate::diagnostics::print_types(self.classes, std::slice::from_ref(receiver))
+        )
+    }
+
     fn member_new(
         &mut self,
         base: &Expr,
@@ -3438,6 +3458,7 @@ impl<'a, 'p> Context<'a, 'p> {
         target: Option<&Type>,
     ) -> Result<Type> {
         let QualifiedNew {
+            base_site,
             member,
             name_site,
             types,
@@ -3446,14 +3467,54 @@ impl<'a, 'p> Context<'a, 'p> {
         } = new;
         let (name_site, types) = (*name_site, types.as_deref());
         let receiver = self.expr(base)?;
-        let owner = self.object(receiver.clone())?;
-        let binary = self
-            .classes
-            .member_type(&owner.name, member)?
-            .ok_or_else(|| format!("unknown member class {member}"))?;
+        let error = match &receiver {
+            Type::Null if matches!(base, Expr::Null) => Some((
+                *base_site,
+                "compiler.err.type.found.req: compiler.misc.type.null, (compiler.misc.type.req.ref)"
+                    .to_owned(),
+            )),
+            Type::Array(_) => Some((name_site, self.missing_member_class(&receiver, "class", member))),
+            ty if !ty.reference() => Some((
+                *base_site,
+                format!(
+                    "compiler.err.type.found.req: {}, (compiler.misc.type.req.ref)",
+                    crate::diagnostics::print_types(self.classes, std::slice::from_ref(ty))
+                ),
+            )),
+            _ => None,
+        };
+        let mut found = None;
+        let error = match error {
+            Some(error) => Some(error),
+            None => {
+                let owner = self.object(receiver.clone())?;
+                found = self.classes.member_type(&owner.name, member)?;
+                found.is_none().then(|| {
+                    let kind = if owner.flags & INTERFACE != 0 {
+                        "interface"
+                    } else {
+                        "class"
+                    };
+                    (
+                        name_site,
+                        self.missing_member_class(&receiver, kind, member),
+                    )
+                })
+            }
+        };
+        let Some(binary) = found else {
+            let (offset, message) = error.ok_or("unresolved qualified new")?;
+            self.case_error(offset, BodyError::Invocation(message))?;
+            self.code.op(0x57, -1);
+            self.code.op(0x01, 1);
+            return Ok(Type::Null);
+        };
         let inner = self.classes.get(&binary)?;
         if inner.outer_instance().is_none() {
-            return Err(format!("{binary} does not take an enclosing instance"));
+            self.case_error(*base_site, BodyError::QualifiedNewOfStatic(binary.clone()))?;
+            self.code.op(0x57, -1);
+            self.code.op(0x01, 1);
+            return Ok(Type::Object(binary));
         }
         if self.reject_explicit_diamond(inner, args)? {
             self.code.op(0x57, -1);
@@ -3714,6 +3775,18 @@ impl<'a, 'p> Context<'a, 'p> {
                     .unwrap_or_else(|| Type::Object(owner.name.clone())));
             }
             return Err(format!("cannot instantiate {}", owner.name));
+        }
+        // javacs `resolveImplicitThis`: den ytre instansen er objektet som ennå ikke er konstruert.
+        if self.before_super
+            && outer_slot.is_none()
+            && owner.outer_instance().is_some()
+            && self
+                .enclosing_instance_from(owner, false)?
+                .is_some_and(|scope| scope.name == self.class.name)
+        {
+            self.case_error(args.offset, BodyError::BeforeConstructor("this".into()))?;
+            self.code.op(0x01, 1);
+            return Ok(Type::Object(owner.name.clone()));
         }
         let inferred = target
             .map(|t| generics::constructed_type(self.classes, owner, t))
@@ -4010,9 +4083,30 @@ impl<'a, 'p> Context<'a, 'p> {
             Expr::SuperConstructor(..) => {
                 Err("super constructor invocation requires a constructor statement".into())
             }
-            Expr::This => self.load_this(),
-            Expr::EnclosingThis(name) => {
-                self.load_lexical_this(self.classes.get(name)?)?;
+            Expr::This(offset) => {
+                if self.before_super {
+                    self.case_error(*offset, BodyError::BeforeConstructor("this".into()))?;
+                    self.code.op(0x01, 1);
+                    return generics::instance_type(self.classes, self.class);
+                }
+                self.load_this()
+            }
+            Expr::EnclosingThis(name, offset) => {
+                let class = self.classes.get(name)?;
+                let error = if class.name != self.class.name && !self.class.lexically_within(class)
+                {
+                    Some(BodyError::NotEnclosingClass(name.clone()))
+                } else if class.name == self.class.name && self.before_super {
+                    Some(BodyError::BeforeConstructor("this".into()))
+                } else {
+                    None
+                };
+                if let Some(error) = error {
+                    self.case_error(*offset, error)?;
+                    self.code.op(0x01, 1);
+                } else {
+                    self.load_lexical_this(class)?;
+                }
                 Ok(Type::Object(name.clone()))
             }
             Expr::Name(name, _) | Expr::LocalQualifier(name, ..) => {
@@ -4537,7 +4631,7 @@ impl<'a, 'p> Context<'a, 'p> {
             Expr::Field(receiver, name, _) => (Some(receiver.as_ref()), name),
             _ => return Err("expected local or field on left side of assignment".into()),
         };
-        let early_field = if self.before_super && matches!(receiver, None | Some(Expr::This)) {
+        let early_field = if self.before_super && matches!(receiver, None | Some(Expr::This(_))) {
             self.class
                 .fields
                 .iter()
@@ -4578,11 +4672,11 @@ impl<'a, 'p> Context<'a, 'p> {
                 && !self.conditional
                 && self.class.fields.iter().any(|f| std::ptr::eq(f, field))
                 && field.initializer.is_none()
-                && matches!(receiver, None | Some(Expr::This))
+                && matches!(receiver, None | Some(Expr::This(_)))
                 && !self.finals.possible.contains(name))
         {
             let error = if self.initializes_final(field)
-                && matches!(receiver, None | Some(Expr::This))
+                && matches!(receiver, None | Some(Expr::This(_)))
                 && self.class.fields.iter().any(|f| std::ptr::eq(f, field))
             {
                 AssignmentError::AlreadyAssigned
@@ -5960,6 +6054,68 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         Ok(true)
     }
+}
+
+/// javacs `Lower.checkConflicts`: et brukerdeklarert felt med samme navn og type som et
+/// syntetisk felt i en superklasse fra kilde, som `this$0`. Gir posisjon og melding.
+pub fn synthetic_conflict(
+    class: &Class,
+    classes: &Classes<'_>,
+    raw: bool,
+) -> Result<Option<(usize, String)>> {
+    if class.fields.iter().all(|f| f.offset.is_none()) {
+        return Ok(None);
+    }
+    // javac legger ikke syntetiske medlemmer fra klassefiler inn i medlemstabellen.
+    let mut synthetic = vec![];
+    let mut parent = class.parent.as_deref();
+    while let Some(name) = parent {
+        let Some(owner) = classes.find(name)? else {
+            break;
+        };
+        if owner.source.is_none() {
+            break;
+        }
+        if let Some(outer) = owner.outer_instance()
+            && classes.emits_outer_this(owner)?
+        {
+            synthetic.push((classes.outer_field(owner)?, Type::Object(outer.to_owned())));
+        }
+        synthetic.extend(
+            owner
+                .fields
+                .iter()
+                .filter(|f| f.flags & SYNTHETIC != 0)
+                .map(|f| (f.name.clone(), f.ty.erased())),
+        );
+        parent = owner.parent.as_deref();
+    }
+    for field in class.fields.iter().filter(|f| f.flags & SYNTHETIC == 0) {
+        let Some(offset) = field.offset else {
+            continue;
+        };
+        let erased = field.ty.erased();
+        if synthetic
+            .iter()
+            .any(|(name, ty)| *name == field.name && *ty == erased)
+        {
+            let location = clashes::class_label(classes, class, raw);
+            let name = &field.name;
+            return Ok(Some((
+                offset,
+                if raw {
+                    format!(
+                        "compiler.err.cannot.generate.class: {location}, (compiler.misc.synthetic.name.conflict: {name}, {location})"
+                    )
+                } else {
+                    format!(
+                        "error while generating class {location}: the symbol {name} conflicts with a compiler-synthesized symbol in {location}"
+                    )
+                },
+            )));
+        }
+    }
+    Ok(None)
 }
 
 /// Klassen slik javac navngir den i `compiler.misc.location`.

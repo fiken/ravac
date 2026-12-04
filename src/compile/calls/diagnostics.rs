@@ -435,7 +435,7 @@ impl<'a> Context<'a, '_> {
         let printed = TypePrinter::new(self.classes).print(&ty);
         let location =
             match receiver {
-                Some(Expr::This | Expr::Super(_) | Expr::EnclosingThis(_)) => None,
+                Some(Expr::This(_) | Expr::Super(_) | Expr::EnclosingThis(..)) => None,
                 Some(
                     Expr::Name(var, _) | Expr::Field(_, var, _) | Expr::LocalQualifier(var, ..),
                 ) if self.class_qualifier(receiver.unwrap())?.is_none() => Some(format!(

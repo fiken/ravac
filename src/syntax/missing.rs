@@ -51,6 +51,9 @@ enum Problem {
         class: String,
         unresolved: bool,
     },
+    /// Pakkedeklarasjonen; javacs `checkClassPackageClash` melder om pakken eller en ytre
+    /// pakke også er en klasse.
+    PackageClash(String),
 }
 
 pub(super) enum Receiver {
@@ -103,6 +106,22 @@ pub fn resolve_access(issues: &mut Vec<EnterIssue>, classes: &Classes) -> Result
                     break;
                 }
             }
+        }
+        if let Problem::PackageClash(package) = &mut issue.problem {
+            let mut prefix = package.as_str();
+            loop {
+                let Some((outer, _)) = prefix.rsplit_once('/') else {
+                    break;
+                };
+                if classes.find(prefix)?.is_some() {
+                    break;
+                }
+                prefix = outer;
+            }
+            if !prefix.contains('/') {
+                continue;
+            }
+            *package = prefix.to_owned();
         }
         if let Problem::Access {
             classes: candidates,
@@ -243,6 +262,14 @@ impl EnterIssue {
             Problem::Receiver(receiver) => return Ok(receiver.message(classes, raw)),
             Problem::Inaccessible { class, .. } => {
                 return super::imports::access_message(classes, class, raw);
+            }
+            Problem::PackageClash(package) => {
+                let name = package.replace('/', ".");
+                return Ok(if raw {
+                    format!("compiler.err.pkg.clashes.with.class.of.same.name: {name}")
+                } else {
+                    format!("package {name} clashes with class of same name")
+                });
             }
             Problem::Access { .. } => unreachable!("tilgang avgjøres i resolve_access"),
         };
@@ -470,6 +497,10 @@ impl Parser<'_> {
                 context,
             },
         );
+    }
+
+    pub(super) fn package_issue(&mut self, offset: usize, package: String) {
+        self.record_enter_issue(offset, Problem::PackageClash(package));
     }
 
     pub(super) fn receiver_issue(&mut self, offset: usize, receiver: Receiver) {

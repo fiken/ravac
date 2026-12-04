@@ -116,7 +116,7 @@ impl<'a> Context<'a, '_> {
             && field.flags & FINAL != 0
         {
             if self.initializes_final(field)
-                && matches!(receiver, None | Some(Expr::This))
+                && matches!(receiver, None | Some(Expr::This(_)))
                 && self.class.fields.iter().any(|f| std::ptr::eq(f, field))
                 && self.class.field_initializer(field).is_none()
             {
