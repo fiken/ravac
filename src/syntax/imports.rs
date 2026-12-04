@@ -165,30 +165,27 @@ impl Parser<'_> {
                 (name.as_str(), None)
             };
             let mut qualifiers = Vec::new();
-            let mut root = None;
-            for end in std::iter::once(path.len()).chain(path.rmatch_indices('/').map(|p| p.0)) {
-                let candidate = &path[..end];
-                if candidate.contains('/')
-                    && (self.lookup.package_type)(candidate, super::PackageLookup::Qualified)?
-                        .is_some()
-                {
-                    root = Some(candidate);
-                    break;
-                }
-            }
+            let root = Imports::package_root(path, |candidate| {
+                Ok(self
+                    .lookup
+                    .qualified_type_flags(
+                        self.package.trim_end_matches('/'),
+                        candidate,
+                        path,
+                        wildcard && !is_static,
+                    )?
+                    .is_some())
+            })?;
             let binary = match root {
-                Some(r) => {
-                    (self.lookup.check_package)(r.rsplit_once('/').unwrap().0)?;
-                    match path.get(r.len() + 1..) {
-                        Some(rest) => Imports::member_path(
-                            r.into(),
-                            rest,
-                            self.lookup.member,
-                            Some(&mut qualifiers),
-                        )?,
-                        None => Some(r.into()),
-                    }
-                }
+                Some(r) => match path.get(r.len() + 1..) {
+                    Some(rest) => Imports::member_path(
+                        r.into(),
+                        rest,
+                        self.lookup.member,
+                        Some(&mut qualifiers),
+                    )?,
+                    None => Some(r.into()),
+                },
                 None => None,
             };
             let Some(binary) = binary else {

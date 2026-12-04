@@ -587,6 +587,12 @@ impl Parser<'_> {
                 None => Some(format!("{package}/{segment}")),
             };
             let flags = match &binary {
+                Some(binary) if i > 0 && owner.is_none() => self.lookup.qualified_type_flags(
+                    self.package.trim_end_matches('/'),
+                    binary,
+                    name,
+                    false,
+                )?,
                 Some(binary) => (self.lookup.flags)(binary)?.or_else(|| {
                     (i == 0 && self.imports.local_types.iter().any(|t| t.binary == *binary))
                         .then_some(0)
@@ -688,7 +694,12 @@ impl Parser<'_> {
                 offset = self.words[dot].0;
                 let prefix = &name[..slash];
                 let (owner, visible) = if import {
-                    Imports::binary_name(prefix, self.lookup, None)?
+                    Imports::binary_name(
+                        self.package.trim_end_matches('/'),
+                        prefix,
+                        self.lookup,
+                        None,
+                    )?
                 } else {
                     self.imports.resolve_qualified(
                         self.package.trim_end_matches('/'),
@@ -697,6 +708,21 @@ impl Parser<'_> {
                         None,
                     )?
                 };
+                if visible
+                    && owner == prefix
+                    && prefix.contains('/')
+                    && self
+                        .lookup
+                        .qualified_type_flags(
+                            self.package.trim_end_matches('/'),
+                            prefix,
+                            name,
+                            false,
+                        )?
+                        .is_none()
+                {
+                    continue;
+                }
                 if visible || (!import && self.imports.contains_local(&owner)) {
                     let rest = &name[slash + 1..];
                     let next = rest.split('/').next().unwrap();

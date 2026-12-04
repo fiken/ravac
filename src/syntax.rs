@@ -805,10 +805,40 @@ pub struct Lookup<'a> {
     pub print_type: &'a dyn Fn(&Type) -> String,
     pub parameters: &'a dyn Fn(&str) -> Result<ClassParameters>,
     pub package_type: &'a dyn Fn(&str, PackageLookup) -> Result<Option<u16>>,
+    pub has_package: &'a dyn Fn(&str) -> Result<bool>,
     pub check_package: &'a dyn Fn(&str) -> Result<()>,
     pub project: &'a dyn Fn(&Type, &str) -> Result<Option<Type>>,
     pub flags: &'a dyn Fn(&str) -> Result<Option<u16>>,
     pub member: &'a dyn Fn(&str, &str) -> Result<Option<String>>,
+}
+
+impl Lookup<'_> {
+    fn qualified_type_flags(
+        &self,
+        from: &str,
+        name: &str,
+        path: &str,
+        on_demand: bool,
+    ) -> Result<Option<u16>> {
+        let Some(flags) = (self.package_type)(name, PackageLookup::Qualified)? else {
+            return Ok(None);
+        };
+        let access = (self.check_package)(name.rsplit_once('/').unwrap().0);
+        // En utilgjengelig klasse skygger ikke en synlig pakke med samme navn.
+        if (name != path || on_demand) && (access.is_err() || !import_accessible(flags, name, from))
+        {
+            if (self.has_package)(name)? {
+                return Ok(None);
+            }
+            for prefix in Imports::package_prefixes(path).filter(|p| p.len() > name.len()) {
+                if (self.package_type)(prefix, PackageLookup::Qualified)?.is_some() {
+                    return Ok(None);
+                }
+            }
+        }
+        access?;
+        Ok(Some(flags))
+    }
 }
 
 #[derive(Clone, Default)]
@@ -903,21 +933,24 @@ impl Imports {
         Ok(local.map(|t| t.binary.clone()))
     }
 
-    fn resolve_qualified(
+    pub(crate) fn resolve_qualified(
         &self,
         package: &str,
         name: &str,
         lookup: &Lookup<'_>,
-        mut qualifiers: Option<&mut Vec<String>>,
+        qualifiers: Option<&mut Vec<String>>,
     ) -> Result<(String, bool)> {
         if let Some((first, rest)) = name.split_once('/') {
             let (owner, visible) = self.resolve_qualified(package, first, lookup, None)?;
-            if let Some(found) =
-                Self::member_path(owner, rest, lookup.member, qualifiers.as_deref_mut())?
-            {
-                return Ok((found, visible));
+            if visible {
+                return Ok(
+                    match Self::member_path(owner, rest, lookup.member, qualifiers)? {
+                        Some(binary) => (binary, true),
+                        None => (name.into(), false),
+                    },
+                );
             }
-            return Self::binary_name(name, lookup, qualifiers);
+            return Self::binary_name(package, name, lookup, qualifiers);
         }
         if let Some(binary) = self.lexical_type(name, lookup, None)? {
             return Ok((binary, true));
@@ -1016,21 +1049,36 @@ impl Imports {
     }
 
     fn binary_name(
+        package: &str,
         name: &str,
         lookup: &Lookup<'_>,
         qualifiers: Option<&mut Vec<String>>,
     ) -> Result<(String, bool)> {
-        let found = Self::package_path(name, lookup.member, qualifiers, |root| {
-            let found = (lookup.package_type)(root, PackageLookup::Qualified)?.is_some();
-            if found {
-                (lookup.check_package)(root.rsplit_once('/').map_or("", |p| p.0))?;
-            }
-            Ok(found)
+        let found = Self::package_path(name, lookup.member, qualifiers, |prefix| {
+            Ok(lookup
+                .qualified_type_flags(package, prefix, name, false)?
+                .is_some())
         })?;
         Ok(match found {
             Some(binary) => (binary, true),
             None => (name.into(), false),
         })
+    }
+
+    fn package_prefixes(name: &str) -> impl Iterator<Item = &str> {
+        name.match_indices('/')
+            .map(|(pos, _)| &name[..pos])
+            .chain([name])
+            .skip(1)
+    }
+
+    fn package_root(name: &str, root: impl Fn(&str) -> Result<bool>) -> Result<Option<&str>> {
+        for prefix in Self::package_prefixes(name) {
+            if root(prefix)? {
+                return Ok(Some(prefix));
+            }
+        }
+        Ok(None)
     }
 
     fn package_path(
@@ -1039,16 +1087,13 @@ impl Imports {
         qualifiers: Option<&mut Vec<String>>,
         root: impl Fn(&str) -> Result<bool>,
     ) -> Result<Option<String>> {
-        for end in std::iter::once(name.len()).chain(name.rmatch_indices('/').map(|p| p.0)) {
-            let prefix = &name[..end];
-            if root(prefix)? {
-                return match name.get(end + 1..) {
-                    Some(rest) => Self::member_path(prefix.into(), rest, member, qualifiers),
-                    None => Ok(Some(prefix.into())),
-                };
-            }
+        let Some(prefix) = Self::package_root(name, root)? else {
+            return Ok(None);
+        };
+        match name.get(prefix.len() + 1..) {
+            Some(rest) => Self::member_path(prefix.into(), rest, member, qualifiers),
+            None => Ok(Some(prefix.into())),
         }
-        Ok(None)
     }
 }
 

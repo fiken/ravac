@@ -1021,3 +1021,43 @@ fn module_source_layout() {
     assert_eq!(invalid.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&invalid.stderr).contains("cannot set path for module absent"));
 }
+
+#[test]
+fn exported_package_shadows_a_type_in_a_concealed_package() {
+    let w = Workspace::new("package-type-exports");
+    write(&w.0, "libs/hidden/module-info.java", "module hidden {}");
+    write(&w.0, "libs/hidden/p/q.java", "package p; public class q {}");
+    write(
+        &w.0,
+        "libs/visible/module-info.java",
+        "module visible { exports p.q; }",
+    );
+    write(
+        &w.0,
+        "libs/visible/p/q/B.java",
+        "package p.q; public class B {}",
+    );
+    success(jdk("javac").current_dir(&w.0).args([
+        "--module-source-path",
+        "libs",
+        "-d",
+        "mods",
+        "-m",
+        "hidden,visible",
+    ]));
+    write(
+        &w.0,
+        "src/module-info.java",
+        "module client { requires hidden; requires visible; }",
+    );
+    write(
+        &w.0,
+        "src/test/T.java",
+        "package test; import p.q.B; class T { B first; p.q.B second; }",
+    );
+    accepted(
+        &w,
+        "client",
+        &["-p", "mods", "src/module-info.java", "src/test/T.java"],
+    );
+}

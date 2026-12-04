@@ -152,6 +152,7 @@ enum Member<'c> {
     Field(&'c Field),
     /// Et felt eller uttrykk som er løst, men ikke er en statisk konstant, som `this.x`.
     Value,
+    Unbound(usize, Problem),
     Missing(usize, Problem),
     /// Navnet viser til noe annet enn et typekvalifisert felt; javac avviser det senere.
     Unknown,
@@ -504,7 +505,9 @@ impl<'u, 'c, 'e> Attribution<'u, 'c, 'e> {
             }
             match self.member(member, scope) {
                 Ok(Member::Field(_) | Member::Value) => {}
-                Ok(Member::Missing(offset, problem)) => failure = Some((offset, problem)),
+                Ok(Member::Missing(offset, problem) | Member::Unbound(offset, problem)) => {
+                    failure = Some((offset, problem))
+                }
                 Ok(Member::Unknown) | Err(_) => complete = false,
             }
         });
@@ -588,19 +591,18 @@ impl<'u, 'c, 'e> Attribution<'u, 'c, 'e> {
                 let package = context.name.rsplit_once('/').map_or("", |p| p.0);
                 let owner = self
                     .classes
-                    .resolve_type(&context.imports, package, &qualifier)
+                    .resolve_class(&context.imports, package, &qualifier)
                     .ok()
-                    .map(|binary| self.classes.find(&binary))
-                    .transpose()?
                     .flatten();
                 let Some(owner) = owner else {
                     // Et ukjent pakkeprefiks rapporteres ikke her.
                     return Ok(match self.member(base, scope.map(|c| c.name.as_str()))? {
                         Member::Field(_) | Member::Value => Member::Value,
-                        missing @ Member::Missing(..)
+                        missing @ Member::Missing(..) => missing,
+                        unbound @ Member::Unbound(..)
                             if matches!(base.as_ref(), Expr::Name(..)) =>
                         {
-                            missing
+                            unbound
                         }
                         _ => Member::Unknown,
                     });
@@ -672,7 +674,7 @@ impl<'u, 'c, 'e> Attribution<'u, 'c, 'e> {
                 let name = crate::compile::location_name(self.classes, class, false);
                 (class.location_kind(), name)
             });
-        Ok(Member::Missing(
+        Ok(Member::Unbound(
             offset,
             Problem::UnknownVariable(name.into(), location),
         ))
