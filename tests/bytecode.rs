@@ -64,6 +64,58 @@ fn compare_methods(name: &str, source: &str, names: &[&str]) {
 }
 
 #[test]
+fn branching_field_initializers_and_blank_locals_verify() {
+    compare_methods(
+        "field-receiver-blank-locals",
+        r#"package demo;
+public class Main {
+    static int calls;
+    static int next() { return ++calls; }
+    Object input = "";
+    boolean matched = input instanceof String s && s.isEmpty();
+    long wide = next() == 1 ? Long.MAX_VALUE : -2L;
+    int caught = switch (next()) {
+        case 2 -> { try { throw new IllegalStateException(); } catch (RuntimeException e) { yield 17; } }
+        default -> 1;
+    };
+    static double blank(boolean flag) {
+        long x;
+        double d;
+        int z = 2;
+        if (flag) { x = 3L; d = z; }
+        else { d = z + 1; x = 4L; }
+        if (flag) d++;
+        return x + d;
+    }
+    static int emptyTry() {
+        try { long unused; } catch (RuntimeException e) { return 3; }
+        return 2;
+    }
+    static long cleanup(boolean fail) {
+        long x;
+        try {
+            if (fail) throw new IllegalStateException();
+            x = 3;
+        } catch (RuntimeException e) {
+            x = 7;
+        } finally {
+            calls++;
+        }
+        return x;
+    }
+    public static void main(String... args) {
+        Main m = new Main();
+        System.out.println(m.matched + " " + m.wide + " " + m.caught + " " + calls);
+        System.out.println(blank(true) + " " + blank(false));
+        System.out.println(cleanup(true) + " " + cleanup(false) + " " + calls + " " + emptyTry());
+    }
+}
+"#,
+        &[],
+    );
+}
+
+#[test]
 fn locals_constants_and_increments_use_javacs_short_forms() {
     compare_methods(
         "bytecode-locals",

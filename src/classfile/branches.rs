@@ -6,17 +6,32 @@ pub(super) type LocalRanges = HashMap<Scope, Vec<(usize, usize)>>;
 
 #[derive(Default)]
 pub(super) struct BlankLocals {
-    pub(super) scopes: Vec<Scope>,
+    scopes: Vec<(Scope, Option<usize>)>,
+    removed: Vec<std::ops::Range<usize>>,
+    last_cleanup: Option<usize>,
     stores: Vec<(usize, usize)>,
 }
 
 impl BlankLocals {
+    pub(super) fn is_empty(&self) -> bool {
+        self.removed.is_empty() && self.scopes.is_empty()
+    }
+
     pub(super) fn append(&mut self, other: Self, base: usize) {
+        self.removed.extend(
+            other
+                .removed
+                .into_iter()
+                .map(|r| base + r.start..base + r.end),
+        );
+        if let Some(pc) = other.last_cleanup {
+            self.last_cleanup = Some(base + pc);
+        }
         self.scopes.extend(
             other
                 .scopes
                 .into_iter()
-                .map(|(s, e, slot)| (base + s, base + e, slot)),
+                .map(|((s, e, slot), local)| ((base + s, base + e, slot), local)),
         );
         self.stores
             .extend(other.stores.into_iter().map(|(pc, slot)| (base + pc, slot)));
@@ -29,6 +44,7 @@ struct Instruction {
     end: usize,
     op: u8,
     target: Option<usize>,
+    removed: bool,
 }
 
 fn destination(bytes: &[u8], pc: usize) -> usize {
@@ -71,6 +87,7 @@ fn instructions(bytes: &[u8]) -> Option<Vec<Instruction>> {
             end,
             op,
             target,
+            removed: false,
         });
         pc = end;
     }
@@ -88,6 +105,10 @@ fn switch_entries(bytes: &[u8], pc: usize, end: usize) -> impl Iterator<Item = u
 }
 
 impl Instruction {
+    fn protects_handler(self) -> bool {
+        !self.removed && !matches!(self.op, 0xa7 | 0xc8)
+    }
+
     fn successors(self, bytes: &[u8]) -> impl Iterator<Item = usize> + '_ {
         let switch = matches!(self.op, 0xaa | 0xab);
         let falls = !switch && !matches!(self.op, 0xa7 | 0xac..=0xb1 | 0xbf | 0xc8);
@@ -104,78 +125,122 @@ impl Instruction {
     }
 }
 
-fn trace(
-    bytes: &[u8],
-    roots: impl IntoIterator<Item = usize>,
-    ops: &[Instruction],
-    index: &[usize],
-    handlers: &[super::Handler],
-    stop: impl Fn(usize) -> bool,
-) -> (Vec<bool>, Vec<bool>) {
-    let mut live = vec![false; index.len()];
-    let mut work: Vec<_> = roots.into_iter().collect();
-    let mut active = vec![false; handlers.len()];
-    loop {
-        while let Some(pc) = work.pop() {
-            if pc == index.len() - 1 || std::mem::replace(&mut live[pc], true) {
-                continue;
+struct ControlFlow<'a> {
+    bytes: &'a [u8],
+    ops: &'a [Instruction],
+    index: &'a [usize],
+    handlers: &'a [super::Handler],
+}
+
+impl ControlFlow<'_> {
+    fn trace(
+        &self,
+        roots: impl IntoIterator<Item = usize>,
+        range: std::ops::Range<usize>,
+        stop: impl Fn(usize) -> bool,
+    ) -> (Vec<bool>, Vec<bool>) {
+        let mut live = vec![false; range.len()];
+        let mut work: Vec<_> = roots.into_iter().collect();
+        let mut active = vec![false; self.handlers.len()];
+        loop {
+            while let Some(pc) = work.pop() {
+                if !range.contains(&pc)
+                    || pc == self.index.len() - 1
+                    || std::mem::replace(&mut live[pc - range.start], true)
+                {
+                    continue;
+                }
+                if !stop(pc) {
+                    work.extend(self.ops[self.index[pc]].successors(self.bytes));
+                }
             }
-            if !stop(pc) {
-                work.extend(ops[index[pc]].successors(bytes));
+            for (h, seen) in self.handlers.iter().zip(&mut active) {
+                let first = h.start.max(range.start);
+                let last = h.end.min(range.end);
+                if !*seen
+                    && range.contains(&h.entry)
+                    && first < last
+                    && self.ops[self.index[first]..self.index[last]]
+                        .iter()
+                        .any(|op| live[op.pc - range.start] && op.protects_handler())
+                {
+                    *seen = true;
+                    if !live[h.entry - range.start] {
+                        work.push(h.entry);
+                    }
+                }
+            }
+            if work.is_empty() {
+                return (live, active);
             }
         }
-        for (h, seen) in handlers.iter().zip(&mut active) {
-            if !*seen
-                && ops[index[h.start]..index[h.end]]
-                    .iter()
-                    .any(|op| live[op.pc] && !matches!(op.op, 0xa7 | 0xc8))
-            {
-                *seen = true;
-                if !live[h.entry] {
-                    work.push(h.entry);
+    }
+    fn incoming_bounds(&self, reachable: &[bool]) -> Vec<(usize, usize)> {
+        let mut incoming = vec![(usize::MAX, 0); self.index.len()];
+        let mut edge = |from: usize, to: usize| {
+            let (min, max) = &mut incoming[to];
+            *min = (*min).min(from);
+            *max = (*max).max(from);
+        };
+        for op in self.ops.iter().filter(|op| reachable[op.pc]) {
+            for target in op.successors(self.bytes) {
+                edge(op.pc, target);
+            }
+        }
+        for handler in self.handlers {
+            for op in &self.ops[self.index[handler.start]..self.index[handler.end]] {
+                if reachable[op.pc] && op.protects_handler() {
+                    edge(op.pc, handler.entry);
                 }
             }
         }
-        if work.is_empty() {
-            return (live, active);
-        }
+        incoming
     }
 }
 
 impl BlankLocals {
     fn ranges(
         &self,
-        bytes: &[u8],
-        ops: &[Instruction],
-        index: &[usize],
-        handlers: &[super::Handler],
+        flow: &ControlFlow<'_>,
         reachable: &[bool],
         offsets: &[usize],
+        frames: &mut std::collections::BTreeMap<usize, super::Frame>,
     ) -> LocalRanges {
         let mut result = HashMap::new();
-        for &(start, end, slot) in &self.scopes {
+        if self.scopes.is_empty() {
+            return result;
+        }
+        let incoming = flow.incoming_bounds(reachable);
+        for &((start, end, slot), local) in &self.scopes {
             let range = start..end;
-            let stores: HashSet<_> = self
-                .stores
+            let first = self.stores.partition_point(|&(pc, _)| pc < start);
+            let stores: HashSet<_> = self.stores[first..]
                 .iter()
-                .filter(|&&(pc, s)| s == slot && reachable[pc] && range.contains(&pc))
+                .take_while(|&&(pc, _)| pc < end)
+                .filter(|&&(pc, s)| s == slot && reachable[pc])
                 .map(|&(pc, _)| pc)
                 .collect();
             let spans: &mut Vec<(usize, usize)> = result.entry((start, end, slot)).or_default();
-            if stores.is_empty() {
-                continue;
-            }
             // A local is visible only where every incoming path has assigned it.
-            let roots = ops
-                .iter()
-                .map(|op| op.pc)
-                .filter(|&pc| reachable[pc] && (pc == 0 || !range.contains(&pc)));
-            let (unassigned, _) = trace(bytes, roots, ops, index, handlers, |pc| {
-                stores.contains(&pc)
+            let in_scope = &flow.ops[flow.index[start]..flow.index[end]];
+            let roots = in_scope.iter().map(|op| op.pc).filter(|&pc| {
+                let (min, max) = incoming[pc];
+                reachable[pc] && (pc == 0 || min < start || max >= end)
             });
-            for op in &ops[index[start]..index[end]] {
+            let (unassigned, _) = flow.trace(roots, range, |pc| stores.contains(&pc));
+            if let Some(local) = local {
+                for (&pc, frame) in frames.range_mut(start..=end) {
+                    if (pc == end || unassigned[pc - start])
+                        && local < frame.locals.len()
+                        && !frame.uninitialized.iter().any(|(index, _)| *index == local)
+                    {
+                        frame.uninitialized.push((local, None));
+                    }
+                }
+            }
+            for op in in_scope {
                 let (from, to) = (offsets[op.pc], offsets[op.end]);
-                if from == to || unassigned[op.pc] {
+                if from == to || unassigned[op.pc - start] {
                     continue;
                 }
                 if let Some((_, last)) = spans.last_mut()
@@ -192,8 +257,34 @@ impl BlankLocals {
 }
 
 impl Code {
-    pub fn blank_scope(&mut self, start: usize, slot: usize) {
-        self.blanks.scopes.push((start, self.position(), slot));
+    pub fn shared_cleanup(&mut self) {
+        self.blanks.last_cleanup = Some(self.position());
+    }
+
+    pub fn blank_scope(
+        &mut self,
+        default: std::ops::Range<usize>,
+        slot: usize,
+        local: usize,
+        metadata: bool,
+    ) {
+        let start = default.end;
+        let end = self.position();
+        // Shared finally code joins exceptional and normal paths before dispatching on its action.
+        let remove = self.blanks.last_cleanup.is_none_or(|pc| pc < start);
+        if remove {
+            self.blanks.removed.push(default);
+        }
+        let frames = remove
+            && self
+                .frames
+                .range(start..=end)
+                .any(|(_, f)| f.locals.len() > local);
+        if metadata || frames {
+            self.blanks
+                .scopes
+                .push(((start, end, slot), frames.then_some(local)));
+        }
     }
 
     pub fn blank_store(&mut self, slot: usize) {
@@ -243,13 +334,26 @@ impl Code {
                     threaded = true;
                 }
             }
-            if !threaded && self.folded.is_empty() && self.blanks.scopes.is_empty() {
+            if !threaded && self.folded.is_empty() && self.blanks.is_empty() {
                 return Ok(len <= MAX_CODE);
             }
         }
-        let (reachable, active_handlers) =
-            trace(&self.bytes, [0], &ops, &index, &self.handlers, |_| false);
+        for range in &self.blanks.removed {
+            for op in &mut ops[index[range.start]..index[range.end]] {
+                op.removed = true;
+            }
+        }
+        let flow = ControlFlow {
+            bytes: &self.bytes,
+            ops: &ops,
+            index: &index,
+            handlers: &self.handlers,
+        };
+        let (reachable, active_handlers) = flow.trace([0], 0..len + 1, |_| false);
         let mut live = reachable.clone();
+        for range in &self.blanks.removed {
+            live[range.clone()].fill(false);
+        }
 
         // Offsets from the end let us drop jumps over dead code in one reverse pass.
         let mut offsets = vec![0; len + 1];
@@ -309,14 +413,9 @@ impl Code {
                 bytes.extend(&self.bytes[op.pc..op.end]);
             }
         }
-        let ranges = self.blanks.ranges(
-            &self.bytes,
-            &ops,
-            &index,
-            &self.handlers,
-            &reachable,
-            &offsets,
-        );
+        let ranges = self
+            .blanks
+            .ranges(&flow, &reachable, &offsets, &mut self.frames);
         let mut handler_indices = vec![];
         let mut next_handler = 0u16;
         self.handlers.retain_mut(|h| {
