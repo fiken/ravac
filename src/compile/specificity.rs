@@ -142,6 +142,26 @@ impl Context<'_, '_> {
         }))
     }
 
+    fn related_interfaces(&self, left: &Type, right: &Type) -> bool {
+        if let Some(bounds) = left.intersection_bounds() {
+            return bounds
+                .iter()
+                .filter(|t| t.declared_name() != Some("java/lang/Object"))
+                .any(|t| self.related_interfaces(t, right));
+        }
+        if let Some(bounds) = right.intersection_bounds() {
+            return bounds
+                .iter()
+                .filter(|t| t.declared_name() != Some("java/lang/Object"))
+                .any(|t| self.related_interfaces(left, t));
+        }
+        let (Some(a), Some(b)) = (left.class_name(), right.class_name()) else {
+            return true;
+        };
+        self.classes.is_subtype(&a, &b).unwrap_or(true)
+            || self.classes.is_subtype(&b, &a).unwrap_or(true)
+    }
+
     fn functional_preference(&self, left: &Type, right: &Type, arg: &Expr) -> bool {
         if let Expr::Conditional(_, yes, no, _) = arg {
             return self.functional_preference(left, right, yes)
@@ -158,12 +178,7 @@ impl Context<'_, '_> {
             Expr::ArrayConstructor(t, _) => Some(t.clone()),
             _ => return false,
         };
-        let (Some(a), Some(b)) = (left.class_name(), right.class_name()) else {
-            return false;
-        };
-        if self.classes.is_subtype(&a, &b).unwrap_or(true)
-            || self.classes.is_subtype(&b, &a).unwrap_or(true)
-        {
+        if self.related_interfaces(left, right) {
             return false;
         }
         let (Some(l), Some(r)) = (

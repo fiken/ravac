@@ -4088,6 +4088,12 @@ impl<'a, 'p> Context<'a, 'p> {
                     self.checked_expr(value, ty)?;
                     if let Type::Intersection(bounds) = ty {
                         let class = Type::Object(self.functional_target(ty)?.class);
+                        if !reference_cast(self.classes, &class, ty)? {
+                            if self.report_mismatch(&class, ty, Some(site.operand)) {
+                                return Ok(ty.clone());
+                            }
+                            return Err(format!("invalid cast from {class:?} to {ty:?}"));
+                        }
                         self.intersection_casts(&class, bounds)?;
                     }
                     self.instruction_annotations(annotations)?;

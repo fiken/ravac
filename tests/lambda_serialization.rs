@@ -196,3 +196,63 @@ public class Main {
 "#,
     );
 }
+
+#[test]
+fn inferred_intersection_combines_abstract_and_default_methods() {
+    let output = compare_program(
+        "inferred-intersection",
+        r#"package demo;
+import java.io.Serializable;
+import java.util.function.Consumer;
+public class Main {
+    interface Base { void other(); }
+    interface A extends Base { void run(String s); }
+    interface B extends Base { default void other() { System.out.println("default"); } }
+    static <T extends Object & A & B> void both(T action) {
+        ((A)action).run("joint");
+        ((B)action).other();
+    }
+    static <T extends Object & Serializable & Consumer<String>> void marked(T action) {
+        ((Consumer<String>)action).accept("marker");
+        System.out.println(action instanceof Serializable);
+    }
+    interface Marker {}
+    static <T extends Marker & Runnable> int select(T x) { return 1; }
+    static int select(Runnable x) { return 2; }
+    public static void main(String[] args) {
+        System.out.println(select(System::gc));
+        System.out.println(select(() -> {}));
+        both(System.out::println);
+        both((String s) -> System.out.println(s));
+        marked(System.out::println);
+    }
+}
+"#,
+    );
+    assert_eq!(
+        output,
+        b"1\n1\njoint\ndefault\njoint\ndefault\nmarker\ntrue\n"
+    );
+}
+
+#[test]
+fn intersection_targets_reject_incompatible_descriptors() {
+    let workspace = common::Workspace::new("incompatible-intersection-descriptors");
+    let source = workspace.0.join("Test.java");
+    for body in [
+        "interface M {} interface A { <X> void f(X x); } <T extends Object & M & A> void f(T x) {} void g() { f(x -> {}); }",
+        "interface M {} <T extends Object & M & Runnable> T f() { return System::gc; }",
+        "interface A { void run() throws Exception; } interface B { void run(); }
+         <T extends Object & B & A> void f(T t) {} void g() { f(() -> { throw new Exception(); }); }",
+        "interface A<T> { void f(T t); } interface B<T> { void f(T t); }
+         <T extends Object & A<String> & B<String>> void f(T t) {} void g() { f((String s) -> {}); }",
+        "interface M {} sealed interface S permits C { void f(); } final class C implements S { public void f() {} }
+         Object x = (M & S) () -> {};",
+    ] {
+        std::fs::write(&source, format!("class Test {{ {body} }}")).unwrap();
+        for mut compiler in [common::jdk("javac"), common::ravac()] {
+            let output = compiler.args(["--release", "21"]).arg(&source).output().unwrap();
+            assert_eq!(output.status.code(), Some(1), "{body}");
+        }
+    }
+}

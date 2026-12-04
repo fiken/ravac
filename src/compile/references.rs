@@ -149,6 +149,9 @@ pub(super) fn joint_abstract_methods<'a>(
             return Ok(AbstractMethods::One(owner, method));
         }
     }
+    if interfaces.len() > 1 && !open.is_empty() {
+        return Ok(AbstractMethods::Multiple);
+    }
     Ok(open
         .first()
         .map_or(AbstractMethods::None, |&(owner, method, _)| {
@@ -181,7 +184,15 @@ fn functional_candidates<'a>(
     }
     let mut closure: Vec<(&'a Class, Type)> = vec![];
     for &interface in interfaces.iter().rev() {
-        let receiver = generics::instance_type(classes, interface)?;
+        let mut receiver = generics::instance_type(classes, interface)?;
+        if interfaces.len() > 1 {
+            receiver = map_variables(&receiver, &|name, bound| {
+                Some(Type::Variable(
+                    format!("{}:{name}", interface.name),
+                    bound.clone().into(),
+                ))
+            });
+        }
         visit(interface, &receiver, classes, &mut closure)?;
     }
     let inherited = |method: &Method| method.flags & (STATIC | PRIVATE | 0x0040) == 0;
@@ -327,15 +338,18 @@ impl<'a> Context<'a, '_> {
                 printed(ty)
             )))
         };
-        let Some(name) = target
-            .class_name()
-            .filter(|_| !matches!(target, Type::Array(_)))
-        else {
-            return if target.intersection_bounds().is_some() {
+        if target.intersection_bounds().is_some() {
+            return if self.functional_descriptor(target).is_ok() {
                 Ok(None)
             } else {
                 not_functional(target)
             };
+        }
+        let Some(name) = target
+            .class_name()
+            .filter(|_| !matches!(target, Type::Array(_)))
+        else {
+            return not_functional(target);
         };
         let interface = self.classes.get(&name)?;
         if interface.flags & INTERFACE == 0 {
@@ -424,8 +438,17 @@ impl<'a> Context<'a, '_> {
         &self,
         target: &Type,
     ) -> Result<(&'a Method, Vec<Type>, Type)> {
+        let descriptor = self.functional_descriptor(target)?;
+        self.descriptor_signature(&descriptor, descriptor.component)
+    }
+
+    fn descriptor_signature(
+        &self,
+        descriptor: &serialization::FunctionalDescriptor<'a, '_>,
+        target: &Type,
+    ) -> Result<(&'a Method, Vec<Type>, Type)> {
+        let sam = descriptor.method;
         let interface = self.object(target.clone())?;
-        let (declaring, sam) = self.functional_method(interface)?;
         if raw_use(target, interface) {
             return Ok((
                 sam,
@@ -434,13 +457,14 @@ impl<'a> Context<'a, '_> {
             ));
         }
         let ground = Self::ground_target(target);
-        let (params, result) = generics::method_types(self.classes, declaring, Some(&ground), sam)?
-            .unwrap_or_else(|| {
-                (
-                    sam.params.iter().map(|(_, t)| t.clone()).collect(),
-                    sam.ret.clone(),
-                )
-            });
+        let (params, result) =
+            generics::method_types(self.classes, descriptor.owner, Some(&ground), sam)?
+                .unwrap_or_else(|| {
+                    (
+                        sam.params.iter().map(|(_, t)| t.clone()).collect(),
+                        sam.ret.clone(),
+                    )
+                });
         Ok((sam, params, result))
     }
 
@@ -498,14 +522,21 @@ impl<'a> Context<'a, '_> {
     }
 
     pub(super) fn lambda(&mut self, lambda: &Lambda, target: &Type) -> Result<()> {
-        let functional = self.functional_target(target)?;
-        let target = &functional.component;
-        let ground = generics::explicit_lambda_target(self, target, &lambda.explicit_types);
-        let target = ground.as_ref().unwrap_or(target);
         if self.report_functional_target(target, lambda.offset)? {
             return Ok(());
         }
-        let (sam, params, result) = self.functional_signature(target)?;
+        let functional = self.functional_target(target)?;
+        let component = functional.descriptor.component;
+        let ground = generics::explicit_lambda_target(self, component, &lambda.explicit_types);
+        let component = ground.as_ref().unwrap_or(component);
+        let (sam, params, result) = self.descriptor_signature(&functional.descriptor, component)?;
+        if sam
+            .binary_signature
+            .as_deref()
+            .is_some_and(|sig| sig.starts_with('<'))
+        {
+            return Err("a lambda cannot implement a generic function descriptor".into());
+        }
         if lambda.params.len() != params.len() {
             return Err("lambda parameter count mismatch".into());
         }
@@ -604,7 +635,12 @@ impl<'a> Context<'a, '_> {
         }
         let mut method = lambda_method("lambda$".into(), is_static, result.clone(), sam);
         method.flags |= self.method.flags & STRICTFP;
-        if let Some(types) = self.functional_throws(target, sam)
+        let throws_target = if matches!(target, Type::Intersection(_)) {
+            target
+        } else {
+            component
+        };
+        if let Some(types) = self.functional_throws(throws_target, sam)
             && let Some(names) = generics::exception_names(&types)
         {
             method.exceptions = names;
@@ -749,7 +785,7 @@ impl<'a> Context<'a, '_> {
             }
         }
         let interface = self.class.flags & INTERFACE != 0;
-        let sam_owner = self.functional_method(self.object(target.clone())?)?.0;
+        let sam_owner = functional.descriptor.owner;
         let serial = functional
             .serializable()
             .then(|| self.serial_lambda_prefix(sam_owner, &method.params[..capture_count]));
@@ -1493,6 +1529,30 @@ impl<'a> Context<'a, '_> {
         if sam.exceptions.is_empty() {
             return None;
         }
+        if let Type::Intersection(bounds) = target {
+            let interfaces = self.intersection_interfaces(bounds).ok()?;
+            let candidates = functional_candidates(self.classes, &interfaces, false).ok()??;
+            let mut common: Option<Vec<Type>> = None;
+            for (owner, method, _) in candidates {
+                let types = generics::receiver_throws(self.classes, owner, Some(target), method)
+                    .unwrap_or_else(|| {
+                        method
+                            .exceptions
+                            .iter()
+                            .cloned()
+                            .map(Type::Object)
+                            .collect()
+                    });
+                common = Some(match common {
+                    None => types,
+                    Some(prior) => calls::intersect_throws(&prior, &types, |a, b| {
+                        assignable(self.classes, a, b)
+                    })
+                    .ok()?,
+                });
+            }
+            return common;
+        }
         let interface = self.object(target.clone()).ok()?;
         let (owner, _) = self.functional_method(interface).ok()?;
         let declared = generics::receiver_throws(self.classes, owner, Some(target), sam);
@@ -1919,8 +1979,8 @@ impl<'a> Context<'a, '_> {
     ) -> Result<()> {
         let key = std::ptr::from_ref(array) as usize;
         let functional = self.functional_target(target)?;
-        let target = &functional.component;
-        let (sam, params, result) = self.functional_signature(target)?;
+        let target = functional.descriptor.component;
+        let (sam, params, result) = self.descriptor_signature(&functional.descriptor, target)?;
         if params.len() != 1
             || !self.convertible(&params[0], &Type::Int, true)?
             || result != Type::Void && !self.convertible(array, &result, true)?
@@ -1950,7 +2010,7 @@ impl<'a> Context<'a, '_> {
         code.max_locals = 1;
         code.new_array(&array.descriptor(), self.pool)?;
         code.op(0xb0, -1);
-        let sam_owner = self.functional_method(self.object(target.clone())?)?.0;
+        let sam_owner = functional.descriptor.owner;
         let serial = functional
             .serializable()
             .then(|| self.serial_lambda_prefix(sam_owner, &[]));
@@ -2347,8 +2407,8 @@ impl<'a> Context<'a, '_> {
         let start = self.code.position();
         let key = std::ptr::from_ref(base) as usize;
         let functional = self.functional_target(target)?;
-        let target = &functional.component;
-        let (sam, params, result) = self.functional_signature(target)?;
+        let (sam, params, result) =
+            self.descriptor_signature(&functional.descriptor, functional.descriptor.component)?;
         let (owner_type, qualified, super_target) =
             self.reference_receiver(base, (name == "<init>").then_some(&result))?;
         if qualified && !owner_type.reference() {
@@ -2564,7 +2624,7 @@ impl<'a> Context<'a, '_> {
             && result != Type::Void
             && method.ret.reference()
             && method.ret.descriptor() != method.result.descriptor();
-        let sam_owner = self.functional_method(self.object(target.clone())?)?.0;
+        let sam_owner = functional.descriptor.owner;
         let serial = functional
             .serializable()
             .then(|| self.serial_lambda_prefix(sam_owner, &[]));
