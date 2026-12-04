@@ -65,6 +65,9 @@ fn missing_tokens_are_reported_where_javac_reports_them() {
     for (name, source) in [
         ("eof_field", "class A {\n    int x\n"),
         ("eof_void", "class A {\n    static void m\n"),
+        ("eof_type_declaration", "class A\u{1a} {}\nname\u{1a}\n"),
+        ("eof_record", "class A {}\nrecord\n"),
+        ("invalid_type_declaration", "class A {}\nname;\n"),
         ("enum_comma", "enum A { X Y }\n"),
     ] {
         compare(name, "A.java", source, &["-XDrawDiagnostics"]);
