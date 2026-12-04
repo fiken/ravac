@@ -448,18 +448,11 @@ impl<'a> Context<'a, '_> {
             anon.bindings
                 .set(bindings)
                 .map_err(|_| "recursive anonymous class allocation")?;
-            let mut handlers = match (&self.class.anonymous, self.lambda_throws) {
-                (_, Some(types)) => types.to_vec(),
-                (Some(outer), _) if matches!(self.method.name.as_str(), "<init>" | "<clinit>") => {
+            let mut handlers = match &self.class.anonymous {
+                Some(outer) if matches!(self.method.name.as_str(), "<init>" | "<clinit>") => {
                     outer.enclosing_handlers.get().cloned().unwrap_or_default()
                 }
-                _ if self.method.exceptions.is_empty() => vec![],
-                _ => generics::declared_throws(
-                    self.classes,
-                    self.class,
-                    Some(&generics::instance_type(self.classes, self.class)?),
-                    self.method,
-                ),
+                _ => self.enclosing_throws()?,
             };
             handlers.extend(self.catches.iter().cloned().map(Type::Object));
             if let Some(init) = anon.super_constructor.get() {

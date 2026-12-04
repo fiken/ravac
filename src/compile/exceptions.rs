@@ -56,6 +56,18 @@ impl Context<'_, '_> {
             Err(description())
         }
     }
+    pub(super) fn enclosing_throws(&self) -> Result<Vec<Type>> {
+        Ok(match self.lambda_throws {
+            Some(types) => types.to_vec(),
+            None if self.method.exceptions.is_empty() => vec![],
+            None => generics::declared_throws(
+                self.classes,
+                self.class,
+                Some(&generics::instance_type(self.classes, self.class)?),
+                self.method,
+            ),
+        })
+    }
     pub(super) fn escape(&mut self, event: Thrown) -> Result<()> {
         if let Some(events) = &mut self.thrown {
             if !events.contains(&event) {
@@ -69,15 +81,20 @@ impl Context<'_, '_> {
             Some(false) => {}
             None => {
                 for allowed in self
-                    .method
-                    .exceptions
+                    .catches
                     .iter()
-                    .chain(&self.catches)
                     .map(String::as_str)
                     .chain(["java/lang/RuntimeException", "java/lang/Error"])
                 {
                     if self.classes.is_subtype(&name, allowed)? {
                         return Ok(());
+                    }
+                }
+                if !self.method.exceptions.is_empty() {
+                    for allowed in self.enclosing_throws()? {
+                        if assignable(self.classes, &event.ty, &allowed)? {
+                            return Ok(());
+                        }
                     }
                 }
             }

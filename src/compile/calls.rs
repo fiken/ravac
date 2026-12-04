@@ -166,24 +166,22 @@ impl SelectedCall<'_, '_> {
         if self.unchecked.is_none() || method.name == "<init>" && method.owner.flags & ENUM != 0 {
             return;
         }
-        let hidden = generics::hidden_parameters(method.owner, method);
         let declared: Vec<Type> = method
             .binary_signature
             .as_deref()
             .and_then(crate::signature::warning_parameters)
             .map(|(_, params)| params)
-            .filter(|params| params.len() + hidden == method.method.params.len())
+            .filter(|params| params.len() == method.method.params.len())
             .unwrap_or_else(|| {
-                method.method.params[hidden..]
+                method
+                    .method
+                    .params
                     .iter()
                     .map(|(_, t)| t.clone())
                     .collect()
             });
-        let actual = match self.actual.len() == method.params.len() {
-            true => &self.actual[hidden..],
-            false => &self.actual[..],
-        };
-        let params = method.params.get(hidden..).unwrap_or_default();
+        let actual = &self.actual;
+        let params = &method.params;
         let mut warnings = classes.warnings.borrow_mut();
         warnings.push(Warning {
             offset,
@@ -203,13 +201,19 @@ impl SelectedCall<'_, '_> {
                 },
             },
         });
-        for (((actual, param), formal), &position) in
-            actual.iter().zip(params).zip(declared).zip(positions)
-        {
+        for (i, (actual, &position)) in actual.iter().zip(positions).enumerate() {
+            let (param, formal) = if self.expand && i + 1 >= params.len() {
+                let Some(Type::Array(element)) = params.last() else {
+                    break;
+                };
+                (element.as_ref(), element.as_ref())
+            } else {
+                (&params[i], &declared[i])
+            };
             if conversions::unchecked_warning(classes, actual, param).unwrap_or(false) {
                 warnings.push(Warning {
                     offset: position,
-                    kind: WarningKind::Assignment(shown_argument(actual), formal, position),
+                    kind: WarningKind::Assignment(shown_argument(actual), formal.clone(), position),
                 });
             }
         }
@@ -1903,7 +1907,7 @@ impl<'a> Context<'a, '_> {
             };
             let (selected, params) = &applicable[selected_index];
             let mut unchecked = false;
-            if !selected.fixed_parameters {
+            if !selected.raw_receiver {
                 for (from, to) in actual.iter().zip(params) {
                     if conversions::unchecked_warning(self.classes, from, to)? {
                         unchecked = true;
@@ -1912,10 +1916,13 @@ impl<'a> Context<'a, '_> {
                 }
             }
             let unchecked = unchecked.then(|| {
-                if !selected.generic() {
+                if selected.fixed_parameters || !selected.generic() {
                     return (
                         selected.result.erased(),
-                        selected.inferred_exceptions.clone(),
+                        selected
+                            .inferred_exceptions
+                            .as_ref()
+                            .map(|types| types.iter().map(Type::erased).collect()),
                     );
                 }
                 infer::from_arguments(

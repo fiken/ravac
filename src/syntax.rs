@@ -541,6 +541,7 @@ pub struct OuterThis {
 }
 
 pub struct Class {
+    pub binary_throws_parameters: Vec<String>,
     pub source: Option<std::rc::Rc<unicode::SourceInfo>>,
     pub outer_this: OuterThis,
     pub deprecated: bool,
@@ -728,6 +729,7 @@ impl Class {
         imports: Imports,
     ) -> Self {
         Class {
+            binary_throws_parameters: vec![],
             source: None,
             outer_this: Default::default(),
             auxiliary: None,
@@ -3280,6 +3282,7 @@ impl<'a> Parser<'a> {
             .rotate_left(missing_start - annotation_start + missing_bounds);
         self.imports.lexical_owners.push(name.clone());
         Ok(Class {
+            binary_throws_parameters: vec![],
             source: None,
             outer_this: Default::default(),
             auxiliary: None,
@@ -3416,6 +3419,7 @@ impl<'a> Parser<'a> {
             sites.parent = Some(site);
         }
         let class = Class {
+            binary_throws_parameters: vec![],
             source: None,
             outer_this: Default::default(),
             auxiliary: None,

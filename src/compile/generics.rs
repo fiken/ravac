@@ -966,15 +966,62 @@ fn infer_constructor_callbacks<'a>(
     Some(())
 }
 
-fn receiver_bindings<'a>(
+pub(super) fn lexical_parameters<'a>(
+    classes: &'a Classes<'_>,
+    owner: &'a Class,
+) -> Option<Bindings<'a>> {
+    let mut scopes = vec![];
+    let mut current = owner;
+    while current.hierarchy_sites.is_some() {
+        let Some(name) = current.enclosing.as_deref() else {
+            break;
+        };
+        let outer = classes.find(name).ok()??;
+        if let Some((name, descriptor)) = current.enclosing_method()
+            && let Some(method) = outer
+                .methods
+                .iter()
+                .find(|m| m.name == *name && outer.binary_descriptor(m) == *descriptor)
+        {
+            scopes.extend(method.binary_signature.as_deref());
+        }
+        scopes.extend(outer.signature.as_deref());
+        current = outer;
+    }
+    let mut vars = Bindings::new();
+    for sig in scopes.into_iter().rev() {
+        if let Some(parameters) =
+            crate::signature::scoped_parameters(sig, &|name| vars.get(name).cloned())
+        {
+            vars.extend(parameters);
+        }
+    }
+    Some(vars)
+}
+
+pub(super) fn receiver_bindings<'a>(
     classes: &'a Classes<'_>,
     owner: &'a Class,
     receiver: Option<&Type>,
 ) -> Option<Bindings<'a>> {
-    match receiver {
+    let mut vars = match receiver {
         Some(r) => bindings(classes, owner, &as_super(classes, r, &owner.name).ok()??).ok(),
         None => Some(Bindings::new()),
+    }?;
+    let mut scope = owner;
+    while scope.hierarchy_sites.is_some() {
+        if scope.local.is_some() || scope.anonymous.is_some() {
+            for (name, ty) in lexical_parameters(classes, scope)? {
+                vars.entry(name).or_insert(ty);
+            }
+            break;
+        }
+        let Some(outer) = scope.enclosing.as_deref() else {
+            break;
+        };
+        scope = classes.find(outer).ok()??;
     }
+    Some(vars)
 }
 
 fn throws_types(signature: &str, vars: &Bindings<'_>) -> Option<Vec<Type>> {
