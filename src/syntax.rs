@@ -1352,7 +1352,7 @@ pub enum Expr {
     Char(u16),
     Lambda(Lambda),
     /// Siste felt er sant for `new T[] {...}` og usant for en ren `{...}`-initialiserer.
-    ArrayInit(Type, Vec<Expr>, Vec<Annotation>, bool),
+    ArrayInit(Type, Vec<Expr>, Vec<Annotation>, usize, bool),
     NewArray(Type, Vec<LocatedExpr>, Vec<Annotation>),
     Anonymous(String, InvocationArgs),
     /// `C.this`, med posisjonen til punktumet.
@@ -5345,7 +5345,7 @@ impl<'a> Parser<'a> {
             self.declaration_errors
                 .push((offset, DeclarationError::GenericArray));
         }
-        Ok(Expr::ArrayInit(ty, values, annotations, explicit))
+        Ok(Expr::ArrayInit(ty, values, annotations, offset, explicit))
     }
     fn args(&mut self, offset: usize) -> Result<InvocationArgs> {
         self.need("(")?;

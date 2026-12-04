@@ -1054,6 +1054,7 @@ struct Context<'a, 'p> {
     /// Lokal variabel hvis initialiserer kompileres (javacs `assignedTo` for lambdanavn).
     declaring: Option<String>,
     initializing_field: Option<&'a Field>,
+    attribution_site: Option<usize>,
     in_initializer_block: bool,
     before_super: bool,
     failed_value_site: Option<usize>,
@@ -1132,6 +1133,7 @@ impl<'a, 'p> Context<'a, 'p> {
             inferring: None,
             declaring: None,
             initializing_field: None,
+            attribution_site: method.source_span.map(|s| s.body),
             in_initializer_block: false,
             before_super: false,
             failed_value_site: None,
@@ -1573,7 +1575,9 @@ impl<'a, 'p> Context<'a, 'p> {
                         if receiver_first {
                             self.load_this()?;
                         }
-                        self.located_assignment(init, &field.ty)?;
+                        self.attribution_at(field.offset, |ctx| {
+                            ctx.located_assignment(init, &field.ty)
+                        })?;
                         self.initializing_field = None;
                         if let Some(before) = before {
                             let stmt = Statement {
@@ -2857,7 +2861,9 @@ impl<'a, 'p> Context<'a, 'p> {
             source.call_arguments.get(&s.arguments).cloned()
         });
         self.with_argument_positions((positions, site.map(|s| s.arguments)), |this| {
-            this.resolve_target_call(receiver, name, args, types, site, context)
+            this.attribution_at(site.map(|s| s.arguments), |ctx| {
+                ctx.resolve_target_call(receiver, name, args, types, site, context)
+            })
         })
     }
     /// Gjør argumentposisjonene kjent for diagnoser mens et kall løses.
@@ -3509,14 +3515,16 @@ impl<'a, 'p> Context<'a, 'p> {
             AllocationOuter::Enclosing => false,
             AllocationOuter::Absent => false,
         };
-        let Some(call) = self.select(
-            owner,
-            receiver,
-            candidates,
-            args,
-            CallContext::Infer,
-            Some(allocation_args.offset),
-        )?
+        let Some(call) = self.attribution_at(Some(allocation_args.offset), |ctx| {
+            ctx.select(
+                owner,
+                receiver,
+                candidates,
+                args,
+                CallContext::Infer,
+                Some(allocation_args.offset),
+            )
+        })?
         else {
             self.truncate_locals(scope);
             if pushed_outer {
@@ -4053,7 +4061,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 Ok(ty.clone())
             }
             Expr::Switch(s) => self.switch_value(s, YieldContext::Standalone),
-            Expr::ArrayInit(ty, values, annotations, _) => {
+            Expr::ArrayInit(ty, values, annotations, offset, _) => {
                 self.code.annotate_instruction(
                     annotations,
                     self.pool,
@@ -4071,7 +4079,9 @@ impl<'a, 'p> Context<'a, 'p> {
                         let array =
                             self.declare(&format!("<array-init:{}>", self.locals.len()), ty)?;
                         self.code.store(array, ty)?;
-                        self.checked_assignment(v, element)?;
+                        self.attribution_at(Some(*offset), |ctx| {
+                            ctx.checked_assignment(v, element)
+                        })?;
                         let value = self.scratch_slot();
                         self.code.store(value, element)?;
                         self.code.load(array, ty)?;
@@ -4082,7 +4092,9 @@ impl<'a, 'p> Context<'a, 'p> {
                     } else {
                         self.code.op(0x59, 1);
                         self.code.integer(index as i32, self.pool);
-                        self.checked_assignment(v, element)?;
+                        self.attribution_at(Some(*offset), |ctx| {
+                            ctx.checked_assignment(v, element)
+                        })?;
                     }
                     self.code.array_store(element);
                 }
@@ -5727,14 +5739,33 @@ impl<'a, 'p> Context<'a, 'p> {
         let line = offset.and_then(|pos| self.class.source.as_ref()?.line(pos));
         self.code.mark_line(line);
     }
+    fn attribution_at<T>(
+        &mut self,
+        site: Option<usize>,
+        f: impl FnOnce(&mut Self) -> Result<T>,
+    ) -> Result<T> {
+        let saved = std::mem::replace(&mut self.attribution_site, site);
+        let result = f(self);
+        self.attribution_site = saved;
+        result
+    }
+
     fn statement(&mut self, stmt: &Statement) -> Result<bool> {
-        if !self.analyzing() {
-            return self.compile_statement(stmt);
-        }
-        let before = self.snapshot();
-        let falls_through = self.compile_statement(stmt)?;
-        self.analyze(stmt, &before);
-        Ok(falls_through)
+        let site = match &stmt.kind {
+            Stmt::Local(local, _) => Some(local.name_offset),
+            Stmt::InitStatic(index, _) => self.class.fields[*index].offset,
+            Stmt::Return(_) => self.attribution_site,
+            _ => stmt.offset,
+        };
+        self.attribution_at(site, |ctx| {
+            if !ctx.analyzing() {
+                return ctx.compile_statement(stmt);
+            }
+            let before = ctx.snapshot();
+            let falls_through = ctx.compile_statement(stmt)?;
+            ctx.analyze(stmt, &before);
+            Ok(falls_through)
+        })
     }
 
     fn compile_statement(&mut self, stmt: &Statement) -> Result<bool> {

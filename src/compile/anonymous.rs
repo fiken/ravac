@@ -80,6 +80,48 @@ impl<'a> Context<'a, '_> {
         }
     }
 
+    fn diamond_access_error(&self, ty: &Type) -> Result<Option<String>> {
+        let name = match ty {
+            Type::Array(inner)
+            | Type::Extends(inner)
+            | Type::Super(inner)
+            | Type::Member(_, inner) => return self.diamond_access_error(inner),
+            Type::Parameterized(name, args) => {
+                for arg in args {
+                    if let Some(error) = self.diamond_access_error(arg)? {
+                        return Ok(Some(error));
+                    }
+                }
+                name
+            }
+            Type::Object(name) => name,
+            _ => return Ok(None),
+        };
+        let Some(class) = self.classes.find(name)? else {
+            return Ok(None);
+        };
+        let raw = self.diagnostics.is_some();
+        if !self.type_accessible(class)? {
+            return crate::syntax::imports::access_message(self.classes, name, raw).map(Some);
+        }
+        let mut enclosing = class;
+        while let Some(parent) = enclosing.outer_instance() {
+            enclosing = self.classes.get(parent)?;
+            if !self.type_accessible(enclosing)? {
+                let member = self.classes.qualified_name(name);
+                let owner = self
+                    .classes
+                    .qualified_name(class.enclosing.as_deref().unwrap());
+                return Ok(Some(if raw {
+                    format!("compiler.err.not.def.access.class.intf.cant.access: {member}, {owner}")
+                } else {
+                    format!("{member} is defined in an inaccessible class or interface")
+                }));
+            }
+        }
+        Ok(None)
+    }
+
     pub(super) fn new_anonymous(
         &mut self,
         binary: &str,
@@ -87,6 +129,7 @@ impl<'a> Context<'a, '_> {
         target: Option<&Type>,
     ) -> Result<Type> {
         let entry_depth = self.code.stack_depth();
+        let access_site = self.attribution_site.unwrap_or(args.offset);
         let class = self.classes.get(binary)?;
         let anon = class.anonymous.as_ref().ok_or("expected anonymous class")?;
         if self.classes.recover_missing && self.classes.find(class.anonymous_parent())?.is_none() {
@@ -319,6 +362,14 @@ impl<'a> Context<'a, '_> {
                 }
                 self.code.op(0x01, 1);
                 return Ok(Type::Object(binary.into()));
+            }
+            if !self.probing_types {
+                for arg in args {
+                    if let Some(error) = self.diamond_access_error(arg)? {
+                        self.case_error(access_site, BodyError::Invocation(error))?;
+                        break;
+                    }
+                }
             }
             if anon.generic_parent.get_or_init(|| inferred.clone()) != &inferred {
                 return Err("inconsistent target types for anonymous class".into());
