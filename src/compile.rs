@@ -2470,6 +2470,23 @@ impl<'a, 'p> Context<'a, 'p> {
                 }
                 prefix = parent;
             }
+            let package = self.class.name.rsplit_once('/').map_or("", |p| p.0);
+            if let Some((binary, segment, _)) =
+                self.class
+                    .imports
+                    .bad_source(&self.classes.bad_sources, package, &path, false)
+            {
+                let mut site = base;
+                for _ in segment..path.bytes().filter(|b| *b == b'/').count() {
+                    if let Expr::Field(parent, ..) = site {
+                        site = parent;
+                    }
+                }
+                return Ok(Qualifier::Missing(
+                    site.member_offset().unwrap_or(offset),
+                    BodyError::BadSource(binary.into()),
+                ));
+            }
             let message = match path.rsplit_once('/') {
                 Some((package, name)) => {
                     crate::syntax::missing::package_message(self.classes, package, name, true)?

@@ -6,6 +6,32 @@ use std::{
     path::PathBuf,
 };
 
+pub(crate) struct BadSource {
+    path: String,
+    reported: std::cell::Cell<bool>,
+}
+
+impl BadSource {
+    pub fn report(&self) -> bool {
+        !self.reported.replace(true)
+    }
+
+    pub fn message(&self, binary: &str, raw: bool) -> String {
+        let name = binary.replace('/', ".");
+        let simple = binary.rsplit('/').next().unwrap();
+        if raw {
+            format!(
+                "compiler.err.cant.access: {name}, (compiler.misc.bad.source.file.header: {simple}.java, (compiler.misc.file.doesnt.contain.class: {name}))"
+            )
+        } else {
+            format!(
+                "cannot access {simple}\n  bad source file: {}\n    file does not contain class {name}\n    Please remove or make sure it appears in the correct subdirectory of the sourcepath.",
+                self.path
+            )
+        }
+    }
+}
+
 pub(super) struct SourcePath {
     roots: Vec<usize>,
     archives_indexed: bool,
@@ -112,6 +138,32 @@ impl SourcePath {
             self.packages.insert(package.to_owned());
         }
         Ok(self.files.get(name).map(|&order| self.roots[order]))
+    }
+
+    pub fn missing_declarations(
+        &self,
+        entries: &[Entry],
+        declared: impl Fn(&str) -> bool,
+    ) -> HashMap<String, BadSource> {
+        self.requested
+            .iter()
+            .filter(|name| !declared(name))
+            .map(|name| {
+                let entry = &entries[self.roots[self.files[name]]];
+                let member = format!("{name}.java");
+                let file = match entry.kind {
+                    EntryKind::Directory => entry.path.join(member).display().to_string(),
+                    _ => format!("{}(/{member})", entry.path.display()),
+                };
+                (
+                    name.clone(),
+                    BadSource {
+                        path: file,
+                        reported: Default::default(),
+                    },
+                )
+            })
+            .collect()
     }
 
     pub fn request(

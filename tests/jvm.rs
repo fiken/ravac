@@ -10196,6 +10196,45 @@ fn source_path_compiles_reachable_units_from_directories_and_jars() {
 }
 
 #[test]
+fn source_path_reports_files_missing_the_requested_type() {
+    let w = Workspace::new("bad-source");
+    fs::create_dir_all(w.0.join("src/p")).unwrap();
+    fs::write(w.0.join("src/p/A.java"), "package q; class A {}").unwrap();
+    success(
+        jdk("jar")
+            .current_dir(&w.0)
+            .args(["cf", "source.jar", "-C", "src", "p"]),
+    );
+    for (path, source) in [
+        (
+            "src",
+            "package p; class Use { void f() { A a; } p.A.Inner first; p.Missing other; }",
+        ),
+        ("src", "import p.*; class Use { A first; A again; }"),
+        (
+            "source.jar",
+            "class Use { int f() { return p.A.Inner.VALUE + p.A.VALUE; } }",
+        ),
+    ] {
+        fs::write(w.0.join("Use.java"), source).unwrap();
+        let diagnose = |mut compiler: Command| {
+            let result = compiler
+                .current_dir(&w.0)
+                .args(["--source-path", path, "-XDrawDiagnostics", "Use.java"])
+                .output()
+                .unwrap();
+            assert_eq!(result.status.code(), Some(1));
+            result.stderr
+        };
+        assert_eq!(
+            diagnose(Command::new(env!("CARGO_BIN_EXE_ravac"))),
+            diagnose(jdk("javac")),
+            "{path}"
+        );
+    }
+}
+
+#[test]
 fn source_encoding_applies_to_explicit_directory_and_archived_sources() {
     let w = Workspace::new("source-encoding");
     fs::create_dir(w.0.join("src")).unwrap();

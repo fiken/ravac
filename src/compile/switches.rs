@@ -232,6 +232,12 @@ impl Context<'_, '_> {
         if let Some(errors) = self.diagnostics.as_deref_mut() {
             errors.push(error);
             Ok(())
+        } else if matches!(error.kind, BodyError::BadSource(_)) {
+            let message = error.kind.plain_message(self.classes);
+            self.classes
+                .plain_failure
+                .replace(Some((offset, message.clone())));
+            Err(message)
         } else {
             Err(error.raw_message(self.classes))
         }

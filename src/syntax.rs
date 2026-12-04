@@ -801,6 +801,7 @@ pub enum PackageLookup {
 
 pub struct Lookup<'a> {
     pub bad_class: &'a dyn Fn(&str) -> bool,
+    pub bad_sources: &'a HashMap<String, crate::classpath::BadSource>,
     pub print_type: &'a dyn Fn(&Type) -> String,
     pub parameters: &'a dyn Fn(&str) -> Result<ClassParameters>,
     pub package_type: &'a dyn Fn(&str, PackageLookup) -> Result<Option<u16>>,

@@ -811,6 +811,7 @@ impl InitializerReference {
 
 pub enum BodyError {
     BadClass(String),
+    BadSource(String),
     MissingReturn,
     InitializerCompletion,
     UnreachableStatement,
@@ -886,6 +887,7 @@ impl BodyError {
                     _ => unreachable!(),
                 }
             }
+            Self::BadSource(binary) => classes.bad_sources[binary].message(binary, false),
             Self::Dereference(Type::Null) => "<nulltype> cannot be dereferenced".into(),
             Self::Dereference(ty) => format!(
                 "{} cannot be dereferenced",
@@ -941,6 +943,9 @@ impl BodyError {
         let (from, to) = match self {
             Self::BadClass(name) => {
                 return classes.bad_class_message(name, true);
+            }
+            BodyError::BadSource(binary) => {
+                return classes.bad_sources[binary].message(binary, true);
             }
             BodyError::InvalidCapture(kind, name) => return kind.message(name, true),
             BodyError::SwitchFlow(code) => return (*code).into(),
