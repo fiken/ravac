@@ -63,7 +63,15 @@ Adapteren sender jtregs kildefiler, kildesøkestier og kompilatorflagg til ravac
 
 Resultatmappen inneholder `report/html/report.html`, `report/text/summary.txt`, en `.jtr` per test i `work/`, adapterens kallogg `calls.jsonl` og `summary.json`. Feltet `with_ravac_call` teller tester med minst ett registrert ravac-kall per utfall. Jtreg returnerer en feilkode når testsuiten har avvik. Bruk `--run-ignored` for å kjøre tester merket `@ignore`.
 
-Den 4. desember 2026 kjørte jtreg 3 756 tester fra OpenJDK 21 GA med ravac `a0fd0f4`. 2 609 bestod, 881 fikk `Failed` og 266 fikk `Error`. Alle 2 594 som bestod med `ff47097`, bestod igjen. Av 3 732 tester med registrert ravac-kall bestod 2 594. I 519 tester avvek utskriften fra referansefilen. 257 stoppet på kommandolinjevalg. Av ni `@ignore`-tester kjørt separat bestod én, sju fikk `Failed` og én fikk `Error`. [Maskinlesbart resultat](openjdk-21-javac.json)
+Den 4. desember 2026 kjørte jtreg 3 756 tester fra OpenJDK 21 GA med ravac `531d289`. 2 619 bestod, 884 fikk `Failed` og 253 fikk `Error`. Alle 2 609 som bestod med `a0fd0f4`, bestod igjen. Av 3 732 tester med registrert ravac-kall bestod 2 604. I 520 tester avvek utskriften fra referansefilen. 244 stoppet på kommandolinjevalg. Av ni `@ignore`-tester kjørt separat bestod én, sju fikk `Failed` og én fikk `Error`. [Maskinlesbart resultat](openjdk-21-javac.json)
+
+Med `531d289` styrer `-source` språkreglene og `-target` klassefilversjonen. Begge har standardverdi 21. Kompilering med `-source 8` kan bruke `List.of` fra installert JDK. `--release 8` avviser samme metode. Ravac velger syntetiske tilgangsmetoder, nestattributter og `ACC_STRICT` etter målversjonen.
+
+I 234 kombinasjoner av versjonsvalg samsvarte avslutningskode, diagnostikk og klassefilversjon med javac 21. JVM-en verifiserte og kjørte alle 109 gyldige varianter med kall til en privat metode fra en indre klasse. En annotasjonsprosessor fikk forventet kildeversjon i 16 kjøringer med `-proc:only` og `-proc:full` på JDK 21 og 25.
+
+Ti tester gikk fra `Error` til `Passed`. Tre gikk fra `Error` til `Failed`. `MinContextOpTest` mangler en forventet inferensfeil. `SyntheticClassTest` forventer en ekstra klasse for tilgang til en privat konstruktør med målversjon 10. I `NestedLambdasCastedTest` finnes alle fire typeannotasjoner på riktig instruksjonsposisjon. Testen forventer også javacs syntetiske metodenavn og konstanttabellindekser.
+
+Med ravac `a0fd0f4` kjørte jtreg 3 756 tester fra OpenJDK 21 GA. 2 609 bestod, 881 fikk `Failed` og 266 fikk `Error`. Alle 2 594 som bestod med `ff47097`, bestod igjen. Av 3 732 tester med registrert ravac-kall bestod 2 594. I 519 tester avvek utskriften fra referansefilen. 257 stoppet på kommandolinjevalg. Av ni `@ignore`-tester kjørt separat bestod én, sju fikk `Failed` og én fikk `Error`.
 
 De 15 nye omfatter `ConstantTypes`, som sammenligner strenger med `==`, og `EnumSwitchQualified`, som kjører en uttømmende `switch` over to enumtyper. Ravac bruker nå lokale `final`-konstanter ved sammenkjeding av strenger, innsnevring av heltall og i `case`-etiketter. Lambdaer og anonyme klasser kan bruke slike konstanter uten ekstra fangstfelt.
 
