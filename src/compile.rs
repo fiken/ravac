@@ -11,6 +11,7 @@ mod enums;
 mod exceptions;
 use exceptions::Thrown;
 mod generics;
+mod infer;
 pub(crate) use generics::{as_super, direct_parents};
 mod hierarchy;
 mod inner_statics;
@@ -1453,6 +1454,37 @@ impl<'a, 'p> Context<'a, 'p> {
     }
 
     fn target_expr(&mut self, expr: &Expr, ty: &Type) -> Result<Type> {
+        // Speculative typing has no observable effect besides its result, so a
+        // nested generic call is typed once per target instead of once per probe.
+        if self.probing_types
+            && self.thrown.is_none()
+            && matches!(expr, Expr::Call(..) | Expr::New(_, _, true, _))
+        {
+            let key = self.probe_key(std::ptr::from_ref(expr) as usize, ty);
+            let probes = self.probes.get_or_init(Default::default).clone();
+            if let Some(cached) = probes.borrow().typed.get(&key) {
+                return cached.clone();
+            }
+            let result = self.target_expr_uncached(expr, ty);
+            probes.borrow_mut().typed.insert(key, result.clone());
+            return result;
+        }
+        self.target_expr_uncached(expr, ty)
+    }
+
+    fn probe_key(&self, site: usize, ty: &Type) -> (usize, u64) {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        self.method.name.hash(&mut hasher);
+        ty.signature().hash(&mut hasher);
+        for (name, local) in &self.locals {
+            name.hash(&mut hasher);
+            local.signature().hash(&mut hasher);
+        }
+        (site, hasher.finish())
+    }
+
+    fn target_expr_uncached(&mut self, expr: &Expr, ty: &Type) -> Result<Type> {
         match expr {
             Expr::Switch(s) => self.switch_value(s, YieldContext::Assignment(ty.clone())),
             Expr::Conditional(condition, yes, no, offsets) => self.conditional_value(
@@ -2833,7 +2865,20 @@ impl<'a, 'p> Context<'a, 'p> {
             .class_name()
             .ok_or("expected a class to instantiate")?;
         let inferred;
+        let jls;
         let expected = match owner {
+            Type::Object(_)
+                if {
+                    jls = target.and_then(|t| {
+                        let class = self.classes.get(&name).ok()?;
+                        let target = Some(t).filter(|t| **t != Type::Wildcard && t.reference());
+                        infer::diamond(self, class, target, &args.values)
+                    });
+                    jls.is_some()
+                } =>
+            {
+                jls.as_ref()
+            }
             Type::Object(_) => {
                 let target = target.map(|t| match t {
                     Type::Member(..) => t,

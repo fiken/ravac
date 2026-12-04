@@ -34,6 +34,8 @@ type Cache<T> = HashMap<usize, Vec<(ProbeInputs, T)>>;
 pub(super) struct LambdaProbes {
     pub(super) returns: Cache<Option<Vec<Type>>>,
     pub(super) accepts: Cache<bool>,
+    pub(super) evidence: HashMap<(usize, u64), Option<Type>>,
+    pub(super) typed: HashMap<(usize, u64), Result<Type>>,
 }
 
 fn contains_capture(ty: &Type) -> bool {

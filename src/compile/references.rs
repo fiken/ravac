@@ -443,7 +443,7 @@ impl<'a> Context<'a, '_> {
         Ok(methods)
     }
 
-    fn referenced_method(
+    pub(super) fn referenced_method(
         &self,
         base: &Expr,
         owner_type: &Type,
@@ -599,7 +599,7 @@ impl<'a> Context<'a, '_> {
         Err(format!("no compatible method reference {name}").into())
     }
 
-    fn functional_throws(&self, target: &Type, sam: &Method) -> Option<Vec<Type>> {
+    pub(super) fn functional_throws(&self, target: &Type, sam: &Method) -> Option<Vec<Type>> {
         if sam.exceptions.is_empty() {
             return None;
         }
@@ -756,7 +756,12 @@ impl<'a> Context<'a, '_> {
         Ok(value)
     }
 
-    fn lambda_returns(&self, lambda: &Lambda, params: &[Type], sam: &Method) -> Option<Vec<Type>> {
+    pub(super) fn lambda_returns(
+        &self,
+        lambda: &Lambda,
+        params: &[Type],
+        sam: &Method,
+    ) -> Option<Vec<Type>> {
         self.probe_lambda(
             lambda,
             probes::Query::Returns(params.to_vec(), sam.exceptions.clone()),

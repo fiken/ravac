@@ -176,7 +176,7 @@ impl Context<'_, '_> {
     }
 }
 
-fn return_expressions<'a>(statements: &'a [Statement], out: &mut Vec<&'a Expr>) {
+pub(super) fn return_expressions<'a>(statements: &'a [Statement], out: &mut Vec<&'a Expr>) {
     for statement in statements {
         match &statement.kind {
             Stmt::Return(Some(value)) => out.push(&value.expr),

@@ -746,7 +746,7 @@ impl<'a> Context<'a, '_> {
         }
     }
 
-    fn known_expression_type(&self, base: &Expr) -> Result<Option<Type>> {
+    pub(super) fn known_expression_type(&self, base: &Expr) -> Result<Option<Type>> {
         match base {
             Expr::New(ty, _, false, _) | Expr::ReferenceCast(ty, ..) => Ok(Some(ty.clone())),
             Expr::Name(name, _) => Ok(self.slot(name).map(|(_, ty)| ty)),
@@ -764,7 +764,7 @@ impl<'a> Context<'a, '_> {
         }
     }
 
-    fn argument_methods(
+    pub(super) fn argument_methods(
         &self,
         receiver: Option<&Expr>,
         name: &str,
@@ -974,13 +974,26 @@ impl<'a> Context<'a, '_> {
                             .params
                             .get(param_index)
                             .is_some_and(|param| *param == method.method.params[param_index].1)
-                        && let Some(target) = generics::argument_context(
+                        && let Some(target) = infer::argument_target(
                             self,
                             method,
                             receiver_type,
                             &actual,
                             &args[index..],
+                            match context {
+                                CallContext::Target(t) => Some(t),
+                                _ => None,
+                            },
                         )
+                        .or_else(|| {
+                            generics::argument_context(
+                                self,
+                                method,
+                                receiver_type,
+                                &actual,
+                                &args[index..],
+                            )
+                        })
                     {
                         method.params[param_index] = target;
                     }
@@ -1156,7 +1169,22 @@ impl<'a> Context<'a, '_> {
                             })
                             .clone()
                     };
-                    generics::input_context(self.classes, m.owner, receiver_type, m, &actual, matches!(arg, Expr::Conditional(..)), &mut probe)
+                    let jls = if !m.fixed_parameters && matches!(arg, Expr::Call(..)) {
+                        infer::argument_target(
+                            self,
+                            m,
+                            receiver_type,
+                            &actual,
+                            &args[index..],
+                            match context {
+                                CallContext::Target(t) => Some(t),
+                                _ => None,
+                            },
+                        )
+                    } else {
+                        None
+                    };
+                    jls.or_else(|| generics::input_context(self.classes, m.owner, receiver_type, m, &actual, matches!(arg, Expr::Conditional(..)), &mut probe))
                     .or_else(|| Some(param.clone()))
                     .filter(|t| {
                         matches!(t, Type::Parameterized(..))
@@ -1305,7 +1333,7 @@ impl<'a> Context<'a, '_> {
                 method.params = params;
             }
             if !method.fixed_parameters
-                && let Some(call) = generics::from_arguments(
+                && let Some(call) = infer::from_arguments(
                     self.classes,
                     method.owner,
                     receiver_type,
