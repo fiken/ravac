@@ -1131,7 +1131,7 @@ struct ScopedLocal {
     start: usize,
     slot: usize,
     declaration: LocalDecl,
-    blank: bool,
+    blank_default: Option<usize>,
 }
 
 struct Context<'a, 'p> {
@@ -1679,27 +1679,17 @@ impl<'a, 'p> Context<'a, 'p> {
                     };
                     if let Some(init) = &field.initializer {
                         let before = self.analyzing().then(|| self.snapshot());
-                        self.initializing_field = Some(field);
                         // javac plasserer tilordningen ved feltnavnet.
                         self.source_line(field.offset.or(init.offset));
-                        let receiver_first = !init.expr.branches();
-                        if receiver_first {
-                            self.load_this()?;
-                        }
                         self.attribution_at(field.offset, |ctx| {
-                            ctx.located_assignment(init, &field.ty)
+                            ctx.initialize_field_value(field, init)
                         })?;
-                        self.initializing_field = None;
                         if let Some(before) = before {
                             let stmt = Statement {
                                 offset: init.offset,
                                 kind: Stmt::InitStatic(index, init.clone()),
                             };
                             self.analyze(&stmt, &before);
-                        }
-                        if !receiver_first {
-                            self.load_this()?;
-                            self.code.move_receiver_below(&field.ty);
                         }
                         let index =
                             self.pool
@@ -2020,6 +2010,24 @@ impl<'a, 'p> Context<'a, 'p> {
     }
     fn located_assignment(&mut self, value: &LocatedExpr, ty: &Type) -> Result<()> {
         self.field_assignment_value(value, ty, ty)
+    }
+    fn initialize_field_value(&mut self, field: &'a Field, value: &LocatedExpr) -> Result<()> {
+        let instance = field.flags & STATIC == 0;
+        let branching = instance && value.expr.branches();
+        if instance {
+            self.load_this()?;
+            if branching {
+                self.code
+                    .hold_field_receiver(self.pool.class(&self.class.name));
+            }
+        }
+        self.initializing_field = Some(field);
+        self.located_assignment(value, &field.ty)?;
+        self.initializing_field = None;
+        if branching {
+            self.code.release_field_receiver();
+        }
+        Ok(())
     }
     fn field_assignment_value(
         &mut self,
@@ -5417,18 +5425,23 @@ impl<'a, 'p> Context<'a, 'p> {
         initialized: bool,
         slot: usize,
     ) -> Result<()> {
+        let blank_default = (!initialized && local.ty.is_some()).then(|| {
+            let at = self.code.position();
+            self.code.default_value(ty);
+            at
+        });
         self.code.store(slot, ty)?;
         if initialized && self.classes.debug.vars {
             self.code
                 .start_local(self.locals.len(), slot, &local.name, ty);
         }
-        if !local.annotations.is_empty() || (!initialized && self.classes.debug.vars) {
+        if !local.annotations.is_empty() || !initialized {
             self.scoped_locals.push(ScopedLocal {
                 depth: self.locals.len(),
                 start: self.code.position(),
                 slot,
                 declaration: local.clone(),
-                blank: !initialized,
+                blank_default,
             });
         }
         Ok(())
@@ -5443,8 +5456,13 @@ impl<'a, 'p> Context<'a, 'p> {
     fn finish_scoped_locals(&mut self, keep: usize) -> Result<()> {
         while self.scoped_locals.len() > keep {
             let local = self.scoped_locals.pop().unwrap();
-            if local.blank {
-                self.code.blank_scope(local.start, local.slot);
+            if let Some(default) = local.blank_default {
+                self.code.blank_scope(
+                    default..local.start,
+                    local.slot,
+                    local.depth - 1,
+                    self.classes.debug.vars || !local.declaration.annotations.is_empty(),
+                );
                 if self.classes.debug.vars {
                     let ty = local
                         .declaration
@@ -5626,7 +5644,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     if self
                         .scoped_locals
                         .iter()
-                        .any(|local| local.blank && local.slot == slot)
+                        .any(|local| local.blank_default.is_some() && local.slot == slot)
                     {
                         self.code.blank_store(slot);
                     }
@@ -6929,10 +6947,7 @@ impl<'a, 'p> Context<'a, 'p> {
                         self.check_declared_type(&ty, Some(TypeUseSite::At(local.name_offset)))?;
                         ty
                     }
-                    (Some(ty), None) => {
-                        self.code.default_value(ty);
-                        ty.clone()
-                    }
+                    (Some(ty), None) => ty.clone(),
                 };
                 self.declaring = declaring;
                 let constant = if local.readonly
@@ -6974,18 +6989,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 if field.flags & FINAL != 0 && self.finals.possible.contains(name) {
                     return Err(format!("cannot assign final field '{name}' twice"));
                 }
-                let instance = field.flags & STATIC == 0;
-                let receiver_first = instance && !expr.expr.branches();
-                if receiver_first {
-                    self.load_this()?;
-                }
-                self.initializing_field = Some(field);
-                self.located_assignment(expr, &field.ty)?;
-                self.initializing_field = None;
-                if instance && !receiver_first {
-                    self.load_this()?;
-                    self.code.move_receiver_below(&field.ty);
-                }
+                self.initialize_field_value(field, expr)?;
                 if field.flags & FINAL != 0 {
                     self.finals.record(name);
                 }

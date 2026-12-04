@@ -607,6 +607,7 @@ struct Frame {
     locals: Vec<Type>,
     uninitialized: Vec<(usize, Option<usize>)>,
     stack: Option<StackItem>,
+    field_receiver: Option<u16>,
 }
 
 struct Handler {
@@ -636,6 +637,7 @@ pub struct Code {
     pub initialized_this_at: usize,
     bytes: Vec<u8>,
     depth: i32,
+    field_receiver: Option<u16>,
     pub max_stack: i32,
     pub max_locals: usize,
     frames: BTreeMap<usize, Frame>,
@@ -676,7 +678,9 @@ impl Code {
                 attrs.push(annotation);
             }
         }
-        self.max_stack = self.max_stack.max(self.depth + expression.max_stack);
+        self.max_stack = self
+            .max_stack
+            .max(self.depth + i32::from(self.field_receiver.is_some()) + expression.max_stack);
         self.depth += expression.depth;
         self.max_locals = self.max_locals.max(expression.max_locals);
         self.blanks.append(expression.blanks, base);
@@ -706,7 +710,8 @@ impl Code {
         self.bytes.push(opcode);
         self.depth += delta;
         debug_assert!(self.depth >= 0);
-        self.max_stack = self.depth.max(self.max_stack);
+        self.max_stack =
+            (self.depth + i32::from(self.field_receiver.is_some())).max(self.max_stack);
     }
     pub fn ldc(&mut self, index: u16) {
         if let Ok(index) = u8::try_from(index) {
@@ -718,7 +723,7 @@ impl Code {
     }
     /// Fjerner død kode og forkorter hopp. Gir `false` når koden fortsatt er for stor.
     fn compact(&mut self) -> Result<bool> {
-        if self.labeled_goto || !self.folded.is_empty() || !self.blanks.scopes.is_empty() {
+        if self.labeled_goto || !self.folded.is_empty() || !self.blanks.is_empty() {
             if !self.compact_branches()? {
                 return Ok(false);
             }
@@ -735,6 +740,18 @@ impl Code {
         self.op(opcode, delta);
         u2(&mut self.bytes, index);
     }
+    /// RHS branches use a relative stack depth above the initialized receiver.
+    pub fn hold_field_receiver(&mut self, class: u16) {
+        debug_assert_eq!(self.depth, 1);
+        self.depth = 0;
+        self.field_receiver = Some(class);
+    }
+
+    pub fn release_field_receiver(&mut self) {
+        self.depth += 1;
+        self.field_receiver = None;
+    }
+
     pub fn move_receiver_below(&mut self, value: &Type) {
         if value.width() == 2 {
             self.op(0x5b, 1);
@@ -1010,6 +1027,7 @@ impl Code {
                 locals,
                 uninitialized: vec![],
                 stack: None,
+                field_receiver: self.field_receiver,
             })
     }
     pub fn mark_uninitialized_local(&mut self, local: usize, allocation: usize) {
@@ -1047,7 +1065,9 @@ impl Code {
     ) {
         debug_assert_eq!(self.depth, 0);
         let entry = self.position();
-        self.frame(locals).stack = Some(StackItem::Object(common.to_owned()));
+        let frame = self.frame(locals);
+        frame.field_receiver = None;
+        frame.stack = Some(StackItem::Object(common.to_owned()));
         self.handlers
             .extend(ranges.into_iter().map(|(start, end, exception)| Handler {
                 start,
@@ -1057,6 +1077,11 @@ impl Code {
             }));
         self.depth = 1;
         self.max_stack = self.max_stack.max(1);
+        if self.field_receiver.is_some() {
+            // Exception dispatch clears the operand stack, including the field receiver.
+            self.op(0x2a, 0);
+            self.op(0x5f, 0);
+        }
     }
     fn attribute(
         mut self,
@@ -1106,6 +1131,7 @@ impl Code {
                     locals,
                     uninitialized,
                     stack,
+                    field_receiver,
                 },
             ) in self.frames
             {
@@ -1166,7 +1192,14 @@ impl Code {
                         }
                     }
                 }
-                u2(&mut table, u16::from(stack.is_some()));
+                u2(
+                    &mut table,
+                    u16::from(field_receiver.is_some()) + u16::from(stack.is_some()),
+                );
+                if let Some(class) = field_receiver {
+                    table.push(7);
+                    u2(&mut table, class);
+                }
                 match stack {
                     Some(StackItem::Integer) => table.push(1),
                     Some(StackItem::Object(name)) => {

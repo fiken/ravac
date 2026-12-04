@@ -164,6 +164,7 @@ impl Context<'_, '_> {
     }
 
     fn begin_cleanup(&mut self, name: Option<&str>) -> Result<Option<usize>> {
+        self.code.shared_cleanup();
         let scope = self.locals.len();
         let ret = &self.method.ret;
         let value = if *ret == Type::Void {

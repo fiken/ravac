@@ -117,6 +117,11 @@ fn pattern_annotations_end_at_the_short_circuit_branch() {
                     return o instanceof @A String s && s.isEmpty() || flag;
                 }
                 static Object field;
+                boolean matched = field instanceof @A String s && s.isEmpty();
+                void blank() {
+                    @A String s;
+                    boolean b = field instanceof String && (s = (String) field) == s && s.isEmpty();
+                }
                 void locals() {
                     boolean first = field instanceof @A String s && s.isEmpty();
                     boolean second = field instanceof @A String s && s.isEmpty();
@@ -124,7 +129,7 @@ fn pattern_annotations_end_at_the_short_circuit_branch() {
             }"#,
         &["LOCAL_VARIABLE"],
     );
-    assert_eq!(javac.len(), 4);
+    assert_eq!(javac.len(), 6);
     assert_eq!(javac, ravac);
 }
 
