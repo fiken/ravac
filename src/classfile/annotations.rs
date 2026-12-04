@@ -482,15 +482,14 @@ impl super::Code {
     }
 }
 
-pub(super) fn code_type_attributes(
+pub(super) fn write_code_type_attributes(
+    data: &mut Vec<u8>,
     types: [Vec<Vec<u8>>; 2],
     pool: &mut Pool,
     constants: Option<&Pool>,
-) -> Result<(usize, Vec<u8>)> {
-    let mut data = vec![];
-    let mut count = 0;
+) -> Result<()> {
     if types.iter().all(Vec::is_empty) {
-        return Ok((count, data));
+        return Ok(());
     }
     let constants = constants.ok_or("missing Code annotation constants")?;
     for (name, entries) in TYPES.into_iter().zip(types) {
@@ -528,10 +527,9 @@ pub(super) fn code_type_attributes(
                 Ok(index)
             })?;
         }
-        attribute(&mut data, attribute_name, body)?;
-        count += 1;
+        attribute(data, attribute_name, body)?;
     }
-    Ok((count, data))
+    Ok(())
 }
 
 pub(super) fn encode(
