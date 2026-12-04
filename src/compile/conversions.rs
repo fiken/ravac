@@ -1,6 +1,6 @@
 use super::*;
 
-pub(super) fn wrapper(ty: &Type) -> Option<(&'static str, &'static str)> {
+pub(crate) fn wrapper(ty: &Type) -> Option<(&'static str, &'static str)> {
     match ty {
         Type::Boolean => Some(("java/lang/Boolean", "booleanValue")),
         Type::Byte => Some(("java/lang/Byte", "byteValue")),
@@ -14,7 +14,7 @@ pub(super) fn wrapper(ty: &Type) -> Option<(&'static str, &'static str)> {
     }
 }
 
-pub(super) fn unboxed(ty: &Type) -> Option<Type> {
+pub(crate) fn unboxed(ty: &Type) -> Option<Type> {
     match ty {
         Type::Variable(_, upper) => unboxed(upper),
         Type::Capture(c) => unboxed(&c.upper),

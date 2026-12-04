@@ -7,6 +7,7 @@ mod calls;
 mod clashes;
 pub(crate) use clashes::{bound_conflict, duplicate as duplicate_method};
 mod conversions;
+pub(crate) use conversions::{unboxed, wrapper};
 mod enums;
 mod exceptions;
 use exceptions::Thrown;
@@ -1687,22 +1688,13 @@ impl<'a, 'p> Context<'a, 'p> {
                 "compiler.err.cant.resolve.location: {key}, (compiler.misc.location.1: kindname.variable, {var}, {printed})"
             );
         }
-        let ty = if let Some(ty) = actual {
-            printer.print(ty)
-        } else if let Some(local) = &owner.local {
-            local.name.clone()
-        } else if receiver.is_some() {
-            self.classes.qualified_name(&owner.name)
-        } else {
-            printer.print(&owner.declaration_type())
-        };
-        let kind = if owner.flags & INTERFACE != 0 {
-            owner.diagnostic_kind()
-        } else {
-            "class"
+        let ty = match actual {
+            Some(ty) => printer.print(ty),
+            None => location_name(self.classes, owner, receiver.is_some()),
         };
         format!(
-            "compiler.err.cant.resolve.location: {key}, (compiler.misc.location: kindname.{kind}, {ty}, null)"
+            "compiler.err.cant.resolve.location: {key}, (compiler.misc.location: kindname.{}, {ty}, null)",
+            owner.location_kind()
         )
     }
 
@@ -4881,5 +4873,16 @@ impl<'a, 'p> Context<'a, 'p> {
             }
         }
         Ok(true)
+    }
+}
+
+/// Klassen slik javac navngir den i `compiler.misc.location`.
+pub(crate) fn location_name(classes: &Classes, owner: &Class, qualified: bool) -> String {
+    if let Some(local) = &owner.local {
+        local.name.clone()
+    } else if qualified {
+        classes.qualified_name(&owner.name)
+    } else {
+        crate::diagnostics::TypePrinter::new(classes).print(&owner.declaration_type())
     }
 }

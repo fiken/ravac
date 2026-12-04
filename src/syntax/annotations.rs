@@ -1,4 +1,5 @@
 use super::*;
+use crate::annotation::{DefaultSite, ValueSite};
 
 impl Parser<'_> {
     pub(super) fn variable_annotations(
@@ -30,16 +31,24 @@ impl Parser<'_> {
         &mut self,
         preceding: &[Annotation],
         target: Option<TypeTarget>,
+        nested: bool,
     ) -> Result<Annotation> {
         use crate::annotation::{ArgumentSite, UseSite};
         let offset = self.words[self.pos - 1].0;
         let start = self.pos;
+        let mut name_offset = self.words[self.pos].0;
         let mut name = self.name()?;
         while self.take(".") {
+            name_offset = self.words[self.pos - 1].0;
             name.push('/');
             name.push_str(&self.name()?);
         }
-        let name = self.named_type(start, &name, None)?;
+        let type_variable = self.pos == start + 1 && self.type_variables.contains_key(&name);
+        let name = if type_variable {
+            name
+        } else {
+            self.named_type(start, &name, None)?
+        };
         let mut values = vec![];
         let mut arguments = vec![];
         if self.take("(") && !self.take(")") {
@@ -56,12 +65,16 @@ impl Parser<'_> {
                 let mut value_offset = self.words[self.pos].0;
                 let target_list = name == "java/lang/annotation/Target"
                     && key.as_deref().is_none_or(|k| k == "value");
-                let value = self.annotation_value_at(&mut value_offset, target_list)?;
+                let (value, site) = self.annotation_value_at(&mut value_offset, target_list)?;
                 if !named {
                     offset = value_offset;
                 }
                 values.push((key.as_deref().unwrap_or("value").to_owned(), value));
-                arguments.push(ArgumentSite { offset, name: key });
+                arguments.push(ArgumentSite {
+                    offset,
+                    name: key,
+                    value: site,
+                });
                 if self.take(")") {
                     break;
                 }
@@ -77,8 +90,13 @@ impl Parser<'_> {
         }
         self.checks.annotations.push(UseSite {
             offset,
+            name_offset,
             group: preceding.first().and_then(|a| a.offset).unwrap_or(offset),
             type_position: target.is_some(),
+            nested,
+            scope: self.lexical_class(),
+            in_body: self.block_depth > 0,
+            type_variable,
             repeated: preceding.iter().any(|a| a.name == name),
             name: name.clone(),
             arguments,
@@ -94,17 +112,22 @@ impl Parser<'_> {
             values,
         })
     }
-    fn annotation_value(&mut self) -> Result<Value> {
-        self.annotation_value_at(&mut 0, false)
+    fn lexical_class(&self) -> Option<String> {
+        self.imports.lexical_owners.last().cloned()
     }
-    fn annotation_value_at(&mut self, offset: &mut usize, target_list: bool) -> Result<Value> {
+    fn annotation_value_at(
+        &mut self,
+        offset: &mut usize,
+        target_list: bool,
+    ) -> Result<(Value, ValueSite)> {
         *offset = self.words[self.pos].0;
         if self.take("{") {
             self.skip_empty_list_comma(&["}"]);
             let mut values = vec![];
+            let mut items = vec![];
             while !self.take("}") {
                 let mut site = 0;
-                let value = self.annotation_value_at(&mut site, false)?;
+                let (value, item) = self.annotation_value_at(&mut site, false)?;
                 if target_list
                     && let Value::Member(_, name) = &value
                     && values
@@ -115,33 +138,125 @@ impl Parser<'_> {
                         .push((site, DeclarationError::RepeatedAnnotationTarget));
                 }
                 values.push(value);
+                items.push(item);
                 if self.take("}") {
                     break;
                 }
                 self.need(",")?;
             }
-            return Ok(Value::Array(values));
+            let site = ValueSite::Array {
+                offset: *offset,
+                new_type: None,
+                items,
+            };
+            return Ok((Value::Array(values), site));
         }
         if self.take("@") {
-            return Ok(Value::Annotation(Box::new(self.annotation(&[], None)?)));
+            let annotation = self.annotation(&[], None, true)?;
+            let site = ValueSite::Annotation(self.checks.annotations.len() - 1);
+            return Ok((Value::Annotation(Box::new(annotation)), site));
         }
-        let expr = self.expr_at(0, offset)?;
-        if let Expr::ClassLiteral(ty) = &expr {
-            return Ok(Value::Class(ty.descriptor()));
+        if self.peek() == "new" {
+            return self.annotation_creation(offset);
+        }
+        let expr = std::rc::Rc::new(self.expr_at(0, offset)?);
+        let site = ValueSite::Expression(*offset, expr.clone());
+        if let Expr::ClassLiteral(ty) = expr.as_ref() {
+            return Ok((Value::Class(ty.descriptor()), site));
         }
         if let Some((qualifier, member)) = crate::constant::member(&expr) {
             let qualifier = qualifier.map(|q| self.qualified(&q)).transpose()?;
             if let Some(name) = &qualifier
-                && let Expr::Field(base, _, _) = &expr
+                && let Expr::Field(base, _, _) = expr.as_ref()
                 && let Some(pos) = base.member_offset()
             {
                 self.warnings.use_type(name, pos);
             }
-            return Ok(Value::Member(qualifier, member.into()));
+            return Ok((Value::Member(qualifier, member.into()), site));
         }
-        match crate::constant::evaluate(&expr, &|_| Ok(None))? {
-            Some(value) => Ok(value.into()),
-            None => Ok(Value::Expression(std::rc::Rc::new(expr))),
+        let value = match crate::constant::evaluate(&expr, &|_| Ok(None))? {
+            Some(value) => value.into(),
+            None => Value::Expression(expr),
+        };
+        Ok((value, site))
+    }
+    /// Instansopprettelse er aldri en gyldig elementverdi, så parseren hopper over den i stedet
+    /// for å bygge for eksempel en anonym klasse uten omsluttende klasse.
+    fn annotation_creation(&mut self, offset: &usize) -> Result<(Value, ValueSite)> {
+        let start = *offset;
+        self.pos += 1;
+        let type_offset = self.words[self.pos].0;
+        let mut angles = 0usize;
+        loop {
+            match self.peek() {
+                "" => break,
+                "<" => angles += 1,
+                ">" => angles = angles.saturating_sub(1),
+                ">>" => angles = angles.saturating_sub(2),
+                ">>>" => angles = angles.saturating_sub(3),
+                "[" | "(" | "{" | "," | ")" | "}" if angles == 0 => break,
+                _ => {}
+            }
+            self.pos += 1;
+        }
+        let invalid = |parser: &mut Self| {
+            let offset = if parser.peek() == "[" {
+                parser.words[parser.pos].0
+            } else {
+                start
+            };
+            parser.skip_annotation_value();
+            Ok((Value::Array(vec![]), ValueSite::Invalid(offset)))
+        };
+        if self.peek() != "[" {
+            return invalid(self);
+        }
+        while self.peek() == "[" {
+            self.skip_balanced();
+        }
+        let items = if self.peek() == "{" {
+            match self.annotation_value_at(&mut 0, false)? {
+                (value, ValueSite::Array { items, .. }) => Some((value, items)),
+                _ => None,
+            }
+        } else {
+            Some((Value::Array(vec![]), vec![]))
+        };
+        match items {
+            Some((value, items)) if matches!(self.peek(), "," | ")" | "}") => {
+                let site = ValueSite::Array {
+                    offset: start,
+                    new_type: Some(type_offset),
+                    items,
+                };
+                Ok((value, site))
+            }
+            _ => invalid(self),
+        }
+    }
+    fn skip_balanced(&mut self) {
+        let mut depth = 0usize;
+        while let Some(&(_, token)) = self.words.get(self.pos)
+            && !token.is_empty()
+        {
+            self.pos += 1;
+            match token {
+                "(" | "[" | "{" => depth += 1,
+                ")" | "]" | "}" => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+            if depth == 0 {
+                break;
+            }
+        }
+    }
+    fn skip_annotation_value(&mut self) {
+        while let Some(&(_, token)) = self.words.get(self.pos) {
+            match token {
+                "," | ")" | "}" | "" => break,
+                "(" | "[" | "{" => self.skip_balanced(),
+                _ => self.pos += 1,
+            }
         }
     }
     pub(super) fn annotations(&mut self) -> Result<Vec<Annotation>> {
@@ -159,7 +274,7 @@ impl Parser<'_> {
     ) -> Result<()> {
         while self.peek() == "@" && !self.annotation_declaration() {
             self.pos += 1;
-            annotations.push(self.annotation(annotations, target)?);
+            annotations.push(self.annotation(annotations, target, false)?);
         }
         Ok(())
     }
@@ -206,7 +321,7 @@ impl Parser<'_> {
         let legal = match scalar {
             Type::Object(name) if name == "java/lang/String" || name == "java/lang/Class" => true,
             Type::Object(name) => {
-                (self.lookup.flags)(name)?.is_some_and(|f| f & (ANNOTATION | ENUM) != 0)
+                (self.lookup.flags)(name)?.is_none_or(|f| f & (ANNOTATION | ENUM) != 0)
             }
             Type::Parameterized(name, _) => name == "java/lang/Class",
             _ => scalar.numeric() || *scalar == Type::Boolean,
@@ -216,7 +331,13 @@ impl Parser<'_> {
                 .push((type_offset, DeclarationError::AnnotationMemberType));
         }
         let default = if self.take("default") {
-            ElementDefault::Source(self.annotation_value()?)
+            let (value, site) = self.annotation_value_at(&mut 0, false)?;
+            self.checks.annotation_defaults.push(DefaultSite {
+                scope: self.lexical_class(),
+                ty: ty.clone(),
+                value: site,
+            });
+            ElementDefault::Source(value)
         } else {
             ElementDefault::Required
         };

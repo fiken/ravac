@@ -179,13 +179,21 @@ fn collect(
             .as_ref()
             .ok_or_else(|| format!("{} is not an annotation", a.name))?;
         let retention = def.retention;
+        let targets = def.targets.as_ref();
+        // Deklarasjonsannotasjoner på lokale variabler havner ikke i klassefilen, og verdiene
+        // kan vise til lokale konstanter som bare attribueringen ser.
+        if a.type_use.is_none()
+            && matches!(site, Site::Local(..))
+            && !targets.is_some_and(|set| set.contains("TYPE_USE"))
+        {
+            continue;
+        }
         let value_pool = if retention == Retention::Source {
             &mut scratch
         } else {
             &mut *pool
         };
         encode_one(a, value_pool, scope, classes, &mut bytes)?;
-        let targets = def.targets.as_ref();
         if let Some(position) = &a.type_use {
             let parameter = matches!(position.target, TypeTarget::Parameter { .. });
             if !targets.map_or(parameter && classes.source_level >= 14, |set| {

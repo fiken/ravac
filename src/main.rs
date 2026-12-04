@@ -788,7 +788,8 @@ fn compile_sources(
         import_errors.push(located(f, p, m))
     })?;
     if missing_types {
-        if diagnostics.is_empty() || recoverable {
+        let entered = diagnostics.is_empty() || recoverable;
+        if entered {
             use syntax::missing::Phase;
             for phase in [Phase::Declaration, Phase::TypeAnnotation, Phase::Body] {
                 for (file, checks) in source_checks.iter().enumerate() {
@@ -803,6 +804,17 @@ fn compile_sources(
             }
         }
         if !recoverable && !binary.policy.is_some_and(|p| p.attributes_after_error()) {
+            if entered {
+                compile::resolve_constants(&units, &classes)?;
+                annotation::attribute(
+                    &source_checks,
+                    &units,
+                    &origins,
+                    &classes,
+                    draw_diagnostics,
+                    |file, offset, msg| diagnostics.push(located(file, offset, msg)),
+                )?;
+            }
             diagnostics.append(&mut import_errors);
             return Ok(print_diagnostics(&diagnostics, &[], &[], lint));
         }
@@ -816,12 +828,22 @@ fn compile_sources(
     let mut report = |file, offset, msg| diagnostics.push(located(file, offset, msg));
     let mut bound_errors = vec![];
     let sites = annotation::declaration_sites(&units, &origins, &source_checks);
+    compile::resolve_constants(&units, &classes)?;
+    let mut annotated = annotation::attribute(
+        &source_checks,
+        &units,
+        &origins,
+        &classes,
+        draw_diagnostics,
+        &mut report,
+    )?;
     for (file, checks) in source_checks.iter().enumerate() {
         annotation::check_uses(
             &checks.annotations,
             &sites[file],
             &classes,
             draw_diagnostics,
+            &mut annotated[file],
             |offset, msg| report(file, offset, msg),
         )?;
         for (offset, bounds, package) in &checks.intersections {
@@ -892,7 +914,6 @@ fn compile_sources(
     let has_bound_errors = !bound_errors.is_empty();
     diagnostics.append(&mut bound_errors);
     let body_start = diagnostics.len();
-    compile::resolve_constants(&units, &classes)?;
     for (file, checks) in source_checks.iter().enumerate() {
         warnings[file].annotation_members(&checks.annotations, &classes);
     }

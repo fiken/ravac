@@ -1,0 +1,115 @@
+mod common;
+
+use common::{compare_diagnostics, compare_program};
+
+#[test]
+fn element_values_are_attributed_like_javac() {
+    let output = compare_diagnostics(
+        "annotation-values",
+        &[(
+            "Values.java",
+            r#"import java.lang.annotation.*;
+            enum Color { RED, GREEN }
+            @interface Num { int value(); }
+            @interface Small { byte value(); }
+            @interface Text { String value(); }
+            @interface Paint { Color value(); }
+            @interface Kind { Class<?> value(); }
+            @interface Nums { int[] value(); }
+            @interface Holder { Num value(); }
+            @Num(Values.TEXT)
+            @Text(Color.RED)
+            @Paint(Values.NUMBER)
+            @Holder(Values.NUMBER)
+            @Small(300)
+            class Values {
+                static final int NUMBER = 1;
+                static final String TEXT = "";
+                static int counter;
+                static final Color LATER = Color.GREEN;
+                static final Class<?> TYPE = Object.class;
+                @Num(counter) int a;
+                @Paint(LATER) int b;
+                @Kind(TYPE) int c;
+                @Nums(new int[] {1}) int d;
+                @Num({1, 2}) int e;
+                @Num(@Num(1)) int f;
+                @Paint(Color.BLUE) int g;
+                @Text(missing) int h;
+                @Text("a".trim()) int i;
+                @Num(hashCode = 1) int j;
+                @Retention(RetentionPolicy.RUNTIME) int k;
+            }"#,
+        )],
+        &[],
+    );
+    assert!(
+        output.contains("compiler.err.attribute.value.must.be.constant"),
+        "{output}"
+    );
+}
+
+#[test]
+fn constant_element_values_from_sources_and_imports_compile() {
+    let output = compare_program(
+        "annotation-constants",
+        r#"package demo;
+        import static java.lang.Integer.MAX_VALUE;
+        import java.lang.annotation.*;
+        import java.util.Arrays;
+        @Retention(RetentionPolicy.RUNTIME)
+        @interface Info {
+            byte small();
+            long big() default MAX_VALUE + 1L;
+            String text() default Main.PREFIX + "-" + (char) ('a' + Main.OFFSET);
+            Class<?>[] types() default {int.class, String[].class};
+            Thread.State state() default Thread.State.NEW;
+        }
+        class Main {
+            static final String PREFIX = "p";
+            static final int OFFSET = Inner.STEP * 2;
+            static class Inner { static final int STEP = 1; }
+            @Info(small = OFFSET + 1, state = Thread.State.BLOCKED)
+            public static void main(String[] args) throws Exception {
+                Info info = Main.class.getMethod("main", String[].class).getAnnotation(Info.class);
+                System.out.println(info.small() + " " + info.big() + " " + info.text() + " "
+                    + Arrays.toString(info.types()) + " " + info.state());
+            }
+        }"#,
+    );
+    assert_eq!(
+        output,
+        b"3 2147483648 p-c [int, class [Ljava.lang.String;] BLOCKED\n"
+    );
+}
+
+#[test]
+fn element_values_see_record_members_and_local_names() {
+    let output = compare_diagnostics(
+        "annotation-value-scopes",
+        &[(
+            "Scopes.java",
+            r#"@interface Num { int value(); }
+            @interface Small { byte value(); }
+            @interface Kind { Class<? extends Number> value(); }
+            record R(@Num(C) int b) { static final int C = 1; }
+            class Scopes {
+                static final int X = 300;
+                static { final int s = 1; @Num(s) int t = 0; }
+                void m() {
+                    final int X = 1;
+                    @Small(X) int v = 0;
+                }
+                Scopes self;
+                @Kind(String.class) int a;
+                @Num(null) int b;
+                @Num(this.X) int c;
+                @Num(self.X) int d;
+                @Num(new int[] {1}[0]) int e;
+                @Small(X) int f;
+            }"#,
+        )],
+        &[],
+    );
+    assert!(output.contains("compiler.misc.type.null"), "{output}");
+}

@@ -516,6 +516,15 @@ impl Class {
         }
     }
 
+    /// Typen javac oppgir for klassen i `compiler.misc.location`.
+    pub fn location_kind(&self) -> &'static str {
+        if self.flags & INTERFACE != 0 {
+            self.diagnostic_kind()
+        } else {
+            "class"
+        }
+    }
+
     pub fn is_enum_declaration(&self) -> bool {
         self.flags & ENUM != 0 && self.parent.as_deref() == Some("java/lang/Enum")
     }
@@ -1521,6 +1530,7 @@ pub struct SourceChecks {
     pub duplicate_methods: Vec<(String, usize, usize)>,
     pub intersections: Vec<(usize, Vec<Type>, String)>,
     pub annotations: Vec<crate::annotation::UseSite>,
+    pub annotation_defaults: Vec<crate::annotation::DefaultSite>,
     pub variables: Vec<AnnotatedVariable>,
 }
 
@@ -1569,6 +1579,8 @@ struct Parser<'a> {
     has_assertion: bool,
     generated: Vec<Class>,
     enclosing_method: Option<(String, String)>,
+    /// Antall omsluttende blokker; lokale variabler kan da være synlige.
+    block_depth: usize,
     type_variables: HashMap<String, TypeVariable>,
     lambda_names: Vec<(HashSet<String>, Vec<String>)>,
     local_initializers: Vec<(String, bool)>,
@@ -1741,6 +1753,7 @@ impl<'a> Source<'a> {
             has_assertion: false,
             generated: vec![],
             enclosing_method: None,
+            block_depth: 0,
             type_variables: HashMap::new(),
             lambda_names: vec![],
             local_initializers: vec![],
@@ -3369,6 +3382,12 @@ impl<'a> Parser<'a> {
         Ok(class)
     }
     fn block(&mut self) -> Result<Vec<Statement>> {
+        self.block_depth += 1;
+        let block = self.block_statements();
+        self.block_depth -= 1;
+        block
+    }
+    fn block_statements(&mut self) -> Result<Vec<Statement>> {
         self.need("{")?;
         let scope = self.imports.local_types.len();
         let mut statements = vec![];

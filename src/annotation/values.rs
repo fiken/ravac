@@ -1,0 +1,676 @@
+use super::UseSite;
+use crate::classpath::Classes;
+use crate::constant::Constant;
+use crate::syntax::{Class, ENUM, Expr, Field, PUBLIC, Result, Type};
+use std::rc::Rc;
+
+const ANNOTATION_TYPE: &str = "java/lang/annotation/Annotation";
+const CLASS: &str = "java/lang/Class";
+
+/// Elementverdien slik den står i kilden, med javacs foretrukne posisjoner.
+pub enum ValueSite {
+    Expression(usize, Rc<Expr>),
+    Array {
+        offset: usize,
+        new_type: Option<usize>,
+        items: Vec<ValueSite>,
+    },
+    /// Indeks i filens `UseSite`-liste.
+    Annotation(usize),
+    /// Et uttrykk parseren ikke bygger, som `new Object() {}`.
+    Invalid(usize),
+}
+
+impl ValueSite {
+    fn offset(&self, uses: &[UseSite]) -> usize {
+        match self {
+            Self::Expression(offset, _) | Self::Array { offset, .. } | Self::Invalid(offset) => {
+                *offset
+            }
+            Self::Annotation(index) => uses[*index].offset,
+        }
+    }
+}
+
+pub struct DefaultSite {
+    pub scope: Option<String>,
+    pub ty: Type,
+    pub value: ValueSite,
+}
+
+impl DefaultSite {
+    pub(super) fn offset(&self, uses: &[UseSite]) -> usize {
+        self.value.offset(uses)
+    }
+}
+
+enum Problem {
+    NotAnnotationType(String),
+    Incompatible(String, String, bool),
+    MustBeAnnotation,
+    NotValidForType(String),
+    NotAllowableType,
+    NewNotAllowed,
+    NotAllowableExpression,
+    MustBeConstant,
+    MustBeClassLiteral,
+    MustBeEnumConstant,
+    NameValue,
+    NoMember(String, String),
+    UnknownElement(String, String),
+    UnknownVariable(String, Option<(&'static str, String)>),
+}
+
+impl Problem {
+    fn message(self, raw: bool) -> String {
+        match (self, raw) {
+            (Self::NotAnnotationType(ty), true) => {
+                format!("compiler.err.not.annotation.type: {ty}")
+            }
+            (Self::NotAnnotationType(ty), false) => format!("{ty} is not an annotation type"),
+            (Self::Incompatible(from, to, numeric), true) => {
+                let key = if numeric {
+                    "possible.loss.of.precision"
+                } else {
+                    "inconvertible.types"
+                };
+                format!("compiler.err.prob.found.req: (compiler.misc.{key}: {from}, {to})")
+            }
+            (Self::Incompatible(from, to, _), false) => {
+                format!("incompatible types: {from} cannot be converted to {to}")
+            }
+            (Self::MustBeAnnotation, true) => {
+                "compiler.err.annotation.value.must.be.annotation".into()
+            }
+            (Self::MustBeAnnotation, false) => "annotation value must be an annotation".into(),
+            (Self::NotValidForType(ty), true) => {
+                format!("compiler.err.annotation.not.valid.for.type: {ty}")
+            }
+            (Self::NotValidForType(ty), false) => {
+                format!("annotation not valid for an element of type {ty}")
+            }
+            (Self::NotAllowableType, true) => {
+                "compiler.err.annotation.value.not.allowable.type".into()
+            }
+            (Self::NotAllowableType, false) => "annotation value not of an allowable type".into(),
+            (Self::NewNotAllowed, true) => "compiler.err.new.not.allowed.in.annotation".into(),
+            (Self::NewNotAllowed, false) => "'new' not allowed in an annotation".into(),
+            (Self::NotAllowableExpression, true) => {
+                "compiler.err.expression.not.allowable.as.annotation.value".into()
+            }
+            (Self::NotAllowableExpression, false) => {
+                "expression not allowed as annotation value".into()
+            }
+            (Self::MustBeConstant, true) => "compiler.err.attribute.value.must.be.constant".into(),
+            (Self::MustBeConstant, false) => "element value must be a constant expression".into(),
+            (Self::MustBeClassLiteral, true) => {
+                "compiler.err.annotation.value.must.be.class.literal".into()
+            }
+            (Self::MustBeClassLiteral, false) => "annotation value must be a class literal".into(),
+            (Self::MustBeEnumConstant, true) => {
+                "compiler.err.enum.annotation.must.be.enum.constant".into()
+            }
+            (Self::MustBeEnumConstant, false) => {
+                "an enum annotation value must be an enum constant".into()
+            }
+            (Self::NameValue, true) => "compiler.err.annotation.value.must.be.name.value".into(),
+            (Self::NameValue, false) => {
+                "annotation arguments must be named when supplying multiple values".into()
+            }
+            (Self::NoMember(key, owner), true) => {
+                format!("compiler.err.no.annotation.member: {key}, {owner}")
+            }
+            (Self::NoMember(key, owner), false) => format!("no annotation member {key} in {owner}"),
+            (Self::UnknownElement(key, owner), true) => format!(
+                "compiler.err.cant.resolve.location.args: kindname.method, {key}, , , (compiler.misc.location: kindname.annotation, {owner}, null)"
+            ),
+            (Self::UnknownElement(key, owner), false) => format!("unknown @{owner} element {key}"),
+            (Self::UnknownVariable(name, None), true) => {
+                format!("compiler.err.cant.resolve: kindname.variable, {name}, , ")
+            }
+            (Self::UnknownVariable(name, Some((kind, owner))), true) => format!(
+                "compiler.err.cant.resolve.location: kindname.variable, {name}, , , (compiler.misc.location: kindname.{kind}, {owner}, null)"
+            ),
+            (Self::UnknownVariable(name, None), false) => {
+                format!("cannot find symbol: variable {name}")
+            }
+            (Self::UnknownVariable(name, Some((kind, owner))), false) => {
+                format!("cannot find symbol: variable {name} in {kind} {owner}")
+            }
+        }
+    }
+}
+
+enum Member<'c> {
+    Field(&'c Field),
+    /// Et felt eller uttrykk som er løst, men ikke er en statisk konstant, som `this.x`.
+    Value,
+    Missing(usize, Problem),
+    /// Navnet viser til noe annet enn et typekvalifisert felt; javac avviser det senere.
+    Unknown,
+}
+
+struct Operand {
+    ty: Option<Type>,
+    constant: Option<Constant>,
+    enum_constant: bool,
+}
+
+/// Attribuerer annotasjonsverdier som javacs `Annotate` før kroppene typesjekkes.
+pub(super) struct Attribution<'u, 'c, 'e> {
+    uses: &'u [UseSite],
+    classes: &'c Classes<'c>,
+    host: Option<&'c Class>,
+    raw: bool,
+    /// Gjeldende annotasjon står i en metodekropp; ukjente navn kan da være lokale variabler.
+    body: bool,
+    emit: &'e mut dyn FnMut(usize, String),
+}
+
+impl<'u, 'c, 'e> Attribution<'u, 'c, 'e> {
+    pub(super) fn new(
+        uses: &'u [UseSite],
+        classes: &'c Classes<'c>,
+        host: Option<&'c Class>,
+        raw: bool,
+        emit: &'e mut dyn FnMut(usize, String),
+    ) -> Self {
+        Self {
+            uses,
+            classes,
+            host,
+            raw,
+            body: false,
+            emit,
+        }
+    }
+
+    fn report(&mut self, offset: usize, problem: Problem) {
+        (self.emit)(offset, problem.message(self.raw));
+    }
+
+    fn print(&self, ty: &Type) -> String {
+        crate::diagnostics::print_types(self.classes, std::slice::from_ref(ty))
+    }
+
+    /// `expected` er elementtypen for en nestet annotasjon og `None` for en annotasjon på en deklarasjon.
+    pub(super) fn annotation(
+        &mut self,
+        index: usize,
+        expected: Option<Option<&Type>>,
+    ) -> Result<()> {
+        let uses = self.uses;
+        let site = &uses[index];
+        if expected.is_none() {
+            self.body = site.in_body;
+        }
+        let class = match expected {
+            Some(None) => None,
+            Some(Some(ty)) => self.annotation_class(site, ty)?,
+            None => self.annotation_class(site, &Type::Object(ANNOTATION_TYPE.into()))?,
+        };
+        for arg in &site.arguments {
+            let element = match site.key(arg) {
+                None => {
+                    self.report(arg.offset, Problem::NameValue);
+                    None
+                }
+                Some(key) => match class {
+                    Some(class) => self.element(class, key, arg.offset)?,
+                    None => None,
+                },
+            };
+            self.value(element.as_ref(), &arg.value, site.scope.as_deref())?;
+        }
+        Ok(())
+    }
+
+    fn annotation_class(&mut self, site: &UseSite, expected: &Type) -> Result<Option<&'c Class>> {
+        if site.type_variable {
+            self.report(
+                site.name_offset,
+                Problem::NotAnnotationType(site.name.clone()),
+            );
+            return Ok(None);
+        }
+        let Some(class) = self.classes.find(&site.name)? else {
+            return Ok(None);
+        };
+        let found = Type::Object(class.name.clone());
+        if !crate::compile::assignable(self.classes, &found, expected)? {
+            let problem = Problem::Incompatible(self.print(&found), self.print(expected), false);
+            self.report(site.name_offset, problem);
+            return Ok(None);
+        }
+        if class.definition.is_none() {
+            let name = self.classes.qualified_name(&class.name);
+            self.report(site.name_offset, Problem::NotAnnotationType(name));
+            return Ok(None);
+        }
+        Ok(Some(class))
+    }
+
+    fn element(&mut self, class: &'c Class, key: &str, offset: usize) -> Result<Option<Type>> {
+        let def = class
+            .definition
+            .as_ref()
+            .ok_or("expected annotation type")?;
+        if def.elements.contains_key(key) {
+            let ret = class
+                .methods
+                .iter()
+                .find(|m| m.name == key && m.params.is_empty())
+                .map(|m| &m.ret);
+            return Ok(match ret {
+                Some(ty) if self.resolved(ty)? => Some(ty.clone()),
+                _ => None,
+            });
+        }
+        let mut inherited = false;
+        for owner in [ANNOTATION_TYPE, "java/lang/Object"] {
+            inherited |= self.classes.find(owner)?.is_some_and(|c| {
+                c.methods
+                    .iter()
+                    .any(|m| m.name == key && m.params.is_empty() && m.flags & PUBLIC != 0)
+            });
+        }
+        let owner = self.classes.qualified_name(&class.name);
+        let problem = if inherited {
+            Problem::NoMember(key.into(), owner)
+        } else {
+            Problem::UnknownElement(key.into(), owner)
+        };
+        self.report(offset, problem);
+        Ok(None)
+    }
+
+    pub(super) fn default(&mut self, default: &DefaultSite) -> Result<()> {
+        self.body = false;
+        let ty = self.resolved(&default.ty)?.then_some(&default.ty);
+        self.value(ty, &default.value, default.scope.as_deref())
+    }
+
+    fn value(
+        &mut self,
+        expected: Option<&Type>,
+        value: &ValueSite,
+        scope: Option<&str>,
+    ) -> Result<()> {
+        if let Some(Type::Array(component)) = expected {
+            return match value {
+                ValueSite::Array {
+                    new_type, items, ..
+                } => {
+                    if let Some(offset) = new_type {
+                        self.report(*offset, Problem::NewNotAllowed);
+                    }
+                    for item in items {
+                        self.value(Some(component), item, scope)?;
+                    }
+                    Ok(())
+                }
+                single => self.value(Some(component), single, scope),
+            };
+        }
+        if let ValueSite::Array {
+            offset,
+            new_type,
+            items,
+        } = value
+        {
+            if expected.is_some() {
+                self.report(*offset, Problem::NotAllowableType);
+            }
+            if let Some(offset) = new_type {
+                self.report(*offset, Problem::NewNotAllowed);
+            }
+            for item in items {
+                self.value(None, item, scope)?;
+            }
+            return Ok(());
+        }
+        let mut expected = expected;
+        if let Some(ty) = expected
+            && self.is_annotation(ty)?
+        {
+            if let ValueSite::Annotation(index) = value {
+                return self.annotation(*index, Some(Some(ty)));
+            }
+            self.report(value.offset(self.uses), Problem::MustBeAnnotation);
+            expected = None;
+        }
+        match value {
+            ValueSite::Annotation(index) => {
+                if let Some(ty) = expected {
+                    let problem = Problem::NotValidForType(self.print(ty));
+                    self.report(self.uses[*index].offset, problem);
+                }
+                self.annotation(*index, Some(None))
+            }
+            ValueSite::Invalid(offset) => {
+                self.report(*offset, Problem::NotAllowableExpression);
+                Ok(())
+            }
+            ValueSite::Expression(offset, expr) if !allowable(expr) => {
+                self.report(*offset, Problem::NotAllowableExpression);
+                Ok(())
+            }
+            ValueSite::Expression(offset, expr) => self.expression(expected, *offset, expr, scope),
+            ValueSite::Array { .. } => unreachable!("array values are handled above"),
+        }
+    }
+
+    /// En elementtype javac ikke kan løse, attribueres som feiltype uten egne feil.
+    fn resolved(&self, ty: &Type) -> Result<bool> {
+        Ok(match ty {
+            Type::Array(component) => self.resolved(component)?,
+            Type::Object(name) | Type::Parameterized(name, _) => self.classes.find(name)?.is_some(),
+            _ => true,
+        })
+    }
+
+    fn is_annotation(&self, ty: &Type) -> Result<bool> {
+        Ok(match ty {
+            Type::Object(name) => self
+                .classes
+                .find(name)?
+                .is_some_and(|c| c.definition.is_some()),
+            _ => false,
+        })
+    }
+
+    fn expression(
+        &mut self,
+        expected: Option<&Type>,
+        offset: usize,
+        expr: &Expr,
+        scope: Option<&str>,
+    ) -> Result<()> {
+        let Some(mut operand) = self.operand(expr, scope)? else {
+            return Ok(());
+        };
+        let Some(expected) = expected else {
+            return Ok(());
+        };
+        let erased = match expected {
+            Type::Parameterized(name, _) => Some(name.as_str()),
+            Type::Object(name) => Some(name.as_str()),
+            _ => None,
+        };
+        if expected.numeric()
+            || *expected == Type::Boolean
+            || matches!(expected, Type::Object(name) if name == "java/lang/String")
+        {
+            let constant = operand.constant.take();
+            let known = constant.is_some();
+            if let Some(found) = &operand.ty
+                && !self.constant_compatible(found, constant, expected)?
+            {
+                self.incompatible(offset, found, expected);
+            } else if !known {
+                self.report(offset, Problem::MustBeConstant);
+            }
+        } else if erased == Some(CLASS) {
+            if let Some(found) = &operand.ty
+                && (found.class_name().as_deref() != Some(CLASS)
+                    || !crate::compile::assignable(self.classes, found, expected)?)
+            {
+                self.incompatible(offset, found, expected);
+            } else if !matches!(expr, Expr::ClassLiteral(_)) {
+                self.report(offset, Problem::MustBeClassLiteral);
+            }
+        } else if let Some(name) = erased
+            && self
+                .classes
+                .find(name)?
+                .is_some_and(|c| c.flags & ENUM != 0)
+        {
+            if let Some(found) = &operand.ty
+                && !crate::compile::assignable(self.classes, found, expected)?
+            {
+                self.incompatible(offset, found, expected);
+            } else if !operand.enum_constant {
+                self.report(offset, Problem::MustBeEnumConstant);
+            }
+        } else {
+            self.report(offset, Problem::NotAllowableType);
+        }
+        Ok(())
+    }
+
+    fn incompatible(&mut self, offset: usize, found: &Type, expected: &Type) {
+        let numeric = found.numeric() && expected.numeric();
+        let problem = Problem::Incompatible(self.print(found), self.print(expected), numeric);
+        self.report(offset, problem);
+    }
+
+    fn constant_compatible(
+        &self,
+        found: &Type,
+        constant: Option<Constant>,
+        expected: &Type,
+    ) -> Result<bool> {
+        if let Some(value) = constant {
+            return Ok(value.into_field(expected).is_some());
+        }
+        Ok(crate::compile::assignable(self.classes, found, expected)?
+            || crate::compile::unboxed(found)
+                .map(|p| crate::compile::assignable(self.classes, &p, expected))
+                .transpose()?
+                .unwrap_or(false))
+    }
+
+    fn operand(&mut self, expr: &Expr, scope: Option<&str>) -> Result<Option<Operand>> {
+        let mut complete = true;
+        let mut failure = None;
+        visit_members(expr, &mut |member| {
+            if failure.is_some() || !complete {
+                return;
+            }
+            match self.member(member, scope) {
+                Ok(Member::Field(_) | Member::Value) => {}
+                Ok(Member::Missing(offset, problem)) => failure = Some((offset, problem)),
+                Ok(Member::Unknown) | Err(_) => complete = false,
+            }
+        });
+        if let Some((offset, problem)) = failure {
+            self.report(offset, problem);
+            return Ok(None);
+        }
+        if !complete {
+            return Ok(None);
+        }
+        if let Expr::ClassLiteral(ty) = expr {
+            if !self.resolved(ty)? {
+                return Ok(None);
+            }
+            let argument = match crate::compile::wrapper(ty) {
+                Some((wrapper, _)) => Type::Object(wrapper.into()),
+                None if *ty == Type::Void => Type::Object("java/lang/Void".into()),
+                None => ty.clone(),
+            };
+            return Ok(Some(Operand {
+                ty: Some(Type::Parameterized(CLASS.into(), vec![argument])),
+                constant: None,
+                enum_constant: false,
+            }));
+        }
+        let constant = crate::constant::evaluate(expr, &|member| {
+            let Member::Field(field) = self.member(member, scope)? else {
+                return Ok(None);
+            };
+            Ok(field
+                .constant
+                .get()
+                .map(|value| Constant::from_field(value, &field.ty)))
+        })
+        .unwrap_or(None);
+        let mut operand = Operand {
+            ty: constant.as_ref().map(Constant::ty),
+            constant,
+            enum_constant: false,
+        };
+        if operand.ty.is_none() {
+            match expr {
+                Expr::Null => operand.ty = Some(Type::Null),
+                Expr::Name(..) | Expr::Field(..) => {
+                    if let Member::Field(field) = self.member(expr, scope)? {
+                        operand.ty = Some(field.ty.clone());
+                        operand.enum_constant = field.flags & ENUM != 0;
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(Some(operand))
+    }
+
+    fn member(&self, expr: &Expr, scope: Option<&str>) -> Result<Member<'c>> {
+        let scope = match scope {
+            Some(name) => match self.classes.find(name)? {
+                Some(class) => Some(class),
+                None => return Ok(Member::Unknown),
+            },
+            None => None,
+        };
+        let Some(context) = scope.or(self.host) else {
+            return Ok(Member::Unknown);
+        };
+        match expr {
+            Expr::Name(name, offset) => self.simple(name, offset.unwrap_or(0), scope, context),
+            Expr::Field(base, _, _)
+                if matches!(
+                    base.as_ref(),
+                    Expr::This | Expr::Super(_) | Expr::EnclosingThis(_)
+                ) =>
+            {
+                Ok(Member::Value)
+            }
+            Expr::Field(base, name, offset) => {
+                let Some((Some(qualifier), _)) = crate::constant::member(expr) else {
+                    return Ok(Member::Unknown);
+                };
+                let package = context.name.rsplit_once('/').map_or("", |p| p.0);
+                let owner = self
+                    .classes
+                    .resolve_type(&context.imports, package, &qualifier)
+                    .ok()
+                    .map(|binary| self.classes.find(&binary))
+                    .transpose()?
+                    .flatten();
+                let Some(owner) = owner else {
+                    // Et ukjent pakkeprefiks rapporteres ikke her.
+                    return Ok(match self.member(base, scope.map(|c| c.name.as_str()))? {
+                        Member::Field(_) | Member::Value => Member::Value,
+                        missing @ Member::Missing(..)
+                            if matches!(base.as_ref(), Expr::Name(..)) =>
+                        {
+                            missing
+                        }
+                        _ => Member::Unknown,
+                    });
+                };
+                Ok(match self.classes.find_field(owner, name)? {
+                    Some((_, field)) => Member::Field(field),
+                    None => Member::Missing(
+                        offset.unwrap_or(0),
+                        Problem::UnknownVariable(
+                            name.clone(),
+                            Some((
+                                owner.location_kind(),
+                                crate::compile::location_name(self.classes, owner, true),
+                            )),
+                        ),
+                    ),
+                })
+            }
+            _ => Ok(Member::Unknown),
+        }
+    }
+
+    fn simple(
+        &self,
+        name: &str,
+        offset: usize,
+        scope: Option<&'c Class>,
+        context: &'c Class,
+    ) -> Result<Member<'c>> {
+        if self.body {
+            return Ok(Member::Unknown);
+        }
+        let mut current = scope;
+        while let Some(class) = current {
+            if let Some((_, field)) = self.classes.find_field(class, name)? {
+                return Ok(Member::Field(field));
+            }
+            current = class
+                .enclosing
+                .as_deref()
+                .map(|outer| self.classes.get(outer))
+                .transpose()?;
+        }
+        if let Some((_, field)) = self.classes.imported_field(context, name)? {
+            return Ok(Member::Field(field));
+        }
+        let location = scope
+            .filter(|class| class.anonymous.is_none())
+            .map(|class| {
+                let name = crate::compile::location_name(self.classes, class, false);
+                (class.location_kind(), name)
+            });
+        Ok(Member::Missing(
+            offset,
+            Problem::UnknownVariable(name.into(), location),
+        ))
+    }
+}
+
+fn visit_members<'x>(expr: &'x Expr, visit: &mut impl FnMut(&'x Expr)) {
+    match expr {
+        Expr::Name(..) | Expr::Field(..) => visit(expr),
+        Expr::Neg(e) | Expr::Plus(e) | Expr::Not(e) | Expr::ReferenceCast(_, e, ..) => {
+            visit_members(e, visit);
+        }
+        Expr::Binary(a, _, b, _) | Expr::Compare(a, _, b, _) | Expr::And(a, b) | Expr::Or(a, b) => {
+            visit_members(a, visit);
+            visit_members(b, visit);
+        }
+        Expr::Conditional(c, a, b, _) => {
+            visit_members(c, visit);
+            visit_members(a, visit);
+            visit_members(b, visit);
+        }
+        _ => {}
+    }
+}
+
+/// Uttrykkene javacs `MemberEnter.InitTreeVisitor` godtar i en annotasjonsverdi.
+fn allowable(expr: &Expr) -> bool {
+    match expr {
+        Expr::Int(_)
+        | Expr::Long(_)
+        | Expr::Float(_)
+        | Expr::Double(_)
+        | Expr::Char(_)
+        | Expr::String(_)
+        | Expr::Boolean(_)
+        | Expr::Null
+        | Expr::This
+        | Expr::Super(_)
+        | Expr::EnclosingThis(_)
+        | Expr::ClassLiteral(_)
+        | Expr::Name(..)
+        | Expr::LocalQualifier(..)
+        | Expr::TypeQualifier(..) => true,
+        Expr::Field(base, ..)
+        | Expr::Neg(base)
+        | Expr::Plus(base)
+        | Expr::Not(base)
+        | Expr::ReferenceCast(_, base, ..) => allowable(base),
+        Expr::Binary(a, _, b, _) | Expr::Compare(a, _, b, _) | Expr::And(a, b) | Expr::Or(a, b) => {
+            allowable(a) && allowable(b)
+        }
+        Expr::Conditional(c, a, b, _) => allowable(c) && allowable(a) && allowable(b),
+        _ => false,
+    }
+}

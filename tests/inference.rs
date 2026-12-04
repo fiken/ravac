@@ -51,8 +51,9 @@ fn conditional_with_generic_call_arm_is_a_reference_conditional() {
     );
     compare_diagnostics(
         "inference-conditional-ambiguous",
-        "T.java",
-        r#"class T {
+        &[(
+            "T.java",
+            r#"class T {
             String f(Object o) { return null; }
             Integer f(int i) { return null; }
             <X extends Integer> X id() { return null; }
@@ -61,6 +62,7 @@ fn conditional_with_generic_call_arm_is_a_reference_conditional() {
                 f(c ? 0 : id());
             }
         }"#,
+        )],
         &[],
     );
 }
@@ -69,8 +71,9 @@ fn conditional_with_generic_call_arm_is_a_reference_conditional() {
 fn diamond_analysis_reinfers_each_statement() {
     let found = compare_diagnostics(
         "inference-diamond-analysis",
-        "A.java",
-        r#"public class A {
+        &[(
+            "A.java",
+            r#"public class A {
             void test(Sub1 c1, Sub2 c2, Base b) {
                 t(new C<Base>(c1).set(c2));
                 t(new C<Base>(b).set(c2));
@@ -84,6 +87,7 @@ fn diamond_analysis_reinfers_each_statement() {
             }
             void t(C<? extends Base> l) {}
         }"#,
+        )],
         &["-XDfind=diamond"],
     );
     assert_eq!(

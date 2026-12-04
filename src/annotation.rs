@@ -1,8 +1,10 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 mod repeatable;
 mod targets;
+mod values;
 pub use repeatable::check_containers;
 pub use targets::declaration_sites;
+pub use values::{DefaultSite, ValueSite};
 
 #[derive(Clone)]
 pub struct Annotation {
@@ -21,8 +23,16 @@ impl Annotation {
 
 pub struct UseSite {
     pub offset: usize,
+    pub name_offset: usize,
     pub group: usize,
     pub type_position: bool,
+    pub nested: bool,
+    /// Klassen hvis kropp omslutter annotasjonen; `None` for toppnivåklassens egne annotasjoner.
+    pub scope: Option<String>,
+    /// Annotasjonen står i en metodekropp, der lokale variabler også er synlige.
+    pub in_body: bool,
+    /// Navnet viser til en typevariabel, ikke en annotasjonstype.
+    pub type_variable: bool,
     pub name: String,
     pub repeated: bool,
     pub arguments: Vec<ArgumentSite>,
@@ -31,6 +41,7 @@ pub struct UseSite {
 pub struct ArgumentSite {
     pub offset: usize,
     pub name: Option<String>,
+    pub value: ValueSite,
 }
 
 impl UseSite {
@@ -41,15 +52,64 @@ impl UseSite {
     }
 }
 
+/// Attribuerer annotasjoner og standardverdier i alle filer, slik javac gjør før `Attr`.
+/// Returnerer posisjonene som fikk en feil per fil.
+pub fn attribute(
+    checks: &[crate::syntax::SourceChecks],
+    units: &[crate::syntax::Class],
+    origins: &[usize],
+    classes: &crate::classpath::Classes<'_>,
+    raw: bool,
+    mut report: impl FnMut(usize, usize, String),
+) -> crate::syntax::Result<Vec<HashSet<usize>>> {
+    let mut hosts = vec![None; checks.len()];
+    for (unit, &origin) in units.iter().zip(origins).rev() {
+        hosts[origin] = Some(unit);
+    }
+    let mut reported = vec![HashSet::new(); checks.len()];
+    // Som javac: deklarasjonsannotasjoner i alle filer før annotasjoner i kropper.
+    for body in [false, true] {
+        for (file, checks) in checks.iter().enumerate() {
+            let seen = &mut reported[file];
+            let mut emit = |offset, message| {
+                if seen.insert(offset) {
+                    report(file, offset, message);
+                }
+            };
+            let uses = &checks.annotations;
+            let mut attribution =
+                values::Attribution::new(uses, classes, hosts[file], raw, &mut emit);
+            let mut defaults = checks.annotation_defaults.iter().peekable();
+            for (index, site) in uses.iter().enumerate() {
+                if site.nested || site.in_body != body {
+                    continue;
+                }
+                while let Some(default) =
+                    defaults.next_if(|d| !body && d.offset(uses) < site.offset)
+                {
+                    attribution.default(default)?;
+                }
+                attribution.annotation(index, None)?;
+            }
+            if !body {
+                for default in defaults {
+                    attribution.default(default)?;
+                }
+            }
+        }
+    }
+    Ok(reported)
+}
+
 pub fn check_uses(
     uses: &[UseSite],
     sites: &HashMap<usize, targets::Site<'_>>,
     classes: &crate::classpath::Classes<'_>,
     raw: bool,
+    reported: &mut HashSet<usize>,
     mut report: impl FnMut(usize, String),
 ) -> crate::syntax::Result<()> {
     let mut validation = Vec::new();
-    let mut reported = std::collections::HashSet::new();
     let mut emit = |offset, message| {
         if reported.insert(offset) {
             report(offset, message);
@@ -64,31 +124,10 @@ pub fn check_uses(
         };
         let name = || classes.qualified_name(&site.name);
         for (i, arg) in site.arguments.iter().enumerate() {
-            let Some(key) = site.key(arg) else {
-                emit(
-                    arg.offset,
-                    if raw {
-                        "compiler.err.annotation.value.must.be.name.value"
-                    } else {
-                        "annotation arguments must be named when supplying multiple values"
-                    }
-                    .into(),
-                );
-                continue;
-            };
-            if !def.elements.contains_key(key) {
-                let name = name();
-                emit(
-                    arg.offset,
-                    if raw {
-                        format!(
-                            "compiler.err.cant.resolve.location.args: kindname.method, {key}, , , (compiler.misc.location: kindname.annotation, {name}, null)"
-                        )
-                    } else {
-                        format!("unknown @{name} element {key}")
-                    },
-                );
-            } else if site.arguments[..i].iter().any(|a| site.key(a) == Some(key)) {
+            if let Some(key) = site.key(arg)
+                && def.elements.contains_key(key)
+                && site.arguments[..i].iter().any(|a| site.key(a) == Some(key))
+            {
                 let name = name();
                 validation.push((
                     arg.offset,

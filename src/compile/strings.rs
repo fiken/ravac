@@ -84,7 +84,8 @@ pub fn resolve_constants<'a>(units: &'a [Class], classes: &Classes<'_>) -> Resul
             let mut pool = Pool::default();
             let mut context = Context::new(class, classes, init, &mut pool);
             context.initializing_field = Some(field);
-            let Some(value) = context.constant(expr)? else {
+            // Ugyldige initialiserere rapporteres når feltet kompileres.
+            let Some(value) = context.constant(expr).ok().flatten() else {
                 unresolved.push((class, init, field, expr));
                 continue;
             };
