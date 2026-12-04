@@ -409,6 +409,7 @@ pub struct Anonymous {
     pub qualified: bool,
     pub diamond: bool,
     pub generic_parent: std::cell::OnceCell<Type>,
+    pub diamond_outer: Option<Box<Type>>,
     pub super_constructor: std::cell::OnceCell<SuperConstructor>,
     pub enclosing_method: Option<(String, String)>,
     /// Annotasjonene på superklassens bladtype; javac legger dem på `new`-instruksjonen i den
@@ -3329,8 +3330,9 @@ impl<'a> Parser<'a> {
                 type_use.target = TypeTarget::Supertype(if interface { 0 } else { u16::MAX });
             }
         }
-        let generic_parent = match ty {
-            Type::Parameterized(..) | Type::Member(..) => ty.into(),
+        let (generic_parent, diamond_outer) = match ty {
+            Type::Member(outer, _) if diamond && !qualified => (Default::default(), Some(outer)),
+            Type::Parameterized(..) | Type::Member(..) => (ty.into(), None),
             _ => Default::default(),
         };
         // javac validerer supertypens annotasjoner når den anonyme klassen entres.
@@ -3382,6 +3384,7 @@ impl<'a> Parser<'a> {
                 qualified,
                 diamond,
                 generic_parent,
+                diamond_outer,
                 enclosing_method: if enum_constant {
                     None
                 } else {

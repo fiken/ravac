@@ -1003,7 +1003,7 @@ fn invocation(
         result: result_type,
         thrown,
     } = if reference_constructor {
-        solver.constructor_type(owner, Some(method))?
+        solver.constructor_type(owner, Some(method), None)?
     } else {
         solver.method_type(owner, receiver, method)?
     };
@@ -1924,6 +1924,7 @@ fn uncapture(t: &Type, arg: &Expr) -> Type {
 pub(super) fn diamond(
     ctx: &Context<'_, '_>,
     owner: &Class,
+    enclosing: Option<&Type>,
     target: Option<&Type>,
     args: &[Expr],
 ) -> Option<Type> {
@@ -1933,16 +1934,20 @@ pub(super) fn diamond(
         args.as_ptr() as usize
     };
     if args.is_empty() {
-        return diamond_uncached(ctx, owner, target, args);
+        return diamond_uncached(ctx, owner, enclosing, target, args);
     }
-    ctx.memo(site, &format!("diamond {}", owner.name), &[target], || {
-        diamond_uncached(ctx, owner, target, args)
-    })
+    ctx.memo(
+        site,
+        &format!("diamond {}", owner.name),
+        &[enclosing, target],
+        || diamond_uncached(ctx, owner, enclosing, target, args),
+    )
 }
 
 fn diamond_uncached(
     ctx: &Context<'_, '_>,
     owner: &Class,
+    enclosing: Option<&Type>,
     target: Option<&Type>,
     args: &[Expr],
 ) -> Option<Type> {
@@ -1962,7 +1967,7 @@ fn diamond_uncached(
                 mut params,
                 result: class_type,
                 ..
-            } = solver.constructor_type(owner, Some(ctor))?;
+            } = solver.constructor_type(owner, Some(ctor), enclosing)?;
             if variable_arity {
                 let Type::Array(component) = params.pop()? else {
                     return None;
@@ -1988,7 +1993,9 @@ fn diamond_uncached(
                     solver.functional(ctx, arg, param)?;
                 }
             }
-            let values = solver.solve()?;
+            let Some(values) = solver.solve() else {
+                continue;
+            };
             let result = Solver::apply(&class_type, &values);
             if inferred.as_ref().is_some_and(|t| *t != result) {
                 return None;
@@ -2023,9 +2030,21 @@ impl<'e> Solver<'_, '_, 'e> {
     /// Introduces inference variables for the type parameters of `owner` and of
     /// `ctor`, viewed as a generic method returning `owner<P1..Pn>` (JLS 15.9.3),
     /// and returns its parameter types and that class type.
-    fn constructor_type(&mut self, owner: &Class, ctor: Option<&Method>) -> Option<MethodType> {
+    fn constructor_type(
+        &mut self,
+        owner: &Class,
+        ctor: Option<&Method>,
+        enclosing: Option<&Type>,
+    ) -> Option<MethodType> {
         let (class_formals, _) = formals(owner.signature.as_deref()?)?;
-        let class_vars = self.fresh(&class_formals, &Bindings::new())?;
+        let outer_vars = match enclosing {
+            Some(t) => {
+                generics::bindings(self.classes, self.classes.get(&t.class_name()?).ok()?, t)
+                    .ok()?
+            }
+            None => Bindings::new(),
+        };
+        let class_vars = self.fresh(&class_formals, &outer_vars)?;
         let result = Type::Parameterized(
             owner.name.clone(),
             class_formals
@@ -2077,7 +2096,7 @@ impl<'e> Solver<'_, '_, 'e> {
             params,
             result: class_type,
             ..
-        } = self.constructor_type(owner, ctor)?;
+        } = self.constructor_type(owner, ctor, None)?;
         self.lift_arguments(ctx, args, &params)?;
         Some(class_type)
     }
