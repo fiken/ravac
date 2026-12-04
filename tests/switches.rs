@@ -372,6 +372,36 @@ fn switch_arguments_use_the_inferred_parameter_type() {
 }
 
 #[test]
+fn switch_diamond_uses_the_other_arguments_type_constraint() {
+    let src = r#"package demo;
+        import java.util.*;
+        class Main {
+            static <T> T first(List<T> items, Class<T> type, T fallback) {
+                return items.isEmpty() ? fallback : items.get(0);
+            }
+            static char pick(int i) {
+                return first(switch (i) {
+                    case 0 -> new ArrayList<>();
+                    default -> {
+                        var word = "yes";
+                        yield List.of(word);
+                    }
+                }, CharSequence.class, "no").charAt(0);
+            }
+            public static void main(String[] args) { System.out.println("" + pick(0) + pick(1)); }
+        }"#;
+    assert_eq!(compare_program("switch-diamond-target", src), b"ny\n");
+    compare_diagnostics(
+        "switch-diamond-result",
+        &[(
+            "demo/Main.java",
+            &src.replace(".charAt(0)", ".substring(0)"),
+        )],
+        &["-Xlint:unchecked"],
+    );
+}
+
+#[test]
 fn switch_arguments_reject_assignment_only_conversions() {
     compare_diagnostics(
         "switch-argument-narrowing",

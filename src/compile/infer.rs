@@ -1596,6 +1596,16 @@ impl<'e> Solver<'_, '_, 'e> {
         if poly(arg) {
             return self.functional(ctx, arg, f).map(|()| None);
         }
+        if matches!(arg, Expr::Switch(_)) {
+            let target = self.instantiate(f);
+            if proper(&target) {
+                let mut pool = Pool::default();
+                let mut probe = ctx.type_probe(&mut pool);
+                probe.checked_argument(arg, &target).ok()?;
+                self.unchecked |= probe.unchecked_argument;
+                return Some(None);
+            }
+        }
         if let Expr::Call(_, _, _, None, _) = arg
             && !ctx.standalone_call(arg).ok()?
         {
