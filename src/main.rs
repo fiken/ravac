@@ -509,7 +509,7 @@ fn run() -> Result<ExitCode> {
         unit,
         version: module_version.as_deref(),
         source_roots: &source_roots,
-        warned: !graph_warnings.is_empty(),
+        graph_warnings: &graph_warnings,
     });
     let mut option_warnings = lint.warning_count;
     if !lint.quiet {
@@ -531,10 +531,15 @@ fn run() -> Result<ExitCode> {
         return Ok(ExitCode::FAILURE);
     }
     // Varsler fra moduldeklarasjonen stopper ikke kompileringen før resten av den er sjekket.
-    for message in &graph_warnings {
-        eprintln!("{message}");
+    if module
+        .as_ref()
+        .is_some_and(|m| !m.unit.declaration.annotated)
+    {
+        for message in &graph_warnings {
+            eprintln!("{message}");
+        }
+        option_warnings += graph_warnings.len();
     }
-    option_warnings += graph_warnings.len();
     let sources = map_source_files(inputs.len(), |i| {
         let path = &inputs[i];
         let bytes = fs::read(path).map_err(|err| format!("{}: {err}", path.display()))?;
@@ -1069,6 +1074,13 @@ fn compile_sources(
         }
         return Err(errors.join("\n"));
     }
+    let annotations = module
+        .filter(|m| m.unit.declaration.annotated || m.unit.declaration.has_imports)
+        .map(|m| {
+            m.unit
+                .annotations(&lookup, release, &names, draw_diagnostics)
+        })
+        .transpose()?;
     drop(flags);
     drop(declarations);
     if binary.discovering() {
@@ -1139,10 +1151,15 @@ fn compile_sources(
         name_errors.sort_by_key(|(file, offset, _)| (*file, *offset));
         diagnostics.append(&mut name_errors);
     }
+    let module_constants = module.is_some_and(|m| m.unit.declaration.annotated);
+    if module_constants {
+        compile::resolve_constants(&units, &classes)?;
+    }
     let module = module
         .map(|module| {
             let own = units.iter().map(|c| c.name.as_str()).collect();
             module.check(
+                annotations,
                 &classes,
                 own,
                 dest,
@@ -1224,7 +1241,9 @@ fn compile_sources(
             if !missing_types {
                 recoverable |= binary.stop.attributes_after_error();
             }
-            compile::resolve_constants(&units, &classes)?;
+            if !module_constants {
+                compile::resolve_constants(&units, &classes)?;
+            }
             let before = diagnostics.len();
             annotation::attribute(
                 &source_checks,
@@ -1288,7 +1307,9 @@ fn compile_sources(
     }
     diagnostics.append(&mut import_errors);
     if !annotations_checked {
-        compile::resolve_constants(&units, &classes)?;
+        if !module_constants {
+            compile::resolve_constants(&units, &classes)?;
+        }
         let before = diagnostics.len();
         for body in [false, true] {
             annotation::attribute(
@@ -1744,7 +1765,7 @@ fn compile_sources(
             return Ok(ExitCode::FAILURE);
         }
         if let Some(module) = module {
-            output::write_classes(&[module.class_file(binary, dest)?])?;
+            output::write_classes(&[module.class_file(binary, &classes, dest)?])?;
         }
         return Ok(ExitCode::SUCCESS);
     }
@@ -1847,7 +1868,7 @@ fn compile_sources(
         }
     }
     if let Some(module) = module {
-        files.push(module.class_file(binary, dest)?);
+        files.push(module.class_file(binary, &classes, dest)?);
     }
     output::write_classes(&files)?;
     Ok(ExitCode::SUCCESS)

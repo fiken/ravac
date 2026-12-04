@@ -1,7 +1,7 @@
 //! Encodes `module-info.class` (JVMS 4.7.25).
 
 use super::{Constant, Pool, attribute, count, u2};
-use crate::classpath::SystemModules;
+use crate::classpath::{Classes, SystemModules};
 use crate::module::Services;
 use crate::syntax::Result;
 use crate::syntax::module::{ModuleDeclaration, PackageDirective};
@@ -18,6 +18,7 @@ pub(crate) struct ModuleOutput<'a> {
     pub source_file: Option<&'a str>,
     /// `--module-version`.
     pub version: Option<&'a str>,
+    pub annotations: Option<&'a crate::syntax::Class>,
 }
 
 impl Pool {
@@ -49,6 +50,7 @@ pub(crate) fn encode_module(
     module: &ModuleDeclaration,
     services: &Services,
     modules: &SystemModules,
+    classes: &Classes<'_>,
     output: ModuleOutput<'_>,
 ) -> Result<Vec<u8>> {
     let mut pool = Pool::default();
@@ -63,6 +65,17 @@ pub(crate) fn encode_module(
             file.to_be_bytes().to_vec(),
         )?;
         attribute_count += 1;
+    }
+    if let Some(host) = output.annotations {
+        let (n, data) = super::annotations::encode(
+            &host.annotations,
+            super::annotations::Site::Module,
+            &mut pool,
+            super::annotations::AnnotationScope::new(host, crate::syntax::STATIC),
+            classes,
+        )?;
+        attribute_count += n;
+        attributes.extend(data);
     }
     let mut data = vec![];
     u2(&mut data, pool.module(&module.name));
@@ -114,18 +127,14 @@ pub(crate) fn encode_module(
         }
     }
     attribute(&mut attributes, pool.utf("Module"), data)?;
-    if !services.nested.is_empty() {
-        let mut entries = vec![];
-        count(&mut entries, services.nested.len())?;
-        for nested in &services.nested {
-            u2(&mut entries, pool.class(&nested.name));
-            u2(&mut entries, pool.class(&nested.outer));
-            u2(&mut entries, pool.utf(&nested.simple));
-            u2(&mut entries, nested.flags);
-        }
-        attribute(&mut attributes, pool.utf("InnerClasses"), entries)?;
-        attribute_count += 1;
+    let mut referenced = vec![];
+    pool.referenced_classes(0..pool.items.len(), false, &mut referenced);
+    let mut seen = std::collections::HashSet::new();
+    let mut nested = vec![];
+    for name in referenced {
+        super::enter_inner(&name, classes, &mut seen, &mut nested);
     }
+    attribute_count += super::write_inner_classes(&mut attributes, &mut pool, nested)?;
 
     let mut result = vec![0xca, 0xfe, 0xba, 0xbe, 0, 0, 0, output.target + 44];
     pool.write(&mut result)?;

@@ -1115,6 +1115,40 @@ fn list_nested<'c>(class: &Class, classes: &'c Classes<'_>, out: &mut Vec<&'c Cl
     }
 }
 
+fn write_inner_classes(
+    inner_classes: &mut Vec<u8>,
+    pool: &mut Pool,
+    nested: Vec<&Class>,
+) -> Result<u16> {
+    if nested.is_empty() {
+        return Ok(0);
+    }
+    let mut entries = vec![];
+    count(&mut entries, nested.len())?;
+    for inner in nested {
+        u2(&mut entries, pool.class(&inner.name));
+        let flags = if inner.source.is_some() {
+            inner.classfile_flags()
+        } else {
+            inner.flags & INNER_CLASS_FLAGS
+        };
+        if let Some(simple) = &inner.member_name {
+            u2(&mut entries, pool.class(inner.enclosing.as_ref().unwrap()));
+            u2(&mut entries, pool.utf(simple));
+            u2(&mut entries, flags);
+        } else if let Some(local) = &inner.local {
+            u2(&mut entries, 0);
+            u2(&mut entries, pool.utf(&local.name));
+            u2(&mut entries, flags);
+        } else {
+            entries.extend([0; 4]);
+            u2(&mut entries, inner.flags);
+        }
+    }
+    attribute(inner_classes, pool.utf("InnerClasses"), entries)?;
+    Ok(1)
+}
+
 fn enter_inner<'c>(
     name: &str,
     classes: &'c Classes<'_>,
@@ -1722,32 +1756,7 @@ pub fn encode(
     }
     let mut inner_classes = vec![];
     let nested = inner_class_list(class, pool, classes, header_end)?;
-    if !nested.is_empty() {
-        let mut entries = vec![];
-        count(&mut entries, nested.len())?;
-        for inner in nested {
-            u2(&mut entries, pool.class(&inner.name));
-            let flags = if inner.source.is_some() {
-                inner.classfile_flags()
-            } else {
-                inner.flags & INNER_CLASS_FLAGS
-            };
-            if let Some(simple) = &inner.member_name {
-                u2(&mut entries, pool.class(inner.enclosing.as_ref().unwrap()));
-                u2(&mut entries, pool.utf(simple));
-                u2(&mut entries, flags);
-            } else if let Some(local) = &inner.local {
-                u2(&mut entries, 0);
-                u2(&mut entries, pool.utf(&local.name));
-                u2(&mut entries, flags);
-            } else {
-                entries.extend([0; 4]);
-                u2(&mut entries, inner.flags);
-            }
-        }
-        attribute(&mut inner_classes, pool.utf("InnerClasses"), entries)?;
-        n += 1;
-    }
+    n += write_inner_classes(&mut inner_classes, pool, nested)?;
     let data = [
         class_signature,
         source_file,

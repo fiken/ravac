@@ -32,6 +32,7 @@ impl<'a> AnnotationScope<'a> {
 #[derive(Clone, Copy)]
 pub(super) enum Site<'a> {
     Class,
+    Module,
     Instruction(u16),
     Catch(u16),
     Local(Option<&'a Type>, [u16; 3], LocalTarget),
@@ -85,7 +86,7 @@ fn type_location(position: &TypeUse, site: Site<'_>) -> Result<Vec<u8>> {
             Site::Field(_) | Site::Component(_) => vec![0x13],
             Site::Method(_) => vec![0x14],
             Site::Parameter(i, ..) => vec![0x16, i],
-            Site::Instruction(_) | Site::Class => {
+            Site::Instruction(_) | Site::Class | Site::Module => {
                 return Err("missing supertype annotation index".into());
             }
         },
@@ -251,7 +252,7 @@ fn collect(
             Site::Instruction(_) | Site::Catch(_) => {
                 return Err("missing type annotation target".into());
             }
-            Site::Class => {
+            Site::Class | Site::Module => {
                 group.declarations.push(bytes);
                 continue;
             }
@@ -465,10 +466,12 @@ pub(super) fn encode(
     }
     let mut result = vec![];
     let mut n = 0;
-    for (visibility, g) in ["RuntimeInvisible", "RuntimeVisible"]
-        .into_iter()
-        .zip(groups)
-    {
+    let [invisible, visible] = groups;
+    let mut groups = [("RuntimeInvisible", invisible), ("RuntimeVisible", visible)];
+    if matches!(site, Site::Module) {
+        groups.reverse();
+    }
+    for (visibility, g) in groups {
         for (entries, suffix) in [
             (g.declarations, "Annotations"),
             (g.types, "TypeAnnotations"),
