@@ -63,7 +63,11 @@ Adapteren sender jtregs kildefiler, søkestier og kompilatorflagg til ravac. Den
 
 Resultatmappen inneholder `report/html/report.html`, `report/text/summary.txt`, en `.jtr` per test i `work/`, adapterens kallogg `calls.jsonl` og `summary.json`. Feltet `with_ravac_call` teller tester med minst ett registrert ravac-kall per utfall. Jtreg returnerer en feilkode når testsuiten har avvik. Bruk `--run-ignored` for å kjøre tester merket `@ignore`.
 
-Med ravac `5509b8e` bestod 2 899 av 3 756 tester fra OpenJDK 21 GA, 5 flere enn sist. Alle tidligere beståtte tester bestod igjen. 736 fikk `Failed` og 121 fikk `Error`. Av 3 731 tester med registrert ravac-kall bestod 2 883. Ni tester merket `@ignore` inngår i `Error`. Kjørt separat bestod én og åtte feilet. [Maskinlesbart resultat](openjdk-21-javac.json)
+Med ravac `1bdc2ce` bestod 2 917 av 3 756 tester fra OpenJDK 21 GA, 18 flere enn sist. Alle tidligere beståtte tester bestod igjen. 718 fikk `Failed` og 121 fikk `Error`. Av 3 732 tester med registrert ravac-kall bestod 2 902. Ni tester merket `@ignore` inngår i `Error`. Kjørt separat bestod én og åtte feilet. [Maskinlesbart resultat](openjdk-21-javac.json)
+
+Ravac rapporterer ugyldige ressurslister og navnekollisjoner i ressursdeklarasjoner, lokale variabler, `catch` og lambdaer. Når et kall arver flere abstrakte metodedeklarasjoner, sjekker ravac hvilke unntak alle de aktuelle deklarasjonene tillater. Dette gjelder også implisitte `close()`-kall. 17 varianter av ressurssyntaks og 36 kontroller av unntaksgrenser ga samme avslutningskode og diagnostikk som javac 21. Unntaksgrensene ble kontrollert med både kildekode og ferdigkompilerte grensesnitt.
+
+Med ravac `5509b8e` bestod 2 899 av 3 756 tester fra OpenJDK 21 GA, 5 flere enn sist. Alle tidligere beståtte tester bestod igjen. 736 fikk `Failed` og 121 fikk `Error`. Av 3 731 tester med registrert ravac-kall bestod 2 883. Ni tester merket `@ignore` inngår i `Error`. Kjørt separat bestod én og åtte feilet.
 
 Ravac kan pakke ut verdier fra typeparametre med en innpakningsklasse som øvre grense, blant annet i løkker, aritmetikk og metodekall. Referanselikhet følger reglene for lovlige typekonverteringer. `BoxedForeach` og `T6240565` ga samme utskrift som javac med full JVM-verifisering.
 
