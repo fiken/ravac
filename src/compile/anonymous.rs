@@ -10,6 +10,14 @@ pub(super) struct ScopedField<'a> {
 }
 
 impl Anonymous {
+    pub(super) fn attributed_parent(&self) -> Option<Type> {
+        self.probed_parent
+            .borrow()
+            .as_ref()
+            .or_else(|| self.generic_parent.get())
+            .cloned()
+    }
+
     fn binding(&self, name: &str) -> Option<&Capture> {
         self.bindings.get()?.iter().find(|c| c.local == name)
     }
@@ -248,40 +256,45 @@ impl<'a> Context<'a, '_> {
             else {
                 return Ok(Type::Object(binary.into()));
             };
-            let super_init = anon.super_constructor.get_or_init(|| SuperConstructor {
-                qualifier: qualifier.map(|(_, t)| t.clone()),
-                bridge: protected::constructor_bridge(
-                    class,
-                    parent,
-                    method,
-                    self.classes.target_level,
-                ),
-                descriptor: parent.binary_descriptor(method),
-                params: (**method)
-                    .params
-                    .iter()
-                    .zip(if qualifier.is_some() {
-                        method.params.iter().map(Type::erased).collect()
-                    } else {
-                        method.declared_params()
-                    })
-                    .enumerate()
-                    .map(|(i, ((name, _), ty))| {
-                        let name = if name.is_empty() {
-                            format!("arg{i}")
+            if !self.probing_types {
+                let super_init = anon.super_constructor.get_or_init(|| SuperConstructor {
+                    qualifier: qualifier.map(|(_, t)| t.clone()),
+                    bridge: protected::constructor_bridge(
+                        class,
+                        parent,
+                        method,
+                        self.classes.target_level,
+                    ),
+                    descriptor: parent.binary_descriptor(method),
+                    params: (**method)
+                        .params
+                        .iter()
+                        .zip(if qualifier.is_some() {
+                            method.params.iter().map(Type::erased).collect()
                         } else {
-                            name.clone()
-                        };
-                        (name, ty)
-                    })
-                    .collect(),
-                final_params: method.final_params.clone(),
-                varargs: method.flags & VARARGS != 0,
-                outer: parent.outer_instance().map(str::to_owned),
-                captures: parent.local_captures().map(|c| c.local.clone()).collect(),
-                exceptions: method.throws().into_owned(),
-                thrown: generics::declared_throws(self.classes, parent, receiver, method),
-            });
+                            method.declared_params()
+                        })
+                        .enumerate()
+                        .map(|(i, ((name, _), ty))| {
+                            let name = if name.is_empty() {
+                                format!("arg{i}")
+                            } else {
+                                name.clone()
+                            };
+                            (name, ty)
+                        })
+                        .collect(),
+                    final_params: method.final_params.clone(),
+                    varargs: method.flags & VARARGS != 0,
+                    outer: parent.outer_instance().map(str::to_owned),
+                    captures: parent.local_captures().map(|c| c.local.clone()).collect(),
+                    exceptions: method.throws().into_owned(),
+                    thrown: generics::declared_throws(self.classes, parent, receiver, method),
+                });
+                if super_init.descriptor != parent.binary_descriptor(method) {
+                    return Err("inconsistent superclass constructor for anonymous class".into());
+                }
+            }
             if self.pool.emitting {
                 // Den syntetiserte konstruktøren kaller superkonstruktøren fra klassekroppen.
                 crate::lint::deprecation::method(
@@ -291,9 +304,6 @@ impl<'a> Context<'a, '_> {
                     method,
                     class.hierarchy_sites.as_ref().map(|s| s.declaration),
                 );
-            }
-            if super_init.descriptor != parent.binary_descriptor(method) {
-                return Err("inconsistent superclass constructor for anonymous class".into());
             }
             if anon.diamond && !matches!(inferred, Some(Type::Parameterized(..))) {
                 inferred =
@@ -406,7 +416,9 @@ impl<'a> Context<'a, '_> {
             if let Some(outer) = outer {
                 inferred = Type::Member(outer.clone(), Box::new(inferred));
             }
-            if anon.generic_parent.get_or_init(|| inferred.clone()) != &inferred {
+            if self.probing_types {
+                self.anonymous_parents.bind(anon, inferred);
+            } else if anon.generic_parent.get_or_init(|| inferred.clone()) != &inferred {
                 return Err("inconsistent target types for anonymous class".into());
             }
         }

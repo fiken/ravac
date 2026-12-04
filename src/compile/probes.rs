@@ -6,6 +6,24 @@ use std::{
 
 pub(super) type Shared = OnceCell<Rc<RefCell<LambdaProbes>>>;
 
+#[derive(Default)]
+pub(super) struct AnonymousParents<'a>(Vec<(&'a Anonymous, Option<Type>)>);
+
+impl<'a> AnonymousParents<'a> {
+    pub(super) fn bind(&mut self, class: &'a Anonymous, parent: Type) {
+        self.0
+            .push((class, class.probed_parent.replace(Some(parent))));
+    }
+}
+
+impl Drop for AnonymousParents<'_> {
+    fn drop(&mut self) {
+        for (class, previous) in self.0.drain(..).rev() {
+            class.probed_parent.replace(previous);
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum ReturnMode {
     All,

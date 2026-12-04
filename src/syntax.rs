@@ -409,6 +409,7 @@ pub struct Anonymous {
     pub qualified: bool,
     pub diamond: bool,
     pub generic_parent: std::cell::OnceCell<Type>,
+    pub(crate) probed_parent: std::cell::RefCell<Option<Type>>,
     pub diamond_outer: Option<Box<Type>>,
     pub super_constructor: std::cell::OnceCell<SuperConstructor>,
     pub enclosing_method: Option<(String, String)>,
@@ -3384,6 +3385,7 @@ impl<'a> Parser<'a> {
                 qualified,
                 diamond,
                 generic_parent,
+                probed_parent: Default::default(),
                 diamond_outer,
                 enclosing_method: if enum_constant {
                     None

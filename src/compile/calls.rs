@@ -1503,7 +1503,7 @@ impl<'a> Context<'a, '_> {
                     .anonymous
                     .as_ref()
                     .filter(|a| a.diamond)
-                    .and_then(|a| a.generic_parent.get().cloned())
+                    .and_then(|a| a.attributed_parent())
                     .unwrap_or(ty)
             } else if matches!(
                 arg,
