@@ -256,6 +256,7 @@ tools/javac/DefiniteAssignment/T8204610.java
 tools/javac/DefiniteAssignment/ThrowBeforeTryFinally.java
 tools/javac/DefiniteAssignment/UncaughtException.java
 tools/javac/DepParam.java
+tools/javac/Diagnostics/6722234/T6722234c.java
 tools/javac/Diagnostics/6769027/T6769027.java
 tools/javac/Diagnostics/6864382/T6864382.java
 tools/javac/Diagnostics/7010608/Test.java
@@ -338,6 +339,7 @@ tools/javac/JsrRet.java
 tools/javac/LabelHiding_1.java
 tools/javac/LabeledDeclaration.java
 tools/javac/LocalClasses_1.java
+tools/javac/LocalClasses_2.java
 tools/javac/LocalInterface.java
 tools/javac/LocalRecord.java
 tools/javac/ManyMembers2.java
@@ -584,6 +586,7 @@ tools/javac/T8003967/DetectMutableStaticFields.java
 tools/javac/T8004969.java
 tools/javac/T8010659/CompilerCrashWhenMixingBinariesAndSourcesTest.java
 tools/javac/T8010737/ParameterNamesAreNotCopiedToAnonymousInitTest.java
+tools/javac/T8011181/EmptyUTF8ForInnerClassNameTest.java
 tools/javac/T8013394/CompileErrorWithIteratorTest.java
 tools/javac/T8016099/UncheckedWarningRegressionTest.java
 tools/javac/T8019486/WrongLNTForLambdaTest.java
@@ -1146,6 +1149,7 @@ tools/javac/api/TestContainTypes.java
 tools/javac/api/TestContextLoggingOutput.java
 tools/javac/api/TestDocComments.java
 tools/javac/api/TestEvalExpression.java
+tools/javac/api/TestGetElement.java
 tools/javac/api/TestGetElementReference.java
 tools/javac/api/TestGetScope.java
 tools/javac/api/TestGetScopeBinaryNames.java
@@ -1829,6 +1833,7 @@ tools/javac/generics/diamond/pos/Pos05.java
 tools/javac/generics/diamond/pos/Pos06.java
 tools/javac/generics/diamond/pos/Pos07.java
 tools/javac/generics/diamond/pos/Pos08.java
+tools/javac/generics/diamond/protectedConstructor/ProtectedConstructorTest.java
 tools/javac/generics/forwardSeparateBound/ForwardSeparateBound2.java
 tools/javac/generics/genericAbstract/A.java
 tools/javac/generics/inference/4941882/T4941882.java
@@ -2044,6 +2049,7 @@ tools/javac/generics/wildcards/AssignmentSameType.java
 tools/javac/generics/wildcards/BoundBug.java
 tools/javac/generics/wildcards/ContraArg.java
 tools/javac/generics/wildcards/RefQueueBug.java
+tools/javac/generics/wildcards/SubtypeCaptureLeak.java
 tools/javac/generics/wildcards/T5097548.java
 tools/javac/generics/wildcards/T5097548b.java
 tools/javac/generics/wildcards/T6732484.java
@@ -2482,6 +2488,7 @@ tools/javac/lambda/funcInterfaces/LambdaTest1.java
 tools/javac/lambda/funcInterfaces/LambdaTest1_neg1.java
 tools/javac/lambda/funcInterfaces/LambdaTest1_neg3.java
 tools/javac/lambda/funcInterfaces/LambdaTest2_SAM1.java
+tools/javac/lambda/funcInterfaces/LambdaTest2_SAM2.java
 tools/javac/lambda/funcInterfaces/LambdaTest2_SAM3.java
 tools/javac/lambda/funcInterfaces/LambdaTest2_neg1.java
 tools/javac/lambda/funcInterfaces/NonSAM1.java
