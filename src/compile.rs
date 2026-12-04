@@ -5,7 +5,7 @@ mod local_classes;
 use crate::diagnostics::{CaptureKind, CaptureSites};
 mod calls;
 mod clashes;
-pub(crate) use clashes::{bound_conflict, duplicate as duplicate_method};
+pub(crate) use clashes::{bound_conflict, duplicate as duplicate_method, overloads};
 mod conversions;
 pub(crate) use conversions::{unboxed, wrapper};
 mod enums;
