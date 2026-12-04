@@ -1381,7 +1381,7 @@ pub enum Expr {
     Matches(Box<Expr>, Pattern, TypeTestSite),
     Increment(Box<Expr>, bool, bool, usize),
     Compound(Box<Expr>, BinaryOp, Box<Expr>, OperatorSite),
-    Assign(Box<Expr>, Box<LocatedExpr>),
+    Assign(Box<Expr>, Box<LocatedExpr>, usize),
     And(Box<Expr>, Box<Expr>, OperatorSite),
     Or(Box<Expr>, Box<Expr>, OperatorSite),
     Compare(Box<Expr>, Compare, Box<Expr>, OperatorSite),
@@ -1545,7 +1545,7 @@ impl Expr {
             | Self::InstanceOf(value, ..)
             | Self::Matches(value, Pattern::Bind(..), _) => value.branches(),
             Self::NewArray(_, lengths, _) => lengths.iter().any(|n| n.expr.branches()),
-            Self::Assign(lhs, rhs) => lhs.branches() || rhs.expr.branches(),
+            Self::Assign(lhs, rhs, _) => lhs.branches() || rhs.expr.branches(),
             Self::Binary(lhs, _, rhs, ..)
             | Self::Compound(lhs, _, rhs, _)
             | Self::Index(lhs, rhs) => lhs.branches() || rhs.branches(),
@@ -5354,7 +5354,7 @@ impl<'a> Parser<'a> {
             ));
         }
         Ok(match expr {
-            Expr::Assign(lhs, rhs) => Stmt::Assign(*lhs, *rhs),
+            Expr::Assign(lhs, rhs, _) => Stmt::Assign(*lhs, *rhs),
             Expr::SuperConstructor(base, args) => Stmt::Super(Some(*base), args),
             other => Stmt::Eval(other),
         })
@@ -6309,7 +6309,7 @@ impl<'a> Parser<'a> {
             {
                 *written = true;
             }
-            expr = Expr::Assign(Box::new(expr), Box::new(self.located_expr()?));
+            expr = Expr::Assign(Box::new(expr), Box::new(self.located_expr()?), *offset);
         }
         Ok(expr)
     }

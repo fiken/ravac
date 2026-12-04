@@ -83,13 +83,18 @@ pub(super) struct Candidate<'a> {
     pub(super) target_error: Option<String>,
 }
 
+pub(super) struct ArgumentCode {
+    code: Code,
+    erased_read: Option<Box<erasure::ErasedRead>>,
+}
+
 pub(super) struct SelectedCall<'m, 'a> {
     pub(super) method: &'m Candidate<'a>,
     /// Return type and thrown types after an unchecked argument conversion: javac erases the
     /// types instantiated without the target type.
     pub(super) unchecked: Option<(Type, Option<Vec<Type>>)>,
     actual: Vec<Type>,
-    code: Vec<Code>,
+    code: Vec<ArgumentCode>,
     pub(super) errors: ArgumentErrors,
     pub(super) expand: bool,
 }
@@ -1232,7 +1237,7 @@ impl<'a> Context<'a, '_> {
         args: &[Expr],
         context: CallContext,
         offset: Option<usize>,
-    ) -> Result<(Vec<Type>, Vec<Code>, ArgumentErrors)> {
+    ) -> Result<(Vec<Type>, Vec<ArgumentCode>, ArgumentErrors)> {
         let mut errors = ArgumentErrors::default();
         let mut actual = vec![];
         let mut code = vec![];
@@ -1337,7 +1342,10 @@ impl<'a> Context<'a, '_> {
                     self.code.op(0x01, 1);
                     errors.record(arg, targets[0], first_error, self.diagnostic_count());
                     actual.push(targets[0].clone());
-                    code.push(std::mem::take(&mut self.code));
+                    code.push(ArgumentCode {
+                        code: std::mem::take(&mut self.code),
+                        erased_read: self.take_erased_read(arg),
+                    });
                     continue;
                 }
                 // En ueksakt referanse avgjør ikke anvendelighet (JLS 15.12.2.2), og gjør ingen
@@ -1676,7 +1684,10 @@ impl<'a> Context<'a, '_> {
                     ty
                 },
             );
-            code.push(std::mem::take(&mut self.code));
+            code.push(ArgumentCode {
+                code: std::mem::take(&mut self.code),
+                erased_read: self.take_erased_read(arg),
+            });
         }
         Ok((actual, code, errors))
     }
@@ -1838,7 +1849,10 @@ impl<'a> Context<'a, '_> {
                 if erroneous {
                     let outer = std::mem::take(&mut self.code);
                     self.code.default_value(param);
-                    code[i] = std::mem::replace(&mut self.code, outer);
+                    code[i] = ArgumentCode {
+                        code: std::mem::replace(&mut self.code, outer),
+                        erased_read: None,
+                    };
                     actual[i] = param.clone();
                 }
             }
@@ -1971,14 +1985,17 @@ impl<'a> Context<'a, '_> {
         &mut self,
         method: &Candidate<'_>,
         actual: &[Type],
-        code: Vec<Code>,
+        code: Vec<ArgumentCode>,
         expand: bool,
     ) -> Result<()> {
         let fixed = method.params.len() - usize::from(expand);
         let mut args = code.into_iter().zip(actual);
         for param in &method.params[..fixed] {
-            let (code, ty) = args.next().unwrap();
-            self.code.append_expression(code)?;
+            let (arg, ty) = args.next().unwrap();
+            self.code.append_expression(arg.code)?;
+            if let Some(read) = arg.erased_read {
+                self.coerce_read(&read, param)?;
+            }
             self.convert(ty, param)?;
         }
         if !expand {
@@ -1990,10 +2007,13 @@ impl<'a> Context<'a, '_> {
         self.code.integer(args.len() as i32, self.pool);
         self.code
             .new_array(&method.params[fixed].descriptor(), self.pool)?;
-        for (i, (code, ty)) in args.enumerate() {
+        for (i, (arg, ty)) in args.enumerate() {
             self.code.op(0x59, 1);
             self.code.integer(i as i32, self.pool);
-            self.code.append_expression(code)?;
+            self.code.append_expression(arg.code)?;
+            if let Some(read) = arg.erased_read {
+                self.coerce_read(&read, element)?;
+            }
             self.convert(ty, element)?;
             self.code.array_store(element);
         }

@@ -259,3 +259,81 @@ class Calls {
         &[],
     );
 }
+
+const GENERIC_LIBRARY: &str = r#"package p;
+public class Api {
+    private static class Hidden extends Visible {}
+    public static class Visible {}
+    public static class Box<T> { public T value; public T get() { return value; } }
+    public Hidden hidden = new Hidden();
+    public Box<Hidden> box = new Box<>();
+    public Api() { box.value = hidden; }
+    public void consume(Hidden value) {}
+    public void pair(Hidden value, int i) {}
+    public Hidden identity() { return box.get(); }
+}"#;
+
+#[test]
+fn implicit_casts_check_access_to_the_erased_target() {
+    let sources = [
+        ("p/Api.java", GENERIC_LIBRARY),
+        (
+            "Use.java",
+            r#"import p.Api;
+class Use {
+    void read(Api api, boolean flag) {
+        api.hidden = api.box.get();
+        api.hidden = api.box.value;
+        var inferred = api.box.get();
+        api.consume(api.box.value);
+        api.hidden = flag ? api.box.get() : null;
+        api.hidden = (api.box.value = api.box.value);
+        api.pair(api.box.get(), flag ? 1 : 0);
+        synchronized (api.box.value) {}
+    }
+}"#,
+        ),
+    ];
+    for (name, flags) in [
+        ("erased_access", &[][..]),
+        ("erased_access_scheduled", &["-XDcompilePolicy=byfile"][..]),
+    ] {
+        let diagnostics = compare_diagnostics(name, &sources, flags);
+        assert_eq!(diagnostics.matches("compiler.err.report.access").count(), 8);
+    }
+    let diagnostics = compare_diagnostics(
+        "erased_access_flow",
+        &sources,
+        &["-XDshould-stop.ifNoError=FLOW"],
+    );
+    assert!(diagnostics.is_empty());
+}
+
+#[test]
+fn generic_reads_can_flow_to_accessible_supertypes() {
+    common::compare_class_files(
+        "erased_read_values",
+        &[
+            ("p/Api.java", GENERIC_LIBRARY),
+            (
+                "demo/Main.java",
+                r#"package demo;
+import p.Api;
+public class Main {
+    static Object pass(Object v) { return v; }
+    static Api.Visible explicit(Api a) { return (Api.Visible) a.box.value; }
+    static Api.Visible assign(Api a) { return (a.box.value = a.box.value); }
+    public static void main(String[] args) {
+        Api api = new Api();
+        Api.Visible visible = api.box.value;
+        api.box.value = api.box.get();
+        Object value = pass(api.box.get());
+        api.box.get();
+        System.out.println(visible == value && value == api.identity() && visible == explicit(api) && visible == assign(api));
+    }
+}"#,
+            ),
+        ],
+        &[],
+    );
+}

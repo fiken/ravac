@@ -1455,6 +1455,7 @@ fn compile_sources(
     let mut flow_errors = vec![];
     let mut capture_errors = vec![];
     let mut scheduled_flow = vec![];
+    let mut erasure_errors = vec![];
     let mut class_start = diagnostics.len();
     let mut sort_class_diagnostics = false;
     let mut compiled = vec![];
@@ -1513,6 +1514,15 @@ fn compile_sources(
         warnings[file]
             .events
             .append(&mut classes.warnings.borrow_mut());
+        let erasure = classes.erasure_errors.take();
+        if !erasure.is_empty() {
+            let host = &classes.nest_host(class)?.name;
+            erasure_errors.extend(
+                erasure
+                    .into_iter()
+                    .map(|(pos, msg)| (host, located(file, pos, msg))),
+            );
+        }
         for (offset, message) in classes.plain_flow.take() {
             let entry = located(file, offset, message);
             if reported.insert((file, entry.2.clone())) {
@@ -1680,6 +1690,22 @@ fn compile_sources(
     for (name, output) in classes.local_outputs.take() {
         compiled.push((classes.get(&name)?, output));
     }
+    if schedule.is_none()
+        && binary.stop.allows(
+            Phase::TransTypes,
+            !diagnostics.is_empty() || !errors.is_empty(),
+        )
+    {
+        let first_host = erasure_errors.first().map(|&(host, _)| host);
+        diagnostics.extend(
+            erasure_errors
+                .drain(..)
+                .filter(|&(host, _)| {
+                    Some(host) == first_host || binary.stop.allows(Phase::TransTypes, true)
+                })
+                .map(|(_, error)| error),
+        );
+    }
     if let Some(mut schedule) = schedule {
         lint.preview.flush_warnings();
         schedule.entered(
@@ -1687,11 +1713,17 @@ fn compile_sources(
                 .drain(..before_attr.min(diagnostics.len()))
                 .collect(),
         );
-        schedule.messages(diagnostics, &warnings, false, true);
-        schedule.messages(scheduled_flow, &warnings, true, true);
+        schedule.messages(
+            erasure_errors.into_iter().map(|(_, error)| error).collect(),
+            &warnings,
+            Phase::TransTypes,
+            true,
+        );
+        schedule.messages(diagnostics, &warnings, Phase::Attr, true);
+        schedule.messages(scheduled_flow, &warnings, Phase::Flow, true);
         lint.warning_count -= report.warnings.len() + report.flow_warnings.len();
-        schedule.messages(report.warnings, &warnings, false, false);
-        schedule.messages(report.flow_warnings, &warnings, true, false);
+        schedule.messages(report.warnings, &warnings, Phase::Attr, false);
+        schedule.messages(report.flow_warnings, &warnings, Phase::Flow, false);
         if let Some(report) = module_report {
             report.print(lint);
         }

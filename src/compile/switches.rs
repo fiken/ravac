@@ -1097,7 +1097,7 @@ impl Context<'_, '_> {
             _ => None,
         };
         let failed = self.failed_value_site;
-        let mut ty = self.expr(&switch.selector)?;
+        let mut ty = self.materialized_expr(&switch.selector)?;
         let erroneous = ty == Type::Null && self.failed_value_site != failed;
         // En uløst selektortype er meldt; som javacs feiltype dekker switchen alt.
         let unresolved = !self.resolved_type(&ty)?;

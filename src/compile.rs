@@ -7,6 +7,7 @@ mod calls;
 mod clashes;
 pub(crate) use clashes::{bound_conflict, check_duplicate_methods, overloads};
 mod conversions;
+mod erasure;
 pub(crate) use conversions::{unboxed, wrapper};
 mod enums;
 mod exceptions;
@@ -1080,6 +1081,7 @@ struct Context<'a, 'p> {
     /// The next call is cast to its own type rather than to its target, as javac
     /// does for yielded values and arguments.
     own_result: bool,
+    erased_read: Option<Box<erasure::ErasedRead>>,
     resources: Vec<resources::Cleanup>,
     resource_uses: HashMap<String, std::rc::Rc<std::cell::Cell<bool>>>,
     loops: Vec<JumpTarget>,
@@ -1159,6 +1161,7 @@ impl<'a, 'p> Context<'a, 'p> {
             before_super: false,
             failed_value_site: None,
             own_result: false,
+            erased_read: None,
             resources: vec![],
             resource_uses: HashMap::new(),
             loops: vec![],
@@ -1890,14 +1893,25 @@ impl<'a, 'p> Context<'a, 'p> {
     }
     fn checked_expr(&mut self, expr: &Expr, ty: &Type) -> Result<()> {
         let actual = self.target_expr(expr, ty)?;
+        self.coerce_erased_read(expr, ty)?;
         self.convert(&actual, ty)
     }
     fn checked_assignment(&mut self, expr: &Expr, ty: &Type) -> Result<()> {
         let actual = self.target_expr(expr, ty)?;
+        self.coerce_erased_read(expr, ty)?;
         self.convert_assignment(&actual, ty, expr)
     }
     fn located_assignment(&mut self, value: &LocatedExpr, ty: &Type) -> Result<()> {
+        self.field_assignment_value(value, ty, ty)
+    }
+    fn field_assignment_value(
+        &mut self,
+        value: &LocatedExpr,
+        ty: &Type,
+        erased_target: &Type,
+    ) -> Result<()> {
         let actual = self.target_expr(&value.expr, ty)?;
+        self.coerce_erased_read(&value.expr, erased_target)?;
         let actual = generics::capture_conversion(self.classes, actual, &value.expr);
         self.convert_assignment_at(&actual, ty, &value.expr, value.offset)
     }
@@ -2069,6 +2083,7 @@ impl<'a, 'p> Context<'a, 'p> {
         let before = otherwise.taken;
         self.source_line(offsets.map(|o| o[if reverse { 2 } else { 1 }]));
         let left = self.scoped(scope, |s| s.conditional_arm(yes, context))?;
+        let left_erased = self.take_erased_read(yes);
         if left == Type::Void {
             return Err("conditional arm has no value".into());
         }
@@ -2084,19 +2099,25 @@ impl<'a, 'p> Context<'a, 'p> {
             self.conditional_binding_clashes(condition, yes, no, offsets[3])?;
         }
         let ty = self.conditional_type(&left, yes, &right, no, context)?;
+        self.coerce_erased_read(no, &ty)?;
         self.convert_assignment(&right, &ty, no)?;
         self.finals.merge(yes_state);
         self.code.store(slot, &ty)?;
         let name = format!("<conditional:{slot}>");
-        if left != ty
-            && (left.reference() != ty.reference()
-                || left.numeric_kind() != ty.numeric_kind()
-                || !assignable(self.classes, &left, &ty)?)
+        if left_erased.is_some()
+            || left != ty
+                && (left.reference() != ty.reference()
+                    || left.numeric_kind() != ty.numeric_kind()
+                    || !assignable(self.classes, &left, &ty)?)
         {
             let done = self.code.jump(0xa7, 0);
-            self.declare(&name, &left)?;
+            let stack = left_erased.as_ref().map_or(&left, |r| &r.descriptor);
+            self.declare(&name, stack)?;
             self.land(end)?;
-            self.code.load(slot, &left)?;
+            self.code.load(slot, stack)?;
+            if let Some(read) = left_erased {
+                self.coerce_read(&read, &ty)?;
+            }
             self.convert_assignment(&left, &ty, yes)?;
             self.code.store(slot, &ty)?;
             self.locals.pop();
@@ -2386,7 +2407,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 }
                 Qualifier::Class(owner) => (owner, true, false),
                 Qualifier::Value => {
-                    let ty = self.expr(base)?;
+                    let ty = self.materialized_expr(base)?;
                     if self.discard_failed_value(base, &ty) {
                         return Ok(Member::Missing);
                     }
@@ -2644,7 +2665,7 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         let result = ty.read_type();
         if result.descriptor() != field.ty.descriptor() {
-            self.checkcast(&result)?;
+            self.read_cast(&result, &field.ty, offset)?;
         }
         Ok(result)
     }
@@ -2866,6 +2887,7 @@ impl<'a, 'p> Context<'a, 'p> {
         for (arg, ty) in args.iter().zip(parameter_types) {
             let first_error = self.diagnostic_count();
             let actual = self.checked_argument(arg, ty)?;
+            self.coerce_erased_read(arg, ty)?;
             if self.diagnostics.is_some() {
                 saved
                     .errors
@@ -3068,6 +3090,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 }
                 Qualifier::Value => {
                     let ty = self.invocation_expr(expr, CallContext::Standalone)?;
+                    self.coerce_erased_read(expr, &ty)?;
                     if self.discard_failed_value(expr, &ty) {
                         return Ok(self.failed_call_value(context, &Type::Null, site, None));
                     }
@@ -3492,11 +3515,11 @@ impl<'a, 'p> Context<'a, 'p> {
                 && assignable(self.classes, &result, target)?
             {
                 if !assignable(self.classes, &method.ret.erased(), &target.erased())? {
-                    self.checkcast(&target.erased())?;
+                    self.read_cast(target, &method.ret, site.map(|s| s.arguments))?;
                 }
                 return Ok(target.clone());
             }
-            self.checkcast(&result)?;
+            self.read_cast(&result, &method.ret, site.map(|s| s.arguments))?;
         }
         Ok(result)
     }
@@ -4206,7 +4229,13 @@ impl<'a, 'p> Context<'a, 'p> {
         {
             self.redundant_cast(&source, target, site);
         }
-        Ok((source, operand.erased.take()))
+        Ok((
+            source,
+            operand
+                .erased
+                .take()
+                .or_else(|| self.take_erased_read(expr).map(|r| r.descriptor)),
+        ))
     }
 
     fn expr(&mut self, expr: &Expr) -> Result<Type> {
@@ -4537,7 +4566,7 @@ impl<'a, 'p> Context<'a, 'p> {
             Expr::Increment(place, up, prefix, offset) => {
                 self.increment(place, *up, *prefix, *offset, false)
             }
-            Expr::Assign(lhs, rhs) => self.assignment(lhs, rhs, true),
+            Expr::Assign(lhs, rhs, site) => self.assignment(lhs, rhs, Some(*site)),
             Expr::InstanceOf(value, ty, annotations, site) => {
                 self.type_test_operand(value, ty, None, *site)?;
                 let name = ty
@@ -4913,7 +4942,8 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         Ok((**element).clone())
     }
-    fn assignment(&mut self, lhs: &Expr, rhs: &LocatedExpr, keep: bool) -> Result<Type> {
+    fn assignment(&mut self, lhs: &Expr, rhs: &LocatedExpr, site: Option<usize>) -> Result<Type> {
+        let keep = site.is_some();
         if let Expr::Index(base, index) = lhs {
             let element = self.array_index(base, index)?;
             if rhs.expr.branches() {
@@ -5036,19 +5066,19 @@ impl<'a, 'p> Context<'a, 'p> {
             self.assignment_error(error, name, lhs.member_offset())?;
         }
         if early_field.is_some() {
-            self.located_assignment(rhs, &value_type)?;
+            self.field_assignment_value(rhs, &value_type, &field.ty)?;
             self.code.op(0x2a, 1);
             self.code.move_receiver_below(&field.ty);
         } else if field.flags & STATIC == 0 && rhs.expr.branches() {
             let ty = Type::Object(owner.name.clone());
             let slot = self.declare(&format!("<field receiver:{}>", self.locals.len()), &ty)?;
             self.code.store(slot, &ty)?;
-            self.located_assignment(rhs, &value_type)?;
+            self.field_assignment_value(rhs, &value_type, &field.ty)?;
             self.code.load(slot, &ty)?;
             self.code.move_receiver_below(&field.ty);
             self.locals.pop();
         } else {
-            self.located_assignment(rhs, &value_type)?;
+            self.field_assignment_value(rhs, &value_type, &field.ty)?;
         }
         if field.flags & FINAL != 0 {
             self.finals.record(name);
@@ -5066,7 +5096,11 @@ impl<'a, 'p> Context<'a, 'p> {
             self.code.op(op, field.ty.width());
         }
         self.emit_field(index, field, true);
-        Ok(value_type.read_type())
+        let result = value_type.read_type();
+        if keep && result.descriptor() != field.ty.descriptor() {
+            self.defer_inaccessible_read(&result, &field.ty, site)?;
+        }
+        Ok(result)
     }
     fn initializer(&mut self, body: &[Statement], offset: usize) -> Result<bool> {
         self.in_initializer_block = true;
@@ -5341,7 +5375,7 @@ impl<'a, 'p> Context<'a, 'p> {
     fn for_each(&mut self, local: &LocalDecl, iterable: &Expr, body: &[Statement]) -> Result<()> {
         let scope = self.locals.len();
         let failed = self.failed_value_site;
-        let mut array = self.expr(iterable)?;
+        let mut array = self.materialized_expr(iterable)?;
         let erroneous = array == Type::Null && self.failed_value_site != failed;
         // Et uttrykk som alt har gitt feil, har javacs feiltype og godtas som samling.
         if erroneous {
@@ -6107,7 +6141,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.conditional = before;
             }
             Stmt::Throw(expr) => {
-                let ty = self.expr(expr)?;
+                let ty = self.materialized_expr(expr)?;
                 if let Some(name) = ty.class_name() {
                     if !self.classes.is_subtype(&name, "java/lang/Throwable")? {
                         return Err(format!("cannot throw {name}"));
@@ -6258,7 +6292,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.emit_field(FieldRef::Direct(reference), field, true);
             }
             Stmt::Assign(lhs, rhs) => {
-                self.assignment(lhs, rhs, false)?;
+                self.assignment(lhs, rhs, None)?;
             }
             Stmt::Continue(label) => {
                 let target = match self.jump_destination(true, label.as_deref()) {

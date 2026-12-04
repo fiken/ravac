@@ -198,7 +198,7 @@ impl Context<'_, '_> {
         offset: Option<usize>,
     ) -> Result<bool> {
         let scope = self.locals.len();
-        let ty = self.expr(monitor)?;
+        let ty = self.materialized_expr(monitor)?;
         if !ty.reference() {
             return Err("synchronized requires a reference".into());
         }

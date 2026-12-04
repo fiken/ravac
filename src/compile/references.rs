@@ -2342,7 +2342,7 @@ impl<'a> Context<'a, '_> {
             let ty = Type::Object(owner.name.clone());
             Ok((ty, true, None))
         } else {
-            Ok((self.expr(base)?, false, None))
+            Ok((self.materialized_expr(base)?, false, None))
         }
     }
     fn infer_reference_result(
