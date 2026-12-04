@@ -110,6 +110,20 @@ pub(crate) fn formals(signature: &str) -> Option<Formals<'_>> {
     Some((parameters, &rest[1..]))
 }
 
+pub(crate) fn result_depends_on_formals(signature: &str) -> bool {
+    let Some((parameters, rest)) = formals(signature) else {
+        return false;
+    };
+    let Some((_, mut result)) = rest.split_once(')') else {
+        return true;
+    };
+    read_type(&mut result, &mut |name| {
+        (!parameters.iter().any(|(formal, _)| *formal == name))
+            .then(|| Type::Object("java/lang/Object".into()))
+    })
+    .is_none()
+}
+
 pub(crate) fn declaration_parameters(signature: &str) -> Option<Vec<(&str, Type)>> {
     scoped_parameters(signature, &|_| None)
 }

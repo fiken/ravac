@@ -1689,8 +1689,34 @@ impl<'a> Context<'a, '_> {
         Some(lower)
     }
 
+    fn standalone_return(&self, expr: &Expr) -> Result<bool> {
+        match expr {
+            Expr::Lambda(_)
+            | Expr::MethodReference(..)
+            | Expr::ArrayConstructor(..)
+            | Expr::New(_, _, true, _) => Ok(false),
+            Expr::Call(receiver, name, args, None, _) => Ok(self
+                .argument_methods(receiver.as_deref(), name, args)?
+                .is_some_and(|methods| {
+                    !methods.is_empty()
+                        && methods.iter().all(|method| {
+                            !method
+                                .binary_signature
+                                .as_deref()
+                                .is_some_and(crate::signature::result_depends_on_formals)
+                        })
+                })),
+            _ => Ok(true),
+        }
+    }
+
     pub(super) fn probe_return(&mut self, expr: &Expr) -> Result<Type> {
-        let start = self.inferred_returns.as_ref().unwrap().len();
+        let (mode, returns) = self.inferred_returns.as_ref().unwrap();
+        let start = returns.len();
+        if *mode == probes::ReturnMode::Standalone && !self.standalone_return(expr)? {
+            self.code.op(0x01, 1);
+            return Ok(Type::Null);
+        }
         let value = match expr {
             Expr::Conditional(condition, yes, no, offsets) => self.conditional_value(
                 condition,
@@ -1706,12 +1732,12 @@ impl<'a> Context<'a, '_> {
             if value.reference() && conversions::unboxed(&value).is_none() {
                 return Ok(value);
             }
-            self.inferred_returns.as_mut().unwrap().truncate(start);
+            self.inferred_returns.as_mut().unwrap().1.truncate(start);
         }
         if value != Type::Null {
             let boxed = conversions::wrapper(&value)
                 .map_or_else(|| value.clone(), |(n, _)| Type::Object(n.into()));
-            self.inferred_returns.as_mut().unwrap().push(boxed);
+            self.inferred_returns.as_mut().unwrap().1.push(boxed);
         }
         Ok(value)
     }
@@ -1721,10 +1747,11 @@ impl<'a> Context<'a, '_> {
         lambda: &Lambda,
         params: &[Type],
         sam: &Method,
+        mode: probes::ReturnMode,
     ) -> Option<Vec<Type>> {
         self.probe_lambda(
             lambda,
-            probes::Query::Returns(params.to_vec(), sam.exceptions.clone()),
+            probes::Query::Returns(params.to_vec(), sam.exceptions.clone(), mode),
             |p| &mut p.returns,
             || {
                 let mut pool = Pool::default();
@@ -1737,7 +1764,7 @@ impl<'a> Context<'a, '_> {
                 for (name, input) in lambda.params.iter().zip(params) {
                     probe.declare(name, input).ok()?;
                 }
-                probe.inferred_returns = Some(vec![]);
+                probe.inferred_returns = Some((mode, vec![]));
                 match &lambda.body {
                     LambdaBody::Value(body) => {
                         probe.probe_return(body).ok()?;
@@ -1756,7 +1783,7 @@ impl<'a> Context<'a, '_> {
                         }
                     }
                 }
-                probe.inferred_returns
+                probe.inferred_returns.map(|(_, returns)| returns)
             },
         )
     }
@@ -1776,7 +1803,7 @@ impl<'a> Context<'a, '_> {
         }
         let output = match arg {
             Expr::Lambda(lambda) => {
-                let returns = self.lambda_returns(lambda, &params, sam)?;
+                let returns = self.lambda_returns(lambda, &params, sam, probes::ReturnMode::All)?;
                 if returns.is_empty() {
                     return generics::callback_default(method, variable);
                 }

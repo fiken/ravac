@@ -3,6 +3,43 @@ mod common;
 use common::{compare_diagnostics, compare_program};
 
 #[test]
+fn block_lambda_returns_share_the_inferred_function_result() {
+    let output = compare_program(
+        "block-lambda-return-target",
+        r#"package demo;
+        import java.util.function.*;
+        class Main {
+            static <T> T read(String key, Function<String, Supplier<T>> f) {
+                return f.apply(key).get();
+            }
+            static <T> Supplier<T> again(Function<T, Supplier<T>> f) {
+                return f.apply(null);
+            }
+            static class Box<T> implements Supplier<T> {
+                T value;
+                Box(T value) { this.value = value; }
+                public T get() { return value; }
+            }
+            static <X> Supplier<String> known(X unused) { return () -> "direct"; }
+            public static void main(String[] args) {
+                Supplier<String> value = () -> "ok";
+                for (String key : new String[]{"nested", "direct"}) {
+                    var result = read(key, (String k) -> {
+                        switch (k) {
+                            case "nested": return again(a -> value);
+                            case "empty": return new Box<>(null);
+                            default: int local = k.length(); return known(local);
+                        }
+                    });
+                    System.out.println(result.length());
+                }
+            }
+        }"#,
+    );
+    assert_eq!(output, b"2\n6\n");
+}
+
+#[test]
 fn generic_calls_infer_from_nested_calls_lambdas_and_diamonds() {
     let output = compare_program(
         "inference-nested",

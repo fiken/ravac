@@ -1069,7 +1069,7 @@ struct Context<'a, 'p> {
     labels: Vec<Label>,
     catches: Vec<String>,
     thrown: Option<Vec<Thrown>>,
-    inferred_returns: Option<Vec<Type>>,
+    inferred_returns: Option<(probes::ReturnMode, Vec<Type>)>,
     rethrow_types: HashMap<String, Vec<Type>>,
     protected_writes: Vec<FinalAssignments>,
     final_locals: HashMap<String, (usize, AssignmentError)>,
