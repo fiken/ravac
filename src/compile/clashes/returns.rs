@@ -39,7 +39,7 @@ pub(super) struct Inheritance<'a> {
 }
 
 impl Inheritance<'_> {
-    fn shares_branch(&self, a: &Class, b: &Class) -> bool {
+    pub(super) fn shares_branch(&self, a: &Class, b: &Class) -> bool {
         self.roots.iter().any(|p| {
             self.classes.is_subtype(p, &a.name).unwrap_or(false)
                 && self.classes.is_subtype(p, &b.name).unwrap_or(false)

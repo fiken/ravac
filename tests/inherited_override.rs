@@ -499,3 +499,60 @@ fn invalid_enum_subclass_still_checks_inherited_methods() {
         &["-Xlint:unchecked"],
     );
 }
+
+#[test]
+fn inherited_generic_clashes_remain_ambiguous_at_the_call() {
+    let interfaces =
+        "interface A<X> { <T extends X> T get(); }\ninterface B { <U extends Number> U get(); }";
+    for (name, declaration) in [
+        (
+            "intersection",
+            "class C<T extends A<String> & B> { void test(T t) { t.get(); } }",
+        ),
+        (
+            "abstract",
+            "abstract class C implements A<String>, B { void test() { get(); } }",
+        ),
+    ] {
+        compare_diagnostics(
+            name,
+            &[("C.java", &format!("{interfaces}\n{declaration}"))],
+            &[],
+        );
+    }
+    compare_diagnostics(
+        "matching-inherited-formals",
+        &[(
+            "C.java",
+            &format!(
+                "{interfaces}\nclass C<T extends A<Number> & B> {{ Number test(T t) {{ return t.get(); }} }}"
+            ),
+        )],
+        &[],
+    );
+}
+
+#[test]
+fn common_subsignature_resolves_an_intersection_call() {
+    compare_class_files(
+        "common-intersection-subsignature",
+        &[(
+            "demo/Main.java",
+            r#"package demo;
+interface A { <T> T get(); }
+interface B { <U extends Number> U get(); }
+interface Resolved extends A, B { Number get(); }
+class C<X extends A & B & Resolved> {
+    Number test(X x) { return x.get(); }
+}
+class Impl implements Resolved {
+    public Number get() { return 7; }
+}
+public class Main {
+    public static void main(String[] args) { System.out.println(new C<Impl>().test(new Impl())); }
+}
+"#,
+        )],
+        &["demo.C"],
+    );
+}

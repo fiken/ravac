@@ -1136,7 +1136,7 @@ impl<'a> Context<'a, '_> {
             let maximal = calls::maximally_specific(&applicable, |a, b| {
                 self.at_least_as_specific(a.0, &a.1, b.0, &b.1, Some(receiver), expand, None)
             })?;
-            let maximal = self.override_equivalent_choice(&applicable, maximal)?;
+            let maximal = self.override_equivalent_choice(&applicable, maximal, Some(receiver))?;
             let first = applicable[maximal[0]].0.clone();
             return Ok(match maximal.as_slice() {
                 [_, second, ..] => {

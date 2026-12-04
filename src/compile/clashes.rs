@@ -142,11 +142,13 @@ impl<'a> Member<'a> {
         }
     }
     fn erased_matches(&self, other: &Self) -> bool {
-        self.method
-            .params
-            .iter()
-            .zip(&other.method.params)
-            .all(|((_, a), (_, b))| a == b || a.descriptor() == b.descriptor())
+        self.method.params.len() == other.method.params.len()
+            && self
+                .method
+                .params
+                .iter()
+                .zip(&other.method.params)
+                .all(|((_, a), (_, b))| a == b || a.descriptor() == b.descriptor())
     }
     fn signature(&self, classes: &Classes<'_>, receiver: &Type) -> Option<&Signature> {
         self.signature
@@ -281,6 +283,53 @@ pub(super) fn inherited_override_problem(
         overrides::record_warnings(classes, receiver, &m, &p, site, site, warnings);
     }
     problem.map(|issue| issue.message(classes, receiver, &m, &p, raw))
+}
+
+fn inherited_signatures_match(
+    classes: &Classes<'_>,
+    receiver: Option<&Type>,
+    a: &calls::Candidate<'_>,
+    b: &calls::Candidate<'_>,
+    matches: fn(&Signature, &Signature) -> bool,
+) -> bool {
+    if a.owner.name == b.owner.name || a.binary_signature.is_none() && b.binary_signature.is_none()
+    {
+        return true;
+    }
+    let left = Member::new(a.owner, a);
+    let right = Member::new(b.owner, b);
+    if !left.erased_matches(&right) {
+        return true;
+    }
+    let fallback;
+    let site = match receiver {
+        Some(t) => t,
+        None => {
+            fallback = a.qualifier.declaration_type();
+            &fallback
+        }
+    };
+    left.signature(classes, site)
+        .zip(right.signature(classes, site))
+        .is_none_or(|(l, r)| matches(l, r))
+}
+
+pub(super) fn same_inherited_signature(
+    classes: &Classes<'_>,
+    receiver: Option<&Type>,
+    a: &calls::Candidate<'_>,
+    b: &calls::Candidate<'_>,
+) -> bool {
+    inherited_signatures_match(classes, receiver, a, b, Signature::same)
+}
+
+pub(super) fn inherited_subsignature(
+    classes: &Classes<'_>,
+    receiver: Option<&Type>,
+    a: &calls::Candidate<'_>,
+    b: &calls::Candidate<'_>,
+) -> bool {
+    inherited_signatures_match(classes, receiver, a, b, Signature::subsignature)
 }
 
 pub(super) fn adapted_return(
@@ -538,13 +587,12 @@ fn declared_clash(
 }
 
 fn inherited_clash(
-    classes: &Classes<'_>,
-    receiver: &Type,
-    class: &Class,
+    inheritance: &Inheritance<'_>,
     group: &[Member<'_>],
     n: usize,
-    raw: bool,
 ) -> Option<String> {
+    let classes = inheritance.classes;
+    let receiver = inheritance.receiver;
     for (i, b) in group[n..].iter().enumerate() {
         for a in &group[n..n + i] {
             if a.owner.name == b.owner.name
@@ -563,10 +611,7 @@ fn inherited_clash(
             if left.subsignature(right) || right.subsignature(left) {
                 continue;
             }
-            if class.parent.iter().chain(&class.interfaces).any(|p| {
-                classes.is_subtype(p, &a.owner.name).unwrap_or(false)
-                    && classes.is_subtype(p, &b.owner.name).unwrap_or(false)
-            }) {
+            if inheritance.shares_branch(a.owner, b.owner) {
                 continue;
             }
             if group
@@ -576,7 +621,7 @@ fn inherited_clash(
             {
                 continue;
             }
-            return Some(clash(classes, receiver, b, a, None, raw));
+            return Some(clash(classes, receiver, b, a, None, inheritance.raw));
         }
     }
     None
@@ -669,6 +714,7 @@ pub(crate) fn bound_conflict(
     Ok(groups.members.iter().filter(|g| g.len() > 1).find_map(|g| {
         inheritance
             .returns(g, 0)
+            .or_else(|| inherited_clash(&inheritance, g, 0))
             .or_else(|| inheritance.defaults(g))
     }))
 }
@@ -698,7 +744,7 @@ pub(super) fn check(
     let receiver = generics::instance_type(classes, class)?;
     let mut errors = vec![];
     let mut implementations = vec![];
-    let mut access_errors = 0;
+    let mut recoverable_errors = 0;
     let branches: Vec<_> = class
         .parent
         .iter()
@@ -814,7 +860,7 @@ pub(super) fn check(
                         missing_method(classes, class, prior.owner, prior.method, raw),
                     ));
                 }
-                access_errors += usize::from(
+                recoverable_errors += usize::from(
                     !incompatible_return
                         && matches!(problem, overrides::OverrideProblem::Access(_)),
                 );
@@ -842,9 +888,11 @@ pub(super) fn check(
                 .concrete_conflict(group, n)
                 .or_else(|| inheritance.returns(group, n))
                 .or_else(|| {
-                    multiple_parents
-                        .then(|| inherited_clash(classes, &receiver, class, group, n, raw))
-                        .flatten()
+                    let clash = multiple_parents
+                        .then(|| inherited_clash(&inheritance, group, n))
+                        .flatten();
+                    recoverable_errors += usize::from(clash.is_some());
+                    clash
                 })
                 .or_else(|| inheritance.defaults(group))
         {
@@ -870,6 +918,6 @@ pub(super) fn check(
         class_end..class_end,
         implementations.into_iter().map(|(_, _, issue)| issue),
     );
-    let recoverable = errors.len() == access_errors;
+    let recoverable = errors.len() == recoverable_errors;
     Ok((errors, recoverable))
 }
