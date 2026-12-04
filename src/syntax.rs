@@ -1344,6 +1344,7 @@ pub struct QualifiedNew {
     pub base_site: usize,
     pub member: String,
     pub name_site: usize,
+    pub type_site: usize,
     pub types: Option<Vec<Type>>,
     pub args: InvocationArgs,
     pub annotations: Vec<Annotation>,
@@ -6009,6 +6010,7 @@ impl<'a> Parser<'a> {
                 } else {
                     None
                 };
+                let type_start = self.words[self.pos].0;
                 let mut annotations = self.type_annotations(TypeTarget::New)?;
                 let name_site = self.words[self.pos].0;
                 let member = self.name()?;
@@ -6049,6 +6051,7 @@ impl<'a> Parser<'a> {
                         base_site,
                         member,
                         name_site,
+                        type_site: if types.is_some() { angle } else { type_start },
                         types,
                         args,
                         annotations,

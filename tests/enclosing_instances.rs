@@ -285,3 +285,63 @@ public class Main<T> {
         b"demo.Main<java.lang.String>$Inner<java.lang.Integer>\ndemo.Main<java.lang.String>$Inner<java.lang.String>\nA\n"
     );
 }
+
+#[test]
+fn qualified_new_checks_the_captured_qualifiers_type_arguments() {
+    let api = r#"package p;
+        public class Box<T extends Hidden> {
+            public class Inner<U> { public class Member {} }
+            public class Plain {}
+            @java.lang.annotation.Target(java.lang.annotation.ElementType.TYPE_USE) public @interface A {}
+            public static class Open extends Hidden {}
+            public static <X extends Hidden & Marker> Box<X> intersection() { return null; }
+            public static Box<Hidden> exact() { return null; }
+            public static Box<? extends Hidden> upper() { return null; }
+            public static Box<? super Hidden> lower() { return null; }
+            public static Box<Open>.Inner<java.util.List<? extends Hidden[]>> nested() { return null; }
+            public static Box<Hidden>.Inner<String> enclosing() { return null; }
+            void samePackage() { exact().new Inner<>(); }
+        }
+        class Hidden {}
+        interface Marker {}
+    "#;
+    let good = r#"import p.Box;
+        class Use {
+            <T extends Box.Open> void run(Box<?> wildcard, Box<T> variable) {
+                wildcard.new Inner<>();
+                variable.new Inner<String>();
+                Box.upper().new Inner<>();
+                new Box<Box.Open>().new Plain();
+            }
+        }"#;
+    assert!(
+        compare_diagnostics(
+            "qualifier-type-visible",
+            &[("p/Box.java", api), ("Use.java", good)],
+            &[]
+        )
+        .is_empty()
+    );
+    let bad = r#"import p.Box;
+        class Use { void run() {
+            new Box<>().new Inner<>();
+            new Box<>().new Inner<String>();
+            new Box<>().new Plain();
+            Box.exact().new Inner<>() {};
+            Box.lower().new Inner<String>();
+            Box.nested().new Member();
+            Box.enclosing().new Member();
+            Box.exact().new Missing();
+            Box.exact().new @Box.A Plain();
+            Box.exact().new Inner<>(absent());
+            Box.intersection().new Inner<String>(1, 2);
+        }}"#;
+    assert!(
+        compare_diagnostics(
+            "qualifier-type-invisible",
+            &[("p/Box.java", api), ("Use.java", bad)],
+            &[]
+        )
+        .contains("12 errors")
+    );
+}

@@ -34,6 +34,8 @@ mod super_access;
 use super_access::SuperReceiver;
 mod switches;
 use switches::YieldContext;
+mod type_access;
+use type_access::TypeAccess;
 mod updates;
 use crate::annotation::Annotation;
 use crate::classpath::{Classes, FieldSearch};
@@ -3668,12 +3670,25 @@ impl<'a, 'p> Context<'a, 'p> {
             base_site,
             member,
             name_site,
+            type_site,
             types,
             args,
             annotations,
         } = new;
         let (name_site, types) = (*name_site, types.as_deref());
         let receiver = self.expr(base)?;
+        let argument_error = if !self.probing_types
+            && matches!(receiver, Type::Parameterized(..) | Type::Member(..))
+        {
+            let captured = generics::capture_conversion(self.classes, receiver.clone(), base);
+            self.qualifier_argument_error(&captured)?
+        } else {
+            None
+        };
+        let invalid_arguments = argument_error.is_some();
+        if let Some(error) = argument_error {
+            self.case_error(*type_site, BodyError::Invocation(error))?;
+        }
         let error = match &receiver {
             Type::Null if matches!(base, Expr::Null) => Some((
                 *base_site,
@@ -3711,7 +3726,9 @@ impl<'a, 'p> Context<'a, 'p> {
         };
         let Some(binary) = found else {
             let (offset, message) = error.ok_or("unresolved qualified new")?;
-            self.case_error(offset, BodyError::Invocation(message))?;
+            if !invalid_arguments {
+                self.case_error(offset, BodyError::Invocation(message))?;
+            }
             self.code.op(0x57, -1);
             self.code.op(0x01, 1);
             return Ok(Type::Null);
@@ -3818,6 +3835,22 @@ impl<'a, 'p> Context<'a, 'p> {
             _ if diamond && !anonymous_diamond => target.cloned().unwrap_or(Type::Wildcard),
             _ => leaf,
         };
+        if invalid_arguments {
+            let mut diagnostics = vec![];
+            for arg in &args.values {
+                let mut pool = Pool::default();
+                let mut probe = self.type_probe(&mut pool);
+                probe.probing_types = false;
+                probe.diagnostics = Some(&mut diagnostics);
+                let _ = probe.expr(arg);
+            }
+            if let Some(errors) = &mut self.diagnostics {
+                errors.extend(diagnostics);
+            }
+            self.code.op(0x01, 1);
+            self.truncate_locals(scope);
+            return Ok(qualified);
+        }
         check_type(&qualified, self.classes)?;
         let expected = (!matches!(qualified, Type::Object(_))).then_some(&qualified);
         if let Some(types) = &args.constructor_types {
