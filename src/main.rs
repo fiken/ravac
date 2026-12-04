@@ -2226,6 +2226,16 @@ fn compile_sources(
                 .map(|(_, error)| error),
         );
     }
+    let leading_warnings = if report.before_errors.is_empty() || diagnostics.is_empty() {
+        Vec::new()
+    } else {
+        report
+            .warnings
+            .extract_if(.., |(file, pos, _)| {
+                report.before_errors.contains(&(*file, *pos))
+            })
+            .collect()
+    };
     if let Some(mut schedule) = schedule {
         lint.preview.flush_warnings();
         schedule.entered(
@@ -2239,9 +2249,10 @@ fn compile_sources(
             Phase::TransTypes,
             true,
         );
+        schedule.messages(leading_warnings, &warnings, Phase::Attr, false);
         schedule.messages(diagnostics, &warnings, Phase::Attr, true);
         schedule.messages(scheduled_flow, &warnings, Phase::Flow, true);
-        lint.warning_count -= report.warnings.len() + report.flow_warnings.len();
+        lint.warning_count -= count + report.flow_warnings.len();
         schedule.messages(report.warnings, &warnings, Phase::Attr, false);
         schedule.messages(report.flow_warnings, &warnings, Phase::Flow, false);
         if let Some(report) = module_report {
@@ -2286,12 +2297,7 @@ fn compile_sources(
     }
     let attr_start = attr_start.min(diagnostics.len());
     if count > 0 {
-        if !report.before_errors.is_empty() {
-            let leading = report.warnings.extract_if(.., |(file, pos, _)| {
-                report.before_errors.contains(&(*file, *pos))
-            });
-            diagnostics.splice(attr_start..attr_start, leading);
-        }
+        diagnostics.splice(attr_start..attr_start, leading_warnings);
         diagnostics.extend(report.warnings);
     }
     if count > 0 || has_bound_errors || has_paren_errors {

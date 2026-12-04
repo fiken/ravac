@@ -1063,7 +1063,10 @@ impl Lint {
                         if !visible {
                             continue;
                         }
-                        if matches!(event.kind, WarningKind::FunctionalThrows { .. }) {
+                        if matches!(
+                            event.kind,
+                            WarningKind::FunctionalThrows { .. } | WarningKind::RawCall { .. }
+                        ) {
                             result.before_errors.insert((i, pos));
                         }
                         let (line, col) = texts[i].position(event.offset);
