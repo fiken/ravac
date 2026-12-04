@@ -232,3 +232,85 @@ class C {
         );
     }
 }
+
+#[test]
+fn binary_methods_can_differ_only_in_return_type() {
+    let library = common::Workspace::new("binary-method-results");
+    let source = library.0.join("Methods.java");
+    std::fs::write(
+        &source,
+        r#"package lib;
+public class Methods {
+    public Number number() { return 1; }
+    public String string() { return ""; }
+    private Object hidden(int x) { return null; }
+    public String number(int x) { return ""; }
+    public interface Defaults {
+        default Object object() { return null; }
+        default String string() { return ""; }
+    }
+    public interface Parent<T> { T read(); }
+    public static class Child implements Parent<String> { public String read() { return ""; } }
+}"#,
+    )
+    .unwrap();
+    common::success(common::jdk("javac").arg("-d").arg(&library.0).arg(source));
+    let rename = |file: &str, from: &[u8], to: &[u8]| {
+        let path = library.0.join(file);
+        let mut bytes = std::fs::read(&path).unwrap();
+        let offset = bytes.windows(from.len()).position(|s| s == from).unwrap();
+        bytes[offset..offset + from.len()].copy_from_slice(to);
+        std::fs::write(path, bytes).unwrap();
+    };
+    rename("lib/Methods.class", b"string", b"number");
+    rename("lib/Methods.class", b"hidden", b"number");
+    rename("lib/Methods$Defaults.class", b"string", b"object");
+
+    let flags = ["-cp", library.0.to_str().unwrap()];
+    let diagnostics = compare_diagnostics(
+        "binary-method-call",
+        &[(
+            "Use.java",
+            r#"import lib.Methods;
+import java.util.function.Supplier;
+class Use extends Methods {
+    interface Marker {}
+    <T extends Methods & Marker> void bound(T t) {
+        t.number();
+        Runnable r = t::number;
+    }
+    void test(Methods m) {
+        m.number();
+        number();
+        Supplier<Number> ref = m::number;
+    }
+}"#,
+        )],
+        &flags,
+    );
+    assert_eq!(diagnostics.matches("ref.ambiguous").count(), 5);
+    let diagnostics = compare_diagnostics(
+        "binary-method-default-conflict",
+        &[(
+            "Use.java",
+            "import lib.Methods; class Use { interface Marker {} <T extends Methods.Defaults & Marker> void test(T value) {} }",
+        )],
+        &flags,
+    );
+    assert!(diagnostics.contains("incompatible.unrelated.defaults"));
+    let diagnostics = compare_diagnostics(
+        "binary-method-bridge",
+        &[(
+            "Use.java",
+            r#"import lib.Methods;
+class Use {
+    String test(Methods m, Methods.Child child) {
+        String value = child.read();
+        return m.number(1) + value;
+    }
+}"#,
+        )],
+        &flags,
+    );
+    assert!(diagnostics.is_empty());
+}

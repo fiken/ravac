@@ -560,6 +560,10 @@ fn shown_argument(ty: &Type) -> Type {
     }
 }
 
+fn lookup_method(owner: &Class, method: &Method) -> bool {
+    method.flags & SYNTHETIC == 0 || owner.hierarchy_sites.is_some() && method.flags & BRIDGE == 0
+}
+
 fn erased_parameters(raw: &[Type], params: &[Type]) -> bool {
     raw.len() == params.len() && raw.iter().zip(params).all(|(a, b)| *a == b.erased())
 }
@@ -584,7 +588,7 @@ fn signature_subtype(classes: &Classes<'_>, actual: &Type, required: &Type) -> R
     assignable(classes, actual, required)
 }
 
-fn maximally_specific<T>(
+pub(super) fn maximally_specific<T>(
     candidates: &[T],
     mut as_specific: impl FnMut(&T, &T) -> Result<bool>,
 ) -> Result<Vec<usize>> {
@@ -765,6 +769,8 @@ impl<'a> Context<'a, '_> {
                         group.peers.entry(i).or_default().push(candidate);
                     } else if let Some(prior) = group.methods.iter_mut().find(|m| {
                         m.params == candidate.params
+                            && (m.owner.name != candidate.owner.name
+                                || std::ptr::eq(m.method, candidate.method))
                             && (m.flags & candidate.flags & ABSTRACT == 0
                                 || m.generic()
                                 || candidate.generic())
@@ -831,11 +837,10 @@ impl<'a> Context<'a, '_> {
             owners.extend(interfaces);
         }
         let mut group = MethodGroups::default();
-        // Signatur → om en ikke-abstrakt metode er sett; abstrakte skjuler ikke default-metoder.
         let mut seen = HashMap::new();
         for declaring in owners {
             for method in declaring.methods.iter().filter(|m| m.name == name) {
-                if method.flags & 0x0040 != 0
+                if !lookup_method(declaring, method)
                     || arity.is_some_and(|n| {
                         method.params.len() != n
                             && !(method.flags & VARARGS != 0 && method.params.len() <= n + 1)
@@ -847,10 +852,10 @@ impl<'a> Context<'a, '_> {
                     continue;
                 }
                 let signature: Vec<_> = method.params.iter().map(|(_, t)| t.descriptor()).collect();
-                let fresh = !seen.contains_key(&signature);
-                let concrete = seen.entry(signature).or_insert(false);
-                // En default-metode skjules ikke av en arvet abstrakt metode (JLS 8.4.8).
-                let fresh = fresh || !*concrete && method.flags & ABSTRACT == 0;
+                let (first_owner, concrete) = seen.entry(signature).or_insert((declaring, false));
+                // Binærmetoder i samme klasse kan ha like parametere og ulike returtyper.
+                let fresh = std::ptr::eq(*first_owner, declaring)
+                    || !*concrete && method.flags & ABSTRACT == 0;
                 *concrete |= method.flags & ABSTRACT == 0;
                 if fresh || method.flags & ABSTRACT != 0 {
                     let (params, result) =
@@ -1959,10 +1964,10 @@ impl<'a> Context<'a, '_> {
     }
     /// JLS 15.12.2.5: blant overstyringsekvivalente metoder vinner den ene konkrete, ellers
     /// den abstrakte eller default-metoden med mest spesifikk returtype.
-    fn override_equivalent_choice(
+    pub(super) fn override_equivalent_choice(
         &self,
         applicable: &[(&Candidate<'_>, Vec<Type>)],
-        maximal: Vec<usize>,
+        mut maximal: Vec<usize>,
     ) -> Result<Vec<usize>> {
         let erased = |m: &Candidate<'_>| -> Vec<Type> {
             m.method.params.iter().map(|(_, t)| t.erased()).collect()
@@ -1977,6 +1982,9 @@ impl<'a> Context<'a, '_> {
                 .any(|&i| erased(applicable[i].0) != signature)
         {
             return Ok(maximal);
+        }
+        if maximal.iter().any(|&i| applicable[i].0.flags & BRIDGE == 0) {
+            maximal.retain(|&i| applicable[i].0.flags & BRIDGE == 0);
         }
         let concrete: Vec<usize> = maximal
             .iter()
@@ -2050,6 +2058,7 @@ impl<'a> Context<'a, '_> {
             && !other.generic()
             && method.flags & ABSTRACT != 0
             && other.flags & ABSTRACT == 0
+            && (method.flags ^ other.flags) & BRIDGE == 0
             && other.owner.flags & INTERFACE == 0
         {
             return Ok(false);
