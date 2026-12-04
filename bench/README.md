@@ -63,7 +63,11 @@ Adapteren sender jtregs kildefiler, søkestier og kompilatorflagg til ravac. Den
 
 Resultatmappen inneholder `report/html/report.html`, `report/text/summary.txt`, en `.jtr` per test i `work/`, adapterens kallogg `calls.jsonl` og `summary.json`. Feltet `with_ravac_call` teller tester med minst ett registrert ravac-kall per utfall. Jtreg returnerer en feilkode når testsuiten har avvik. Bruk `--run-ignored` for å kjøre tester merket `@ignore`.
 
-Med ravac `ca4774f` bestod 2 750 av 3 756 tester fra OpenJDK 21 GA. 854 fikk `Failed` og 152 fikk `Error`. Av 3 732 tester med registrert ravac-kall bestod 2 735. Alle de 2 724 som bestod forrige gang, bestod igjen. Av de ni testene merket `@ignore` bestod én ved separat kjøring. [Maskinlesbart resultat](openjdk-21-javac.json)
+Med ravac `d60375d` bestod 2 763 av 3 756 tester fra OpenJDK 21 GA. 855 fikk `Failed` og 138 fikk `Error`. Alle de 2 750 som bestod forrige gang, bestod igjen. Av 3 732 tester med et registrert ravac-kall bestod 2 748. Av de ni testene merket `@ignore` bestod én i en separat kjøring. [Maskinlesbart resultat](openjdk-21-javac.json)
+
+13 flere tester bestod, blant dem `patterns/Unnamed` og `unnamedclass/NestedEnum`. Med `--enable-preview --release 21` merker ravac klassefilene fra kildefiler som bruker navnløse klasser eller variabler med versjon 65.65535. Ordinære kildefiler får 65.0 i samme kompilering. Ravac kontrollerer også preview-klassefiler på classpath. Tre lambdatester som tidligere feilet, bestod med den nye parameterparsingen. I 70 separate sammenligninger med javac 21 samsvarte alle avslutningskodene. 63 hadde også identisk rådiagnostikk. For `instanceof String _` ga javac to preview-varsler på samme posisjon. For `case C(_)` plasserte javac varselet på den påfølgende parentesen.
+
+Med ravac `ca4774f` bestod 2 750 av 3 756 tester fra OpenJDK 21 GA. 854 fikk `Failed` og 152 fikk `Error`. Av 3 732 tester med registrert ravac-kall bestod 2 735. Alle de 2 724 som bestod forrige gang, bestod igjen. Av de ni testene merket `@ignore` bestod én ved separat kjøring.
 
 26 flere tester bestod, blant dem `warnings/DivZero`, `warnings/FallThrough` og `warnings/Finally`. Ravac støtter nå `-Xlint` og `-Xlint:all` for de implementerte varselkategoriene. Tre tester gikk fra ukjent flagg til avvik i kompileringen. To mangler varsler om overlastede metoder og synkronisering på verdibaserte klasser. Den tredje får avvik i teksten for en foreldet generisk konstruktør.
 
