@@ -530,7 +530,9 @@ impl BodyDiagnostic {
             printer.print(to)
         );
         if matches!(self.kind, BodyError::LambdaReturn(..)) {
-            format!("compiler.err.prob.found.req: (compiler.misc.incompatible.ret.type.in.lambda: {mismatch})")
+            format!(
+                "compiler.err.prob.found.req: (compiler.misc.incompatible.ret.type.in.lambda: {mismatch})"
+            )
         } else {
             format!("compiler.err.prob.found.req: {mismatch}")
         }

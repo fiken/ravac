@@ -70,7 +70,10 @@ impl<'a> Context<'a, '_> {
                 printed(ty)
             )))
         };
-        let Some(name) = target.class_name().filter(|_| !matches!(target, Type::Array(_))) else {
+        let Some(name) = target
+            .class_name()
+            .filter(|_| !matches!(target, Type::Array(_)))
+        else {
             return if target.intersection_bounds().is_some() {
                 Ok(None)
             } else {
@@ -94,7 +97,11 @@ impl<'a> Context<'a, '_> {
 
     /// Rapporterer et ugyldig funksjonelt mål som posisjonert diagnostikk og
     /// legger `null` på stakken. Gir `false` når feilen må gå som vanlig `Err`.
-    pub(super) fn report_functional_target(&mut self, target: &Type, offset: usize) -> Result<bool> {
+    pub(super) fn report_functional_target(
+        &mut self,
+        target: &Type,
+        offset: usize,
+    ) -> Result<bool> {
         if self.diagnostics.is_none() || self.probing_types {
             return Ok(false);
         }

@@ -2270,7 +2270,11 @@ impl<'a> Parser<'a> {
                 return Err("invalid enum modifiers".into());
             }
             if invalid != 0 {
-                let modifier = if invalid & ABSTRACT != 0 { "abstract" } else { "final" };
+                let modifier = if invalid & ABSTRACT != 0 {
+                    "abstract"
+                } else {
+                    "final"
+                };
                 self.declaration_errors.push((
                     self.words[self.pos - 1].0,
                     DeclarationError::IllegalModifier(modifier.into()),
@@ -3244,9 +3248,15 @@ impl<'a> Parser<'a> {
                 if visible != 0
                     && let Some(span) = &m.source_span
                 {
-                    let modifier = if visible & PUBLIC != 0 { "public" } else { "protected" };
-                    self.declaration_errors
-                        .push((span.name, DeclarationError::IllegalModifier(modifier.into())));
+                    let modifier = if visible & PUBLIC != 0 {
+                        "public"
+                    } else {
+                        "protected"
+                    };
+                    self.declaration_errors.push((
+                        span.name,
+                        DeclarationError::IllegalModifier(modifier.into()),
+                    ));
                     m.flags &= !visible;
                 }
             }
