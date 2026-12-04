@@ -156,7 +156,13 @@ impl Parser<'_> {
                 if self.take(")") {
                     break;
                 }
-                self.need(",")?;
+                if !self.take(",") {
+                    let err = self.expected(&[")"]);
+                    if !self.recover_syntax_error() {
+                        return Err(err);
+                    }
+                    break;
+                }
                 if self.peek() == ")" {
                     self.declaration_errors
                         .push((self.words[self.pos].0, DeclarationError::MissingExpression));
@@ -209,10 +215,10 @@ impl Parser<'_> {
     ) -> Result<(Value, ValueSite)> {
         *offset = self.words[self.pos].0;
         if self.take("{") {
-            self.skip_empty_list_comma(&["}"]);
+            let empty = self.take(",");
             let mut values = vec![];
             let mut items = vec![];
-            while !self.take("}") {
+            while !empty && self.peek() != "}" {
                 let mut site = 0;
                 let (value, item) = self.annotation_value_at(&mut site, false)?;
                 if target_list
@@ -226,10 +232,20 @@ impl Parser<'_> {
                 }
                 values.push(value);
                 items.push(item);
-                if self.take("}") {
+                if !self.take(",") {
                     break;
                 }
-                self.need(",")?;
+            }
+            if !self.take("}") {
+                let error = if self.peek().is_empty() {
+                    DeclarationError::PrematureEof
+                } else {
+                    DeclarationError::MissingAnnotationElementValue
+                };
+                let err = self.syntax_failure(self.previous_end(), error);
+                if !self.recover_syntax_error() {
+                    return Err(err);
+                }
             }
             let site = ValueSite::Array {
                 offset: *offset,

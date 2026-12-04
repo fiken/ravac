@@ -4088,9 +4088,27 @@ impl<'a> Parser<'a> {
                     };
                     self.array_type(ty, dims, return_offset)
                 } else {
-                    self.locate_type_arguments(None, |p| {
+                    let start = self.pos;
+                    match self.locate_type_arguments(None, |p| {
                         p.declared_type(&mut annotations, TypeTarget::Declared)
-                    })?
+                    }) {
+                        Err(err)
+                            if self.pos == start
+                                && matches!(
+                                    self.syntax_error,
+                                    Some((_, DeclarationError::IllegalStartOfType))
+                                ) =>
+                        {
+                            self.skip_to_member_or_statement(false);
+                            if self.words[self.pos].0 != declaration_start
+                                && self.recover_syntax_error()
+                            {
+                                continue;
+                            }
+                            return Err(err);
+                        }
+                        parsed => parsed?,
+                    }
                 };
                 if self.skip_illegal_tokens() {
                     continue;
@@ -4100,7 +4118,18 @@ impl<'a> Parser<'a> {
                     self.pos += 1;
                     continue;
                 }
-                (ty, self.name()?)
+                let name = match self.name() {
+                    Ok(name) => name,
+                    Err(err) if !self.recover_syntax_error() => return Err(err),
+                    Err(_) if matches!(self.peek(), "=" | "," | "[" | "(") => {
+                        format!("<error:{}>", self.pos)
+                    }
+                    Err(_) => {
+                        self.skip_to_member_or_statement(false);
+                        continue;
+                    }
+                };
+                (ty, name)
             };
             let name_offset = self.words[self.pos - 1].0;
             if self.skip_illegal_tokens() {
@@ -4952,9 +4981,10 @@ impl<'a> Parser<'a> {
             self.pos += 1;
         }
     }
-    /// javacs `skip(false, true, true, true)`: til et token som kan starte en setning eller et
-    /// medlem, eller etter neste `;`.
     fn skip_to_statement(&mut self) {
+        self.skip_to_member_or_statement(true);
+    }
+    fn skip_to_member_or_statement(&mut self, statements: bool) {
         loop {
             let token = self.peek();
             if token == ";" {
@@ -4986,26 +5016,30 @@ impl<'a> Parser<'a> {
                         | "<"
                         | "void"
                         | "_"
-                        | "case"
-                        | "default"
-                        | "if"
-                        | "for"
-                        | "while"
-                        | "do"
-                        | "try"
-                        | "switch"
-                        | "return"
-                        | "throw"
-                        | "break"
-                        | "continue"
-                        | "else"
-                        | "finally"
-                        | "catch"
-                        | "this"
-                        | "super"
-                        | "new"
-                        | "assert"
                 )
+                || statements
+                    && matches!(
+                        token,
+                        "case"
+                            | "default"
+                            | "if"
+                            | "for"
+                            | "while"
+                            | "do"
+                            | "try"
+                            | "switch"
+                            | "return"
+                            | "throw"
+                            | "break"
+                            | "continue"
+                            | "else"
+                            | "finally"
+                            | "catch"
+                            | "this"
+                            | "super"
+                            | "new"
+                            | "assert"
+                    )
             {
                 return;
             }
