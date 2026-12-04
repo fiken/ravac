@@ -2710,15 +2710,24 @@ impl<'a> Parser<'a> {
             end += 2;
         }
         let reference = self.words.get(end).is_some_and(|t| t.1 == "::");
-        let class_constructor = reference
-            && end == type_end
+        if reference
+            && end == name_end
+            && self.words[self.pos..name_end]
+                .iter()
+                .any(|t| t.1 == "yield")
             && self
                 .words
                 .get(self.type_arguments_end(end + 1).unwrap_or(end + 1))
-                .is_some_and(|t| t.1 == "new");
+                .is_some_and(|t| t.1 == "new")
+        {
+            let pos = self.pos;
+            let name = self.dotted_name()?;
+            self.pos = pos;
+            self.qualified_access(pos, &name, &[])?;
+        }
         let array_constructor = reference && end != type_end && self.words[end + 1].1 == "new";
         let primitive = self.peek() != "void" && primitive_keyword(self.peek());
-        if reference && (end != name_end || primitive || class_constructor) && !array_constructor {
+        if reference && (end != name_end || primitive) && !array_constructor {
             self.allow_restricted_type = self.peek() == "yield";
             return Ok(Some(Expr::TypeQualifier(self.ty()?, start)));
         }

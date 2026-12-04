@@ -623,6 +623,14 @@ fn yield_names_and_switches_run_like_javac() {
 
 #[test]
 fn yield_named_binary_classes_follow_the_consumers_release() {
+    compare_diagnostics(
+        "yield-package-constructor",
+        &[(
+            "T.java",
+            "package p.yield; class Hidden<T> { private <X> Hidden(X x) {} } class T { java.util.function.Function<String,Hidden<String>> f=p.yield.Hidden::new; }",
+        )],
+        &["--release", "21"],
+    );
     let lib = Workspace::new("yield-classpath");
     let file = lib.0.join("Lib.java");
     std::fs::write(&file, "package p; public class Lib { public static class yield { public static int v; public static class N {} } }").unwrap();
@@ -637,6 +645,7 @@ fn yield_named_binary_classes_follow_the_consumers_release() {
         "import static p.Lib.yield.v; class T { int i=v; }",
         "class T { int i=p.Lib.yield.v; }",
         "class T { java.util.function.Supplier<?> s=p.Lib.yield::<Integer>new; }",
+        "class T { java.util.function.Supplier<?> s=p.Lib.yield.N::new; }",
     ] {
         for release in ["13", "21"] {
             compare_diagnostics(
