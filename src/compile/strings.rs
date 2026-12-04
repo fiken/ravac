@@ -334,7 +334,7 @@ impl Context<'_, '_> {
                     let Some(owner) = self.class_qualifier(receiver)? else {
                         return Ok(None);
                     };
-                    self.classes.search_field_from(owner, n, self.class)?
+                    self.qualified_field(owner, n, receiver.qualifier_variable())?
                 }
                 _ => return Ok(None),
             };

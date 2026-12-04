@@ -315,7 +315,14 @@ impl Context<'_, '_> {
         let actual = match constant.as_ref() {
             Some(value) => Some(value.ty()),
             None if self.class_qualifier(expr).ok().flatten().is_some() => None,
-            None => Some(self.type_probe(&mut Pool::default()).expr(expr)?),
+            None => {
+                let ty = self.expr(expr)?;
+                if self.discard_failed_value(expr, &ty) {
+                    return Ok(None);
+                }
+                self.discard(&ty);
+                Some(ty)
+            }
         };
         let kind = if let Some(ty) = &actual
             && !self.convertible(ty, selector, true)?

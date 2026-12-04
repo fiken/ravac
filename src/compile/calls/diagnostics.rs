@@ -481,9 +481,11 @@ impl<'a> Context<'a, '_> {
         let (location_type, variable) = match receiver {
             Some(Expr::This(_) | Expr::Super(..) | Expr::EnclosingThis(..)) => (None, None),
             Some(
-                expr
-                @ (Expr::Name(var, _) | Expr::Field(_, var, _) | Expr::LocalQualifier(var, ..)),
-            ) if self.class_qualifier(expr)?.is_none() => (Some(&ty), Some(var)),
+                expr @ (Expr::Name(var, _) | Expr::Field(_, var, _) | Expr::ScopedName(var, ..)),
+            ) if self.class_qualifier(expr)?.is_none() => (
+                Some(self.declared_variable_type(expr).unwrap_or(&ty)),
+                Some(var),
+            ),
             _ if intersection => (None, None),
             _ => (Some(ty.member_lookup_bound()), None),
         };

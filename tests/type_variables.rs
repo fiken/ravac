@@ -532,3 +532,41 @@ class D<X extends Number,X extends Runnable> {
         &[],
     );
 }
+
+#[test]
+fn scoped_type_variable_fields_use_inherited_members() {
+    let program = r#"package demo;
+public class Main {
+    interface Values { int n = 19; Integer other = 5; }
+    static class Base { private static final int n = 37; }
+    static class Both extends Base implements Values {}
+    static <T extends Base & Values> String read(T x) {
+        switch (x.other + 14) {
+            case T.n: return T.n + ":" + x.n;
+            default: return "missing";
+        }
+    }
+    public static void main(String[] args) { System.out.println(read(new Both())); }
+}"#;
+    assert_eq!(
+        common::compare_program("bound-field-constants", program),
+        b"19:19\n"
+    );
+    compare_diagnostics(
+        "private-bound-members",
+        &[(
+            "A.java",
+            r#"class A<T extends A<T>> {
+        private static final int n = 7;
+        private static void f(String s) {}
+        static void f(Object o) {}
+        T value;
+        String text() { return "" + T.n; }
+        int select(int i) { switch(i) { case T.n: return 1; default: return 0; } }
+        void methods(String T) { T.missing(); value.f(""); }
+        void method() { T.f(""); }
+    }"#,
+        )],
+        &[],
+    );
+}

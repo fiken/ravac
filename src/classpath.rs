@@ -1186,6 +1186,30 @@ impl<'a> Classes<'a> {
         self.search_inherited_field(owner, name, caller, Some(owner), true, 0)
     }
 
+    pub fn search_bound_field<'b>(
+        &'b self,
+        bound: &Type,
+        name: &str,
+        caller: &Class,
+        qualifier: &'b Class,
+    ) -> Result<FieldSearch<'b>> {
+        if let Some(bounds) = bound.intersection_bounds() {
+            let mut best = FieldSearch::Missing;
+            for component in bounds {
+                best = best.or(self.search_bound_field(component, name, caller, qualifier)?);
+                if matches!(best, FieldSearch::Ambiguous(..)) {
+                    break;
+                }
+            }
+            return Ok(best);
+        }
+        let owner = match bound.class_name() {
+            Some(name) => self.get(&name)?,
+            None => return Ok(FieldSearch::Missing),
+        };
+        self.search_inherited_field(owner, name, caller, Some(qualifier), true, 1)
+    }
+
     pub fn search_package_field<'b>(
         &'b self,
         owner: &'b Class,
@@ -1218,7 +1242,7 @@ impl<'a> Classes<'a> {
         }
         if let Some(field) = class.fields.iter().find(|f| f.name == name) {
             let visible = match field.flags & (PUBLIC | PROTECTED | PRIVATE) {
-                PRIVATE if depth > 0 => return Ok(FieldSearch::Missing),
+                PRIVATE if depth > 0 => false,
                 PROTECTED => {
                     ArchiveIndex::package(&caller.name) == ArchiveIndex::package(&class.name)
                         || if let Some(site) = qualifier {

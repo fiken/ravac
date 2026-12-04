@@ -1580,7 +1580,7 @@ pub enum Expr {
     Long(i64),
     EnumNew(InvocationArgs),
     ClassLiteral(Type),
-    LocalQualifier(String, String, usize),
+    ScopedName(String, Type, usize),
     StaticTypeVariable(String, usize),
     TypeQualifier(Type, usize),
     ReferenceCast(Type, Box<Expr>, CastSite, Box<[Annotation]>),
@@ -1621,6 +1621,13 @@ pub struct CastSite {
 }
 
 impl Expr {
+    pub fn qualifier_variable(&self) -> Option<&Type> {
+        match self {
+            Self::ScopedName(_, ty @ Type::Variable(..), _) => Some(ty),
+            _ => None,
+        }
+    }
+
     pub fn anonymous_allocation(&self) -> Option<(&str, &InvocationArgs)> {
         match self {
             Self::Anonymous(name, args) => Some((name, args)),
@@ -1644,7 +1651,7 @@ impl Expr {
 
     fn qualified_name(&self) -> bool {
         match self {
-            Self::Name(..) | Self::LocalQualifier(..) | Self::StaticTypeVariable(..) => true,
+            Self::Name(..) | Self::ScopedName(..) | Self::StaticTypeVariable(..) => true,
             Self::Field(owner, ..) => owner.qualified_name(),
             _ => false,
         }
@@ -1653,7 +1660,7 @@ impl Expr {
     pub fn constructor_value_kind(&self) -> Option<&'static str> {
         match self {
             Self::TypeQualifier(..)
-            | Self::LocalQualifier(..)
+            | Self::ScopedName(..)
             | Self::Name(..)
             | Self::Field(..)
             | Self::This(..)
@@ -1667,13 +1674,13 @@ impl Expr {
     fn variable(&self) -> bool {
         matches!(
             self,
-            Self::Name(..) | Self::LocalQualifier(..) | Self::Field(..) | Self::Index(..)
+            Self::Name(..) | Self::ScopedName(..) | Self::Field(..) | Self::Index(..)
         )
     }
 
     pub fn member_offset(&self) -> Option<usize> {
         match self {
-            Self::LocalQualifier(_, _, offset)
+            Self::ScopedName(_, _, offset)
             | Self::TypeQualifier(_, offset)
             | Self::StaticTypeVariable(_, offset) => Some(*offset),
             Self::Name(_, offset) | Self::Field(_, _, offset) => *offset,
@@ -6290,7 +6297,7 @@ impl<'a> Parser<'a> {
                 self.last_group = Some((start, self.pos));
                 if matches!(
                     inside,
-                    Expr::Name(..) | Expr::LocalQualifier(..) | Expr::Field(..)
+                    Expr::Name(..) | Expr::ScopedName(..) | Expr::Field(..)
                 ) && self.words[self.pos..]
                     .iter()
                     .find(|(_, t)| *t != ")")
@@ -6520,16 +6527,17 @@ impl<'a> Parser<'a> {
                 Expr::Call(None, name, args.values, None, Some(site))
             } else {
                 self.variable_use(&name);
-                if (self.peek() == "::" || self.peek() == "." && self.static_boundary != 0)
+                if matches!(self.peek(), "." | "::")
                     && let Some(variable) = self.lexical_type_variable(&name)?
-                    && (self.peek() == "::"
-                        || variable.behind_static_boundary(self.static_boundary))
                 {
                     let site = self.words[self.pos - 1].0;
                     if variable.behind_static_boundary(self.static_boundary) {
                         Expr::StaticTypeVariable(name, site)
-                    } else {
+                    } else if self.peek() == "::" {
                         Expr::TypeQualifier(Type::Variable(name, variable.bound.clone()), site)
+                    } else {
+                        let ty = Type::Variable(name.clone(), variable.bound.clone());
+                        Expr::ScopedName(name, ty, site)
                     }
                 } else if matches!(self.peek(), "." | "::")
                     && let Some(local) = self
@@ -6545,7 +6553,7 @@ impl<'a> Parser<'a> {
                         == Some(&local.binary)
                 {
                     let binary = local.binary.clone();
-                    Expr::LocalQualifier(name, binary, self.words[self.pos - 1].0)
+                    Expr::ScopedName(name, Type::Object(binary), self.words[self.pos - 1].0)
                 } else {
                     Expr::Name(name, Some(self.words[self.pos - 1].0))
                 }
@@ -6685,7 +6693,7 @@ impl<'a> Parser<'a> {
                     }
                 }
                 let name = match &expr {
-                    Expr::LocalQualifier(name, ..) => name.clone(),
+                    Expr::ScopedName(name, ..) => name.clone(),
                     expr => path(expr).ok_or("expected an enclosing type name before .this")?,
                 };
                 self.variable_use("this");
@@ -6766,7 +6774,7 @@ impl<'a> Parser<'a> {
                     *site = self.type_position(first, qualifier_end);
                 }
                 self.variable_use("this");
-                if let Expr::LocalQualifier(_, binary, _) = &expr {
+                if let Expr::ScopedName(_, Type::Object(binary), _) = &expr {
                     self.note_constructor(binary);
                 }
                 "<init>".into()
