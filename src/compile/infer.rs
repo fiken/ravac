@@ -2242,8 +2242,8 @@ fn diamond_uncached(
                 let mut attempt = solver.clone();
                 let applicable = attempt.diamond_solution(ctx, args, &sig.params).is_some();
                 if !applicable {
-                    only_bound_failures &= attempt.failure.is_some();
-                    failed_solver.get_or_insert(attempt);
+                    // A speculative instantiation can fail even when the arguments are compatible.
+                    only_bound_failures = false;
                 }
                 applicable
             });
@@ -2290,8 +2290,7 @@ fn diamond_uncached(
         });
         let Some(values) = contextual.or_else(|| solver.diamond_solution(ctx, args, &sig.params))
         else {
-            only_bound_failures &= solver.failure.is_some();
-            failed_solver.get_or_insert(solver);
+            only_bound_failures = false;
             continue;
         };
         return Some(Ok(Diamond {
