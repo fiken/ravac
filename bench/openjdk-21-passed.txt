@@ -355,6 +355,7 @@ tools/javac/NestedDuplicateLabels.java
 tools/javac/NestedFinallyReturn.java
 tools/javac/NewGeneric.java
 tools/javac/NoStringToLower.java
+tools/javac/NonAmbiguousField/Test.java
 tools/javac/NonStaticFieldExpr1.java
 tools/javac/NonStaticFieldExpr2.java
 tools/javac/NonStaticFieldExpr3.java
@@ -480,6 +481,7 @@ tools/javac/T6227617.java
 tools/javac/T6230128.java
 tools/javac/T6231246/T6231246.java
 tools/javac/T6232928.java
+tools/javac/T6234077.java
 tools/javac/T6238612.java
 tools/javac/T6241723.java
 tools/javac/T6245591.java
@@ -607,6 +609,9 @@ tools/javac/T8161383/LookingForOperatorSymbolsAtWrongPlaceTest.java
 tools/javac/T8170667/ParameterProcessor.java
 tools/javac/T8171332/Processor.java
 tools/javac/T8171528/DuplicatedAnnotatedPackagesTest.java
+tools/javac/T8173955/MessageForClassTest.java
+tools/javac/T8173955/MessageForEnumTest.java
+tools/javac/T8173955/MessageForInterfaceTest.java
 tools/javac/T8175198/AnnotationsAndFormalParamsTest.java
 tools/javac/T8175235/InferenceRegressionTest01.java
 tools/javac/T8175235/InferenceRegressionTest02.java
@@ -1321,6 +1326,7 @@ tools/javac/cycle/T8193561.java
 tools/javac/danglingDep/DepX.java
 tools/javac/danglingDep/NoDepX.java
 tools/javac/danglingDep/Test1.java
+tools/javac/declaration/method/MethodVoidParameter.java
 tools/javac/defaultMethods/AssertionsTest.java
 tools/javac/defaultMethods/BadClassfile.java
 tools/javac/defaultMethods/CannotChangeAssertionsStateAfterInitialized.java
@@ -1338,6 +1344,7 @@ tools/javac/defaultMethods/Neg08.java
 tools/javac/defaultMethods/Neg09.java
 tools/javac/defaultMethods/Neg10.java
 tools/javac/defaultMethods/Neg11.java
+tools/javac/defaultMethods/Neg13.java
 tools/javac/defaultMethods/Neg14.java
 tools/javac/defaultMethods/Neg15.java
 tools/javac/defaultMethods/Neg16.java
@@ -1359,10 +1366,13 @@ tools/javac/defaultMethods/TestDefaultBody.java
 tools/javac/defaultMethods/TestNoBridgeOnDefaults.java
 tools/javac/defaultMethods/crossCompile/CrossCompile.java
 tools/javac/defaultMethods/private/Private01.java
+tools/javac/defaultMethods/private/Private02.java
 tools/javac/defaultMethods/private/Private04.java
 tools/javac/defaultMethods/private/Private05.java
 tools/javac/defaultMethods/private/Private06.java
 tools/javac/defaultMethods/private/Private07.java
+tools/javac/defaultMethods/private/Private09.java
+tools/javac/defaultMethods/private/Private10.java
 tools/javac/defaultMethods/private/PrivateGenerics.java
 tools/javac/defaultMethods/private/PrivateInterfaceMethodProcessorTest.java
 tools/javac/defaultMethods/separate/Separate.java
@@ -1466,6 +1476,7 @@ tools/javac/enum/EnumAsIdentifier.java
 tools/javac/enum/EnumImplicitPrivateConstructor.java
 tools/javac/enum/EnumInit.java
 tools/javac/enum/EnumLookupTableExceptionInInitializer.java
+tools/javac/enum/EnumMembersOrder.java
 tools/javac/enum/EnumPrivateConstructor.java
 tools/javac/enum/EnumProtectedConstructor.java
 tools/javac/enum/EnumPublicConstructor.java
@@ -1727,6 +1738,7 @@ tools/javac/generics/TyparamStaticScope.java
 tools/javac/generics/TyparamStaticScope2.java
 tools/javac/generics/UncheckedArray.java
 tools/javac/generics/UncheckedCovariance.java
+tools/javac/generics/UnsoundInference.java
 tools/javac/generics/Varargs.java
 tools/javac/generics/Varargs2.java
 tools/javac/generics/WrongNew.java
@@ -1772,6 +1784,7 @@ tools/javac/generics/diamond/pos/Pos06.java
 tools/javac/generics/diamond/pos/Pos07.java
 tools/javac/generics/forwardSeparateBound/ForwardSeparateBound2.java
 tools/javac/generics/genericAbstract/A.java
+tools/javac/generics/inference/4941882/T4941882.java
 tools/javac/generics/inference/4942040/T4942040.java
 tools/javac/generics/inference/4954546/T4954546.java
 tools/javac/generics/inference/4972073/T4972073.java
@@ -1808,6 +1821,10 @@ tools/javac/generics/inference/6369605/T6369605a.java
 tools/javac/generics/inference/6369605/T6369605b.java
 tools/javac/generics/inference/6468384/T6468384.java
 tools/javac/generics/inference/6569789/T6569789.java
+tools/javac/generics/inference/6611449/T6611449.java
+tools/javac/generics/inference/6638712/T6638712b.java
+tools/javac/generics/inference/6638712/T6638712d.java
+tools/javac/generics/inference/6638712/T6638712e.java
 tools/javac/generics/inference/6650759/T6650759a.java
 tools/javac/generics/inference/6650759/T6650759b.java
 tools/javac/generics/inference/6650759/T6650759c.java
@@ -1820,20 +1837,24 @@ tools/javac/generics/inference/6650759/T6650759i.java
 tools/javac/generics/inference/6650759/T6650759j.java
 tools/javac/generics/inference/6650759/T6650759k.java
 tools/javac/generics/inference/6650759/T6650759l.java
+tools/javac/generics/inference/6650759/T6650759m.java
 tools/javac/generics/inference/6718364/T6718364.java
 tools/javac/generics/inference/6938454/T6938454a.java
 tools/javac/generics/inference/6938454/T6938454b.java
 tools/javac/generics/inference/6995200/T6995200.java
 tools/javac/generics/inference/7086586/T7086586.java
 tools/javac/generics/inference/7086586/T7086586b.java
+tools/javac/generics/inference/7086601/T7086601a.java
 tools/javac/generics/inference/7086601/T7086601b.java
 tools/javac/generics/inference/7154127/T7154127.java
+tools/javac/generics/inference/7177306/T7177306b.java
 tools/javac/generics/inference/7177306/T7177306c.java
 tools/javac/generics/inference/7177306/T7177306d.java
 tools/javac/generics/inference/8006692/T8006692.java
 tools/javac/generics/inference/8015505/T8015505.java
 tools/javac/generics/inference/8020149/T8020149.java
 tools/javac/generics/inference/8043725/T8043725.java
+tools/javac/generics/inference/8043893/T8043893.java
 tools/javac/generics/inference/8043926/T8043926.java
 tools/javac/generics/inference/8048838/T8048838.java
 tools/javac/generics/inference/8055963/T8055963.java
@@ -1965,6 +1986,7 @@ tools/javac/generics/wildcards/6320612/T6320612.java
 tools/javac/generics/wildcards/6437894/T6437894.java
 tools/javac/generics/wildcards/6651719/T6651719a.java
 tools/javac/generics/wildcards/6762569/T6762569a.java
+tools/javac/generics/wildcards/6762569/T6762569b.java
 tools/javac/generics/wildcards/6886247/T6886247_1.java
 tools/javac/generics/wildcards/6886247/T6886247_2.java
 tools/javac/generics/wildcards/7034495/T7034495.java
@@ -2287,9 +2309,11 @@ tools/javac/lambda/MostSpecific18.java
 tools/javac/lambda/MostSpecific19.java
 tools/javac/lambda/MostSpecific20.java
 tools/javac/lambda/MostSpecific21.java
+tools/javac/lambda/MostSpecific22.java
 tools/javac/lambda/MostSpecific23.java
 tools/javac/lambda/MostSpecific24.java
 tools/javac/lambda/MostSpecific26.java
+tools/javac/lambda/MostSpecific27.java
 tools/javac/lambda/MostSpecific28.java
 tools/javac/lambda/MostSpecific29.java
 tools/javac/lambda/MostSpecific30.java
@@ -2586,6 +2610,8 @@ tools/javac/literals/UnderscoreLiterals.java
 tools/javac/lvti/ConstantTypes.java
 tools/javac/lvti/ParserTest.java
 tools/javac/lvti/SelfRefTest.java
+tools/javac/lvti/T8191893.java
+tools/javac/lvti/T8191959.java
 tools/javac/lvti/T8200199.java
 tools/javac/lvti/TestBadArray.java
 tools/javac/lvti/harness/NonDenotableTest.java
@@ -2636,12 +2662,14 @@ tools/javac/modules/DirectiveVisitorTest.java
 tools/javac/modules/DoclintOtherModules.java
 tools/javac/modules/DuplicateClassTest.java
 tools/javac/modules/EdgeCases.java
+tools/javac/modules/EnvVarTest.java
 tools/javac/modules/ExportsUnexported.java
 tools/javac/modules/FileManagerGetServiceLoaderTest.java
 tools/javac/modules/GetLocationForModuleTest.java
 tools/javac/modules/GraphsTest.java
 tools/javac/modules/HelloWorldTest.java
 tools/javac/modules/IncubatingTest.java
+tools/javac/modules/InheritRuntimeEnvironmentTest.java
 tools/javac/modules/JavaBaseTest.java
 tools/javac/modules/LimitModulesTest.java
 tools/javac/modules/MOptionTest.java
@@ -2696,6 +2724,7 @@ tools/javac/multicatch/Neg02eff_final.java
 tools/javac/multicatch/Neg03.java
 tools/javac/multicatch/Neg04.java
 tools/javac/multicatch/Neg04eff_final.java
+tools/javac/multicatch/Neg06.java
 tools/javac/multicatch/Neg07.java
 tools/javac/multicatch/Pos01.java
 tools/javac/multicatch/Pos02.java
@@ -2740,6 +2769,7 @@ tools/javac/options/release/ReleaseOption9.java
 tools/javac/options/release/ReleaseOptionCurrent.java
 tools/javac/options/release/ReleaseOptionThroughAPI.java
 tools/javac/options/release/ReleaseOptionUnsupported.java
+tools/javac/options/smokeTests/OptionSmokeTest.java
 tools/javac/options/xprefer/XPreferTest.java
 tools/javac/overload/T4494762.java
 tools/javac/overload/T4723909.java
@@ -2747,6 +2777,7 @@ tools/javac/overload/T4743490.java
 tools/javac/overload/T5090220.java
 tools/javac/overload/T6776289.java
 tools/javac/overload/T8176265.java
+tools/javac/overrridecrash/B.java
 tools/javac/parser/8014643/T8014643.java
 tools/javac/parser/8081769/T8081769.java
 tools/javac/parser/8134007/T8134007.java
@@ -3159,6 +3190,7 @@ tools/javac/stackmap/OrdinarySwitchStackMapTest.java
 tools/javac/stackmap/UninitThis.java
 tools/javac/staticImport/6537020/T6537020.java
 tools/javac/staticImport/6665223/T6665223.java
+tools/javac/staticImport/6695838/T6695838.java
 tools/javac/staticImport/Ambig1.java
 tools/javac/staticImport/ImportInherit.java
 tools/javac/staticImport/ImportPrivate.java
