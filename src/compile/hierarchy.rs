@@ -83,6 +83,8 @@ pub(crate) fn check_inheritance(
                 continue;
             }
             if !active.insert(name) {
+                let class = cycle_anchor(class, classes)?;
+                let name = class.name.as_str();
                 if cyclic.insert(name) {
                     let (file, offset) = locations
                         .get(name)
@@ -157,6 +159,46 @@ pub(crate) fn check_interface_bounds(
         pending.extend(parents.into_iter().rev());
     }
     Ok(())
+}
+
+fn cycle_anchor<'a>(class: &'a Class, classes: &'a Classes<'_>) -> Result<&'a Class> {
+    let Some(sites) = &class.hierarchy_sites else {
+        return Ok(class);
+    };
+    // A member lookup in the first base type can complete its owner before this declaration.
+    let first_base = class
+        .parent
+        .as_ref()
+        .zip(sites.parent.as_ref())
+        .or_else(|| class.interfaces.first().zip(sites.interfaces.first()));
+    if let Some((base, site)) = first_base
+        && let Some(member) = classes.find(base)?
+        && let Some(owner) = member.enclosing.as_deref()
+        && (site.qualifiers.last().is_some_and(|q| q == owner)
+            || site.qualifiers.is_empty()
+                && member
+                    .member_name
+                    .as_ref()
+                    .is_some_and(|simple| class.imports.named_type_import(simple, base)))
+        && let Some(owner) = classes.find(owner)?
+        && owner.hierarchy_sites.is_some()
+    {
+        let mut pending = vec![owner];
+        let mut visited = HashSet::new();
+        while let Some(current) = pending.pop() {
+            if current.name == class.name {
+                return Ok(owner);
+            }
+            if visited.insert(current.name.as_str()) {
+                for dependency in inheritance_dependencies(current) {
+                    if let Some(base) = classes.find(dependency)? {
+                        pending.push(base);
+                    }
+                }
+            }
+        }
+    }
+    Ok(class)
 }
 
 fn inheritance_dependencies(class: &Class) -> impl Iterator<Item = &String> {
