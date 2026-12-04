@@ -1181,6 +1181,20 @@ pub struct ResourceSite {
     pub body_end: usize,
 }
 
+#[derive(Clone, Copy)]
+pub struct ConditionalSite {
+    pub start: usize,
+    pub question: usize,
+    pub arms: [ConditionalArmSite; 2],
+}
+
+#[derive(Clone, Copy)]
+pub struct ConditionalArmSite {
+    pub start: usize,
+    pub value: usize,
+    pub grouped: bool,
+}
+
 #[derive(Clone)]
 pub struct LocatedExpr {
     pub expr: Expr,
@@ -1222,7 +1236,7 @@ pub enum Stmt {
     Switch(Switch),
     Yield {
         value: LocatedExpr,
-        parenthesized: bool,
+        parenthesized: Option<usize>,
     },
     Try(Vec<Statement>, Vec<Catch>),
     Finally(Vec<Statement>, Vec<Statement>, usize),
@@ -1472,7 +1486,7 @@ pub enum Expr {
     MethodReference(Box<Expr>, String, usize, Option<Box<InvocationTypes>>),
     ArrayConstructor(Type, usize),
     /// Posisjoner: start, grenstarter, `?` og javacs posisjon for hver gren.
-    Conditional(Box<Expr>, Box<Expr>, Box<Expr>, [usize; 6]),
+    Conditional(Box<Expr>, Box<Expr>, Box<Expr>, ConditionalSite),
     InstanceOf(Box<Expr>, Type, Box<[Annotation]>, TypeTestSite),
     Matches(Box<Expr>, Pattern, TypeTestSite),
     Increment(Box<Expr>, bool, bool, usize),
@@ -5152,7 +5166,7 @@ impl<'a> Parser<'a> {
             } else {
                 self.located_expr()?
             };
-            let parenthesized = self.last_group == Some((start, self.pos));
+            let parenthesized = (self.last_group == Some((start, self.pos))).then_some(start);
             self.need(";")?;
             return Ok(Stmt::Yield {
                 value,
@@ -6578,6 +6592,7 @@ impl<'a> Parser<'a> {
             let yes_start = self.words[self.pos].0;
             let mut yes_pos = yes_start;
             let yes = self.expr_at(0, &mut yes_pos)?;
+            let yes_grouped = self.last_group == Some((yes_start, self.pos));
             self.need(":")?;
             let no_start = self.words[self.pos].0;
             let arm_mode = match mode {
@@ -6590,7 +6605,22 @@ impl<'a> Parser<'a> {
                 Box::new(expr),
                 Box::new(yes),
                 Box::new(no),
-                [start, yes_start, no_start, question, yes_pos, no_pos],
+                ConditionalSite {
+                    start,
+                    question,
+                    arms: [
+                        ConditionalArmSite {
+                            start: yes_start,
+                            value: yes_pos,
+                            grouped: yes_grouped,
+                        },
+                        ConditionalArmSite {
+                            start: no_start,
+                            value: no_pos,
+                            grouped: self.last_group == Some((no_start, self.pos)),
+                        },
+                    ],
+                },
             );
         }
         if min == 0

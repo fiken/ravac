@@ -116,10 +116,10 @@ impl Context<'_, '_> {
                     // En poly-betinget er utsatt hos javac og vises med posisjonen sin.
                     let display = match expr {
                         Expr::Switch(_) => Some("compiler.misc.type.none".into()),
-                        Expr::Conditional(_, yes, no, [_, _, _, question, ..])
+                        Expr::Conditional(_, yes, no, site)
                             if !super::super::infer::standalone_conditional(self, yes, no) =>
                         {
-                            Some(column(*question)?)
+                            Some(column(site.question)?)
                         }
                         _ => None,
                     };
@@ -184,13 +184,13 @@ impl Context<'_, '_> {
     /// Den første grenen i en poly-betinget som ikke passer målet, med javacs posisjon
     /// for grenen og årsaken. Nøstede betingede meldes ved den innerste grenen.
     fn conditional_mismatch(&self, expr: &Expr, to: &Type) -> Result<Option<(usize, String)>> {
-        let Expr::Conditional(_, yes, no, [.., yes_pos, no_pos]) = expr else {
+        let Expr::Conditional(_, yes, no, site) = expr else {
             return Ok(None);
         };
         if super::super::infer::standalone_conditional(self, yes, no) {
             return Ok(None);
         }
-        for (branch, pos) in [(yes, *yes_pos), (no, *no_pos)] {
+        for (branch, pos) in [(yes, site.arms[0].value), (no, site.arms[1].value)] {
             let found = match self.conditional_mismatch(branch, to)? {
                 Some(found) => Some(found),
                 None => match self.type_probe(&mut Pool::default()).expr(branch) {
@@ -548,6 +548,24 @@ impl<'a> Context<'a, '_> {
             }
         }
         if unknown {
+            return Ok(true);
+        }
+        let mut branch_errors = vec![];
+        for arg in args
+            .iter()
+            .filter(|arg| matches!(arg, Expr::Conditional(..) | Expr::Switch(_)))
+        {
+            let mut pool = Pool::default();
+            let mut probe = self.type_probe(&mut pool);
+            probe.diagnostics = Some(&mut branch_errors);
+            let _ = probe.invocation_expr(arg, CallContext::Infer);
+        }
+        branch_errors.retain(|error| matches!(error.kind, BodyError::VoidNotAllowed));
+        if !branch_errors.is_empty() {
+            self.diagnostics
+                .as_deref_mut()
+                .unwrap()
+                .append(&mut branch_errors);
             return Ok(true);
         }
         let Some(arguments) = self.diagnostic_arguments(args, known) else {

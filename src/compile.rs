@@ -2147,7 +2147,7 @@ impl<'a, 'p> Context<'a, 'p> {
         condition: &Expr,
         yes: &Expr,
         no: &Expr,
-        offsets: Option<&[usize; 6]>,
+        offsets: Option<&ConditionalSite>,
         context: ConditionalContext<'_>,
     ) -> Result<Type> {
         if !self.code.empty_stack() {
@@ -2157,25 +2157,78 @@ impl<'a, 'p> Context<'a, 'p> {
         let slot = self.local_slots();
         let reverse = condition.any_binding(false, &|_| true);
         let (yes, no) = if reverse { (no, yes) } else { (yes, no) };
-        self.source_line(offsets.map(|o| o[0]));
+        self.source_line(offsets.map(|o| o.start));
         let otherwise = self.condition_jumps(condition, reverse)?;
         let before = otherwise.taken;
-        self.source_line(offsets.map(|o| o[if reverse { 2 } else { 1 }]));
+        self.source_line(offsets.map(|o| o.arms[usize::from(reverse)].start));
         let left = self.scoped(scope, |s| s.conditional_arm(yes, context))?;
         let left_erased = self.take_erased_read(yes);
-        if left == Type::Void {
-            return Err("conditional arm has no value".into());
-        }
         self.truncate_locals(scope);
         let yes_state = std::mem::replace(&mut self.finals, before);
-        self.code.store(slot, &left)?;
+        if left != Type::Void {
+            self.code.store(slot, &left)?;
+        }
         let mut end = self.code.jump(0xa7, 0);
         self.land_all(otherwise.jumps)?;
-        self.source_line(offsets.map(|o| o[if reverse { 1 } else { 2 }]));
+        self.source_line(offsets.map(|o| o.arms[usize::from(!reverse)].start));
         let right = self.scoped(scope, |s| s.conditional_arm(no, context))?;
+        let (first_arm, last_arm) = if reverse { (no, yes) } else { (yes, no) };
         if let Some(offsets) = offsets {
-            let (yes, no) = if reverse { (no, yes) } else { (yes, no) };
-            self.conditional_binding_clashes(condition, yes, no, offsets[3])?;
+            self.conditional_binding_clashes(condition, first_arm, last_arm, offsets.question)?;
+        }
+        if left == Type::Void || right == Type::Void {
+            self.discard(&right);
+            self.land(end)?;
+            self.finals.merge(yes_state);
+            let argument = matches!(
+                context,
+                ConditionalContext::Argument(_) | ConditionalContext::PendingArgument
+            );
+            let assignment = match context {
+                ConditionalContext::Assignment(target) => Some(target),
+                _ => None,
+            };
+            if left == right && !argument && assignment.is_none() {
+                return Ok(Type::Void);
+            }
+            let offsets = offsets.ok_or("conditional arm has no value")?;
+            let types = if reverse {
+                [&right, &left]
+            } else {
+                [&left, &right]
+            };
+            for ((ty, expr), arm) in types
+                .into_iter()
+                .zip([first_arm, last_arm])
+                .zip(offsets.arms)
+            {
+                let pos = if arm.grouped && !argument && assignment.is_none() {
+                    arm.start
+                } else {
+                    arm.value
+                };
+                if let Some(target) = assignment {
+                    if !self.convertible(ty, target, true)?
+                        && !(ty == &Type::Int && self.int_constant_fits(expr, target)?)
+                    {
+                        self.report_body_error(
+                            pos,
+                            BodyError::ArmMismatch("conditional", ty.clone(), target.clone()),
+                        )?;
+                    }
+                } else if *ty == Type::Void {
+                    self.report_body_error(pos, BodyError::VoidNotAllowed)?;
+                }
+            }
+            let result = match context {
+                ConditionalContext::Assignment(t) | ConditionalContext::Argument(t) => t.clone(),
+                ConditionalContext::PendingArgument if left != Type::Void => left,
+                ConditionalContext::PendingArgument if right != Type::Void => right,
+                _ => Type::Null,
+            };
+            self.failed_value_site = Some(offsets.question);
+            self.code.default_value(&result);
+            return Ok(result);
         }
         let ty = self.conditional_type(&left, yes, &right, no, context)?;
         if matches!(
@@ -2186,13 +2239,13 @@ impl<'a, 'p> Context<'a, 'p> {
             self.record_unchecked(
                 &left,
                 &ty,
-                offsets.map(|o| o[if reverse { 5 } else { 4 }]),
+                offsets.map(|o| o.arms[usize::from(reverse)].value),
                 argument,
             )?;
             self.record_unchecked(
                 &right,
                 &ty,
-                offsets.map(|o| o[if reverse { 4 } else { 5 }]),
+                offsets.map(|o| o.arms[usize::from(!reverse)].value),
                 argument,
             )?;
         }
@@ -2416,6 +2469,8 @@ impl<'a, 'p> Context<'a, 'p> {
             Expr::Call(_, _, _, _, Some(site)) => Some(site.selector),
             Expr::Binary(.., site) => Some(site.operator),
             Expr::Lambda(lambda) => Some(lambda.offset),
+            Expr::Conditional(_, _, _, offsets) => Some(offsets.question),
+            Expr::Switch(switch) => Some(switch.offset),
             Expr::MethodReference(_, _, offset, _) | Expr::ArrayConstructor(_, offset) => {
                 Some(*offset)
             }
@@ -2952,7 +3007,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 params.len() < args.len()
                     || args.iter().zip(params).any(|(expr, ty)| {
                         self.type_probe(&mut Pool::default())
-                            .checked_argument(expr, ty)
+                            .checked_argument(expr, ty, None)
                             .is_err()
                     })
             });
@@ -3025,8 +3080,15 @@ impl<'a, 'p> Context<'a, 'p> {
             .ok_or_else(|| "inconsistent invocation arity".into())
     }
 
-    fn checked_argument(&mut self, arg: &Expr, ty: &Type) -> Result<Type> {
+    fn checked_argument(&mut self, arg: &Expr, ty: &Type, offset: Option<usize>) -> Result<Type> {
         let actual = self.conditional_arm(arg, ConditionalContext::Argument(ty))?;
+        if actual == Type::Void
+            && let Some(pos) = offset
+        {
+            self.report_body_error(pos, BodyError::VoidNotAllowed)?;
+            self.code.default_value(ty);
+            return Ok(ty.clone());
+        }
         let actual = if ty.captures_from(arg) {
             generics::capture_conversion(self.classes, actual, arg)
         } else {
@@ -3056,7 +3118,8 @@ impl<'a, 'p> Context<'a, 'p> {
         let mut saved = SavedCallArguments::default();
         for (arg, ty) in args.iter().zip(parameter_types) {
             let first_error = self.diagnostic_count();
-            let (actual, unchecked) = self.track_unchecked(|ctx| ctx.checked_argument(arg, ty));
+            let (actual, unchecked) =
+                self.track_unchecked(|ctx| ctx.checked_argument(arg, ty, None));
             let actual = actual?;
             saved.unchecked |= unchecked;
             self.coerce_erased_read(arg, ty)?;
@@ -3084,6 +3147,9 @@ impl<'a, 'p> Context<'a, 'p> {
                 *offset,
                 context,
             ),
+            (Expr::Switch(switch), CallContext::Infer) => {
+                self.switch_value(switch, YieldContext::PendingArgument)
+            }
             (Expr::Conditional(c, y, n, offsets), CallContext::Infer) => {
                 self.conditional_value(c, y, n, Some(offsets), ConditionalContext::PendingArgument)
             }
@@ -5902,6 +5968,14 @@ impl<'a, 'p> Context<'a, 'p> {
         Ok(no)
     }
     fn condition_jumps(&mut self, expr: &Expr, when_true: bool) -> Result<ConditionBranch> {
+        self.condition_jumps_at(expr, when_true, None)
+    }
+    fn condition_jumps_at(
+        &mut self,
+        expr: &Expr,
+        when_true: bool,
+        arm: Option<(usize, &'static str)>,
+    ) -> Result<ConditionBranch> {
         let start = self.code.position();
         let (jumps, primitive_boolean) = match expr {
             Expr::Matches(value, Pattern::Record(ty, children, offset), site) => (
@@ -5983,19 +6057,32 @@ impl<'a, 'p> Context<'a, 'p> {
                 let scope = self.locals.len();
                 let reverse = condition.any_binding(false, &|_| true);
                 let (yes, no) = if reverse { (no, yes) } else { (yes, no) };
-                self.source_line(Some(offsets[0]));
+                self.source_line(Some(offsets.start));
                 let otherwise = self.condition_jumps(condition, reverse)?;
-                self.source_line(Some(offsets[if reverse { 2 } else { 1 }]));
-                let yes_branch = self.scoped(scope, |s| s.condition_jumps(yes, when_true))?;
+                self.source_line(Some(offsets.arms[usize::from(reverse)].start));
+                let yes_branch = self.scoped(scope, |s| {
+                    s.condition_jumps_at(
+                        yes,
+                        when_true,
+                        Some((offsets.arms[usize::from(reverse)].value, "conditional")),
+                    )
+                })?;
                 self.truncate_locals(scope);
                 let yes_falls = std::mem::replace(&mut self.finals, otherwise.taken);
                 let end = self.code.jump(0xa7, 0);
                 self.land_all(otherwise.jumps)?;
-                self.source_line(Some(offsets[if reverse { 1 } else { 2 }]));
-                let mut result = self.scoped(scope, |s| s.condition_jumps(no, when_true))?;
+                self.source_line(Some(offsets.arms[usize::from(!reverse)].start));
+                let mut result = self.scoped(scope, |s| {
+                    s.condition_jumps_at(
+                        no,
+                        when_true,
+                        Some((offsets.arms[usize::from(!reverse)].value, "conditional")),
+                    )
+                })?;
                 self.truncate_locals(scope);
                 let (yes, no) = if reverse { (no, yes) } else { (yes, no) };
-                let clashed = self.conditional_binding_clashes(condition, yes, no, offsets[3])?;
+                let clashed =
+                    self.conditional_binding_clashes(condition, yes, no, offsets.question)?;
                 self.land(end)?;
                 if clashed {
                     self.recover_bindings(expr, !when_true, scope, true);
@@ -6040,7 +6127,17 @@ impl<'a, 'p> Context<'a, 'p> {
             }
             value => {
                 let ty = self.target_expr(value, &Type::Boolean)?;
-                self.convert(&ty, &Type::Boolean)?;
+                if ty == Type::Void
+                    && let Some((pos, kind)) = arm
+                {
+                    self.report_body_error(
+                        pos,
+                        BodyError::ArmMismatch(kind, Type::Void, Type::Boolean),
+                    )?;
+                    self.code.default_value(&Type::Boolean);
+                } else {
+                    self.convert(&ty, &Type::Boolean)?;
+                }
                 (
                     vec![self.code.jump(if when_true { 0x9a } else { 0x99 }, -1)],
                     ty == Type::Boolean,
@@ -6375,7 +6472,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 if self.yields.is_empty() {
                     self.invalid_exit(
                         stmt.offset,
-                        if *parenthesized {
+                        if parenthesized.is_some() {
                             "no.switch.expression.qualify"
                         } else {
                             "no.switch.expression"
@@ -6389,7 +6486,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     }
                     return Ok(true);
                 }
-                self.emit_yield(expr)?;
+                self.emit_yield(expr, *parenthesized)?;
                 return Ok(false);
             }
             // Som javacs Lower: en tom finally-blokk eller tom try-blokk gir ingen handler.

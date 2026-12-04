@@ -141,9 +141,6 @@ impl Context<'_, '_> {
         right: &Expr,
         context: ConditionalContext<'_>,
     ) -> Result<Type> {
-        if a == &Type::Void || b == &Type::Void {
-            return Err("conditional expression requires two values".into());
-        }
         let x = wrapper_primitive(a).unwrap_or_else(|| a.clone());
         let y = wrapper_primitive(b).unwrap_or_else(|| b.clone());
         // JLS 15.25 classifies a generic method operand by its type before
