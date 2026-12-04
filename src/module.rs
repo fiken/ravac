@@ -11,6 +11,8 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+pub(crate) mod source_path;
+
 const SOURCE: &str = "module-info.java";
 
 pub fn valid_version(version: &str) -> bool {
@@ -259,6 +261,7 @@ impl Report {
 /// The module declaration of a run with what is needed to finish it after the classes.
 pub(crate) struct Compilation<'a> {
     pub unit: &'a ModuleUnit,
+    pub emit_descriptor: bool,
     /// `--module-version`.
     pub version: Option<&'a str>,
     pub source_roots: &'a [PathBuf],
@@ -448,6 +451,16 @@ impl<'a> Findings<'a> {
     }
 }
 
+fn located(path: &Path, text: &Translated, offset: usize, message: &str, raw: bool) -> String {
+    let (line, column) = text.position(offset);
+    let path = if raw {
+        Path::new(path.file_name().unwrap_or_default())
+    } else {
+        path
+    };
+    format!("{}:{line}:{column}: {message}", path.display())
+}
+
 impl ModuleUnit {
     /// Finds the module declaration among `inputs` and takes it out of them.
     /// Without one, a `module-info.java` on an explicit source path is compiled too.
@@ -455,6 +468,7 @@ impl ModuleUnit {
         inputs: &mut Vec<PathBuf>,
         source_roots: Option<&[PathBuf]>,
         load: impl Fn(&Path) -> syntax::Result<Translated>,
+        require_descriptor: bool,
         versions: crate::versions::Versions,
         raw: bool,
     ) -> syntax::Result<Result<Option<Self>, String>> {
@@ -475,7 +489,7 @@ impl ModuleUnit {
                 continue;
             }
             let text = load(&path)?;
-            match Self::parse(path, text, versions, raw) {
+            match Self::parse(path, text, versions, raw, require_descriptor) {
                 Ok(Some(unit)) => {
                     inputs.retain(|input| input != &unit.path);
                     units.push(unit);
@@ -506,6 +520,7 @@ impl ModuleUnit {
         text: Translated,
         versions: crate::versions::Versions,
         raw: bool,
+        require_descriptor: bool,
     ) -> Result<Option<Self>, String> {
         let mut unit = Self {
             path,
@@ -518,7 +533,16 @@ impl ModuleUnit {
         if let Some((_, offset, issue)) = source.lexical_errors.first() {
             return Err(unit.located(*offset, &issue.message(raw), raw));
         }
-        if source.ordinary_module_source() {
+        let ordinary = source.ordinary_module_source();
+        if require_descriptor && (ordinary || source.module_source_package().is_none()) {
+            let message = if raw {
+                "compiler.err.expected.module"
+            } else {
+                "module declaration expected"
+            };
+            return Err(unit.located(source.start(), message, raw));
+        }
+        if ordinary {
             return Ok(None);
         }
         if versions.source < 9 {
@@ -549,13 +573,7 @@ impl ModuleUnit {
     }
 
     fn located(&self, offset: usize, message: &str, raw: bool) -> String {
-        let (line, column) = self.text.position(offset);
-        let path = if raw {
-            Path::new(self.path.file_name().unwrap_or_default())
-        } else {
-            &self.path
-        };
-        format!("{}:{line}:{column}: {message}", path.display())
+        located(&self.path, &self.text, offset, message, raw)
     }
 
     pub fn name(&self) -> &str {

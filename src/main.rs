@@ -25,7 +25,7 @@ use std::{
 };
 use syntax::{Class, Result};
 
-const USAGE: &str = "usage: ravac [-g|-g:none|-g:lines,vars,source] [-Werror] [-nowarn] [-Xlint|-Xlint:all|-Xlint:none|-Xlint:category,...] [-Xmaxerrs number] [-Xmaxwarns number] [-Xlint:unchecked] [-Xlint:rawtypes] [-Xlint:serial] [-Xlint:overrides] [-Xlint:cast] [-Xlint:dep-ann] [-deprecation|-Xlint:deprecation] [-Xlint:removal] [-Xlint:-strictfp] [-parameters] [-encoding charset] [-processor names] [--processor-path path] [-proc:none|only|full] [-s directory] [-XDrawDiagnostics] [-d directory] [-cp classpath] [--source-path path] [-implicit:none|class] [-p|--module-path path] [--module-version version] [--add-modules modules] [--add-exports module/package=targets] [--add-reads module=modules] [--enable-preview] [--release 8..25 | [-source 8..25] [-target 8..25] [--system jdk-home]] Class.java [Other.java ...]";
+const USAGE: &str = "usage: ravac [-g|-g:none|-g:lines,vars,source] [-Werror] [-nowarn] [-Xlint|-Xlint:all|-Xlint:none|-Xlint:category,...] [-Xmaxerrs number] [-Xmaxwarns number] [-Xlint:unchecked] [-Xlint:rawtypes] [-Xlint:serial] [-Xlint:overrides] [-Xlint:cast] [-Xlint:dep-ann] [-deprecation|-Xlint:deprecation] [-Xlint:removal] [-Xlint:-strictfp] [-parameters] [-encoding charset] [-processor names] [--processor-path path] [-proc:none|only|full] [-s directory] [-XDrawDiagnostics] [-d directory] [-cp classpath] [--source-path path | --module-source-path path] [-implicit:none|class] [-p|--module-path path] [--module-version version] [--add-modules modules] [--add-exports module/package=targets] [--add-reads module=modules] [--enable-preview] [--release 8..25 | [-source 8..25] [-target 8..25] [--system jdk-home]] Class.java [Other.java ...]";
 
 fn map_source_files<T: Send>(
     count: usize,
@@ -68,6 +68,7 @@ fn run() -> Result<ExitCode> {
     let mut args = arguments.iter();
     let mut processing = processing::Processing::default();
     let mut encoding_name = "UTF-8";
+    let mut explicit_dest = false;
     let mut dest = PathBuf::from(".");
     let mut inputs = vec![];
     let mut draw_diagnostics = false;
@@ -101,6 +102,7 @@ fn run() -> Result<ExitCode> {
     while let Some(arg) = args.next() {
         let start = arguments.len() - args.len() - 1;
         if arg == "-d" {
+            explicit_dest = true;
             dest = args.next().ok_or(USAGE)?.into();
         } else if arg == "-Xmaxerrs" || arg == "-Xmaxwarns" {
             let limit = diagnostics::DiagnosticLimit::parse(
@@ -179,6 +181,26 @@ fn run() -> Result<ExitCode> {
             }
         } else if arg == "-XDrawDiagnostics" {
             draw_diagnostics = true;
+        } else if arg == "--module-source-path"
+            || arg
+                .to_str()
+                .is_some_and(|s| s.starts_with("--module-source-path="))
+        {
+            let value = arg
+                .to_str()
+                .and_then(|s| s.strip_prefix("--module-source-path="))
+                .or_else(|| args.next().and_then(|a| a.to_str()))
+                .ok_or(USAGE)?;
+            if let Err(message) = module_options
+                .module_source_path
+                .get_or_insert_with(Default::default)
+                .add(value)
+            {
+                eprintln!(
+                    "error: {message}\nUsage: javac <options> <source files>\nuse --help for a list of possible options"
+                );
+                return Ok(ExitCode::from(2));
+            }
         } else if arg == "-sourcepath" || arg == "--source-path" {
             source_path_pos.get_or_insert(start);
             source_roots = Some(env::split_paths(args.next().ok_or(USAGE)?).collect::<Vec<_>>());
@@ -362,6 +384,53 @@ fn run() -> Result<ExitCode> {
         Ok(v) => v,
         Err(code) => return Ok(code),
     };
+    if let Some(layout) = &module_options.module_source_path {
+        if let Some(name) = layout.invalid_mapping() {
+            if draw_diagnostics {
+                eprintln!(
+                    "- compiler.err.illegal.argument.for.option: --module-source-path, cannot set path for module {name}"
+                );
+            } else {
+                eprintln!(
+                    "error: illegal argument for --module-source-path: cannot set path for module {name}"
+                );
+            }
+            return Ok(ExitCode::from(2));
+        }
+        let mut invalid = false;
+        for (present, key, message) in [
+            (
+                source_path_pos.is_some(),
+                "sourcepath.modulesourcepath.conflict",
+                "cannot specify both --source-path and --module-source-path",
+            ),
+            (
+                !explicit_dest,
+                "no.output.dir",
+                "no class output directory specified",
+            ),
+        ] {
+            if present {
+                if draw_diagnostics {
+                    eprintln!("- compiler.err.{key}");
+                } else {
+                    eprintln!("error: {message}");
+                }
+                invalid = true;
+            }
+        }
+        if dest.exists() && !dest.is_dir() {
+            if draw_diagnostics {
+                eprintln!("- compiler.err.file.not.directory: {}", dest.display());
+            } else {
+                eprintln!("error: not a directory: {}", dest.display());
+            }
+            invalid = true;
+        }
+        if invalid {
+            return Ok(ExitCode::from(2));
+        }
+    }
     let concat_mode = match (versions.target, concat_mode) {
         (8, Some(compile::ConcatMode::Indy | compile::ConcatMode::IndyWithConstants)) => {
             eprintln!("error: invokedynamic string concatenation requires target 9 or later");
@@ -424,32 +493,90 @@ fn run() -> Result<ExitCode> {
             Err(invalid) => Err(invalid),
         })
     };
-    let load_module = |path: &Path| -> Result<_> {
+    let read_input = |path: &Path| -> Result<_> {
         let bytes = fs::read(path).map_err(|err| format!("{}: {err}", path.display()))?;
-        load(path, bytes)?.map_err(|_| {
+        load(path, bytes)
+    };
+    let load_module = |path: &Path| -> Result<_> {
+        read_input(path)?.map_err(|_| {
             format!(
                 "{}: unmappable character for encoding {encoding_name}",
                 path.display()
             )
         })
     };
+    let mut source_texts = std::collections::HashMap::new();
+    let multi_module_layout = module_options.module_source_path.is_some();
+    let selection = if let Some(layout) = &module_options.module_source_path {
+        let mut malformed = 0;
+        let sources = map_source_files(inputs.len(), |i| read_input(&inputs[i]))?;
+        for (path, source) in inputs.iter().zip(sources) {
+            match source {
+                Ok(text) => {
+                    source_texts.insert(path.clone(), text);
+                }
+                Err(invalid) => encoding.report(path, invalid, draw_diagnostics, &mut malformed),
+            }
+        }
+        if malformed > 0 {
+            lint.error_count = malformed;
+            lint.print_counts();
+            return Ok(ExitCode::FAILURE);
+        }
+        match layout.select(
+            &mut inputs,
+            &source_texts,
+            versions.source,
+            draw_diagnostics,
+        )? {
+            Ok(Some(selection)) => {
+                dest.push(&selection.name);
+                source_roots = Some(selection.roots.clone());
+                Some(selection)
+            }
+            Ok(None) => {
+                source_roots = Some(Vec::new());
+                None
+            }
+            Err(report) => {
+                let status = report.print(&mut lint);
+                lint.print_counts();
+                return Ok(status);
+            }
+        }
+    } else {
+        None
+    };
     let module = match module::ModuleUnit::locate(
         &mut inputs,
         source_roots.as_deref(),
         load_module,
+        multi_module_layout,
         versions,
         draw_diagnostics,
     )? {
         Ok(module) => module,
         Err(error) => {
-            let status = module::Report::failure(error).print(&mut lint);
+            let report = match &selection {
+                Some(selection) => selection.descriptor_error(error, draw_diagnostics),
+                None => module::Report::failure(error),
+            };
+            let status = report.print(&mut lint);
             lint.print_counts();
             return Ok(status);
         }
     };
+    if let Some(selection) = &selection {
+        let report = selection.check(module.as_ref(), draw_diagnostics);
+        if !report.errors.is_empty() {
+            let status = report.print(&mut lint);
+            lint.print_counts();
+            return Ok(status);
+        }
+    }
     module_options.module = match &module {
         Some(unit) => Some(unit.dependences()),
-        None if versions.source >= 9 => classpath::compiled_module(&dest)?,
+        None if versions.source >= 9 && !multi_module_layout => classpath::compiled_module(&dest)?,
         None => None,
     };
     if let Some((reader, _)) = &module_options.module {
@@ -517,6 +644,7 @@ fn run() -> Result<ExitCode> {
     }
     let module = module.as_ref().map(|unit| module::Compilation {
         unit,
+        emit_descriptor: emit_implicit || selection.as_ref().is_none_or(|s| s.explicit),
         version: module_version.as_deref(),
         source_roots: &source_roots,
         graph_warnings: &graph_warnings,
@@ -550,11 +678,14 @@ fn run() -> Result<ExitCode> {
         }
         option_warnings += graph_warnings.len();
     }
-    let sources = map_source_files(inputs.len(), |i| {
-        let path = &inputs[i];
-        let bytes = fs::read(path).map_err(|err| format!("{}: {err}", path.display()))?;
-        load(path, bytes)
-    })?;
+    let sources = if selection.is_some() {
+        inputs
+            .iter()
+            .map(|p| Ok(source_texts.remove(p).expect("explicit module source")))
+            .collect()
+    } else {
+        map_source_files(inputs.len(), |i| read_input(&inputs[i]))?
+    };
     let mut texts = Vec::with_capacity(inputs.len());
     let mut malformed = 0;
     let append = |path: &Path, source, malformed: &mut usize| match source {
@@ -1202,6 +1333,7 @@ fn compile_sources(
         name_errors.sort_by_key(|(file, offset, _)| (*file, *offset));
         diagnostics.append(&mut name_errors);
     }
+    let emit_descriptor = module.is_some_and(|m| m.emit_descriptor);
     let module_constants = module.is_some_and(|m| m.unit.declaration.annotated);
     if module_constants {
         compile::resolve_constants(&units, &classes)?;
@@ -1823,7 +1955,7 @@ fn compile_sources(
         if lint.error_count != 0 {
             return Ok(ExitCode::FAILURE);
         }
-        if let Some(module) = module {
+        if let Some(module) = module.filter(|_| emit_descriptor) {
             output::write_classes(&[module.class_file(binary, &classes, dest)?])?;
         }
         return Ok(ExitCode::SUCCESS);
@@ -1929,7 +2061,7 @@ fn compile_sources(
             eprint!("{}", output::dump_modifiers(kinds, &name, &files[index].1)?);
         }
     }
-    if let Some(module) = module {
+    if let Some(module) = module.filter(|_| emit_descriptor) {
         files.push(module.class_file(binary, &classes, dest)?);
     }
     output::write_classes(&files)?;

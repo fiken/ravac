@@ -871,3 +871,153 @@ public class Main {
         &["invalid/module-info.java", "p/R.java"],
     );
 }
+
+#[test]
+fn module_source_layout() {
+    let w = Workspace::new("module-source-layout");
+    write(&w.0, "Empty.java", "/* comment */");
+    write(&w.0, "Outside.java", "\npackage stray; class Outside {}");
+    write(
+        &w.0,
+        "src/alpha/java/module-info.java",
+        "module alpha { exports api; }",
+    );
+    write(
+        &w.0,
+        "src/alpha/java/api/Letter.java",
+        "package api; public class Letter { public static int value() { return 42; } }",
+    );
+    write(&w.0, "src/alpha/java/Unnamed.java", "class Unnamed {}");
+    write(
+        &w.0,
+        "src/beta/java/module-info.java",
+        "module beta { requires alpha; }",
+    );
+    write(
+        &w.0,
+        "src/beta/java/app/Main.java",
+        "package app; public class Main { public static void main(String[] args) { System.out.println(api.Letter.value()); } }",
+    );
+    let layout = "--module-source-path=src/*/java";
+    accepted(&w, "empty", &[layout, "Empty.java"]);
+    rejected(&w, "outside", &[layout, "Outside.java"]);
+    rejected(&w, "unnamed", &[layout, "src/alpha/java/Unnamed.java"]);
+    accepted(
+        &w,
+        "incremental",
+        &[layout, "Empty.java", "src/alpha/java/api/Letter.java"],
+    );
+    accepted(
+        &w,
+        "no-implicit",
+        &[layout, "-implicit:none", "src/alpha/java/api/Letter.java"],
+    );
+    let lib = w.0.join("binary-library");
+    fs::create_dir(&lib).unwrap();
+    fs::rename(w.0.join("incremental-ravac/alpha"), lib.join("alpha")).unwrap();
+    let lib = lib.to_str().unwrap();
+    for tool in ["javac", "ravac"] {
+        let out = w.0.join(format!("unrelated-output-{tool}"));
+        fs::create_dir_all(&out).unwrap();
+        success(jdk("jar").current_dir(&out).args([
+            "--create",
+            "--file",
+            "alpha.jar",
+            "-C",
+            lib,
+            "alpha",
+        ]));
+    }
+    rejected(
+        &w,
+        "empty-werror",
+        &[
+            layout,
+            "-Xlint:path",
+            "-cp",
+            "missing",
+            "-Werror",
+            "Empty.java",
+        ],
+    );
+    rejected(
+        &w,
+        "unrelated-output",
+        &[
+            "--module-source-path",
+            "beta=src/beta/java",
+            "src/beta/java/module-info.java",
+        ],
+    );
+    accepted(
+        &w,
+        "client",
+        &[
+            "--module-source-path",
+            "beta=src/beta/java",
+            "--module-path",
+            lib,
+            "src/beta/java/app/Main.java",
+        ],
+    );
+    for tool in ["javac", "ravac"] {
+        let out = std::env::join_paths([
+            w.0.join(format!("client-{tool}")),
+            Path::new(lib).to_owned(),
+        ])
+        .unwrap();
+        let run = success(
+            jdk("java")
+                .arg("--module-path")
+                .arg(out)
+                .args(["-m", "beta/app.Main"]),
+        );
+        assert_eq!(run.stdout, b"42\n");
+    }
+    accepted(
+        &w,
+        "explicit",
+        &[
+            "--module-source-path",
+            "alpha=src/alpha/java",
+            "src/alpha/java/module-info.java",
+            "src/alpha/java/api/Letter.java",
+        ],
+    );
+    write(
+        &w.0,
+        "src/alpha/java/module-info.java",
+        "\n// comment\nmodule other.name {}",
+    );
+    rejected(&w, "mismatch", &[layout, "src/alpha/java/module-info.java"]);
+    rejected(
+        &w,
+        "implicit-mismatch",
+        &[layout, "src/alpha/java/api/Letter.java"],
+    );
+    write(&w.0, "src/alpha/java/module-info.java", "// empty\n");
+    rejected(
+        &w,
+        "empty-descriptor",
+        &[layout, "src/alpha/java/module-info.java"],
+    );
+    rejected(
+        &w,
+        "implicit-empty-descriptor",
+        &[layout, "src/alpha/java/api/Letter.java"],
+    );
+    let invalid = ravac()
+        .current_dir(&w.0)
+        .args([
+            "-XDrawDiagnostics",
+            "-d",
+            "out",
+            "--module-source-path",
+            "absent=missing",
+            "Empty.java",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(invalid.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&invalid.stderr).contains("cannot set path for module absent"));
+}

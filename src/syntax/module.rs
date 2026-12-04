@@ -47,6 +47,8 @@ pub struct Provides {
 
 #[derive(Default)]
 pub struct ModuleDeclaration {
+    pub start: usize,
+    pub name_offset: usize,
     pub name: String,
     pub open: bool,
     pub annotated: bool,
@@ -291,6 +293,20 @@ impl Source<'_> {
         )
     }
 
+    pub fn module_source_package(&self) -> Option<bool> {
+        let mut pos = 0;
+        if self.words[pos].1.is_empty() {
+            return None;
+        }
+        while self.words[pos].1 == "@" {
+            let Some(end) = super::annotations::after_annotation(&self.words, pos) else {
+                break;
+            };
+            pos = end;
+        }
+        Some(self.words[pos].1 == "package")
+    }
+
     /// The offset of the first token.
     pub fn start(&self) -> usize {
         self.words.first().map_or(0, |w| w.0)
@@ -302,7 +318,10 @@ impl Source<'_> {
             pos: 0,
             end: self.text.len(),
         };
-        let mut module = ModuleDeclaration::default();
+        let mut module = ModuleDeclaration {
+            start: self.start(),
+            ..ModuleDeclaration::default()
+        };
         if cursor.word() == "package" {
             return Err((cursor.offset(), ModuleSyntaxError::PackageDeclaration));
         }
@@ -348,7 +367,9 @@ impl Source<'_> {
                 .is_some_and(|w| w.1 == "module");
         cursor.pos += usize::from(module.open);
         cursor.expect("module", "module")?;
-        module.name = cursor.name()?.name;
+        let name = cursor.name()?;
+        module.name_offset = name.offset;
+        module.name = name.name;
         cursor.expect("{", "'{'")?;
         while !cursor.accept("}") {
             let offset = cursor.offset();

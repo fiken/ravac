@@ -223,6 +223,7 @@ impl<'a> VersionOptions<'a> {
         }
         if target < 9 {
             for (option, present) in [
+                ("--module-source-path", modules.module_source_path.is_some()),
                 ("--module-path", !modules.module_path.is_empty()),
                 ("--system", system),
                 ("--add-modules", !modules.roots.is_empty()),
