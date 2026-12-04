@@ -144,6 +144,7 @@ tools/javac/BreakAcrossClass.java
 tools/javac/CaptureInSubtype.java
 tools/javac/CascadedInnerNewInstance.java
 tools/javac/CastInterface2Array.java
+tools/javac/CheckNoClassCastException.java
 tools/javac/ClassCycle/ClassCycle1a.java
 tools/javac/ClassCycle/ClassCycle2a.java
 tools/javac/ClassCycle/ClassCycle3a.java
@@ -650,7 +651,9 @@ tools/javac/T8257740/T8257740_2.java
 tools/javac/T8271079.java
 tools/javac/T8286057.java
 tools/javac/T8286797.java
+tools/javac/T8295447.java
 tools/javac/T8301025.java
+tools/javac/T8305582.java
 tools/javac/T8312163.java
 tools/javac/TestPkgInfo.java
 tools/javac/TextBlockAPI.java
@@ -712,6 +715,7 @@ tools/javac/UnreachableLoopCond.java
 tools/javac/UnreachableVar.java
 tools/javac/UnterminatedLineComment.java
 tools/javac/UplevelFromAnonInSuperCall.java
+tools/javac/UseEnum.java
 tools/javac/VarDeclarationWithAssignment.java
 tools/javac/Verify.java
 tools/javac/VerifyDA.java
@@ -1225,6 +1229,7 @@ tools/javac/classfiles/attributes/Synthetic/AccessToPrivateInnerClassMembersTest
 tools/javac/classfiles/attributes/Synthetic/AccessToPrivateSiblingsTest.java
 tools/javac/classfiles/attributes/Synthetic/AssertFieldTest.java
 tools/javac/classfiles/attributes/Synthetic/BridgeMethodForGenericMethodTest.java
+tools/javac/classfiles/attributes/Synthetic/BridgeMethodsForLambdaTest.java
 tools/javac/classfiles/attributes/Synthetic/EnumTest.java
 tools/javac/classfiles/attributes/Synthetic/ThisFieldTest.java
 tools/javac/classfiles/attributes/annotations/RuntimeAnnotationsForGenericMethodTest.java
@@ -1242,6 +1247,7 @@ tools/javac/classfiles/attributes/innerclasses/InnerAnnotationsInInnerAnnotation
 tools/javac/classfiles/attributes/innerclasses/InnerAnnotationsInInnerClassTest.java
 tools/javac/classfiles/attributes/innerclasses/InnerAnnotationsInInnerEnumTest.java
 tools/javac/classfiles/attributes/innerclasses/InnerAnnotationsInInnerInterfaceTest.java
+tools/javac/classfiles/attributes/innerclasses/InnerClassesHierarchyTest.java
 tools/javac/classfiles/attributes/innerclasses/InnerClassesInAnonymousClassTest.java
 tools/javac/classfiles/attributes/innerclasses/InnerClassesInInnerAnnotationTest.java
 tools/javac/classfiles/attributes/innerclasses/InnerClassesInInnerClassTest.java
@@ -1525,6 +1531,7 @@ tools/javac/flow/T8030218/CompileTimeErrorForNonAssignedStaticFieldTest.java
 tools/javac/flow/T8042741/LambdaArgumentsTest.java
 tools/javac/flow/T8042741/PositionTest.java
 tools/javac/flow/T8062747.java
+tools/javac/foreach/7139681/T7139681neg.java
 tools/javac/foreach/7139681/T7139681pos.java
 tools/javac/foreach/CovariantIntersectIterator.java
 tools/javac/foreach/ExprTypeIsTypeVariableTest.java
@@ -2400,6 +2407,7 @@ tools/javac/lambda/methodReference/MethodRefToLocalClassMethodTest.java
 tools/javac/lambda/methodReference/MethodRef_neg.java
 tools/javac/lambda/methodReference/MethodReferenceComplexNullCheckTest.java
 tools/javac/lambda/methodReference/ProtectedInaccessibleMethodRefTest.java
+tools/javac/lambda/methodReference/ProtectedInaccessibleMethodRefTest2.java
 tools/javac/lambda/methodReference/SamConversion.java
 tools/javac/lambda/methodReference/SamConversionComboTest.java
 tools/javac/lambda/methodReference/TreeMakerParamsIsGoofy.java
@@ -2409,12 +2417,14 @@ tools/javac/lambda/methodReferenceExecution/MethodReferenceIntersection3.java
 tools/javac/lambda/methodReferenceExecution/MethodReferenceIntersection4.java
 tools/javac/lambda/methodReferenceExecution/MethodReferenceIntersectionInducedTest.java
 tools/javac/lambda/methodReferenceExecution/MethodReferenceNullCheckTest.java
+tools/javac/lambda/methodReferenceExecution/MethodReferencePackagePrivateQualifier.java
 tools/javac/lambda/methodReferenceExecution/MethodReferenceTestFDCCE.java
 tools/javac/lambda/methodReferenceExecution/MethodReferenceTestInnerDefault.java
 tools/javac/lambda/methodReferenceExecution/MethodReferenceTestInnerInstance.java
 tools/javac/lambda/methodReferenceExecution/MethodReferenceTestInnerVarArgsThis.java
 tools/javac/lambda/methodReferenceExecution/MethodReferenceTestInstance.java
 tools/javac/lambda/methodReferenceExecution/MethodReferenceTestKinds.java
+tools/javac/lambda/methodReferenceExecution/MethodReferenceTestMethodHandle.java
 tools/javac/lambda/methodReferenceExecution/MethodReferenceTestNew.java
 tools/javac/lambda/methodReferenceExecution/MethodReferenceTestNewInner.java
 tools/javac/lambda/methodReferenceExecution/MethodReferenceTestNewInnerImplicitArgs.java
@@ -2429,6 +2439,7 @@ tools/javac/lambda/methodReferenceExecution/MethodReferenceTestVarArgsExt.java
 tools/javac/lambda/methodReferenceExecution/MethodReferenceTestVarArgsSuper.java
 tools/javac/lambda/methodReferenceExecution/MethodReferenceTestVarArgsSuperDefault.java
 tools/javac/lambda/methodReferenceExecution/MethodReferenceTestVarArgsThis.java
+tools/javac/lambda/methodReferenceExecution/MethodReferenceTestVarHandle.java
 tools/javac/lambda/methodReferenceExecution/MethodReferenceTestVarHandle_neg.java
 tools/javac/lambda/mostSpecific/StructuralMostSpecificTest.java
 tools/javac/lambda/privateMethodReferences/MethodInvoker.java
@@ -2731,6 +2742,7 @@ tools/javac/patterns/NullsInDeconstructionPatterns2.java
 tools/javac/patterns/NullsInPatterns.java
 tools/javac/patterns/PatternCaseErrorRecovery.java
 tools/javac/patterns/PatternDesugaring.java
+tools/javac/patterns/PatternErrorRecovery.java
 tools/javac/patterns/PatternMatchPosTest.java
 tools/javac/patterns/PatternTypeTest2.java
 tools/javac/patterns/PatternVariablesAreNonFinal.java
@@ -3045,6 +3057,7 @@ tools/javac/recovery/MethodModifiers.java
 tools/javac/recovery/MissingTransitiveSuperTypes.java
 tools/javac/recovery/NoCrashForError.java
 tools/javac/recovery/SuperMethodCallBroken.java
+tools/javac/recovery/SwitchUndefinedSelector.java
 tools/javac/recovery/T8259359.java
 tools/javac/redefineObject/Object1-test.java
 tools/javac/redefineObject/Object2-test.java
