@@ -226,6 +226,50 @@ fn cast_bounds_of_captured_arguments_match_javac() {
 }
 
 #[test]
+fn casts_through_recursive_wildcard_bounds() {
+    let program = r#"package demo;
+class Main {
+    interface Value<T extends Comparable<? extends T>> { T get(); }
+    static <T extends Comparable<? super T>> Integer lower(T value) { return (Integer) value; }
+    static <T extends Comparable<? extends T> & java.io.Serializable> Integer upper(T value) {
+        return (Integer) value;
+    }
+    static Integer captured(Value<?> source) { return (Integer) source.get(); }
+    public static void main(String[] args) {
+        Value<Integer> three = () -> 3;
+        System.out.println(lower(1) + upper(2) + captured(three));
+    }
+}"#;
+    assert_eq!(common::compare_program("recursive-casts", program), b"6\n");
+
+    let diagnostics = compare_diagnostics(
+        "disjoint-recursive-casts",
+        &[(
+            "Bad.java",
+            r#"import java.util.List;
+class Bad {
+    static class Base<X> {}
+    static class Child<X> extends Base<List<X>> {}
+    <T extends Comparable<String>> Integer fixed(T t) { return (Integer) t; }
+    <T> Child<?> nested(Base<List<? extends T>> b) { return (Child<?>) b; }
+}
+interface I<X> {}
+class A implements I<Integer> {}
+class B implements I<A> {}
+class C implements I<B> {}
+class Shadow<T extends I<String>, U extends I<T>> {
+    <T extends U> C cast(I<? extends T> value) { return (C) value; }
+}"#,
+        )],
+        &[],
+    );
+    assert_eq!(
+        diagnostics.matches("compiler.err.prob.found.req").count(),
+        3
+    );
+}
+
+#[test]
 fn reordered_interface_bounds_in_method_signatures() {
     compare_diagnostics(
         "reordered-method-bounds",
