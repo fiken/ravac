@@ -196,6 +196,17 @@ impl Parser<'_> {
                 continue;
             };
             let last_dot = start + path.bytes().filter(|&b| b == b'/').count() * 2 - 1;
+            if qualifiers
+                .iter()
+                .chain(std::iter::once(&binary))
+                .enumerate()
+                .any(|(i, name)| self.bad_binary(last_dot - (qualifiers.len() - i) * 2, name))
+            {
+                if member.is_some() {
+                    self.checks.imports.push((offset, Check::StaticOwner));
+                }
+                continue;
+            }
             let mut invalid_qualifier = false;
             for index in 0..=qualifiers.len() {
                 let dot = last_dot - (qualifiers.len() - index) * 2;

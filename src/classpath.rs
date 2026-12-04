@@ -1,4 +1,6 @@
 mod archive;
+mod bad_class;
+use bad_class::{BadClassFile, BadMember};
 mod image;
 mod module_path;
 mod modules;
@@ -20,8 +22,8 @@ use elsa::FrozenMap;
 
 use crate::annotation::{Definition, Element, ElementDefault, Retention};
 use crate::syntax::{
-    Class, Declaration, Field, INTERFACE, Imports, Literal, Lookup, Method, PRIVATE, PROTECTED,
-    PUBLIC, Result, STATIC, Type,
+    Class, Declaration, FINAL, Field, INTERFACE, Imports, Literal, Lookup, Method, PRIVATE,
+    PROTECTED, PUBLIC, Result, STATIC, Type, VOLATILE,
 };
 
 pub(crate) fn check_search_path(
@@ -108,6 +110,13 @@ enum EntryKind {
 }
 
 impl Entry {
+    fn classfile_path(&self, name: &str) -> String {
+        match self.kind {
+            EntryKind::Directory => self.path.join(name).display().to_string(),
+            _ => format!("{}(/{name})", self.path.display()),
+        }
+    }
+
     fn new(path: PathBuf, target: u8) -> Self {
         let kind = if path.is_dir() {
             EntryKind::Directory
@@ -308,12 +317,12 @@ impl SearchPath {
         &mut self,
         name: &str,
         system_count: usize,
-        read: impl FnOnce(&[u8]) -> Result<T>,
+        read: impl FnOnce(&[u8], Option<&Entry>) -> Result<T>,
     ) -> Result<Option<T>> {
         if let Some(signatures) = &mut self.signatures
             && let Some(bytes) = signatures.read(name)?
         {
-            return read(&bytes)
+            return read(&bytes, None)
                 .map(Some)
                 .map_err(|e| format!("ct.sym ({name}): {e}"));
         }
@@ -334,17 +343,14 @@ impl SearchPath {
             && bytes.len() >= 8
             && !self.preview_classes.iter().any(|c| c.name == class_file)
         {
-            let full = match entry.kind {
-                EntryKind::Directory => entry.path.join(class_file).display().to_string(),
-                _ => format!("{}(/{class_file})", entry.path.display()),
-            };
+            let full = entry.classfile_path(class_file);
             self.preview_classes.push(crate::lint::preview::ClassFile {
                 name: class_file.into(),
                 full,
                 version: u16::from_be_bytes([bytes[6], bytes[7]]).saturating_sub(44),
             });
         }
-        read(&bytes)
+        read(&bytes, Some(entry))
             .map(Some)
             .map_err(|e| format!("{} ({name}): {e}", entry.path.display()))
     }
@@ -379,6 +385,7 @@ pub struct Libraries {
     missing: RefCell<HashSet<String>>,
     legacy_packages: RefCell<HashSet<String>>,
     loaded: FrozenMap<String, Box<Class>>,
+    bad_classes: FrozenMap<String, Box<BadClassFile>>,
     path: RefCell<SearchPath>,
 }
 
@@ -390,7 +397,7 @@ impl Libraries {
     ) -> Result<Option<T>> {
         self.path
             .borrow_mut()
-            .read_class(name, self.system_count, read)
+            .read_class(name, self.system_count, |bytes, _| read(bytes))
     }
 
     pub fn new(
@@ -475,6 +482,7 @@ impl Libraries {
             legacy_packages: Default::default(),
             missing: RefCell::new(HashSet::new()),
             loaded: FrozenMap::new(),
+            bad_classes: FrozenMap::new(),
             path: RefCell::new(SearchPath {
                 preview_classes: Vec::new(),
                 signatures,
@@ -824,6 +832,7 @@ impl<'a> Classes<'a> {
             package,
             name,
             &Lookup {
+                bad_class: &|n| self.is_bad_class(n),
                 print_type: &|t| crate::diagnostics::TypePrinter::new(self).print(t),
                 parameters: &|n| self.class_parameters(n),
                 check_package,
@@ -1325,7 +1334,22 @@ impl<'a> Classes<'a> {
         {
             return Err(format!("invalid binary class name '{name}'"));
         }
-        if let Some(class) = self.read_binary(name, |bytes| decode(bytes, name))? {
+        let class =
+            self.path
+                .borrow_mut()
+                .read_class(name, self.system_count, |bytes, entry| {
+                    let (class, invalid) = decode(bytes, name)?;
+                    if let Some(member) = invalid {
+                        let path = entry.map_or_else(
+                            || "ct.sym".into(),
+                            |entry| entry.classfile_path(&format!("{name}.class")),
+                        );
+                        self.bad_classes
+                            .insert(name.to_owned(), Box::new(BadClassFile { member, path }));
+                    }
+                    Ok(class)
+                })?;
+        if let Some(class) = class {
             if self.source_level < 9 {
                 let mut parent = ArchiveIndex::package(name);
                 let mut seen = self.legacy_packages.borrow_mut();
@@ -1627,7 +1651,7 @@ fn annotation_definition(
     Ok(())
 }
 
-fn decode(bytes: &[u8], expected: &str) -> Result<Class> {
+fn decode(bytes: &[u8], expected: &str) -> Result<(Class, Option<BadMember>)> {
     let mut r = Reader(bytes);
     if r.u4()? != 0xcafebabe {
         return Err("invalid class header".into());
@@ -1681,6 +1705,7 @@ fn decode(bytes: &[u8], expected: &str) -> Result<Class> {
         fields: vec![],
         methods: vec![],
     };
+    let mut bad = None;
     let mut field_signatures = Vec::new();
     for is_method in [false, true] {
         for _ in 0..r.u2()? {
@@ -1775,6 +1800,9 @@ fn decode(bytes: &[u8], expected: &str) -> Result<Class> {
                     );
                 }
                 if let Some((params, ret)) = method_types(&descriptor) {
+                    if bad.is_none() && (flags & (PUBLIC | PRIVATE | PROTECTED)).count_ones() > 1 {
+                        bad = Some(BadMember::Method(class.methods.len()));
+                    }
                     class.methods.push(Method {
                         deprecated,
                         binary_metadata,
@@ -1797,6 +1825,12 @@ fn decode(bytes: &[u8], expected: &str) -> Result<Class> {
                 if let Some(ty) = value_type(&mut rest)
                     && rest.is_empty()
                 {
+                    if bad.is_none()
+                        && ((flags & (PUBLIC | PRIVATE | PROTECTED)).count_ones() > 1
+                            || flags & (FINAL | VOLATILE) == FINAL | VOLATILE)
+                    {
+                        bad = Some(BadMember::Field(class.fields.len()));
+                    }
                     if let Some(signature) = binary_signature {
                         field_signatures.push((class.fields.len(), signature));
                     }
@@ -1930,7 +1964,7 @@ fn decode(bytes: &[u8], expected: &str) -> Result<Class> {
             }
         }
     }
-    Ok(class)
+    Ok((class, bad))
 }
 
 /// Om en toppklasse fra `file` er en hjelpeklasse: kildefilen er ikke navngitt etter klassen.

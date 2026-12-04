@@ -989,7 +989,7 @@ enum FieldRef<'a> {
 enum Qualifier<'a> {
     Class(&'a Class),
     Value,
-    Missing(usize, String),
+    Missing(usize, BodyError),
 }
 
 enum Member<'a> {
@@ -2268,13 +2268,24 @@ impl<'a, 'p> Context<'a, 'p> {
         };
         if let Some(class) = self.classes.find(&self.type_name(&path)?)? {
             if diagnose
+                && self.classes.is_bad_class(&class.name)
+                && let Some(offset) = base.member_offset()
+            {
+                return Ok(Qualifier::Missing(
+                    offset,
+                    BodyError::BadClass(class.name.clone()),
+                ));
+            }
+            if diagnose
                 && matches!(base, Expr::Name(name, _) | Expr::LocalQualifier(name, ..) | Expr::Field(_, name, _) if name == "yield")
                 && let Some(offset) = base.member_offset()
             {
                 if self.classes.source_level >= 14 {
                     return Ok(Qualifier::Missing(
                         offset,
-                        "compiler.err.illegal.ref.to.restricted.type: yield".into(),
+                        BodyError::Invocation(
+                            "compiler.err.illegal.ref.to.restricted.type: yield".into(),
+                        ),
                     ));
                 }
                 if self.pool.emitting && !self.probing_types {
@@ -2312,7 +2323,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 }
                 None => self.missing_variable(first, self.class, None, None, true),
             };
-            return Ok(Qualifier::Missing(offset, message));
+            return Ok(Qualifier::Missing(offset, BodyError::Invocation(message)));
         }
         Ok(Qualifier::Value)
     }
@@ -2445,8 +2456,8 @@ impl<'a, 'p> Context<'a, 'p> {
                 }
             },
             Some(base) => match self.qualifier(base, true)? {
-                Qualifier::Missing(offset, message) => {
-                    self.case_error(offset, BodyError::Invocation(message))?;
+                Qualifier::Missing(offset, error) => {
+                    self.case_error(offset, error)?;
                     return Ok(Member::Missing);
                 }
                 Qualifier::Class(owner) => (owner, true, false),
@@ -2489,6 +2500,15 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         let qualifier = owner;
         let search = self.classes.search_field_from(owner, name, self.class)?;
+        if let Some(site) = offset
+            && let Some(name) = self.classes.bad_member_owner(owner)?
+        {
+            self.case_error(site, BodyError::BadClass(name))?;
+            if loaded {
+                self.code.op(0x57, -1);
+            }
+            return Ok(Member::Missing);
+        }
         if let FieldSearch::Inaccessible(declaring, field) = search {
             if loaded {
                 self.code.op(0x57, -1);
@@ -2513,6 +2533,12 @@ impl<'a, 'p> Context<'a, 'p> {
             }
             return Ok(Member::Missing);
         };
+        if owner.source.is_none()
+            && let Some(site) = offset
+            && let Some(name) = self.classes.bad_signature_type(&field.ty)?
+        {
+            self.case_error(site, BodyError::BadClass(name))?;
+        }
         if loaded && field.flags & STATIC != 0 {
             self.warn_static_by_expression(owner, "variable", offset);
         }
@@ -3122,14 +3148,8 @@ impl<'a, 'p> Context<'a, 'p> {
             }
             Some(expr) => match self.qualifier(expr, true)? {
                 Qualifier::Class(owner) => (owner, Some(false)),
-                Qualifier::Missing(offset, message) => {
-                    self.unresolved_call_receiver(
-                        BodyDiagnostic {
-                            offset,
-                            kind: BodyError::Invocation(message),
-                        },
-                        args,
-                    )?;
+                Qualifier::Missing(offset, kind) => {
+                    self.unresolved_call_receiver(BodyDiagnostic { offset, kind }, args)?;
                     return Ok(self.failed_call_value(context, &Type::Null, site, None));
                 }
                 Qualifier::Value => {
@@ -3388,6 +3408,15 @@ impl<'a, 'p> Context<'a, 'p> {
             call.warn_unsafe_varargs(self, args, &positions);
         }
         let method = call.method;
+        if method.owner.source.is_none()
+            && let Some(site) = site
+        {
+            if let Some(name) = self.classes.bad_member_owner(owner)? {
+                self.case_error(site.selector, BodyError::BadClass(name))?;
+            } else if let Some(name) = method.bad_signature(self.classes)? {
+                self.case_error(site.arguments, BodyError::BadClass(name))?;
+            }
+        }
         if self.classes.lint_try
             && self.pool.emitting
             && method.name == "close"

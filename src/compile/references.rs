@@ -2441,6 +2441,17 @@ impl<'a> Context<'a, '_> {
             self.descriptor_signature(&functional.descriptor, functional.descriptor.component)?;
         let (owner_type, qualified, super_target) =
             self.reference_receiver(base, name == "<init>")?;
+        if let Some(name) = self.classes.bad_signature_type(&owner_type)? {
+            self.case_error(
+                base.member_offset().unwrap_or(offset),
+                BodyError::BadClass(name),
+            )?;
+            if !qualified {
+                self.code.op(0x57, -1);
+            }
+            self.code.op(0x01, 1);
+            return Ok(());
+        }
         if qualified && !owner_type.reference() {
             let message = self.primitive_reference_error(&owner_type, name, types, &params);
             return self.reference_diagnostic(offset, true, message);
@@ -2516,6 +2527,9 @@ impl<'a> Context<'a, '_> {
                 );
             }
         };
+        if let Some(name) = method.bad_signature(self.classes)? {
+            self.case_error(offset, BodyError::BadClass(name))?;
+        }
         if self.pool.emitting {
             crate::lint::deprecation::method(
                 self.classes,

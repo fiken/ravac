@@ -214,6 +214,17 @@ impl Context<'_, '_> {
         if let BodyError::SwitchFlow(message) = kind {
             return self.flow_issue(Some(offset), kind, || message.into());
         }
+        if let BodyError::BadClass(name) = &kind
+            && self.diagnostics.is_none()
+            && self.pool.emitting
+            && !self.probing_types
+        {
+            let message = self.classes.bad_class_message(name, false);
+            self.classes
+                .plain_failure
+                .replace(Some((offset, message.clone())));
+            return Err(message);
+        }
         let error = BodyDiagnostic { offset, kind };
         if let Some(errors) = self.diagnostics.as_deref_mut() {
             errors.push(error);

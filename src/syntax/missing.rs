@@ -32,6 +32,7 @@ pub struct EnterIssue {
 }
 
 enum Problem {
+    BadClass(String),
     /// `context` er de leksikalt omsluttende klassene for et enkelt navn, der javac kan
     /// finne en arvet medlemstype som ikke er tilgjengelig.
     Missing {
@@ -232,6 +233,12 @@ impl EnterIssue {
         }
     }
 
+    pub fn bad_class(&self) -> Option<&str> {
+        match &self.problem {
+            Problem::BadClass(name) => Some(name),
+            _ => None,
+        }
+    }
     pub fn yield_warning(&self) -> bool {
         matches!(self.problem, Problem::YieldWarning)
     }
@@ -249,6 +256,7 @@ impl EnterIssue {
         matches!(
             self.problem,
             Problem::Missing { .. }
+                | Problem::BadClass(_)
                 | Problem::RestrictedReference {
                     missing_type: true,
                     ..
@@ -284,6 +292,9 @@ impl EnterIssue {
     pub fn message(&self, classes: &Classes, raw: bool) -> Result<String> {
         let (absent, location) = match &self.problem {
             Problem::Missing { name, location, .. } => (name, location),
+            Problem::BadClass(name) => {
+                return Ok(classes.bad_class_message(name, raw));
+            }
             Problem::Receiver(receiver) => return Ok(receiver.message(classes, raw)),
             Problem::YieldWarning => {
                 return Ok(crate::lint::YieldWarning::Reference.message(raw).into());
@@ -438,6 +449,9 @@ impl Parser<'_> {
                 0 => start,
                 _ => dots.get(i - 1).copied().unwrap_or(start + 2 * i - 1),
             };
+            if self.bad_binary(site, &binary) {
+                break;
+            }
             if i > 0 && flags & PUBLIC == 0 {
                 candidates.push((self.words[site].0, binary.clone()));
             }
@@ -558,6 +572,14 @@ impl Parser<'_> {
                 context,
             },
         );
+    }
+
+    pub(super) fn bad_binary(&mut self, site: usize, binary: &str) -> bool {
+        if !(self.lookup.bad_class)(binary) {
+            return false;
+        }
+        self.record_enter_issue(self.words[site].0, Problem::BadClass(binary.to_owned()));
+        true
     }
 
     pub(super) fn imported_yield(&mut self, offset: usize) {
