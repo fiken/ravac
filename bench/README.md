@@ -63,7 +63,11 @@ Adapteren sender jtregs kildefiler, søkestier og kompilatorflagg til ravac. Den
 
 Resultatmappen inneholder `report/html/report.html`, `report/text/summary.txt`, en `.jtr` per test i `work/`, adapterens kallogg `calls.jsonl` og `summary.json`. Feltet `with_ravac_call` teller tester med minst ett registrert ravac-kall per utfall. Jtreg returnerer en feilkode når testsuiten har avvik. Bruk `--run-ignored` for å kjøre tester merket `@ignore`.
 
-Med ravac `c788b03` bestod 2 886 av 3 756 tester fra OpenJDK 21 GA. 17 flere bestod, og alle som bestod sist, bestod igjen. 749 fikk `Failed` og 121 fikk `Error`. Av 3 732 tester med registrert ravac-kall bestod 2 871. De ni testene merket `@ignore` inngår i `Error`. Kjørt separat bestod én og åtte feilet. [Maskinlesbart resultat](openjdk-21-javac.json)
+Med ravac `8e3ad20` bestod 2 894 av 3 756 tester fra OpenJDK 21 GA, 8 flere enn sist. Alle tidligere beståtte tester bestod igjen. 741 fikk `Failed` og 121 fikk `Error`. Av 3 732 tester med registrert ravac-kall bestod 2 879. De ni testene merket `@ignore` inngår i `Error`. Kjørt separat bestod én og åtte feilet. [Maskinlesbart resultat](openjdk-21-javac.json)
+
+Ravac støtter bundne og ubundne metodereferanser på arrayer. `clone` beholder arraytypen, og en bundet referanse sjekker mottakeren for null når den opprettes. Ved `T::metode` søker ravac i typeparameterens øvre grenser. OpenJDKs `MethodReferenceArrayClone` og `IntersectionTypeReceiverTest` bestod også med full JVM-verifisering.
+
+Med ravac `c788b03` bestod 2 886 av 3 756 tester fra OpenJDK 21 GA. 17 flere bestod, og alle som bestod sist, bestod igjen. 749 fikk `Failed` og 121 fikk `Error`. Av 3 732 tester med registrert ravac-kall bestod 2 871. De ni testene merket `@ignore` inngår i `Error`. Kjørt separat bestod én og åtte feilet.
 
 Ravac skiller mellom beskyttede superkonstruktører og vanlig objektopprettelse på tvers av pakker. Ved feil i overlastede kall og konstruktørreferanser viser diagnostikken også utilgjengelige kandidater. Alle 16 testene i `T8255968` bestod. I en sammenligning av 52 tilfeller ga ravac og javac 21 samme avslutningskode og standardfeil, både med kildefiler og ferdigkompilerte klasser.
 
