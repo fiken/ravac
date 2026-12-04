@@ -185,13 +185,11 @@ impl<'a> Context<'a, '_> {
                     if ts.iter().any(|t| matches!(t, Type::Wildcard | Type::Extends(_) | Type::Super(_))))
             };
             let enclosing = anon.diamond_outer.as_deref();
-            let jls = if enclosing.is_some() {
+            let jls = if !class.interfaces.is_empty() || enclosing.is_some() {
                 infer::diamond(self, parent, enclosing, target, &args.values)
             } else {
                 target
-                    .filter(|t| {
-                        !args.values.is_empty() && class.interfaces.is_empty() && wildcards(t)
-                    })
+                    .filter(|t| !args.values.is_empty() && wildcards(t))
                     .and_then(|t| infer::diamond(self, parent, None, Some(t), &args.values))
             };
             match jls {

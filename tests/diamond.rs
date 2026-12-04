@@ -47,11 +47,13 @@ fn invalid_diamonds_match_javac() {
     static class Foo<E extends B<E>> {}
     static class B<V> {}
     static class F<E extends Number & Runnable> {}
+    interface Both<E extends Number & Runnable> {}
     void m() {
         String s = new String<>("x");
         Foo<?> f = new Foo<>() {};
         F<?> g = new F<>() {};
         Object o = new Foo<>() {};
+        Object both = new Both<>() {};
     }
 }
 "#,
@@ -251,4 +253,39 @@ public class Main {
 }"#,
     );
     assert!(output.ends_with(b"String\nString\n"));
+}
+
+#[test]
+fn anonymous_interface_diamond_uses_its_lambda_result_context() {
+    let output = compare_program(
+        "diamond-interface-lambda",
+        r#"package demo;
+import java.util.function.Function;
+import java.util.function.Supplier;
+public class Main {
+    interface Value<E> { E get(); }
+    interface Numeric<E extends Number> {}
+    static Object raw(Function f) { return f.apply(null); }
+    static String type(Object value) {
+        return value.getClass().getGenericInterfaces()[0].getTypeName();
+    }
+    public static void main(String[] args) {
+        Object erased = raw(x -> { if (x == null) return new Value<>() {
+            public String get() { return "raw"; }
+        }; return null; });
+        Supplier<Supplier<Value<String>>> nested = () -> () -> new Value<>() {
+            public String get() { return "nested"; }
+        };
+        Numeric bounded = new Numeric<>() {};
+        Numeric<? extends Integer> typed = new Numeric<>() {};
+        System.out.println(type(erased) + " " + type(nested.get().get()));
+        System.out.println(type(bounded) + " " + type(typed));
+    }
+}"#,
+    );
+    assert_eq!(
+        output,
+        b"demo.Main$Value<java.lang.Object> demo.Main$Value<java.lang.String>\n\
+          demo.Main$Numeric<java.lang.Number> demo.Main$Numeric<java.lang.Integer>\n"
+    );
 }
