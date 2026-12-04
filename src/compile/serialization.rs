@@ -6,16 +6,21 @@ use crate::classfile::{AlternateFactory, DeserializeCase};
 
 const SERIALIZED_LAMBDA: &str = "java/lang/invoke/SerializedLambda";
 
-/// Funksjonelt grensesnitt for en lambda eller metodereferanse, og fabrikkvalg.
-pub(super) struct FunctionalTarget {
-    /// Komponenten lambdaen får som type (javacs `TargetChecker`).
-    pub component: Type,
+pub(super) struct FunctionalDescriptor<'a, 't> {
+    pub owner: &'a Class,
+    pub method: &'a Method,
+    /// Komponenten som instansierer funksjonsmetoden.
+    pub component: &'t Type,
+}
+
+pub(super) struct FunctionalTarget<'a, 't> {
+    pub descriptor: FunctionalDescriptor<'a, 't>,
     /// Klassen fabrikken lager: komponenten, eller eieren av funksjonsmetoden for krysninger.
     pub class: String,
     pub alternate: Option<AlternateFactory>,
 }
 
-impl FunctionalTarget {
+impl FunctionalTarget<'_, '_> {
     pub fn serializable(&self) -> bool {
         self.alternate.as_ref().is_some_and(|a| a.serializable)
     }
@@ -41,63 +46,91 @@ fn method_type_signature(method: &Method) -> String {
 }
 
 impl<'a> Context<'a, '_> {
-    pub(super) fn functional_target(&self, target: &Type) -> Result<FunctionalTarget> {
-        let Some(bounds) = target.intersection_bounds() else {
-            let mut serializable = false;
-            let mut bridges = vec![];
-            if let Some(name) = target.class_name() {
-                serializable = self.classes.is_subtype(&name, "java/io/Serializable")?;
-                let class = self.classes.get(&name)?;
-                if class.flags & INTERFACE != 0
-                    && let references::AbstractMethods::One(_, sam) =
-                        references::joint_abstract_methods(self.classes, &[class])?
-                {
-                    bridges = self.functional_bridges(&[class], sam)?;
-                }
+    pub(super) fn intersection_interfaces(&self, bounds: &[Type]) -> Result<Vec<&'a Class>> {
+        let mut interfaces = vec![];
+        for bound in bounds {
+            let class = self.object(bound.clone())?;
+            if class.flags & INTERFACE != 0 {
+                interfaces.push(class);
+            } else if class.name != "java/lang/Object" {
+                return Err("intersection type is not a functional interface".into());
             }
+        }
+        Ok(interfaces)
+    }
+
+    fn intersection_descriptor<'t>(
+        &self,
+        bounds: &'t [Type],
+        interfaces: &[&'a Class],
+    ) -> Result<FunctionalDescriptor<'a, 't>> {
+        let references::AbstractMethods::One(owner, method) =
+            references::joint_abstract_methods(self.classes, interfaces)?
+        else {
+            return Err("intersection type is not a functional interface".into());
+        };
+        for bound in bounds.iter().rev() {
+            if let Some(name) = bound.class_name()
+                && self.classes.is_subtype(&name, &owner.name)?
+            {
+                return Ok(FunctionalDescriptor {
+                    owner,
+                    method,
+                    component: bound,
+                });
+            }
+        }
+        Err("missing functional interface bound".into())
+    }
+
+    pub(super) fn functional_descriptor<'t>(
+        &self,
+        target: &'t Type,
+    ) -> Result<FunctionalDescriptor<'a, 't>> {
+        if let Type::Intersection(bounds) = target {
+            return self.intersection_descriptor(bounds, &self.intersection_interfaces(bounds)?);
+        }
+        if target.intersection_bounds().is_some() {
+            return Err("a type variable is not a functional interface".into());
+        }
+        let (owner, method) = self.functional_method(self.object(target.clone())?)?;
+        Ok(FunctionalDescriptor {
+            owner,
+            method,
+            component: target,
+        })
+    }
+
+    pub(super) fn functional_target<'t>(
+        &self,
+        target: &'t Type,
+    ) -> Result<FunctionalTarget<'a, 't>> {
+        let Type::Intersection(bounds) = target else {
+            let descriptor = self.functional_descriptor(target)?;
+            let interface = self.object(target.clone())?;
+            let serializable = self
+                .classes
+                .is_subtype(&interface.name, "java/io/Serializable")?;
+            let bridges = self.functional_bridges(&[interface], descriptor.method)?;
             let alternate = (serializable || !bridges.is_empty()).then(|| AlternateFactory {
                 serializable,
                 markers: vec![],
                 bridges,
             });
             return Ok(FunctionalTarget {
-                component: target.clone(),
-                class: target
-                    .class_name()
-                    .map(|n| n.into_owned())
-                    .unwrap_or_default(),
+                descriptor,
+                class: interface.name.clone(),
                 alternate,
             });
         };
-        let not_functional = || "intersection type is not a functional interface".to_string();
+        let interfaces = self.intersection_interfaces(bounds)?;
+        let descriptor = self.intersection_descriptor(bounds, &interfaces)?;
+        let class = descriptor.owner.name.clone();
         let mut serializable = false;
-        let mut interfaces = vec![];
-        for bound in bounds {
-            let Some(name) = bound.class_name() else {
-                continue;
-            };
-            serializable |= self.classes.is_subtype(&name, "java/io/Serializable")?;
-            let class = self.classes.get(&name)?;
-            if class.flags & INTERFACE != 0 {
-                interfaces.push(class);
-            } else if name != "java/lang/Object" {
-                return Err(not_functional());
-            }
-        }
-        let references::AbstractMethods::One(sam_owner, sam) =
-            references::joint_abstract_methods(self.classes, &interfaces)?
-        else {
-            return Err(not_functional());
-        };
-        let class = sam_owner.name.clone();
-        // Typen lambdaen sjekkes mot: siste komponent som arver funksjonsmetoden.
-        let mut component = &bounds[0];
-        for bound in bounds {
-            if let Some(name) = bound.class_name()
-                && self.classes.is_subtype(&name, &class)?
-            {
-                component = bound;
-            }
+        for interface in &interfaces {
+            serializable |= self
+                .classes
+                .is_subtype(&interface.name, "java/io/Serializable")?;
         }
         let markers = bounds
             .iter()
@@ -107,9 +140,9 @@ impl<'a> Context<'a, '_> {
             })
             .map(|name| name.into_owned())
             .collect();
-        let bridges = self.functional_bridges(&interfaces, sam)?;
+        let bridges = self.functional_bridges(&interfaces, descriptor.method)?;
         Ok(FunctionalTarget {
-            component: component.clone(),
+            descriptor,
             class,
             alternate: Some(AlternateFactory {
                 serializable,

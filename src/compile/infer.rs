@@ -1285,6 +1285,13 @@ impl<'e> Solver<'_, '_, 'e> {
 
     /// Reduces ‹arg → F› for a lambda expression or method reference (JLS 18.2.1).
     fn functional(&mut self, ctx: &Context<'_, '_>, arg: &'e Expr, f: &Type) -> Option<()> {
+        let resolved;
+        let f = if let Some(index) = ivar(f) {
+            resolved = self.clone().solve_set(vec![index])?;
+            resolved[index].as_ref()?
+        } else {
+            f
+        };
         self.functional_value(ctx, arg, f)?;
         self.functional_throws(ctx, arg, f);
         Some(())

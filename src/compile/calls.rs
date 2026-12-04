@@ -1197,13 +1197,10 @@ impl<'a> Context<'a, '_> {
                 }
                 let mut targets = Vec::new();
                 for param in methods.iter().filter_map(|m| m.functional_parameter(index)) {
-                    let Ok(interface) = self.object(param.clone()) else {
+                    let Ok(desc) = self.functional_descriptor(param) else {
                         continue;
                     };
-                    let Ok((_, sam)) = self.functional_method(interface) else {
-                        continue;
-                    };
-                    if matches!(arg, Expr::Lambda(lambda) if lambda.params.len() != sam.params.len())
+                    if matches!(arg, Expr::Lambda(lambda) if lambda.params.len() != desc.method.params.len())
                     {
                         continue;
                     }
