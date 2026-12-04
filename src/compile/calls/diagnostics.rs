@@ -239,7 +239,7 @@ impl Context<'_, '_> {
             && name == "<init>"
             && let Ok((ty, true, _)) = self
                 .type_probe(&mut Pool::default())
-                .reference_receiver(base, Some(&result))
+                .reference_receiver(base, true)
             && let Ok(owner) = self.object(ty.clone())
             && owner.flags & (ABSTRACT | ENUM | INTERFACE) == 0
             && let Some(reason) = self.constructor_reference_error(owner, &ty, &params, base)?
