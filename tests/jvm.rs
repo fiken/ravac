@@ -8719,6 +8719,96 @@ fn generic_enum_constructors_infer_nested_calls_from_preceding_arguments() {
 }
 
 #[test]
+fn generic_member_types_match_javac_from_source_and_classpath() {
+    let w = Workspace::new("generic-member-types");
+    let outer = w.0.join("Outer.java");
+    let main = w.0.join("Main.java");
+    let library = w.0.join("lib");
+    fs::create_dir(&library).unwrap();
+    fs::write(
+        &outer,
+        "package demo;
+        public class Outer<T> {
+            public class Inner<U> { public int value() { return 42; } }
+        }",
+    )
+    .unwrap();
+    success(jdk("javac").arg("-d").arg(&library).arg(&outer));
+    let program = "static class Fixed extends Outer<String> {}
+        public static void main(String[] args) {
+            Fixed f = new Fixed();
+            Object x = f.new Inner();
+            Outer<?>.Inner<?> i = (Outer<?>.Inner<?>)x;
+            System.out.println(i.value());
+            class Local extends Outer<String> { Inner<?> inner() { return new Inner<>(); } }
+            System.out.println(new Local().inner().value());
+        }";
+    let cases = [
+        ("Outer.Inner<String> bad;", false),
+        ("Outer<String>.Inner bad;", false),
+        ("static class Nested { Inner<?> bad; }", false),
+        (
+            "Object make(Outer raw) { return raw.new Inner<String>(); }",
+            false,
+        ),
+        (
+            "Object make(Outer<String> outer) { return outer.new Inner(); }",
+            false,
+        ),
+        (program, true),
+    ];
+    for binary in [false, true] {
+        for (i, (body, valid)) in cases.into_iter().enumerate() {
+            fs::write(
+                &main,
+                format!("package demo; class Main<T> extends Outer<T> {{ {body} }}"),
+            )
+            .unwrap();
+            let mut diagnostics = Vec::new();
+            for (id, mut compiler) in [
+                ("javac", jdk("javac")),
+                ("ravac", Command::new(env!("CARGO_BIN_EXE_ravac"))),
+            ] {
+                let out = w.0.join(format!("{binary}-{i}-{id}"));
+                fs::create_dir(&out).unwrap();
+                compiler
+                    .args(["-XDrawDiagnostics", "-sourcepath", ""])
+                    .arg("-d")
+                    .arg(&out);
+                if binary {
+                    compiler.arg("-cp").arg(&library);
+                } else {
+                    compiler.arg(&outer);
+                }
+                let result = compiler.arg(&main).output().unwrap();
+                assert_eq!(
+                    result.status.success(),
+                    valid,
+                    "{body}: {}",
+                    String::from_utf8_lossy(&result.stderr)
+                );
+                diagnostics.push(result.stderr);
+                if valid {
+                    let cp = env::join_paths([&out, &library]).unwrap();
+                    let output = success(
+                        jdk("java")
+                            .args(["-Xverify:all", "-cp"])
+                            .arg(cp)
+                            .arg("demo.Main"),
+                    );
+                    assert_eq!(output.stdout, b"42\n42\n");
+                }
+            }
+            assert_eq!(
+                String::from_utf8_lossy(&diagnostics[0]),
+                String::from_utf8_lossy(&diagnostics[1]),
+                "{body}"
+            );
+        }
+    }
+}
+
+#[test]
 fn inner_members_keep_the_enclosing_instance_across_compilers() {
     let w = Workspace::new("inner-members");
     let base = w.0.join("Base.java");

@@ -233,7 +233,26 @@ pub(crate) fn as_super(classes: &Classes<'_>, actual: &Type, target: &str) -> Re
         if name == target {
             return Ok(Some(t));
         }
-        if !seen.insert(name.to_string()) || !classes.is_subtype(&name, target)? {
+        if !seen.insert(name.to_string()) {
+            continue;
+        }
+        if let Some(local) = classes.local_parents.get(name.as_ref()) {
+            for parent in &local.types {
+                pending.push(match (&local.declaration, &t) {
+                    (Type::Parameterized(_, vars), Type::Parameterized(_, args)) => {
+                        map_variables(parent, &|n, _| {
+                            vars.iter().zip(args).find_map(|(v, a)| {
+                                matches!(v, Type::Variable(id, _) if id == n).then(|| a.clone())
+                            })
+                        })
+                    }
+                    (Type::Parameterized(..), _) => parent.erased(),
+                    _ => parent.clone(),
+                });
+            }
+            continue;
+        }
+        if !classes.is_subtype(&name, target)? {
             continue;
         }
         let class = classes.get(&name)?;
@@ -242,7 +261,7 @@ pub(crate) fn as_super(classes: &Classes<'_>, actual: &Type, target: &str) -> Re
     Ok(None)
 }
 
-pub(super) fn direct_parents(
+pub(crate) fn direct_parents(
     classes: &Classes<'_>,
     class: &Class,
     actual: &Type,

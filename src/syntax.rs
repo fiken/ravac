@@ -108,15 +108,21 @@ impl Type {
         )
     }
 
+    pub fn declared_name(&self) -> Option<&str> {
+        match self {
+            Self::Member(_, inner) => inner.declared_name(),
+            Self::Object(name) | Self::Parameterized(name, _) => Some(name),
+            _ => None,
+        }
+    }
+
     pub fn class_name(&self) -> Option<std::borrow::Cow<'_, str>> {
         match self {
             Self::Variable(_, bound) => bound.class_name(),
             Self::Capture(c) => c.upper.class_name(),
-            Self::Member(_, inner) => inner.class_name(),
             Self::Intersection(bounds) => bounds[0].class_name(),
-            Self::Object(n) | Self::Parameterized(n, _) => Some(n.as_str().into()),
             Self::Array(_) => Some(self.descriptor().into()),
-            _ => None,
+            _ => self.declared_name().map(Into::into),
         }
     }
     pub fn reifiable(&self) -> bool {
@@ -486,7 +492,15 @@ pub struct Declaration {
     pub owner: Option<String>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ClassParameters {
+    None,
+    Enclosing,
+    Declared,
+}
+
 pub struct Lookup<'a> {
+    pub parameters: &'a dyn Fn(&str) -> Result<ClassParameters>,
     pub import_root: &'a dyn Fn(&str) -> Result<bool>,
     pub check_package: &'a dyn Fn(&str) -> Result<()>,
     pub project: &'a dyn Fn(&Type, &str) -> Result<Option<Type>>,
@@ -955,7 +969,7 @@ pub enum Expr {
     Anonymous(String, InvocationArgs),
     EnclosingThis(String),
     Index(Box<Expr>, Box<Expr>),
-    MemberNew(Box<Expr>, String, Option<Vec<Type>>, InvocationArgs),
+    MemberNew(Box<Expr>, String, usize, Option<Vec<Type>>, InvocationArgs),
     MethodReference(Box<Expr>, String),
     ArrayConstructor(Type),
     Conditional(Box<Expr>, Box<Expr>, Box<Expr>, [usize; 3]),
@@ -1060,7 +1074,7 @@ impl Expr {
             Self::Call(receiver, _, args, ..) => {
                 receiver.as_deref().is_some_and(Self::branches) || args.iter().any(Self::branches)
             }
-            Self::MemberNew(base, _, _, args) => {
+            Self::MemberNew(base, _, _, _, args) => {
                 base.branches() || args.values.iter().any(Self::branches)
             }
             Self::New(_, args, _, _) | Self::Anonymous(_, args) | Self::EnumNew(args) => {
@@ -1328,6 +1342,7 @@ struct Parser<'a> {
     header_errors: Vec<(usize, DeclarationError)>,
     declaration_errors: Vec<(usize, DeclarationError)>,
     generic_owners: Vec<Type>,
+    static_boundary: usize,
     has_assertion: bool,
     generated: Vec<Class>,
     enclosing_method: Option<(String, String)>,
@@ -1336,7 +1351,7 @@ struct Parser<'a> {
     local_initializers: Vec<(String, bool)>,
     catch_writes: Vec<(String, bool)>,
     lookup: &'a Lookup<'a>,
-    index_local: &'a dyn Fn(&Class),
+    index_local: &'a dyn Fn(&Class) -> Result<()>,
     words: &'a [(usize, &'a str)],
     pos: usize,
     package: String,
@@ -1451,7 +1466,11 @@ impl<'a> Source<'a> {
         declarations
     }
 
-    fn parser<'b>(&'b self, lookup: &'b Lookup<'b>, index_local: &'b dyn Fn(&Class)) -> Parser<'b> {
+    fn parser<'b>(
+        &'b self,
+        lookup: &'b Lookup<'b>,
+        index_local: &'b dyn Fn(&Class) -> Result<()>,
+    ) -> Parser<'b> {
         Parser {
             token_ends: &self.token_ends,
             deprecated_docs: &self.deprecated_docs,
@@ -1466,6 +1485,7 @@ impl<'a> Source<'a> {
             header_errors: vec![],
             declaration_errors: vec![],
             generic_owners: vec![],
+            static_boundary: 0,
             has_assertion: false,
             generated: vec![],
             enclosing_method: None,
@@ -1488,7 +1508,7 @@ impl<'a> Source<'a> {
         lookup: &Lookup<'_>,
         headers: &mut HashMap<String, Class>,
     ) {
-        let mut parser = self.parser(lookup, &|_| {});
+        let mut parser = self.parser(lookup, &|_| Ok(()));
         if parser.import_declarations().is_err() {
             return;
         }
@@ -1510,7 +1530,7 @@ impl<'a> Source<'a> {
     pub fn parse(
         &self,
         lookup: &Lookup<'_>,
-        index_local: &dyn Fn(&Class),
+        index_local: &dyn Fn(&Class) -> Result<()>,
         checks: &mut SourceChecks,
         warnings: &mut crate::lint::SourceWarnings,
         mut report: impl FnMut(usize, DeclarationError),
@@ -2086,7 +2106,7 @@ impl<'a> Parser<'a> {
         let interface =
             !enum_constant && (self.lookup.flags)(&name)?.is_some_and(|f| f & INTERFACE != 0);
         let generic_parent = match ty {
-            Type::Parameterized(..) => ty.into(),
+            Type::Parameterized(..) | Type::Member(..) => ty.into(),
             _ => Default::default(),
         };
         let enclosing_method = self.enclosing_method.take();
@@ -2161,7 +2181,7 @@ impl<'a> Parser<'a> {
             .as_ref()
             .map_or(self.words[self.pos].0, |sites| sites.declaration);
         if class.local.is_some() || class.anonymous.is_some() {
-            (self.index_local)(&class);
+            (self.index_local)(&class)?;
         }
         let mut declared = class.declaration_type();
         if let Some(outer) = class.outer_instance()
@@ -2171,6 +2191,7 @@ impl<'a> Parser<'a> {
         {
             declared = Type::Member(Box::new(parent.clone()), Box::new(declared));
         }
+        let enclosing_boundary = self.static_boundary;
         self.generic_owners.push(declared);
         let parameterized = class
             .hierarchy_sites
@@ -2247,6 +2268,11 @@ impl<'a> Parser<'a> {
             if override_site.is_some() {
                 annotations.retain(|a| a.name != "java/lang/Override");
             }
+            self.static_boundary = if flags & STATIC != 0 {
+                self.generic_owners.len()
+            } else {
+                enclosing_boundary
+            };
             self.parameterized_context = parameterized && flags & STATIC == 0;
             if self.peek() == "{"
                 && matches!(flags, 0 | STATIC)
@@ -2320,6 +2346,7 @@ impl<'a> Parser<'a> {
                 }
                 let imports = self.imports.clone();
                 if flags & STATIC != 0 {
+                    self.static_boundary = self.generic_owners.len();
                     self.type_variables.clear();
                 }
                 let member = self.type_declaration(
@@ -2953,6 +2980,7 @@ impl<'a> Parser<'a> {
         self.warnings
             .scope(&class.annotations, class_start..self.words[self.pos].0);
         self.generic_owners.pop();
+        self.static_boundary = enclosing_boundary;
         Ok(class)
     }
     fn block(&mut self) -> Result<Vec<Statement>> {
@@ -3738,7 +3766,7 @@ impl<'a> Parser<'a> {
             let is_cast = primitive
                 || self.peek() == "@"
                 || identifier(self.peek())
-                    && (matches!(self.after_type_arguments(end), Some(")" | "[" | "@"))
+                    && (matches!(self.after_type_arguments(end), Some(")" | "[" | "@" | "."))
                         || matches!(
                             tail,
                             [(_, "."), (_, "@"), ..] | [(_, "@"), ..] | [(_, "["), (_, "]"), ..]
@@ -3818,7 +3846,9 @@ impl<'a> Parser<'a> {
             let end = self.end_of_name();
             let simple = end == self.pos + 1;
             let class_offset = self.words[if simple { self.pos } else { end - 2 }].0;
-            let base = self.annotated_base(&mut annotations)?;
+            let issues = self.declaration_errors.len();
+            let mut annotated_names = vec![];
+            let base = self.annotated_base_at(&mut annotations, None, &mut annotated_names)?;
             let angle_offset = self.words[self.pos].0;
             let angle = self.take("<");
             if angle && !base.starts_with('L') {
@@ -3831,11 +3861,25 @@ impl<'a> Parser<'a> {
                 vec![]
             };
             let ty = finish_type(base, arguments, 0, &self.type_variables)?;
-            let ty = if simple { self.lexical_member(ty)? } else { ty };
+            let ty = self.named_member(
+                type_start,
+                end,
+                &annotated_names,
+                ty,
+                angle.then_some(angle_offset),
+            )?;
             if diamond && self.peek() == "." {
                 return Err("diamond requires a constructor invocation".into());
             }
-            let ty = self.member_type_suffix(ty, &mut annotations, None)?;
+            let mut diamond_site = diamond.then_some(angle_offset);
+            let ty = self.member_type_suffix(
+                ty,
+                &mut annotations,
+                None,
+                Some(&mut diamond_site),
+                issues,
+            )?;
+            let diamond = diamond_site.is_some();
             if !diamond {
                 self.raw_type_use(type_start, &ty);
             }
@@ -3852,7 +3896,7 @@ impl<'a> Parser<'a> {
                     return Err("expected a class to instantiate".into());
                 }
                 let mut args = self.args(start)?;
-                args.diamond = diamond.then_some(angle_offset);
+                args.diamond = diamond_site;
                 if self.peek() == "{" {
                     if !annotations.is_empty() {
                         return Err("annotated anonymous superclass is unsupported".into());
@@ -3926,6 +3970,7 @@ impl<'a> Parser<'a> {
             }
             if self.take("new") {
                 *offset = self.words[self.pos - 1].0;
+                let name_site = self.words[self.pos].0;
                 let member = self.name()?;
                 let angle = self.words[self.pos].0;
                 let types = if self.take("<") {
@@ -3939,7 +3984,7 @@ impl<'a> Parser<'a> {
                 };
                 let mut args = self.args(*offset)?;
                 args.diamond = (types.as_deref() == Some(&[])).then_some(angle);
-                expr = Expr::MemberNew(Box::new(expr), member, types, args);
+                expr = Expr::MemberNew(Box::new(expr), member, name_site, types, args);
                 continue;
             }
             if self.take("this") {

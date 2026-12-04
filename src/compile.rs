@@ -8,7 +8,7 @@ mod enums;
 mod exceptions;
 use exceptions::Thrown;
 mod generics;
-pub(crate) use generics::as_super;
+pub(crate) use generics::{as_super, direct_parents};
 mod hierarchy;
 mod inner_statics;
 pub(crate) use hierarchy::{check_inheritance, check_interface_bounds, resolve_enum_modifiers};
@@ -1205,8 +1205,8 @@ impl<'a, 'p> Context<'a, 'p> {
                 *offset,
                 CallContext::Target(ty),
             ),
-            Expr::MemberNew(base, name, types, args) => {
-                self.member_new(base, name, types.as_deref(), args, Some(ty))
+            Expr::MemberNew(base, name, name_site, types, args) => {
+                self.member_new(base, name, *name_site, types.as_deref(), args, Some(ty))
             }
             Expr::New(owner, args, true, annotations) => {
                 self.new_object(owner, args, Some(ty), annotations)
@@ -2127,6 +2127,7 @@ impl<'a, 'p> Context<'a, 'p> {
         &mut self,
         base: &Expr,
         member: &str,
+        name_site: usize,
         types: Option<&[Type]>,
         args: &InvocationArgs,
         target: Option<&Type>,
@@ -2151,16 +2152,49 @@ impl<'a, 'p> Context<'a, 'p> {
             _ => Type::Object(binary.clone()),
         };
         let diamond = types == Some(&[]);
-        if types.is_none()
-            && matches!(parent, Some(Type::Parameterized(..) | Type::Member(..)))
+        let error = if types.is_some()
+            && let Some(Type::Object(owner)) = &parent
+            && self.classes.class_parameters(owner)? != ClassParameters::None
+        {
+            Some((
+                args.offset,
+                crate::diagnostics::DeclarationError::RawEnclosingType,
+            ))
+        } else if types.is_none()
+            && matches!(receiver, Type::Parameterized(..) | Type::Member(..))
             && inner
                 .signature
                 .as_deref()
                 .is_some_and(|s| s.starts_with('<'))
         {
-            return Err(format!("missing type arguments for member class {binary}"));
+            Some((
+                name_site,
+                crate::diagnostics::DeclarationError::MissingMemberArguments,
+            ))
+        } else {
+            None
+        };
+        if let Some((offset, error)) = error
+            && !self.probing_types
+        {
+            if let Some(errors) = &mut self.diagnostics {
+                errors.push(BodyDiagnostic {
+                    offset,
+                    kind: BodyError::Invocation(error.message(true)),
+                });
+            } else {
+                return Err(error.message(false));
+            }
         }
         let qualified = match parent {
+            _ if types.is_none()
+                && inner
+                    .signature
+                    .as_deref()
+                    .is_some_and(|s| s.starts_with('<')) =>
+            {
+                leaf
+            }
             Some(t @ (Type::Parameterized(..) | Type::Member(..))) => {
                 let leaf = match target {
                     Some(Type::Member(_, inner))
@@ -2340,8 +2374,8 @@ impl<'a, 'p> Context<'a, 'p> {
     fn expr(&mut self, expr: &Expr) -> Result<Type> {
         match expr {
             Expr::Anonymous(name, args) => self.new_anonymous(name, args, None),
-            Expr::MemberNew(base, name, types, args) => {
-                self.member_new(base, name, types.as_deref(), args, None)
+            Expr::MemberNew(base, name, name_site, types, args) => {
+                self.member_new(base, name, *name_site, types.as_deref(), args, None)
             }
             Expr::Index(base, index) => {
                 let element = self.array_index(base, index)?;

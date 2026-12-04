@@ -454,6 +454,7 @@ fn compile_sources(
         }
     };
     let direct = syntax::Lookup {
+        parameters: &|_| Ok(syntax::ClassParameters::None),
         check_package: &|p| libraries.check_package(p),
         import_root: &|n| import_root(&libraries, n),
         project: &|_, _| Ok(None),
@@ -469,6 +470,7 @@ fn compile_sources(
     }
     libraries.index_sources(&declarations, headers);
     let lookup = syntax::Lookup {
+        parameters: &|n| libraries.class_parameters(n),
         check_package: &|p| libraries.check_package(p),
         import_root: &|n| import_root(&libraries, n),
         project: &|ty, owner| compile::as_super(&libraries, ty, owner),

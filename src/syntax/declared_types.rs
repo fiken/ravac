@@ -305,8 +305,12 @@ impl Parser<'_> {
         let start = self.pos;
         let end = self.end_of_name();
         let leading = annotations.len();
-        let base = self.annotated_base_at(annotations, site.as_deref_mut())?;
+        let issues = self.declaration_errors.len();
+        let mut annotated_names = vec![];
+        let base =
+            self.annotated_base_at(annotations, site.as_deref_mut(), &mut annotated_names)?;
         let args_start = annotations.len();
+        let application = (self.peek() == "<").then(|| self.words[self.pos].0);
         let args = if self.take("<") {
             if let Some(site) = site.as_deref_mut() {
                 site.application = Some(self.words[self.pos - 1].0);
@@ -315,7 +319,7 @@ impl Parser<'_> {
         } else {
             vec![]
         };
-        let mut value = finish_type(base, args, 0, &self.type_variables)?;
+        let value = finish_type(base, args, 0, &self.type_variables)?;
         if (leading != 0 || annotations.len() > args_start)
             && let Type::Object(name) | Type::Parameterized(name, _) = &value
         {
@@ -340,22 +344,8 @@ impl Parser<'_> {
                 );
             }
         }
-        if end == start + 1 {
-            value = self.lexical_member(value)?;
-        } else if let Some(binary) = value.class_name()
-            && let Some((_, member)) = binary.rsplit_once('$')
-            && self.words[end - 1].1 == member
-        {
-            let prefix = self.words[start..end - 2]
-                .iter()
-                .step_by(2)
-                .map(|(_, word)| *word)
-                .collect::<Vec<_>>()
-                .join("/");
-            let owner = Type::Object(self.qualified(&prefix)?);
-            value = self.member_of(&owner, value)?;
-        }
-        let ty = self.member_type_suffix(value, annotations, site)?;
+        let value = self.named_member(start, end, &annotated_names, value, application)?;
+        let ty = self.member_type_suffix(value, annotations, site, None, issues)?;
         if check_raw {
             self.raw_type_use(start, &ty);
         }
@@ -403,6 +393,8 @@ impl Parser<'_> {
         mut value: Type,
         annotations: &mut Vec<Annotation>,
         mut site: Option<&mut SupertypeSite>,
+        mut diamond: Option<&mut Option<usize>>,
+        issues: usize,
     ) -> Result<Type> {
         while self.peek() == "."
             && self
@@ -423,17 +415,20 @@ impl Parser<'_> {
             let name = self.type_identifier()?;
             let binary = (self.lookup.member)(&owner, &name)?
                 .ok_or_else(|| format!("unknown member type {owner}.{name}"))?;
-            if matches!(value, Type::Parameterized(..) | Type::Member(..))
-                && (self.lookup.flags)(&binary)?.is_some_and(|f| f & STATIC != 0)
-            {
-                self.declaration_errors
-                    .push((dot, DeclarationError::StaticMemberOfParameterizedType));
-            }
+            let application = (self.peek() == "<").then(|| self.words[self.pos].0);
+            let argument_issues = self.declaration_errors.len();
             let member = if self.take("<") {
                 if let Some(site) = site.as_deref_mut() {
                     site.application = Some(self.words[self.pos - 1].0);
                 }
-                Type::Parameterized(binary, self.declared_arguments(annotations, false)?)
+                if let Some(diamond) = diamond.as_deref_mut()
+                    && self.take(">")
+                {
+                    *diamond = application;
+                    Type::Object(binary)
+                } else {
+                    Type::Parameterized(binary, self.declared_arguments(annotations, false)?)
+                }
             } else {
                 Type::Object(binary)
             };
@@ -441,34 +436,124 @@ impl Parser<'_> {
                 let depth = self.inner_type_depth(&member.class_name().unwrap())?;
                 prepend(&mut annotations[before..], [1, 0], depth);
             }
-            value = self.member_of(&value, member)?;
-        }
-        Ok(value)
-    }
-
-    pub(super) fn lexical_member(&self, value: Type) -> Result<Type> {
-        if let Some(binary) = value.class_name()
-            && let Some((outer, name)) = binary.rsplit_once('$')
-        {
-            for owner in self.generic_owners.iter().rev() {
-                let Some(scope) = owner.class_name() else {
-                    continue;
-                };
-                if scope == outer || (self.lookup.member)(&scope, name)?.as_deref() == Some(&binary)
-                {
-                    return self.member_of(owner, value);
-                }
+            value = self.member_of(&value, member, Some(dot), application)?;
+            if application.is_some() {
+                let count = self.declaration_errors.len() - argument_issues;
+                self.declaration_errors[issues..].rotate_right(count);
+            }
+            if diamond.as_ref().is_some_and(|d| d.is_some()) && self.peek() == "." {
+                return Err("diamond requires a constructor invocation".into());
             }
         }
         Ok(value)
     }
 
-    fn member_of(&self, qualifier: &Type, member: Type) -> Result<Type> {
+    pub(super) fn named_member(
+        &mut self,
+        start: usize,
+        end: usize,
+        annotated_names: &[usize],
+        value: Type,
+        application: Option<usize>,
+    ) -> Result<Type> {
+        let Some(binary) = value.class_name() else {
+            return Ok(value);
+        };
+        if !binary.contains('$') {
+            return Ok(value);
+        }
+        if !annotated_names.is_empty() {
+            return self.named_member_path(annotated_names, value, application);
+        }
+        if end == start + 1 {
+            return self.named_member_path(&[start], value, application);
+        }
+        let names = (start..end).step_by(2).collect::<Vec<_>>();
+        self.named_member_path(&names, value, application)
+    }
+
+    fn named_member_path(
+        &mut self,
+        names: &[usize],
+        value: Type,
+        application: Option<usize>,
+    ) -> Result<Type> {
+        let Some(binary) = value.class_name() else {
+            return Ok(value);
+        };
+        let Some((outer, member)) = binary.rsplit_once('$') else {
+            return Ok(value);
+        };
+        let (&last, prefix) = names.split_last().unwrap();
+        if self.words[last].1 != member
+            || (self.lookup.flags)(&binary)?.is_none_or(|f| f & STATIC != 0)
+        {
+            return Ok(value);
+        }
+        if let Some(&previous) = prefix.last() {
+            let name = prefix
+                .iter()
+                .map(|i| self.words[*i].1)
+                .collect::<Vec<_>>()
+                .join("/");
+            let qualifier = Type::Object(self.qualified(&name)?);
+            let qualifier = self.named_member_path(prefix, qualifier, None)?;
+            return self.member_of(
+                &qualifier,
+                value,
+                Some(self.words[previous + 1].0),
+                application,
+            );
+        }
+        for (index, owner) in self.generic_owners.iter().enumerate().rev() {
+            let Some(scope) = owner.class_name() else {
+                continue;
+            };
+            if scope != outer && (self.lookup.member)(&scope, member)?.as_deref() != Some(&binary) {
+                continue;
+            }
+            if index < self.static_boundary
+                && !matches!(owner, Type::Object(_))
+                && (self.lookup.parameters)(outer)? != ClassParameters::None
+            {
+                self.declaration_errors.push((
+                    self.words[last].0,
+                    DeclarationError::NonStaticMemberType(binary.replace(['/', '$'], ".")),
+                ));
+                return Ok(value);
+            }
+            let qualifier = if application.is_some()
+                && index < self.static_boundary
+                && index + 1 < self.generic_owners.len()
+            {
+                Type::Object(outer.to_string())
+            } else {
+                owner.clone()
+            };
+            return self.member_of(&qualifier, value, None, application);
+        }
+        let qualifier = Type::Object(outer.to_string());
+        self.member_of(&qualifier, value, None, application)
+    }
+
+    fn member_of(
+        &mut self,
+        qualifier: &Type,
+        member: Type,
+        selection: Option<usize>,
+        application: Option<usize>,
+    ) -> Result<Type> {
         let binary = member.class_name().ok_or("expected member class")?;
         let Some((owner, _)) = binary.rsplit_once('$') else {
             return Ok(member);
         };
         if (self.lookup.flags)(&binary)?.is_none_or(|f| f & STATIC != 0) {
+            if let Some(offset) = selection
+                && matches!(qualifier, Type::Parameterized(..) | Type::Member(..))
+            {
+                self.declaration_errors
+                    .push((offset, DeclarationError::StaticMemberOfParameterizedType));
+            }
             return Ok(member);
         }
         let enclosing = if qualifier.class_name().as_deref() == Some(owner) {
@@ -476,6 +561,24 @@ impl Parser<'_> {
         } else {
             (self.lookup.project)(qualifier, owner)?
         };
+        if let Some(offset) = application {
+            if matches!(enclosing, Some(Type::Object(_)))
+                && (self.lookup.parameters)(owner)? != ClassParameters::None
+            {
+                self.declaration_errors
+                    .push((offset, DeclarationError::RawEnclosingType));
+            }
+        } else if matches!(enclosing, Some(Type::Parameterized(..) | Type::Member(..)))
+            && (self.lookup.parameters)(&binary)? == ClassParameters::Declared
+        {
+            if let Some(offset) = selection
+                && matches!(qualifier, Type::Parameterized(..) | Type::Member(..))
+            {
+                self.declaration_errors
+                    .push((offset, DeclarationError::MissingMemberArguments));
+            }
+            return Ok(member);
+        }
         match enclosing {
             Some(t @ (Type::Parameterized(..) | Type::Member(..))) => {
                 Ok(Type::Member(Box::new(t), Box::new(member)))
@@ -484,14 +587,11 @@ impl Parser<'_> {
         }
     }
 
-    pub(super) fn annotated_base(&mut self, annotations: &mut Vec<Annotation>) -> Result<String> {
-        self.annotated_base_at(annotations, None)
-    }
-
-    fn annotated_base_at(
+    pub(super) fn annotated_base_at(
         &mut self,
         annotations: &mut Vec<Annotation>,
         mut site: Option<&mut SupertypeSite>,
+        annotated_names: &mut Vec<usize>,
     ) -> Result<String> {
         let start = self.pos;
         let end = self.end_of_name();
@@ -503,6 +603,7 @@ impl Parser<'_> {
             || (site.is_some() && end > start + 1)
         {
             let mut name = self.dotted_name()?;
+            annotated_names.extend((start..end).step_by(2));
             let mut dots = vec![];
             while self.take(".") {
                 if dots.is_empty() {
@@ -514,6 +615,7 @@ impl Parser<'_> {
                 }
                 let mut level = self.type_annotations(TypeTarget::Declared)?;
                 name.push('/');
+                annotated_names.push(self.pos);
                 name.push_str(&self.name()?);
                 if !level.is_empty() {
                     let binary = self.qualified(&name)?;

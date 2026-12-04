@@ -132,6 +132,9 @@ pub enum DeclarationError {
     ArrayDimensions,
     GenericArray,
     StaticMemberOfParameterizedType,
+    MissingMemberArguments,
+    RawEnclosingType,
+    NonStaticMemberType(String),
     SizedArrayInitializer,
     ConflictingModifiers(&'static str, &'static str),
     IllegalModifier(String),
@@ -220,6 +223,24 @@ impl DeclarationError {
             (Self::ArrayDimensions, true) => "compiler.err.limit.dimensions".into(),
             (Self::ArrayDimensions, false) => "array exceeds JVM dimension limit".into(),
             (Self::GenericArray, true) => "compiler.err.generic.array.creation".into(),
+            (Self::MissingMemberArguments, true) => {
+                "compiler.err.improperly.formed.type.param.missing".into()
+            }
+            (Self::MissingMemberArguments, false) => {
+                "improperly formed type, some parameters are missing".into()
+            }
+            (Self::RawEnclosingType, true) => {
+                "compiler.err.improperly.formed.type.inner.raw.param".into()
+            }
+            (Self::RawEnclosingType, false) => {
+                "improperly formed type, type arguments given on a raw type".into()
+            }
+            (Self::NonStaticMemberType(name), true) => {
+                format!("compiler.err.non-static.cant.be.ref: kindname.class, {name}")
+            }
+            (Self::NonStaticMemberType(name), false) => {
+                format!("non-static class {name} cannot be referenced from a static context")
+            }
             (Self::StaticMemberOfParameterizedType, true) => {
                 "compiler.err.cant.select.static.class.from.param.type".into()
             }

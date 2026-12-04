@@ -392,6 +392,11 @@ impl Libraries {
     }
 }
 
+pub struct LocalParents {
+    pub declaration: Type,
+    pub types: Vec<Type>,
+}
+
 pub struct Classes<'a> {
     pub recover_missing: bool,
     pub plain_flow: RefCell<Vec<(usize, String)>>,
@@ -402,7 +407,7 @@ pub struct Classes<'a> {
     pub warnings: RefCell<Vec<crate::lint::Warning>>,
     libraries: &'a Libraries,
     headers: HashMap<String, SourceHeader>,
-    local_parents: FrozenMap<String, Box<[String]>>,
+    pub local_parents: FrozenMap<String, Box<LocalParents>>,
     source: HashMap<&'a str, &'a Class>,
 }
 
@@ -449,14 +454,37 @@ impl<'a> Classes<'a> {
         }
     }
 
-    pub fn index_local_parents(&self, class: &Class) {
-        let parents = class
-            .parent
-            .iter()
-            .chain(&class.interfaces)
-            .cloned()
-            .collect();
-        self.local_parents.insert(class.name.clone(), parents);
+    pub fn index_local_parents(&self, class: &Class) -> Result<()> {
+        let declaration = class.declaration_type();
+        let types = crate::compile::direct_parents(self, class, &declaration)?;
+        self.local_parents.insert(
+            class.name.clone(),
+            Box::new(LocalParents { declaration, types }),
+        );
+        Ok(())
+    }
+
+    pub fn class_parameters(&self, name: &str) -> Result<crate::syntax::ClassParameters> {
+        use crate::syntax::ClassParameters;
+        let mut next = Some(name);
+        while let Some(current) = next {
+            let Some(class) = self.find(current)? else {
+                break;
+            };
+            if class
+                .signature
+                .as_deref()
+                .is_some_and(|s| s.starts_with('<'))
+            {
+                return Ok(if current == name {
+                    ClassParameters::Declared
+                } else {
+                    ClassParameters::Enclosing
+                });
+            }
+            next = class.outer_instance();
+        }
+        Ok(ClassParameters::None)
     }
 
     pub fn member_type(&self, owner: &str, name: &str) -> Result<Option<String>> {
@@ -491,7 +519,7 @@ impl<'a> Classes<'a> {
                 .collect();
             header.members.get(name).map(|(n, f)| (n.as_str(), *f))
         } else if let Some(local) = self.local_parents.get(owner) {
-            parents = local.iter().map(String::as_str).collect();
+            parents = local.types.iter().filter_map(Type::declared_name).collect();
             None
         } else if let Some(class) = self.find(owner)? {
             parents = class
@@ -539,6 +567,7 @@ impl<'a> Classes<'a> {
             package,
             name,
             &Lookup {
+                parameters: &|n| self.class_parameters(n),
                 check_package: &|p| self.check_package(p),
                 import_root: &|n| Ok(self.find(n)?.is_some_and(|c| c.enclosing.is_none())),
                 flags: &|n| Ok(self.find(n)?.map(|c| c.flags)),
