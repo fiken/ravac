@@ -87,7 +87,7 @@ struct Var {
     lower: Vec<Type>,
     throws: bool,
     /// The capture variable this variable stands for (JLS 18.5.2.1).
-    capture: Option<Type>,
+    capture: Option<Box<CapturedType>>,
 }
 
 #[derive(Clone)]
@@ -672,13 +672,24 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         determined
     }
 
-    fn candidate(&self, a: usize) -> Option<Type> {
+    fn candidate(&self, a: usize, values: &[Option<Type>]) -> Option<Type> {
         let var = &self.vars[a];
         if let Some(e) = var.eq.iter().find(|t| proper(t)) {
             return Some(e.clone());
         }
-        if let Some(capture) = &var.capture {
-            return Some(capture.clone());
+        if let Some(c) = &var.capture {
+            let upper = substitute(&c.upper, values);
+            let wildcard = substitute(&c.wildcard, values);
+            if !proper(&upper) || !proper(&wildcard) {
+                return None;
+            }
+            return Some(Type::Capture(Box::new(CapturedType {
+                upper,
+                wildcard,
+                owner: c.owner.clone(),
+                site: c.site,
+                index: c.index,
+            })));
         }
         let lower: Vec<_> = var.lower.iter().filter(|t| proper(t)).cloned().collect();
         if !lower.is_empty() {
@@ -769,8 +780,8 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             };
             let mut chosen = vec![];
             for &a in &batch {
-                let mut value = self.candidate(a);
-                if value.is_none() {
+                let mut value = self.candidate(a, &values);
+                if value.is_none() && self.vars[a].capture.is_none() {
                     // Bounds that still mention variables of this batch: resolve
                     // them with the batch members erased to their candidates.
                     let var = &self.vars[a];
@@ -1472,8 +1483,7 @@ impl<'e> Solver<'_, '_, 'e> {
     }
 
     /// Captures a wildcard-parameterized return type, with fresh inference variables
-    /// for the capture variables (JLS 18.5.2.1). Captures whose bounds mention
-    /// inference variables are not supported.
+    /// for the capture variables (JLS 18.5.2.1).
     fn capture(&mut self, ctx: &Context<'_, '_>, result: Type, call: &Expr) -> Option<Type> {
         let Type::Parameterized(name, args) =
             generics::capture_conversion(ctx.classes, result, call)
@@ -1481,17 +1491,23 @@ impl<'e> Solver<'_, '_, 'e> {
             return None;
         };
         let mut lifted = vec![];
+        let mut determined = None;
         for arg in args {
             let Type::Capture(c) = &arg else {
                 lifted.push(arg);
                 continue;
             };
-            if !proper(&c.upper) || !proper(&c.wildcard) {
+            // A capture cannot itself determine the variables in its original bounds.
+            let mut ready = true;
+            let mut check = |i| ready &= determined.get_or_insert_with(|| self.determined())[i];
+            visit(&c.wildcard, &mut check);
+            visit(&c.upper, &mut check);
+            if !ready {
                 return None;
             }
             let a = self.vars.len();
             self.vars.push(Var {
-                capture: Some(arg.clone()),
+                capture: Some(c.clone()),
                 ..Var::default()
             });
             let var = Type::Variable(format!("{INFERENCE}{a}"), object().into());

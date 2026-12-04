@@ -46,7 +46,15 @@ impl Context<'_, '_> {
                     _ if reported.get() || erroneous => None,
                     Type::Null => Some("local.cant.infer.null"),
                     Type::Void => Some("local.cant.infer.void"),
-                    _ => return Ok((ty.upward_projection().unwrap_or(ty), false)),
+                    _ => {
+                        let local = ty.upward_projection().map_or(ty, |projected| {
+                            // A standalone initializer has no target to constrain remaining evidence variables.
+                            crate::syntax::map_variables(&projected, &|name, upper| {
+                                name.starts_with('#').then(|| upper.clone())
+                            })
+                        });
+                        return Ok((local, false));
+                    }
                 };
                 if ty.width() > 0 {
                     self.code
