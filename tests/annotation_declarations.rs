@@ -1,6 +1,6 @@
 mod common;
 
-use common::{compare_diagnostics, compare_program};
+use common::{compare_class_files, compare_diagnostics, compare_program};
 
 #[test]
 fn functional_interface_annotations_are_checked_like_javac() {
@@ -179,5 +179,30 @@ class F { @Deprecated F() {} @Deprecated F(int x) {} Object own = new F() {}; }
 "#,
         )],
         &["-Xlint:deprecation"],
+    );
+}
+
+#[test]
+fn mixed_retention_annotations_follow_classfile_attribute_order() {
+    compare_class_files(
+        "mixed-retention-annotation-order",
+        &[(
+            "Main.java",
+            r#"package demo;
+import java.lang.annotation.*;
+@Retention(RetentionPolicy.RUNTIME) @interface Visible {}
+@interface Invisible {}
+@Retention(RetentionPolicy.RUNTIME) @Target(ElementType.TYPE_USE) @interface VisibleType {}
+@Target(ElementType.TYPE_USE) @interface InvisibleType {}
+class Marked {
+    @Invisible @Visible @InvisibleType @VisibleType String method(
+            @Invisible @Visible @InvisibleType @VisibleType String first, @Visible int second) {
+        return (@InvisibleType @VisibleType String) first;
+    }
+}
+public class Main { public static void main(String[] args) {} }
+"#,
+        )],
+        &["demo.Marked"],
     );
 }

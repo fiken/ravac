@@ -107,8 +107,8 @@ fn binary_attributes(
             target.name
         ));
     }
-    let mut data = Vec::new();
-    let mut count = 0;
+    let names = annotations::METHOD_ATTRIBUTES.as_flattened();
+    let mut attributes = [None; 6];
     for _ in 0..r.u2()? {
         let attr_name = r.u2()?;
         let len = r.u4()? as usize;
@@ -131,30 +131,35 @@ fn binary_attributes(
             }
             continue;
         }
-        let Some(kind) = name
-            .strip_prefix("RuntimeVisible")
-            .or_else(|| name.strip_prefix("RuntimeInvisible"))
-        else {
-            continue;
-        };
-        let mut out = Vec::with_capacity(len);
-        match kind {
-            "Annotations" | "TypeAnnotations" => {
-                copy_list(&mut input, &mut out, &cp, dest, kind == "TypeAnnotations")?;
+        if let Some(index) = names.iter().position(|&n| n == name) {
+            attributes[index] = Some(bytes);
+        }
+    }
+    let mut data = Vec::new();
+    let mut count = 0;
+    for (&name, bytes) in names.iter().zip(attributes) {
+        let Some(bytes) = bytes else { continue };
+        let mut input = Reader(bytes);
+        let mut out = Vec::with_capacity(bytes.len());
+        if name.ends_with("ParameterAnnotations") {
+            let params = input.u1()?;
+            out.push(params);
+            for _ in 0..params {
+                copy_list(&mut input, &mut out, &cp, dest, false)?;
             }
-            "ParameterAnnotations" => {
-                let params = input.u1()?;
-                out.push(params);
-                for _ in 0..params {
-                    copy_list(&mut input, &mut out, &cp, dest, false)?;
-                }
-            }
-            _ => continue,
+        } else {
+            copy_list(
+                &mut input,
+                &mut out,
+                &cp,
+                dest,
+                name.ends_with("TypeAnnotations"),
+            )?;
         }
         if !input.0.is_empty() {
             return Err("invalid method annotation attribute length".into());
         }
-        attribute(&mut data, dest.utf(&name), out)?;
+        attribute(&mut data, dest.utf(name), out)?;
         count += 1;
     }
     Ok((count, data))
