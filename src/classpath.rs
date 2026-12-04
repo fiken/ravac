@@ -547,6 +547,7 @@ impl Libraries {
 
 pub enum FieldSearch<'b> {
     Missing,
+    PackageAccess(&'b Class),
     Found(&'b Class, &'b Field),
     /// De to første feltene i javacs rekkefølge, med klassen som deklarerer dem.
     Ambiguous([(&'b Class, &'b Field); 2]),
@@ -556,6 +557,7 @@ impl<'b> FieldSearch<'b> {
     fn or(self, other: Self) -> Self {
         match (self, other) {
             (Self::Missing, other) => other,
+            (Self::PackageAccess(_), other @ (Self::Found(..) | Self::Ambiguous(..))) => other,
             (Self::Found(a, f), Self::Found(b, g)) if !std::ptr::eq(f, g) => {
                 Self::Ambiguous([(a, f), (b, g)])
             }
@@ -566,7 +568,7 @@ impl<'b> FieldSearch<'b> {
 
     pub fn unique(self, name: &str) -> Result<Option<(&'b Class, &'b Field)>> {
         match self {
-            Self::Missing => Ok(None),
+            Self::Missing | Self::PackageAccess(_) => Ok(None),
             Self::Found(owner, field) => Ok(Some((owner, field))),
             Self::Ambiguous(_) => Err(format!("reference to {name} is ambiguous")),
         }
@@ -1036,31 +1038,48 @@ impl<'a> Classes<'a> {
     /// Søker etter et felt slik javac gjør: først i klassen, så i superklassen og grensesnittene i
     /// deklarasjonsrekkefølge. To felt fra ulike eiere gjør oppslaget tvetydig.
     pub fn search_field<'b>(&'b self, owner: &'b Class, name: &str) -> Result<FieldSearch<'b>> {
-        if let Some(field) = owner.fields.iter().find(|f| f.name == name) {
-            return Ok(FieldSearch::Found(owner, field));
-        }
-        self.search_inherited_field(owner, name, 0)
+        self.search_field_from(owner, name, owner)
+    }
+
+    pub fn search_field_from<'b>(
+        &'b self,
+        owner: &'b Class,
+        name: &str,
+        caller: &Class,
+    ) -> Result<FieldSearch<'b>> {
+        self.search_inherited_field(owner, name, caller, true, 0)
     }
 
     fn search_inherited_field<'b>(
         &'b self,
         class: &'b Class,
         name: &str,
+        caller: &Class,
+        same_package_path: bool,
         depth: usize,
     ) -> Result<FieldSearch<'b>> {
         if depth > 1000 {
             return Err(format!("cyclic inheritance involving {}", class.name));
         }
+        if let Some(field) = class.fields.iter().find(|f| f.name == name) {
+            return Ok(if depth > 0 && field.flags & PRIVATE != 0 {
+                FieldSearch::Missing
+            } else if field.flags & (PUBLIC | PROTECTED | PRIVATE) == 0
+                && (!same_package_path
+                    || ArchiveIndex::package(&caller.name) != ArchiveIndex::package(&class.name))
+            {
+                FieldSearch::PackageAccess(class)
+            } else {
+                FieldSearch::Found(class, field)
+            });
+        }
         let search = |parent: &str| -> Result<FieldSearch<'b>> {
             if parent == "java/lang/Object" {
                 return Ok(FieldSearch::Missing);
             }
-            let class = self.get(parent)?;
-            match class.fields.iter().find(|f| f.name == name) {
-                Some(field) if field.flags & PRIVATE == 0 => Ok(FieldSearch::Found(class, field)),
-                Some(_) => Ok(FieldSearch::Missing),
-                None => self.search_inherited_field(class, name, depth + 1),
-            }
+            let same_package = same_package_path
+                && ArchiveIndex::package(&class.name) == ArchiveIndex::package(parent);
+            self.search_inherited_field(self.get(parent)?, name, caller, same_package, depth + 1)
         };
         let mut best = match &class.parent {
             Some(parent) => search(parent)?,
@@ -1105,7 +1124,7 @@ impl<'a> Classes<'a> {
                 let Some(import) = self.find(owner)? else {
                     continue;
                 };
-                let candidate = match self.search_field(import, name)? {
+                let candidate = match self.search_field_from(import, name, caller)? {
                     FieldSearch::Found(declaring, field) => (declaring, field),
                     FieldSearch::Ambiguous([first, second]) if importable(&first) => {
                         let pair = match best {

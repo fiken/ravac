@@ -2211,8 +2211,9 @@ impl<'a, 'p> Context<'a, 'p> {
             let target = self.super_receiver(qualifier.as_ref())?;
             return self.super_field(target, name, offset);
         }
+        let mut denied = None;
         if receiver.is_none()
-            && let Some(scoped) = self.lexical_field(name)?
+            && let Some(scoped) = self.lookup_lexical_field(name, &mut denied)?
         {
             let owner = scoped.owner;
             let field = scoped.field;
@@ -2275,7 +2276,12 @@ impl<'a, 'p> Context<'a, 'p> {
         let mut receiver_type = None;
         let (owner, qualified, loaded) = match receiver {
             None => match self.classes.search_imported_field(self.class, name)? {
-                FieldSearch::Missing => (self.class, false, false),
+                FieldSearch::Missing => {
+                    if let Some(declaring) = denied {
+                        return self.package_field_error(declaring, name, offset);
+                    }
+                    (self.class, false, false)
+                }
                 search => {
                     let (owner, _) = self.unique_field(search, name, offset)?.unwrap();
                     (owner, true, false)
@@ -2318,7 +2324,13 @@ impl<'a, 'p> Context<'a, 'p> {
             return Err(format!("inaccessible receiver type '{}'", owner.name));
         }
         let qualifier = owner;
-        let search = self.classes.search_field(owner, name)?;
+        let search = self.classes.search_field_from(owner, name, self.class)?;
+        if let FieldSearch::PackageAccess(declaring) = search {
+            if loaded {
+                self.code.op(0x57, -1);
+            }
+            return self.package_field_error(declaring, name, offset);
+        }
         let Some((owner, field)) = self.unique_field(search, name, offset)? else {
             let Some(offset) = offset else {
                 return Err(format!("unknown field '{}.{name}'", owner.name));
@@ -2361,6 +2373,23 @@ impl<'a, 'p> Context<'a, 'p> {
         };
         Ok(Member::Field(reference, field, address_type, ty, None))
     }
+    fn package_field_error(
+        &mut self,
+        owner: &Class,
+        name: &str,
+        offset: Option<usize>,
+    ) -> Result<Member<'a>> {
+        let offset = offset.ok_or_else(|| format!("'{}.{name}' is inaccessible", owner.name))?;
+        let owner = self.classes.qualified_name(&owner.name);
+        self.case_error(
+            offset,
+            BodyError::Invocation(format!(
+                "compiler.err.not.def.public.cant.access: {name}, {owner}"
+            )),
+        )?;
+        Ok(Member::Missing)
+    }
+
     fn initializer_reference(
         &self,
         field: &Field,
@@ -2544,7 +2573,9 @@ impl<'a, 'p> Context<'a, 'p> {
         self.classes.check_access(self.class, owner, flags, name)
     }
     fn find_field(&self, owner: &'a Class, name: &str) -> Result<Option<(&'a Class, &'a Field)>> {
-        self.classes.find_field(owner, name)
+        self.classes
+            .search_field_from(owner, name, self.class)?
+            .unique(name)
     }
     /// Velger feltet fra et oppslag. Et tvetydig oppslag rapporteres, og den første kandidaten brukes videre.
     fn unique_field(
