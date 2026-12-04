@@ -61,7 +61,7 @@ fn statement_exprs(stmt: &mut Statement, f: &mut dyn FnMut(&mut Expr)) {
             args.values.iter_mut().for_each(each);
         }
         Stmt::This(args) => args.values.iter_mut().for_each(each),
-        Stmt::Local(_, Some(e)) | Stmt::InitStatic(_, e) | Stmt::Return(Some(e)) => {
+        Stmt::Local(_, Some(e)) | Stmt::InitStatic(_, e) | Stmt::Return { value: Some(e), .. } => {
             each(&mut e.expr)
         }
         Stmt::Assign(a, b) => {

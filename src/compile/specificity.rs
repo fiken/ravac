@@ -234,7 +234,7 @@ pub(super) fn simple_fallthrough(statements: &[Statement]) -> Option<bool> {
     let mut falls = true;
     for statement in statements {
         falls &= match &statement.kind {
-            Stmt::Return(Some(_)) | Stmt::Throw(_) => false,
+            Stmt::Return { value: Some(_), .. } | Stmt::Throw(_) => false,
             Stmt::If(_, a, b) => simple_fallthrough(a)? | simple_fallthrough(b)?,
             Stmt::Block(body) | Stmt::Synchronized(_, body) | Stmt::Resource(_, _, body, _) => {
                 simple_fallthrough(body)?
@@ -276,7 +276,9 @@ pub(super) fn switch_results(switch: &Switch) -> Vec<&Expr> {
 fn exit_expressions<'a>(statements: &'a [Statement], out: &mut Vec<&'a Expr>, yields: bool) {
     for statement in statements {
         match &statement.kind {
-            Stmt::Return(Some(value)) if !yields => out.push(&value.expr),
+            Stmt::Return {
+                value: Some(value), ..
+            } if !yields => out.push(&value.expr),
             Stmt::Yield { value, .. } if yields => out.push(&value.expr),
             Stmt::If(_, a, b) | Stmt::Finally(a, b, _) | Stmt::Loop(_, a, b, _) => {
                 exit_expressions(a, out, yields);

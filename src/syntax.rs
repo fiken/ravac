@@ -1334,7 +1334,10 @@ pub enum Stmt {
     InitStatic(usize, LocatedExpr),
     /// Start, avsluttende `}` og kropp.
     StaticBlock(usize, usize, Vec<Statement>),
-    Return(Option<LocatedExpr>),
+    Return {
+        value: Option<LocatedExpr>,
+        parenthesized: Option<usize>,
+    },
     Loop(Option<Expr>, Vec<Statement>, Vec<Statement>, usize),
     DoWhile(Vec<Statement>, Expr),
     Locals(Vec<Statement>),
@@ -5556,12 +5559,18 @@ impl<'a> Parser<'a> {
             });
         }
         if self.take("return") {
-            if self.take(";") {
-                return Ok(Stmt::Return(None));
-            }
-            let expr = self.located_expr()?;
+            let start = self.words[self.pos].0;
+            let value = if self.peek() == ";" {
+                None
+            } else {
+                Some(self.located_expr()?)
+            };
+            let parenthesized = (self.last_group == Some((start, self.pos))).then_some(start);
             self.end_statement();
-            return Ok(Stmt::Return(Some(expr)));
+            return Ok(Stmt::Return {
+                value,
+                parenthesized,
+            });
         }
         let stmt = if let Some(local) = self.local_declaration(false)? {
             self.local_declarations(local, false)?

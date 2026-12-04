@@ -364,3 +364,33 @@ fn static_lambda_bodies_check_lexical_receivers_and_captures() {
         8
     );
 }
+
+#[test]
+fn void_targets_classify_lambda_bodies_and_return_expressions() {
+    let source = r#"import java.util.function.Consumer;
+class C {
+    static void run(Runnable r) {}
+    static void run(Runnable r, int n) {}
+    static void accept(Consumer<Integer> r) {}
+    static void m() {}
+    void test(int x) {
+        Runnable a = () -> true ? m() : m();
+        Runnable b = () -> true ? 1 : 2;
+        Runnable c = () -> true ? null : null;
+        run(() -> (true ? "a" : "b"));
+        run(() -> switch (x) { default -> 1; });
+        accept((Integer x) -> true ? x : x);
+    }
+    void grouped() { return (42); }
+    void unknown() { return missing(); }
+    void nested() { Runnable r = () -> { return (42); }; }
+    void lambda() { return x -> x; }
+    void ref() { return (C::m); }
+    void array() { return int[]::new; }
+    void pair(Runnable r, int i) {}
+    void recover() { pair(() -> 1, missing); int n = ""; }
+}"#;
+    for mode in ["-Xdiags:compact", "-Xdiags:verbose"] {
+        compare_diagnostics("void-expression-targets", &[("C.java", source)], &[mode]);
+    }
+}

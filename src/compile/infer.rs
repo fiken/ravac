@@ -1406,7 +1406,7 @@ impl<'e> Solver<'_, '_, 'e> {
                             let mut out = vec![];
                             specificity::return_expressions(std::slice::from_ref(only), &mut out);
                             match (&only.kind, out.as_slice()) {
-                                (Stmt::Return(_), [value]) => Some(*value),
+                                (Stmt::Return { .. }, [value]) => Some(*value),
                                 _ => None,
                             }
                         }

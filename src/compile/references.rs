@@ -683,6 +683,16 @@ impl<'a> Context<'a, '_> {
             }))
     }
 
+    pub(super) fn poly_void_error(&self, expr: &Expr) -> Option<VoidTargetError> {
+        match expr {
+            Expr::Conditional(_, yes, no, _) if !infer::standalone_conditional(self, yes, no) => {
+                Some(VoidTargetError::Conditional)
+            }
+            Expr::Switch(_) => Some(VoidTargetError::Switch),
+            _ => None,
+        }
+    }
+
     pub(super) fn lambda(&mut self, lambda: &Lambda, target: &Type, argument: bool) -> Result<()> {
         if self.report_functional_target(target, lambda.offset)? {
             return Ok(());
@@ -917,14 +927,10 @@ impl<'a> Context<'a, '_> {
                 let expr = &value.expr;
                 if result == Type::Void {
                     if let Some(offset) = lambda.statement_error {
-                        if let Some(errors) = &mut inner.diagnostics {
-                            errors.push(BodyDiagnostic {
-                                offset,
-                                kind: BodyError::LambdaStatementExpected,
-                            });
-                        } else {
-                            return Err("void lambda needs a statement expression".into());
-                        }
+                        let why = inner
+                            .poly_void_error(expr)
+                            .unwrap_or(VoidTargetError::Statement);
+                        inner.case_error(offset, BodyError::VoidTarget(why, true))?;
                     } else {
                         match inner.expr(expr)?.width() {
                             1 => inner.code.op(0x57, -1),
@@ -2246,6 +2252,9 @@ impl<'a> Context<'a, '_> {
         offset: usize,
         argument: bool,
     ) -> Result<()> {
+        if self.report_functional_target(target, offset)? {
+            return Ok(());
+        }
         let key = std::ptr::from_ref(array) as usize;
         let functional = self.functional_target(target, offset)?;
         if functional.invalid_implementation {

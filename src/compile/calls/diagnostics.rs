@@ -219,18 +219,22 @@ impl Context<'_, '_> {
         {
             return Ok(Some((MismatchSite::Branch(pos), why)));
         }
-        Ok(self.plain_argument_mismatch(arg, to)?.map(|why| {
-            // javac melder en lambda som ikke passer ved kallet, ikke ved argumentet.
-            let site = if matches!(arg.expr, Some(Expr::Lambda(_))) {
-                MismatchSite::Call
-            } else {
-                MismatchSite::Argument(index)
-            };
-            (site, why)
-        }))
+        let mut site = if matches!(arg.expr, Some(Expr::Lambda(_))) {
+            MismatchSite::Call
+        } else {
+            MismatchSite::Argument(index)
+        };
+        Ok(self
+            .plain_argument_mismatch(arg, to, &mut site)?
+            .map(|why| (site, why)))
     }
 
-    fn plain_argument_mismatch(&self, arg: &Argument, to: &Type) -> Result<Option<String>> {
+    fn plain_argument_mismatch(
+        &self,
+        arg: &Argument,
+        to: &Type,
+        site: &mut MismatchSite,
+    ) -> Result<Option<String>> {
         if let Some(from) = &arg.ty {
             let reason = self.conversion_reason(from, to)?;
             return Ok(if matches!(arg.expr, Some(Expr::Conditional(..))) {
@@ -317,8 +321,17 @@ impl Context<'_, '_> {
                 "(compiler.misc.missing.ret.val: {})",
                 TypePrinter::new(self.classes).print(&result)
             )),
-            LambdaBody::Value(_) if result == Type::Void && lambda.statement_error.is_some() => {
-                Some("(compiler.misc.stat.expr.expected)".into())
+            LambdaBody::Value(value) if let Some(offset) = lambda.statement_error => {
+                *site = MismatchSite::Branch(offset);
+                let mut pool = Pool::default();
+                let mut probe = self.type_probe(&mut pool);
+                for (name, ty) in lambda.params.iter().zip(&params) {
+                    probe.push_local(name, ty);
+                }
+                let why = probe
+                    .poly_void_error(&value.expr)
+                    .unwrap_or(VoidTargetError::Statement);
+                return Ok(Some(why.reason(true)));
             }
             _ => None,
         };
@@ -666,6 +679,7 @@ impl<'a> Context<'a, '_> {
                         display: None,
                     },
                     erased,
+                    &mut MismatchSite::Call,
                 )
             }
             Expr::MethodReference(..) | Expr::ArrayConstructor(..) => self.plain_argument_mismatch(
@@ -675,6 +689,7 @@ impl<'a> Context<'a, '_> {
                     display: None,
                 },
                 erased,
+                &mut MismatchSite::Call,
             ),
             _ => Ok(None),
         }
