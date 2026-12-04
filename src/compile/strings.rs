@@ -2,8 +2,53 @@ use super::*;
 
 const BUILDER: &str = "java/lang/StringBuilder";
 const STRING: &str = "java/lang/String";
+const MAX_CONCAT_SLOTS: i32 = 200;
+// Modified UTF-8 can take twice as many bytes as UTF-8 for the same string.
+const RECIPE_LIMIT: usize = u16::MAX as usize / 2;
 
 use crate::constant::{self, Constant};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ConcatMode {
+    Inline,
+    Indy,
+    IndyWithConstants,
+}
+
+#[derive(Default)]
+struct ConcatCall {
+    descriptor: String,
+    slots: i32,
+    recipe: String,
+    constants: Vec<u16>,
+}
+
+impl ConcatCall {
+    fn argument(&mut self, ty: &Type) {
+        self.descriptor.push_str(&ty.descriptor());
+        self.slots += ty.width();
+        self.recipe.push('\u{1}');
+    }
+
+    fn literal(&mut self, text: &str, pool: &mut Pool) {
+        // Escape reserved markers and keep the recipe within the classfile UTF-8 limit.
+        if text.contains(['\u{1}', '\u{2}']) || self.recipe.len() + text.len() > RECIPE_LIMIT {
+            self.constants.push(pool.string(text));
+            self.recipe.push('\u{2}');
+        } else {
+            self.recipe.push_str(text);
+        }
+    }
+
+    fn emit(self, ctx: &mut Context<'_, '_>) -> Result<()> {
+        let descriptor = format!("({})Ljava/lang/String;", self.descriptor);
+        let recipe = (ctx.classes.concat_mode == ConcatMode::IndyWithConstants)
+            .then_some((self.recipe.as_str(), self.constants));
+        let call = ctx.pool.string_concat(&descriptor, recipe)?;
+        ctx.code.invoke_dynamic(call, 1 - self.slots);
+        Ok(())
+    }
+}
 
 pub fn resolve_constants<'a>(units: &'a [Class], classes: &Classes<'_>) -> Result<()> {
     let mut pending = vec![];
@@ -127,55 +172,191 @@ impl Context<'_, '_> {
             self.code.indexed(0x13, self.pool.string(&text), 1);
             return Ok(string);
         }
-        let left = if let Expr::Conditional(c, yes, no, offsets) = left
-            && (matches!(right, Expr::String(_))
-                || self.type_probe(&mut Pool::default()).expr(right).ok() == Some(string))
+        let mut first = left;
+        let mut terms = Vec::new();
+        while let Expr::Binary(lhs, BinaryOp::Add, rhs) = first {
+            terms.push(rhs.as_ref());
+            first = lhs;
+        }
+        let mut terms = terms
+            .into_iter()
+            .rev()
+            .chain(std::iter::once(right))
+            .peekable();
+        if let Expr::String(s) = first
+            && self.classes.concat_mode != ConcatMode::Inline
         {
-            self.conditional_value(c, yes, no, Some(offsets), ConditionalContext::StringOperand)?
+            let mut call = ConcatCall::default();
+            self.concat_literal(&mut call, s);
+            return self.concat_tail(call, terms);
+        }
+        let mut ty = self.first_add_operand(first, terms.peek().unwrap())?;
+        while let Some(rhs) = terms.next() {
+            if ty == string || matches!(rhs, Expr::String(_)) {
+                return self.concat_from_value(ty, std::iter::once(rhs).chain(terms));
+            }
+            ty = self.add_value(ty, rhs)?;
+        }
+        Ok(ty)
+    }
+
+    fn first_add_operand(&mut self, left: &Expr, right: &Expr) -> Result<Type> {
+        if let Expr::Conditional(c, yes, no, offsets) = left
+            && (matches!(right, Expr::String(_))
+                || self.type_probe(&mut Pool::default()).expr(right).ok()
+                    == Some(Type::Object(STRING.into())))
+        {
+            self.conditional_value(c, yes, no, Some(offsets), ConditionalContext::StringOperand)
         } else {
-            self.expr(left)?
-        };
-        self.add_value(left, right)
+            self.expr(left)
+        }
+    }
+
+    fn concat_type(&mut self, ty: &Type) -> Result<Type> {
+        if ty == &Type::Void {
+            return Err("void operand in addition".into());
+        }
+        if ty.reference()
+            && !matches!(ty, Type::Object(s) if s == STRING)
+            && conversions::unboxed(ty).is_none()
+        {
+            let value_of =
+                self.pool
+                    .method(STRING, "valueOf", "(Ljava/lang/Object;)Ljava/lang/String;");
+            self.code.indexed(0xb8, value_of, 0);
+            Ok(Type::Object(STRING.into()))
+        } else {
+            Ok(ty.clone())
+        }
+    }
+
+    fn concat_literal(&mut self, call: &mut ConcatCall, text: &str) {
+        if self.classes.concat_mode == ConcatMode::IndyWithConstants {
+            call.literal(text, self.pool);
+        } else if !text.is_empty() {
+            self.code.indexed(0x13, self.pool.string(text), 1);
+            call.argument(&Type::Object(STRING.into()));
+        }
+    }
+
+    fn string_operand(&mut self, expr: &Expr) -> Result<Type> {
+        match expr {
+            Expr::Conditional(c, yes, no, offsets) => {
+                self.conditional_value(c, yes, no, Some(offsets), ConditionalContext::StringOperand)
+            }
+            _ => self.expr(expr),
+        }
+    }
+
+    fn concat_from_value<'e>(
+        &mut self,
+        first: Type,
+        terms: impl Iterator<Item = &'e Expr>,
+    ) -> Result<Type> {
+        if self.classes.concat_mode == ConcatMode::Inline {
+            self.start_string(&first)?;
+            let builder = Type::Object(BUILDER.into());
+            for expr in terms {
+                let ty = if expr.branches() {
+                    self.with_saved_operand(&builder, |ctx| ctx.string_operand(expr))?
+                } else {
+                    self.string_operand(expr)?
+                };
+                self.append_string(&ty)?;
+            }
+            return Ok(self.finish_string());
+        }
+        let mut call = ConcatCall::default();
+        call.argument(&self.concat_type(&first)?);
+        self.concat_tail(call, terms)
+    }
+
+    fn concat_tail<'e>(
+        &mut self,
+        mut call: ConcatCall,
+        terms: impl Iterator<Item = &'e Expr>,
+    ) -> Result<Type> {
+        let string = Type::Object(STRING.into());
+        for expr in terms {
+            let branch = expr.branches();
+            if branch && call.slots != 0
+                || call.slots > MAX_CONCAT_SLOTS - 2
+                || call.recipe.len() >= RECIPE_LIMIT
+            {
+                std::mem::take(&mut call).emit(self)?;
+                call.argument(&string);
+            }
+            if let Expr::String(s) = expr {
+                self.concat_literal(&mut call, s);
+                continue;
+            }
+            if self.classes.concat_mode == ConcatMode::IndyWithConstants
+                && matches!(
+                    expr,
+                    Expr::Int(_)
+                        | Expr::Long(_)
+                        | Expr::Char(_)
+                        | Expr::Float(_)
+                        | Expr::Double(_)
+                        | Expr::Boolean(_)
+                )
+                && let Some(text) = self.constant(expr)?.and_then(|c| c.java_text())
+            {
+                call.literal(&text, self.pool);
+                continue;
+            }
+            let ty = if branch && call.slots != 0 {
+                self.with_saved_operand(&string, |ctx| ctx.string_operand(expr))?
+            } else {
+                self.string_operand(expr)?
+            };
+            call.argument(&self.concat_type(&ty)?);
+        }
+        call.emit(self)?;
+        Ok(string)
     }
 
     pub(super) fn add_value(&mut self, left: Type, right: &Expr) -> Result<Type> {
         let string = Type::Object(STRING.into());
-        let (lhs, rhs) = if left == string && right.branches() {
-            self.start_string(&left)?;
-            let builder = Type::Object(BUILDER.into());
-            let rhs = self.with_saved_operand(&builder, |ctx| match right {
-                Expr::Conditional(c, yes, no, offsets) => ctx.conditional_value(
-                    c,
-                    yes,
-                    no,
-                    Some(offsets),
-                    ConditionalContext::StringOperand,
-                ),
-                other => ctx.expr(other),
-            })?;
-            (builder, rhs)
-        } else {
-            self.binary_operands(left, right, |ctx, lhs, rhs| {
-                if *lhs == Type::Void || *rhs == Type::Void {
-                    return Err("void operand in addition".into());
+        if left == string || matches!(right, Expr::String(_)) {
+            return self.concat_from_value(left, std::iter::once(right));
+        }
+        let mut concat = false;
+        let (lhs, rhs) = self.binary_operands(left, right, |ctx, lhs, rhs| {
+            if *lhs == Type::Void || *rhs == Type::Void {
+                return Err("void operand in addition".into());
+            }
+            if *lhs == string || *rhs == string {
+                concat = true;
+                if ctx.classes.concat_mode != ConcatMode::Inline {
+                    return ctx.concat_type(lhs);
                 }
-                if *lhs == string || *rhs == string {
-                    ctx.start_string(lhs)?;
-                    Ok(Type::Object(BUILDER.into()))
-                } else {
-                    let numeric = ctx.unbox_operand(lhs)?;
-                    if !numeric.numeric() {
-                        return Err("expected numbers or a String operand for +".into());
-                    }
-                    Ok(numeric)
+                ctx.start_string(lhs)?;
+                Ok(Type::Object(BUILDER.into()))
+            } else {
+                let numeric = ctx.unbox_operand(lhs)?;
+                if !numeric.numeric() {
+                    return Err("expected numbers or a String operand for +".into());
                 }
-            })?
-        };
+                Ok(numeric)
+            }
+        })?;
+        if concat && self.classes.concat_mode != ConcatMode::Inline {
+            let mut call = ConcatCall::default();
+            call.argument(&lhs);
+            call.argument(&self.concat_type(&rhs)?);
+            call.emit(self)?;
+            return Ok(string);
+        }
         if lhs.numeric() {
             let rhs = self.unbox_operand(&rhs)?;
             return self.arithmetic(&lhs, &rhs, 0x60);
         }
         self.append_string(&rhs)?;
+        Ok(self.finish_string())
+    }
+
+    fn finish_string(&mut self) -> Type {
         self.code.indexed(0xbb, self.pool.class(STRING), 1);
         self.code.op(0x5a, 1);
         self.code.op(0x5f, 0);
@@ -183,7 +364,7 @@ impl Context<'_, '_> {
             .pool
             .method(STRING, "<init>", "(Ljava/lang/StringBuilder;)V");
         self.code.indexed(0xb7, init, -2);
-        Ok(string)
+        Type::Object(STRING.into())
     }
 
     fn start_string(&mut self, first: &Type) -> Result<()> {

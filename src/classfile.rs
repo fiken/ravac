@@ -49,7 +49,7 @@ pub struct Pool {
     items: Vec<Constant>,
     lambda_count: usize,
     synthetic_methods: Vec<(crate::syntax::Method, Option<Code>)>,
-    bootstraps: Vec<(u16, Vec<u16>)>,
+    bootstraps: indexmap::IndexSet<(u16, Vec<u16>)>,
     indices: HashMap<Constant, u16>,
 }
 
@@ -147,6 +147,30 @@ impl Pool {
         ];
         self.dynamic(name, factory, (handle, args))
     }
+    pub fn string_concat(
+        &mut self,
+        descriptor: &str,
+        recipe: Option<(&str, Vec<u16>)>,
+    ) -> Result<u16> {
+        const FACTORY: &str = "java/lang/invoke/StringConcatFactory";
+        let (name, bootstrap, args) = if let Some((recipe, mut constants)) = recipe {
+            constants.insert(0, self.string(recipe));
+            (
+                "makeConcatWithConstants",
+                "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/invoke/CallSite;",
+                constants,
+            )
+        } else {
+            (
+                "makeConcat",
+                "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/CallSite;",
+                vec![],
+            )
+        };
+        let method = self.method(FACTORY, name, bootstrap);
+        let handle = self.add(Constant::Handle(6, method));
+        self.dynamic(name, descriptor, (handle, args))
+    }
     pub fn record_method(&mut self, class: &Class, method: &crate::syntax::Method) -> Result<u16> {
         let bootstrap = self.method("java/lang/runtime/ObjectMethods", "bootstrap", "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/TypeDescriptor;Ljava/lang/Class;Ljava/lang/String;[Ljava/lang/invoke/MethodHandle;)Ljava/lang/Object;");
         let handle = self.add(Constant::Handle(6, bootstrap));
@@ -165,14 +189,7 @@ impl Pool {
         self.dynamic(&method.name, &descriptor, (handle, args))
     }
     fn dynamic(&mut self, name: &str, factory: &str, bootstrap: (u16, Vec<u16>)) -> Result<u16> {
-        let index = self
-            .bootstraps
-            .iter()
-            .position(|entry| *entry == bootstrap)
-            .unwrap_or_else(|| {
-                self.bootstraps.push(bootstrap);
-                self.bootstraps.len() - 1
-            });
+        let (index, _) = self.bootstraps.insert_full(bootstrap);
         let name = self.utf(name);
         let desc = self.utf(factory);
         let ty = self.add(Constant::NameType(name, desc));

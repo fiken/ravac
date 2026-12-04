@@ -254,6 +254,7 @@ dependencies = [
  "cesu8",
  "chrono",
  "elsa",
+ "indexmap",
  "zip",
 ]
 

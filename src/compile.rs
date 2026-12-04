@@ -28,7 +28,7 @@ use crate::annotation::Annotation;
 use crate::classpath::Classes;
 use crate::diagnostics::{AssignmentError, BodyDiagnostic, BodyError};
 use std::collections::{HashMap, HashSet};
-pub use strings::resolve_constants;
+pub use strings::{ConcatMode, resolve_constants};
 
 use crate::classfile::{self, AnnotationScope, Code, Pool};
 use crate::syntax::*;

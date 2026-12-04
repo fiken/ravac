@@ -84,6 +84,7 @@ fn run() -> Result<ExitCode> {
     let mut source_roots = None;
     let mut emit_implicit = true;
     let mut prefer_source = false;
+    let mut concat_mode = None;
     let mut versions = versions::VersionOptions::default();
     let mut explicit_system = false;
     let mut platform = env::var_os("JAVA_HOME").map(PathBuf::from);
@@ -120,6 +121,19 @@ fn run() -> Result<ExitCode> {
             prefer_source = arg == "-Xprefer:source";
         } else if let Some(options) = arg.to_str().and_then(classfile::DebugOptions::parse) {
             debug = options;
+        } else if let Some(mode) = arg
+            .to_str()
+            .and_then(|s| s.strip_prefix("-XDstringConcat="))
+        {
+            concat_mode = Some(match mode {
+                "inline" => compile::ConcatMode::Inline,
+                "indy" => compile::ConcatMode::Indy,
+                "indyWithConstants" => compile::ConcatMode::IndyWithConstants,
+                _ => {
+                    eprintln!("error: unknown string concatenation mode: {mode}");
+                    return Ok(ExitCode::from(2));
+                }
+            });
         } else if arg == "-parameters" {
             emit_parameters = true;
         } else if arg == "-cp" || arg == "-classpath" || arg == "--class-path" {
@@ -195,6 +209,14 @@ fn run() -> Result<ExitCode> {
         Ok(v) => v,
         Err(code) => return Ok(code),
     };
+    let concat_mode = match (versions.target, concat_mode) {
+        (8, Some(compile::ConcatMode::Indy | compile::ConcatMode::IndyWithConstants)) => {
+            eprintln!("error: invokedynamic string concatenation requires target 9 or later");
+            return Ok(ExitCode::from(2));
+        }
+        (8, _) => compile::ConcatMode::Inline,
+        (_, mode) => mode.unwrap_or(compile::ConcatMode::IndyWithConstants),
+    };
     for path in &mut paths {
         if path.as_os_str().is_empty() {
             *path = PathBuf::from(".");
@@ -241,7 +263,7 @@ fn run() -> Result<ExitCode> {
         &source_roots,
         prefer_source,
         draw_diagnostics,
-        (emit_parameters, debug),
+        (emit_parameters, debug, concat_mode),
     )?;
     let mut option_warnings = lint.warning_count;
     if !lint.quiet {

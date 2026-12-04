@@ -38,7 +38,7 @@ fn decimal<T: LowerExp + FromStr + PartialEq>(value: T) -> String {
 }
 
 impl Constant {
-    fn java_text(&self) -> Option<String> {
+    pub(crate) fn java_text(&self) -> Option<String> {
         use Constant::*;
         Some(match self {
             Byte(n) => n.to_string(),

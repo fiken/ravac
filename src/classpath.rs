@@ -280,6 +280,7 @@ pub struct Libraries {
     pub debug: crate::classfile::DebugOptions,
     pub source_level: u8,
     pub target_level: u8,
+    pub concat_mode: crate::compile::ConcatMode,
     modules: OnceCell<SystemModules>,
     system_count: usize,
     missing: RefCell<HashSet<String>>,
@@ -295,7 +296,11 @@ impl Libraries {
         source_roots: &[PathBuf],
         prefer_source: bool,
         raw: bool,
-        output: (bool, crate::classfile::DebugOptions),
+        output: (
+            bool,
+            crate::classfile::DebugOptions,
+            crate::compile::ConcatMode,
+        ),
     ) -> Result<Self> {
         let (home, versions) = platform;
         let (system, signatures, descriptors) = match (home, versions.release) {
@@ -324,6 +329,7 @@ impl Libraries {
             modules,
             emit_parameters: output.0,
             debug: output.1,
+            concat_mode: output.2,
             source_level: versions.source,
             target_level: versions.target,
             missing: RefCell::new(HashSet::new()),

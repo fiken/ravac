@@ -1951,6 +1951,72 @@ fn string_addition_matches_javac_for_constants_and_runtime_operands() {
 }
 
 #[test]
+fn concat_modes_preserve_order_and_fit_factory_limits() {
+    let w = Workspace::new("concat-modes");
+    let terms = "+ n".repeat(205);
+    let source = r#"package demo;
+class Main {
+    static String wide(long n) { return "x" WIDE; }
+    static String reference(StringBuilder b) { return "" + b + b.append("b"); }
+    public static void main(String[] args) {
+        StringBuilder b = new StringBuilder("a");
+        System.out.println(reference(b));
+        Object x = b;
+        x += "" + b.append("c");
+        System.out.println(x);
+        System.out.println(wide(3).length());
+        String s = "s";
+        System.out.println(("" + s) == s);
+        System.out.println("\001" + s + (s.isEmpty() ? 3 : 4) + "\002" + (char[])null);
+    }
+}"#
+    .replace("WIDE", &terms);
+    fs::write(w.0.join("Main.java"), source).unwrap();
+    for (release, mode, bootstrap) in [
+        ("8", None, None),
+        ("21", Some("inline"), None),
+        ("21", Some("indy"), Some("makeConcat")),
+        (
+            "21",
+            Some("indyWithConstants"),
+            Some("makeConcatWithConstants"),
+        ),
+        ("21", None, Some("makeConcatWithConstants")),
+    ] {
+        for (name, mut cc) in [
+            ("ours", Command::new(env!("CARGO_BIN_EXE_ravac"))),
+            ("jdk", jdk("javac")),
+        ] {
+            let out = w.0.join(name);
+            fs::create_dir_all(&out).unwrap();
+            if let Some(mode) = mode {
+                cc.arg(format!("-XDstringConcat={mode}"));
+            }
+            success(
+                cc.current_dir(&w.0)
+                    .args(["--release", release, "-Xlint:-options", "-d"])
+                    .arg(&out)
+                    .arg("Main.java"),
+            );
+            assert_eq!(
+                execute(&out).stdout,
+                b"aab\nababc\n206\nfalse\n\x01s4\x02null\n"
+            );
+            let dump = success(jdk("javap").arg("-v").arg(out.join("demo/Main.class")));
+            let dump = String::from_utf8(dump.stdout).unwrap();
+            if let Some(bootstrap) = bootstrap {
+                assert!(
+                    dump.contains(&format!("StringConcatFactory.{bootstrap}:")),
+                    "{release} {mode:?}"
+                );
+            } else {
+                assert!(!dump.contains("StringConcatFactory"), "{release} {mode:?}");
+            }
+        }
+    }
+}
+
+#[test]
 fn typed_handlers_match_javac_on_normal_throw_and_rethrow_paths() {
     let s = r#"package demo;
         import java.io.IOException;
