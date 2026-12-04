@@ -63,7 +63,13 @@ Adapteren sender jtregs kildefiler, kildesøkestier og kompilatorflagg til ravac
 
 Resultatmappen inneholder `report/html/report.html`, `report/text/summary.txt`, en `.jtr` per test i `work/`, adapterens kallogg `calls.jsonl` og `summary.json`. Feltet `with_ravac_call` teller tester med minst ett registrert ravac-kall per utfall. Jtreg returnerer en feilkode når testsuiten har avvik. Bruk `--run-ignored` for å kjøre tester merket `@ignore`.
 
-Med ravac `a091887` kjørte jtreg 3 756 tester fra OpenJDK 21 GA. 2 630 bestod, 882 fikk `Failed` og 244 fikk `Error`. Alle 2 625 som bestod med `bfef301`, bestod igjen. Av 3 732 tester med registrert ravac-kall bestod 2 615. Av ni `@ignore`-tester kjørt separat bestod én, sju fikk `Failed` og én fikk `Error`. [Maskinlesbart resultat](openjdk-21-javac.json)
+Med ravac `766b715` kjørte jtreg 3 756 tester fra OpenJDK 21 GA. 2 637 bestod, 875 fikk `Failed` og 244 fikk `Error`. Alle 2 630 som bestod med `a091887`, bestod igjen. Av 3 731 tester med registrert ravac-kall bestod 2 621. Av ni `@ignore`-tester kjørt separat bestod én, sju fikk `Failed` og én fikk `Error`. [Maskinlesbart resultat](openjdk-21-javac.json)
+
+Sju nye tester bestod, blant dem `T6342411`, som bruker refleksjon til å kalle en offentlig metode arvet fra en pakkeprivat superklasse. Ravac genererer en syntetisk brometode på den offentlige underklassen. Brometoder beholder metode-, parameter- og typeannotasjoner fra implementasjonen. Ved overstyring med omordnede generiske typegrenser tilpasser ravac både argumenter og returverdi.
+
+I 97 genererte klassehierarkier samsvarte metodene som refleksjon fant i 193 klasser med javac, for både Java 8 og 21. `BridgeShouldHaveNoInteriorAnnotationsTest` feiler fortsatt. Begge metodene har forventet returtypeannotasjon, og bare originalmetoden har annotasjoner på cast og lokal variabel. Testen forventer også konstanttabellindeks 120 og startposisjon 5 for variabelen. Ravac bruker 13 og 6.
+
+Med ravac `a091887` kjørte jtreg 3 756 tester fra OpenJDK 21 GA. 2 630 bestod, 882 fikk `Failed` og 244 fikk `Error`. Alle 2 625 som bestod med `bfef301`, bestod igjen. Av 3 732 tester med registrert ravac-kall bestod 2 615. Av ni `@ignore`-tester kjørt separat bestod én, sju fikk `Failed` og én fikk `Error`.
 
 Fem nye tester bestod. Fire dekker `-Xlint:dep-ann`, og `processing/model/util/deprecation/TestDeprecation.java` kontrollerer at en annotasjonsprosessor kan lese foreldede deklarasjoner. Med 315 varianter av kommentarer og seks kombinasjoner av kompilatorflagg ga ravac og javac 21 identisk diagnostikk og avslutningskode. Javac ga også samme fem varsler om foreldede API-er ved kompilering mot klassefilene fra begge.
 
