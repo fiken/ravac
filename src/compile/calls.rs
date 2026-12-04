@@ -855,6 +855,12 @@ impl<'a> Context<'a, '_> {
                         group.peers.entry(i).or_default().push(candidate);
                     } else if let Some(prior) = group.methods.iter_mut().find(|m| {
                         m.params == candidate.params
+                            && clashes::same_inherited_signature(
+                                self.classes,
+                                receiver,
+                                m,
+                                &candidate,
+                            )
                             && (m.owner.name != candidate.owner.name
                                 || std::ptr::eq(m.method, candidate.method))
                             && (m.flags & candidate.flags & ABSTRACT == 0
@@ -1066,7 +1072,14 @@ impl<'a> Context<'a, '_> {
                     } else if fresh
                         || !*concrete
                             && group.methods.iter().any(|m| {
-                                m.owner.name != owner.name && m.erasure_alternative(&candidate)
+                                m.owner.name != owner.name
+                                    && (m.erasure_alternative(&candidate)
+                                        || !clashes::same_inherited_signature(
+                                            self.classes,
+                                            receiver,
+                                            m,
+                                            &candidate,
+                                        ))
                             })
                     {
                         group.methods.push(candidate);
@@ -2118,7 +2131,8 @@ impl<'a> Context<'a, '_> {
                 let maximal = maximally_specific(&applicable, |a, b| {
                     self.at_least_as_specific(a.0, &a.1, b.0, &b.1, receiver_type, expand, None)
                 })?;
-                let maximal = self.override_equivalent_choice(&applicable, maximal)?;
+                let maximal =
+                    self.override_equivalent_choice(&applicable, maximal, receiver_type)?;
                 if let [.., previous, last] = maximal.as_slice()
                     && !args
                         .iter()
@@ -2233,6 +2247,7 @@ impl<'a> Context<'a, '_> {
         &self,
         applicable: &[(&Candidate<'_>, Vec<Type>)],
         mut maximal: Vec<usize>,
+        receiver: Option<&Type>,
     ) -> Result<Vec<usize>> {
         let erased = |m: &Candidate<'_>| -> Vec<Type> {
             m.method.params.iter().map(|(_, t)| t.erased()).collect()
@@ -2270,6 +2285,15 @@ impl<'a> Context<'a, '_> {
             let result = &applicable[i].0.result;
             let mut most = true;
             for &j in &maximal {
+                if !clashes::inherited_subsignature(
+                    self.classes,
+                    receiver,
+                    applicable[i].0,
+                    applicable[j].0,
+                ) {
+                    most = false;
+                    break;
+                }
                 most &= assignable(self.classes, result, &applicable[j].0.result)?;
             }
             if most {
