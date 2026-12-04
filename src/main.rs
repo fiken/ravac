@@ -231,6 +231,12 @@ fn run() -> Result<ExitCode> {
             continue;
         } else if arg == "-Xdiags:compact" || arg == "-Xdiags:verbose" {
             // Valget styrer bare detaljnivået i feilmeldinger. ravac skriver alltid full form.
+        } else if arg == "--patch-module" {
+            module_options
+                .patches
+                .push(args.next().ok_or(USAGE)?.to_str().ok_or(USAGE)?.to_owned());
+        } else if let Some(patch) = arg.to_str().and_then(|s| s.strip_prefix("--patch-module=")) {
+            module_options.patches.push(patch.to_owned());
         } else if arg == "-XDforcePreview" {
             lint.force_preview = true;
         } else if arg == "--add-reads" {
@@ -264,6 +270,20 @@ fn run() -> Result<ExitCode> {
     }
     if inputs.is_empty() {
         return Err(USAGE.into());
+    }
+    let patches = match module_options.patch_paths() {
+        Ok(patches) => patches,
+        Err(error) => {
+            eprintln!("error: {error}");
+            return Ok(ExitCode::from(2));
+        }
+    };
+    if !patches.is_empty() {
+        // En lapp kan inneholde både kildefiler og klassefiler, og går foran resten.
+        if let Some(roots) = &mut source_roots {
+            roots.splice(0..0, patches.iter().cloned());
+        }
+        paths.splice(0..0, patches);
     }
     let mut messages = Vec::new();
     let resolved = versions.resolve(

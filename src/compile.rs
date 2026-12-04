@@ -990,7 +990,22 @@ impl<'a, 'p> Context<'a, 'p> {
                 );
                 self.code.indexed(0xb5, field, -2);
             }
-            if self.class.is_enum_declaration() && !delegating {
+            if self.class.name == "java/lang/Object" && !delegating {
+                // Rotklassen har ingen superklasse, så konstruktøren kaller ingen.
+                if let Some(Statement {
+                    kind: Stmt::Super(..),
+                    offset: Some(offset),
+                }) = body.first()
+                {
+                    let message = if self.diagnostics.is_some() {
+                        "compiler.err.no.superclass: java.lang.Object"
+                    } else {
+                        "java.lang.Object has no superclass."
+                    };
+                    self.case_error(*offset, BodyError::MethodDeclaration(message.into()))?;
+                    body = &body[1..];
+                }
+            } else if self.class.is_enum_declaration() && !delegating {
                 if matches!(body.first().map(|s| &s.kind), Some(Stmt::Super(..))) {
                     return Err("explicit super(...) in an enum constructor".into());
                 }

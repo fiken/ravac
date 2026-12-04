@@ -452,7 +452,10 @@ impl Libraries {
         let system_count = entries.len();
         let modules = if let Some(descriptors) = descriptors {
             OnceCell::from(SystemModules::from_descriptors(descriptors, options, raw)?)
-        } else if !options.roots.is_empty() || !options.exports.is_empty() {
+        } else if !options.roots.is_empty()
+            || !options.exports.is_empty()
+            || !options.patches.is_empty()
+        {
             OnceCell::from(SystemModules::resolve(&mut entries, options, raw)?)
         } else {
             OnceCell::new()

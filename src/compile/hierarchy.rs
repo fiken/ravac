@@ -31,6 +31,25 @@ pub(crate) fn check_inheritance(
             cyclic.insert(root.name.as_str());
             continue;
         }
+        // Alle typer arver fra java.lang.Object, så en supertype på rotklassen er en sykel.
+        // javac melder den ved supertypen i deklarasjonen.
+        if root.name == "java/lang/Object"
+            && let Some((site, name)) = sites
+                .parent
+                .as_ref()
+                .zip(root.parent.as_ref())
+                .or_else(|| sites.interfaces.first().zip(root.interfaces.first()))
+        {
+            let label = classes.qualified_name(name);
+            let msg = if raw {
+                format!("compiler.err.cyclic.inheritance: {label}")
+            } else {
+                format!("cyclic inheritance involving {label}")
+            };
+            report(file, site.offset, msg);
+            cyclic.insert(root.name.as_str());
+            continue;
+        }
         if !incomplete {
             check_supertype_kinds(root, sites, classes, raw, |offset, msg| {
                 report(file, offset, msg)

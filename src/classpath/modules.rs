@@ -6,6 +6,28 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 pub(crate) struct ModuleOptions {
     pub roots: Vec<String>,
     pub exports: Vec<String>,
+    /// `--patch-module modul=sti[:sti...]` i rekkefølge.
+    pub patches: Vec<String>,
+}
+
+/// Deler `modul=sti[:sti...]` fra `--patch-module`.
+fn patch(option: &str) -> (&str, &str) {
+    option.split_once('=').unwrap_or((option, ""))
+}
+
+impl ModuleOptions {
+    /// Katalogene og arkivene som lapper moduler, i den rekkefølgen de ble oppgitt.
+    pub fn patch_paths(&self) -> Result<Vec<std::path::PathBuf>> {
+        let mut paths = vec![];
+        for option in &self.patches {
+            let (module, path) = patch(option);
+            if module.is_empty() || path.is_empty() {
+                return Err(format!("bad value for --patch-module option: '{option}'"));
+            }
+            paths.extend(std::env::split_paths(path));
+        }
+        Ok(paths)
+    }
 }
 
 #[derive(Default)]
@@ -178,11 +200,14 @@ impl SystemModules {
                 desc.exports.insert(package.replace('.', "/"));
             }
         }
+        // Kildene kompileres som en del av en lappet modul og ser alle pakkene i den.
+        let patched: HashSet<_> = options.patches.iter().map(|p| patch(p).0).collect();
         let mut hidden = HashMap::new();
         for desc in descriptors.into_values() {
             let readable = resolved.contains(&desc.name);
+            let patched = patched.contains(desc.name.as_str());
             for package in desc.packages {
-                if !readable || !desc.exports.contains(&package) {
+                if !readable || !(patched || desc.exports.contains(&package)) {
                     hidden.insert(package, desc.name.clone());
                 }
             }
