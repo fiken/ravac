@@ -1627,7 +1627,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 errors.push(BodyDiagnostic { offset, kind });
                 return Ok(());
             }
-            if self.classes.stop.defer_flow() {
+            if self.classes.entered_with_errors || self.classes.stop.defer_flow() {
                 self.classes.plain_flow.borrow_mut().push((offset, plain()));
                 return Ok(());
             }
@@ -1643,7 +1643,7 @@ impl<'a, 'p> Context<'a, 'p> {
         if self.probing_types {
             return Ok(());
         }
-        if error.requires_flow() && self.diagnostics.is_none() && self.classes.stop.defer_flow() {
+        if error.requires_flow() && self.diagnostics.is_none() {
             return self.flow_issue(offset, BodyError::Assignment(error, name.into()), || {
                 error.message(name, false)
             });

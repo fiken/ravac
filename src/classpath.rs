@@ -581,6 +581,7 @@ pub struct LocalParents {
 pub struct Classes<'a> {
     pub diagnostic_sources: HashMap<&'a str, &'a crate::syntax::unicode::Translated>,
     pub recover_missing: bool,
+    pub entered_with_errors: bool,
     pub reported_pattern_features: std::cell::Cell<u8>,
     /// Som `nerrs` i javacs `Gen`: etter første grensefeil meldes ikke strenggrensen igjen.
     pub generate_failed: std::cell::Cell<bool>,
@@ -623,6 +624,7 @@ impl<'a> Classes<'a> {
             libraries,
             diagnostic_sources: Default::default(),
             recover_missing: false,
+            entered_with_errors: false,
             reported_pattern_features: Default::default(),
             generate_failed: Default::default(),
             plain_flow: Default::default(),

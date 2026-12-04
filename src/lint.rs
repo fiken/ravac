@@ -742,9 +742,10 @@ impl Lint {
                 let (pos, flow, _) = order(event);
                 if flow
                     && !scheduled
-                    && !classes
-                        .stop
-                        .allows(crate::phases::Phase::Flow, self.werror && attr_warned)
+                    && !classes.stop.allows(
+                        crate::phases::Phase::Flow,
+                        classes.entered_with_errors || self.werror && attr_warned,
+                    )
                 {
                     continue;
                 }
