@@ -5113,18 +5113,20 @@ impl<'a, 'p> Context<'a, 'p> {
                     return Err("conditional expression requires an empty operand stack".into());
                 }
                 let scope = self.locals.len();
+                let scoped_start = self.scoped_locals.len();
                 let taken = expr.any_binding(false, &|_| true);
                 let branch = self.condition_jumps(expr, taken)?;
                 self.finals.merge(branch.taken);
-                self.code.push_condition(
+                self.code.op(if taken { 0x03 } else { 0x04 }, 1);
+                let end = self.code.jump(0xa7, -1);
+                self.finish_scoped_locals(scoped_start)?;
+                self.truncate_locals(scope);
+                self.code.finish_condition(
                     branch.jumps,
                     taken,
-                    self.locals[..scope]
-                        .iter()
-                        .map(|(_, ty)| ty.clone())
-                        .collect(),
+                    end,
+                    self.locals.iter().map(|(_, ty)| ty.clone()).collect(),
                 )?;
-                self.locals.truncate(scope);
                 Ok(Type::Boolean)
             }
             Expr::Unary(op, value, site) => self.unary_value(*op, value, *site),
@@ -5338,11 +5340,14 @@ impl<'a, 'p> Context<'a, 'p> {
         Ok(())
     }
     fn close_scoped_locals(&mut self, scope: usize) -> Result<()> {
-        while self
+        let keep = self
             .scoped_locals
-            .last()
-            .is_some_and(|local| local.depth > scope)
-        {
+            .iter()
+            .rposition(|local| local.depth <= scope);
+        self.finish_scoped_locals(keep.map_or(0, |index| index + 1))
+    }
+    fn finish_scoped_locals(&mut self, keep: usize) -> Result<()> {
+        while self.scoped_locals.len() > keep {
             let local = self.scoped_locals.pop().unwrap();
             if local.blank {
                 self.code.blank_scope(local.start, local.slot);
@@ -6169,6 +6174,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     (vec![self.rejected_condition_jump(when_true)], true)
                 } else {
                     let scope = self.locals.len();
+                    let scoped_start = self.scoped_locals.len();
                     let short_value = matches!(expr, Expr::Or(..));
                     let first = self.condition_jumps(a, short_value)?;
                     let mut second = if let Some(left) = &left
@@ -6196,6 +6202,7 @@ impl<'a, 'p> Context<'a, 'p> {
                         second.jumps.extend(first.jumps);
                         second.taken.merge(first.taken);
                     } else {
+                        self.finish_scoped_locals(scoped_start)?;
                         self.truncate_locals(scope);
                         self.land_all(first.jumps)?;
                         self.finals.merge(first.taken);
