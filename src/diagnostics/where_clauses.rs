@@ -1,0 +1,244 @@
+use super::names::NameScope;
+use super::{TypePrinter, method_symbol, print_types};
+use crate::classpath::Classes;
+use crate::signature::{formals, scoped_parameters};
+use crate::syntax::{CapturedType, Class, Method, Type};
+use std::fmt::Write;
+
+#[derive(Clone, Copy)]
+pub(crate) struct Declaration<'a>(pub &'a Class, pub Option<&'a Method>);
+
+impl<'a> Declaration<'a> {
+    fn signature(&self) -> Option<&str> {
+        match self.1 {
+            Some(method) => method.binary_signature.as_deref(),
+            None => self.0.signature.as_deref(),
+        }
+    }
+
+    fn enclosing(self, classes: &'a Classes<'_>) -> Option<Self> {
+        if self.1.is_some() {
+            return Some(Self(self.0, None));
+        }
+        Some(Self(
+            classes.find(self.0.enclosing.as_deref()?).ok()??,
+            None,
+        ))
+    }
+
+    fn parameter(self, classes: &'a Classes<'_>, name: &str) -> Option<(Self, Type)> {
+        let outer = || self.enclosing(classes);
+        if let Some(signature) = self.signature()
+            && formals(signature).is_some_and(|(vars, _)| vars.iter().any(|(v, _)| *v == name))
+        {
+            let params =
+                scoped_parameters(signature, &|n| Some(outer()?.parameter(classes, n)?.1))?;
+            return params
+                .into_iter()
+                .find(|(n, _)| *n == name)
+                .map(|(_, ty)| (self, ty));
+        }
+        outer()?.parameter(classes, name)
+    }
+
+    fn same(self, other: Self) -> bool {
+        std::ptr::eq(self.0, other.0)
+            && match (self.1, other.1) {
+                (Some(a), Some(b)) => std::ptr::eq(a, b),
+                (None, None) => true,
+                _ => false,
+            }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct WhereClauses<'a> {
+    variables: Vec<(String, Type, Declaration<'a>)>,
+    captures: Vec<CapturedType>,
+}
+
+impl<'a> WhereClauses<'a> {
+    pub fn visit(&mut self, classes: &'a Classes<'_>, ty: &Type, scope: Declaration<'a>) {
+        self.visit_in(classes, ty, &|_| scope);
+    }
+
+    pub fn visit_in(
+        &mut self,
+        classes: &'a Classes<'_>,
+        ty: &Type,
+        scope: &impl Fn(&str) -> Declaration<'a>,
+    ) {
+        match ty {
+            Type::Variable(name, _) => self.variable(classes, name, scope(name)),
+            Type::Object(name) if name.contains('$') => {
+                if let Some(parent) = classes
+                    .find(name)
+                    .ok()
+                    .flatten()
+                    .and_then(|c| c.anonymous.as_ref()?.generic_parent.get())
+                {
+                    self.visit_in(classes, parent, scope);
+                }
+            }
+            Type::Parameterized(_, args) | Type::Intersection(args) => {
+                for arg in args {
+                    self.visit_in(classes, arg, scope);
+                }
+            }
+            Type::Member(outer, inner) => {
+                self.visit_in(classes, outer, scope);
+                self.visit_in(classes, inner, scope);
+            }
+            Type::Array(t) | Type::Extends(t) | Type::Super(t) => self.visit_in(classes, t, scope),
+            Type::Capture(c) if !self.captures.contains(c) => {
+                self.captures.push(c.as_ref().clone());
+                self.visit_in(classes, &c.wildcard, scope);
+                self.visit_in(classes, &c.upper, scope);
+            }
+            _ => {}
+        }
+    }
+
+    pub fn formals(&mut self, classes: &'a Classes<'_>, scope: Declaration<'a>) {
+        if let Some((formals, _)) = scope.signature().and_then(crate::signature::formals) {
+            for (name, _) in formals {
+                self.variable(classes, name, scope);
+            }
+        }
+    }
+
+    fn variable(&mut self, classes: &'a Classes<'_>, name: &str, scope: Declaration<'a>) {
+        let Some((scope, Type::Variable(_, bound))) = scope.parameter(classes, name) else {
+            return;
+        };
+        if self
+            .variables
+            .iter()
+            .any(|(n, _, s)| n == name && s.same(scope))
+        {
+            return;
+        }
+        self.variables.push((name.into(), (*bound).clone(), scope));
+        if let Some(method) = scope.1 {
+            self.formals(classes, scope);
+            for (_, param) in &method.params {
+                self.visit(classes, param, scope);
+            }
+            self.visit(classes, &method.ret, scope);
+        }
+        self.visit(classes, &bound, scope);
+    }
+
+    pub fn captures(&self) -> &[CapturedType] {
+        &self.captures
+    }
+
+    fn label(&self, index: usize) -> Option<String> {
+        let name = &self.variables[index].0;
+        let count = |entries: &[(String, Type, Declaration)]| {
+            entries.iter().filter(|(n, _, _)| n == name).count()
+        };
+        (count(&self.variables) > 1).then(|| {
+            let ordinal = count(&self.variables[..=index]);
+            format!("compiler.misc.type.var: {name}, {ordinal}")
+        })
+    }
+
+    pub fn labels(&self) -> Vec<(String, Type, String)> {
+        self.variables
+            .iter()
+            .enumerate()
+            .filter_map(|(i, (name, bound, _))| Some((name.clone(), bound.clone(), self.label(i)?)))
+            .collect()
+    }
+
+    pub fn scope<'s>(
+        &self,
+        classes: &'s Classes<'_>,
+        scope: Declaration<'s>,
+    ) -> Option<NameScope<'s>> {
+        self.scope_for(classes, &|_| scope)
+    }
+
+    pub fn scope_for<'s>(
+        &self,
+        classes: &'s Classes<'_>,
+        scope: &impl Fn(&str) -> Declaration<'s>,
+    ) -> Option<NameScope<'s>> {
+        if !classes.disambiguate_tvars || self.variables.is_empty() {
+            return None;
+        }
+        NameScope::enter(classes, |names| {
+            names.scoped_variables.clear();
+            for (i, (name, _, owner)) in self.variables.iter().enumerate() {
+                if let Some(label) = self.label(i)
+                    && scope(name)
+                        .parameter(classes, name)
+                        .is_some_and(|(found, _)| found.same(*owner))
+                {
+                    names.scoped_variables.push((name.clone(), label));
+                }
+            }
+        })
+    }
+
+    pub fn render(&self, classes: &Classes<'_>) -> String {
+        let mut text = String::new();
+        let mut printer = TypePrinter::new(classes);
+        let mut variables = Vec::with_capacity(self.variables.len());
+        for (i, (name, bound, scope)) in self.variables.iter().enumerate() {
+            let _scope = self.scope(classes, *scope);
+            let label = classes.disambiguate_tvars.then(|| self.label(i)).flatten();
+            let label = label.as_deref().unwrap_or(name);
+            let class = scope.0;
+            let (kind, location) = match scope.1 {
+                Some(m) if m.name == "<init>" => {
+                    let name = printer.class_name(&class.name);
+                    ("constructor", method_symbol(classes, m, &name))
+                }
+                Some(m) => ("method", method_symbol(classes, m, &m.name)),
+                None => (class.diagnostic_kind(), printer.class_name(&class.name)),
+            };
+            let bounds = match bound {
+                Type::Intersection(bounds) => print_types(classes, bounds),
+                _ => printer.print(bound),
+            };
+            let description = format!(
+                "(compiler.misc.where.typevar: {label}, {bounds}, kindname.{kind}, {location})"
+            );
+            variables.push((label.to_owned(), description));
+        }
+        append_group(&mut text, "typevar", variables);
+        let mut captures = Vec::with_capacity(self.captures.len());
+        for (i, capture) in self.captures.iter().enumerate() {
+            let name = format!("compiler.misc.captured.type: {}", i + 1);
+            let (suffix, lower) = match &capture.wildcard {
+                Type::Super(lower) => ("", printer.print(lower)),
+                _ => (".1", "compiler.misc.type.null".into()),
+            };
+            let upper = printer.print(&capture.upper);
+            let wildcard = printer.print(&capture.wildcard);
+            let description = format!(
+                "(compiler.misc.where.captured{suffix}: {name}, {upper}, {lower}, {wildcard})"
+            );
+            captures.push((name, description));
+        }
+        append_group(&mut text, "captured", captures);
+        text
+    }
+}
+
+fn append_group(text: &mut String, key: &str, entries: Vec<(String, String)>) {
+    if entries.is_empty() {
+        return;
+    }
+    let plural = if entries.len() > 1 { ".1" } else { "" };
+    let (names, descriptions): (Vec<_>, Vec<_>) = entries.into_iter().unzip();
+    write!(
+        text,
+        "\n- compiler.misc.where.description.{key}{plural}: {},{{{}}}",
+        names.join(","),
+        descriptions.join(",")
+    )
+    .unwrap();
+}

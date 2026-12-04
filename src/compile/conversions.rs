@@ -284,14 +284,13 @@ impl Context<'_, '_> {
         }
         if let Some(errors) = self.diagnostics.as_deref_mut() {
             for error in errors.iter_mut().skip(first) {
-                match &error.kind {
+                match &mut error.kind {
                     BodyError::TypeMismatch(from, to) => {
                         error.kind = BodyError::LambdaReturn(from.clone(), to.clone());
                     }
-                    BodyError::Inference(reason) => {
-                        error.kind = BodyError::Inference(format!(
-                            "(compiler.misc.incompatible.ret.type.in.lambda: {reason})"
-                        ));
+                    BodyError::Inference(reason, _) => {
+                        *reason =
+                            format!("(compiler.misc.incompatible.ret.type.in.lambda: {reason})");
                     }
                     _ => {}
                 }
@@ -311,14 +310,12 @@ impl Context<'_, '_> {
                 if Some(error.offset) != offset {
                     continue;
                 }
-                match &error.kind {
+                match &mut error.kind {
                     BodyError::TypeMismatch(from, to) => {
                         error.kind = BodyError::ArmMismatch(kind, from.clone(), to.clone());
                     }
-                    BodyError::Inference(reason) => {
-                        error.kind = BodyError::Inference(format!(
-                            "(compiler.misc.incompatible.type.in.{kind}: {reason})"
-                        ));
+                    BodyError::Inference(reason, _) => {
+                        *reason = format!("(compiler.misc.incompatible.type.in.{kind}: {reason})");
                     }
                     _ => {}
                 }
@@ -340,7 +337,9 @@ impl Context<'_, '_> {
             errors.push(BodyDiagnostic {
                 offset,
                 kind: match self.target_errors.get(&offset) {
-                    Some(reason) => BodyError::Inference(reason.clone()),
+                    Some((reason, clauses)) => {
+                        BodyError::Inference(reason.clone(), clauses.clone())
+                    }
                     None => BodyError::TypeMismatch(from.clone(), to.clone()),
                 },
             });

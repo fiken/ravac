@@ -2,13 +2,31 @@ use super::*;
 use std::cell::RefCell;
 use std::collections::HashMap;
 
+#[derive(Default)]
+pub(crate) struct FormatterOptions {
+    pub simple_names: bool,
+    pub where_clauses: bool,
+    pub disambiguate_tvars: bool,
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct SimpleNames {
+    simplify: bool,
+    abbreviate_captures: bool,
+    pub variables: Vec<(String, Type, String)>,
+    pub scoped_variables: Vec<(String, String)>,
     symbols: HashMap<String, Option<String>>,
     captures: Vec<CapturedType>,
 }
 
 impl SimpleNames {
+    pub fn new(simplify: bool) -> Self {
+        Self {
+            simplify,
+            ..Self::default()
+        }
+    }
+
     fn record(&mut self, simple: &str, symbol: &str) {
         self.symbols
             .entry(simple.into())
@@ -55,8 +73,33 @@ impl SimpleNames {
         }
     }
 
+    pub fn where_captures(&mut self, captures: &[CapturedType]) {
+        self.abbreviate_captures = true;
+        self.captures.clear();
+        self.captures.extend_from_slice(captures);
+    }
+
+    pub fn abbreviated_capture(&self, capture: &CapturedType) -> Option<usize> {
+        self.abbreviate_captures
+            .then(|| self.capture_index(capture))
+            .flatten()
+    }
+
     pub fn capture_index(&self, capture: &CapturedType) -> Option<usize> {
         self.captures.iter().position(|c| c == capture)
+    }
+
+    pub fn variable(&self, name: &str, bound: &Type) -> Option<&str> {
+        self.scoped_variables
+            .iter()
+            .find(|(v, _)| v == name)
+            .map(|(_, label)| label.as_str())
+            .or_else(|| {
+                self.variables
+                    .iter()
+                    .find(|(v, b, _)| v == name && b == bound)
+                    .map(|(_, _, label)| label.as_str())
+            })
     }
 
     fn add_class(&mut self, classes: &Classes<'_>, binary: &str) {
@@ -68,6 +111,9 @@ impl SimpleNames {
     }
 
     pub fn display(&self, classes: &Classes<'_>, binary: &str) -> String {
+        if !self.simplify {
+            return classes.display_name(binary, true);
+        }
         if let Some((owner, member)) = enclosing_instance(classes, binary) {
             return format!("{}.{member}", self.display(classes, owner));
         }
@@ -113,5 +159,36 @@ impl<'a> NameScope<'a> {
 impl Drop for NameScope<'_> {
     fn drop(&mut self) {
         self.active.replace(std::mem::take(&mut self.previous));
+    }
+}
+
+pub fn type_parameters(classes: &Classes<'_>, vars: &str) -> String {
+    if !classes.disambiguate_tvars || vars.is_empty() {
+        return vars.into();
+    }
+    let names = classes.simple_names.as_deref().unwrap().borrow();
+    vars.split(',')
+        .map(|v| {
+            names
+                .scoped_variables
+                .iter()
+                .find(|(n, _)| n == v)
+                .map_or(v, |(_, label)| label)
+        })
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+pub fn mentions_variable(ty: &Type, name: &str) -> bool {
+    match ty {
+        Type::Variable(v, _) => v == name,
+        Type::Array(t) | Type::Extends(t) | Type::Super(t) => mentions_variable(t, name),
+        Type::Parameterized(_, args) | Type::Intersection(args) => {
+            args.iter().any(|t| mentions_variable(t, name))
+        }
+        Type::Member(outer, inner) => {
+            mentions_variable(outer, name) || mentions_variable(inner, name)
+        }
+        _ => false,
     }
 }

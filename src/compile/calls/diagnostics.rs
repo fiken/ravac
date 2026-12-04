@@ -1,4 +1,5 @@
 use super::*;
+use crate::diagnostics::where_clauses::{Declaration, WhereClauses};
 use crate::diagnostics::{TypePrinter, print_types};
 
 struct Argument<'e> {
@@ -173,7 +174,10 @@ impl Context<'_, '_> {
         let mut printer = TypePrinter::new(self.classes);
         Ok(Some(format!(
             "(compiler.misc.{key}: {}, {})",
-            printer.print(from),
+            printer.print(match from {
+                Type::Capture(c) => &c.upper,
+                ty => ty,
+            }),
             printer.print(to)
         )))
     }
@@ -323,6 +327,7 @@ impl Context<'_, '_> {
         method: &Candidate,
         receiver: Option<&Type>,
         args: &[Argument],
+        clauses: &WhereClauses,
     ) -> Result<Option<Inapplicable>> {
         let variables = method
             .binary_signature
@@ -332,12 +337,17 @@ impl Context<'_, '_> {
             .filter(|_| !method.fixed_parameters)
             .unwrap_or_default();
         let vars = variables.trim_matches(['<', '>']);
+        let shown_vars = {
+            let _scope =
+                clauses.scope(self.classes, Declaration(method.owner, Some(method.method)));
+            crate::diagnostics::names::type_parameters(self.classes, vars)
+        };
         let Some(params) = method.parameters_for(args.len(), method.flags & VARARGS != 0)? else {
             return Ok(Some(Inapplicable {
                 reason: if vars.is_empty() {
                     "(compiler.misc.arg.length.mismatch)".into()
                 } else {
-                    format!("(compiler.misc.infer.arg.length.mismatch: {vars})")
+                    format!("(compiler.misc.infer.arg.length.mismatch: {shown_vars})")
                 },
                 // javacs `filterCandidates` fjerner bare `arg.length.mismatch` uten argumenter.
                 arity: vars.is_empty(),
@@ -369,6 +379,7 @@ impl Context<'_, '_> {
                         receiver,
                         method,
                         &types,
+                        &shown_vars,
                     )
                 {
                     return Ok(Some(Inapplicable::from(reason)));
@@ -412,7 +423,7 @@ impl Context<'_, '_> {
                 let reason = if vars.is_empty() {
                     format!("(compiler.misc.{key}: {why})")
                 } else {
-                    format!("(compiler.misc.infer.{key}: {vars}, {why})")
+                    format!("(compiler.misc.infer.{key}: {shown_vars}, {why})")
                 };
                 return Ok(Some(Inapplicable {
                     reason,
@@ -509,7 +520,7 @@ impl<'a> Context<'a, '_> {
     pub(in crate::compile) fn report_inapplicable(
         &mut self,
         owner: &'a Class,
-        receiver: Option<&Type>,
+        receiver: ReceiverType,
         candidates: RejectedCandidates<'_, 'a>,
         args: &[Expr],
         known: Option<&[Type]>,
@@ -550,8 +561,8 @@ impl<'a> Context<'a, '_> {
             return Ok(true);
         }
         let compact = self.classes.compact_method_diagnostics;
-        let Some(message) =
-            self.inapplicable_message(owner, receiver, candidates, &arguments, compact, None)?
+        let Some(message) = self
+            .inapplicable_message(owner, receiver, candidates, &arguments, compact, None, true)?
         else {
             return Ok(false);
         };
@@ -595,11 +606,12 @@ impl<'a> Context<'a, '_> {
         Ok(self
             .inapplicable_message(
                 owner,
-                Some(receiver),
+                ReceiverType::Explicit(Some(receiver)),
                 RejectedCandidates::Constructors { diamond },
                 &arguments,
                 false,
                 None,
+                false,
             )?
             .map(|message| {
                 format!(
@@ -661,11 +673,12 @@ impl<'a> Context<'a, '_> {
         Ok(self
             .inapplicable_message(
                 owner,
-                Some(receiver),
+                ReceiverType::Explicit(Some(receiver)),
                 RejectedCandidates::Overloads(candidates),
                 &arguments,
                 compact,
                 Some(shown),
+                false,
             )?
             .map(|message| message.text))
     }
@@ -673,12 +686,14 @@ impl<'a> Context<'a, '_> {
     fn inapplicable_message(
         &self,
         owner: &'a Class,
-        receiver: Option<&Type>,
+        receiver_type: ReceiverType,
         candidates: RejectedCandidates<'_, 'a>,
         arguments: &[Argument],
         compact: bool,
         shown: Option<&str>,
+        top_level: bool,
     ) -> Result<Option<InapplicableMessage>> {
+        let receiver = receiver_type.ty();
         let (attempted, method_name, imported, diamond) = match candidates {
             RejectedCandidates::Overloads(methods) => {
                 let Some(first) = methods.first() else {
@@ -711,6 +726,53 @@ impl<'a> Context<'a, '_> {
             }
             methods
         };
+        let with_where = top_level && self.classes.where_clauses;
+        let caller = Declaration(self.class, Some(self.lexical_method));
+        let member_scope = |m: &Candidate<'a>, name: &str| {
+            let declared = Declaration(m.owner, Some(m.method));
+            if let ReceiverType::Explicit(Some(receiver)) = receiver_type
+                && !m
+                    .binary_signature
+                    .as_deref()
+                    .and_then(crate::signature::formals)
+                    .is_some_and(|(vars, _)| vars.iter().any(|(v, _)| *v == name))
+                && crate::diagnostics::names::mentions_variable(receiver, name)
+            {
+                caller
+            } else {
+                declared
+            }
+        };
+        let mut clauses = WhereClauses::default();
+        let rich = with_where || top_level && self.classes.disambiguate_tvars;
+        if rich {
+            let single = alternatives.len() == 1;
+            if single {
+                let m = &alternatives[0];
+                for param in &m.params {
+                    clauses.visit_in(self.classes, param, &|name| member_scope(m, name));
+                }
+            }
+            for arg in arguments.iter().filter_map(|arg| arg.ty.as_ref()) {
+                clauses.visit(self.classes, arg, caller);
+            }
+            for m in &alternatives {
+                let declared = Declaration(m.owner, Some(m.method));
+                if single {
+                    clauses.visit(
+                        self.classes,
+                        &generics::instance_type(self.classes, m.owner)?,
+                        Declaration(m.owner, None),
+                    );
+                }
+                clauses.formals(self.classes, declared);
+                if !single {
+                    for param in &m.params {
+                        clauses.visit_in(self.classes, param, &|name| member_scope(m, name));
+                    }
+                }
+            }
+        }
         let _names = crate::diagnostics::names::NameScope::enter(self.classes, |names| {
             for arg in arguments.iter().filter_map(|arg| arg.ty.as_ref()) {
                 names.add(self.classes, arg);
@@ -726,11 +788,20 @@ impl<'a> Context<'a, '_> {
                     declaration.collect_diagnostic_names(self.classes, names);
                 }
             }
+            if self.classes.disambiguate_tvars {
+                names.variables = clauses.labels();
+            }
+            if with_where {
+                names.where_captures(clauses.captures());
+            }
         });
         let actual = match shown {
             Some(shown) => shown.to_string(),
             None if arguments.is_empty() => "compiler.misc.no.args".into(),
-            None => argument_types(self.classes, arguments),
+            None => {
+                let _scope = clauses.scope(self.classes, caller);
+                argument_types(self.classes, arguments)
+            }
         };
         let mut details = Vec::new();
         let types: Option<Vec<Type>> = arguments.iter().map(|a| a.ty.clone()).collect();
@@ -776,7 +847,7 @@ impl<'a> Context<'a, '_> {
             let reason = if fixed {
                 None
             } else {
-                self.applicability_reason(m, receiver, arguments)?
+                self.applicability_reason(m, receiver, arguments, &clauses)?
             };
             let declared = if declaration.generic() && !declaration.raw_receiver {
                 declaration
@@ -789,12 +860,14 @@ impl<'a> Context<'a, '_> {
             };
             let params = declared.as_deref().unwrap_or(&declaration.params);
             let declaring = TypePrinter::new(self.classes).class_name(&m.owner.name);
+            let _method_names = clauses.scope_for(self.classes, &|name| member_scope(m, name));
             let symbol = crate::diagnostics::instantiated_method_symbol(
                 self.classes,
                 m,
                 if constructor { &declaring } else { name },
                 params,
             );
+            drop(_method_names);
             let access = reason.is_none()
                 && constructor
                 && selected.is_none()
@@ -841,16 +914,38 @@ impl<'a> Context<'a, '_> {
             let formal = if params.is_empty() {
                 "compiler.misc.no.args".into()
             } else {
+                let _scope = clauses.scope_for(self.classes, &|name| member_scope(m, name));
                 print_types(self.classes, params)
             };
-            let owner_type = TypePrinter::new(self.classes).print(&m.owner.declaration_type());
+            let _scope = clauses.scope(self.classes, Declaration(m.owner, None));
+            let owner_type = TypePrinter::new(self.classes)
+                .print(&generics::instance_type(self.classes, m.owner)?);
             let owner_kind = m.owner.diagnostic_kind();
             let single = format!(
                 "cant.apply.symbol: kindname.{kind}, {name}, {formal}, {actual}, kindname.{owner_kind}, {owner_type}, {}",
                 reason.reason
             );
             if alternatives.len() == 1 {
-                return Ok(Some(Self::selected(single, &reason, compact)));
+                let mut message = Self::selected(single, &reason, compact);
+                if with_where {
+                    if let Some(MismatchSite::Argument(i)) = message.argument {
+                        let mut mismatch = WhereClauses::default();
+                        if let Some(ty) = &arguments[i].ty {
+                            mismatch.visit(self.classes, &shown_argument(ty), caller);
+                        }
+                        if let Some(param) = m.params.get(i) {
+                            mismatch.visit(
+                                self.classes,
+                                param,
+                                Declaration(m.owner, Some(m.method)),
+                            );
+                        }
+                        message.text.push_str(&mismatch.render(self.classes));
+                    } else {
+                        message.text.push_str(&clauses.render(self.classes));
+                    }
+                }
+                return Ok(Some(message));
             }
             deferred_access = access && strict && !last_strict_access;
             last_strict_access = access && strict;
@@ -893,7 +988,11 @@ impl<'a> Context<'a, '_> {
             text: format!(
                 "cant.apply.symbols: kindname.{kind}, {name}, {actual},{{{}}}",
                 details.join(",")
-            ),
+            ) + &if with_where {
+                clauses.render(self.classes)
+            } else {
+                String::new()
+            },
             argument: None,
             compressed,
         }))

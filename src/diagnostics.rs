@@ -1,5 +1,6 @@
 pub(crate) mod layout;
 pub(crate) mod names;
+pub(crate) mod where_clauses;
 use crate::classpath::Classes;
 use crate::syntax::{CapturedType, Type};
 use std::fmt::Write;
@@ -808,7 +809,7 @@ pub enum BodyError {
     Assignment(AssignmentError, String),
     TypeMismatch(Type, Type),
     /// An invocation whose inference failed with the target type (`prob.found.req`).
-    Inference(String),
+    Inference(String, String),
     LambdaReturn(Type, Type),
     /// Typeavvik i en gren av et poly-uttrykk: `conditional` eller `switch.expression`.
     ArmMismatch(&'static str, Type, Type),
@@ -987,8 +988,8 @@ impl BodyError {
             BodyError::InitializerReference(kind) => {
                 return format!("compiler.err.illegal.{}", kind.key());
             }
-            BodyError::Inference(reason) => {
-                return format!("compiler.err.prob.found.req: {reason}");
+            BodyError::Inference(reason, clauses) => {
+                return format!("compiler.err.prob.found.req: {reason}{clauses}");
             }
             BodyError::Incomparable(left, right) => {
                 let mut printer = TypePrinter::new(classes);
@@ -1112,6 +1113,17 @@ fn format_method_symbol(
         params.truncate(params.len() - 2);
         params.push_str("...");
     }
+    let prefix = if classes.disambiguate_tvars && !prefix.is_empty() {
+        format!(
+            "<{}>",
+            names::type_parameters(
+                classes,
+                prefix.trim_start_matches('<').trim_end_matches('>')
+            )
+        )
+    } else {
+        prefix.into()
+    };
     format!("{prefix}{name}({params})")
 }
 
@@ -1160,7 +1172,19 @@ impl<'a> TypePrinter<'a> {
 
     pub fn print(&mut self, ty: &'a Type) -> String {
         match ty {
-            Type::Object(name) => self.class_name(name),
+            Type::Object(name) => {
+                if name.contains('$')
+                    && let Some(class) = self.classes.find(name).ok().flatten()
+                    && let Some(anon) = &class.anonymous
+                {
+                    let parent = match anon.generic_parent.get() {
+                        Some(ty) => self.print(ty),
+                        None => self.class_name(class.anonymous_parent()),
+                    };
+                    return format!("compiler.misc.anonymous.class: {parent}");
+                }
+                self.class_name(name)
+            }
             Type::Parameterized(name, args) => {
                 let name = self.class_name(name);
                 self.parameterized(name, args)
@@ -1182,7 +1206,12 @@ impl<'a> TypePrinter<'a> {
                     name
                 }
             }
-            Type::Variable(name, _) => name.clone(),
+            Type::Variable(name, bound) => self
+                .classes
+                .simple_names
+                .as_ref()
+                .and_then(|names| names.borrow().variable(name, bound).map(str::to_owned))
+                .unwrap_or_else(|| name.clone()),
             Type::Array(element) => format!("{}[]", self.print(element)),
             Type::Wildcard => "?".into(),
             Type::Extends(bound) => format!("? extends {}", self.print(bound)),
@@ -1198,6 +1227,14 @@ impl<'a> TypePrinter<'a> {
                         self.captures.push(c);
                         self.captures.len() - 1
                     });
+                if let Some(i) = self
+                    .classes
+                    .simple_names
+                    .as_ref()
+                    .and_then(|names| names.borrow().abbreviated_capture(c))
+                {
+                    return format!("compiler.misc.captured.type: {}", i + 1);
+                }
                 format!(
                     "compiler.misc.type.captureof: {}, {}",
                     index + 1,

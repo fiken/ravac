@@ -165,11 +165,17 @@ fn run() -> Result<ExitCode> {
                 if let Some(value) = option.strip_prefix("layout=") {
                     lint.layout = Some(diagnostics::layout::Layout::parse(value)?);
                 } else if let Some(value) = option.strip_prefix("formatterOptions=") {
-                    lint.simple_names = false;
+                    let formatter = lint
+                        .formatter
+                        .insert(diagnostics::names::FormatterOptions::default());
                     for flag in value.split(',') {
                         match flag {
-                            "simpleNames" => lint.simple_names = true,
-                            "-simpleNames" => lint.simple_names = false,
+                            "disambiguateTvars" => formatter.disambiguate_tvars = true,
+                            "-disambiguateTvars" => formatter.disambiguate_tvars = false,
+                            "where" => formatter.where_clauses = true,
+                            "-where" => formatter.where_clauses = false,
+                            "simpleNames" => formatter.simple_names = true,
+                            "-simpleNames" => formatter.simple_names = false,
                             _ => return Err(format!("unsupported option '--diags={option}'")),
                         }
                     }
@@ -665,7 +671,13 @@ fn compile_sources(
     libraries.lint_cast = lint.enabled(lint::Category::Cast, false);
     libraries.analyzers = lint.analyzers;
     // Som javacs `compactMethodDiags`: standard uten rå diagnoser.
-    libraries.simple_names = lint.simple_names.then(Default::default);
+    if let Some(formatter) = &lint.formatter {
+        libraries.where_clauses = formatter.where_clauses && draw_diagnostics;
+        libraries.disambiguate_tvars = formatter.disambiguate_tvars && draw_diagnostics;
+        libraries.simple_names = Some(Box::new(
+            diagnostics::names::SimpleNames::new(formatter.simple_names).into(),
+        ));
+    }
     libraries.compact_method_diagnostics = lint.compact_diagnostics.unwrap_or(!draw_diagnostics);
     libraries.warn_forward_reference = lint.warn_forward_reference;
     let release = binary.source_level;

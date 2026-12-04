@@ -9,6 +9,20 @@ pub(super) enum ConstructorUse {
     Super,
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum ReceiverType<'a> {
+    Lexical(Option<&'a Type>),
+    Explicit(Option<&'a Type>),
+}
+
+impl<'a> ReceiverType<'a> {
+    fn ty(self) -> Option<&'a Type> {
+        match self {
+            Self::Lexical(ty) | Self::Explicit(ty) => ty,
+        }
+    }
+}
+
 pub(super) enum RejectedCandidates<'m, 'a> {
     Overloads(&'m [Candidate<'a>]),
     Constructors { diamond: bool },
@@ -685,7 +699,7 @@ impl<'a> Context<'a, '_> {
             let diamond = matches!(usage, ConstructorUse::New { diamond: true });
             if self.report_inapplicable(
                 owner,
-                receiver,
+                ReceiverType::Explicit(receiver),
                 RejectedCandidates::Constructors { diamond },
                 args,
                 None,
@@ -1240,7 +1254,7 @@ impl<'a> Context<'a, '_> {
             let mut probe = self.type_probe(&mut pool);
             if let Ok(Some(call)) = probe.select(
                 owner,
-                receiver,
+                ReceiverType::Explicit(receiver),
                 std::slice::from_mut(&mut candidate),
                 args,
                 context,
@@ -1766,12 +1780,13 @@ impl<'a> Context<'a, '_> {
     pub(super) fn select<'m>(
         &mut self,
         owner: &'a Class,
-        receiver_type: Option<&Type>,
+        receiver: ReceiverType,
         methods: &'m mut [Candidate<'a>],
         args: &[Expr],
         context: CallContext,
         offset: Option<usize>,
     ) -> Result<Option<SelectedCall<'m, 'a>>> {
+        let receiver_type = receiver.ty();
         let outer = std::mem::take(&mut self.code);
         let evaluated = self.argument_code(owner, receiver_type, methods, args, context, offset);
         self.code = outer;
@@ -1780,7 +1795,7 @@ impl<'a> Context<'a, '_> {
             Err(error) => {
                 if self.report_inapplicable(
                     owner,
-                    receiver_type,
+                    receiver,
                     RejectedCandidates::Overloads(methods),
                     args,
                     None,
@@ -1944,7 +1959,20 @@ impl<'a> Context<'a, '_> {
             }
             if let Some(&Some(paren)) = self.call_parens.last() {
                 match &selected.target_error {
-                    Some(reason) => self.target_errors.insert(paren, reason.clone()),
+                    Some(reason) => {
+                        let suffix = if self.classes.where_clauses {
+                            use crate::diagnostics::where_clauses::{Declaration, WhereClauses};
+                            let mut clauses = WhereClauses::default();
+                            clauses.formals(
+                                self.classes,
+                                Declaration(selected.owner, Some(selected.method)),
+                            );
+                            clauses.render(self.classes)
+                        } else {
+                            String::new()
+                        };
+                        self.target_errors.insert(paren, (reason.clone(), suffix))
+                    }
                     None => self.target_errors.remove(&paren),
                 };
             }
@@ -1959,7 +1987,7 @@ impl<'a> Context<'a, '_> {
         }
         if self.report_inapplicable(
             owner,
-            receiver_type,
+            receiver,
             RejectedCandidates::Overloads(methods),
             args,
             Some(&actual),
