@@ -1693,7 +1693,7 @@ fn compile_sources(
     if schedule.is_none()
         && binary.stop.allows(
             Phase::TransTypes,
-            !diagnostics.is_empty() || !errors.is_empty(),
+            module_errors != 0 || !diagnostics.is_empty() || !errors.is_empty(),
         )
     {
         let first_host = erasure_errors.first().map(|&(host, _)| host);

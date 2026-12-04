@@ -310,6 +310,20 @@ class Use {
 }
 
 #[test]
+fn module_warning_stops_implicit_cast_diagnostics() {
+    let sources = [
+        ("module-info.java", "module check { exports p to absent; }"),
+        ("p/Api.java", GENERIC_LIBRARY),
+        (
+            "q/Client.java",
+            "package q; class Client { void f(p.Api a) { a.hidden = a.box.get(); } }",
+        ),
+    ];
+    let diagnostics = compare_diagnostics("erased_access_module_warning", &sources, &["-Werror"]);
+    assert!(diagnostics.contains("compiler.err.warnings.and.werror"));
+}
+
+#[test]
 fn generic_reads_can_flow_to_accessible_supertypes() {
     common::compare_class_files(
         "erased_read_values",
