@@ -63,7 +63,11 @@ Adapteren sender jtregs kildefiler, søkestier og kompilatorflagg til ravac. Den
 
 Resultatmappen inneholder `report/html/report.html`, `report/text/summary.txt`, en `.jtr` per test i `work/`, adapterens kallogg `calls.jsonl` og `summary.json`. Feltet `with_ravac_call` teller tester med minst ett registrert ravac-kall per utfall. Jtreg returnerer en feilkode når testsuiten har avvik. Bruk `--run-ignored` for å kjøre tester merket `@ignore`.
 
-Med ravac `afb0654` bestod 2 803 av 3 756 tester fra OpenJDK 21 GA. 832 fikk `Failed` og 121 fikk `Error`. Alle de 2 786 som bestod sist, bestod igjen. Av 3 732 tester som kalte ravac, bestod 2 788. De ni testene merket `@ignore` inngår i `Error`. Kjørt separat bestod én. [Maskinlesbart resultat](openjdk-21-javac.json)
+Med ravac `6c05678` bestod 2 848 av 3 756 tester fra OpenJDK 21 GA, 45 flere enn sist. Alle tidligere beståtte tester bestod igjen. 787 fikk `Failed` og 121 fikk `Error`. Av 3 732 tester med et ravac-kall bestod 2 833. De ni testene merket `@ignore` inngår i `Error`. Kjørt separat bestod bare `AbsolutePathTest`. [Maskinlesbart resultat](openjdk-21-javac.json)
+
+Navngitte lokale klasser kan nå lese variabler fra metoden som omslutter dem, også gjennom lambdaer, konstruktørreferanser og anonyme underklasser. Alle sju `LambdaCapture`-testene består. `Closure6` skriver `OK` med både ravac og javac. `SynthName2` gir samme tre feilmeldinger ved kollisjon mellom deklarerte og syntetiske felt.
+
+Med ravac `afb0654` bestod 2 803 av 3 756 tester fra OpenJDK 21 GA. 832 fikk `Failed` og 121 fikk `Error`. Alle de 2 786 som bestod sist, bestod igjen. Av 3 732 tester som kalte ravac, bestod 2 788. De ni testene merket `@ignore` inngår i `Error`. Kjørt separat bestod én.
 
 17 tester som tidligere stoppet på kommandolinjevalg, bestod med støtte for `-XDcompilePolicy` og `-XDverboseCompilePolicy`. Med `simple` behandler ravac alle toppnivåklasser samlet, med `byfile` én kildefil om gangen og med `bytodo` én toppnivåklasse om gangen. Med eksplisitt policy kan ferdige grupper skrive klassefiler før en senere gruppe feiler. Ordinære bygg bevarer tidligere klassefiler ved typefeil.
 
