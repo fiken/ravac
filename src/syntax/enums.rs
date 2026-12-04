@@ -29,6 +29,7 @@ impl Parser<'_> {
             } else {
                 InvocationArgs {
                     diamond: None,
+                    type_arguments: None,
                     offset,
                     last: offset,
                     values: vec![],
@@ -153,6 +154,7 @@ pub(super) fn lower(
         args.extend(c.args.values);
         let args = InvocationArgs {
             diamond: None,
+            type_arguments: None,
             offset: c.args.offset,
             last: c.args.last,
             values: args,

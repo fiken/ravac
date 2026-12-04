@@ -856,7 +856,7 @@ impl Parser<'_> {
                     DeclarationError::SizedArrayInitializer,
                 ));
             }
-            return self.array_initializer(ty, levels, offset);
+            return self.array_initializer(ty, levels, offset, true);
         }
         if !ty.reifiable() {
             self.declaration_errors

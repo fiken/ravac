@@ -892,12 +892,14 @@ impl Method {
     }
 }
 
+#[derive(Clone)]
 pub struct CatchType {
     pub offset: usize,
     pub name: String,
     pub annotations: Vec<Annotation>,
 }
 
+#[derive(Clone)]
 pub struct Catch {
     pub name_offset: usize,
     pub offset: usize,
@@ -908,6 +910,7 @@ pub struct Catch {
     pub body: Vec<Statement>,
 }
 
+#[derive(Clone)]
 pub enum CaseLabel {
     Default(usize),
     Value {
@@ -918,6 +921,7 @@ pub enum CaseLabel {
     Pattern(ComponentPattern, usize),
 }
 
+#[derive(Clone)]
 pub struct Switch {
     pub offset: usize,
     pub end: usize,
@@ -925,6 +929,7 @@ pub struct Switch {
     pub groups: Vec<SwitchGroup>,
 }
 
+#[derive(Clone)]
 pub struct SwitchGroup {
     pub offset: usize,
     pub end: usize,
@@ -951,6 +956,7 @@ pub struct ResourceSite {
     pub body_end: usize,
 }
 
+#[derive(Clone)]
 pub struct LocatedExpr {
     pub expr: Expr,
     pub offset: Option<usize>,
@@ -962,6 +968,7 @@ impl LocatedExpr {
     }
 }
 
+#[derive(Clone)]
 pub struct Statement {
     pub offset: Option<usize>,
     pub kind: Stmt,
@@ -982,6 +989,7 @@ impl From<Stmt> for Statement {
     }
 }
 
+#[derive(Clone)]
 pub enum Stmt {
     LocalClass(String),
     Assert(Expr, Option<Expr>),
@@ -1015,11 +1023,13 @@ pub enum Stmt {
     Block(Vec<Statement>),
 }
 
+#[derive(Clone)]
 pub enum LambdaBody {
     Value(Box<Expr>),
     Block(Vec<Statement>),
 }
 
+#[derive(Clone)]
 pub struct Lambda {
     pub parameter_offsets: Vec<usize>,
     pub offset: usize,
@@ -1033,8 +1043,11 @@ pub struct Lambda {
     pub body: LambdaBody,
 }
 
+#[derive(Clone)]
 pub struct InvocationArgs {
     pub diamond: Option<usize>,
+    /// Posisjonen til `<` når konstruktørkallet har eksplisitte typeargumenter.
+    pub type_arguments: Option<usize>,
     pub last: usize,
     pub offset: usize,
     pub values: Vec<Expr>,
@@ -1047,6 +1060,7 @@ pub struct CallSite {
     pub last: usize,
 }
 
+#[derive(Clone)]
 pub struct InvocationTypes {
     pub args: Vec<Type>,
     pub annotations: Vec<Annotation>,
@@ -1091,6 +1105,7 @@ impl BinaryOp {
     }
 }
 
+#[derive(Clone)]
 pub enum ComponentPattern {
     Bind(LocalDecl),
     Record(Type, Vec<ComponentPattern>),
@@ -1124,13 +1139,15 @@ pub struct TypeTestSite {
     pub operator: usize,
 }
 
+#[derive(Clone)]
 pub enum Expr {
     Switch(Switch),
     Float(f32),
     Double(f64),
     Char(u16),
     Lambda(Lambda),
-    ArrayInit(Type, Vec<Expr>, Vec<Annotation>),
+    /// Siste felt er sant for `new T[] {...}` og usant for en ren `{...}`-initialiserer.
+    ArrayInit(Type, Vec<Expr>, Vec<Annotation>, bool),
     NewArray(Type, Vec<LocatedExpr>, Vec<Annotation>),
     Anonymous(String, InvocationArgs),
     EnclosingThis(String),
@@ -1252,7 +1269,7 @@ impl Expr {
             Self::New(_, args, _, _) | Self::Anonymous(_, args) | Self::EnumNew(args) => {
                 args.values.iter().any(Self::branches)
             }
-            Self::ArrayInit(_, args, _) => args.iter().any(Self::branches),
+            Self::ArrayInit(_, args, ..) => args.iter().any(Self::branches),
             Self::ReferenceCast(_, value, ..)
             | Self::Field(value, _, _)
             | Self::Neg(value)
@@ -3855,7 +3872,7 @@ impl<'a> Parser<'a> {
     }
     fn initializer(&mut self, ty: &Type) -> Result<Expr> {
         if self.peek() == "{" {
-            self.array_initializer(ty.clone(), vec![], self.words[self.pos].0)
+            self.array_initializer(ty.clone(), vec![], self.words[self.pos].0, false)
         } else {
             self.expr(0)
         }
@@ -3899,6 +3916,7 @@ impl<'a> Parser<'a> {
         ty: Type,
         annotations: Vec<Annotation>,
         offset: usize,
+        explicit: bool,
     ) -> Result<Expr> {
         let Type::Array(element) = &ty else {
             return Err("expected an array type".into());
@@ -3908,7 +3926,7 @@ impl<'a> Parser<'a> {
         let mut values = vec![];
         while !self.take("}") {
             let value = if self.peek() == "{" {
-                self.array_initializer((**element).clone(), vec![], self.words[self.pos].0)?
+                self.array_initializer((**element).clone(), vec![], self.words[self.pos].0, false)?
             } else {
                 self.expr(0)?
             };
@@ -3922,7 +3940,7 @@ impl<'a> Parser<'a> {
             self.declaration_errors
                 .push((offset, DeclarationError::GenericArray));
         }
-        Ok(Expr::ArrayInit(ty, values, annotations))
+        Ok(Expr::ArrayInit(ty, values, annotations, explicit))
     }
     fn args(&mut self, offset: usize) -> Result<InvocationArgs> {
         self.need("(")?;
@@ -3943,6 +3961,7 @@ impl<'a> Parser<'a> {
         }
         Ok(InvocationArgs {
             diamond: None,
+            type_arguments: None,
             values: args,
             offset,
             last,
@@ -4325,6 +4344,7 @@ impl<'a> Parser<'a> {
                 }
                 let mut args = self.args(start)?;
                 args.diamond = diamond_site;
+                args.type_arguments = (angle && !diamond).then_some(angle_offset);
                 if self.peek() == "{" {
                     if !annotations.is_empty() {
                         return Err("annotated anonymous superclass is unsupported".into());

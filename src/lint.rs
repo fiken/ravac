@@ -21,6 +21,7 @@ pub(crate) struct Lint {
     all: bool,
     pub quiet: bool,
     pub warn_forward_reference: bool,
+    pub analyzers: crate::compile::Analyzers,
     pub force_preview: bool,
     pub werror: bool,
     pub preview: preview::Diagnostics,
@@ -92,6 +93,9 @@ pub(crate) enum WarningKind {
         formals: String,
         params: Vec<Type>,
     },
+    PotentialLambda,
+    RedundantDiamond,
+    RedundantLocalType,
 }
 
 #[derive(Default)]
@@ -195,6 +199,7 @@ pub(crate) enum Category {
     Rawtypes,
     Unchecked,
     Strictfp,
+    Analyzer,
 }
 
 /// Lint-nøkler i javac 21 som ravac ikke har varsler for.
@@ -280,6 +285,28 @@ impl WarningKind {
                 });
             }
             Self::EmptyIf => return basic("empty", "empty.if", "empty statement after if"),
+            Self::PotentialLambda => {
+                return Some(if raw {
+                    "compiler.warn.potential.lambda.found".into()
+                } else {
+                    "warning: This anonymous inner class creation can be turned into a lambda expression.".into()
+                });
+            }
+            Self::RedundantDiamond => {
+                return Some(if raw {
+                    "compiler.warn.diamond.redundant.args".into()
+                } else {
+                    "warning: Redundant type arguments in new expression (use diamond operator instead).".into()
+                });
+            }
+            Self::RedundantLocalType => {
+                return Some(if raw {
+                    "compiler.warn.local.redundant.type".into()
+                } else {
+                    "warning: Redundant type for local variable (replace explicit type with 'var')."
+                        .into()
+                });
+            }
             Self::Fallthrough => {
                 return basic(
                     "fallthrough",
@@ -633,6 +660,9 @@ impl Lint {
                     WarningKind::EqualsWithoutHash { .. }
                     | WarningKind::Override { varargs: true, .. } => Category::Overrides,
                     WarningKind::RawType(_) => Category::Rawtypes,
+                    WarningKind::PotentialLambda
+                    | WarningKind::RedundantDiamond
+                    | WarningKind::RedundantLocalType => Category::Analyzer,
                     _ => Category::Unchecked,
                 };
                 let scope_offset = match &event.kind {
@@ -673,7 +703,8 @@ impl Lint {
                     Category::InitializerReference
                     | Category::UnreachableCatch
                     | Category::RestrictedType
-                    | Category::InexactVarargs => true,
+                    | Category::InexactVarargs
+                    | Category::Analyzer => true,
                     Category::Removal | Category::Unchecked => true,
                     Category::DepAnn => self.enabled(category, classes.source_level >= 9),
                     _ => self.enabled(category, category == Category::Strictfp),

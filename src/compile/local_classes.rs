@@ -351,7 +351,7 @@ impl FreeNames<'_, '_> {
                 self.expr(r)?;
                 self.exprs(&args.values)?;
             }
-            Expr::ArrayInit(_, es, _) => self.exprs(es)?,
+            Expr::ArrayInit(_, es, ..) => self.exprs(es)?,
             Expr::NewArray(_, es, _) => {
                 for v in es {
                     self.expr(&v.expr)?;

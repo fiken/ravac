@@ -109,6 +109,7 @@ impl<'a> Context<'a, '_> {
             errors.push(BodyDiagnostic { offset, kind: BodyError::Invocation(format!(
                 "compiler.err.cant.apply.diamond.1: {owner}, (compiler.misc.feature.not.supported.in.source: (compiler.misc.feature.diamond.and.anon.class), {}, 9)", self.classes.source_level)) });
         }
+        let mut diamond_arguments = None;
         let mut inferred = if anon.diamond {
             target
                 .map(|t| generics::constructed_type(self.classes, parent, t))
@@ -180,7 +181,18 @@ impl<'a> Context<'a, '_> {
             if anon.diamond && !matches!(inferred, Some(Type::Parameterized(..))) {
                 inferred =
                     generics::diamond_from_arguments(self.classes, parent, None, method, &actual);
+            } else if self.observe == Some(args.offset) {
+                diamond_arguments =
+                    generics::diamond_from_arguments(self.classes, parent, None, method, &actual);
             }
+        }
+        if self.observe == Some(args.offset) && !anon.diamond {
+            // Analysatoren spør hva diamant ville utledet for den eksplisitte supertypen.
+            self.observed = target
+                .map(|t| generics::constructed_type(self.classes, parent, t))
+                .transpose()?
+                .filter(|t| matches!(t, Type::Parameterized(..)))
+                .or(diamond_arguments);
         }
         if anon.diamond {
             let inferred = inferred.ok_or("cannot infer anonymous superclass type arguments")?;

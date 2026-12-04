@@ -1063,7 +1063,8 @@ impl<'a> Context<'a, '_> {
                 param.clone()
             } else if let Expr::Anonymous(name, arguments) = arg
                 && let class = self.classes.get(name)?
-                && class.anonymous.as_ref().is_some_and(|a| a.diamond)
+                && (class.anonymous.as_ref().is_some_and(|a| a.diamond)
+                    || self.observe == Some(arguments.offset))
             {
                 let mut target = None;
                 for method in methods.iter() {

@@ -1,0 +1,552 @@
+//! javacs `-XDfind=`-analysatorer: foreslår lambda, diamant og `var` der det gir samme typer.
+#[derive(Clone, Copy, Default)]
+pub struct Analyzers {
+    pub lambda: bool,
+    pub diamond: bool,
+    pub local: bool,
+}
+
+impl Analyzers {
+    pub fn set(&mut self, kinds: &str) {
+        for kind in kinds.split(',').map(str::trim) {
+            let (enable, name) = match kind.strip_prefix('-') {
+                Some(name) => (false, name),
+                None => (true, kind),
+            };
+            match name {
+                "all" => (self.lambda, self.diamond, self.local) = (enable, enable, enable),
+                "none" => *self = Self::default(),
+                "lambda" => self.lambda = enable,
+                "diamond" => self.diamond = enable,
+                "local" => self.local = enable,
+                _ => {}
+            }
+        }
+    }
+
+    pub fn any(self) -> bool {
+        self.lambda || self.diamond || self.local
+    }
+}
+
+use super::*;
+use crate::lint::{Warning, WarningKind};
+use crate::syntax::{Field, InvocationArgs, Lambda, LambdaBody, Stmt};
+
+/// Besøker uttrykkene som hører direkte til setningen. Som javacs analysator går vi ikke inn
+/// i nøstede blokker; setningene der analyseres hver for seg når de kompileres.
+fn statement_exprs(stmt: &mut Statement, f: &mut dyn FnMut(&mut Expr)) {
+    let mut each = |e: &mut Expr| visit(e, f);
+    match &mut stmt.kind {
+        Stmt::Assert(a, b) => {
+            each(a);
+            if let Some(b) = b {
+                each(b);
+            }
+        }
+        Stmt::Synchronized(e, _)
+        | Stmt::Yield(e)
+        | Stmt::Resource(_, e, ..)
+        | Stmt::ForEach(_, e, _)
+        | Stmt::Throw(e)
+        | Stmt::Eval(e)
+        | Stmt::DoWhile(_, e)
+        | Stmt::If(e, ..)
+        | Stmt::Loop(Some(e), ..) => each(e),
+        Stmt::Switch(s) => each(&mut s.selector),
+        Stmt::Super(e, args) => {
+            if let Some(e) = e {
+                each(e);
+            }
+            args.values.iter_mut().for_each(each);
+        }
+        Stmt::This(args) => args.values.iter_mut().for_each(each),
+        Stmt::Local(_, Some(e)) | Stmt::InitStatic(_, e) | Stmt::Return(Some(e)) => {
+            each(&mut e.expr)
+        }
+        Stmt::Assign(a, b) => {
+            each(a);
+            each(&mut b.expr);
+        }
+        _ => {}
+    }
+}
+
+/// Besøker `expr` og alle deluttrykk, men som javac ikke lambdaer eller grenene i
+/// switch-uttrykk.
+fn visit(expr: &mut Expr, f: &mut dyn FnMut(&mut Expr)) {
+    f(expr);
+    let args = |a: &mut InvocationArgs, f: &mut dyn FnMut(&mut Expr)| {
+        for v in &mut a.values {
+            visit(v, f);
+        }
+    };
+    match expr {
+        Expr::Switch(s) => visit(&mut s.selector, f),
+        Expr::ArrayInit(_, values, ..) => values.iter_mut().for_each(|v| visit(v, f)),
+        Expr::NewArray(_, dims, _) => dims.iter_mut().for_each(|d| visit(&mut d.expr, f)),
+        Expr::Anonymous(_, a) | Expr::EnumNew(a) | Expr::New(_, a, ..) => args(a, f),
+        Expr::MemberNew(base, _, _, _, a) | Expr::SuperConstructor(base, a) => {
+            visit(base, f);
+            args(a, f);
+        }
+        Expr::Index(a, b)
+        | Expr::Compound(a, _, b, _)
+        | Expr::And(a, b)
+        | Expr::Or(a, b)
+        | Expr::Compare(a, _, b, _)
+        | Expr::Binary(a, _, b, _) => {
+            visit(a, f);
+            visit(b, f);
+        }
+        Expr::Assign(a, b) => {
+            visit(a, f);
+            visit(&mut b.expr, f);
+        }
+        Expr::Conditional(a, b, c, _) => {
+            visit(a, f);
+            visit(b, f);
+            visit(c, f);
+        }
+        Expr::MethodReference(e, ..)
+        | Expr::InstanceOf(e, ..)
+        | Expr::RecordPattern(e, ..)
+        | Expr::Increment(e, ..)
+        | Expr::Not(e)
+        | Expr::ReferenceCast(_, e, ..)
+        | Expr::Field(e, ..)
+        | Expr::Neg(e)
+        | Expr::Plus(e) => visit(e, f),
+        Expr::Call(receiver, _, values, ..) => {
+            if let Some(r) = receiver {
+                visit(r, f);
+            }
+            values.iter_mut().for_each(|v| visit(v, f));
+        }
+        _ => {}
+    }
+}
+
+/// Samler de anonyme klassene i `statements`. Gir `None` hvis en lokal klasse deklareres der.
+fn nested_classes(statements: &[Statement], found: &mut Vec<String>) -> Option<()> {
+    for stmt in statements {
+        if matches!(stmt.kind, Stmt::LocalClass(_)) {
+            return None;
+        }
+        let mut stmt = stmt.clone();
+        statement_exprs(&mut stmt, &mut |e| {
+            if let Expr::Anonymous(name, _) = e {
+                found.push(name.clone());
+            }
+        });
+        match &stmt.kind {
+            Stmt::Synchronized(_, b)
+            | Stmt::Resource(_, _, b, _)
+            | Stmt::ForEach(_, _, b)
+            | Stmt::Labeled(_, _, b)
+            | Stmt::DoWhile(b, _)
+            | Stmt::Locals(b)
+            | Stmt::Block(b)
+            | Stmt::StaticBlock(_, b)
+            | Stmt::Try(b, _) => nested_classes(b, found)?,
+            Stmt::Finally(a, b, _) | Stmt::Loop(_, a, b, _) | Stmt::If(_, a, b) => {
+                nested_classes(a, found)?;
+                nested_classes(b, found)?;
+            }
+            _ => {}
+        }
+    }
+    Some(())
+}
+
+fn declared_names(statements: &[Statement], names: &mut HashSet<String>) {
+    for stmt in statements {
+        match &stmt.kind {
+            Stmt::Local(local, _) | Stmt::ForEach(local, ..) | Stmt::Resource(Some(local), ..) => {
+                names.insert(local.name.clone());
+            }
+            _ => {}
+        }
+        match &stmt.kind {
+            Stmt::Synchronized(_, b)
+            | Stmt::Resource(_, _, b, _)
+            | Stmt::ForEach(_, _, b)
+            | Stmt::Labeled(_, _, b)
+            | Stmt::DoWhile(b, _)
+            | Stmt::Locals(b)
+            | Stmt::Block(b)
+            | Stmt::Try(b, _) => declared_names(b, names),
+            Stmt::Finally(a, b, _) | Stmt::Loop(_, a, b, _) | Stmt::If(_, a, b) => {
+                declared_names(a, names);
+                declared_names(b, names);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn used_names(statements: &[Statement], names: &mut HashSet<String>) {
+    for stmt in statements {
+        let mut stmt = stmt.clone();
+        statement_exprs(&mut stmt, &mut |e| {
+            if let Expr::Name(name, _) = e {
+                names.insert(name.clone());
+            }
+        });
+        match &stmt.kind {
+            Stmt::Synchronized(_, b)
+            | Stmt::Resource(_, _, b, _)
+            | Stmt::ForEach(_, _, b)
+            | Stmt::Labeled(_, _, b)
+            | Stmt::DoWhile(b, _)
+            | Stmt::Locals(b)
+            | Stmt::Block(b)
+            | Stmt::Try(b, _) => used_names(b, names),
+            Stmt::Finally(a, b, _) | Stmt::Loop(_, a, b, _) | Stmt::If(_, a, b) => {
+                used_names(a, names);
+                used_names(b, names);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Tilstanden før en setning, slik at analysen kan sjekke setningen på nytt etter at den
+/// er kompilert. Da er anonyme klasser i setningen alt ferdige, og proben kan ikke endre dem.
+pub(super) struct Snapshot<'a> {
+    locals: Vec<(String, Type)>,
+    local_constants: HashMap<String, Literal>,
+    catches: Vec<String>,
+    finals: FinalAssignments,
+    before_super: bool,
+    initializing_field: Option<&'a Field>,
+}
+
+enum Rewrite {
+    Diamond {
+        args: usize,
+        angle: usize,
+        explicit: Type,
+    },
+    Anonymous {
+        args: usize,
+        angle: usize,
+        class: String,
+    },
+    Lambda(String),
+}
+
+impl<'a> Context<'a, '_> {
+    pub(super) fn analyzing(&self) -> bool {
+        !self.probing_types && self.pool.emitting && self.classes.analyzers.any()
+    }
+
+    pub(super) fn snapshot(&self) -> Snapshot<'a> {
+        Snapshot {
+            locals: self.locals.clone(),
+            local_constants: self.local_constants.clone(),
+            catches: self.catches.clone(),
+            finals: self.finals.clone(),
+            before_super: self.before_super,
+            initializing_field: self.initializing_field,
+        }
+    }
+
+    fn analysis_probe<'b>(&'b self, before: &Snapshot<'a>, pool: &'b mut Pool) -> Context<'a, 'b> {
+        let mut probe = self.type_probe(pool);
+        probe.locals.clone_from(&before.locals);
+        probe.local_constants.clone_from(&before.local_constants);
+        probe.catches.clone_from(&before.catches);
+        probe.finals.clone_from(&before.finals);
+        probe.before_super = before.before_super;
+        probe.initializing_field = before.initializing_field;
+        probe
+    }
+
+    /// Kjøres etter at `stmt` er kompilert uten feil, med tilstanden fra før setningen.
+    pub(super) fn analyze(&self, stmt: &Statement, before: &Snapshot<'a>) {
+        let analyzers = self.classes.analyzers;
+        let level = self.classes.source_level;
+        let kept = self.classes.warnings.borrow().len();
+        let mut found = vec![];
+        if analyzers.local && level >= 10 {
+            self.analyze_local(stmt, before, &mut found);
+        }
+        let mut copy = stmt.clone();
+        let mut rewrites = vec![];
+        statement_exprs(&mut copy, &mut |e| match e {
+            Expr::New(explicit @ Type::Parameterized(..), args, false, _) if analyzers.diamond => {
+                if let Some(angle) = args.type_arguments {
+                    rewrites.push(Rewrite::Diamond {
+                        args: args.offset,
+                        angle,
+                        explicit: explicit.clone(),
+                    });
+                }
+            }
+            // Som i javac vinner diamantanalysen når den anonyme klassen har typeargumenter.
+            Expr::Anonymous(class, args) if analyzers.diamond && args.type_arguments.is_some() => {
+                rewrites.push(Rewrite::Anonymous {
+                    args: args.offset,
+                    angle: args.type_arguments.unwrap(),
+                    class: class.clone(),
+                });
+            }
+            Expr::Anonymous(class, args) if analyzers.lambda && args.values.is_empty() => {
+                rewrites.push(Rewrite::Lambda(class.clone()));
+            }
+            _ => {}
+        });
+        for rewrite in rewrites {
+            let mut pool = Pool::default();
+            let mut probe = self.analysis_probe(before, &mut pool);
+            match rewrite {
+                Rewrite::Diamond {
+                    args,
+                    angle,
+                    explicit,
+                } => {
+                    let mut copy = stmt.clone();
+                    statement_exprs(&mut copy, &mut |e| {
+                        if let Expr::New(ty, a, diamond, _) = e
+                            && a.offset == args
+                            && let Some(name) = ty.class_name()
+                        {
+                            *ty = Type::Object(name.into_owned());
+                            a.diamond = Some(angle);
+                            a.type_arguments = None;
+                            *diamond = true;
+                        }
+                    });
+                    probe.observe = Some(args);
+                    let observed = probe.statement(&copy).ok().and(probe.observed.take());
+                    if observed.and_then(|t| self.resolve_unconstrained(t)) == Some(explicit) {
+                        found.push((angle, WarningKind::RedundantDiamond));
+                    }
+                }
+                Rewrite::Anonymous { args, angle, class } => {
+                    // Diamant med anonym klasse krever Java 9. Kroppen er uendret når de
+                    // utledede argumentene er like de eksplisitte, så det holder å utlede dem.
+                    let explicit = self
+                        .classes
+                        .get(&class)
+                        .ok()
+                        .and_then(|c| c.anonymous.as_ref()?.generic_parent.get());
+                    if level < 9 || explicit.is_none() {
+                        continue;
+                    }
+                    probe.observe = Some(args);
+                    let observed = probe.statement(stmt).ok().and(probe.observed.take());
+                    if observed
+                        .and_then(|t| self.resolve_unconstrained(t))
+                        .as_ref()
+                        == explicit
+                    {
+                        found.push((angle, WarningKind::RedundantDiamond));
+                    }
+                }
+                Rewrite::Lambda(class) => {
+                    if let Some((body, lambda)) = self.lambda_rewrite(&class, stmt) {
+                        let mut copy = stmt.clone();
+                        let mut lambda = Some(lambda);
+                        statement_exprs(&mut copy, &mut |e| {
+                            if matches!(e, Expr::Anonymous(c, _) if *c == class)
+                                && let Some(l) = lambda.take()
+                            {
+                                *e = Expr::Lambda(l);
+                            }
+                        });
+                        if probe.statement(&copy).is_ok() {
+                            found.push((body, WarningKind::PotentialLambda));
+                        }
+                    }
+                }
+            }
+        }
+        let mut warnings = self.classes.warnings.borrow_mut();
+        warnings.truncate(kept);
+        warnings.extend(
+            found
+                .into_iter()
+                .map(|(offset, kind)| Warning { offset, kind }),
+        );
+    }
+
+    /// Ravacs diamantinferens lar ubegrensede typeargumenter stå som `?`. Etter JLS 18.4
+    /// får de sin deklarerte grense når den er en enkel klassetype.
+    fn resolve_unconstrained(&self, ty: Type) -> Option<Type> {
+        let Type::Parameterized(name, mut args) = ty else {
+            return Some(ty);
+        };
+        if args
+            .iter()
+            .any(|t| matches!(t, Type::Wildcard | Type::Extends(_) | Type::Super(_)))
+        {
+            let class = self.classes.get(&name).ok()?;
+            let (params, _) = crate::signature::formals(class.signature.as_deref()?)?;
+            for (arg, (_, bounds)) in args.iter_mut().zip(params) {
+                let [bound] = bounds.as_slice() else {
+                    return None;
+                };
+                let simple = bound.strip_prefix('L')?.strip_suffix(';')?;
+                if simple.contains(['<', ';', '.']) {
+                    return None;
+                }
+                let declared = Type::Object(simple.into());
+                *arg = match std::mem::replace(arg, Type::Wildcard) {
+                    Type::Wildcard => declared,
+                    Type::Super(lower) => *lower,
+                    Type::Extends(upper) if simple == "java/lang/Object" || *upper == declared => {
+                        *upper
+                    }
+                    Type::Extends(_) => return None,
+                    other => other,
+                };
+            }
+        }
+        Some(Type::Parameterized(name, args))
+    }
+
+    fn analyze_local(
+        &self,
+        stmt: &Statement,
+        before: &Snapshot<'a>,
+        found: &mut Vec<(usize, WarningKind)>,
+    ) {
+        // Lokale variabler i feltinitialiserere tilhører feltet, ikke en metode, og javac
+        // foreslår ikke `var` for dem.
+        if before.initializing_field.is_some()
+            && !matches!(self.capture_context, CaptureKind::Lambda)
+        {
+            return;
+        }
+        let (local, init) = match &stmt.kind {
+            Stmt::Local(local, Some(init)) => (local, &init.expr),
+            Stmt::Resource(Some(local), init, ..) => (local, init),
+            Stmt::ForEach(local, iterable, _) => {
+                if let Some(declared) = &local.ty
+                    && let Some(element) = self.element_type(iterable, before)
+                    && element.upward_projection().unwrap_or(element) == *declared
+                {
+                    found.push((local.name_offset, WarningKind::RedundantLocalType));
+                }
+                return;
+            }
+            _ => return,
+        };
+        let Some(declared) = &local.ty else { return };
+        if local.name_in_initializer
+            || matches!(
+                init,
+                Expr::ArrayInit(.., false)
+                    | Expr::Lambda(_)
+                    | Expr::MethodReference(..)
+                    | Expr::Null
+            )
+        {
+            return;
+        }
+        let mut pool = Pool::default();
+        let Ok(ty) = self
+            .analysis_probe(before, &mut pool)
+            .invocation_expr(init, CallContext::Standalone)
+        else {
+            return;
+        };
+        if matches!(ty, Type::Null | Type::Void) {
+            return;
+        }
+        if ty.upward_projection().unwrap_or(ty) == *declared {
+            found.push((local.name_offset, WarningKind::RedundantLocalType));
+        }
+    }
+
+    fn element_type(&self, iterable: &Expr, before: &Snapshot<'a>) -> Option<Type> {
+        let mut pool = Pool::default();
+        match self.analysis_probe(before, &mut pool).expr(iterable).ok()? {
+            Type::Array(element) => Some(*element),
+            collection => {
+                match generics::as_super(self.classes, &collection, "java/lang/Iterable").ok()?? {
+                    Type::Parameterized(_, mut args) if args.len() == 1 => {
+                        Some(args.pop()?.read_type())
+                    }
+                    Type::Object(_) => Some(Type::Object("java/lang/Object".into())),
+                    _ => None,
+                }
+            }
+        }
+    }
+
+    /// Lager lambdaen javac ville prøvd i stedet for den anonyme klassen, hvis klassen bare
+    /// implementerer ett funksjonelt grensesnitt med én ikke-generisk metode.
+    fn lambda_rewrite(&self, class: &str, stmt: &Statement) -> Option<(usize, Lambda)> {
+        let anonymous = self.classes.get(class).ok()?;
+        let body = anonymous.hierarchy_sites.as_ref()?.declaration;
+        if anonymous.interfaces.len() != 1
+            || anonymous
+                .parent
+                .as_deref()
+                .is_some_and(|p| p != "java/lang/Object")
+            || !anonymous.fields.is_empty()
+            || !anonymous.initializer_blocks.is_empty()
+            || !anonymous.nested.is_empty()
+        {
+            return None;
+        }
+        let mut methods = anonymous.methods.iter().filter(|m| m.name != "<init>");
+        let method = methods.next()?;
+        if methods.next().is_some()
+            || method.flags & STATIC != 0
+            || method
+                .binary_signature
+                .as_deref()
+                .is_some_and(|s| s.starts_with('<'))
+        {
+            return None;
+        }
+        let interface = self.classes.get(&anonymous.interfaces[0]).ok()?;
+        self.functional_method(interface).ok()?;
+        // Medlemstyper arvet fra grensesnittet er i skop i den anonyme klassen, men ikke i en
+        // lambda. Typenavn er alt oppløst, så proben ville ikke oppdaget at de forsvinner.
+        let mut nested = vec![];
+        nested_classes(&method.body, &mut nested)?;
+        let inherited = hierarchy::interfaces(interface, &[], self.classes).ok()?;
+        for name in nested {
+            let parent = self.classes.get(&name).ok()?.anonymous_parent();
+            let owner = self.classes.get(parent).ok()?.enclosing.as_deref();
+            if std::iter::once(interface)
+                .chain(inherited.iter().copied())
+                .any(|i| owner == Some(i.name.as_str()))
+            {
+                return None;
+            }
+        }
+        // En lokal variabel er synlig i sin egen initialisering, så lambdaen kan ikke
+        // deklarere en variabel med samme navn.
+        if let Stmt::Local(local, _) = &stmt.kind {
+            let mut declared: HashSet<String> =
+                method.params.iter().map(|(n, _)| n.clone()).collect();
+            declared_names(&method.body, &mut declared);
+            if declared.contains(&local.name) {
+                return None;
+            }
+        }
+        let mut names = HashSet::from(["this".to_owned()]);
+        used_names(&method.body, &mut names);
+        Some((
+            body,
+            Lambda {
+                parameter_offsets: vec![body; method.params.len()],
+                offset: body,
+                statement_error: None,
+                body_offset: body,
+                parameter_annotations: vec![vec![]; method.params.len()],
+                explicit_types: method.params.iter().map(|(_, t)| t.clone()).collect(),
+                params: method.params.iter().map(|(n, _)| n.clone()).collect(),
+                names,
+                local_constructors: vec![],
+                body: LambdaBody::Block(method.body.clone()),
+            },
+        ))
+    }
+}

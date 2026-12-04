@@ -1,3 +1,5 @@
+mod analyzers;
+pub use analyzers::Analyzers;
 mod anonymous;
 mod local_classes;
 use crate::diagnostics::{CaptureKind, CaptureSites};
@@ -827,6 +829,9 @@ struct Context<'a, 'p> {
     reassigned: HashSet<String>,
     forbidden_locals: HashSet<String>,
     conditional: bool,
+    /// Konstruktørkallet (argumentposisjon) som en analysatorprobe vil vite typen til.
+    observe: Option<usize>,
+    observed: Option<Type>,
     pool: &'p mut Pool,
     code: Code,
 }
@@ -881,6 +886,8 @@ impl<'a, 'p> Context<'a, 'p> {
             reassigned: HashSet::new(),
             forbidden_locals: HashSet::new(),
             conditional: false,
+            observe: None,
+            observed: None,
             pool,
             code: Code::default(),
         }
@@ -1212,10 +1219,18 @@ impl<'a, 'p> Context<'a, 'p> {
                         break;
                     };
                     if let Some(init) = &field.initializer {
+                        let before = self.analyzing().then(|| self.snapshot());
                         self.initializing_field = Some(field);
                         self.source_line(init.offset);
                         self.located_assignment(init, &field.ty)?;
                         self.initializing_field = None;
+                        if let Some(before) = before {
+                            let stmt = Statement {
+                                offset: init.offset,
+                                kind: Stmt::InitStatic(index, init.clone()),
+                            };
+                            self.analyze(&stmt, &before);
+                        }
                         self.load_this()?;
                         self.code.move_receiver_below(&field.ty);
                         let index =
@@ -2859,7 +2874,11 @@ impl<'a, 'p> Context<'a, 'p> {
             AnnotationScope::new(self.class, self.method.flags),
             self.classes,
         )?;
-        self.construct(&name, args, false, expected, None)
+        let constructed = self.construct(&name, args, false, expected, None)?;
+        if self.observe == Some(args.offset) {
+            self.observed = Some(constructed.clone());
+        }
+        Ok(constructed)
     }
     fn constructor_call(&mut self, owner: &Class, method: &Method) -> Result<(String, i32)> {
         for c in owner.local_captures() {
@@ -3040,7 +3059,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 Ok(ty.clone())
             }
             Expr::Switch(s) => self.switch_value(s, YieldContext::Standalone),
-            Expr::ArrayInit(ty, values, annotations) => {
+            Expr::ArrayInit(ty, values, annotations, _) => {
                 self.code.annotate_instruction(
                     annotations,
                     self.pool,
@@ -4337,6 +4356,16 @@ impl<'a, 'p> Context<'a, 'p> {
         self.code.mark_line(line);
     }
     fn statement(&mut self, stmt: &Statement) -> Result<bool> {
+        if !self.analyzing() {
+            return self.compile_statement(stmt);
+        }
+        let before = self.snapshot();
+        let falls_through = self.compile_statement(stmt)?;
+        self.analyze(stmt, &before);
+        Ok(falls_through)
+    }
+
+    fn compile_statement(&mut self, stmt: &Statement) -> Result<bool> {
         self.source_line(stmt.offset);
         match &stmt.kind {
             Stmt::LocalClass(binary) => {

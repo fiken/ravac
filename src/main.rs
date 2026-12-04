@@ -97,6 +97,7 @@ fn run() -> Result<ExitCode> {
     let mut explicit_system = false;
     let mut null_check_outer_this = true;
     let mut platform = env::var_os("JAVA_HOME").map(PathBuf::from);
+    let mut analyzers = compile::Analyzers::default();
     while let Some(arg) = args.next() {
         let start = arguments.len() - args.len() - 1;
         if arg == "-d" {
@@ -229,6 +230,8 @@ fn run() -> Result<ExitCode> {
             continue;
         } else if processing.option(arg, &mut args)? {
             continue;
+        } else if let Some(kinds) = arg.to_str().and_then(|s| s.strip_prefix("-XDfind=")) {
+            analyzers.set(kinds);
         } else if arg == "-Xdiags:compact" || arg == "-Xdiags:verbose" {
             // Valget styrer bare detaljnivået i feilmeldinger. ravac skriver alltid full form.
         } else if arg == "--patch-module" {
@@ -271,6 +274,7 @@ fn run() -> Result<ExitCode> {
     if inputs.is_empty() {
         return Err(USAGE.into());
     }
+    lint.analyzers = analyzers;
     let patches = match module_options.patch_paths() {
         Ok(patches) => patches,
         Err(error) => {
@@ -506,6 +510,7 @@ fn compile_sources(
     libraries.overrides = lint.enabled(lint::Category::Overrides, false);
     libraries.lint_try = lint.enabled(lint::Category::Try, false);
     libraries.lint_cast = lint.enabled(lint::Category::Cast, false);
+    libraries.analyzers = lint.analyzers;
     libraries.warn_forward_reference = lint.warn_forward_reference;
     let release = binary.source_level;
     let names = elsa::sync::FrozenVec::new();
