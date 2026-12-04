@@ -429,6 +429,12 @@ impl Libraries {
         let (located, located_entries): (Vec<_>, Vec<_>) =
             module_path::locate(&options.module_path, versions.target)?
                 .into_iter()
+                .filter(|(module, _)| {
+                    options
+                        .module_source_path
+                        .as_ref()
+                        .is_none_or(|layout| !layout.contains_module(&module.name))
+                })
                 .unzip();
         let located_names: Vec<_> = located.iter().map(|d| d.name.clone()).collect();
         let modules = if let Some(descriptors) = descriptors {
