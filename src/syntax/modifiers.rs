@@ -23,6 +23,48 @@ fn names(flags: u32) -> impl Iterator<Item = &'static str> {
         .filter_map(move |(bit, name)| (flags & bit != 0).then_some(*name))
 }
 
+fn access_conflict(flags: u16) -> Option<DeclarationError> {
+    let access = flags & (PUBLIC | PRIVATE | PROTECTED);
+    if access.count_ones() < 2 {
+        return None;
+    }
+    let mut found = names(access.into());
+    Some(DeclarationError::ConflictingModifiers(
+        found.next()?,
+        found.next()?,
+    ))
+}
+
+pub(super) fn member_type(flags: &mut u16, kind: &str, default: bool) -> Option<DeclarationError> {
+    let mut forbidden = NATIVE | SYNCHRONIZED | TRANSIENT | VOLATILE;
+    forbidden |= match kind {
+        "enum" => ABSTRACT | FINAL,
+        "record" => ABSTRACT,
+        _ => 0,
+    };
+    let invalid = *flags & forbidden;
+    *flags &= !invalid;
+    let final_conflict = *flags & FINAL != 0 && (kind == "interface" || *flags & ABSTRACT != 0);
+    if final_conflict {
+        *flags &= !FINAL;
+    }
+    if invalid != 0 || default {
+        let invalid = u32::from(invalid) | if default { DEFAULT } else { 0 };
+        return Some(DeclarationError::IllegalModifier(
+            names(invalid).collect::<Vec<_>>().join(","),
+        ));
+    }
+    if final_conflict {
+        let modifier = if kind == "interface" {
+            "interface"
+        } else {
+            "abstract"
+        };
+        return Some(DeclarationError::ConflictingModifiers(modifier, "final"));
+    }
+    access_conflict(*flags)
+}
+
 pub(super) fn method(
     flags: &mut u16,
     interface: bool,
@@ -53,18 +95,19 @@ pub(super) fn method(
         (ABSTRACT, u32::from(PRIVATE | STATIC) | DEFAULT),
         (STATIC | PRIVATE, DEFAULT),
         (ABSTRACT, u32::from(FINAL | NATIVE | SYNCHRONIZED)),
-        (PUBLIC, u32::from(PRIVATE | PROTECTED)),
-        (PRIVATE, u32::from(PROTECTED)),
     ];
-    conflicts.iter().find_map(|&(left, right)| {
-        let a = explicit & u32::from(left);
-        let b = explicit & right;
-        if a == 0 || b == 0 {
-            return None;
-        }
-        Some(DeclarationError::ConflictingModifiers(
-            names(a).next()?,
-            names(b).next()?,
-        ))
-    })
+    conflicts
+        .iter()
+        .find_map(|&(left, right)| {
+            let a = explicit & u32::from(left);
+            let b = explicit & right;
+            if a == 0 || b == 0 {
+                return None;
+            }
+            Some(DeclarationError::ConflictingModifiers(
+                names(a).next()?,
+                names(b).next()?,
+            ))
+        })
+        .or_else(|| access_conflict(*flags))
 }
