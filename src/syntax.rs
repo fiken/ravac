@@ -1850,6 +1850,11 @@ fn identifier(word: &str) -> bool {
     )
 }
 
+pub(crate) fn valid_qualified_name(name: &str) -> bool {
+    name.split('.')
+        .all(|word| identifier(word) && word.chars().skip(1).all(identifiers::part))
+}
+
 fn type_identifier(word: &str, release: u8) -> bool {
     identifier(word)
         && (release < 14 || word != "yield")

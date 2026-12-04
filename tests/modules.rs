@@ -628,6 +628,72 @@ fn unnamed_module_reads_resolved_modules_on_the_module_path() {
 }
 
 #[test]
+fn runtime_module_options_are_imported_at_the_inherit_option() {
+    let w = Workspace::new("module-inherit");
+    module_path(&w);
+    write(
+        &w.0,
+        "T.java",
+        "class T { lib.api.Api lib; com.sun.tools.javac.main.Main tool; }",
+    );
+    let options = [
+        "-J-p",
+        "-Jmp",
+        "-J--add-modules=ALL-DEFAULT,lib.mod",
+        "-J--add-exports=jdk.compiler/com.sun.tools.javac.main=ALL-UNNAMED",
+    ];
+    let mut inherited = vec!["--module-path", "empty", "--inherit-runtime-environment"];
+    inherited.extend(options);
+    inherited.push("T.java");
+    accepted(&w, "inherit", &inherited);
+    let mut direct = options.to_vec();
+    direct.push("T.java");
+    assert!(
+        !ravac()
+            .current_dir(&w.0)
+            .args(direct)
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    write(&w.0, "T.java", "class T {}");
+    accepted(
+        &w,
+        "default",
+        &[
+            "-J--add-modules=ALL-DEFAULT",
+            "--inherit-runtime-environment",
+            "T.java",
+        ],
+    );
+    accepted(
+        &w,
+        "launcher-order",
+        &[
+            "-d",
+            "-J--add-modules=ALL-DEFAULT",
+            "out",
+            "--inherit-runtime-environment",
+            "T.java",
+        ],
+    );
+    for bad in ["--add-modules=", "--add-modules=,,", "-J--add-modules="] {
+        rejected(
+            &w,
+            "empty-root",
+            &[bad, "--inherit-runtime-environment", "T.java"],
+        );
+    }
+    let diagnostic = rejected(
+        &w,
+        "direct-default",
+        &["--add-modules=ALL-DEFAULT", "T.java"],
+    );
+    assert!(diagnostic.contains("compiler.err.bad.name.for.option"));
+}
+
+#[test]
 fn module_descriptors_are_found_as_javac_finds_them() {
     let w = Workspace::new("module-locations");
     module_path(&w);

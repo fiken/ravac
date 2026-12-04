@@ -32,7 +32,7 @@ pub(super) fn read() -> Result<(Vec<OsString>, Vec<OsString>), ExitCode> {
     }
     let mut args = Vec::with_capacity(compiler.len());
     if let Some(options) = options {
-        for arg in environment(&options.to_string_lossy())? {
+        for arg in environment("JDK_JAVAC_OPTIONS", &options.to_string_lossy())? {
             expand(arg.into(), &mut args)?;
         }
     }
@@ -67,11 +67,81 @@ fn expand(arg: OsString, args: &mut Vec<OsString>) -> Result<(), ExitCode> {
     Ok(())
 }
 
+pub(super) fn runtime_module_options(
+    launcher: &[OsString],
+) -> Result<Vec<(String, String)>, ExitCode> {
+    let vm_env = |variable| {
+        env::var(variable)
+            .ok()
+            .map_or_else(|| Ok(Vec::new()), |s| environment(variable, &s))
+    };
+    let mut options = Vec::new();
+    for (args, launcher_options) in [
+        (vm_env("JAVA_TOOL_OPTIONS")?, false),
+        (
+            launcher
+                .iter()
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .collect(),
+            true,
+        ),
+        (vm_env("_JAVA_OPTIONS")?, false),
+    ] {
+        let mut args = args.into_iter();
+        while let Some(arg) = args.next() {
+            let (name, inline) = arg
+                .split_once('=')
+                .map_or((arg.as_str(), None), |(n, v)| (n, Some(v)));
+            let key = match name {
+                "-p" => "--module-path",
+                "--add-modules"
+                | "--module-path"
+                | "--add-exports"
+                | "--patch-module"
+                | "--limit-modules"
+                | "--upgrade-module-path" => name,
+                _ => continue,
+            };
+            if !launcher_options && inline.is_none() || name == "-p" && inline.is_some() {
+                eprintln!(
+                    "Unrecognized option: {arg}\nError: Could not create the Java Virtual Machine.\nError: A fatal exception has occurred. Program will exit."
+                );
+                return Err(ExitCode::FAILURE);
+            }
+            let value = inline.map(str::to_owned).or_else(|| args.next());
+            if launcher_options && value.as_deref().is_none_or(str::is_empty) {
+                let expected = if inline.is_none()
+                    && matches!(key, "--module-path" | "--upgrade-module-path")
+                {
+                    "module path specification"
+                } else {
+                    "modules to be specified"
+                };
+                eprintln!("Error: {arg} requires {expected}");
+                return Err(ExitCode::FAILURE);
+            }
+            let mut value = value.unwrap();
+            if key == "--add-modules" {
+                value = value
+                    .split(',')
+                    .filter(|s| !s.is_empty() && *s != "ALL-DEFAULT")
+                    .collect::<Vec<_>>()
+                    .join(",");
+                if value.is_empty() {
+                    continue;
+                }
+            }
+            options.push((key.to_owned(), value));
+        }
+    }
+    Ok(options)
+}
+
 fn space(ch: char) -> bool {
     matches!(ch, ' ' | '\t' | '\r' | '\n' | '\x0c')
 }
 
-fn environment(options: &str) -> Result<Vec<String>, ExitCode> {
+fn environment(variable: &str, options: &str) -> Result<Vec<String>, ExitCode> {
     let mut args = vec![];
     if options.trim_matches(|ch| ch <= ' ').is_empty() {
         return Ok(args);
@@ -93,7 +163,7 @@ fn environment(options: &str) -> Result<Vec<String>, ExitCode> {
     }
     if quote.is_some() {
         diagnosticln!(
-            "error: unmatched quote in environment variable JDK_JAVAC_OPTIONS\nUsage: javac <options> <source files>\nuse --help for a list of possible options"
+            "error: unmatched quote in environment variable {variable}\nUsage: javac <options> <source files>\nuse --help for a list of possible options"
         );
         return Err(ExitCode::from(2));
     }

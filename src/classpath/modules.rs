@@ -22,6 +22,18 @@ fn patch(option: &str) -> (&str, &str) {
 }
 
 impl ModuleOptions {
+    pub fn set_graph_option(&mut self, option: &str, value: &str) -> Result<()> {
+        match option {
+            "--add-modules" => self.roots.push(value.to_owned()),
+            "--add-exports" => self.exports.push(value.to_owned()),
+            "--add-reads" => self.reads.push(value.to_owned()),
+            "--patch-module" => self.patches.push(value.to_owned()),
+            "-p" | "--module-path" => self.module_path = std::env::split_paths(value).collect(),
+            _ => return Err(format!("unsupported option '{option}'")),
+        }
+        Ok(())
+    }
+
     /// Katalogene og arkivene som lapper moduler, i den rekkefølgen de ble oppgitt.
     pub fn patch_paths(&self) -> Result<Vec<std::path::PathBuf>> {
         let mut paths = vec![];
@@ -204,6 +216,7 @@ impl SystemModules {
         }
         for root in options.roots.iter().flat_map(|arg| arg.split(',')) {
             match root {
+                "" => continue,
                 "ALL-SYSTEM" => pending.extend(system.iter().map(|d| d.name.clone())),
                 "ALL-MODULE-PATH" => pending.extend(located.iter().map(|d| d.name.clone())),
                 _ if system.iter().chain(&located).any(|d| d.name == root) => {
