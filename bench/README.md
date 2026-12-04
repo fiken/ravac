@@ -63,7 +63,11 @@ Adapteren sender jtregs kildefiler, søkestier og kompilatorflagg til ravac. Den
 
 Resultatmappen inneholder `report/html/report.html`, `report/text/summary.txt`, en `.jtr` per test i `work/`, adapterens kallogg `calls.jsonl` og `summary.json`. Feltet `with_ravac_call` teller tester med minst ett registrert ravac-kall per utfall. Jtreg returnerer en feilkode når testsuiten har avvik. Bruk `--run-ignored` for å kjøre tester merket `@ignore`.
 
-Med ravac `abac616` bestod 2 863 av 3 756 tester fra OpenJDK 21 GA, 15 flere enn sist. Alle tidligere beståtte tester bestod igjen. 772 fikk `Failed` og 121 fikk `Error`. Av 3 732 tester med et ravac-kall bestod 2 848. De ni testene merket `@ignore` inngår i `Error`. Kjørt separat bestod bare `AbsolutePathTest`. [Maskinlesbart resultat](openjdk-21-javac.json)
+Med ravac `37689e0` bestod 2 869 av 3 756 tester fra OpenJDK 21 GA. 6 flere bestod, og alle som bestod sist, bestod igjen. 766 fikk `Failed` og 121 fikk `Error`. Av 3 732 tester med registrert ravac-kall bestod 2 854. De ni testene merket `@ignore` inngår i `Error`. Kjørt separat bestod én og åtte feilet. [Maskinlesbart resultat](openjdk-21-javac.json)
+
+Ravac godtar betingede uttrykk i `case` og `when`, og et enkelt komma i tomme tabellinitialiseringer, annotasjonstabeller og enumlister. To nye integrasjonstester kjørte klassefilene med JVM-verifisering og fikk samme utskrift som javac 21.
+
+Med ravac `abac616` bestod 2 863 av 3 756 tester fra OpenJDK 21 GA, 15 flere enn sist. Alle tidligere beståtte tester bestod igjen. 772 fikk `Failed` og 121 fikk `Error`. Av 3 732 tester med et ravac-kall bestod 2 848. De ni testene merket `@ignore` inngår i `Error`. Kjørt separat bestod bare `AbsolutePathTest`.
 
 Ravac viser hvilken metode eller konstruktør som avviser argumentene, og hvorfor. Feil ved uavhengige kall i samme metode kan rapporteres samlet. I 70 små sammenligninger med javac 21 var avslutningskode og standardfeil like. Åtte gyldige programmer med blant annet overlasting, lambdaer og konstruksjon av anonyme klasser ga samme resultat med JVM-verifisering. De ga også byteidentiske klassefiler med og uten `-XDrawDiagnostics` i ravac.
 
