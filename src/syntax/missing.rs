@@ -27,6 +27,7 @@ pub struct EnterIssue {
     class: usize,
     /// Navnet på en annotasjon, ikke en type i deklarasjonen.
     annotation: bool,
+    recoverable: bool,
     problem: Problem,
 }
 
@@ -227,7 +228,16 @@ impl EnterIssue {
         }
     }
 
-    /// Typen finnes ikke; javac kan ikke attribuere videre.
+    pub fn blocks_attribution(&self) -> bool {
+        self.unresolved() && !self.recoverable
+    }
+
+    pub(super) fn recover_union_alternative(&mut self) {
+        self.recoverable = self.phase == Phase::Body
+            && !self.annotation
+            && matches!(self.problem, Problem::Missing { .. });
+    }
+
     pub fn unresolved(&self) -> bool {
         matches!(
             self.problem,
@@ -543,6 +553,7 @@ impl Parser<'_> {
             phase,
             class,
             annotation: false,
+            recoverable: false,
             problem,
         });
     }
