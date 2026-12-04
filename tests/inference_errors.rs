@@ -119,3 +119,28 @@ fn functional_descriptor_type_parameters_do_not_instantiate_method_ones() {
         &[],
     );
 }
+
+#[test]
+fn nested_wildcards_do_not_instantiate_dependent_method_parameters() {
+    compare_diagnostics(
+        "inference-nested-wildcard-bounds",
+        &[(
+            "T.java",
+            r#"import java.util.*;
+class T {
+    static <E, U extends Iterable<E>> void exact(List<U> x) {}
+    static <E, U extends List<E>> void lower(List<? extends U> x, E e) {}
+    static <E extends Number, U extends List<E>> void number(List<U> x) {}
+    static <E, U extends List<E>> void direct(U x) {}
+    static <K,V,M extends Map<K,V>> Map<K,V> make(Class<M> m) { return null; }
+    void test(List<List<?>> a, List<List<? extends Number>> b, List<List<? super Long>> c,
+              List<? extends List<?>> d, Class<? extends Map<?,?>> type, List<List<String>> ok) {
+        exact(a); exact(b); exact(c); exact(d); exact(ok);
+        lower(a, ""); number(a); number(b); direct(a.get(0));
+        Map<?,?> m = make(type);
+    }
+}"#,
+        )],
+        &[],
+    );
+}

@@ -1767,6 +1767,10 @@ fn infer_from_bounds<'a>(
                 {
                     let mut inferred = vars.clone();
                     if bind_result(&mut &**bound, &projected, &mut inferred, None, None).is_some() {
+                        inferred.retain(|name, t| {
+                            !matches!(t, Type::Wildcard | Type::Extends(_) | Type::Super(_))
+                                || vars.contains_key(name)
+                        });
                         *vars = inferred;
                     }
                 }
