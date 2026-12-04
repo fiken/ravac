@@ -2951,17 +2951,17 @@ impl<'a> Parser<'a> {
     ) -> Result<Class> {
         // Klassen er med i javacs rekkefølge fra og med headeren; `members` avslutter den.
         self.enter_class_order();
-        let mut sites = HierarchySites {
-            strict_context: self.strict_context || (self.release < 17 && flags & STRICTFP != 0),
-            declaration: self.words[self.pos].0,
-            ..Default::default()
-        };
         let mut definition = if self.annotation_declaration() {
             self.pos += 1;
             flags |= ANNOTATION;
             Some(Definition::from_annotations(&annotations)?)
         } else {
             None
+        };
+        let mut sites = HierarchySites {
+            strict_context: self.strict_context || (self.release < 17 && flags & STRICTFP != 0),
+            declaration: self.words[self.pos].0,
+            ..Default::default()
         };
         if flags & STRICTFP != 0 {
             self.strictfp_warning(self.words[self.pos].0);

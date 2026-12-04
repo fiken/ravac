@@ -501,6 +501,13 @@ pub fn compile(
     classes: &Classes<'_>,
     mut diagnostics: Option<&mut Vec<BodyDiagnostic>>,
 ) -> Result<Option<ClassOutput>> {
+    if classes.recover_missing {
+        for parent in class.parent.iter().chain(&class.interfaces) {
+            if classes.find(parent)?.is_none() {
+                return Ok(None);
+            }
+        }
+    }
     hierarchy::check_sealing(class, classes)?;
     let supers = classes.superclasses(&class.name)?;
     if let Some(parent) = supers.first()
@@ -623,6 +630,9 @@ pub fn compile(
             continue;
         }
         for exception in &method.exceptions {
+            if classes.recover_missing && classes.find(exception)?.is_none() {
+                continue;
+            }
             classes.get(exception)?;
             if !classes.is_subtype(exception, "java/lang/Throwable")? {
                 return Err(format!("{exception} is not throwable"));
@@ -775,7 +785,10 @@ pub fn compile(
             next = target;
         }
     }
-    if !classes.stop.allows(crate::phases::Phase::Generate, false) {
+    if !classes
+        .stop
+        .allows(crate::phases::Phase::Generate, classes.recover_missing)
+    {
         return Ok(None);
     }
     let deserialize = serialization::deserialize_method(&mut pool)?;

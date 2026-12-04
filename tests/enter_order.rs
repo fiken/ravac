@@ -176,3 +176,43 @@ fn access_error_in_later_body_preserves_earlier_flow_warning() {
         &["-Xlint:try"],
     );
 }
+
+#[test]
+fn public_top_level_types_use_the_source_filename() {
+    compare_diagnostics(
+        "public-top-level-filenames",
+        &[
+            (
+                "p/Types.java",
+                "package p; public class Types { public enum Nested {} } class Helper {}",
+            ),
+            (
+                "p/Extra.java",
+                "package p; public @ /*comment*/ interface Marker {} public enum Choice {}",
+            ),
+            (
+                "q/Other.java",
+                "package q; public record Pair(int x) {} public interface Task {} public class Wrong {}",
+            ),
+        ],
+        &[],
+    );
+}
+
+#[test]
+fn filename_errors_precede_inheritance_and_body_diagnostics() {
+    for (name, source) in [
+        ("cycle", "public class Other extends Other {}"),
+        ("parent", "public class Other extends Missing {}"),
+        (
+            "annotation",
+            "@Unknown public class Other { int v = \"\"; }",
+        ),
+        (
+            "throws",
+            "public class Other { void f() throws Missing { bad(); } }",
+        ),
+    ] {
+        compare_diagnostics(&format!("filename-{name}"), &[("File.java", source)], &[]);
+    }
+}
