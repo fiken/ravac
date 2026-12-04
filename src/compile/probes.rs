@@ -29,11 +29,14 @@ pub(super) enum ReturnMode {
     All,
     Inference,
     Standalone,
+    Shape,
+    Pertinence,
 }
 
 #[derive(Clone)]
 pub(super) struct LambdaReturns {
     pub mode: ReturnMode,
+    pub deferred: bool,
     pub types: Vec<Type>,
     pub diamonds: Vec<infer::ReturnedDiamond>,
 }

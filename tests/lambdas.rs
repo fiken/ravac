@@ -150,3 +150,41 @@ fn generic_functional_overloads_share_constraints_across_arguments() {
     );
     assert_eq!(output, b"fixed\ngeneric\n2\n1\n");
 }
+
+#[test]
+fn overload_applicability_defers_nested_implicit_lambdas() {
+    compare_diagnostics(
+        "nested-implicit-applicability",
+        &[(
+            "T.java",
+            r#"class T {
+    interface Inner { int get(int value); }
+    interface A { Inner run(int value); }
+    interface B { String run(int value); }
+    static void choose(A a, int n) {}
+    static void choose(B b, int n) {}
+    static void pick(A a, int n) {}
+    static void pick(B b, String s) {}
+    void test() {
+        choose((int a) -> { if (a > 0) return x -> a; else return x -> x; }, 1);
+        choose((int a) -> a > 0 ? x -> a : x -> x, 1);
+        choose((int a) -> (int x) -> x, 1);
+        pick((int a) -> x -> x, 1);
+    }
+    T field;
+    static class Receiver { int read(int i) { return i; } }
+    int read(int i) { return i; }
+    int read(String s) { return s.length(); }
+    interface C { Inner run(Receiver r); }
+    interface D { String run(Receiver r); }
+    void bind(C c) {} void bind(D d) {}
+    void shadow() { bind((Receiver field) -> field::read); }
+    interface E { int run(String s); }
+    interface F { int run(Integer i); }
+    void use(E e) {} void use(F f) {}
+    void block() { use(s -> { try { s.length(); return 1; } finally {} }); }
+}"#,
+        )],
+        &[],
+    );
+}
