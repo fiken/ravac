@@ -270,6 +270,14 @@ fn duplicate_classes_do_not_enter_members() {
         ],
         &[],
     );
+    compare_diagnostics(
+        "duplicate-class-before-qualified-new",
+        &[(
+            "X.java",
+            "class A { class I {} } class D {} class D {} class X { Object f(A a) { return a.new I() {}; } }",
+        )],
+        &[],
+    );
 }
 
 #[test]

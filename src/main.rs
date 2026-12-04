@@ -922,6 +922,11 @@ fn compile_sources(
             }
         }
     }
+    let rejected = if duplicate_names {
+        class_names::duplicates(&units, &origins)
+    } else {
+        Vec::new()
+    };
     // Medlemstypen i q.new I() {} bestemmes av q. Finn den før parseren binder navn i klassekroppen.
     let unresolved: Vec<_> = units
         .iter()
@@ -930,7 +935,7 @@ fn compile_sources(
                 && !qualified_parents.contains_key(&c.name)
         })
         .collect();
-    if !unresolved.is_empty() {
+    if rejected.is_empty() && !unresolved.is_empty() {
         let mut probe = libraries.bind(&units)?;
         probe.qualified_parents = Some(Default::default());
         let mut hosts = std::collections::HashSet::new();
@@ -1018,24 +1023,23 @@ fn compile_sources(
         ));
         return Ok(print_diagnostics(&diagnostics, &[], &[], lint));
     }
-    if let Some((preview, warning_count)) = initial_lint {
-        let rejected = class_names::duplicates(&units, &origins);
-        if !rejected.is_empty() {
-            // Parsefeil er allerede meldt. Enter ser bare den første deklarasjonen av hvert navn.
-            lint.preview = preview;
-            lint.warning_count = warning_count;
-            return compile_sources(
-                inputs,
-                texts,
-                binary,
-                dest,
-                emit_count,
-                draw_diagnostics,
-                lint,
-                qualified_parents,
-                &rejected,
-            );
-        }
+    if let Some((preview, warning_count)) = initial_lint
+        && !rejected.is_empty()
+    {
+        // Parsefeil er allerede meldt. Enter ser bare den første deklarasjonen av hvert navn.
+        lint.preview = preview;
+        lint.warning_count = warning_count;
+        return compile_sources(
+            inputs,
+            texts,
+            binary,
+            dest,
+            emit_count,
+            draw_diagnostics,
+            lint,
+            qualified_parents,
+            &rejected,
+        );
     }
     let mut classes = libraries.bind(&units)?;
     let mut name_errors = vec![];
