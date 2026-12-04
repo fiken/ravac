@@ -284,17 +284,38 @@ impl Pool {
         let descriptor = self.descriptor(descriptor);
         (owner, self.add(Constant::NameType(name, descriptor)))
     }
+    fn member_ref(
+        &mut self,
+        owner: &str,
+        name: &str,
+        desc: &str,
+        kind: fn(u16, u16) -> Constant,
+    ) -> u16 {
+        // Medlemsreferansen kommer før de nye konstantene den viser til.
+        let slot = self.items.len();
+        self.items.push(Constant::Reserved);
+        let (class, ty) = self.member(owner, name, desc);
+        let entry = kind(class, ty);
+        if self.items.len() == slot + 1 {
+            self.items.pop();
+            return self.add(entry);
+        }
+        let index = (slot + 1) as u16;
+        self.items[slot] = entry.clone();
+        self.indices.insert(entry, index);
+        if self.bootstrap_phase {
+            self.bootstrap_entries.insert(index);
+        }
+        index
+    }
     pub fn field(&mut self, owner: &str, name: &str, descriptor: &str) -> u16 {
-        let (class, ty) = self.member(owner, name, descriptor);
-        self.add(Constant::Field(class, ty))
+        self.member_ref(owner, name, descriptor, Constant::Field)
     }
     pub fn method(&mut self, owner: &str, name: &str, descriptor: &str) -> u16 {
-        let (class, ty) = self.member(owner, name, descriptor);
-        self.add(Constant::Method(class, ty))
+        self.member_ref(owner, name, descriptor, Constant::Method)
     }
     pub fn interface_method(&mut self, owner: &str, name: &str, descriptor: &str) -> u16 {
-        let (class, ty) = self.member(owner, name, descriptor);
-        self.add(Constant::InterfaceMethod(class, ty))
+        self.member_ref(owner, name, descriptor, Constant::InterfaceMethod)
     }
     fn method_type(&mut self, descriptor: &str) -> u16 {
         let desc = self.descriptor(descriptor);
@@ -549,6 +570,51 @@ enum StackItem {
     Object(String),
 }
 
+/// Gi utsatt putfield den første medlemsplassen etter lagringsstedet. Andre konstanttyper
+/// beholder indeksene slik at ldc-bredder og bytekodeposisjoner er uendret.
+#[derive(Default)]
+struct MemberOrder(Vec<u16>);
+
+impl MemberOrder {
+    fn for_outer_store(pool: &Pool, first: usize, field: u16) -> Self {
+        let end = usize::from(field);
+        if first + 1 >= end {
+            return Self::default();
+        }
+        let slots = (first..end)
+            .filter(|&i| {
+                matches!(
+                    pool.items[i],
+                    Constant::Field(..) | Constant::Method(..) | Constant::InterfaceMethod(..)
+                )
+            })
+            .map(|i| (i + 1) as u16)
+            .collect();
+        Self(slots)
+    }
+
+    fn apply_to_pool(&self, items: &mut [Constant]) {
+        if self.0.len() < 2 {
+            return;
+        }
+        for pair in self.0.windows(2).rev() {
+            items.swap(usize::from(pair[0]) - 1, usize::from(pair[1]) - 1);
+        }
+        for item in items {
+            if let Constant::Handle(_, index) = item {
+                *index = self.index(*index);
+            }
+        }
+    }
+
+    fn index(&self, old: u16) -> u16 {
+        match self.0.binary_search(&old) {
+            Ok(i) => *self.0.get(i + 1).unwrap_or(&self.0[0]),
+            Err(_) => old,
+        }
+    }
+}
+
 struct Frame {
     locals: Vec<Type>,
     uninitialized: Vec<(usize, usize)>,
@@ -560,6 +626,14 @@ struct Handler {
     end: usize,
     entry: usize,
     exception: String,
+}
+
+#[derive(Clone, Copy)]
+struct OuterStore {
+    start: usize,
+    end: usize,
+    stack: i32,
+    pool_start: usize,
 }
 
 #[derive(Default)]
@@ -580,10 +654,19 @@ pub struct Code {
     handlers: Vec<Handler>,
     /// Konstruktørens `this.this$N = this$N` med stakkdybden den trenger. Fjernes om feltet
     /// ikke skrives. Ellers fylles feltindeksen inn ved serialisering.
-    pub outer_this_store: Option<(usize, usize, i32)>,
+    outer_this_store: Option<OuterStore>,
 }
 
 impl Code {
+    pub fn store_outer_this(&mut self, pool: &Pool, start: usize, previous_stack: i32) {
+        self.indexed(0xb5, 0, -2);
+        self.outer_this_store = Some(OuterStore {
+            start,
+            end: self.position(),
+            stack: std::mem::replace(&mut self.max_stack, previous_stack),
+            pool_start: pool.items.len(),
+        });
+    }
     pub fn append_expression(&mut self, expression: Code) -> Result<()> {
         if !expression.frames.is_empty() || !expression.handlers.is_empty() {
             return Err("unsupported control flow inside call argument".into());
@@ -991,7 +1074,7 @@ impl Code {
         }
         debug_assert_eq!(self.depth, 0);
         let mut out = vec![];
-        let store_stack = self.outer_this_store.map_or(0, |(_, _, stack)| stack);
+        let store_stack = self.outer_this_store.map_or(0, |store| store.stack);
         count(&mut out, self.max_stack.max(store_stack) as usize)?;
         count(&mut out, self.max_locals)?;
         u4(&mut out, self.bytes.len() as u32);
@@ -1400,6 +1483,29 @@ pub fn encode(
     classes: &Classes<'_>,
 ) -> Result<Vec<u8>> {
     let mut body = vec![];
+    let outer = class.outer_instance();
+    let outer_field = classes.emits_outer_this(class)?;
+    let (store_field, member_order) = if let Some(outer) = outer
+        && outer_field
+        && let Some(first) = methods
+            .iter()
+            .flatten()
+            .filter_map(|c| c.outer_this_store)
+            .map(|s| s.pool_start)
+            .min()
+    {
+        let field = pool.field(
+            &class.name,
+            &classes.outer_field(class)?,
+            &format!("L{outer};"),
+        );
+        (
+            Some(field),
+            MemberOrder::for_outer_store(pool, first, field),
+        )
+    } else {
+        (None, MemberOrder::default())
+    };
     let flags = class.classfile_flags();
     let access = if flags & 0x0200 == 0 {
         flags | 0x20
@@ -1427,8 +1533,6 @@ pub fn encode(
     }
     let header_end = pool.items.len();
     let captures: Vec<_> = class.local_captures().map(|c| &c.field).collect();
-    let outer = class.outer_instance();
-    let outer_field = classes.emits_outer_this(class)?;
     count(
         &mut body,
         class.fields.len() + captures.len() + usize::from(outer_field),
@@ -1536,14 +1640,12 @@ pub fn encode(
         let mut head = vec![];
         let mut n = 0u16;
         if let Some(mut code) = code {
-            if let Some((_, end, _)) = code.outer_this_store {
-                let outer = outer.ok_or("outer field store without enclosing instance")?;
-                let field = pool.field(
-                    &class.name,
-                    &classes.outer_field(class)?,
-                    &format!("L{outer};"),
-                );
-                code.bytes[end - 2..end].copy_from_slice(&field.to_be_bytes());
+            if let Some(store) = code.outer_this_store {
+                let field = store_field.ok_or("outer field store without enclosing instance")?;
+                code.bytes[store.end - 2..store.end].copy_from_slice(&field.to_be_bytes());
+            }
+            if member_order.0.len() >= 2 {
+                code.remap_members(&member_order);
             }
             if classes.debug.vars {
                 code.close_method_locals(class, method, classes)?;
@@ -1890,6 +1992,7 @@ pub fn encode(
     if class.source.as_ref().is_some_and(|source| source.preview) {
         result[4..6].copy_from_slice(&u16::MAX.to_be_bytes());
     }
+    member_order.apply_to_pool(&mut pool.items);
     pool.write(&mut result)?;
     result.extend(body);
     Ok(result)

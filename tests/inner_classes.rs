@@ -630,11 +630,14 @@ fn only_retained_enclosing_fields_have_constant_pool_references() {
         class Main {
             int n = 42;
             class Empty { Empty() { this(0); } Empty(int x) {} }
-            class UsesOuter { int read() { return n; } }
+            class UsesOuter {
+                java.util.function.IntSupplier supplier() { return this::read; }
+                int read() { return n; }
+            }
             public static void main(String[] args) {
                 Main m = new Main();
                 m.new Empty();
-                System.out.println(m.new UsesOuter().read());
+                System.out.println(m.new UsesOuter().supplier().getAsInt());
             }
         }"#,
     )
@@ -656,11 +659,14 @@ fn only_retained_enclosing_fields_have_constant_pool_references() {
                         .arg(&out)
                         .arg(format!("demo.Main${class}")),
                 );
-                let has_outer = String::from_utf8(listing.stdout)
-                    .unwrap()
+                let listing = String::from_utf8(listing.stdout).unwrap();
+                let outer = listing
                     .lines()
-                    .any(|line| line.contains("= Fieldref") && line.contains(".this$0:"));
-                assert_eq!(has_outer, retained, "{dir} {release} {class}");
+                    .find(|line| line.contains("= Fieldref") && line.contains(".this$0:"));
+                assert_eq!(outer.is_some(), retained, "{dir} {release} {class}");
+                if class == "UsesOuter" {
+                    assert!(outer.unwrap().trim_start().starts_with("#1 = Fieldref"));
+                }
             }
         }
     }

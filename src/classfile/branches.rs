@@ -357,8 +357,12 @@ impl Code {
         self.frames = frames;
         self.distant_jumps.clear();
         self.initialized_this_at = offsets[self.initialized_this_at];
-        if let Some((start, end, stack)) = self.outer_this_store {
-            self.outer_this_store = live[end - 3].then_some((offsets[start], offsets[end], stack));
+        if let Some(store) = self.outer_this_store {
+            self.outer_this_store = live[store.end - 3].then_some(super::OuterStore {
+                start: offsets[store.start],
+                end: offsets[store.end],
+                ..store
+            });
         }
         self.debug.relocate(&offsets, &ranges);
         self.helper_uses.retain_mut(|(pc, _)| {
@@ -496,6 +500,18 @@ fn instruction_length(bytes: &[u8], pc: usize) -> usize {
 }
 
 impl Code {
+    pub(super) fn remap_members(&mut self, order: &super::MemberOrder) {
+        let mut pc = 0;
+        while pc < self.bytes.len() {
+            if matches!(self.bytes[pc], 0xb2..=0xb9) {
+                let bytes = &mut self.bytes[pc + 1..pc + 3];
+                let old = u16::from_be_bytes([bytes[0], bytes[1]]);
+                bytes.copy_from_slice(&order.index(old).to_be_bytes());
+            }
+            pc += instruction_length(&self.bytes, pc);
+        }
+    }
+
     /// Fjerner rettlinjet kode i `start..end` og flytter hopp, switcher, tabeller og rammer.
     /// Fjerner lagringen av `this$N` i konstruktøren. Med nullsjekk står den igjen som
     /// `aload_1; dup; requireNonNull; pop; pop`, som hos javac.
@@ -504,7 +520,10 @@ impl Code {
             return Ok(());
         }
         self.compact()?;
-        let Some((start, end, stack)) = self.outer_this_store.take() else {
+        let Some(super::OuterStore {
+            start, end, stack, ..
+        }) = self.outer_this_store.take()
+        else {
             return Ok(());
         };
         if null_check {
