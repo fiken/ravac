@@ -237,15 +237,12 @@ impl<'a> Context<'a, '_> {
         &mut self,
         sam: &Method,
         interface: String,
-        implementation: (u8, u16),
+        implementation: (u8, crate::classfile::LambdaMember),
         captured: &[Type],
         factory: u16,
         object_method: bool,
     ) -> Result<()> {
-        let (class, name, descriptor) = self
-            .pool
-            .member_parts(implementation.1)
-            .ok_or("missing lambda implementation")?;
+        let (class, name, descriptor) = implementation.1.parts();
         let implementation = if object_method {
             (5, "java/lang/Object".into(), name, descriptor)
         } else {

@@ -1,3 +1,5 @@
+mod bootstrap;
+pub(crate) use bootstrap::LambdaMember;
 mod branches;
 pub(crate) use branches::SwitchEdge;
 mod bridge;
@@ -77,7 +79,7 @@ enum Constant {
 
 /// `LambdaMetafactory.altMetafactory`: serialiserbar, markørgrensesnitt og broer med annen
 /// erasure enn den funksjonelle metoden.
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq, Eq, Hash)]
 pub struct AlternateFactory {
     pub serializable: bool,
     pub markers: Vec<String>,
@@ -106,11 +108,11 @@ pub struct Pool {
     synthetic_methods: Vec<(crate::syntax::Method, Option<Code>)>,
     access_methods: Vec<(crate::syntax::Method, Option<Code>)>,
     lambda_methods: Vec<(crate::syntax::Method, Option<Code>)>,
-    synthetic_bodies: HashMap<(usize, String), u16>,
+    synthetic_bodies: HashMap<(usize, String), LambdaMember>,
     pub long_string_reported: bool,
     serial_lambda_counts: HashMap<String, usize>,
     pub deserialize_cases: Vec<DeserializeCase>,
-    bootstraps: indexmap::IndexSet<(u16, Vec<u16>)>,
+    bootstraps: indexmap::IndexSet<bootstrap::Bootstrap>,
     indices: HashMap<Constant, u16>,
     /// Utf8-oppføringer brukt som deskriptor eller signatur.
     descriptors: HashSet<u16>,
@@ -146,31 +148,17 @@ impl Pool {
         *count += 1;
         format!("{prefix}{count}")
     }
-    /// Eier, navn og deskriptor for en metodereferanse i poolen.
-    pub fn member_parts(&self, index: u16) -> Option<(String, String, String)> {
-        let item = |i: u16| self.items.get(usize::from(i).checked_sub(1)?);
-        let utf = |i: u16| match item(i)? {
-            Constant::Utf8(s) => Some(s.clone()),
-            _ => None,
-        };
-        let (Constant::Method(class, nt) | Constant::InterfaceMethod(class, nt)) = item(index)?
-        else {
-            return None;
-        };
-        let Constant::Class(class) = item(*class)? else {
-            return None;
-        };
-        let Constant::NameType(name, descriptor) = item(*nt)? else {
-            return None;
-        };
-        Some((utf(*class)?, utf(*name)?, utf(*descriptor)?))
-    }
-    pub fn synthetic_body(&mut self, key: usize, descriptor: &str) -> Option<u16> {
+    pub fn synthetic_body(&self, key: usize, descriptor: &str) -> Option<LambdaMember> {
         self.synthetic_bodies
             .get(&(key, descriptor.to_owned()))
-            .copied()
+            .cloned()
     }
-    pub fn remember_synthetic_body(&mut self, key: usize, descriptor: String, member: u16) {
+    pub fn remember_synthetic_body(
+        &mut self,
+        key: usize,
+        descriptor: String,
+        member: LambdaMember,
+    ) {
         self.synthetic_bodies.insert((key, descriptor), member);
     }
     fn pool_overflow(&self) -> bool {
@@ -331,46 +319,6 @@ impl Pool {
         let desc = self.descriptor(descriptor);
         self.add(Constant::MethodType(desc))
     }
-    pub fn lambda_factory(
-        &mut self,
-        name: &str,
-        factory: &str,
-        sam: &str,
-        implementation: (u8, u16),
-        instantiated: &str,
-        alternate: Option<&AlternateFactory>,
-    ) -> Result<u16> {
-        self.bootstrap_phase = true;
-        let meta = match alternate {
-            None => self.method("java/lang/invoke/LambdaMetafactory", "metafactory", "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodHandle;Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/CallSite;"),
-            Some(_) => self.method("java/lang/invoke/LambdaMetafactory", "altMetafactory", "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;[Ljava/lang/Object;)Ljava/lang/invoke/CallSite;"),
-        };
-        let handle = self.add(Constant::Handle(6, meta));
-        let mut args = vec![
-            self.method_type(sam),
-            self.add(Constant::Handle(implementation.0, implementation.1)),
-            self.method_type(instantiated),
-        ];
-        if let Some(alternate) = alternate {
-            // javacs bromengde inneholder alltid selve metoden, så FLAG_BRIDGES er alltid satt.
-            let flags = i32::from(alternate.serializable)
-                | if alternate.markers.is_empty() { 0 } else { 2 }
-                | 4;
-            args.push(self.int(flags));
-            if !alternate.markers.is_empty() {
-                args.push(self.int(alternate.markers.len() as i32));
-                for marker in &alternate.markers {
-                    args.push(self.class(marker));
-                }
-            }
-            args.push(self.int(alternate.bridges.len() as i32));
-            for bridge in &alternate.bridges {
-                args.push(self.method_type(bridge));
-            }
-        }
-        self.bootstrap_phase = false;
-        self.dynamic(name, factory, (handle, args), Constant::InvokeDynamic)
-    }
     pub fn string_concat(
         &mut self,
         descriptor: &str,
@@ -484,10 +432,10 @@ impl Pool {
         &mut self,
         name: &str,
         descriptor: &str,
-        bootstrap: (u16, Vec<u16>),
+        bootstrap: impl Into<bootstrap::Bootstrap>,
         kind: fn(u16, u16) -> Constant,
     ) -> Result<u16> {
-        let (index, _) = self.bootstraps.insert_full(bootstrap);
+        let (index, _) = self.bootstraps.insert_full(bootstrap.into());
         let name = self.utf(name);
         let desc = self.descriptor(descriptor);
         let ty = self.add(Constant::NameType(name, desc));
@@ -1102,10 +1050,15 @@ impl Code {
             count(&mut out, h.entry)?;
             u2(&mut out, pool.class(&h.exception));
         }
-        let (n, type_annotations) =
-            annotations::code_type_attributes(self.type_annotations, pool, code_constants)?;
-        count(&mut out, debug.0 + n + usize::from(!self.frames.is_empty()))?;
-        out.extend(type_annotations);
+        let type_count = self
+            .type_annotations
+            .iter()
+            .filter(|types| !types.is_empty())
+            .count();
+        count(
+            &mut out,
+            debug.0 + type_count + usize::from(!self.frames.is_empty()),
+        )?;
         out.extend(debug.1);
         if !self.frames.is_empty() {
             let mut table = vec![];
@@ -1179,6 +1132,12 @@ impl Code {
             }
             attribute(&mut out, pool.utf("StackMapTable"), table)?;
         }
+        annotations::write_code_type_attributes(
+            &mut out,
+            self.type_annotations,
+            pool,
+            code_constants,
+        )?;
         Ok(out)
     }
 }
@@ -1962,20 +1921,8 @@ pub fn encode(
             n += 1;
         }
     }
-    let mut bootstrap_methods = vec![];
-    if !pool.bootstraps.is_empty() {
-        let mut table = vec![];
-        count(&mut table, pool.bootstraps.len())?;
-        for (method, args) in &pool.bootstraps {
-            u2(&mut table, *method);
-            count(&mut table, args.len())?;
-            for value in args {
-                u2(&mut table, *value);
-            }
-        }
-        attribute(&mut bootstrap_methods, pool.utf("BootstrapMethods"), table)?;
-        n += 1;
-    }
+    let bootstrap_methods = pool.write_bootstraps()?;
+    n += u16::from(!bootstrap_methods.is_empty());
     let mut inner_classes = vec![];
     let helper = if maps.is_empty() {
         None
