@@ -177,6 +177,9 @@ impl<'a> Context<'a, '_> {
             self.warn_static_by_expression(owner, "variable", offset);
         }
         if self.pool.emitting {
+            if let Some(scope) = self.serial_access {
+                scope.field(self.classes, owner, field, offset);
+            }
             crate::lint::deprecation::field(self.classes, self.class, owner, field, offset);
         }
         self.check_enum_reference(owner, field, offset)?;

@@ -497,6 +497,17 @@ impl<'a> Context<'a, '_> {
                 handlers.extend(init.exceptions.iter().cloned());
             }
             let _ = anon.enclosing_handlers.set(handlers);
+            let scope = if self.serial_access.is_some() {
+                self.serial_access
+            } else {
+                crate::lint::serial::AccessScope::for_class(class, self.classes)?
+            };
+            if let Some(scope) = scope {
+                self.classes
+                    .serial_scopes
+                    .borrow_mut()
+                    .insert(class.name.clone(), scope);
+            }
             let bytes = compile(class, self.classes, self.diagnostics.as_deref_mut())?;
             if let Some((_, remaining)) = anon.unassigned_fields.get() {
                 let remaining = remaining.borrow();

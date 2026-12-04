@@ -640,6 +640,7 @@ pub fn compile(
         return Ok(None);
     }
     let mut bridges = HashSet::new();
+    let serial_access = crate::lint::serial::AccessScope::for_class(class, classes)?;
     let mut pool = Pool::emitting();
     let mut methods = vec![];
     let mut delegates = HashMap::new();
@@ -765,6 +766,7 @@ pub fn compile(
         }
         let mut uncaught = vec![];
         let mut context = Context::new(class, classes, method, &mut pool);
+        context.serial_access = serial_access;
         context.uncaught = Some(&mut uncaught);
         context.diagnostics = diagnostics.as_deref_mut();
         methods.push(
@@ -801,6 +803,7 @@ pub fn compile(
             .constructor
             .get_or_init(|| anonymous.make_constructor(flags));
         let mut context = Context::new(class, classes, ctor, &mut pool);
+        context.serial_access = serial_access;
         context.diagnostics = diagnostics.as_deref_mut();
         methods[index] = context.compile_method(&mut delegates)?;
         if let Some(errors) = diagnostics.as_deref_mut() {
@@ -1176,6 +1179,7 @@ struct Context<'a, 'p> {
     next_loop: usize,
     final_write_sites: Vec<FinalWriteSite>,
     finals: FinalAssignments,
+    serial_access: Option<crate::lint::serial::AccessScope>,
     capture_context: CaptureKind,
     lambda_inputs: HashMap<String, CaptureSites>,
     /// Skrivesteder blant `lambda_inputs`.
@@ -1256,6 +1260,7 @@ impl<'a, 'p> Context<'a, 'p> {
             next_loop: 0,
             final_write_sites: vec![],
             finals: FinalAssignments::default(),
+            serial_access: None,
             capture_context: CaptureKind::InnerClass,
             lambda_inputs: HashMap::new(),
             lambda_input_writes: HashSet::new(),
@@ -3681,6 +3686,15 @@ impl<'a, 'p> Context<'a, 'p> {
             self.warn_static_by_expression(method.owner, "method", site.map(|s| s.selector));
         }
         if self.pool.emitting {
+            if let Some(scope) = self.serial_access {
+                scope.method(
+                    self.classes,
+                    method.owner,
+                    method,
+                    site.map(|s| s.selector),
+                    self.diagnostics.is_some(),
+                );
+            }
             crate::lint::deprecation::method(
                 self.classes,
                 self.class,

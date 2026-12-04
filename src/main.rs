@@ -242,6 +242,11 @@ fn run() -> Result<ExitCode> {
             .is_some_and(|s| s.split('=').next() == Some("-XDuseBeforeDeclarationWarning"))
         {
             lint.warn_forward_reference = true;
+        } else if arg
+            .to_str()
+            .is_some_and(|s| s.split('=').next() == Some("-XDwarnOnAccessToMembers"))
+        {
+            lint.warn_serial_access = true;
         } else if arg == "--enable-preview" {
             versions.preview = true;
         } else if let Some(mode) = arg.to_str().and_then(|s| s.strip_prefix("-Xpkginfo:")) {
@@ -799,6 +804,8 @@ fn compile_sources(
     libraries.rawtypes = lint.enabled(lint::Category::Rawtypes, false);
     libraries.overrides = lint.enabled(lint::Category::Overrides, false);
     libraries.lint_try = lint.enabled(lint::Category::Try, false);
+    libraries.warn_serial_access = lint.warn_serial_access;
+    libraries.lint_serial = lint.enabled(lint::Category::Serial, false);
     libraries.lint_cast = lint.enabled(lint::Category::Cast, false);
     libraries.analyzers = lint.analyzers;
     // Som javacs `compactMethodDiags`: standard uten rå diagnoser.

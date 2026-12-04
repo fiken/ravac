@@ -1060,6 +1060,15 @@ impl BodyError {
 }
 
 pub fn method_symbol(classes: &Classes<'_>, method: &crate::syntax::Method, name: &str) -> String {
+    display_method_symbol(classes, method, name, true)
+}
+
+pub fn display_method_symbol(
+    classes: &Classes<'_>,
+    method: &crate::syntax::Method,
+    name: &str,
+    qualified: bool,
+) -> String {
     let (prefix, params) = method
         .binary_signature
         .as_deref()
@@ -1070,7 +1079,7 @@ pub fn method_symbol(classes: &Classes<'_>, method: &crate::syntax::Method, name
                 method.params.iter().map(|(_, t)| t.clone()).collect(),
             )
         });
-    format_method_symbol(classes, method, name, &prefix, &params)
+    format_method_symbol(classes, method, name, &prefix, &params, qualified)
 }
 
 /// Klassens typeparametre foran konstruktørens egne, som i konstruktøren javac
@@ -1110,7 +1119,7 @@ pub fn diamond_constructor_symbol(
         (true, false) => format!("<{own}>"),
         (false, false) => format!("<{class_formals},{own}>"),
     };
-    format_method_symbol(classes, method, name, &prefix, &params)
+    format_method_symbol(classes, method, name, &prefix, &params, true)
 }
 
 pub fn instantiated_method_symbol(
@@ -1125,7 +1134,7 @@ pub fn instantiated_method_symbol(
         .and_then(crate::signature::warning_parameters)
         .map(|(prefix, _)| prefix)
         .unwrap_or_default();
-    format_method_symbol(classes, method, name, &prefix, params)
+    format_method_symbol(classes, method, name, &prefix, params, true)
 }
 
 fn format_method_symbol(
@@ -1134,8 +1143,11 @@ fn format_method_symbol(
     name: &str,
     prefix: &str,
     params: &[Type],
+    qualified: bool,
 ) -> String {
-    let mut params = print_types(classes, params);
+    let mut params = TypePrinter::new(classes)
+        .qualified(qualified)
+        .print_types(params);
     if method.flags & crate::syntax::VARARGS != 0 && params.ends_with("[]") {
         params.truncate(params.len() - 2);
         params.push_str("...");
