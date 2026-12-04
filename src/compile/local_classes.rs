@@ -419,7 +419,7 @@ impl FreeNames<'_, '_> {
                 self.expr(a)?;
                 self.expr(b)?;
             }
-            Expr::Assign(a, b) => {
+            Expr::Assign(a, b, _) => {
                 self.expr(a)?;
                 self.expr(&b.expr)?;
             }

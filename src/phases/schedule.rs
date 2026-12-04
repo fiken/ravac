@@ -56,6 +56,7 @@ struct Unit<'a> {
     signatures: Vec<usize>,
     attr: Vec<Message>,
     flow: Vec<Message>,
+    erasure: Vec<Message>,
     phase: Phase,
     lowered: Vec<(&'a Class, Vec<u8>)>,
 }
@@ -102,6 +103,7 @@ impl<'a> Schedule<'a> {
                 signatures: Vec::new(),
                 attr: Vec::new(),
                 flow: Vec::new(),
+                erasure: Vec::new(),
                 phase: Phase::Init,
                 lowered: Vec::new(),
             });
@@ -158,7 +160,7 @@ impl<'a> Schedule<'a> {
         &mut self,
         messages: Vec<Located>,
         sources: &[SourceWarnings],
-        flow: bool,
+        phase: Phase,
         error: bool,
     ) {
         for (file, pos, text) in messages {
@@ -171,10 +173,11 @@ impl<'a> Schedule<'a> {
             let message = Message { text, error, pos };
             if let Some(i) = owner {
                 let unit = &mut self.units[i];
-                if flow {
-                    unit.flow.push(message);
-                } else {
-                    unit.attr.push(message);
+                match phase {
+                    Phase::Attr => unit.attr.push(message),
+                    Phase::Flow => unit.flow.push(message),
+                    Phase::TransTypes => unit.erasure.push(message),
+                    _ => unreachable!(),
                 }
             } else {
                 self.report(message);
@@ -265,6 +268,10 @@ impl<'a> Schedule<'a> {
         if self.policy.verbose {
             eprintln!("[desugar {}]", unit.top.name.replace('/', "."));
         }
+        for message in std::mem::take(&mut unit.erasure) {
+            self.report(message);
+        }
+        let unit = &mut self.units[i];
         if !self.stop.allows(Phase::Lower, self.errors != 0) {
             return Ok(());
         }

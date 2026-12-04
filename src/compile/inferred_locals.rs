@@ -40,6 +40,7 @@ impl Context<'_, '_> {
                 let ty = self.invocation_expr(expr, CallContext::Standalone);
                 self.inferring = outer;
                 let ty = ty?;
+                self.coerce_erased_read(expr, &ty)?;
                 // En verdi som alt har gitt feil, har javacs feiltype og gir ingen ny feil.
                 let erroneous = ty == Type::Null && self.failed_value_site != failed;
                 let reason = match ty {

@@ -103,7 +103,7 @@ fn visit(expr: &mut Expr, f: &mut dyn FnMut(&mut Expr)) {
             visit(a, f);
             visit(b, f);
         }
-        Expr::Assign(a, b) => {
+        Expr::Assign(a, b, _) => {
             visit(a, f);
             visit(&mut b.expr, f);
         }
