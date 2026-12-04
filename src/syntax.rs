@@ -1719,10 +1719,21 @@ impl<'a> Source<'a> {
                     continue;
                 }
                 len
-            } else if byte.is_ascii_digit()
-                || byte == b'.' && tail.as_bytes().get(1).is_some_and(u8::is_ascii_digit)
-            {
-                numbers::length(tail)
+            } else if numbers::is_literal(tail) {
+                let len = numbers::length(tail);
+                let token = &tail[..len];
+                if !token.is_ascii() {
+                    for (offset, ch) in token.char_indices() {
+                        if !ch.is_ascii() {
+                            self.lexical_errors.push((
+                                i + offset,
+                                i + offset,
+                                LexicalError::NonasciiDigit,
+                            ));
+                        }
+                    }
+                }
+                len
             } else if identifiers::start(tail.chars().next().unwrap()) {
                 let (len, word) = identifiers::scan(tail, names);
                 if len != word.len() {
@@ -1913,6 +1924,17 @@ impl<'a> Source<'a> {
         Ok(source)
     }
 
+    pub fn diagnostic_anchor(&self, offset: usize, issue: &DeclarationError) -> usize {
+        if !self.lexical_errors.is_empty()
+            && let DeclarationError::Number(error) = issue
+            && !matches!(error, crate::diagnostics::NumberError::Underscore)
+        {
+            // javac melder feil i hele tallet etter at det har lest sifrene.
+            return offset + numbers::length(&self.text[offset..]) - 1;
+        }
+        offset
+    }
+
     fn scan_declarations(&self, start_item: impl FnMut(usize)) -> Vec<Declaration> {
         Self::scan_types(&self.words, self.release, None, start_item)
     }
@@ -2101,7 +2123,11 @@ impl<'a> Source<'a> {
         let source = self.text;
         let mut parser = self.parser(lookup, index_local);
         parser.locate_bounds = locate_bounds;
-        if !self.lexical_errors.is_empty() {
+        if self
+            .lexical_errors
+            .iter()
+            .any(|(_, _, e)| !matches!(e, LexicalError::NonasciiDigit))
+        {
             // javacs `errPos` starter ved den leksikalske feilen, og feiltokenet javac parser
             // videre fra finnes ikke her. Egne syntaksfeil etter den meldes derfor ikke.
             parser.syntax_error_end = Some(usize::MAX);

@@ -686,7 +686,8 @@ fn compile_sources(
                     if issue.semantic() {
                         checked.push(diagnostics.len());
                     }
-                    diagnostics.push(located(i, offset, issue.message(draw_diagnostics)))
+                    let (_, _, message) = located(i, offset, issue.message(draw_diagnostics));
+                    diagnostics.push((i, source.diagnostic_anchor(offset, &issue), message));
                 },
             )
             .and_then(|mut group| {

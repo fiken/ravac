@@ -38,6 +38,7 @@ impl DiagnosticLimit {
 
 pub enum LexicalError {
     IllegalChar(String),
+    NonasciiDigit,
     IllegalEscape,
     EmptyChar,
     UnclosedChar,
@@ -57,6 +58,7 @@ impl LexicalError {
                     format!("illegal character: '{ch}'")
                 };
             }
+            Self::NonasciiDigit => ("illegal.nonascii.digit", "illegal non-ASCII digit"),
             Self::IllegalEscape => ("illegal.esc.char", "illegal escape character"),
             Self::EmptyChar => ("empty.char.lit", "empty character literal"),
             Self::UnclosedChar => ("unclosed.char.lit", "unclosed character literal"),

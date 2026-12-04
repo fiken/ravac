@@ -2,8 +2,41 @@ use super::Expr;
 use crate::diagnostics::NumberError;
 use std::borrow::Cow;
 
+// Kodepunkter der JDK 21 Character.digit(cp, 10) == 0, utenom ASCII.
+const ZEROS: &[u32] = &[
+    0x660, 0x6f0, 0x7c0, 0x966, 0x9e6, 0xa66, 0xae6, 0xb66, 0xbe6, 0xc66, 0xce6, 0xd66, 0xde6,
+    0xe50, 0xed0, 0xf20, 0x1040, 0x1090, 0x17e0, 0x1810, 0x1946, 0x19d0, 0x1a80, 0x1a90, 0x1b50,
+    0x1bb0, 0x1c40, 0x1c50, 0xa620, 0xa8d0, 0xa900, 0xa9d0, 0xa9f0, 0xaa50, 0xabf0, 0xff10,
+    0x104a0, 0x10d30, 0x11066, 0x110f0, 0x11136, 0x111d0, 0x112f0, 0x11450, 0x114d0, 0x11650,
+    0x116c0, 0x11730, 0x118e0, 0x11950, 0x11c50, 0x11d50, 0x11da0, 0x11f50, 0x16a60, 0x16ac0,
+    0x16b50, 0x1d7ce, 0x1d7d8, 0x1d7e2, 0x1d7ec, 0x1d7f6, 0x1e140, 0x1e2f0, 0x1e4f0, 0x1e950,
+    0x1fbf0,
+];
+
+fn nonascii_digit(ch: char) -> Option<u32> {
+    match ch {
+        'Ａ'..='Ｆ' => Some(10 + ch as u32 - 'Ａ' as u32),
+        'ａ'..='ｆ' => Some(10 + ch as u32 - 'ａ' as u32),
+        _ => {
+            let cp = ch as u32;
+            let index = ZEROS.partition_point(|&zero| zero <= cp).checked_sub(1)?;
+            let value = cp - ZEROS[index];
+            (value < 10).then_some(value)
+        }
+    }
+}
+
+fn digit_width(text: &str, radix: u32) -> Option<usize> {
+    let &first = text.as_bytes().first()?;
+    if first.is_ascii() {
+        return (first as char).is_digit(radix).then_some(1);
+    }
+    let ch = text.chars().next()?;
+    (nonascii_digit(ch)? < radix).then_some(ch.len_utf8())
+}
+
 pub(super) fn is_literal(text: &str) -> bool {
-    matches!(text.as_bytes(), [b'0'..=b'9', ..] | [b'.', b'0'..=b'9', ..])
+    digit_width(text.strip_prefix('.').unwrap_or(text), 10).is_some()
 }
 
 pub(super) fn length(s: &str) -> usize {
@@ -11,19 +44,25 @@ pub(super) fn length(s: &str) -> usize {
     let hex = matches!(b, [b'0', b'x' | b'X', ..]);
     let binary = matches!(b, [b'0', b'b' | b'B', ..]);
     let digits = |start: usize, radix: u32| {
-        start
-            + b[start..]
-                .iter()
-                .take_while(|&&c| c == b'_' || (c as char).is_digit(radix))
-                .count()
+        let mut i = start;
+        while i < b.len() {
+            if b[i] == b'_' {
+                i += 1;
+            } else if let Some(width) = digit_width(&s[i..], radix) {
+                i += width;
+            } else {
+                break;
+            }
+        }
+        i
     };
     if binary {
         let mut first = 2;
         while b.get(first) == Some(&b'_') {
             first += 1;
         }
-        let end = if b.get(first).is_some_and(u8::is_ascii_digit) {
-            digits(first + 1, 2)
+        let end = if let Some(width) = digit_width(&s[first..], 10) {
+            digits(first + width, 2)
         } else {
             first
         };
@@ -37,7 +76,7 @@ pub(super) fn length(s: &str) -> usize {
     }
     let marker = if hex { b'p' } else { b'e' };
     let exponent = b.get(i).is_some_and(|c| c.to_ascii_lowercase() == marker)
-        && (!hex || b[2..i].iter().any(u8::is_ascii_hexdigit));
+        && (!hex || b[2..i].iter().any(|&c| !matches!(c, b'_' | b'.')));
     if exponent {
         i += 1;
         while b.get(i) == Some(&b'_') {
@@ -60,11 +99,14 @@ pub(super) fn length(s: &str) -> usize {
 }
 
 pub(super) fn decimal_integer(text: &str) -> bool {
-    matches!(text.as_bytes().first(), Some(b'1'..=b'9'))
-        && text
-            .trim_end_matches(['l', 'L'])
-            .bytes()
-            .all(|b| b.is_ascii_digit() || b == b'_')
+    let digits = text.trim_end_matches(['l', 'L']);
+    !digits.starts_with('0')
+        && digit_width(digits, 10).is_some()
+        && digits.chars().all(|ch| {
+            ch == '_'
+                || ch.is_ascii_digit()
+                || !ch.is_ascii() && nonascii_digit(ch).is_some_and(|n| n < 10)
+        })
 }
 
 pub(super) fn literal(
@@ -72,6 +114,31 @@ pub(super) fn literal(
     negative: bool,
     mut report: impl FnMut(usize, NumberError),
 ) -> Expr {
+    let raw = text;
+    let normalized;
+    let text = if raw.is_ascii() {
+        raw
+    } else {
+        normalized = raw
+            .chars()
+            .map(|ch| {
+                if ch.is_ascii() {
+                    ch
+                } else {
+                    char::from_digit(nonascii_digit(ch).unwrap(), 16).unwrap()
+                }
+            })
+            .collect::<String>();
+        &normalized
+    };
+    let mut report = |offset: usize, error| {
+        let byte = if text.len() == raw.len() || offset == 0 {
+            offset
+        } else {
+            raw.char_indices().nth(offset).map_or(raw.len(), |(i, _)| i)
+        };
+        report(byte, error)
+    };
     let hex = matches!(text.as_bytes(), [b'0', b'x' | b'X', ..]);
     let binary = matches!(text.as_bytes(), [b'0', b'b' | b'B', ..]);
     let prefix = if hex || binary { 2 } else { 0 };

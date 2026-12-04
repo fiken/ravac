@@ -3799,6 +3799,11 @@ fn numeric_literal_errors_match_javac() {
         double decimal = 1e9999;
         float tiny = 1e-9999f;
         double emptyHex = 0x.;
+        int negativeLimit = -214748364８;
+        double fraction = .\ud835\udfff;
+        double both = 1_３_e_５;
+        int binary = 0b_２;
+        double hex = 0xＦ.Ａp３;
     }"#,
     )
     .unwrap();
