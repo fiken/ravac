@@ -103,6 +103,7 @@ tools/javac/8167000/T8167000.java
 tools/javac/8169345/T8169345a.java
 tools/javac/8169345/T8169345b.java
 tools/javac/8169345/T8169345c.java
+tools/javac/8230827/T8230827.java
 tools/javac/8236697/T8236697.java
 tools/javac/8245153/T8245153.java
 tools/javac/8264258/MisleadingNonExistentPathError.java
@@ -265,6 +266,7 @@ tools/javac/Diagnostics/compressed/T8020286.java
 tools/javac/Digits.java
 tools/javac/DivByZero.java
 tools/javac/DuplicateClass.java
+tools/javac/DuplicateClass2.java
 tools/javac/DuplicateImport.java
 tools/javac/EarlyAssert.java
 tools/javac/EmptyArray.java
@@ -367,6 +369,7 @@ tools/javac/NonAmbiguousField/Test.java
 tools/javac/NonStaticFieldExpr1.java
 tools/javac/NonStaticFieldExpr2.java
 tools/javac/NonStaticFieldExpr3.java
+tools/javac/NonStaticFieldExpr4c.java
 tools/javac/NonStaticFinalVar.java
 tools/javac/Null2DArray.java
 tools/javac/NullQualifiedNew.java
@@ -1645,6 +1648,7 @@ tools/javac/generics/6476118/T6476118d.java
 tools/javac/generics/6487370/T6487370.java
 tools/javac/generics/6531075/T6531075.java
 tools/javac/generics/6531090/T6531090a.java
+tools/javac/generics/6531090/T6531090b.java
 tools/javac/generics/6677785/T6677785.java
 tools/javac/generics/6723444/T6723444.java
 tools/javac/generics/6729401/T6729401.java
@@ -1804,6 +1808,7 @@ tools/javac/generics/diamond/neg/Neg17.java
 tools/javac/generics/diamond/neg/Neg18.java
 tools/javac/generics/diamond/neg/Neg19.java
 tools/javac/generics/diamond/neg/Neg20.java
+tools/javac/generics/diamond/neg/Neg23.java
 tools/javac/generics/diamond/neg/T8078473.java
 tools/javac/generics/diamond/neg/T8078473_2.java
 tools/javac/generics/diamond/pos/NestedDiamondAllocationTest.java
@@ -1938,6 +1943,7 @@ tools/javac/generics/inference/T7015715.java
 tools/javac/generics/inference/T8028503/PrimitiveTypeInBoundForMethodRefTest.java
 tools/javac/generics/inference/T8044546/CrashImplicitLambdaTest.java
 tools/javac/generics/inference/T8044546/NestedInvocationsTest.java
+tools/javac/generics/neg/OrderedIntersections.java
 tools/javac/generics/odersky/BadTest2.java
 tools/javac/generics/odersky/BadTest4.java
 tools/javac/generics/odersky/Test.java
@@ -2125,6 +2131,7 @@ tools/javac/lambda/8023549/T8023549.java
 tools/javac/lambda/8023558/T8023558a.java
 tools/javac/lambda/8023558/T8023558b.java
 tools/javac/lambda/8023558/T8023558c.java
+tools/javac/lambda/8024497/CrashUsingReturningThisRefLambdaFromDefaultMetTest.java
 tools/javac/lambda/8043179/LambdaMutateFinalVar.java
 tools/javac/lambda/8051958/T8051958.java
 tools/javac/lambda/8063054/T8063054a.java
@@ -2368,6 +2375,7 @@ tools/javac/lambda/SE5AnnotationsOnLambdaParameters.java
 tools/javac/lambda/SerializableObjectMethods.java
 tools/javac/lambda/SerializedLambdaInInit.java
 tools/javac/lambda/SingleLocalTest.java
+tools/javac/lambda/T8024947/PotentiallyAmbiguousWarningTest.java
 tools/javac/lambda/T8025290/ExplicitVSImplicitLambdaTest.java
 tools/javac/lambda/T8025816/CrashMethodReferenceWithSiteTypeVarTest.java
 tools/javac/lambda/T8031967.java
@@ -2630,6 +2638,7 @@ tools/javac/limits/TopLevelClassConstructorArgs.java
 tools/javac/limits/TopLevelClassMethodArgs.java
 tools/javac/limits/TopLevelClassStaticMethodArgs.java
 tools/javac/linenumbers/ConditionalLineNumberTest.java
+tools/javac/linenumbers/FinallyLineNumberTest.java
 tools/javac/linenumbers/NestedLineNumberTest.java
 tools/javac/linenumbers/NullCheckLineNumberTest.java
 tools/javac/links/LinksTest.java
@@ -2709,9 +2718,11 @@ tools/javac/modules/GraphsTest.java
 tools/javac/modules/HelloWorldTest.java
 tools/javac/modules/IncubatingTest.java
 tools/javac/modules/InheritRuntimeEnvironmentTest.java
+tools/javac/modules/InvalidModuleDirective/module-info.java
 tools/javac/modules/JavaBaseTest.java
 tools/javac/modules/LimitModulesTest.java
 tools/javac/modules/MOptionTest.java
+tools/javac/modules/MissingJarInModulePathTest.java
 tools/javac/modules/MissingModuleTest.java
 tools/javac/modules/ModifiedUTFTest.java
 tools/javac/modules/ModuleFinderTest.java
@@ -2749,6 +2760,7 @@ tools/javac/modules/SubpackageTest.java
 tools/javac/modules/T8158224/T8158224.java
 tools/javac/modules/T8160454/NPEGetDirectivesTest.java
 tools/javac/modules/T8161501/UnnamedModuleUnnamedPackageTest.java
+tools/javac/modules/T8168854/module-info.java
 tools/javac/modules/UnexpectedTokenInModuleInfoTest.java
 tools/javac/modules/UpgradeModulePathTest.java
 tools/javac/modules/UsesTest.java
@@ -2849,6 +2861,7 @@ tools/javac/patterns/Domination.java
 tools/javac/patterns/DuplicateBindingTest.java
 tools/javac/patterns/EmptyRecordClass.java
 tools/javac/patterns/EnsureTypesOrderTest.java
+tools/javac/patterns/EnumTypeChanges.java
 tools/javac/patterns/EnumTypeChangesNonPreview.java
 tools/javac/patterns/ExamplesFromProposal.java
 tools/javac/patterns/Exhaustiveness.java
@@ -3248,6 +3261,7 @@ tools/javac/switchexpr/DefiniteAssignment1.java
 tools/javac/switchexpr/DefiniteAssignment2.java
 tools/javac/switchexpr/EmptySwitch.java
 tools/javac/switchexpr/ExhaustiveEnumSwitch.java
+tools/javac/switchexpr/ExpressionSwitch.java
 tools/javac/switchexpr/ExpressionSwitchBreaks1.java
 tools/javac/switchexpr/ExpressionSwitchBreaks2.java
 tools/javac/switchexpr/ExpressionSwitchBugs.java
