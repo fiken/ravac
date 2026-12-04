@@ -116,3 +116,47 @@ public class Main {
 }"#,
     );
 }
+
+#[test]
+fn anonymous_initializers_throw_into_the_creating_context() {
+    compare_diagnostics(
+        "anonymous-initializer-exceptions",
+        &[(
+            "C.java",
+            r#"import java.io.*;
+class C {
+    void k() {
+        new Object() { { if (true) throw new IOException(); } };
+    }
+    void l() {
+        try {
+            new Object() { { if (true) throw new IOException(); } };
+        } catch (FileNotFoundException e) {}
+    }
+    void m() {
+        try {
+            new Object() { int x = 1; };
+        } catch (IOException e) {}
+    }
+    void n() throws IOException {
+        new Object() { { if (true) throw new IOException(); } };
+    }
+    static class A { A() throws IOException {} }
+    static void f() throws IOException {}
+    void o() {
+        new A() { { f(); } };
+    }
+    void p() {
+        try {
+            new Object() { { f(); f(); } };
+        } catch (FileNotFoundException e) {}
+    }
+    void q() throws IOException {
+        new Object() { { new Object() { { f(); } }; } };
+    }
+}
+"#,
+        )],
+        &[],
+    );
+}

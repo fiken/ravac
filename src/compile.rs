@@ -738,6 +738,9 @@ pub fn compile(
             context.diagnostics = diagnostics.as_deref_mut();
             context.compile_method(&mut HashMap::new())?;
         }
+        let _ = anonymous
+            .exceptions
+            .set(anonymous.thrown_by_constructor(classes)?);
         let ctor = anonymous
             .constructor
             .get_or_init(|| anonymous.make_constructor(class.methods[index].flags));

@@ -64,16 +64,22 @@ impl Context<'_, '_> {
             return Ok(());
         }
         let name = event.ty.class_name().ok_or("invalid exception type")?;
-        for allowed in self
-            .method
-            .exceptions
-            .iter()
-            .chain(&self.catches)
-            .map(String::as_str)
-            .chain(["java/lang/RuntimeException", "java/lang/Error"])
-        {
-            if self.classes.is_subtype(&name, allowed)? {
-                return Ok(());
+        match self.anonymous_initializer_escape(&name, event.offset)? {
+            Some(true) => return Ok(()),
+            Some(false) => {}
+            None => {
+                for allowed in self
+                    .method
+                    .exceptions
+                    .iter()
+                    .chain(&self.catches)
+                    .map(String::as_str)
+                    .chain(["java/lang/RuntimeException", "java/lang/Error"])
+                {
+                    if self.classes.is_subtype(&name, allowed)? {
+                        return Ok(());
+                    }
+                }
             }
         }
         let display =
@@ -88,6 +94,43 @@ impl Context<'_, '_> {
             format!("unhandled checked exception {name}")
         })
     }
+    /// En anonym klasses instansinitialisatorer kaster til skaperen (javacs `Flow`): et sjekket
+    /// unntak legges i konstruktørens `throws` når skaperen håndterer det. `None` utenfor dem.
+    fn anonymous_initializer_escape(
+        &self,
+        name: &str,
+        offset: Option<usize>,
+    ) -> Result<Option<bool>> {
+        if self.method.name != "<init>" {
+            return Ok(None);
+        }
+        let Some(anon) = &self.class.anonymous else {
+            return Ok(None);
+        };
+        if anon.enclosing_handlers.get().is_none() {
+            return Ok(None);
+        }
+        let handlers = anon.handlers();
+        if self
+            .classes
+            .is_subtype(name, "java/lang/RuntimeException")?
+            || self.classes.is_subtype(name, "java/lang/Error")?
+        {
+            return Ok(Some(true));
+        }
+        let mut handled = handlers.is_none();
+        for allowed in handlers.iter().flatten() {
+            handled |= self.classes.is_subtype(name, allowed)?;
+        }
+        if handled {
+            let mut thrown = anon.initializer_thrown.borrow_mut();
+            if !thrown.iter().any(|(t, o)| t == name && *o == offset) {
+                thrown.push((name.to_owned(), offset));
+            }
+        }
+        Ok(Some(handled))
+    }
+
     pub(super) fn try_catch(&mut self, body: &[Statement], catches: &[Catch]) -> Result<bool> {
         let outer = self.catches.len();
         let mut invalid = false;

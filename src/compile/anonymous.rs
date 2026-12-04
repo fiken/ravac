@@ -14,6 +14,59 @@ impl Anonymous {
         self.bindings.get()?.iter().find(|c| c.local == name)
     }
 
+    /// Unntakene initialisatorene kan kaste: skaperens håndterere og superkonstruktørens
+    /// formelle `throws`. `None` når alt slippes videre til skaperen.
+    pub(super) fn handlers(&self) -> Option<Vec<String>> {
+        let mut handlers = self.enclosing_handlers.get()?.clone()?;
+        if let Some(init) = self.super_constructor.get() {
+            handlers.extend(init.exceptions.iter().cloned());
+        }
+        Some(handlers)
+    }
+
+    /// javacs `Flow.visitClassDef`: de sjekkede unntakene fra initialisatorene og så fra
+    /// superkonstruktørens formelle `throws`, hvert lagt foran listen med `Check.incl`.
+    pub(super) fn thrown_by_constructor(&self, classes: &Classes<'_>) -> Result<Vec<String>> {
+        let mut thrown: Vec<(String, bool)> = vec![];
+        let initializers = self.initializer_thrown.borrow();
+        let supers = self.super_constructor.get().map(|s| s.thrown.as_slice());
+        for (name, opaque) in initializers
+            .iter()
+            .map(|(name, _)| (name, false))
+            .chain(supers.unwrap_or_default().iter().map(|(n, o)| (n, *o)))
+        {
+            if classes.is_subtype(name, "java/lang/RuntimeException")?
+                || classes.is_subtype(name, "java/lang/Error")?
+            {
+                continue;
+            }
+            let subtype = |a: &(String, bool), b: &(String, bool)| -> Result<bool> {
+                Ok(if a.1 || b.1 {
+                    a == b
+                } else {
+                    classes.is_subtype(&a.0, &b.0)?
+                })
+            };
+            let entry = (name.clone(), opaque);
+            let mut covered = false;
+            for existing in &thrown {
+                covered |= subtype(&entry, existing)?;
+            }
+            if covered {
+                continue;
+            }
+            let mut kept = vec![];
+            for existing in thrown {
+                if !subtype(&existing, &entry)? {
+                    kept.push(existing);
+                }
+            }
+            kept.insert(0, entry);
+            thrown = kept;
+        }
+        Ok(thrown.into_iter().map(|(name, _)| name).collect())
+    }
+
     /// javacs anonyme konstruktør: superkonstruktørens parametre med navn og modifikatorer.
     /// Ytre instans og fangster legges til som for andre indre klasser.
     pub(super) fn make_constructor(&self, flags: u16) -> Method {
@@ -40,7 +93,12 @@ impl Anonymous {
             annotations: vec![],
             override_site: None,
             binary_signature: None,
-            exceptions: super_init.map(|m| m.exceptions.clone()).unwrap_or_default(),
+            exceptions: self
+                .exceptions
+                .get()
+                .cloned()
+                .or_else(|| super_init.map(|m| m.exceptions.clone()))
+                .unwrap_or_default(),
             final_params: super_init
                 .map(|s| s.final_params.clone())
                 .unwrap_or_default(),
@@ -268,11 +326,18 @@ impl<'a> Context<'a, '_> {
                 varargs: method.flags & VARARGS != 0,
                 outer: parent.outer_instance().map(str::to_owned),
                 captures: parent.local_captures().map(|c| c.local.clone()).collect(),
-                exceptions: method
-                    .inferred_exceptions
-                    .as_ref()
-                    .unwrap_or(&method.exceptions)
-                    .clone(),
+                exceptions: method.exceptions.clone(),
+                thrown: generics::receiver_throws(self.classes, parent, receiver, method)
+                    .and_then(|types| {
+                        types
+                            .iter()
+                            .map(|t| {
+                                let opaque = matches!(t, Type::Variable(..));
+                                Some((t.erased().class_name()?.into_owned(), opaque))
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_else(|| method_throws(parent, method)),
             });
             if self.pool.emitting {
                 // Den syntetiserte konstruktøren kaller superkonstruktøren fra klassekroppen.
@@ -419,6 +484,20 @@ impl<'a> Context<'a, '_> {
             anon.bindings
                 .set(bindings)
                 .map_err(|_| "recursive anonymous class allocation")?;
+            // javac beholder `caught` gjennom anonyme klasser, med superkonstruktørens `throws`.
+            let enclosing = match &self.class.anonymous {
+                Some(outer)
+                    if self.method.name == "<init>" && outer.enclosing_handlers.get().is_some() =>
+                {
+                    outer.handlers()
+                }
+                _ => Some(self.method.exceptions.clone()),
+            };
+            let handlers = enclosing.filter(|_| self.thrown.is_none()).map(|mut h| {
+                h.extend(self.catches.iter().cloned());
+                h
+            });
+            let _ = anon.enclosing_handlers.set(handlers);
             let bytes = compile(class, self.classes, self.diagnostics.as_deref_mut())?;
             if let Some((_, remaining)) = anon.unassigned_fields.get() {
                 let remaining = remaining.borrow();
@@ -434,6 +513,20 @@ impl<'a> Context<'a, '_> {
             anon.bytecode
                 .set(std::cell::RefCell::new(bytes))
                 .map_err(|_| "duplicate anonymous class")?;
+        }
+        // Det superkonstruktøren kaster, er alt meldt ved kallet.
+        let thrown = anon.initializer_thrown.borrow().clone();
+        let declared = anon
+            .super_constructor
+            .get()
+            .map(|s| s.exceptions.as_slice());
+        'thrown: for (name, offset) in thrown {
+            for super_thrown in declared.unwrap_or_default() {
+                if self.classes.is_subtype(&name, super_thrown)? {
+                    continue 'thrown;
+                }
+            }
+            self.escape(Thrown::new(Type::Object(name), offset))?;
         }
         for c in class.local_captures() {
             self.check_capture(c)?;
@@ -811,4 +904,31 @@ fn contains_intersection(ty: &Type) -> bool {
         Type::Parameterized(_, ts) => ts.iter().any(contains_intersection),
         _ => false,
     }
+}
+
+/// Superkonstruktørens `throws` uten typeargumenter: konstruktørens egne typevariabler holdes
+/// for seg, klassens viskes.
+fn method_throws(parent: &Class, method: &Method) -> Vec<(String, bool)> {
+    let class_variables = parent
+        .signature
+        .as_deref()
+        .and_then(crate::signature::declaration_parameters)
+        .unwrap_or_default();
+    let signature = method.binary_signature.as_deref().unwrap_or_default();
+    let throws: Vec<_> = signature.split('^').skip(1).collect();
+    method
+        .exceptions
+        .iter()
+        .enumerate()
+        .map(|(i, name)| {
+            let opaque = throws
+                .get(i)
+                .and_then(|t| t.strip_prefix('T'))
+                .is_some_and(|t| {
+                    let variable = t.trim_end_matches(';');
+                    !class_variables.iter().any(|(n, _)| *n == variable)
+                });
+            (name.clone(), opaque)
+        })
+        .collect()
 }
