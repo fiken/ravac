@@ -1,6 +1,7 @@
 use super::*;
 
 pub(super) struct Constant {
+    deprecated: bool,
     name: String,
     annotations: Vec<Annotation>,
     args: InvocationArgs,
@@ -15,6 +16,7 @@ impl Parser<'_> {
     ) -> Result<Vec<Constant>> {
         let mut constants = vec![];
         while !matches!(self.peek(), ";" | "}") {
+            let start = self.words[self.pos].0;
             let annotations = self.annotations()?;
             let offset = self.words[self.pos].0;
             let name = self.name()?;
@@ -41,7 +43,10 @@ impl Parser<'_> {
             } else {
                 None
             };
+            self.warnings
+                .scope(&annotations, start..self.words[self.pos].0);
             constants.push(Constant {
+                deprecated: self.deprecated(start, &annotations, offset, offset),
                 name,
                 annotations,
                 args,
@@ -60,6 +65,7 @@ impl Parser<'_> {
 
 fn method(name: &str, params: Vec<(String, Type)>, ret: Type, body: Stmt) -> Method {
     Method {
+        deprecated: false,
         source_span: None,
         parameter_annotations: vec![],
         name: name.into(),
@@ -156,6 +162,7 @@ pub(super) fn lower(
             flags: PUBLIC | STATIC | FINAL | ENUM,
             ty: own.clone(),
             initializer: None,
+            deprecated: c.deprecated,
             constant: Default::default(),
             annotations: c.annotations,
         });
@@ -182,6 +189,7 @@ pub(super) fn lower(
         flags: PRIVATE | STATIC | FINAL | 0x1000,
         ty: array.clone(),
         initializer: None,
+        deprecated: false,
         constant: Default::default(),
         annotations: vec![],
     });

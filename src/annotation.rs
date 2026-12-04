@@ -13,6 +13,12 @@ pub struct Annotation {
     pub values: Vec<(String, Value)>,
 }
 
+impl Annotation {
+    pub fn is_deprecated(&self) -> bool {
+        self.type_use.is_none() && self.name == "java/lang/Deprecated"
+    }
+}
+
 pub struct UseSite {
     pub offset: usize,
     pub group: usize,

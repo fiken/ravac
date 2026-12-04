@@ -337,6 +337,7 @@ pub struct HierarchySites {
 
 pub struct Class {
     pub source: Option<std::rc::Rc<unicode::SourceInfo>>,
+    pub deprecated: bool,
     pub hierarchy_sites: Option<Box<HierarchySites>>,
     pub initializer_blocks: Vec<(usize, Vec<Statement>)>,
     pub protected_calls: std::cell::RefCell<Vec<ProtectedCall>>,
@@ -674,6 +675,7 @@ pub struct Field {
     pub binary_signature: Option<String>,
     pub initializer: Option<LocatedExpr>,
     pub annotations: Vec<Annotation>,
+    pub deprecated: bool,
     pub constant: std::cell::OnceCell<Literal>,
     pub name: String,
     pub ty: Type,
@@ -689,6 +691,7 @@ pub struct MethodSpan {
 }
 
 pub struct Method {
+    pub deprecated: bool,
     pub source_span: Option<MethodSpan>,
     pub parameter_annotations: Vec<Vec<Annotation>>,
     pub annotations: Vec<Annotation>,
@@ -1145,10 +1148,28 @@ fn type_identifier(word: &str, release: u8) -> bool {
 
 const ILLEGAL_TOKEN: &str = "<illegal character>";
 
+fn deprecated_doc(comment: &str) -> bool {
+    let Some(doc) = comment.strip_prefix('*') else {
+        return false;
+    };
+    let whitespace = [' ', '\t', '\x0c'];
+    doc.contains("@deprecated")
+        && doc.trim_matches('*').split(['\r', '\n']).any(|line| {
+            line.trim_start_matches(whitespace)
+                .trim_start_matches('*')
+                .trim_start_matches(whitespace)
+                .strip_prefix("@deprecated")
+                .is_some_and(|rest| {
+                    rest.is_empty() || rest.starts_with(whitespace) || rest.starts_with('\x1a')
+                })
+        })
+}
+
 impl<'a> Source<'a> {
     fn tokenize(&mut self, names: &'a elsa::sync::FrozenVec<Box<str>>) -> Result<()> {
         let source = self.text;
         let mut i = 0;
+        let mut deprecated = false;
         while i < source.len() {
             let tail = &source[i..];
             let byte = tail.as_bytes()[0];
@@ -1161,8 +1182,13 @@ impl<'a> Source<'a> {
                 continue;
             }
             if let Some(comment) = tail.strip_prefix("/*") {
-                i += 4 + comment.find("*/").ok_or("unterminated comment")?;
+                let end = comment.find("*/").ok_or("unterminated comment")?;
+                deprecated |= deprecated_doc(&comment[..end]);
+                i += 4 + end;
                 continue;
+            }
+            if std::mem::take(&mut deprecated) {
+                self.deprecated_docs.push(i);
             }
             if byte == 0x1a {
                 break;
@@ -1265,6 +1291,7 @@ pub struct AnnotatedVariable {
 }
 
 struct Parser<'a> {
+    deprecated_docs: &'a [usize],
     token_ends: &'a std::collections::BTreeMap<usize, usize>,
     surrogates: &'a std::collections::BTreeMap<usize, u16>,
     last_group: Option<(usize, usize)>,
@@ -1292,6 +1319,7 @@ struct Parser<'a> {
 }
 
 pub struct Source<'a> {
+    deprecated_docs: Vec<usize>,
     pub lexical_errors: Vec<(usize, usize, LexicalError)>,
     token_ends: std::collections::BTreeMap<usize, usize>,
     surrogates: &'a std::collections::BTreeMap<usize, u16>,
@@ -1309,6 +1337,7 @@ impl<'a> Source<'a> {
         let mut source = Self {
             release,
             text: &translated.text,
+            deprecated_docs: Vec::new(),
             words: Vec::new(),
             lexical_errors: Vec::new(),
             token_ends: Default::default(),
@@ -1400,6 +1429,7 @@ impl<'a> Source<'a> {
     fn parser<'b>(&'b self, lookup: &'b Lookup<'b>, index_local: &'b dyn Fn(&Class)) -> Parser<'b> {
         Parser {
             token_ends: &self.token_ends,
+            deprecated_docs: &self.deprecated_docs,
             surrogates: self.surrogates,
             last_group: None,
             warnings: Default::default(),
@@ -1840,6 +1870,7 @@ impl<'a> Parser<'a> {
             }
             return Ok(vec![Class {
                 source: None,
+                deprecated: false,
                 hierarchy_sites: None,
                 initializer_blocks: vec![],
                 protected_calls: Default::default(),
@@ -1888,7 +1919,28 @@ impl<'a> Parser<'a> {
         });
     }
 
+    fn deprecated(
+        &mut self,
+        start: usize,
+        annotations: &[Annotation],
+        offset: usize,
+        end: usize,
+    ) -> bool {
+        if annotations.iter().any(Annotation::is_deprecated) {
+            return true;
+        }
+        if self.deprecated_docs.binary_search(&start).is_err() {
+            return false;
+        }
+        self.warnings.events.push(crate::lint::Warning {
+            offset,
+            kind: crate::lint::WarningKind::MissingDeprecatedAnnotation(end),
+        });
+        true
+    }
+
     fn top_level_type(&mut self) -> Result<Class> {
+        let start = self.words[self.pos].0;
         let mut annotations = vec![];
         let mut flags = 0;
         let mut sealing = Sealing::Open;
@@ -1912,16 +1964,18 @@ impl<'a> Parser<'a> {
             self.pos += 1;
             flags |= flag;
         }
-        self.type_declaration(None, flags, annotations, sealing)
+        self.type_declaration(start, None, flags, annotations, sealing)
     }
 
     fn type_declaration(
         &mut self,
+        start: usize,
         owner: Option<&str>,
         flags: u16,
         annotations: Vec<Annotation>,
         sealing: Sealing,
     ) -> Result<Class> {
+        let offset = self.words[self.pos + usize::from(self.annotation_declaration())].0;
         let mut class = self.type_header(owner, None, flags, annotations)?;
         self.permits_clause(&mut class, sealing)?;
         let simple = class
@@ -1929,7 +1983,14 @@ impl<'a> Parser<'a> {
             .as_deref()
             .unwrap_or_else(|| class.name.rsplit('/').next().unwrap())
             .to_owned();
-        self.members(class, &simple)
+        let mut class = self.members(class, &simple)?;
+        class.deprecated = self.deprecated(
+            start,
+            &class.annotations,
+            offset,
+            self.words[self.pos - 1].0,
+        );
+        Ok(class)
     }
 
     fn type_header(
@@ -2056,6 +2117,7 @@ impl<'a> Parser<'a> {
         self.imports.lexical_owners.push(name.clone());
         Ok(Class {
             source: None,
+            deprecated: false,
             hierarchy_sites: Some(Box::new(sites)),
             initializer_blocks: vec![],
             protected_calls: Default::default(),
@@ -2130,6 +2192,7 @@ impl<'a> Parser<'a> {
         }
         let class = Class {
             source: None,
+            deprecated: false,
             hierarchy_sites: Some(Box::new(sites)),
             initializer_blocks: vec![],
             protected_calls: Default::default(),
@@ -2339,8 +2402,13 @@ impl<'a> Parser<'a> {
                 if flags & STATIC != 0 {
                     self.type_variables.clear();
                 }
-                let member =
-                    self.type_declaration(Some(&class.name), flags, annotations, sealing)?;
+                let member = self.type_declaration(
+                    declaration_start,
+                    Some(&class.name),
+                    flags,
+                    annotations,
+                    sealing,
+                )?;
                 self.generated.push(member);
                 self.imports = imports;
                 continue;
@@ -2523,6 +2591,12 @@ impl<'a> Parser<'a> {
                         ));
                     }
                     class.fields.push(Field {
+                        deprecated: self.deprecated(
+                            declaration_start,
+                            &field_annotations,
+                            name_offset,
+                            name_offset,
+                        ),
                         offset: Some(name_offset),
                         binary_signature: None,
                         initializer,
@@ -2835,6 +2909,12 @@ impl<'a> Parser<'a> {
                     .push((class.name.clone(), previous, index));
             }
             class.methods.push(Method {
+                deprecated: self.deprecated(
+                    declaration_start,
+                    &annotations,
+                    name_offset,
+                    name_offset,
+                ),
                 source_span: Some(MethodSpan {
                     first_parameter,
                     name: name_offset,
@@ -2858,6 +2938,7 @@ impl<'a> Parser<'a> {
             records::lower(&mut class)?;
         } else if !is_interface && !class.methods.iter().any(|m| m.name == "<init>") {
             class.methods.push(Method {
+                deprecated: false,
                 source_span: None,
                 parameter_annotations: vec![],
                 annotations: vec![],
@@ -2900,6 +2981,7 @@ impl<'a> Parser<'a> {
                 flags: STATIC | FINAL | 0x1000 | if is_interface { PUBLIC } else { PRIVATE },
                 initializer: None,
                 annotations: vec![],
+                deprecated: false,
                 constant: Default::default(),
             });
             static_init.insert(
@@ -2918,6 +3000,7 @@ impl<'a> Parser<'a> {
                 .any(|f| f.flags & (STATIC | FINAL) == STATIC | FINAL)
         {
             class.methods.push(Method {
+                deprecated: false,
                 source_span: None,
                 parameter_annotations: vec![],
                 annotations: vec![],
@@ -2979,7 +3062,7 @@ impl<'a> Parser<'a> {
                 || local_record
                 || self.annotation_declaration()
             {
-                self.local_class(flags, annotations)?;
+                self.local_class(offset, flags, annotations)?;
             } else if !annotations.is_empty() || flags != 0 {
                 if flags & (ABSTRACT | STRICTFP) != 0 {
                     return Err("invalid local variable modifier".into());
@@ -2996,7 +3079,12 @@ impl<'a> Parser<'a> {
         self.imports.local_types.truncate(scope);
         Ok(statements)
     }
-    fn local_class(&mut self, mut flags: u16, annotations: Vec<Annotation>) -> Result<()> {
+    fn local_class(
+        &mut self,
+        start: usize,
+        mut flags: u16,
+        annotations: Vec<Annotation>,
+    ) -> Result<()> {
         if self.release < 16 {
             let error = match self.peek() {
                 "interface" => Some(DeclarationError::LocalInterface),
@@ -3051,13 +3139,20 @@ impl<'a> Parser<'a> {
             self.type_variables.clear();
         }
         let enclosing_method = self.enclosing_method.take();
+        let offset = self.words[self.pos + usize::from(annotation)].0;
         let mut class = self.type_header(Some(&host), Some(binary), flags, annotations)?;
         class.member_name = None;
         class.local = Some(LocalClass {
             name: simple.clone(),
             enclosing_method: enclosing_method.clone(),
         });
-        let class = self.members(class, &simple)?;
+        let mut class = self.members(class, &simple)?;
+        class.deprecated = self.deprecated(
+            start,
+            &class.annotations,
+            offset,
+            self.words[self.pos - 1].0,
+        );
         self.generated.push(class);
         self.enclosing_method = enclosing_method;
         self.type_variables = variables;

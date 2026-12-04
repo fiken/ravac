@@ -10685,6 +10685,66 @@ class Main {
 }
 
 #[test]
+fn deprecated_doc_tags_match_javac_in_diagnostics_and_classfiles() {
+    let w = Workspace::new("deprecated-doc");
+    fs::write(
+        w.0.join("Api.java"),
+        r#"class Api {
+    /** @deprecated */ int old, other;
+    /*** * @deprecated**/ /** later comment */ void call() {}
+    /** inline @deprecated */ int active;
+    @SuppressWarnings("dep-ann") /** ignored after modifier */ int current;
+    /** @deprecated */ @SuppressWarnings("dep-ann") int quiet;
+    /** @deprecated */ @Deprecated int annotated;
+    enum Choice { /** @deprecated */ OLD, NEW }
+    record Entry(@Deprecated int value) {}
+}"#,
+    )
+    .unwrap();
+    let mut reference = Vec::new();
+    for (mut compiler, dir) in [
+        (jdk("javac"), "reference"),
+        (Command::new(env!("CARGO_BIN_EXE_ravac")), "ravac"),
+    ] {
+        fs::create_dir(w.0.join(dir)).unwrap();
+        let result = success(compiler.current_dir(&w.0).args([
+            "--release",
+            "21",
+            "-XDrawDiagnostics",
+            "-d",
+            dir,
+            "Api.java",
+        ]));
+        if dir == "reference" {
+            reference = result.stderr;
+            assert_eq!(
+                String::from_utf8_lossy(&reference)
+                    .matches("compiler.warn.missing.deprecated.annotation")
+                    .count(),
+                4
+            );
+        } else {
+            assert_eq!(result.stderr, reference);
+        }
+        for (class, expected) in [("Api", 5), ("Api$Choice", 1), ("Api$Entry", 2)] {
+            let result = success(jdk("javap").current_dir(&w.0).args([
+                "-p",
+                "-v",
+                "-classpath",
+                dir,
+                class,
+            ]));
+            assert_eq!(
+                String::from_utf8_lossy(&result.stdout)
+                    .matches("Deprecated: true")
+                    .count(),
+                expected
+            );
+        }
+    }
+}
+
+#[test]
 fn strictfp_diagnostics_match_javac() {
     let w = Workspace::new("strictfp-lint");
     let valid = r#"strictfp interface Example {

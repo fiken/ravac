@@ -10,6 +10,7 @@ fn descriptor(params: &[Type], result: &Type) -> String {
 
 fn lambda_method(name: String, is_static: bool, ret: Type, sam: &Method) -> Method {
     Method {
+        deprecated: false,
         source_span: None,
         name,
         flags: PRIVATE | 0x1000 | if is_static { STATIC } else { 0 },
@@ -733,6 +734,7 @@ impl<'a> Context<'a, '_> {
         }
         check_type(array, self.classes)?;
         let method = Method {
+            deprecated: false,
             source_span: None,
             name: self.pool.lambda_name(self.class),
             flags: PRIVATE | STATIC | 0x1000 | (self.method.flags & STRICTFP),

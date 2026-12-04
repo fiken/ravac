@@ -20,6 +20,7 @@ pub(crate) struct Lint {
     pub serial: bool,
     pub rawtypes: bool,
     pub strictfp: Option<bool>,
+    pub dep_ann: Option<bool>,
     pub options: Option<bool>,
     pub werror: bool,
     pub warning_count: usize,
@@ -34,6 +35,7 @@ pub(crate) struct Warning {
 impl Warning {
     fn order(&self) -> (usize, usize) {
         match &self.kind {
+            WarningKind::MissingDeprecatedAnnotation(end) => (*end, self.offset),
             WarningKind::Serial(w) => (w.class_end, w.member),
             WarningKind::RedundantCast(_, end) => (*end, usize::MAX - self.offset),
             WarningKind::EqualsWithoutHash { end, .. } => (*end, self.offset),
@@ -64,6 +66,7 @@ pub(crate) enum WarningKind {
     },
     RestrictedType(String),
     Strictfp,
+    MissingDeprecatedAnnotation(usize),
     RawType(String),
     Cast(Type, Type),
     RedundantCast(Type, usize),
@@ -142,6 +145,7 @@ impl SourceWarnings {
                     "strictfp" => Category::Strictfp,
                     "rawtypes" => Category::Rawtypes,
                     "serial" => Category::Serial,
+                    "dep-ann" => Category::DepAnn,
                     _ => return,
                 };
                 self.suppressed.push((span.clone(), category));
@@ -161,6 +165,7 @@ impl SourceWarnings {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Category {
+    DepAnn,
     Cast,
     Overrides,
     Serial,
@@ -176,6 +181,16 @@ impl WarningKind {
     fn message(&self, classes: &Classes<'_>, raw: bool) -> Option<String> {
         let mut printer = TypePrinter::new(classes);
         let (source, target, key, label) = match self {
+            Self::MissingDeprecatedAnnotation(_) => {
+                return Some(
+                    if raw {
+                        "compiler.warn.missing.deprecated.annotation"
+                    } else {
+                        "warning: [dep-ann] deprecated item is not annotated with @Deprecated"
+                    }
+                    .into(),
+                );
+            }
             Self::EqualsWithoutHash {
                 owner, anonymous, ..
             } => {
@@ -382,6 +397,7 @@ impl Lint {
             match name {
                 "none" if enabled => self.quiet = true,
                 "options" => self.options = Some(self.options.unwrap_or(false) || enabled),
+                "dep-ann" => self.dep_ann = Some(self.dep_ann.unwrap_or(false) || enabled),
                 "serial" => self.serial |= enabled,
                 "overrides" => self.overrides |= enabled,
                 "cast" => self.cast |= enabled,
@@ -414,6 +430,7 @@ impl Lint {
                     WarningKind::UnreachableCatch(_) => Category::UnreachableCatch,
                     WarningKind::RestrictedType(_) => Category::RestrictedType,
                     WarningKind::Strictfp => Category::Strictfp,
+                    WarningKind::MissingDeprecatedAnnotation(_) => Category::DepAnn,
                     WarningKind::Serial(_) => Category::Serial,
                     WarningKind::RedundantCast(..) => Category::Cast,
                     WarningKind::EqualsWithoutHash { .. }
@@ -445,6 +462,7 @@ impl Lint {
                     | Category::RestrictedType
                     | Category::InexactVarargs => true,
                     Category::Serial => self.serial,
+                    Category::DepAnn => self.dep_ann.unwrap_or(classes.source_level >= 9),
                     Category::Cast => self.cast,
                     Category::Overrides => self.overrides,
                     Category::Rawtypes => self.rawtypes,

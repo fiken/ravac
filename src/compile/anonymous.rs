@@ -33,6 +33,7 @@ impl Anonymous {
             )
             .collect();
         Method {
+            deprecated: false,
             source_span: None,
             name: "<init>".into(),
             params,
@@ -155,6 +156,7 @@ impl<'a> Context<'a, '_> {
                         flags: FINAL | 0x1000,
                         annotations: vec![],
                         initializer: None,
+                        deprecated: false,
                         constant: self
                             .local_constants
                             .get(local)

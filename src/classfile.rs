@@ -674,6 +674,13 @@ impl Code {
     }
 }
 
+fn deprecated_attribute(out: &mut Vec<u8>, pool: &mut Pool, deprecated: bool) -> Result<u16> {
+    if deprecated {
+        attribute(out, pool.utf("Deprecated"), vec![])?;
+    }
+    Ok(u16::from(deprecated))
+}
+
 fn attribute(out: &mut Vec<u8>, name: u16, data: Vec<u8>) -> Result<()> {
     u2(out, name);
     u4(
@@ -755,6 +762,7 @@ pub fn encode(
             AnnotationScope::new(class, field.flags),
             classes,
         )?;
+        let n = n + deprecated_attribute(&mut data, &mut pool, field.deprecated)?;
         let n = n + signature(
             &mut data,
             &mut pool,
@@ -827,7 +835,7 @@ pub fn encode(
             AnnotationScope::new(class, method.flags),
             classes,
         )?;
-        let mut n = n;
+        let mut n = n + deprecated_attribute(&mut data, &mut pool, method.deprecated)?;
         if let Some(element) = class
             .definition
             .as_ref()
@@ -936,6 +944,7 @@ pub fn encode(
         header_scope,
         classes,
     )?;
+    n += deprecated_attribute(&mut data, &mut pool, class.deprecated)?;
     if let Some(file) = class.source.as_ref().and_then(|s| s.file.as_ref()) {
         let index = pool.utf(file);
         attribute(

@@ -117,6 +117,7 @@ fn add_method<'a>(
     body: Vec<Statement>,
 ) -> Option<&'a mut Method> {
     let mut method = Method {
+        deprecated: false,
         source_span: None,
         name: name.into(),
         flags,
@@ -159,11 +160,13 @@ pub(super) fn lower(class: &mut Class) -> Result<()> {
         ..
     } in components
     {
+        let deprecated = annotations.iter().any(Annotation::is_deprecated);
         class.fields.push(Field {
             offset: None,
             binary_signature: None,
             initializer: None,
             annotations: annotations.clone(),
+            deprecated,
             constant: Default::default(),
             name: name.clone(),
             ty: ty.clone(),
@@ -184,6 +187,7 @@ pub(super) fn lower(class: &mut Class) -> Result<()> {
                 .into(),
             ],
         ) {
+            accessor.deprecated = deprecated;
             accessor.annotations = annotations.clone();
         }
     }

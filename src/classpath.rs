@@ -1030,6 +1030,7 @@ fn decode(bytes: &[u8], expected: &str) -> Result<Class> {
         .collect::<Result<_>>()?;
     let mut class = Class {
         source: None,
+        deprecated: false,
         hierarchy_sites: None,
         sealing: crate::syntax::Sealing::Open,
         initializer_blocks: vec![],
@@ -1058,6 +1059,7 @@ fn decode(bytes: &[u8], expected: &str) -> Result<Class> {
             let name = text(&pool, r.u2()?)?;
             let descriptor = text(&pool, r.u2()?)?;
             let mut binary_signature = None;
+            let mut deprecated = false;
             let mut has_default = false;
             let mut annotations = vec![];
             let mut constant = None;
@@ -1067,7 +1069,9 @@ fn decode(bytes: &[u8], expected: &str) -> Result<Class> {
                 let length = r.u4()? as usize;
                 let data = r.bytes(length)?;
                 let attr = text(&pool, attribute)?;
-                if attr == "AnnotationDefault" {
+                if attr == "Deprecated" {
+                    deprecated = true;
+                } else if attr == "AnnotationDefault" {
                     has_default = true;
                 }
                 if attr == "Signature" {
@@ -1128,6 +1132,7 @@ fn decode(bytes: &[u8], expected: &str) -> Result<Class> {
                 }
                 if let Some((params, ret)) = method_types(&descriptor) {
                     class.methods.push(Method {
+                        deprecated,
                         source_span: None,
                         parameter_annotations: vec![],
                         annotations,
@@ -1158,6 +1163,7 @@ fn decode(bytes: &[u8], expected: &str) -> Result<Class> {
                         name: name.into_owned(),
                         flags,
                         ty,
+                        deprecated,
                         constant: constant.map(std::cell::OnceCell::from).unwrap_or_default(),
                     });
                 }
@@ -1170,6 +1176,8 @@ fn decode(bytes: &[u8], expected: &str) -> Result<Class> {
         let data = r.bytes(len)?;
         if name == "Signature" {
             class.signature = Some(text(&pool, Reader(data).u2()?)?.into_owned());
+        } else if name == "Deprecated" {
+            class.deprecated = true;
         } else if name == "Record" {
             let mut entries = Reader(data);
             let mut components = vec![];
