@@ -210,3 +210,78 @@ fn qualified_this_accepts_a_dotted_type_name() {
         &[],
     );
 }
+
+#[test]
+fn classes_in_initializer_lambdas_name_the_initializer_as_enclosing_method() {
+    compare_classes(
+        "inner-initializer-lambdas",
+        r#"
+package demo;
+
+public class Main {
+    static Runnable s = () -> { class SL { } new SL(); new Object() { }; };
+    Runnable f = () -> { class FL { } new FL(); };
+    { Runnable r = () -> { class BL { } new BL(); }; r.run(); }
+    static { Runnable r = () -> new Object() { }; r.run(); }
+    { class Direct { } new Direct(); }
+    Main(int x) { }
+    Main(String s) { }
+    void m() { Runnable r = () -> { class ML { } }; }
+    void p(int x) { class C { { Runnable r = () -> { class W { } new W(); }; } int g() { return x; } } }
+    class Inner { Runnable g = () -> { class IL { } }; }
+    enum En { A; Runnable h = () -> { class EnL { } }; En() { } }
+    interface I { Runnable k = () -> new Object() { }; }
+
+    public static void main(String[] args) {
+        s.run();
+        new Main("x").f.run();
+        System.out.println(I.k != null);
+    }
+}
+"#,
+        &[
+            "1",
+            "2",
+            "1SL",
+            "1FL",
+            "1BL",
+            "1Direct",
+            "1ML",
+            "1C$1W",
+            "Inner$1IL",
+            "En$1EnL",
+            "I$1",
+        ],
+        &[],
+    );
+}
+
+#[test]
+fn outer_instance_fields_count_the_enclosing_types() {
+    compare_classes(
+        "inner-outer-this",
+        r#"
+package demo;
+
+public class Main {
+    int v = 1;
+    class A {
+        class B { int get() { return v; } }
+    }
+    int m() {
+        return new Object() {
+            class C { int get() { return v + 1; } }
+            int run() { return new C().get(); }
+        }.run();
+    }
+
+    public static void main(String[] args) {
+        Main main = new Main();
+        System.out.println(main.new A().new B().get() + main.m());
+    }
+}
+"#,
+        &["A$B", "1", "1$C"],
+        &[],
+    );
+}

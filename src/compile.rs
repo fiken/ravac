@@ -1417,7 +1417,7 @@ impl<'a, 'p> Context<'a, 'p> {
                             );
                             }
                             self.convert(&actual, &required)?;
-                            self.check_not_null();
+                            self.check_not_null(None);
                             let slot = self.declare("<super qualifier>", &required)?;
                             self.code.store(slot, &required)?;
                             Some((slot, required))
@@ -3193,6 +3193,8 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.classes,
             )?;
         }
+        // Som javacs `visitApply`: kallet får linjen til `(` rett før invoke.
+        self.source_line(site.map(|s| s.arguments));
         let delta = method.ret.width() - method.parameter_slots() - i32::from(!is_static);
         let special = super_call || self.classes.target_level < 11 && method.flags & PRIVATE != 0;
         if interface && !is_static && !special && bridge.is_none() {
@@ -3416,8 +3418,10 @@ impl<'a, 'p> Context<'a, 'p> {
         Ok(Some((method, actual)))
     }
 
-    fn check_not_null(&mut self) {
+    /// Som javacs `genNullCheck`: `offset` er linjen kallet får.
+    fn check_not_null(&mut self, offset: Option<usize>) {
         self.code.op(0x59, 1);
+        self.source_line(offset);
         let check = self.pool.method(
             "java/util/Objects",
             "requireNonNull",
@@ -3459,7 +3463,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 .cloned()
                 .unwrap_or(Type::Object(binary)));
         }
-        self.check_not_null();
+        self.check_not_null(None);
         let scope = self.locals.len();
         let slot = self.declare(&format!("<qualifier:{scope}>"), &receiver)?;
         self.code.store(slot, &receiver)?;

@@ -526,6 +526,12 @@ impl Class {
             })
     }
 
+    /// Metoden klassen er deklarert i, uten initialisererne `enclosing_method` peker på.
+    pub fn declaring_method(&self) -> Option<&(String, String)> {
+        self.enclosing_method()
+            .filter(|(name, desc)| name != "<clinit>" && !desc.is_empty())
+    }
+
     pub fn classfile_flags(&self) -> u16 {
         if self
             .hierarchy_sites
@@ -639,6 +645,36 @@ impl Class {
                     .flatten()
                     .filter(|c| c.used.get() && c.field.constant.get().is_none()),
             )
+    }
+
+    /// `package` slutter med `/` (tom for den unavngitte pakken).
+    pub fn package_info(package: &str, annotations: Vec<Annotation>, imports: Imports) -> Self {
+        Class {
+            source: None,
+            outer_this: Default::default(),
+            auxiliary: None,
+            deprecated: false,
+            hierarchy_sites: None,
+            initializer_blocks: vec![],
+            protected_calls: Default::default(),
+            local: None,
+            sealing: Sealing::Open,
+            anonymous: None,
+            components: None,
+            member_name: None,
+            enclosing: None,
+            nested: vec![],
+            name: format!("{package}package-info"),
+            parent: Some("java/lang/Object".into()),
+            flags: 0x1600,
+            interfaces: vec![],
+            annotations,
+            signature: None,
+            definition: None,
+            imports,
+            fields: vec![],
+            methods: vec![],
+        }
     }
 
     pub fn anonymous_parent(&self) -> &str {
@@ -1809,6 +1845,12 @@ struct Parser<'a> {
     has_assertion: bool,
     generated: Vec<Class>,
     enclosing_method: Option<(String, String)>,
+    /// Initialisereren vi står i (statisk, antall lambdaer utenfor den).
+    initializer_lambda: Option<(bool, usize)>,
+    /// Lambdaene utenfor klassekroppen vi står i.
+    class_lambdas: usize,
+    /// Om klassen vi står i er lokal, anonym eller ligger i en slik.
+    in_local_class: bool,
     /// Antall omsluttende blokker; lokale variabler kan da være synlige.
     block_depth: usize,
     /// Feltinitialiserere vi står i; javac attribuerer dem med kroppene.
@@ -1991,6 +2033,9 @@ impl<'a> Source<'a> {
             has_assertion: false,
             generated: vec![],
             enclosing_method: None,
+            initializer_lambda: None,
+            class_lambdas: 0,
+            in_local_class: false,
             block_depth: 0,
             initializer_depth: 0,
             type_variables: HashMap::new(),
@@ -2642,32 +2687,11 @@ impl<'a> Parser<'a> {
                 "package",
             );
             self.pos = after_imports;
-            result.push(Class {
-                source: None,
-                outer_this: Default::default(),
-                auxiliary: None,
-                deprecated: false,
-                hierarchy_sites: None,
-                initializer_blocks: vec![],
-                protected_calls: Default::default(),
-                local: None,
-                sealing: Sealing::Open,
-                anonymous: None,
-                components: None,
-                member_name: None,
-                enclosing: None,
-                nested: vec![],
-                name: format!("{}package-info", self.package),
-                parent: Some("java/lang/Object".into()),
-                flags: 0x1600,
-                interfaces: vec![],
+            result.push(Class::package_info(
+                &self.package,
                 annotations,
-                signature: None,
-                definition: None,
-                imports: self.imports.clone(),
-                fields: vec![],
-                methods: vec![],
-            });
+                self.imports.clone(),
+            ));
         }
         let imports = self.imports.clone();
         while !self.peek().is_empty() {
@@ -3182,7 +3206,9 @@ impl<'a> Parser<'a> {
                 site.validated = Some(body);
             }
         }
+        let enclosing_member = self.enclosing_member();
         let enclosing_method = self.enclosing_method.take();
+        let initializer_lambda = self.initializer_lambda.take();
         let variables = self.type_variables.clone();
         let imports = self.imports.clone();
         self.imports.lexical_owners.push(nested.clone());
@@ -3222,7 +3248,7 @@ impl<'a> Parser<'a> {
                 enclosing_method: if enum_constant {
                     None
                 } else {
-                    enclosing_method.clone()
+                    enclosing_member
                 },
                 new_annotations,
                 ..Default::default()
@@ -3252,6 +3278,7 @@ impl<'a> Parser<'a> {
         self.type_variables = variables;
         self.generated.push(class);
         self.enclosing_method = enclosing_method;
+        self.initializer_lambda = initializer_lambda;
         Ok(nested)
     }
 
@@ -3281,7 +3308,16 @@ impl<'a> Parser<'a> {
         self.classes_entered += 1;
     }
 
-    fn members(&mut self, mut class: Class, simple: &str) -> Result<Class> {
+    fn members(&mut self, class: Class, simple: &str) -> Result<Class> {
+        let outer = (self.class_lambdas, self.in_local_class);
+        self.class_lambdas = self.lambda_names.len();
+        self.in_local_class |= class.local.is_some() || class.anonymous.is_some();
+        let class = self.class_members(class, simple);
+        (self.class_lambdas, self.in_local_class) = outer;
+        class
+    }
+
+    fn class_members(&mut self, mut class: Class, simple: &str) -> Result<Class> {
         let first_use = self.checks.annotations.len();
         let class_depth = self.attribution_depth();
         let legacy_inner =
@@ -3421,13 +3457,13 @@ impl<'a> Parser<'a> {
                             InnerStatic::Member,
                         ));
                     }
-                    let body = self.block()?;
+                    let body = self.initializer_block(true)?;
                     let end = self.words[self.pos - 1].0;
                     static_init.push(Stmt::StaticBlock(declaration_start, end, body).into());
                 } else if class.components.is_some() {
                     return Err("record cannot declare an instance initializer".into());
                 } else {
-                    let body = self.block()?;
+                    let body = self.initializer_block(false)?;
                     class.initializer_blocks.push(InitializerBlock {
                         before_field: class.fields.len(),
                         offset: declaration_start,
@@ -3645,7 +3681,13 @@ impl<'a> Parser<'a> {
                         let first = self.peek();
                         let missing_start = self.checks.enter_issues.len();
                         self.initializer_depth += 1;
+                        // javacs `owner()` hopper over felt i lokale klasser; lambdaen eier klassen da.
+                        let static_field = is_interface || flags & STATIC != 0;
+                        let marker = (!self.in_local_class)
+                            .then_some((static_field, self.lambda_names.len()));
+                        let outer = std::mem::replace(&mut self.initializer_lambda, marker);
                         let expr = self.located_initializer(&field_type);
+                        self.initializer_lambda = outer;
                         self.initializer_depth -= 1;
                         let expr = expr?;
                         for issue in &mut self.checks.enter_issues[missing_start..] {
@@ -4068,10 +4110,12 @@ impl<'a> Parser<'a> {
                     descriptor.insert_str(1, &format!("L{outer};"));
                 }
                 let previous = self.enclosing_method.replace((name.clone(), descriptor));
+                let initializer = self.initializer_lambda.take();
                 self.strict_context = class_strict || explicit_strict;
                 let body = self.block()?;
                 self.strict_context = class_strict;
                 self.enclosing_method = previous;
+                self.initializer_lambda = initializer;
                 body
             };
             if explicit_strict && flags & ABSTRACT == 0 {
@@ -4275,6 +4319,30 @@ impl<'a> Parser<'a> {
         self.static_boundary = enclosing_boundary;
         Ok(class)
     }
+    fn initializer_block(&mut self, is_static: bool) -> Result<Vec<Statement>> {
+        let outer = self
+            .initializer_lambda
+            .replace((is_static, self.lambda_names.len()));
+        let body = self.block()?;
+        self.initializer_lambda = outer;
+        Ok(body)
+    }
+
+    /// Metoden javac skriver i EnclosingMethod; lambdaer i initialiserere hører til
+    /// `<clinit>` eller siste konstruktør (tom deskriptor), som javacs `LambdaToMethod.initSym`.
+    fn enclosing_member(&self) -> Option<(String, String)> {
+        self.enclosing_method.clone().or_else(|| {
+            let (is_static, outside) = self.initializer_lambda?;
+            (self.lambda_names.len() > outside).then(|| {
+                if is_static {
+                    ("<clinit>".into(), "()V".into())
+                } else {
+                    ("<init>".into(), String::new())
+                }
+            })
+        })
+    }
+
     fn block(&mut self) -> Result<Vec<Statement>> {
         self.block_depth += 1;
         let block = self.block_statements();
@@ -4521,8 +4589,15 @@ impl<'a> Parser<'a> {
         if annotation || matches!(self.peek(), "record" | "enum" | "interface") {
             flags |= STATIC;
             self.type_variables.clear();
+        } else {
+            // Som i javacs `LambdaToMethod`: lokale klasser gjør omsluttende lambdaer til instanslambdaer.
+            for names in &mut self.lambda_names[self.class_lambdas..] {
+                names.insert("this".into());
+            }
         }
+        let enclosing_member = self.enclosing_member();
         let enclosing_method = self.enclosing_method.take();
+        let initializer_lambda = self.initializer_lambda.take();
         let offset = self.words[self.pos + usize::from(annotation)].0;
         let mut class = self.type_header(Some(&host), Some(binary), flags, annotations)?;
         class.member_name = None;
@@ -4530,7 +4605,7 @@ impl<'a> Parser<'a> {
             bindings: Default::default(),
             has_outer: Default::default(),
             name: simple.clone(),
-            enclosing_method: enclosing_method.clone(),
+            enclosing_method: enclosing_member,
         });
         let mut class = self.members(class, &simple)?;
         class.deprecated = self.deprecated(
@@ -4542,6 +4617,7 @@ impl<'a> Parser<'a> {
         let deferred = (class.flags & STATIC == 0).then(|| class.name.clone());
         self.generated.push(class);
         self.enclosing_method = enclosing_method;
+        self.initializer_lambda = initializer_lambda;
         self.type_variables = variables;
         self.imports = imports;
         Ok(deferred)

@@ -1,7 +1,11 @@
 //! Metodereferanser: oppslag, feilmeldinger og klassefiler som javac.
 mod common;
 
-use common::{compare_class_files, compare_diagnostics, compare_program};
+use common::{
+    Workspace, compare_class_files, compare_diagnostics, compare_program, execute, javap, jdk,
+    ravac, success,
+};
+use std::fs;
 
 #[test]
 fn reference_searches_pick_static_and_instance_methods() {
@@ -347,4 +351,50 @@ public class Main {
         )],
         &["demo.Main"],
     );
+}
+
+#[test]
+fn private_members_of_other_classes_become_lambdas_before_release_15() {
+    let w = Workspace::new("mref-release-14");
+    let file = w.0.join("Main.java");
+    fs::write(
+        &file,
+        r#"package demo;
+import java.util.function.*;
+
+public class Main {
+    private String name() { return "main"; }
+    private static String shout(String s) { return s.toUpperCase(); }
+    static class Nested {
+        private int value() { return 4; }
+        String run(Main main) {
+            Supplier<String> own = main::name;
+            UnaryOperator<String> other = Main::shout;
+            return own.get() + other.apply("x");
+        }
+    }
+
+    public static void main(String[] args) {
+        IntSupplier nested = new Nested()::value;
+        System.out.println(new Nested().run(new Main()) + nested.getAsInt());
+    }
+}
+"#,
+    )
+    .unwrap();
+    let compile = |mut compiler: std::process::Command, out: &str| {
+        success(
+            compiler
+                .args(["--release", "14", "-d"])
+                .arg(w.0.join(out))
+                .arg(&file),
+        );
+        w.0.join(out)
+    };
+    let reference = compile(jdk("javac"), "reference");
+    let ours = compile(ravac(), "ours");
+    assert_eq!(execute(&ours).stdout, execute(&reference).stdout);
+    for class in ["demo.Main", "demo.Main$Nested"] {
+        assert_eq!(javap(&ours, class), javap(&reference, class), "{class}");
+    }
 }

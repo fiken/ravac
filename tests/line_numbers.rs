@@ -56,3 +56,41 @@ public class Main {
         &["demo.Main", "demo.Main$Fields"],
     );
 }
+
+#[test]
+fn calls_and_null_checks_mark_the_line_of_their_arguments() {
+    compare_class_files(
+        "line-numbers-calls",
+        &[(
+            "demo/Main.java",
+            r#"package demo;
+import java.util.function.*;
+
+public class Main {
+    static class Box<T> { T[] last; }
+
+    static String join(String a,
+                       String b) {
+        return a + b;
+    }
+
+    public static void main(String[] args) {
+        Box<String> box = new Box<>();
+        box.last = new String[] {"x"};
+        System.out.println(box.last.getClass().getSimpleName());
+        String text = join("a",
+                           "b")
+            .trim()
+            .concat(
+                "c");
+        Supplier<String> s =
+            text
+                ::trim;
+        System.out.println(text + s.get());
+    }
+}
+"#,
+        )],
+        &["demo.Main"],
+    );
+}

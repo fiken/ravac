@@ -77,6 +77,8 @@ fn run() -> Result<ExitCode> {
     let mut draw_diagnostics = false;
     let mut lint = lint::Lint::default();
     let mut emit_parameters = false;
+    let mut package_info_always = false;
+    let mut dump_modifiers = None;
     let mut debug = classfile::DebugOptions::default();
     let mut module_options = classpath::ModuleOptions::default();
     let mut paths = env::var_os("CLASSPATH").map_or_else(
@@ -190,6 +192,15 @@ fn run() -> Result<ExitCode> {
             lint.warn_forward_reference = true;
         } else if arg == "--enable-preview" {
             versions.preview = true;
+        } else if let Some(mode) = arg.to_str().and_then(|s| s.strip_prefix("-Xpkginfo:")) {
+            package_info_always = match mode {
+                "always" => true,
+                "legacy" | "nonempty" => false,
+                _ => {
+                    eprintln!("error: invalid argument for -Xpkginfo option: {mode}");
+                    return Ok(ExitCode::from(2));
+                }
+            };
         } else if arg == "-parameters" {
             emit_parameters = true;
         } else if arg == "-cp" || arg == "-classpath" || arg == "--class-path" {
@@ -258,6 +269,11 @@ fn run() -> Result<ExitCode> {
                 || s.starts_with("-Xdoclint/package:")
         }) {
             // ravac kjører ikke doclint, så valget har ingen virkning.
+        } else if let Some(kinds) = arg
+            .to_str()
+            .and_then(|s| s.strip_prefix("--debug=dumpmodifiers="))
+        {
+            dump_modifiers = Some(kinds.to_owned());
         } else if arg
             .to_str()
             .is_some_and(|s| s.starts_with("-XD") || s.starts_with("--debug=") || s == "-doe")
@@ -392,6 +408,8 @@ fn run() -> Result<ExitCode> {
     libraries.null_check_outer_this = null_check_outer_this && versions.target >= 25;
     libraries.optimize_outer_this = optimize_outer_this || versions.target >= 18;
     libraries.policy = policy;
+    libraries.package_info_always = package_info_always;
+    libraries.dump_modifiers = dump_modifiers;
     let mut option_warnings = lint.warning_count;
     if !lint.quiet {
         for message in path_warnings.iter().chain(libraries.module_warnings()) {
@@ -584,6 +602,24 @@ fn compile_sources(
         source.hierarchy(decls, &direct, &mut headers);
     }
     libraries.index_sources(&declarations, headers);
+    // Som javacs TypeEnter: en supertype kan være en medlemstype som en omsluttende klasse arver.
+    for _ in 0..3 {
+        let inherited = syntax::Lookup {
+            parameters: &|_| Ok(syntax::ClassParameters::None),
+            check_package: &|p| libraries.check_package(p),
+            import_root: &|n| import_root(&libraries, n),
+            project: &|_, _| Ok(None),
+            flags: &|name| type_flags(&libraries, name),
+            member: &|o, n| libraries.member_type(o, n),
+        };
+        let mut refined = std::collections::HashMap::new();
+        for (source, decls) in sources.iter().zip(&declarations) {
+            source.hierarchy(decls, &inherited, &mut refined);
+        }
+        if !libraries.refine_headers(refined) {
+            break;
+        }
+    }
     let lookup = syntax::Lookup {
         parameters: &|n| libraries.class_parameters(n),
         check_package: &|p| libraries.check_package(p),
@@ -614,6 +650,7 @@ fn compile_sources(
     let mut grouped_names = vec![];
     // Pakker med `package-info.java`, og om den har annotasjoner.
     let mut package_infos = std::collections::HashMap::new();
+    let package_info_always = libraries.package_info_always;
     let mut enter_warnings = vec![];
     for (i, source) in sources.into_iter().enumerate() {
         source_checks.push(syntax::SourceChecks::default());
@@ -654,7 +691,7 @@ fn compile_sources(
             )
             .and_then(|mut group| {
                 let info = group.iter().position(|c| c.name.ends_with("package-info"));
-                if let Some((name, offset)) = package {
+                if let Some((name, offset)) = package.clone() {
                     if let Some(annotated) = package_infos.get_mut(&name) {
                         let message = if draw_diagnostics {
                             format!("compiler.warn.pkg-info.already.seen: {name}")
@@ -690,6 +727,14 @@ fn compile_sources(
                     };
                     enter_errors.push(located(i, offset, message.into()));
                     group.remove(index);
+                }
+                // Som javac med `-Xpkginfo:always`: package-info.class også uten annotasjoner.
+                if package_info_always
+                    && info.is_none()
+                    && let Some((name, _)) = &package
+                {
+                    let package = format!("{}/", name.replace('.', "/"));
+                    group.push(syntax::Class::package_info(&package, vec![], Default::default()));
                 }
                 for top in group.iter().filter(|c| c.enclosing.is_none()) {
                     check_filename(path, top)?;
@@ -1126,8 +1171,8 @@ fn compile_sources(
     let mut reported = std::collections::HashSet::new();
     // Som javacs `Log.shouldReport`: én feil per posisjon, slik at følgefeil i samme uttrykk forsvinner.
     let mut reported_positions = parse_positions;
-    for n in 0..order.as_ref().map_or(units.len(), Vec::len) {
-        let i = order.as_ref().map_or(n, |order| order[n]);
+    let sequence = hosts_first(&units, order.unwrap_or_else(|| (0..units.len()).collect()));
+    for i in sequence {
         let class = &units[i];
         let file = origins[i];
         if file >= emit_count {
@@ -1371,14 +1416,104 @@ fn compile_sources(
         }
     }
     let mut files = Vec::with_capacity(compiled.len());
+    let mut written = Vec::with_capacity(compiled.len());
     for (class, output) in compiled {
         files.push((
             dest.join(format!("{}.class", class.name)),
             output.finish(class, &classes)?,
         ));
+        written.push(class);
+    }
+    if let Some(kinds) = &classes.dump_modifiers {
+        for index in javac_write_order(&written) {
+            let class = &written[index];
+            // javacs `getQualifiedName()` er tom for anonyme klasser.
+            let name = if class.anonymous.is_some() {
+                String::new()
+            } else {
+                classes.qualified_name(&class.name)
+            };
+            eprint!("{}", output::dump_modifiers(kinds, &name, &files[index].1)?);
+        }
     }
     output::write_classes(&files)?;
     Ok(ExitCode::SUCCESS)
+}
+
+/// Klasser inne i anonyme eller lokale klasser kompileres rett etter klassen som har dem i en
+/// metode: først da er det kjent om de omsluttende anonyme/lokale klassene har en ytre instans.
+fn hosts_first(units: &[Class], order: Vec<usize>) -> Vec<usize> {
+    let index: std::collections::HashMap<_, _> = units
+        .iter()
+        .enumerate()
+        .map(|(i, c)| (c.name.as_str(), i))
+        .collect();
+    let host = |mut i: usize| {
+        let mut inside = false;
+        loop {
+            let class = &units[i];
+            if class.anonymous.is_some() || class.local.is_some() {
+                inside = true;
+            } else if inside {
+                return Some(i);
+            }
+            i = *index.get(class.enclosing.as_deref()?)?;
+        }
+    };
+    let mut pending: std::collections::HashMap<usize, Vec<usize>> = Default::default();
+    let mut direct = vec![];
+    for i in order {
+        match host(i) {
+            Some(h) if h != i => pending.entry(h).or_default().push(i),
+            _ => direct.push(i),
+        }
+    }
+    fn emit(
+        i: usize,
+        pending: &mut std::collections::HashMap<usize, Vec<usize>>,
+        out: &mut Vec<usize>,
+    ) {
+        out.push(i);
+        for j in pending.remove(&i).unwrap_or_default() {
+            emit(j, pending, out);
+        }
+    }
+    let mut sequence = Vec::with_capacity(units.len());
+    for i in direct {
+        emit(i, &mut pending, &mut sequence);
+    }
+    let mut rest: Vec<_> = pending.into_values().flatten().collect();
+    rest.sort_unstable();
+    sequence.extend(rest);
+    sequence
+}
+
+/// Rekkefølgen javac skriver klassene i: per toppnivåklasse, nøstede klasser før den
+/// omsluttende (javacs `Lower` legger dem til mens den oversetter klassekroppen).
+fn javac_write_order(classes: &[&Class]) -> Vec<usize> {
+    fn visit(index: usize, classes: &[&Class], done: &mut [bool], order: &mut Vec<usize>) {
+        done[index] = true;
+        let name = &classes[index].name;
+        for child in 0..classes.len() {
+            if !done[child] && classes[child].enclosing.as_ref() == Some(name) {
+                visit(child, classes, done, order);
+            }
+        }
+        order.push(index);
+    }
+    let names: std::collections::HashSet<_> = classes.iter().map(|c| &c.name).collect();
+    let mut done = vec![false; classes.len()];
+    let mut order = Vec::with_capacity(classes.len());
+    for root in 0..classes.len() {
+        let enclosed = classes[root]
+            .enclosing
+            .as_ref()
+            .is_some_and(|e| names.contains(e));
+        if !done[root] && !enclosed {
+            visit(root, classes, &mut done, &mut order);
+        }
+    }
+    order
 }
 
 fn main() -> ExitCode {

@@ -1514,16 +1514,30 @@ pub fn encode(
                 let mut enclosing = pool.class(owner).to_be_bytes().to_vec();
                 let method = if let Some((name, desc)) = class.enclosing_method() {
                     let parent = classes.get(owner)?;
-                    let constructor = (name == "<init>" && parent.local.is_some())
-                        .then(|| {
-                            parent
-                                .methods
-                                .iter()
-                                .find(|m| m.name == *name && m.descriptor() == *desc)
-                        })
-                        .flatten();
+                    let mut constructors = parent.methods.iter().filter(|m| m.name == "<init>");
+                    let constructor = if name == "<init>" && desc.is_empty() {
+                        constructors.next_back()
+                    } else if name == "<init>" && parent.local.is_some() {
+                        constructors.find(|m| m.descriptor() == *desc)
+                    } else {
+                        None
+                    };
                     if let Some(m) = constructor {
-                        pool.member(owner, name, &parent.binary_descriptor(m)).1
+                        let desc = if desc.is_empty() {
+                            // javac bruker kildesignaturen med ytre instans, uten fangster,
+                            // navn og ordinal.
+                            let mut desc = m.descriptor();
+                            if parent.flags & crate::syntax::ENUM != 0 {
+                                desc = desc.replacen("(Ljava/lang/String;I", "(", 1);
+                            }
+                            if let Some(outer) = parent.outer_instance() {
+                                desc.insert_str(1, &format!("L{outer};"));
+                            }
+                            desc
+                        } else {
+                            parent.binary_descriptor(m)
+                        };
+                        pool.member(owner, name, &desc).1
                     } else {
                         pool.member(owner, name, desc).1
                     }

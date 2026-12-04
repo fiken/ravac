@@ -389,6 +389,10 @@ struct SourceHeader {
 pub struct Libraries {
     pub stop: crate::phases::StopPolicy,
     pub policy: Option<crate::phases::Policy>,
+    /// `-Xpkginfo:always`.
+    pub package_info_always: bool,
+    /// `--debug=dumpmodifiers=...`.
+    pub dump_modifiers: Option<String>,
     pub emit_parameters: bool,
     pub debug: crate::classfile::DebugOptions,
     pub source_level: u8,
@@ -470,6 +474,8 @@ impl Libraries {
             null_check_outer_this: false,
             optimize_outer_this: false,
             policy: None,
+            package_info_always: false,
+            dump_modifiers: None,
             system_count,
             modules,
             emit_parameters: output.0,
@@ -658,6 +664,21 @@ impl<'a> Classes<'a> {
                     .insert(simple.into(), (decl.name.clone(), decl.flags));
             }
         }
+    }
+
+    /// Erstatter headere der supertypene ble løst annerledes; sier om noe endret seg.
+    pub fn refine_headers(&mut self, classes: HashMap<String, Class>) -> bool {
+        let mut changed = false;
+        for (name, class) in classes {
+            if let Some(header) = self.headers.get_mut(&name)
+                && let Some(old) = &header.class
+                && (old.parent != class.parent || old.interfaces != class.interfaces)
+            {
+                header.class = Some(class);
+                changed = true;
+            }
+        }
+        changed
     }
 
     pub fn local_member_flags(&self, name: &str) -> Option<u16> {

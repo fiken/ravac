@@ -2494,7 +2494,7 @@ impl<'a> Context<'a, '_> {
                     | Expr::MemberNew(..)
                     | Expr::Anonymous(..)
             ) {
-                self.check_not_null();
+                self.check_not_null(Some(offset));
             }
             captures.push(owner_type);
         } else if outer_from_this {
@@ -2571,8 +2571,7 @@ impl<'a> Context<'a, '_> {
         } else if expand
             || super_target.is_some()
             || name == "<init>" && self.inner_or_local(receiver)?
-            || name == "<init>"
-                && self.classes.target_level < 11
+            || self.classes.target_level < 15
                 && method.flags & PRIVATE != 0
                 && self.class.name != method.owner.name
             || unbox_erased

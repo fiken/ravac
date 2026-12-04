@@ -106,3 +106,47 @@ class Find {
     }
     assert_eq!(outputs[0], outputs[1]);
 }
+
+#[test]
+fn package_info_and_dumped_modifiers_match_javac() {
+    let w = Workspace::new("pkginfo-dumpmodifiers");
+    fs::create_dir_all(w.0.join("p")).unwrap();
+    fs::write(w.0.join("p/package-info.java"), "package p;\n").unwrap();
+    fs::write(
+        w.0.join("p/A.java"),
+        r#"package p;
+public abstract class A {
+    protected static final int X = 1;
+    private transient volatile Object o;
+    public synchronized native void n();
+    protected abstract void s();
+    interface I { void m(); }
+    static enum E { ONE }
+    class Inner { private Inner() { } }
+}
+"#,
+    )
+    .unwrap();
+    let mut outputs = vec![];
+    for (name, tool) in [("jdk", None), ("ravac", Some(env!("CARGO_BIN_EXE_ravac")))] {
+        let out = w.0.join(name);
+        let mut command = tool.map_or_else(|| jdk("javac"), Command::new);
+        let output = success(
+            command
+                .current_dir(&w.0)
+                .args([
+                    "--release",
+                    "21",
+                    "-Xpkginfo:always",
+                    "--debug=dumpmodifiers=cfim",
+                    "-d",
+                ])
+                .arg(&out)
+                .args(["p/package-info.java", "p/A.java"]),
+        );
+        let package_info = common::javap(&out, "p.package-info");
+        outputs.push((String::from_utf8(output.stderr).unwrap(), package_info));
+    }
+    assert!(outputs[0].0.contains("CLASSFILE"), "{}", outputs[0].0);
+    assert_eq!(outputs[1], outputs[0]);
+}

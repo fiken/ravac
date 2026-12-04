@@ -78,7 +78,7 @@ impl<'a> Context<'a, '_> {
         while Some(&scope.name) != owner.enclosing.as_ref() {
             if scope.local.is_some()
                 && scope.enclosing == owner.enclosing
-                && scope.enclosing_method() == owner.enclosing_method()
+                && scope.declaring_method() == owner.declaring_method()
                 && let Some(binding) = scope.local_captures().find(|b| b.local == c.local)
             {
                 if self.before_super && scope.name == self.class.name {
@@ -150,7 +150,7 @@ impl FreeNames<'_, '_> {
             let captures: Vec<_> = c.local_captures().collect();
             for capture in captures.into_iter().rev() {
                 if c.enclosing == self.root.enclosing
-                    && c.enclosing_method() == self.root.enclosing_method()
+                    && c.declaring_method() == self.root.declaring_method()
                     && self.visible.contains(capture.local.as_str())
                 {
                     self.used.insert(capture.local.clone());

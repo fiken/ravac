@@ -116,17 +116,9 @@ impl Code {
 
     pub fn mark_line(&mut self, line: Option<u16>) {
         let Some(line) = line else { return };
+        // Som javacs `Code.addLineNumber`.
         let pc = self.position();
-        if let Some(last) = self.debug.lines.last_mut() {
-            if last.0 == pc {
-                last.1 = line;
-                return;
-            }
-            if last.1 == line {
-                return;
-            }
-        }
-        self.debug.lines.push((pc, line));
+        add_line(&mut self.debug.lines, pc, line);
     }
 
     pub fn start_local(&mut self, scope: usize, slot: usize, name: &str, ty: &Type) {
@@ -216,8 +208,9 @@ impl DebugTables {
     }
 
     pub(super) fn append(&mut self, other: Self, base: usize) {
-        self.lines
-            .extend(other.lines.into_iter().map(|(pc, line)| (base + pc, line)));
+        for (pc, line) in other.lines {
+            add_line(&mut self.lines, base + pc, line);
+        }
         self.open
             .extend(other.open.into_iter().map(|(depth, mut var)| {
                 var.start += base;
@@ -280,5 +273,14 @@ impl DebugTables {
             }
         }
         Ok((n, out))
+    }
+}
+
+fn add_line(lines: &mut Vec<(usize, u16)>, pc: usize, line: u16) {
+    if lines.last().is_some_and(|last| last.0 == pc) {
+        lines.pop();
+    }
+    if lines.last().is_none_or(|last| last.1 != line) {
+        lines.push((pc, line));
     }
 }
