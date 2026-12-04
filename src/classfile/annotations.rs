@@ -436,6 +436,16 @@ impl super::Code {
         Ok(())
     }
 
+    pub fn annotation_counts(&self) -> [usize; 2] {
+        self.type_annotations.each_ref().map(Vec::len)
+    }
+
+    pub fn move_initializer_annotations_last(&mut self, start: [usize; 2], end: [usize; 2]) {
+        for ((annotations, from), to) in self.type_annotations.iter_mut().zip(start).zip(end) {
+            annotations[from..].rotate_left(to - from);
+        }
+    }
+
     pub fn annotate_local(
         &mut self,
         local: &crate::syntax::LocalDecl,
