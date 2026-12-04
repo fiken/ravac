@@ -1089,22 +1089,20 @@ fn compile_sources(
     let enter_issues = enter_issues && source_checks.iter().any(|c| !c.enter_issues.is_empty());
     let mut header_errors = Vec::new();
     if !missing_types {
-        for (file, checks) in source_checks.iter().enumerate() {
-            for (owner, first, second) in &checks.duplicate_methods {
-                let owner = classes.get(owner)?;
-                let method = &owner.methods[*second];
-                let offset = method.source_span.unwrap().name;
-                if reported_positions.contains(&(file, offset)) {
-                    continue;
-                }
-                let message = if draw_diagnostics {
-                    compile::duplicate_method(&classes, owner, *first, *second)?
-                } else {
-                    format!("duplicate method '{}'", method.name)
-                };
-                diagnostics.push(located(file, offset, message));
-            }
+        let start = diagnostics.len();
+        for (owner, &file) in units.iter().zip(&origins) {
+            compile::check_duplicate_methods(
+                &classes,
+                owner,
+                draw_diagnostics,
+                |offset, message| {
+                    if !reported_positions.contains(&(file, offset)) {
+                        diagnostics.push(located(file, offset, message));
+                    }
+                },
+            )?;
         }
+        diagnostics[start..].sort_by_key(|(file, offset, _)| (*file, *offset));
     }
     let mut invalid_header = false;
     let mut report = |file, offset, msg| {

@@ -224,3 +224,41 @@ fn cast_bounds_of_captured_arguments_match_javac() {
         5
     );
 }
+
+#[test]
+fn reordered_interface_bounds_in_method_signatures() {
+    compare_diagnostics(
+        "reordered-method-bounds",
+        &[(
+            "Test.java",
+            r#"interface I {}
+interface J {}
+interface K {}
+class Test {
+    <T extends I & J> Test(T x) {}
+    <U extends J & I> Test(U x) {}
+    <T extends I & J> void indirect(T[][] x) {}
+    <U extends J & I> void indirect(U[][] x) {}
+    <T extends I & J, V extends T> void chain(V x) {}
+    <A extends J & I, B extends A> void chain(B x) {}
+    <T extends I & J> void differing(T x) {}
+    <U extends K & I> void differing(U x) {}
+    <T extends I & J> void order(T x, int y) {}
+    <U extends J & I> void order(int x, U y) {}
+    <T extends Object & I & J> void implicitObject(T x) {}
+    <U extends J & I> void implicitObject(U x) {}
+    <T extends Object & I> void singleInterface(T x) {}
+    <U extends I> void singleInterface(U x) {}
+    <T extends J & K> void triple(T x) {}
+    <U extends I & J> void triple(U x) {}
+    <V extends J & I> void triple(V x) {}
+}
+enum E {
+    ;
+    <X extends I & J> E(X x) {}
+    <Y extends J & I> E(Y y) {}
+}"#,
+        )],
+        &[],
+    );
+}
