@@ -69,3 +69,67 @@ interface I extends Runnable[], long[] {}
         &[],
     );
 }
+
+#[test]
+fn declaration_annotations_see_their_type_parameters() {
+    let diagnostics = compare_diagnostics(
+        "annotation-type-parameter",
+        &[(
+            "G.java",
+            r#"@interface A { Class<?> value(); } class T {}
+@A(T.class) class G<T> {}
+@A(T[][].class) interface I<T> {}
+@A(T.class) record R<T>(T value) {}
+class C {
+    @A(T.class) static class N<T> {}
+    @A(T[].class) static <T> void m() {}
+    @A(T.class) <T> C(T t) {}
+    @A(String.class) <String> void n() {}
+    void local() { @A(T.class) class L<T> {} @A(T.class) class Next {} }
+}
+"#,
+        )],
+        &[],
+    );
+    assert_eq!(
+        diagnostics
+            .matches("compiler.err.type.var.cant.be.deref")
+            .count(),
+        8
+    );
+    for (name, declaration) in [
+        ("syntax", "@A(T.class,) class G<T> {}"),
+        (
+            "conditional",
+            "class G<T> { @A(true ? T.class : T.class) int f; }",
+        ),
+        ("call", "class G<T> { @A(f(T.class)) int f; }"),
+        (
+            "bounds",
+            "@A(T.class) class G<@Unknown T extends X> extends Y {}",
+        ),
+    ] {
+        let source = format!("@interface A {{ Class<?> value(); }} {declaration}");
+        compare_diagnostics(
+            &format!("annotation-literal-{name}"),
+            &[("G.java", &source)],
+            &[],
+        );
+    }
+    compare_diagnostics(
+        "annotation-type-parameter-scope",
+        &[(
+            "G.java",
+            r#"
+@interface A { Class<?> value(); } class T {} class Base { static class N {} }
+@A(T.N.class) class Bound<T extends Base> {}
+@A(T.class) class G<U> {
+    @A(T[].class) public <V> void m() {}
+    <T> void other() {}
+    @A(T.class) static void next() {}
+}
+"#,
+        )],
+        &[],
+    );
+}

@@ -1880,6 +1880,7 @@ struct Parser<'a> {
     block_depth: usize,
     /// Feltinitialiserere vi står i; javac attribuerer dem med kroppene.
     initializer_depth: usize,
+    annotation_literal_errors: Option<Vec<usize>>,
     type_variables: HashMap<String, TypeVariable>,
     lambda_names: Vec<indexmap::IndexSet<String>>,
     local_initializers: Vec<(String, bool)>,
@@ -2074,6 +2075,7 @@ impl<'a> Source<'a> {
             in_local_class: false,
             block_depth: 0,
             initializer_depth: 0,
+            annotation_literal_errors: None,
             type_variables: HashMap::new(),
             lambda_names: vec![],
             local_initializers: vec![],
@@ -2106,7 +2108,9 @@ impl<'a> Source<'a> {
             if let Some(owner) = owner {
                 parser.imports.lexical_owners.push(owner.clone());
             }
-            if let Ok(header) = parser.type_header(owner.as_deref(), None, decl.flags, vec![]) {
+            if let Ok(header) =
+                parser.type_header(owner.as_deref(), None, decl.flags, Default::default())
+            {
                 headers.insert(decl.name.clone(), header);
             }
         }
@@ -2606,10 +2610,13 @@ impl<'a> Parser<'a> {
             element = inner;
         }
         if matches!(element, Type::Variable(..)) {
-            self.declaration_errors.push((
-                self.words[self.pos].0,
-                DeclarationError::TypeVariableDereference,
-            ));
+            let dot = self.words[self.pos].0;
+            if let Some(errors) = &mut self.annotation_literal_errors {
+                errors.push(dot);
+            } else {
+                self.declaration_errors
+                    .push((dot, DeclarationError::TypeVariableDereference));
+            }
         }
         // Implisitt parameterisert omsluttende type (`Inner.class` i generisk klasse) slettes.
         let ty = if ty.reifiable() { ty } else { ty.erased() };
@@ -2794,11 +2801,11 @@ impl<'a> Parser<'a> {
 
     fn top_level_type(&mut self) -> Result<Class> {
         let start = self.words[self.pos].0;
-        let mut annotations = vec![];
+        let mut annotations = annotations::ModifierAnnotations::default();
         let mut flags = 0;
         let mut sealing = Sealing::Open;
         loop {
-            self.extend_annotations(&mut annotations)?;
+            self.declaration_annotations(&mut annotations)?;
             if self.sealing_modifier(&mut sealing)? {
                 continue;
             }
@@ -2853,7 +2860,7 @@ impl<'a> Parser<'a> {
         start: usize,
         owner: Option<&str>,
         flags: u16,
-        annotations: Vec<Annotation>,
+        annotations: annotations::ModifierAnnotations,
         sealing: Sealing,
     ) -> Result<Class> {
         let offset = self.words[self.pos + usize::from(self.annotation_declaration())].0;
@@ -2946,9 +2953,11 @@ impl<'a> Parser<'a> {
         owner: Option<&str>,
         binary: Option<String>,
         mut flags: u16,
-        mut annotations: Vec<Annotation>,
+        modifiers: annotations::ModifierAnnotations,
     ) -> Result<Class> {
         // Klassen er med i javacs rekkefølge fra og med headeren; `members` avslutter den.
+        let deferred = modifiers.deferred;
+        let mut annotations = modifiers.parsed;
         self.enter_class_order();
         let mut sites = HierarchySites {
             strict_context: self.strict_context || (self.release < 17 && flags & STRICTFP != 0),
@@ -3060,6 +3069,15 @@ impl<'a> Parser<'a> {
         }
         let formals_start = self.words[self.pos].0;
         let class_formals = self.type_parameters(false, &mut annotations)?;
+        let bounds_end = self.checks.enter_issues.len();
+        self.resolve_modifier_annotations(&deferred, &mut annotations)?;
+        let issues = &mut self.checks.enter_issues;
+        for issue in &mut issues[bounds_end..] {
+            issue.enter_header(*self.class_order.last().unwrap());
+        }
+        let deferred_count = issues.len() - bounds_end;
+        issues[missing_start..].rotate_right(deferred_count);
+        let missing_start = missing_start + deferred_count;
         sites.formals = formals_start..self.words[self.pos].0;
         let bound_errors = self.header_errors.len() - header_start;
         sites.parameterized =
@@ -3422,12 +3440,12 @@ impl<'a> Parser<'a> {
             }
             self.type_variables.clone_from(&class_variables);
             let declaration_start = self.words[self.pos].0;
-            let mut annotations = vec![];
+            let mut annotations = annotations::ModifierAnnotations::default();
             let mut flags = 0;
             let mut default_method = false;
             let mut sealing = Sealing::Open;
             loop {
-                self.extend_annotations(&mut annotations)?;
+                self.declaration_annotations(&mut annotations)?;
                 if self.sealing_modifier(&mut sealing)? {
                     continue;
                 }
@@ -3463,13 +3481,6 @@ impl<'a> Parser<'a> {
             }
             // javac melder bruk i deklarasjonens annotasjoner etter signaturen (`deferredLintHandler`).
             let modifiers = declaration_start..self.words[self.pos].0;
-            let override_site = annotations
-                .iter()
-                .find(|a| a.name == "java/lang/Override")
-                .and_then(|a| a.offset);
-            if override_site.is_some() {
-                annotations.retain(|a| a.name != "java/lang/Override");
-            }
             self.static_boundary = if flags & STATIC != 0 {
                 self.generic_owners.len()
             } else {
@@ -3479,8 +3490,8 @@ impl<'a> Parser<'a> {
             if self.peek() == "{"
                 && matches!(flags, 0 | STATIC)
                 && !is_interface
-                && annotations.is_empty()
-                && override_site.is_none()
+                && annotations.parsed.is_empty()
+                && annotations.deferred.is_empty()
                 && matches!(sealing, Sealing::Open)
             {
                 let missing_start = self.checks.enter_issues.len();
@@ -3573,7 +3584,17 @@ impl<'a> Parser<'a> {
                 self.type_variables.clear();
             }
             let formals_start = self.pos;
+            let deferred = annotations.deferred;
+            let mut annotations = annotations.parsed;
             let formals = self.type_parameters(true, &mut annotations)?;
+            self.resolve_modifier_annotations(&deferred, &mut annotations)?;
+            let override_site = annotations
+                .iter()
+                .find(|a| a.name == "java/lang/Override")
+                .and_then(|a| a.offset);
+            if override_site.is_some() {
+                annotations.retain(|a| a.name != "java/lang/Override");
+            }
             if !formals.is_empty() {
                 if class.definition.is_some() {
                     self.declaration_errors.push((
@@ -4528,7 +4549,8 @@ impl<'a> Parser<'a> {
     }
     pub(super) fn block_statement(&mut self, statements: &mut Vec<Statement>) -> Result<()> {
         let offset = self.words[self.pos].0;
-        let mut annotations = self.annotations()?;
+        let mut annotations = annotations::ModifierAnnotations::default();
+        self.declaration_annotations(&mut annotations)?;
         let mut flags = 0;
         loop {
             let flag = match self.peek() {
@@ -4544,7 +4566,7 @@ impl<'a> Parser<'a> {
             }
             flags |= flag;
             self.pos += 1;
-            self.extend_annotations(&mut annotations)?;
+            self.declaration_annotations(&mut annotations)?;
         }
         let local_record = matches!(self.words.get(self.pos..self.pos + 3),
             Some([(_, "record"), (_, name), (_, "(" | "<")]) if type_identifier(name, self.release));
@@ -4555,12 +4577,12 @@ impl<'a> Parser<'a> {
             if let Some(name) = self.local_class(offset, flags, annotations)? {
                 statements.push(Stmt::LocalClass(name).at(offset));
             }
-        } else if !annotations.is_empty() || flags != 0 {
+        } else if !annotations.parsed.is_empty() || flags != 0 {
             if flags & (ABSTRACT | STRICTFP) != 0 {
                 return Err("invalid local variable modifier".into());
             }
             let local = self
-                .local_after_modifiers(annotations, flags == FINAL, false)?
+                .local_after_modifiers(annotations.parsed, flags == FINAL, false)?
                 .ok_or("expected local variable")?;
             statements.push(self.local_declarations(local, false)?.at(offset));
             self.need(";")?;
@@ -4573,7 +4595,7 @@ impl<'a> Parser<'a> {
         &mut self,
         start: usize,
         mut flags: u16,
-        annotations: Vec<Annotation>,
+        annotations: annotations::ModifierAnnotations,
     ) -> Result<Option<String>> {
         if self.release < 16 {
             let error = match self.peek() {

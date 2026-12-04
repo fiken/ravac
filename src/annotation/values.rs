@@ -10,7 +10,7 @@ const CLASS: &str = "java/lang/Class";
 
 /// Elementverdien slik den står i kilden, med javacs foretrukne posisjoner.
 pub enum ValueSite {
-    Expression(usize, Rc<Expr>),
+    Expression(usize, Rc<Expr>, Box<[usize]>),
     Array {
         offset: usize,
         new_type: Option<usize>,
@@ -25,7 +25,7 @@ pub enum ValueSite {
 impl ValueSite {
     fn offset(&self, uses: &[UseSite]) -> usize {
         match self {
-            Self::Expression(offset, _) | Self::Array { offset, .. } | Self::Invalid(offset) => {
+            Self::Expression(offset, ..) | Self::Array { offset, .. } | Self::Invalid(offset) => {
                 *offset
             }
             Self::Annotation(index) => uses[*index].offset,
@@ -367,11 +367,23 @@ impl<'u, 'c, 'e> Attribution<'u, 'c, 'e> {
                 self.report(*offset, Problem::NotAllowableExpression);
                 Ok(())
             }
-            ValueSite::Expression(offset, expr) if !allowable(expr) => {
+            ValueSite::Expression(offset, expr, _) if !allowable(expr) => {
                 self.report(*offset, Problem::NotAllowableExpression);
                 Ok(())
             }
-            ValueSite::Expression(offset, expr) => self.expression(expected, *offset, expr, scope),
+            ValueSite::Expression(offset, expr, literal_errors) => {
+                for &dot in literal_errors {
+                    (self.emit)(
+                        dot,
+                        crate::diagnostics::DeclarationError::TypeVariableDereference
+                            .message(self.raw),
+                    );
+                }
+                if !literal_errors.is_empty() && matches!(expr.as_ref(), Expr::ClassLiteral(_)) {
+                    return Ok(());
+                }
+                self.expression(expected, *offset, expr, scope)
+            }
             ValueSite::Array { .. } => unreachable!("array values are handled above"),
         }
     }

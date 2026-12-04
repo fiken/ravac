@@ -10,7 +10,7 @@ impl<'a> Source<'a> {
         let mut uses = Vec::new();
         let mut invalid = Vec::new();
         let declarations = self.scan_declarations(|start| {
-            let pos = self.after_modifiers(start);
+            let pos = super::annotations::after_modifiers(&self.words, start);
             let word = self.words[pos].1;
             if matches!(word, "" | "package" | "import" | "module" | "open") {
                 return;
@@ -78,7 +78,7 @@ impl<'a> Source<'a> {
         let Some(pos) = self.words.iter().position(|w| w.0 == first) else {
             return first;
         };
-        let start = self.after_modifiers(pos + 4);
+        let start = super::annotations::after_modifiers(&self.words, pos + 4);
         if matches!(
             self.words[start].1,
             "class" | "interface" | "enum" | "record" | "@"
@@ -111,46 +111,6 @@ impl<'a> Source<'a> {
             name.push_str(word);
         }
         Some((name, offset))
-    }
-
-    fn after_modifiers(&self, mut pos: usize) -> usize {
-        loop {
-            match self.words[pos].1 {
-                "abstract" | "public" | "protected" | "private" | "final" | "strictfp"
-                | "static" | "native" | "synchronized" | "volatile" | "transient" | "sealed" => {
-                    pos += 1
-                }
-                "non"
-                    if self
-                        .words
-                        .get(pos + 1..pos + 3)
-                        .is_some_and(|s| s[0].1 == "-" && s[1].1 == "sealed") =>
-                {
-                    pos += 3
-                }
-                "@" if self.words.get(pos + 1).is_some_and(|w| identifier(w.1)) => {
-                    pos += 2;
-                    while self.words[pos].1 == "."
-                        && self.words.get(pos + 1).is_some_and(|w| identifier(w.1))
-                    {
-                        pos += 2;
-                    }
-                    if self.words[pos].1 == "(" {
-                        let mut depth = 1;
-                        pos += 1;
-                        while depth > 0 && !self.words[pos].1.is_empty() {
-                            match self.words[pos].1 {
-                                "(" => depth += 1,
-                                ")" => depth -= 1,
-                                _ => {}
-                            }
-                            pos += 1;
-                        }
-                    }
-                }
-                _ => return pos,
-            }
-        }
     }
 }
 
