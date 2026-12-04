@@ -1,6 +1,7 @@
 mod throws;
 use super::*;
 use crate::classfile::LambdaMember;
+use std::borrow::Cow;
 
 /// Mottakere der én klasse gir alle medlemmene; typevariabler og krysninger kan ha flere grenser.
 fn single_class_receiver(ty: &Type) -> bool {
@@ -420,21 +421,62 @@ impl<'a> Context<'a, '_> {
         Ok(bridges)
     }
 
-    pub(super) fn ground_target(target: &Type) -> Type {
-        if let Type::Parameterized(name, args) = target {
-            Type::Parameterized(
-                name.clone(),
-                args.iter()
-                    .map(|t| match t {
-                        Type::Extends(bound) | Type::Super(bound) => (**bound).clone().read_type(),
-                        Type::Wildcard => Type::Object("java/lang/Object".into()),
-                        other => other.clone(),
-                    })
-                    .collect(),
-            )
-        } else {
-            target.clone()
+    pub(super) fn ground_target<'t>(
+        &self,
+        target: &'t Type,
+    ) -> std::result::Result<Cow<'t, Type>, Type> {
+        let Type::Parameterized(name, args) = target else {
+            return Ok(Cow::Borrowed(target));
+        };
+        if target.direct_wildcard().is_none() {
+            return Ok(Cow::Borrowed(target));
         }
+        let formals = self
+            .classes
+            .get(name)
+            .ok()
+            .and_then(|class| class.signature.as_deref())
+            .and_then(crate::signature::formals);
+        let empty = crate::signature::Bindings::new();
+        let args = args
+            .iter()
+            .enumerate()
+            .map(|(i, arg)| {
+                if !matches!(arg, Type::Wildcard | Type::Extends(_)) {
+                    return match arg {
+                        Type::Super(lower) => (**lower).clone(),
+                        other => other.clone(),
+                    };
+                }
+                let bounds = formals
+                    .as_ref()
+                    .and_then(|(params, _)| params.get(i))
+                    .and_then(|(_, bounds)| {
+                        bounds
+                            .iter()
+                            .map(|s| crate::signature::ty(&mut &**s, &empty))
+                            .collect::<Option<Vec<_>>>()
+                    });
+                match (arg, bounds) {
+                    (Type::Extends(upper), Some(mut bounds)) => {
+                        bounds.push((**upper).clone());
+                        generics::glb(self.classes, bounds).unwrap_or_else(|| (**upper).clone())
+                    }
+                    (Type::Extends(upper), None) => (**upper).clone(),
+                    (_, bounds) => Type::from_bounds(bounds.unwrap_or_default()),
+                }
+            })
+            .collect();
+        let ground = Type::Parameterized(name.clone(), args);
+        match check_type(&ground, self.classes) {
+            Ok(()) => Ok(Cow::Owned(ground)),
+            Err(_) => Err(ground),
+        }
+    }
+
+    pub(super) fn invalid_ground(&self, ground: &Type) -> String {
+        let ty = crate::diagnostics::TypePrinter::new(self.classes).print(ground);
+        format!("(compiler.misc.no.suitable.functional.intf.inst: {ty})")
     }
 
     pub(super) fn functional_signature(
@@ -442,7 +484,10 @@ impl<'a> Context<'a, '_> {
         target: &Type,
     ) -> Result<(&'a Method, Vec<Type>, Type)> {
         let descriptor = self.functional_descriptor(target)?;
-        self.descriptor_signature(&descriptor, descriptor.component)
+        let ground = self
+            .ground_target(descriptor.component)
+            .map_err(|ty| self.invalid_ground(&ty))?;
+        self.descriptor_signature(&descriptor, &ground)
     }
 
     fn descriptor_signature(
@@ -459,9 +504,8 @@ impl<'a> Context<'a, '_> {
                 sam.ret.erased(),
             ));
         }
-        let ground = Self::ground_target(target);
         let (params, result) =
-            generics::member_signature(self.classes, descriptor.owner, &ground, sam)?
+            generics::member_signature(self.classes, descriptor.owner, target, sam)?
                 .unwrap_or_else(|| {
                     (
                         sam.params.iter().map(|(_, t)| t.clone()).collect(),
@@ -469,6 +513,24 @@ impl<'a> Context<'a, '_> {
                     )
                 });
         Ok((sam, params, result))
+    }
+
+    fn descriptor_at(
+        &mut self,
+        descriptor: &serialization::FunctionalDescriptor<'a, '_>,
+        target: &Type,
+        offset: usize,
+        argument: bool,
+    ) -> Result<Option<(&'a Method, Vec<Type>, Type)>> {
+        match self.ground_target(target) {
+            Ok(ground) => self.descriptor_signature(descriptor, &ground).map(Some),
+            Err(ty) if argument || self.probing_types => Err(self.invalid_ground(&ty)),
+            Err(ty) => {
+                self.case_error(offset, BodyError::InvalidFunctionalGround(ty))?;
+                self.code.op(0x01, 1);
+                Ok(None)
+            }
+        }
     }
 
     fn lambda_needs_receiver(&self, lambda: &Lambda) -> Result<bool> {
@@ -532,7 +594,11 @@ impl<'a> Context<'a, '_> {
         let component = functional.descriptor.component;
         let ground = generics::explicit_lambda_target(self, component, &lambda.explicit_types);
         let component = ground.as_ref().unwrap_or(component);
-        let (sam, params, result) = self.descriptor_signature(&functional.descriptor, component)?;
+        let Some((sam, params, result)) =
+            self.descriptor_at(&functional.descriptor, component, lambda.offset, argument)?
+        else {
+            return Ok(());
+        };
         if sam
             .binary_signature
             .as_deref()
@@ -2079,7 +2145,11 @@ impl<'a> Context<'a, '_> {
         let key = std::ptr::from_ref(array) as usize;
         let functional = self.functional_target(target)?;
         let target = functional.descriptor.component;
-        let (sam, params, result) = self.descriptor_signature(&functional.descriptor, target)?;
+        let Some((sam, params, result)) =
+            self.descriptor_at(&functional.descriptor, target, offset, argument)?
+        else {
+            return Ok(());
+        };
         if params.len() != 1
             || !self.convertible(&params[0], &Type::Int, true)?
             || result != Type::Void && !self.convertible(array, &result, true)?
@@ -2538,8 +2608,15 @@ impl<'a> Context<'a, '_> {
         let start = self.code.position();
         let key = std::ptr::from_ref(base) as usize;
         let functional = self.functional_target(target)?;
-        let (sam, params, result) =
-            self.descriptor_signature(&functional.descriptor, functional.descriptor.component)?;
+        let Some((sam, params, result)) = self.descriptor_at(
+            &functional.descriptor,
+            functional.descriptor.component,
+            offset,
+            argument,
+        )?
+        else {
+            return Ok(());
+        };
         let (owner_type, qualified, super_target) = self.reference_receiver(base, name)?;
         if let Some(name) = self.classes.bad_signature_type(&owner_type)? {
             self.case_error(

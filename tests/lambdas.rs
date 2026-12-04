@@ -232,3 +232,41 @@ fn overload_applicability_defers_nested_implicit_lambdas() {
         &[],
     );
 }
+
+#[test]
+fn wildcard_ground_types_obey_the_functional_interfaces_bounds() {
+    compare_diagnostics(
+        "wildcard-ground-bounds",
+        &[(
+            "C.java",
+            r#"import java.util.*;
+class C {
+    interface Pair<T extends CharSequence, L extends List<T>> { T get(T t, L l); }
+    static String get(String s, ArrayList<String> l) { return l.get(0); }
+    static void accept(Pair<? extends CharSequence, ? extends ArrayList<? extends CharSequence>> p) {}
+    void test() {
+        Pair<? extends CharSequence, ? extends ArrayList<? extends CharSequence>> p = (s, l) -> l.get(0);
+        p = C::get;
+        accept((s, l) -> l.get(0));
+        accept((String s, ArrayList<String> l) -> l.get(0));
+    }
+}"#,
+        )],
+        &[],
+    );
+
+    let output = compare_program(
+        "wildcard-ground-parameters",
+        r#"package demo;
+public class Main {
+    interface Read<T extends CharSequence> { int size(T value); }
+    static int run(Read<?> read) { return read.size(null); }
+    public static void main(String[] args) {
+        System.out.println(run(s -> s == null ? 9 : s.length()));
+        Read<? super String> r = String::length;
+        System.out.println(r.size("abc"));
+    }
+}"#,
+    );
+    assert_eq!(output, b"9\n3\n");
+}

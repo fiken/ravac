@@ -691,52 +691,6 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         out
     }
 
-    fn glb(&self, mut types: Vec<Type>) -> Option<Type> {
-        types.dedup();
-        let mut minimal: Vec<Type> = vec![];
-        for t in &types {
-            if types
-                .iter()
-                .any(|o| o != t && self.assignable(o, t) && !self.assignable(t, o))
-            {
-                continue;
-            }
-            if minimal.iter().any(|m| m == t || self.assignable(m, t)) {
-                continue;
-            }
-            minimal.push(t.clone());
-        }
-        match minimal.len() {
-            0 => Some(object()),
-            1 => minimal.pop(),
-            _ => {
-                let interface = |t: &Type| {
-                    !matches!(t, Type::Variable(..) | Type::Capture(_))
-                        && t.class_name()
-                            .and_then(|n| self.classes.get(&n).ok())
-                            .is_some_and(|c| c.flags & INTERFACE != 0)
-                };
-                if minimal.iter().filter(|t| !interface(t)).count() > 1 {
-                    // As javac does, retry with lower-bounded capture variables
-                    // replaced by their lower bounds.
-                    let lowered: Vec<Type> = minimal
-                        .iter()
-                        .map(|t| match t {
-                            Type::Capture(c) => match &c.wildcard {
-                                Type::Super(lower) => (**lower).clone(),
-                                _ => t.clone(),
-                            },
-                            _ => t.clone(),
-                        })
-                        .collect();
-                    return (lowered != minimal).then(|| self.glb(lowered)).flatten();
-                }
-                generics::order_intersection(self.classes, &mut minimal);
-                Some(Type::Intersection(minimal))
-            }
-        }
-    }
-
     /// Which variables something other than `Object` determines: a capture, or a
     /// bound whose own variables are determined.
     fn determined(&self) -> Vec<bool> {
@@ -800,7 +754,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         {
             return Some(Type::Object("java/lang/RuntimeException".into()));
         }
-        self.glb(upper)
+        generics::glb(self.classes, upper)
     }
 
     /// Resolves every inference variable, returning the instantiation of each.
@@ -881,7 +835,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                         .map(|t| substitute(t, &values))
                         .filter(proper)
                         .collect();
-                    value = self.glb(partial);
+                    value = generics::glb(self.classes, partial);
                 }
                 chosen.push((a, value?));
             }

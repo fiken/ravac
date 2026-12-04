@@ -230,6 +230,7 @@ impl Context<'_, '_> {
                         | BodyError::StaticTypeVariable(_)
                         | BodyError::ConstructorQualifier(_)
                         | BodyError::GenericArray
+                        | BodyError::InvalidFunctionalGround(_)
                 )
         {
             let message = error.kind.plain_message(self.classes);
