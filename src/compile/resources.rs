@@ -313,7 +313,7 @@ impl Context<'_, '_> {
         Ok(normal && falls)
     }
 
-    fn existing_resource(&mut self, init: &Expr) -> Result<Type> {
+    fn existing_resource(&mut self, init: &Expr) -> Result<Option<Type>> {
         let (receiver, name) = match init {
             Expr::Name(name, _) if self.slot(name).is_some() => {
                 let unassigned = self.finals.unassigned.contains(name);
@@ -326,13 +326,16 @@ impl Context<'_, '_> {
                             .map(|p| (p, CaptureKind::Resource)),
                     )?;
                 }
-                return Ok(ty);
+                return Ok(Some(ty));
             }
             Expr::Name(name, _) => (None, name),
             Expr::Field(base, name, _) => (Some(base.as_ref()), name),
             _ => return Err("expected a resource variable".into()),
         };
         let field = self.field_access(receiver, name, init.member_offset(), false)?;
+        if matches!(field, Member::Missing) {
+            return Ok(None);
+        }
         if !matches!(field, Member::Field(_, f, _, _, _) if f.flags & FINAL != 0) {
             self.flow_issue(
                 init.member_offset(),
@@ -341,6 +344,7 @@ impl Context<'_, '_> {
             )?;
         }
         self.load_field(field, receiver, name, init.member_offset())
+            .map(Some)
     }
 
     pub(super) fn resource(
@@ -356,7 +360,10 @@ impl Context<'_, '_> {
         let name = local.map_or(temporary.as_str(), |decl| decl.name.as_str());
         self.initializing = local.map(|decl| decl.name.clone());
         let ty = match local {
-            None => self.existing_resource(init)?,
+            None => match self.existing_resource(init)? {
+                Some(ty) => ty,
+                None => return self.block(body),
+            },
             Some(LocalDecl { ty: Some(ty), .. }) => {
                 self.checked_expr(init, ty)?;
                 ty.clone()

@@ -23,6 +23,23 @@ pub struct MissingType {
     location: Location,
 }
 
+pub(crate) fn package_message(
+    classes: &Classes,
+    package: &str,
+    absent: &str,
+    raw: bool,
+) -> Result<String> {
+    let name = package.replace('/', ".");
+    Ok(match (classes.has_package(package, true)?, raw) {
+        (true, true) => format!(
+            "compiler.err.cant.resolve.location: kindname.class, {absent}, , , (compiler.misc.location: kindname.package, {name}, null)"
+        ),
+        (true, false) => format!("cannot find symbol: class {absent} in package {name}"),
+        (false, true) => format!("compiler.err.doesnt.exist: {name}"),
+        (false, false) => format!("package {name} does not exist"),
+    })
+}
+
 impl MissingType {
     pub(super) fn record_owner(&mut self, name: &str) {
         if matches!(self.location, Location::Enclosing(_)) {
@@ -33,17 +50,7 @@ impl MissingType {
     pub fn message(&self, classes: &Classes, raw: bool) -> Result<String> {
         let absent = &self.name;
         let (kind, owner) = match &self.location {
-            Location::Package(package) => {
-                let name = package.replace('/', ".");
-                if !classes.has_package(package, true)? {
-                    return Ok(if raw {
-                        format!("compiler.err.doesnt.exist: {name}")
-                    } else {
-                        format!("package {name} does not exist")
-                    });
-                }
-                ("package", Some(name))
-            }
+            Location::Package(package) => return package_message(classes, package, absent, raw),
             Location::Record(name) => {
                 let owner = if let Some(class) = classes.find(name)? {
                     TypePrinter::new(classes).print(&class.declaration_type())

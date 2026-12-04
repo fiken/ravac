@@ -712,6 +712,12 @@ enum FieldRef<'a> {
     Bridged(&'a Class, &'a str),
 }
 
+enum Qualifier<'a> {
+    Class(&'a Class),
+    Value,
+    Missing(usize, String),
+}
+
 enum Member<'a> {
     Missing,
     Field(
@@ -795,7 +801,7 @@ struct Context<'a, 'p> {
     initializing_field: Option<&'a Field>,
     in_initializer_block: bool,
     before_super: bool,
-    failed_call_site: Option<usize>,
+    failed_value_site: Option<usize>,
     resources: Vec<resources::Cleanup>,
     resource_uses: HashMap<String, std::rc::Rc<std::cell::Cell<bool>>>,
     loops: Vec<JumpTarget>,
@@ -845,7 +851,7 @@ impl<'a, 'p> Context<'a, 'p> {
             initializing_field: None,
             in_initializer_block: false,
             before_super: false,
-            failed_call_site: None,
+            failed_value_site: None,
             resources: vec![],
             resource_uses: HashMap::new(),
             loops: vec![],
@@ -1429,7 +1435,15 @@ impl<'a, 'p> Context<'a, 'p> {
             Expr::New(owner, args, true, annotations) => {
                 self.new_object(owner, args, Some(ty), annotations)
             }
-            _ => self.expr(expr),
+            _ => {
+                let actual = self.expr(expr)?;
+                if self.failed_value_site.is_some() && self.discard_failed_value(expr, &actual) {
+                    self.code.default_value(ty);
+                    Ok(ty.clone())
+                } else {
+                    Ok(actual)
+                }
+            }
         }
     }
     fn conditional_arm(&mut self, expr: &Expr, context: ConditionalContext<'_>) -> Result<Type> {
@@ -1541,6 +1555,58 @@ impl<'a, 'p> Context<'a, 'p> {
         self.classes.get(&self.type_name(name)?)
     }
     fn class_qualifier(&self, base: &Expr) -> Result<Option<&'a Class>> {
+        Ok(match self.qualifier(base, false)? {
+            Qualifier::Class(class) => Some(class),
+            _ => None,
+        })
+    }
+
+    fn missing_variable(
+        &self,
+        name: &str,
+        owner: &Class,
+        receiver: Option<&Expr>,
+        actual: Option<&Type>,
+    ) -> String {
+        let key = format!("kindname.variable, {name}, , ");
+        if matches!(
+            receiver,
+            Some(Expr::This | Expr::Super(_) | Expr::EnclosingThis(_))
+        ) || receiver.is_none() && owner.anonymous.is_some()
+        {
+            return format!("compiler.err.cant.resolve: {key}");
+        }
+        let mut printer = crate::diagnostics::TypePrinter::new(self.classes);
+        if let (
+            Some(Expr::Name(var, _) | Expr::Field(_, var, _) | Expr::LocalQualifier(var, ..)),
+            Some(ty),
+        ) = (receiver, actual)
+        {
+            let printed = printer.print(ty);
+            return format!(
+                "compiler.err.cant.resolve.location: {key}, (compiler.misc.location.1: kindname.variable, {var}, {printed})"
+            );
+        }
+        let ty = if let Some(ty) = actual {
+            printer.print(ty)
+        } else if let Some(local) = &owner.local {
+            local.name.clone()
+        } else if receiver.is_some() {
+            self.classes.qualified_name(&owner.name)
+        } else {
+            printer.print(&owner.declaration_type())
+        };
+        let kind = if owner.flags & INTERFACE != 0 {
+            owner.diagnostic_kind()
+        } else {
+            "class"
+        };
+        format!(
+            "compiler.err.cant.resolve.location: {key}, (compiler.misc.location: kindname.{kind}, {ty}, null)"
+        )
+    }
+
+    fn qualifier(&self, base: &Expr, diagnose: bool) -> Result<Qualifier<'a>> {
         let mut components = vec![];
         let mut root = base;
         while let Expr::Field(parent, name, _) = root {
@@ -1548,24 +1614,23 @@ impl<'a, 'p> Context<'a, 'p> {
             root = parent;
         }
         let (Expr::Name(first, _) | Expr::LocalQualifier(first, ..)) = root else {
-            return Ok(None);
+            return Ok(Qualifier::Value);
         };
         if self.bound_name(first)? {
-            return Ok(None);
+            return Ok(Qualifier::Value);
         }
         let first = match root {
-            Expr::LocalQualifier(_, binary, _) => binary,
-            _ => first,
+            Expr::LocalQualifier(_, binary, _) => binary.as_str(),
+            _ => first.as_str(),
         };
-        let owner = if components.is_empty() {
-            Some(self.named_class(first)?)
+        let path = if components.is_empty() {
+            std::borrow::Cow::Borrowed(first)
         } else {
             components.push(first);
             components.reverse();
-            let binary = self.type_name(&components.join("/"))?;
-            self.classes.find(&binary)?
+            std::borrow::Cow::Owned(components.join("/"))
         };
-        if let Some(class) = owner {
+        if let Some(class) = self.classes.find(&self.type_name(&path)?)? {
             if self.pool.emitting && !self.probing_types {
                 crate::lint::deprecation::qualifier(
                     self.classes,
@@ -1575,9 +1640,42 @@ impl<'a, 'p> Context<'a, 'p> {
                 );
             }
             self.mark_qualifier(base);
+            return Ok(Qualifier::Class(class));
         }
-        Ok(owner)
+        if diagnose && let Some(offset) = base.member_offset() {
+            let mut prefix = path.as_ref();
+            while let Some((parent, _)) = prefix.rsplit_once('/') {
+                if self.classes.find(&self.type_name(parent)?)?.is_some() {
+                    return Ok(Qualifier::Value);
+                }
+                prefix = parent;
+            }
+            let message = match path.rsplit_once('/') {
+                Some((package, name)) => {
+                    crate::syntax::missing::package_message(self.classes, package, name, true)?
+                }
+                None => self.missing_variable(first, self.class, None, None),
+            };
+            return Ok(Qualifier::Missing(offset, message));
+        }
+        Ok(Qualifier::Value)
     }
+
+    fn discard_failed_value(&mut self, expr: &Expr, ty: &Type) -> bool {
+        let offset = match expr {
+            Expr::Call(_, _, _, _, Some(site)) => Some(site.selector),
+            _ => expr.member_offset(),
+        };
+        if offset.is_some() && offset == self.failed_value_site {
+            if ty.width() > 0 {
+                self.code
+                    .op(if ty.width() == 2 { 0x58 } else { 0x57 }, -ty.width());
+            }
+            return true;
+        }
+        false
+    }
+
     fn mark_qualifier(&self, mut base: &Expr) {
         if !self.probing_types
             && let Some(source) = &self.class.source
@@ -1654,27 +1752,41 @@ impl<'a, 'p> Context<'a, 'p> {
         let (owner, qualified, loaded) = match receiver {
             None if let Some(owner) = self.imported_field_owner(name)? => (owner, true, false),
             None => (self.class, false, false),
-            Some(base) if let Some(owner) = self.class_qualifier(base)? => (owner, true, false),
-            Some(expr) => {
-                let ty = self.expr(expr)?;
-                if matches!(ty, Type::Array(_)) && name == "length" {
-                    return Ok(Member::ArrayLength);
+            Some(base) => match self.qualifier(base, true)? {
+                Qualifier::Missing(offset, message) => {
+                    self.case_error(offset, BodyError::Invocation(message))?;
+                    return Ok(Member::Missing);
                 }
-                let ty = generics::capture_conversion(self.classes, ty, expr);
-                let owner = self.object(ty.clone())?;
-                receiver_type = Some(ty);
-                (owner, false, true)
-            }
+                Qualifier::Class(owner) => (owner, true, false),
+                Qualifier::Value => {
+                    let ty = self.expr(base)?;
+                    if self.discard_failed_value(base, &ty) {
+                        return Ok(Member::Missing);
+                    }
+                    if matches!(ty, Type::Array(_)) && name == "length" {
+                        return Ok(Member::ArrayLength);
+                    }
+                    let ty = generics::capture_conversion(self.classes, ty, base);
+                    let owner = self.object(ty.clone())?;
+                    receiver_type = Some(ty);
+                    (owner, false, true)
+                }
+            },
         };
         if receiver.is_some() && !self.type_accessible(owner)? {
             return Err(format!("inaccessible receiver type '{}'", owner.name));
         }
         let qualifier = owner;
         let Some((owner, field)) = self.find_field(owner, name)? else {
-            if receiver.is_none() && self.diagnostics.is_some() {
-                return Ok(Member::Missing);
+            let Some(offset) = offset else {
+                return Err(format!("unknown field '{}.{name}'", owner.name));
+            };
+            let message = self.missing_variable(name, owner, receiver, receiver_type.as_ref());
+            self.case_error(offset, BodyError::Invocation(message))?;
+            if loaded {
+                self.code.op(0x57, -1);
             }
-            return Err(format!("unknown field '{}.{name}'", owner.name));
+            return Ok(Member::Missing);
         };
         let (reference, address_type) = self.field_reference(owner, qualifier, field, offset)?;
         if field.flags & STATIC != 0 {
@@ -1775,7 +1887,9 @@ impl<'a, 'p> Context<'a, 'p> {
         offset: Option<usize>,
     ) -> Result<Type> {
         if matches!(member, Member::Missing) {
-            return Err(format!("unknown field '{}.{name}'", self.class.name));
+            self.failed_value_site = offset;
+            self.code.default_value(&Type::Null);
+            return Ok(Type::Null);
         }
         if let Member::CapturedConstant(value, field) = member {
             self.code.literal(value, self.pool);
@@ -1996,6 +2110,26 @@ impl<'a, 'p> Context<'a, 'p> {
         }
     }
 
+    fn unresolved_call_receiver(&mut self, error: BodyDiagnostic, args: &[Expr]) -> Result<()> {
+        if args.is_empty() || self.diagnostics.is_none() {
+            return self.case_error(error.offset, error.kind);
+        }
+        let mut eager = vec![];
+        let mut deferred = vec![];
+        for arg in args {
+            let delay = matches!(arg, Expr::Call(..)) && !self.standalone_call(arg)?;
+            let mut pool = Pool::default();
+            let mut probe = self.type_probe(&mut pool);
+            probe.diagnostics = Some(if delay { &mut deferred } else { &mut eager });
+            let _ = probe.expr(arg);
+        }
+        let errors = self.diagnostics.as_deref_mut().unwrap();
+        errors.append(&mut eager);
+        errors.push(error);
+        errors.append(&mut deferred);
+        Ok(())
+    }
+
     fn failed_call_value(
         &mut self,
         context: CallContext,
@@ -2003,7 +2137,7 @@ impl<'a, 'p> Context<'a, 'p> {
         site: Option<CallSite>,
         has_instance: Option<bool>,
     ) -> Type {
-        self.failed_call_site = site.map(|s| s.selector);
+        self.failed_value_site = site.map(|s| s.selector);
         if has_instance == Some(true) {
             self.code.op(0x57, -1);
         }
@@ -2099,42 +2233,48 @@ impl<'a, 'p> Context<'a, 'p> {
                     (owner, Some(false))
                 }
             }
-            Some(base) if let Some(owner) = self.class_qualifier(base)? => (owner, Some(false)),
-            Some(expr) => {
-                let ty = self.invocation_expr(expr, CallContext::Standalone)?;
-                if let Expr::Call(_, _, _, _, Some(inner)) = expr
-                    && self.failed_call_site == Some(inner.selector)
-                {
-                    if ty.width() > 0 {
-                        self.code
-                            .op(if ty.width() == 2 { 0x58 } else { 0x57 }, -ty.width());
-                    }
+            Some(expr) => match self.qualifier(expr, true)? {
+                Qualifier::Class(owner) => (owner, Some(false)),
+                Qualifier::Missing(offset, message) => {
+                    self.unresolved_call_receiver(
+                        BodyDiagnostic {
+                            offset,
+                            kind: BodyError::Invocation(message),
+                        },
+                        args,
+                    )?;
                     return Ok(self.failed_call_value(context, &Type::Null, site, None));
                 }
-                let ty = generics::capture_conversion(self.classes, ty, expr);
-                let owner = if matches!(ty, Type::Array(_)) {
-                    if name == "clone" && args.is_empty() {
-                        if let Some(types) = types {
-                            for arg in &types.args {
-                                check_type(arg, self.classes)?;
-                            }
-                            self.code.annotate_instruction(
-                                &types.annotations,
-                                self.pool,
-                                AnnotationScope::new(self.class, self.method.flags),
-                                self.classes,
-                            )?;
-                        }
-                        self.code.clone_array(&ty, self.pool);
-                        return Ok(ty);
+                Qualifier::Value => {
+                    let ty = self.invocation_expr(expr, CallContext::Standalone)?;
+                    if self.discard_failed_value(expr, &ty) {
+                        return Ok(self.failed_call_value(context, &Type::Null, site, None));
                     }
-                    self.classes.get("java/lang/Object")?
-                } else {
-                    self.object(ty.clone())?
-                };
-                receiver_type = Some(ty);
-                (owner, Some(true))
-            }
+                    let ty = generics::capture_conversion(self.classes, ty, expr);
+                    let owner = if matches!(ty, Type::Array(_)) {
+                        if name == "clone" && args.is_empty() {
+                            if let Some(types) = types {
+                                for arg in &types.args {
+                                    check_type(arg, self.classes)?;
+                                }
+                                self.code.annotate_instruction(
+                                    &types.annotations,
+                                    self.pool,
+                                    AnnotationScope::new(self.class, self.method.flags),
+                                    self.classes,
+                                )?;
+                            }
+                            self.code.clone_array(&ty, self.pool);
+                            return Ok(ty);
+                        }
+                        self.classes.get("java/lang/Object")?
+                    } else {
+                        self.object(ty.clone())?
+                    };
+                    receiver_type = Some(ty);
+                    (owner, Some(true))
+                }
+            },
         };
         if receiver.is_some() && !super_call && !self.type_accessible(owner)? {
             return Err(format!("inaccessible receiver type '{}'", owner.name));
@@ -3482,13 +3622,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.capture_access(c, lhs.member_offset(), true, false);
                 captured = true;
             }
-            if matches!(target, Member::Missing)
-                && let Some((errors, offset)) =
-                    self.diagnostics.as_deref_mut().zip(lhs.member_offset())
-            {
-                let owner = crate::diagnostics::TypePrinter::new(self.classes)
-                    .print(&self.class.declaration_type());
-                errors.push(BodyDiagnostic { offset, kind: BodyError::Invocation(format!("compiler.err.cant.resolve.location: kindname.variable, {name}, , , (compiler.misc.location: kindname.class, {owner}, null)")) });
+            if matches!(target, Member::Missing) {
                 let ty = self.expr(&rhs.expr)?;
                 if !keep && ty.width() > 0 {
                     self.code

@@ -62,9 +62,16 @@ impl<'a> Context<'a, '_> {
             return Err("a superinterface qualifier requires a method".into());
         }
         let actual = self.load_super_receiver(target)?;
-        let (owner, field) = self
-            .find_field(target.owner, name)?
-            .ok_or_else(|| format!("unknown field '{}.{name}'", target.owner.name))?;
+        let Some((owner, field)) = self.find_field(target.owner, name)? else {
+            let message =
+                self.missing_variable(name, target.owner, Some(&Expr::Super(None)), Some(&actual));
+            self.case_error(
+                offset.ok_or_else(|| message.clone())?,
+                BodyError::Invocation(message),
+            )?;
+            self.code.op(0x57, -1);
+            return Ok(Member::Missing);
+        };
         self.classes
             .check_access(target.host, owner, field.flags, name)?;
         if self.pool.emitting {

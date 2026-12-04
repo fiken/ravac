@@ -12777,6 +12777,68 @@ fn lint_groups_order_and_suppress_flow_diagnostics_like_javac() {
 }
 
 #[test]
+fn unresolved_qualifiers_match_javac() {
+    let w = Workspace::new("missing-qualifiers");
+    fs::write(
+        w.0.join("Bad.java"),
+        r#"interface Bad<T> {
+    default void test(Bad<String> other) {
+        missing.call().again();
+        missing.call(arg, otherMissing.call());
+        try (java.lang.Object) {} try (java.lang) {} try (absent.pkg.Item.field) {}
+        try (other.resource) {} try (Bad.resource) {}
+        this.noValue.toString();
+        int n = missing.field;
+        if (noCondition) {}
+    }
+}
+"#,
+    )
+    .unwrap();
+    for max in ["1", "5", "100"] {
+        let compile = |mut c: Command| {
+            let r = c
+                .current_dir(&w.0)
+                .args(["-XDrawDiagnostics", "-Xmaxerrs", max, "Bad.java"])
+                .output()
+                .unwrap();
+            (r.status.code(), String::from_utf8(r.stderr).unwrap())
+        };
+        let expected = compile(jdk("javac"));
+        assert_eq!(expected.0, Some(1));
+        assert_eq!(compile(Command::new(env!("CARGO_BIN_EXE_ravac"))), expected);
+    }
+    fs::write(
+        w.0.join("Main.java"),
+        r#"package demo;
+class Main implements AutoCloseable {
+    static final Main instance = new Main();
+    public void close() { System.out.println("closed"); }
+    public static void main(String[] args) {
+        Main java = instance;
+        try (java) { System.out.println(java.hash()); }
+        try (demo.Main.instance) { System.out.println(Main.instance.hash()); }
+    }
+    int hash() { return 7; }
+}
+"#,
+    )
+    .unwrap();
+    let build = |mut c: Command, dir: &str| {
+        let out = w.0.join(dir);
+        fs::create_dir(&out).unwrap();
+        success(c.current_dir(&w.0).args(["-d", dir, "Main.java"]));
+        execute(&out).stdout
+    };
+    let expected = build(jdk("javac"), "javac");
+    assert_eq!(expected, b"7\nclosed\n7\nclosed\n");
+    assert_eq!(
+        build(Command::new(env!("CARGO_BIN_EXE_ravac")), "ravac"),
+        expected
+    );
+}
+
+#[test]
 fn resource_lint_matches_javac() {
     let w = Workspace::new("lint-try");
     fs::write(

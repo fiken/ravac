@@ -794,7 +794,7 @@ impl<'a> Context<'a, '_> {
         Ok(Some(methods))
     }
 
-    fn standalone_call(&self, arg: &Expr) -> Result<bool> {
+    pub(super) fn standalone_call(&self, arg: &Expr) -> Result<bool> {
         let Expr::Call(receiver, name, args, types, _) = arg else {
             return Ok(false);
         };
