@@ -63,7 +63,11 @@ Adapteren sender jtregs kildefiler, kildesøkestier og kompilatorflagg til ravac
 
 Resultatmappen inneholder `report/html/report.html`, `report/text/summary.txt`, en `.jtr` per test i `work/`, adapterens kallogg `calls.jsonl` og `summary.json`. Feltet `with_ravac_call` teller tester med minst ett registrert ravac-kall per utfall. Jtreg returnerer en feilkode når testsuiten har avvik. Bruk `--run-ignored` for å kjøre tester merket `@ignore`.
 
-Med ravac `736f319` bestod 2 695 av 3 756 tester fra OpenJDK 21 GA. 857 fikk `Failed` og 204 fikk `Error`. Av 3 732 tester med registrert ravac-kall bestod 2 680. Ni `@ignore`-tester inngår i hovedkjøringens `Error`. Kjørt separat bestod én, sju fikk `Failed` og én fikk `Error`. [Maskinlesbart resultat](openjdk-21-javac.json)
+Med ravac `7e80a7a` bestod 2 724 av 3 756 tester fra OpenJDK 21 GA. 852 fikk `Failed` og 180 fikk `Error`. Av 3 732 tester med registrert ravac-kall bestod 2 709. Alle de 2 695 som bestod med `736f319`, bestod igjen. De ni `@ignore`-testene inngår i hovedkjøringens `Error`. Kjørt separat bestod én og åtte fikk `Failed`. [Maskinlesbart resultat](openjdk-21-javac.json)
+
+29 flere tester bestod. Ravac rapporterer bruk og overstyring av foreldede API-er fra kildekode og klassefiler. Alle seks testene i `depOverrides` bestod. I `mandatoryWarnings/deprecated/Test` og `warnings/suppress/T6480588` avviker fortsatt varselrekkefølgen. `T6394563` kommer nå til en senere kompilering som stopper på `-Xlint`.
+
+Med ravac `736f319` bestod 2 695 av 3 756 tester fra OpenJDK 21 GA. 857 fikk `Failed` og 204 fikk `Error`. Av 3 732 tester med registrert ravac-kall bestod 2 680. Ni `@ignore`-tester inngår i hovedkjøringens `Error`. Kjørt separat bestod én, sju fikk `Failed` og én fikk `Error`.
 
 Alle tolv tester i `generics/rare` bestod. Fem av dem feilet med `8dc99f6`. Alle tidligere beståtte tester bestod igjen. Ravac sjekker nå typeargumentene til en indre klasse mot typen til den omsluttende instansen, også ved arv. I `generics/diamond/neg/Neg05` avviker diagnostikken fortsatt ved anonym klasse med kvalifisert konstruktørkall.
 
