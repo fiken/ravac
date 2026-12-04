@@ -2559,7 +2559,8 @@ impl<'a> Parser<'a> {
         let reference = self.words.get(end).is_some_and(|t| t.1 == "::");
         let array_constructor =
             reference && end != type_end && self.words.get(end + 1).is_some_and(|t| t.1 == "new");
-        if reference && end != name_end && !array_constructor {
+        let primitive = self.peek() != "void" && primitive_keyword(self.peek());
+        if reference && (end != name_end || primitive) && !array_constructor {
             return Ok(Some(Expr::TypeQualifier(self.ty()?, start)));
         }
         if !array_constructor
