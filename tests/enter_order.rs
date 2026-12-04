@@ -1,6 +1,6 @@
 mod common;
 
-use common::compare_diagnostics;
+use common::{Workspace, compare_diagnostics, ravac};
 
 #[test]
 fn members_are_entered_before_nested_classes() {
@@ -114,5 +114,65 @@ fn packages_cannot_share_a_name_with_a_class() {
             ("ok/G.java", "package ok;\n\nclass G {}\n"),
         ],
         &[],
+    );
+}
+
+#[test]
+fn import_errors_allow_attribution_but_stop_flow() {
+    let sources = &[(
+        "P.java",
+        r#"package p;
+        import static p.H.m;
+        class H { private static void m() {} }
+        class P { int f() { int x; m(); return x; }
+            void g() throws Exception { try (AutoCloseable a = () -> {}) {} } }"#,
+    )];
+    for flags in [
+        &["-Xlint:try"][..],
+        &["--should-stop=at=PROCESS"],
+        &["--should-stop=at=FLOW"],
+    ] {
+        compare_diagnostics("enter-order-import", sources, flags);
+    }
+}
+
+#[test]
+fn plain_import_errors_stop_flow() {
+    let workspace = Workspace::new("plain-import-flow");
+    std::fs::write(
+        workspace.0.join("P.java"),
+        "package p; import static p.P.missing; class P { int f() { int x; return x; } }",
+    )
+    .unwrap();
+    let output = ravac()
+        .current_dir(&workspace.0)
+        .args(["-d", "out", "P.java"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let message = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        message.contains("cannot find static member missing"),
+        "{message}"
+    );
+    assert!(message.ends_with("1 error\n"), "{message}");
+}
+
+#[test]
+fn access_error_in_later_body_preserves_earlier_flow_warning() {
+    compare_diagnostics(
+        "enter-order-body-flow",
+        &[
+            (
+                "A.java",
+                "class A { void f() throws Exception { try(AutoCloseable a = () -> {}) {} } }",
+            ),
+            (
+                "q/H.java",
+                "package q; public class H { private static class N {} }",
+            ),
+            ("B.java", "class B { void g() { q.H.N n; } }"),
+        ],
+        &["-Xlint:try"],
     );
 }

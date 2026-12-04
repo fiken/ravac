@@ -1024,6 +1024,9 @@ fn compile_sources(
             classes.recover_missing = true;
         }
     }
+    if diagnostics.is_empty() && errors.is_empty() && !import_errors.is_empty() {
+        recoverable = true;
+    }
     diagnostics.append(&mut import_errors);
     if !annotations_checked {
         compile::resolve_constants(&units, &classes)?;
@@ -1057,6 +1060,7 @@ fn compile_sources(
         recoverable &= attributed && !stops;
     }
     let entered_issues = diagnostics.len();
+    classes.entered_with_errors = entered_issues > body_issues.len();
     let mut report = |file, offset, msg| diagnostics.push(located(file, offset, msg));
     let mut bound_errors = vec![];
     let sites = annotation::declaration_sites(&units, &origins, &source_checks);
