@@ -186,7 +186,7 @@ impl Code {
             index[op.pc] = i;
         }
         index[len] = ops.len();
-        for (from, to) in self.distant_jumps.drain(..) {
+        for &(from, to) in &self.distant_jumps {
             ops[index[from]].target = Some(to);
         }
         for &(start, jump, taken) in &self.folded {
@@ -196,6 +196,28 @@ impl Code {
             op.target = Some(if taken { target } else { jump + 3 });
         }
 
+        if self.labeled_goto {
+            // Folded branches can land on fallthrough instructions without a verifier frame.
+            let mut threaded = false;
+            for i in 0..ops.len() {
+                let Some(target) = ops[i].target.filter(|&target| target < len) else {
+                    continue;
+                };
+                let next = ops[index[target]];
+                if next.op == 0xa7
+                    && let Some(to) = next.target
+                    && to != target
+                    && self.frames.contains_key(&to)
+                    && i16::try_from(to as isize - ops[i].pc as isize).is_ok()
+                {
+                    ops[i].target = Some(to);
+                    threaded = true;
+                }
+            }
+            if !threaded && self.folded.is_empty() && self.blanks.scopes.is_empty() {
+                return Ok(len <= MAX_CODE);
+            }
+        }
         let (reachable, active_handlers) = trace([0], &ops, &index, &self.handlers, |_| false);
         let mut live = reachable.clone();
 
@@ -265,6 +287,7 @@ impl Code {
             }
         }
         self.frames = frames;
+        self.distant_jumps.clear();
         self.initialized_this_at = offsets[self.initialized_this_at];
         if let Some((start, end, stack)) = self.outer_this_store {
             self.outer_this_store = Some((offsets[start], offsets[end], stack));
