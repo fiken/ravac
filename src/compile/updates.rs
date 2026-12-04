@@ -82,6 +82,7 @@ impl<'a> Context<'a, '_> {
         let (receiver, name) = match place {
             Expr::Name(name, _) => {
                 if let Some((slot, ty)) = self.slot(name) {
+                    self.guard_reference(name, place.member_offset())?;
                     if self.finals.unassigned.remove(name) {
                         self.assignment_error(
                             AssignmentError::Uninitialized,
@@ -101,6 +102,7 @@ impl<'a> Context<'a, '_> {
             }
             _ => return Err("expected a variable to update".into()),
         };
+        self.guard_assignment(place)?;
         let member = self.field_access(receiver, name, place.member_offset(), true)?;
         let capture = member.capture();
         if let Some(c) = capture {

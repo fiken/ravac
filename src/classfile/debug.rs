@@ -124,8 +124,17 @@ impl Code {
     }
 
     pub fn close_locals(&mut self, scope: usize) {
+        self.close_local_range(scope, usize::MAX);
+    }
+
+    /// Lukker variablene med indeks i `from..to`.
+    pub fn close_local_range(&mut self, from: usize, to: usize) {
         let end = self.position();
-        for (_, mut var) in self.debug.open.extract_if(.., |(depth, _)| *depth > scope) {
+        for (_, mut var) in self
+            .debug
+            .open
+            .extract_if(.., |(depth, _)| *depth > from && *depth <= to)
+        {
             if var.start < end {
                 var.end = end;
                 self.debug.locals.push(var);

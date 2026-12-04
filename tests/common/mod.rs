@@ -77,29 +77,27 @@ pub fn compare_program(name: &str, source: &str) -> Vec<u8> {
     output
 }
 
-/// Kompilerer kildene med javac og ravac med `-XDrawDiagnostics` og krever lik
+/// Kompilerer kildene med javac og ravac med `--release 21 -XDrawDiagnostics` og krever lik
 /// avslutningskode og rådiagnostikk.
 pub fn compare_diagnostics(name: &str, sources: &[(&str, &str)], flags: &[&str]) -> String {
     let workspace = Workspace::new(name);
-    let files: Vec<_> = sources
-        .iter()
-        .map(|(file, text)| {
-            let path = workspace.0.join(file);
-            fs::write(&path, text).unwrap();
-            path
-        })
-        .collect();
-    let run = |mut command: Command, out: &str| {
-        let output = command
+    for (path, source) in sources {
+        let file = workspace.0.join(path);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, source).unwrap();
+    }
+    let run = |mut compiler: Command, out: &str| {
+        let output = compiler
             .current_dir(&workspace.0)
-            .arg("-XDrawDiagnostics")
+            .args(["--release", "21", "-XDrawDiagnostics", "-d", out])
             .args(flags)
-            .arg("-d")
-            .arg(workspace.0.join(out))
-            .args(&files)
+            .args(sources.iter().map(|(path, _)| path))
             .output()
             .unwrap();
-        (output.status.success(), String::from_utf8_lossy(&output.stderr).into_owned())
+        (
+            output.status.code(),
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        )
     };
     let reference = run(jdk("javac"), "reference");
     let ours = run(ravac(), "ours");

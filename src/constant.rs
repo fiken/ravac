@@ -134,7 +134,7 @@ pub fn evaluate_with_casts(
             Some(Bool(value)) => Some(Bool(!value)),
             _ => None,
         }),
-        Expr::And(a, b) | Expr::Or(a, b) => Ok(match (evaluate(a)?, evaluate(b)?) {
+        Expr::And(a, b, _) | Expr::Or(a, b, _) => Ok(match (evaluate(a)?, evaluate(b)?) {
             (Some(Bool(a)), Some(Bool(b))) => Some(Bool(if matches!(expr, Expr::And(..)) {
                 a && b
             } else {

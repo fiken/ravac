@@ -165,7 +165,7 @@ impl<'a> Context<'a, '_> {
                 self.is_constant_expression(a, constants)?
                     && self.is_constant_expression(b, constants)?
             }
-            Expr::Compare(a, _, b, _) | Expr::And(a, b) | Expr::Or(a, b) => {
+            Expr::Compare(a, _, b, _) | Expr::And(a, b, _) | Expr::Or(a, b, _) => {
                 self.is_constant_expression(a, constants)?
                     && self.is_constant_expression(b, constants)?
             }

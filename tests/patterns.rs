@@ -1,0 +1,172 @@
+mod common;
+
+use common::*;
+
+#[test]
+fn bindings_after_loops_and_in_conditions_match_javac() {
+    let src = r#"package demo;
+        class Main {
+            record Box(Object value) {}
+            static String loop(Object o) {
+                while (!(o instanceof String s)) {
+                    o = String.valueOf(o);
+                }
+                return s;
+            }
+            static int labeled(Object o) {
+                outer: for (; !(o instanceof Integer i); ) {
+                    o = 7;
+                    continue outer;
+                }
+                return i;
+            }
+            static boolean condition(Object o) {
+                if (switch (o) { case String s -> s.isEmpty(); default -> false; }) return true;
+                return false;
+            }
+            static boolean guarded(Object o) {
+                return switch (o) {
+                    case Integer i when i > 2 -> true;
+                    default -> o instanceof final Box(String t) && t.length() > 1;
+                };
+            }
+            static int array(Object o) {
+                return switch (o) {
+                    case int[] a -> a.length;
+                    default -> -1;
+                };
+            }
+            static String initialized(Object o) {
+                for (int i = 0; !(o instanceof String s); i++) {
+                    o = "i" + i;
+                }
+                int i = 9;
+                return s + i;
+            }
+            static String shadowed(Object o) {
+                while (!(o instanceof String s)) {
+                    final String s = "w";
+                    o = s;
+                }
+                s += "!";
+                return s;
+            }
+            static int fall(Object o) {
+                switch (o) {
+                    case String s:
+                        return 1;
+                    case null:
+                    default:
+                        return 2;
+                }
+            }
+            public static void main(String[] args) {
+                System.out.println(loop(42) + labeled("x"));
+                System.out.println(condition("") + " " + guarded(3) + " " + guarded(new Box("ab")));
+                System.out.println(array(new int[3]) + fall("s") + fall(null));
+                Object local = "direct";
+                if (local instanceof final String text) System.out.println(text);
+                System.out.println(initialized(1) + shadowed(2));
+            }
+        }"#;
+    assert_eq!(
+        compare_program("pattern-bindings", src),
+        b"427\ntrue true true\n6\ndirect\ni09w!\n"
+    );
+}
+
+#[test]
+fn binding_clashes_and_modifiers_report_like_javac() {
+    for (body, flags) in [
+        (
+            "if (a instanceof String s && b instanceof String s) {}
+             if (!(a instanceof String s) && !(b instanceof String s)) {} else { s.length(); }
+             if (a instanceof String s || b instanceof Integer s) { s.length(); }
+             if (n > 0 ? a instanceof Integer x : b instanceof String x) { x.intValue(); }
+             boolean f = a instanceof String s ? b instanceof String s : true;
+             f &= a instanceof String s && b instanceof String s;",
+            &[][..],
+        ),
+        (
+            "String s2 = \"\";
+             if (a instanceof String s2) {}
+             if (!(a instanceof String s3)) return;
+             if (b instanceof Integer s3) {}
+             if (a instanceof String s4) { String s4 = \"\"; }",
+            &[],
+        ),
+        (
+            "if (a instanceof static String s) {}
+             if (a instanceof final final String t) {}
+             if (a instanceof final String) {}",
+            &[],
+        ),
+        (
+            "while (!(a instanceof String s)) { while (true); break; }
+             s.length();
+             for (; a instanceof String j || n > 0; j.length()) { System.out.println(j); }
+             if (u.length() > 0) System.out.println(u);",
+            &["-XDshould-stop.at=FLOW"],
+        ),
+        (
+            "switch (a) {
+                 case String s: System.out.println(s);
+                 case Integer i: break;
+                 default: break;
+             }
+             switch (a) {
+                 case String s, Integer i -> {}
+                 default -> {}
+             }",
+            &[],
+        ),
+        (
+            "if (a instanceof String s) { if (b instanceof String s) {} }
+             if (a instanceof String s) if (b instanceof String s) {}
+             if (a instanceof String s && (n > 0 && b instanceof Integer s)) {}
+             if (a instanceof R(String s, String s)) {}
+             if (a instanceof R(R(var s, var t), String s)) {}
+             do {} while (!(a instanceof String s)); if (b instanceof String s) {}
+             switch (a) { case String s: if (n > 0) if (b instanceof String s) {} default: }
+             switch (a) { case String s -> { if (b instanceof String s) {} } default -> {} }
+             switch (a) { case R(String s, R(var s, var t)) -> {} default -> {} }
+             String q = \"\"; boolean f = u instanceof String q;
+             n = undefined;",
+            &[],
+        ),
+        (
+            "int x; for (int i = 0; i < 3; x++) { int y; System.out.println(y); }",
+            &[],
+        ),
+        (
+            "if (a instanceof G(String s)) {}
+             if (a instanceof G(G(var s))) {}
+             if (a instanceof G(G g)) {}
+             n = undefined;",
+            &["-Xlint:rawtypes"],
+        ),
+        (
+            "int i2 = 0;
+             final int i1;
+             switch (a) {
+                 case Integer v when v > n -> {}
+                 case String v when (i1 = 0) == i2++ -> {}
+                 case Long v when v != null -> { v = null; }
+                 default -> {}
+             }
+             n = 1;",
+            &[],
+        ),
+    ] {
+        compare_diagnostics(
+            "pattern-diagnostics",
+            &[(
+                "Bad.java",
+                &format!(
+                    "class Bad {{ record R(Object a, Object b) {{}} record G<T>(T t) {{}} void t(Object a, Object b, int n) {{ {body} }} }}"
+                ),
+            )],
+            flags,
+        );
+    }
+}

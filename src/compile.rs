@@ -16,6 +16,7 @@ mod infer;
 pub(crate) use generics::{as_super, direct_parents};
 mod hierarchy;
 mod inner_statics;
+mod jumps;
 pub(crate) use hierarchy::{check_inheritance, check_interface_bounds, resolve_enum_modifiers};
 pub(crate) use inner_statics::check_inner_statics;
 mod patterns;
@@ -365,6 +366,11 @@ fn reference_cast(classes: &Classes<'_>, source: &Type, target: &Type) -> Result
     Ok(false)
 }
 
+/// Et navn eller kall som ikke kunne løses, får typen `null` i stedet for javacs feiltype.
+fn erroneous_value(expr: &Expr, ty: &Type) -> bool {
+    *ty == Type::Null && (matches!(expr, Expr::Call(..)) || expr.member_offset().is_some())
+}
+
 fn expect(classes: &Classes<'_>, actual: &Type, wanted: &Type) -> Result<()> {
     if !assignable(classes, actual, wanted)? {
         return Err(format!(
@@ -523,6 +529,14 @@ pub fn compile(
     }
     if !issues.is_empty() {
         if let Some(errors) = diagnostics {
+            // Klassen som oppretter en anonym klasse, skal fortsatt attribueres.
+            if let Some(anonymous) = &class.anonymous
+                && let Some(init) = class.methods.iter().find(|m| m.name == "<init>")
+            {
+                anonymous
+                    .constructor
+                    .get_or_init(|| anonymous.make_constructor(init.flags));
+            }
             errors.extend(issues.into_iter().map(|(offset, message)| BodyDiagnostic {
                 offset,
                 kind: BodyError::MethodDeclaration(message),
@@ -822,8 +836,20 @@ enum BranchTarget {
     Label(usize),
 }
 
+struct HiddenBinding {
+    name: String,
+    ty: Type,
+    readonly: Option<(usize, AssignmentError)>,
+    captures: Option<CaptureSites>,
+    reassigned: bool,
+}
+
 struct JumpTarget {
     exits: Vec<usize>,
+    /// Om en nåbar `break` går hit (JLS 6.3.2.3).
+    reachable_break: bool,
+    /// Om målet er en `switch`-setning og ikke en løkke.
+    switch: bool,
     finals: Option<FinalAssignments>,
     resources: usize,
     yields: usize,
@@ -892,7 +918,17 @@ struct Context<'a, 'p> {
     initializer_static: Option<bool>,
     reassigned: HashSet<String>,
     forbidden_locals: HashSet<String>,
+    /// Indeksene i `locals` som er mønstervariabler innenfor uttrykket eller setningen som innførte dem.
+    match_bindings: HashSet<usize>,
+    /// Hvor javacs innerste skop starter i `locals`: blokk, bindingsmiljø, `for`, `case` eller recordmønster.
+    binding_scope: usize,
+    /// Navneposisjonene til bindinger som har gitt `match.binding.exists` (javacs `CLASH`).
+    clashed_bindings: HashSet<usize>,
     conditional: bool,
+    /// Om setningen som kompileres nå, er unåelig.
+    dead_code: bool,
+    /// Antall lokale variabler foran vakten (`when`) som kompileres nå.
+    guard_locals: Option<usize>,
     /// Konstruktørkallet (argumentposisjon) som en analysatorprobe vil vite typen til.
     observe: Option<usize>,
     observed: Option<Type>,
@@ -949,6 +985,11 @@ impl<'a, 'p> Context<'a, 'p> {
             },
             reassigned: HashSet::new(),
             forbidden_locals: HashSet::new(),
+            match_bindings: HashSet::new(),
+            binding_scope: 0,
+            clashed_bindings: HashSet::new(),
+            dead_code: false,
+            guard_locals: None,
             conditional: false,
             observe: None,
             observed: None,
@@ -1460,12 +1501,39 @@ impl<'a, 'p> Context<'a, 'p> {
         ty: &Type,
         offset: Option<usize>,
     ) -> Result<usize> {
-        if self.locals.iter().any(|(n, _)| n == name) || self.forbidden_locals.contains(name) {
-            let Some(offset) = offset else {
-                return Err(format!("duplicate local '{name}'"));
-            };
-            self.duplicate_local(name, offset)?;
+        self.check_unique_local(name, offset, false)?;
+        Ok(self.push_local(name, ty))
+    }
+    /// Som javacs `Check.checkUnique`: en mønstervariabel som skygger en annen gir
+    /// `match.binding.exists`, alt annet `already.defined`.
+    fn check_unique_local(
+        &mut self,
+        name: &str,
+        offset: Option<usize>,
+        binding: bool,
+    ) -> Result<()> {
+        let existing = self.locals.iter().rposition(|(n, _)| n == name);
+        if existing.is_none() && !self.forbidden_locals.contains(name) {
+            return Ok(());
         }
+        let Some(offset) = offset else {
+            return Err(format!("duplicate local '{name}'"));
+        };
+        if self.probing_types {
+            return Ok(());
+        }
+        if binding
+            && existing.is_some_and(|index| {
+                index >= self.binding_scope && self.match_bindings.contains(&index)
+            })
+        {
+            self.clashed_bindings.insert(offset);
+            return self.match_binding_exists(offset);
+        }
+        self.duplicate_local(name, offset)
+    }
+    fn push_local(&mut self, name: &str, ty: &Type) -> usize {
+        self.match_bindings.remove(&self.locals.len());
         self.reassigned.remove(name);
         self.capture_uses.remove(name);
         self.final_locals.remove(name);
@@ -1475,7 +1543,7 @@ impl<'a, 'p> Context<'a, 'p> {
         let slot = self.local_slots();
         self.locals.push((name.into(), ty.clone()));
         self.code.max_locals = self.code.max_locals.max(slot + ty.width() as usize);
-        Ok(slot)
+        slot
     }
     /// javac null-checks the enclosing instance passed to an inner class
     /// constructor (JDK-8164714) before storing it.
@@ -1638,7 +1706,7 @@ impl<'a, 'p> Context<'a, 'p> {
         condition: &Expr,
         yes: &Expr,
         no: &Expr,
-        offsets: Option<&[usize; 3]>,
+        offsets: Option<&[usize; 4]>,
         context: ConditionalContext<'_>,
     ) -> Result<Type> {
         if !self.code.empty_stack() {
@@ -1652,7 +1720,7 @@ impl<'a, 'p> Context<'a, 'p> {
         let otherwise = self.condition_jumps(condition, reverse)?;
         let before = otherwise.taken;
         self.source_line(offsets.map(|o| o[if reverse { 2 } else { 1 }]));
-        let left = self.conditional_arm(yes, context)?;
+        let left = self.scoped(scope, |s| s.conditional_arm(yes, context))?;
         if left == Type::Void {
             return Err("conditional arm has no value".into());
         }
@@ -1662,7 +1730,11 @@ impl<'a, 'p> Context<'a, 'p> {
         let mut end = self.code.jump(0xa7, 0);
         self.land_all(otherwise.jumps)?;
         self.source_line(offsets.map(|o| o[if reverse { 1 } else { 2 }]));
-        let right = self.conditional_arm(no, context)?;
+        let right = self.scoped(scope, |s| s.conditional_arm(no, context))?;
+        if let Some(offsets) = offsets {
+            let (yes, no) = if reverse { (no, yes) } else { (yes, no) };
+            self.conditional_binding_clashes(condition, yes, no, offsets[3])?;
+        }
         let ty = self.conditional_type(&left, yes, &right, no, context)?;
         self.convert_assignment(&right, &ty, no)?;
         self.finals.merge(yes_state);
@@ -1842,7 +1914,7 @@ impl<'a, 'p> Context<'a, 'p> {
         write: bool,
     ) -> Result<Member<'a>> {
         if let Some(Expr::Super(qualifier)) = receiver {
-            let target = self.super_receiver(qualifier.as_deref())?;
+            let target = self.super_receiver(qualifier.as_ref())?;
             return self.super_field(target, name, offset);
         }
         if receiver.is_none()
@@ -2366,7 +2438,7 @@ impl<'a, 'p> Context<'a, 'p> {
             return Ok(Type::Void);
         }
         let super_target = match receiver {
-            Some(Expr::Super(qualifier)) => Some(self.super_receiver(qualifier.as_deref())?),
+            Some(Expr::Super(qualifier)) => Some(self.super_receiver(qualifier.as_ref())?),
             _ => None,
         };
         let super_call = super_target.is_some();
@@ -2651,12 +2723,21 @@ impl<'a, 'p> Context<'a, 'p> {
         let is_static = method.flags & STATIC != 0;
         match (has_instance, is_static) {
             (Some(false), false) => return Err(format!("'{name}' needs an instance")),
-            (Some(true), true) if owner.flags & INTERFACE != 0 => {
-                return Err(format!(
-                    "static interface method '{name}' requires a type qualifier"
-                ));
+            (Some(true), true) => {
+                if owner.flags & INTERFACE != 0 {
+                    let message = format!(
+                        "compiler.err.illegal.static.intf.meth.call: {}",
+                        self.classes.qualified_name(&owner.name)
+                    );
+                    match site {
+                        Some(site) => {
+                            self.case_error(site.arguments, BodyError::Invocation(message))?
+                        }
+                        None => return Err(message),
+                    }
+                }
+                self.code.op(0x57, -1)
             }
-            (Some(true), true) => self.code.op(0x57, -1),
             (Some(true), false)
                 if receiver_type.as_ref().is_some_and(|t| {
                     t.intersection_bounds().is_some()
@@ -2671,7 +2752,10 @@ impl<'a, 'p> Context<'a, 'p> {
         call.emit_arguments(self, site.map(|s| s.arguments), site.map(|s| s.last))?;
         self.truncate_locals(scope);
         if let Some(target) = super_target {
-            self.check_super_method(target, method, args.len())?;
+            if let Some(message) = self.check_super_method(target, method, args.len())? {
+                let offset = site.ok_or_else(|| message.clone())?.arguments;
+                self.case_error(offset, BodyError::Invocation(message))?;
+            }
         }
         let binary_owner = method.binary_owner();
         let interface = binary_owner.flags & INTERFACE != 0;
@@ -3359,6 +3443,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     } else if let Some(sites) = self.lambda_inputs.get_mut(name) {
                         sites.extend(expr.member_offset().map(|p| (p, CaptureKind::Lambda)));
                     }
+                    self.guard_reference(name, expr.member_offset())?;
                     self.code.load(slot, &ty)?;
                     return Ok(ty);
                 }
@@ -3398,18 +3483,20 @@ impl<'a, 'p> Context<'a, 'p> {
             Expr::Compound(place, op, rhs, offset) => self.compound(place, *op, rhs, *offset),
             Expr::Increment(place, up, prefix) => self.increment(place, *up, *prefix),
             Expr::Assign(lhs, rhs) => self.assignment(lhs, rhs, true),
-            Expr::InstanceOf(value, ty, binding, annotations, site) => {
-                if let Some(name) = binding
-                    && (self.slot(name).is_some() || self.forbidden_locals.contains(name))
-                {
-                    return Err(format!("duplicate local '{name}'"));
-                }
-                self.type_test_operand(value, ty, binding.is_some(), *site)?;
+            Expr::InstanceOf(value, ty, annotations, site) => {
+                self.type_test_operand(value, ty, None, *site)?;
                 let name = ty
                     .class_name()
                     .ok_or("instanceof requires a reference type")?;
                 self.instruction_annotations(annotations)?;
                 self.code.indexed(0xc1, self.pool.class(&name), 0);
+                Ok(Type::Boolean)
+            }
+            Expr::Matches(value, Pattern::Bind(local), site) => {
+                let ty = local.ty.as_ref().ok_or("expected a type pattern")?;
+                self.type_test_operand(value, ty, Some(local), *site)?;
+                let class = ty.class_name().ok_or("pattern requires a reference type")?;
+                self.code.indexed(0xc1, self.pool.class(&class), 0);
                 Ok(Type::Boolean)
             }
             Expr::Not(value) => {
@@ -3418,7 +3505,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.code.op(0x82, -1);
                 Ok(Type::Boolean)
             }
-            Expr::Compare(..) | Expr::And(..) | Expr::Or(..) | Expr::RecordPattern(..) => {
+            Expr::Compare(..) | Expr::And(..) | Expr::Or(..) | Expr::Matches(..) => {
                 self.conditional_value(
                     expr,
                     &Expr::Boolean(true),
@@ -3563,7 +3650,19 @@ impl<'a, 'p> Context<'a, 'p> {
     }
     fn declare_local(&mut self, local: &LocalDecl, ty: &Type, initialized: bool) -> Result<usize> {
         self.check_declared_type(ty, Some(TypeUseSite::At(local.name_offset)))?;
-        let slot = self.declare_validated_at(&local.name, ty, Some(local.name_offset))?;
+        self.declare_checked_local(local, ty, initialized)
+    }
+    fn declare_checked_local(
+        &mut self,
+        local: &LocalDecl,
+        ty: &Type,
+        initialized: bool,
+    ) -> Result<usize> {
+        self.check_unique_local(&local.name, Some(local.name_offset), false)?;
+        Ok(self.push_declared_local(local, ty, initialized))
+    }
+    fn push_declared_local(&mut self, local: &LocalDecl, ty: &Type, initialized: bool) -> usize {
+        let slot = self.push_local(&local.name, ty);
         if !initialized {
             self.finals.unassigned.insert(local.name.clone());
         }
@@ -3579,7 +3678,19 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.finals.local_writes.insert(local.name.clone());
             }
         }
-        Ok(slot)
+        slot
+    }
+    fn check_binding(&mut self, local: &LocalDecl) -> Result<()> {
+        if local.name == "_" {
+            return Ok(());
+        }
+        self.check_unique_local(&local.name, Some(local.name_offset), true)
+    }
+    /// Lagrer en mønstervariabel som `check_binding` har godkjent.
+    fn store_binding(&mut self, local: &LocalDecl, ty: &Type) -> Result<()> {
+        let slot = self.push_declared_local(local, ty, true);
+        self.match_bindings.insert(self.locals.len() - 1);
+        self.store_declared_local(local, ty, true, slot)
     }
     fn store_local(&mut self, local: &LocalDecl, ty: &Type, initialized: bool) -> Result<()> {
         let slot = self.declare_local(local, ty, initialized)?;
@@ -3772,6 +3883,7 @@ impl<'a, 'p> Context<'a, 'p> {
             self.code.array_store(&element);
             return Ok(element);
         }
+        self.guard_assignment(lhs)?;
         let (receiver, name) = match lhs {
             Expr::Name(name, _) => {
                 if let Some((slot, ty)) = self.slot(name) {
@@ -3899,6 +4011,9 @@ impl<'a, 'p> Context<'a, 'p> {
     }
 
     fn invalid_exit(&mut self, offset: Option<usize>, key: &str, message: &str) -> Result<bool> {
+        if self.probing_types {
+            return Ok(false);
+        }
         if let Some((errors, offset)) = self.diagnostics.as_deref_mut().zip(offset) {
             errors.push(BodyDiagnostic {
                 offset,
@@ -3917,8 +4032,10 @@ impl<'a, 'p> Context<'a, 'p> {
     fn statements(&mut self, statements: &[Statement]) -> Result<bool> {
         let mut falls_through = true;
         let mut unreachable = false;
+        let dead_code = self.dead_code;
         for statement in statements {
             if !falls_through {
+                self.dead_code = true;
                 let first = match &statement.kind {
                     Stmt::Locals(locals) => locals.first().unwrap_or(statement),
                     _ => statement,
@@ -3932,15 +4049,45 @@ impl<'a, 'p> Context<'a, 'p> {
             }
             falls_through = self.statement(statement)?;
         }
+        self.dead_code = dead_code;
         Ok(falls_through && !unreachable)
     }
     fn block(&mut self, statements: &[Statement]) -> Result<bool> {
         let scope = self.locals.len();
         let falls_through = self.statements(statements)?;
+        self.close_block(scope)?;
+        Ok(falls_through)
+    }
+    /// Kjører `f` i et nytt javac-skop som starter ved `start` i `locals`.
+    fn scoped<T>(&mut self, start: usize, f: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        let outer = std::mem::replace(&mut self.binding_scope, start);
+        let result = f(self);
+        self.binding_scope = outer;
+        result
+    }
+    fn close_block(&mut self, scope: usize) -> Result<()> {
         self.close_scoped_locals(scope)?;
         self.code.close_locals(scope);
         for (n, _) in self.locals.drain(scope..) {
             self.finals.unassigned.remove(&n);
+        }
+        Ok(())
+    }
+    /// Bindinger fra løkka lever videre etter den, så da skjules init-variablene i stedet.
+    fn for_with_init(&mut self, statements: &[Statement]) -> Result<bool> {
+        let (lp, init) = statements.split_last().expect("for has a loop");
+        let scope = self.locals.len();
+        self.statements(init)?;
+        let inner = self.locals.len();
+        let falls_through = self.statements(std::slice::from_ref(lp))?;
+        if self.locals.len() == inner {
+            self.close_block(scope)?;
+            return Ok(falls_through);
+        }
+        self.code.close_local_range(scope, inner);
+        for (name, _) in &mut self.locals[scope..inner] {
+            self.finals.unassigned.remove(name);
+            *name = "<for>".into();
         }
         Ok(falls_through)
     }
@@ -3953,6 +4100,8 @@ impl<'a, 'p> Context<'a, 'p> {
     fn jump_target(&self) -> JumpTarget {
         JumpTarget {
             exits: vec![],
+            reachable_break: false,
+            switch: false,
             finals: None,
             resources: self.resources.len(),
             yields: self.yields.len(),
@@ -4014,6 +4163,103 @@ impl<'a, 'p> Context<'a, 'p> {
             }
         }
         Ok(())
+    }
+    /// Løkke der betingelsen innfører bindinger når den er usann. Bindingene gjelder etter løkka
+    /// når ingen `break` går ut av den.
+    fn exit_binding_loop(
+        &mut self,
+        test: &Expr,
+        body: &[Statement],
+        updates: &[Statement],
+    ) -> Result<bool> {
+        let scope = self.locals.len();
+        let head = self
+            .code
+            .mark(self.locals.iter().map(|(_, t)| t.clone()).collect());
+        let writes = self.begin_loop_writes();
+        let writes_before = self.finals.local_writes.clone();
+        let enter = self.condition_jumps(test, true)?;
+        let exit = self.code.jump(0xa7, 0);
+        self.code.close_locals(scope);
+        let bindings = self.hide_bindings(scope);
+        let exit_finals = std::mem::replace(&mut self.finals, enter.taken);
+        self.land_all(enter.jumps)?;
+        let before = std::mem::replace(&mut self.conditional, true);
+        if self.scoped(scope, |s| s.loop_body_and_updates(body, updates))? {
+            self.check_loop_backedge(&writes_before, &writes)?;
+            let back = self.code.jump(0xa7, 0);
+            self.code.patch_jump(back, head)?;
+        }
+        self.conditional = before;
+        self.truncate_locals(scope);
+        self.finals = exit_finals;
+        if !self.loop_breaks() {
+            self.restore_bindings(scope, bindings);
+        }
+        self.land(exit)?;
+        self.finish_break_target(true)
+    }
+    /// Om løkka som avsluttes nå, har en `break` til seg selv, med eller uten etikett.
+    fn loop_breaks(&self) -> bool {
+        let loop_index = self.loops.len();
+        self.breaks.last().unwrap().reachable_break
+            || self
+                .labels
+                .last()
+                .filter(|l| l.loop_index == Some(loop_index))
+                .is_some_and(|l| l.exit.reachable_break)
+    }
+    /// Gjør bindingene fra en betingelse som ikke kan fullføres normalt, synlige etter setningen.
+    fn restore_bindings(&mut self, scope: usize, bindings: Vec<HiddenBinding>) {
+        for (i, binding) in bindings.into_iter().enumerate() {
+            let slot = self.push_local(&binding.name, &binding.ty);
+            if self.classes.debug.vars {
+                self.code
+                    .start_local(scope + i + 1, slot, &binding.name, &binding.ty);
+            }
+            if let Some(readonly) = binding.readonly {
+                self.final_locals.insert(binding.name.clone(), readonly);
+                self.finals.local_writes.insert(binding.name.clone());
+            }
+            if let Some(captures) = binding.captures {
+                self.capture_uses.insert(binding.name.clone(), captures);
+            }
+            if binding.reassigned {
+                self.reassigned.insert(binding.name);
+            }
+        }
+    }
+    /// Tar bindingene fra en betingelse ut av skopet mens grenene som ikke ser dem, kompileres.
+    fn hide_bindings(&mut self, scope: usize) -> Vec<HiddenBinding> {
+        self.match_bindings.retain(|&i| i < scope);
+        self.locals
+            .split_off(scope)
+            .into_iter()
+            .map(|(name, ty)| HiddenBinding {
+                readonly: self.final_locals.remove(&name),
+                captures: self.capture_uses.remove(&name),
+                reassigned: self.reassigned.remove(&name),
+                name,
+                ty,
+            })
+            .collect()
+    }
+    /// javac attribuerer oppdateringene i en `for`-løkke før kroppen, men flytanalyserer dem etter.
+    fn loop_body_and_updates(&mut self, body: &[Statement], updates: &[Statement]) -> Result<bool> {
+        let start = self.diagnostics.as_ref().map_or(0, |d| d.len());
+        if !self.loop_body(body)? {
+            return Ok(false);
+        }
+        let middle = self.diagnostics.as_ref().map_or(0, |d| d.len());
+        self.block(updates)?;
+        if let Some(diagnostics) = self.diagnostics.as_deref_mut() {
+            let (flow, attribution): (Vec<_>, Vec<_>) = diagnostics
+                .drain(middle..)
+                .partition(|d| d.requires_flow_analysis());
+            diagnostics.splice(start..start, attribution);
+            diagnostics.extend(flow);
+        }
+        Ok(true)
     }
     fn loop_body(&mut self, body: &[Statement]) -> Result<bool> {
         self.breaks.push(self.jump_target());
@@ -4137,11 +4383,15 @@ impl<'a, 'p> Context<'a, 'p> {
         &mut self,
         value: &Expr,
         ty: &Type,
-        binding: bool,
+        binding: Option<&LocalDecl>,
         site: TypeTestSite,
     ) -> Result<()> {
         let source = self.expr(value)?;
-        self.check_declared_type(ty, Some(TypeUseSite::At(site.operator)))?;
+        let check = binding.map_or(site.operator, |local| local.name_offset);
+        self.check_declared_type(ty, Some(TypeUseSite::At(check)))?;
+        if let Some(local) = binding {
+            self.check_binding(local)?;
+        }
         if !source.reference() {
             return Err("instanceof requires a reference".into());
         }
@@ -4151,7 +4401,7 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         let legacy = if self.classes.source_level < 16 && !ty.reifiable() {
             Some((1, "reifiable.types.instanceof", 16))
-        } else if binding
+        } else if binding.is_some()
             && self.classes.source_level < 21
             && assignable(self.classes, &source, ty)?
         {
@@ -4182,54 +4432,60 @@ impl<'a, 'p> Context<'a, 'p> {
     fn pattern_jump(
         &mut self,
         value: &Expr,
-        ty: &Type,
-        name: &str,
+        local: &LocalDecl,
         site: TypeTestSite,
     ) -> Result<usize> {
-        self.type_test_operand(value, ty, true, site)?;
+        let ty = local.ty.as_ref().ok_or("expected a type pattern")?;
+        self.type_test_operand(value, ty, Some(local), site)?;
         let class = ty.class_name().ok_or("pattern requires a reference type")?;
-        if name == "_" {
+        if local.name == "_" {
             self.code.indexed(0xc1, self.pool.class(&class), 0);
             return Ok(self.code.jump(0x99, -1));
         }
-        let slot = self.local_slots();
-        self.code.op(0x59, 1);
-        self.code.local(0x3a, slot, -1)?;
+        let source = match value {
+            Expr::Name(name, _) => self.slot(name),
+            _ => None,
+        };
+        let temp = self.local_slots();
+        if source.is_none() {
+            self.code.op(0x59, 1);
+            self.code.local(0x3a, temp, -1)?;
+        }
         self.code.indexed(0xc1, self.pool.class(&class), 0);
         let no = self.code.jump(0x99, -1);
-        self.code.local(0x19, slot, 1)?;
-        self.checkcast(ty)?;
-        self.declare_validated(name, ty)?;
-        self.code.store(slot, ty)?;
-        if self.classes.debug.vars {
-            self.code.start_local(self.locals.len(), slot, name, ty);
+        match source {
+            Some((slot, source)) => self.code.load(slot, &source)?,
+            None => self.code.local(0x19, temp, 1)?,
         }
+        self.checkcast(ty)?;
+        self.store_binding(local, ty)?;
         Ok(no)
     }
     fn condition_jumps(&mut self, expr: &Expr, when_true: bool) -> Result<ConditionBranch> {
         let start = self.code.position();
         let (jumps, primitive_boolean) = match expr {
-            Expr::RecordPattern(value, ty, children) => {
+            Expr::Matches(value, Pattern::Record(ty, children), _) => {
                 (self.record_jumps(value, ty, children, when_true)?, true)
             }
-            Expr::InstanceOf(value, ty, Some(name), _, site) if !when_true => {
-                (vec![self.pattern_jump(value, ty, name, *site)?], true)
+            Expr::Matches(value, Pattern::Bind(local), site) if !when_true => {
+                (vec![self.pattern_jump(value, local, *site)?], true)
             }
+            Expr::Switch(switch) => return self.switch_condition(switch, when_true),
             Expr::Not(value) => {
                 let mut branch = self.condition_jumps(value, !when_true)?;
                 branch.primitive_boolean = true;
                 return Ok(branch);
             }
-            Expr::And(a, b) | Expr::Or(a, b) => {
+            Expr::And(a, b, offset) | Expr::Or(a, b, offset) => {
                 let scope = self.locals.len();
                 let short_value = matches!(expr, Expr::Or(..));
-                if a.any_binding(short_value, &|name| {
-                    b.any_binding(short_value, &|other| name == other)
-                }) {
-                    return Err("duplicate pattern binding on short-circuit paths".into());
-                }
                 let first = self.condition_jumps(a, short_value)?;
-                let mut second = self.condition_jumps(b, when_true)?;
+                let mut second = self.scoped(scope, |s| s.condition_jumps(b, when_true))?;
+                let clashed = self.binding_clashes(
+                    *offset,
+                    &[a, b],
+                    &[(0, true, 1, true), (0, false, 1, false)],
+                )?;
                 second.primitive_boolean = true;
                 if short_value == when_true {
                     second.jumps.extend(first.jumps);
@@ -4238,6 +4494,9 @@ impl<'a, 'p> Context<'a, 'p> {
                     self.truncate_locals(scope);
                     self.land_all(first.jumps)?;
                     self.finals.merge(first.taken);
+                }
+                if clashed {
+                    self.recover_bindings(expr, !when_true, scope, true);
                 }
                 return Ok(second);
             }
@@ -4250,15 +4509,20 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.source_line(Some(offsets[0]));
                 let otherwise = self.condition_jumps(condition, reverse)?;
                 self.source_line(Some(offsets[if reverse { 2 } else { 1 }]));
-                let yes_branch = self.condition_jumps(yes, when_true)?;
+                let yes_branch = self.scoped(scope, |s| s.condition_jumps(yes, when_true))?;
                 self.truncate_locals(scope);
                 let yes_falls = std::mem::replace(&mut self.finals, otherwise.taken);
                 let end = self.code.jump(0xa7, 0);
                 self.land_all(otherwise.jumps)?;
                 self.source_line(Some(offsets[if reverse { 1 } else { 2 }]));
-                let mut result = self.condition_jumps(no, when_true)?;
+                let mut result = self.scoped(scope, |s| s.condition_jumps(no, when_true))?;
                 self.truncate_locals(scope);
+                let (yes, no) = if reverse { (no, yes) } else { (yes, no) };
+                let clashed = self.conditional_binding_clashes(condition, yes, no, offsets[3])?;
                 self.land(end)?;
+                if clashed {
+                    self.recover_bindings(expr, !when_true, scope, true);
+                }
                 self.finals.merge(yes_falls);
                 result.jumps.extend(yes_branch.jumps);
                 result.taken.merge(yes_branch.taken);
@@ -4349,6 +4613,8 @@ impl<'a, 'p> Context<'a, 'p> {
         probe.probes = self.probes.clone();
         probe.before_super = self.before_super;
         probe.locals.clone_from(&self.locals);
+        probe.match_bindings.clone_from(&self.match_bindings);
+        probe.binding_scope = self.binding_scope;
         probe.local_constants.clone_from(&self.local_constants);
         probe.catches.clone_from(&self.catches);
         probe.finals.clone_from(&self.finals);
@@ -4410,14 +4676,24 @@ impl<'a, 'p> Context<'a, 'p> {
         offset: usize,
     ) -> Result<usize> {
         let equality = matches!(op, Compare::Eq | Compare::Ne);
+        let lhs_expr = lhs;
         let lhs = self.expr(lhs)?;
         let (left, mut right) = self.binary_operands(lhs, rhs, |ctx, left, right| {
-            if equality && right.reference() {
+            if equality && right.reference() || erroneous_value(lhs_expr, left) {
                 Ok(left.clone())
             } else {
                 ctx.unbox_operand(left)
             }
         })?;
+        if erroneous_value(lhs_expr, &left) || erroneous_value(rhs, &right) {
+            // Feilen er alt rapportert; bare stakken må gå opp.
+            for ty in [&right, &left] {
+                self.code
+                    .op(if ty.width() == 2 { 0x58 } else { 0x57 }, -ty.width());
+            }
+            self.code.integer(0, self.pool);
+            return Ok(self.code.jump(0x99, -1));
+        }
         if !equality || !left.reference() {
             right = self.unbox_operand(&right)?;
         }
@@ -4540,6 +4816,19 @@ impl<'a, 'p> Context<'a, 'p> {
             }
             Stmt::Switch(s) => return self.switch_statement(s),
             Stmt::Yield(expr) => {
+                if self.yields.is_empty() {
+                    self.invalid_exit(
+                        stmt.offset,
+                        "no.switch.expression",
+                        "yield outside switch expression",
+                    )?;
+                    let ty = self.expr(expr)?;
+                    if ty.width() > 0 {
+                        self.code
+                            .op(if ty.width() == 2 { 0x58 } else { 0x57 }, -ty.width());
+                    }
+                    return Ok(false);
+                }
                 self.emit_yield(expr)?;
                 return Ok(false);
             }
@@ -4637,36 +4926,26 @@ impl<'a, 'p> Context<'a, 'p> {
                     exit: self.jump_target(),
                     loop_index: loop_label.then_some(self.loops.len()),
                 });
-                let falls = self.block(body)?;
+                let falls = if *loop_label {
+                    self.statements(body)?
+                } else {
+                    self.block(body)?
+                };
                 let label = self.labels.pop().unwrap();
                 return self.finish_jumps(label.exit, falls);
             }
             Stmt::Break(label) => {
-                if label.is_none() && self.breaks.is_empty() {
-                    return self.invalid_exit(
-                        stmt.offset,
-                        "break.outside.switch.loop",
-                        "break outside loop or switch",
-                    );
-                }
-                let target = match label {
-                    Some(name) => match self.labels.iter().rposition(|l| &l.name == name) {
-                        Some(index) => BranchTarget::Label(index),
-                        None => {
-                            return self.invalid_exit(
-                                stmt.offset,
-                                &format!("undef.label: {name}"),
-                                &format!("unknown break label {name}"),
-                            );
-                        }
-                    },
-                    None => BranchTarget::Break(
-                        self.breaks
-                            .len()
-                            .checked_sub(1)
-                            .ok_or("break outside loop or switch")?,
-                    ),
+                let target = match self.jump_destination(false, label.as_deref()) {
+                    Ok(target) => target,
+                    Err((key, message)) => return self.invalid_exit(stmt.offset, &key, &message),
                 };
+                if !self.dead_code {
+                    match target {
+                        BranchTarget::Break(i) => self.breaks[i].reachable_break = true,
+                        BranchTarget::Label(i) => self.labels[i].exit.reachable_break = true,
+                        BranchTarget::Continue(_) => {}
+                    }
+                }
                 self.branch_to(target, self.finals.clone())?;
                 return Ok(false);
             }
@@ -4749,29 +5028,11 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.assignment(lhs, rhs, false)?;
             }
             Stmt::Continue(label) => {
-                if label.is_none() && self.loops.is_empty() {
-                    return self.invalid_exit(
-                        stmt.offset,
-                        "cont.outside.loop",
-                        "continue outside loop",
-                    );
-                }
-                let index = match label {
-                    Some(name) => self
-                        .labels
-                        .iter()
-                        .rev()
-                        .find(|l| &l.name == name)
-                        .and_then(|l| l.loop_index)
-                        .filter(|&i| i < self.loops.len())
-                        .ok_or_else(|| format!("invalid continue label {name}"))?,
-                    None => self
-                        .loops
-                        .len()
-                        .checked_sub(1)
-                        .ok_or("continue outside loop")?,
+                let target = match self.jump_destination(true, label.as_deref()) {
+                    Ok(target) => target,
+                    Err((key, message)) => return self.invalid_exit(stmt.offset, &key, &message),
                 };
-                self.branch_to(BranchTarget::Continue(index), self.finals.clone())?;
+                self.branch_to(target, self.finals.clone())?;
                 return Ok(false);
             }
             Stmt::Eval(expr) => match self.invocation_expr(expr, CallContext::Discard)?.width() {
@@ -4791,7 +5052,11 @@ impl<'a, 'p> Context<'a, 'p> {
                     return Err("return before constructor invocation".into());
                 }
                 if !self.yields.is_empty() {
-                    return Err("return cannot exit a switch expression".into());
+                    return self.invalid_exit(
+                        stmt.offset,
+                        "return.outside.switch.expression",
+                        "return cannot exit a switch expression",
+                    );
                 }
                 if self.method.name == "<clinit>" {
                     return self.invalid_exit(
@@ -4821,7 +5086,8 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.emit_return()?;
                 return Ok(false);
             }
-            Stmt::Block(body) => return self.block(body),
+            Stmt::Block(body) => return self.scoped(self.locals.len(), |s| s.block(body)),
+            Stmt::For(body) => return self.scoped(self.locals.len(), |s| s.for_with_init(body)),
             Stmt::StaticBlock(offset, body) => return self.initializer(body, *offset),
             Stmt::DoWhile(body, condition) => {
                 let scope = self.locals.len();
@@ -4855,12 +5121,20 @@ impl<'a, 'p> Context<'a, 'p> {
                 } else {
                     self.type_probe(&mut Pool::default())
                         .checked_expr(condition, &Type::Boolean)?;
+                    if !self.loop_breaks() {
+                        self.recover_bindings(condition, false, scope, false);
+                    }
                 }
-                if !self.breaks.last().unwrap().exits.is_empty() {
+                if self.loop_breaks() {
                     self.truncate_locals(scope);
+                } else {
+                    self.match_bindings.retain(|&i| i < scope);
                 }
                 self.conditional = before;
                 return self.finish_break_target(falls);
+            }
+            Stmt::Loop(Some(test), body, updates, _) if test.any_binding(false, &|_| true) => {
+                return self.exit_binding_loop(test, body, updates);
             }
             Stmt::Loop(condition, body, updates, body_offset) => {
                 let scope = self.locals.len();
@@ -4883,8 +5157,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     None
                 };
                 let before = std::mem::replace(&mut self.conditional, true);
-                if self.loop_body(body)? {
-                    self.block(updates)?;
+                if self.scoped(scope, |s| s.loop_body_and_updates(body, updates))? {
                     self.check_loop_backedge(&writes_before, &writes)?;
                     let back = self.code.jump(0xa7, 0);
                     self.code.patch_jump(back, head)?;
@@ -4904,22 +5177,15 @@ impl<'a, 'p> Context<'a, 'p> {
                 let (yes, no) = if reverse { (no, yes) } else { (yes, no) };
                 let otherwise = self.condition_jumps(condition, reverse)?;
                 let before = otherwise.taken;
-                let yes_continues = self.block(yes)?;
+                let yes_continues = self.scoped(scope, |s| s.block(yes))?;
                 self.code.close_locals(scope);
-                let bindings = self.locals.split_off(scope);
+                let bindings = self.hide_bindings(scope);
                 let yes_finals = std::mem::replace(&mut self.finals, before);
                 let end = (yes_continues && !no.is_empty()).then(|| self.code.jump(0xa7, 0));
                 self.land_all(otherwise.jumps)?;
-                let no_continues = self.block(no)?;
+                let no_continues = self.scoped(scope, |s| s.block(no))?;
                 if yes_continues && !no_continues {
-                    let mut slot = self.local_slots();
-                    for (i, (name, ty)) in bindings.iter().enumerate() {
-                        if self.classes.debug.vars {
-                            self.code.start_local(scope + i + 1, slot, name, ty);
-                        }
-                        slot += ty.width() as usize;
-                    }
-                    self.locals.extend(bindings);
+                    self.restore_bindings(scope, bindings);
                 }
                 if yes_continues {
                     if no_continues {

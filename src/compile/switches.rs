@@ -7,6 +7,8 @@ pub(super) enum YieldContext {
     Standalone,
     Assignment(Type),
     ReturnEvidence,
+    /// Boolsk switch i en betingelse: hver `yield` hopper ut når verdien er lik flagget.
+    Condition(bool),
 }
 
 pub(super) struct YieldTarget {
@@ -14,7 +16,15 @@ pub(super) struct YieldTarget {
     context: YieldContext,
     exits: Vec<YieldExit>,
     state: Option<FinalAssignments>,
+    taken: Vec<usize>,
+    taken_state: Option<FinalAssignments>,
     resources: usize,
+}
+
+enum SwitchOutcome {
+    Statement(bool),
+    Value(Type),
+    Condition(ConditionBranch),
 }
 
 struct YieldExit {
@@ -84,7 +94,15 @@ enum Key {
 #[derive(Default)]
 struct Arm {
     jumps: Vec<usize>,
-    bindings: Vec<(String, Type, bool)>,
+    bindings: Vec<CaseBinding>,
+}
+
+struct CaseBinding {
+    name: String,
+    ty: Type,
+    readonly: bool,
+    /// Lesingene i vakten, som feiler om kroppen tilordner bindingen.
+    guard_reads: CaptureSites,
 }
 
 struct Dispatch {
@@ -104,6 +122,46 @@ fn merge_state(join: &mut Option<FinalAssignments>, state: &FinalAssignments) {
 }
 
 impl Context<'_, '_> {
+    /// javacs `CaptureAnalyzer`: en vakt kan bare lese effektivt endelige lokale variabler
+    /// deklarert utenfor den.
+    pub(super) fn guard_reference(&mut self, name: &str, offset: Option<usize>) -> Result<()> {
+        if let Some(start) = self.guard_locals
+            && self
+                .locals
+                .iter()
+                .rposition(|(n, _)| n == name)
+                .is_some_and(|i| i < start)
+        {
+            self.remember_capture(name, offset.map(|p| (p, CaptureKind::Guard)).into_iter())?;
+        }
+        Ok(())
+    }
+
+    /// En vakt kan bare tilordne variabler deklarert i vakten selv.
+    pub(super) fn guard_assignment(&mut self, target: &Expr) -> Result<()> {
+        let Some(start) = self.guard_locals else {
+            return Ok(());
+        };
+        let (Expr::Name(name, _) | Expr::Field(_, name, _)) = target else {
+            return Ok(());
+        };
+        if matches!(target, Expr::Name(..))
+            && self
+                .locals
+                .iter()
+                .rposition(|(n, _)| n == name)
+                .is_some_and(|i| i >= start)
+        {
+            return Ok(());
+        }
+        let kind = CaptureKind::GuardAssignment;
+        self.flow_issue(
+            target.member_offset(),
+            BodyError::InvalidCapture(kind, name.clone()),
+            || kind.message(name, false),
+        )
+    }
+
     pub(super) fn case_error(&mut self, offset: usize, kind: BodyError) -> Result<()> {
         if let BodyError::SwitchFlow(message) = kind {
             return self.flow_issue(Some(offset), kind, || message.into());
@@ -315,16 +373,16 @@ impl Context<'_, '_> {
                 }
                 if let CaseLabel::Pattern(pattern, pos) = label {
                     let scope = self.locals.len();
+                    let outer_scope = std::mem::replace(&mut self.binding_scope, scope);
                     let (shape, mut misses) = match pattern {
-                        ComponentPattern::Bind(local) => {
+                        Pattern::Bind(local) => {
                             let target = local.ty.as_ref().ok_or("expected a type pattern")?;
 
                             (
                                 TypedPattern::binding(target),
                                 vec![self.pattern_jump(
                                     selector,
-                                    target,
-                                    &local.name,
+                                    local,
                                     crate::syntax::TypeTestSite {
                                         value: *pos,
                                         operator: *pos,
@@ -332,7 +390,7 @@ impl Context<'_, '_> {
                                 )?],
                             )
                         }
-                        ComponentPattern::Record(target, components) => {
+                        Pattern::Record(target, components) => {
                             self.record_case(selector, target, components)?
                         }
                     };
@@ -342,7 +400,9 @@ impl Context<'_, '_> {
                     if let Some((guard, guard_offset)) = &group.guard {
                         if label_index + 1 == group.labels.len() {
                             self.land_all(std::mem::take(&mut arm.jumps))?;
+                            let outer = self.guard_locals.replace(self.locals.len());
                             misses.extend(self.condition_jumps(guard, false)?.jumps);
+                            self.guard_locals = outer;
                         }
                         unconditional = match self.constant(guard)? {
                             Some(Constant::Bool(false)) => {
@@ -362,7 +422,8 @@ impl Context<'_, '_> {
                             _ => false,
                         };
                     }
-                    let total = matches!(pattern, ComponentPattern::Bind(_))
+                    self.binding_scope = outer_scope;
+                    let total = matches!(pattern, Pattern::Bind(_))
                         && unconditional
                         && assignable(self.classes, &ty.erased(), &shape.ty)?;
                     let conflict = if total && total_pattern {
@@ -382,9 +443,11 @@ impl Context<'_, '_> {
                     arm.bindings = self
                         .locals
                         .drain(scope..)
-                        .map(|(name, ty)| {
-                            let readonly = self.final_locals.contains_key(&name);
-                            (name, ty, readonly)
+                        .map(|(name, ty)| CaseBinding {
+                            readonly: self.final_locals.contains_key(&name),
+                            guard_reads: self.capture_uses.remove(&name).unwrap_or_default(),
+                            name,
+                            ty,
                         })
                         .collect();
                     self.land_all(misses)?;
@@ -524,6 +587,19 @@ impl Context<'_, '_> {
             return Err("yield across a cleanup scope is unsupported".into());
         }
         let slot = entry.slot;
+        if let YieldContext::Condition(when_true) = entry.context {
+            let branch = self.condition_jumps(expr, when_true)?;
+            let entry = self.yields.last_mut().unwrap();
+            entry.exits.push(YieldExit {
+                jump: self.code.jump(0xa7, 0),
+                ty: Type::Boolean,
+                int_constant: None,
+            });
+            merge_state(&mut entry.state, &self.finals);
+            entry.taken.extend(branch.jumps);
+            merge_state(&mut entry.taken_state, &branch.taken);
+            return Ok(());
+        }
         let standalone = !matches!(entry.context, YieldContext::Assignment(_));
         let ty = match entry.context.clone() {
             YieldContext::Assignment(expected) => {
@@ -532,6 +608,7 @@ impl Context<'_, '_> {
             }
             YieldContext::ReturnEvidence => self.probe_return(expr)?,
             YieldContext::Standalone => self.expr(expr)?,
+            YieldContext::Condition(_) => unreachable!(),
         };
         if ty == Type::Void {
             return Err("switch expression arm must produce a value".into());
@@ -556,22 +633,112 @@ impl Context<'_, '_> {
     }
 
     pub(super) fn switch_statement(&mut self, switch: &Switch) -> Result<bool> {
-        self.switch_body(switch, None).map(|(_, falls)| falls)
+        match self.switch_body(switch, None)? {
+            SwitchOutcome::Statement(falls) => Ok(falls),
+            _ => unreachable!(),
+        }
     }
     pub(super) fn switch_value(&mut self, switch: &Switch, context: YieldContext) -> Result<Type> {
-        self.switch_body(switch, Some(context))?
-            .0
-            .ok_or_else(|| "switch expression has no result".into())
+        match self.switch_body(switch, Some(context))? {
+            SwitchOutcome::Value(ty) => Ok(ty),
+            _ => unreachable!(),
+        }
     }
-    fn enter_case(&mut self, base: usize, arm: Arm, falls: bool) -> Result<()> {
-        if falls && !arm.bindings.is_empty() {
-            return Err("cannot fall through to a pattern binding".into());
+    pub(super) fn switch_condition(
+        &mut self,
+        switch: &Switch,
+        when_true: bool,
+    ) -> Result<ConditionBranch> {
+        match self.switch_body(switch, Some(YieldContext::Condition(when_true)))? {
+            SwitchOutcome::Condition(branch) => Ok(branch),
+            SwitchOutcome::Value(_) => Ok(ConditionBranch {
+                jumps: vec![self.code.jump(if when_true { 0x9a } else { 0x99 }, -1)],
+                taken: self.finals.clone(),
+                primitive_boolean: true,
+            }),
+            SwitchOutcome::Statement(_) => unreachable!(),
+        }
+    }
+    /// Kontrollerer etikettkombinasjoner og gjennomfall til og fra mønstre slik javac gjør.
+    fn check_case_structure(
+        &mut self,
+        groups: &[SwitchGroup],
+        index: usize,
+        falls: bool,
+    ) -> Result<()> {
+        let group = &groups[index];
+        let label_offset = |label: &CaseLabel| match label {
+            CaseLabel::Default(offset)
+            | CaseLabel::Value { start: offset, .. }
+            | CaseLabel::Pattern(_, offset) => *offset,
+        };
+        let binds = |label: &CaseLabel| matches!(label, CaseLabel::Pattern(p, _) if p.any_binding(&|_| true));
+        let null = |label: &CaseLabel| {
+            matches!(
+                label,
+                CaseLabel::Value {
+                    expr: Expr::Null,
+                    ..
+                }
+            )
+        };
+        let invalid = match group.labels.as_slice() {
+            [first, rest @ ..] if null(first) => match rest {
+                [CaseLabel::Default(_), next, ..] | [next, ..]
+                    if !matches!(next, CaseLabel::Default(_)) =>
+                {
+                    Some((next, "invalid.case.label.combination"))
+                }
+                _ => None,
+            },
+            [CaseLabel::Value { .. }, rest @ ..] => rest
+                .iter()
+                .find(|l| !matches!(l, CaseLabel::Value { .. }) || null(l))
+                .map(|l| (l, "invalid.case.label.combination")),
+            [CaseLabel::Pattern(..), second, ..] if group.labels.iter().any(binds) => {
+                Some((second, "flows.through.from.pattern"))
+            }
+            _ => None,
+        };
+        if let Some((label, key)) = invalid {
+            self.case_error(
+                label_offset(label),
+                BodyError::MethodDeclaration(format!("compiler.err.{key}")),
+            )?;
+        }
+        if !group.arrow
+            && let Some(first) = group.labels.first()
+            && binds(first)
+        {
+            let key = if falls && !group.body.is_empty() {
+                Some("flows.through.to.pattern")
+            } else if group.body.is_empty()
+                && groups[index + 1..].iter().any(|g| !g.body.is_empty())
+            {
+                Some("flows.through.from.pattern")
+            } else {
+                None
+            };
+            if let Some(key) = key {
+                self.case_error(
+                    label_offset(first),
+                    BodyError::MethodDeclaration(format!("compiler.err.{key}")),
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    fn enter_case(&mut self, base: usize, mut arm: Arm, falls: bool, empty: bool) -> Result<()> {
+        if falls && empty {
+            // Bindingene i en tom gruppe som forrige gruppe faller inn i, kan ikke brukes.
+            arm.bindings.clear();
         }
         let shared = self.locals.split_off(base);
         let first_slot = self.local_slots();
         let fallthrough = (falls && !shared.is_empty()).then(|| self.code.jump(0xa7, 0));
         self.locals
-            .extend(arm.bindings.iter().map(|(n, t, _)| (n.clone(), t.clone())));
+            .extend(arm.bindings.iter().map(|b| (b.name.clone(), b.ty.clone())));
         self.land_all(arm.jumps)?;
         self.truncate_locals(base);
         if !shared.is_empty() {
@@ -581,9 +748,9 @@ impl Context<'_, '_> {
                 + arm
                     .bindings
                     .iter()
-                    .map(|(_, t, _)| t.width() as usize)
+                    .map(|b| b.ty.width() as usize)
                     .sum::<usize>();
-            for (_, ty, _) in arm.bindings.iter().rev() {
+            for CaseBinding { ty, .. } in arm.bindings.iter().rev() {
                 end -= ty.width() as usize;
                 self.code.load(end, ty)?;
                 self.code.store(end + width, ty)?;
@@ -596,8 +763,23 @@ impl Context<'_, '_> {
             }
             self.locals.extend(shared);
         }
-        for (name, ty, readonly) in arm.bindings {
-            let slot = self.declare_validated(&name, &ty)?;
+        let shared = self.locals.len();
+        for CaseBinding {
+            name,
+            ty,
+            readonly,
+            guard_reads,
+        } in arm.bindings
+        {
+            // Mønsteret har alt sjekket bindingen mot alt annet enn lokale fra tidligere case.
+            if self.locals[base..shared].iter().any(|(n, _)| *n == name) {
+                return Err(format!("duplicate local '{name}'"));
+            }
+            let slot = self.push_local(&name, &ty);
+            self.match_bindings.insert(self.locals.len() - 1);
+            if !guard_reads.is_empty() {
+                self.capture_uses.insert(name.clone(), guard_reads);
+            }
             if self.classes.debug.vars {
                 self.code.start_local(self.locals.len(), slot, &name, &ty);
             }
@@ -619,7 +801,7 @@ impl Context<'_, '_> {
         &mut self,
         switch: &Switch,
         context: Option<YieldContext>,
-    ) -> Result<(Option<Type>, bool)> {
+    ) -> Result<SwitchOutcome> {
         let expression = context.is_some();
         if !self.code.empty_stack() {
             return Err("switch requires an empty operand stack".into());
@@ -638,7 +820,10 @@ impl Context<'_, '_> {
         self.code.store(slot, &ty)?;
         let dispatch = self.switch_dispatch(switch, &Expr::Name(selector_name, None), slot, &ty)?;
         if !expression {
-            self.breaks.push(self.jump_target());
+            self.breaks.push(JumpTarget {
+                switch: true,
+                ..self.jump_target()
+            });
         }
         if (expression || dispatch.enhanced) && !dispatch.exhaustive && !dispatch.invalid_labels {
             self.case_error(
@@ -656,6 +841,8 @@ impl Context<'_, '_> {
                 context,
                 exits: vec![],
                 state: None,
+                taken: vec![],
+                taken_state: None,
                 resources: self.resources.len(),
             });
         }
@@ -666,7 +853,7 @@ impl Context<'_, '_> {
         let mut joined = None;
         let mut falls = false;
         let mut previous_nonempty = false;
-        for (group, arm) in switch.groups.iter().zip(dispatch.groups) {
+        for (index, (group, arm)) in switch.groups.iter().zip(dispatch.groups).enumerate() {
             if falls && previous_nonempty && self.pool.emitting {
                 self.classes
                     .warnings
@@ -682,13 +869,19 @@ impl Context<'_, '_> {
             } else {
                 self.finals = direct.clone();
             }
+            self.check_case_structure(&switch.groups, index, falls)?;
             let previous = self.locals.len();
-            self.enter_case(scope + 1, arm, falls)?;
+            self.enter_case(scope + 1, arm, falls, group.body.is_empty())?;
             if group.arrow {
-                falls = self.block(&group.body)?;
+                let start = if group.block {
+                    self.locals.len()
+                } else {
+                    previous
+                };
+                falls = self.scoped(start, |s| s.block(&group.body))?;
                 self.truncate_locals(previous);
             } else {
-                falls = self.statements(&group.body)?;
+                falls = self.scoped(previous, |s| s.statements(&group.body))?;
                 let mut keep = previous;
                 for stmt in group.body.iter().flat_map(|stmt| match &stmt.kind {
                     Stmt::Locals(items) => items.as_slice(),
@@ -786,11 +979,21 @@ impl Context<'_, '_> {
                 self.case_error(switch.offset, BodyError::MethodDeclaration(code.into()))?;
                 let ty = match target.context {
                     YieldContext::Assignment(t) => t,
+                    YieldContext::Condition(_) => Type::Boolean,
                     _ => Type::Object("java/lang/Object".into()),
                 };
                 self.code.default_value(&ty);
                 self.finals = initial;
-                return Ok((Some(ty), true));
+                return Ok(SwitchOutcome::Value(ty));
+            }
+            if matches!(target.context, YieldContext::Condition(_)) {
+                self.land_all(target.exits.into_iter().map(|e| e.jump).collect())?;
+                self.finals = target.state.unwrap();
+                return Ok(SwitchOutcome::Condition(ConditionBranch {
+                    jumps: target.taken,
+                    taken: target.taken_state.unwrap(),
+                    primitive_boolean: true,
+                }));
             }
             let result = switch_result(self.classes, &target.exits)?;
             let mut done = vec![];
@@ -821,12 +1024,14 @@ impl Context<'_, '_> {
             self.code.load(slot, &result)?;
             self.locals.pop();
             self.finals = target.state.unwrap();
-            Ok((Some(result), true))
+            Ok(SwitchOutcome::Value(result))
         } else {
             self.land_all(exits)?;
             let continues = joined.is_some();
             self.finals = joined.unwrap_or(initial);
-            Ok((None, self.finish_break_target(continues)?))
+            Ok(SwitchOutcome::Statement(
+                self.finish_break_target(continues)?,
+            ))
         }
     }
 }

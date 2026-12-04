@@ -4,27 +4,47 @@ use super::*;
 pub(super) struct SuperReceiver<'a> {
     pub host: &'a Class,
     pub owner: &'a Class,
+    /// Kvalifikatoren er allerede rapportert som ulovlig.
+    pub invalid: bool,
 }
 
 impl<'a> Context<'a, '_> {
-    pub(super) fn super_receiver(&self, qualifier: Option<&str>) -> Result<SuperReceiver<'a>> {
+    pub(super) fn super_receiver(
+        &mut self,
+        qualifier: Option<&(String, usize)>,
+    ) -> Result<SuperReceiver<'a>> {
         let mut host = self.class;
-        if let Some(name) = qualifier {
+        if let Some((name, offset)) = qualifier {
             let owner = self.classes.get(name)?;
             if owner.flags & INTERFACE != 0 {
                 if !host.interfaces.contains(&owner.name) {
                     return Err(format!("{name} is not a direct superinterface"));
                 }
+                let mut redundant = None;
                 for other in host.interfaces.iter().chain(&host.parent) {
                     if other != name && self.classes.is_subtype(other, name)? {
-                        return Err(format!(
-                            "redundant superinterface {name} inherited via {other}"
-                        ));
+                        redundant = Some(other);
+                        break;
                     }
                 }
-                return Ok(SuperReceiver { host, owner });
+                let invalid = redundant.is_some();
+                if let Some(other) = redundant {
+                    let name = self.classes.qualified_name(name);
+                    let other = self.classes.qualified_name(other);
+                    self.case_error(
+                        *offset,
+                        BodyError::Invocation(format!(
+                            "compiler.err.illegal.default.super.call: {name}, (compiler.misc.redundant.supertype: {name}, {other})"
+                        )),
+                    )?;
+                }
+                return Ok(SuperReceiver {
+                    host,
+                    owner,
+                    invalid,
+                });
             }
-            while host.name != name {
+            while &host.name != name {
                 host = self.classes.get(
                     host.enclosing
                         .as_deref()
@@ -38,7 +58,11 @@ impl<'a> Context<'a, '_> {
         let owner = self
             .classes
             .get(host.parent.as_deref().ok_or("no superclass")?)?;
-        Ok(SuperReceiver { host, owner })
+        Ok(SuperReceiver {
+            host,
+            owner,
+            invalid: false,
+        })
     }
 
     pub(super) fn load_super_receiver(&mut self, target: SuperReceiver<'a>) -> Result<Type> {
@@ -103,18 +127,19 @@ impl<'a> Context<'a, '_> {
         self.lookup_class_methods_from(Some(target.host), target.owner, receiver, name, Some(arity))
     }
 
+    /// Gir javac-feilen når en nærmere supertype overstyrer standardmetoden.
     pub(super) fn check_super_method(
         &self,
         target: SuperReceiver<'a>,
         method: &calls::Candidate<'_>,
         arity: usize,
-    ) -> Result<()> {
+    ) -> Result<Option<String>> {
         let name = &method.name;
         if method.flags & ABSTRACT != 0 {
             return Err(format!("cannot call abstract superclass method {name}"));
         }
-        if target.owner.flags & INTERFACE == 0 {
-            return Ok(());
+        if target.owner.flags & INTERFACE == 0 || target.invalid {
+            return Ok(None);
         }
         if method.owner.flags & INTERFACE == 0 || method.flags & STATIC != 0 {
             return Err(format!("{name} is not an interface default method"));
@@ -134,14 +159,16 @@ impl<'a> Context<'a, '_> {
                         .classes
                         .is_subtype(&other.owner.name, &method.owner.name)?
                 {
-                    return Err(format!(
-                        "default method {name} is overridden by {}",
-                        other.owner.name
-                    ));
+                    return Ok(Some(format!(
+                        "compiler.err.illegal.default.super.call: {}, (compiler.misc.overridden.default: {}, {})",
+                        self.classes.qualified_name(&target.owner.name),
+                        crate::diagnostics::method_symbol(self.classes, method, name),
+                        self.classes.qualified_name(parent),
+                    )));
                 }
             }
         }
-        Ok(())
+        Ok(None)
     }
 
     pub(super) fn super_call_index(

@@ -29,6 +29,8 @@ fn lambda_method(name: String, is_static: bool, ret: Type, sam: &Method) -> Meth
 
 pub(super) enum ReferenceError {
     Invalid(String),
+    /// En hel javac-feil ved referansen.
+    Diagnostic(String),
     Other(String),
 }
 
@@ -585,7 +587,9 @@ impl<'a> Context<'a, '_> {
                 method.fixed_parameters = true;
             }
             if let Some(target) = super_target {
-                self.check_super_method(target, &method, params.len())?;
+                if let Some(message) = self.check_super_method(target, &method, params.len())? {
+                    return Err(ReferenceError::Diagnostic(message));
+                }
             }
             return Ok((method, expand));
         }
@@ -1140,7 +1144,7 @@ impl<'a> Context<'a, '_> {
         constructor_target: Option<&Type>,
     ) -> Result<(Type, bool, Option<SuperReceiver<'a>>)> {
         if let Expr::Super(qualifier) = base {
-            let target = self.super_receiver(qualifier.as_deref())?;
+            let target = self.super_receiver(qualifier.as_ref())?;
             return Ok((self.load_super_receiver(target)?, false, Some(target)));
         }
         if let Expr::TypeQualifier(ty, offset) = base {
@@ -1250,6 +1254,9 @@ impl<'a> Context<'a, '_> {
                     let recover = !argument && self.diagnostics.is_some() && !self.probing_types;
                     let reason = match error {
                         ReferenceError::Invalid(reason) if recover => reason,
+                        ReferenceError::Diagnostic(message) if recover => {
+                            return self.reference_diagnostic(offset, qualified, message);
+                        }
                         ReferenceError::Other(_)
                             if recover
                                 && qualified
@@ -1264,7 +1271,9 @@ impl<'a> Context<'a, '_> {
                         {
                             reason
                         }
-                        ReferenceError::Other(message) | ReferenceError::Invalid(message) => {
+                        ReferenceError::Other(message)
+                        | ReferenceError::Invalid(message)
+                        | ReferenceError::Diagnostic(message) => {
                             return Err(message);
                         }
                     };

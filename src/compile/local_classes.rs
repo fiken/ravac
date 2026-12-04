@@ -211,9 +211,10 @@ impl FreeNames<'_, '_> {
                     self.expr(e)?;
                     self.expr(&v.expr)?;
                 }
-                Stmt::Block(b) | Stmt::StaticBlock(_, b) | Stmt::Labeled(_, _, b) => {
-                    self.block(b)?
-                }
+                Stmt::Block(b)
+                | Stmt::For(b)
+                | Stmt::StaticBlock(_, b)
+                | Stmt::Labeled(_, _, b) => self.block(b)?,
                 Stmt::Locals(b) => self.statements(b)?,
                 Stmt::Loop(e, b, u, _) => {
                     if let Some(e) = e {
@@ -281,10 +282,10 @@ impl FreeNames<'_, '_> {
                 .map(|n| (*n).to_owned()),
         );
     }
-    fn pattern(&mut self, p: &ComponentPattern) {
+    fn pattern(&mut self, p: &Pattern) {
         match p {
-            ComponentPattern::Bind(l) => self.hidden.push(l.name.clone()),
-            ComponentPattern::Record(_, ps) => {
+            Pattern::Bind(l) => self.hidden.push(l.name.clone()),
+            Pattern::Record(_, ps) => {
                 for p in ps {
                     self.pattern(p);
                 }
@@ -361,7 +362,7 @@ impl FreeNames<'_, '_> {
                     self.expr(&v.expr)?;
                 }
             }
-            Expr::And(a, b) | Expr::Or(a, b) => {
+            Expr::And(a, b, _) | Expr::Or(a, b, _) => {
                 self.expr(a)?;
                 let scope = self.hidden.len();
                 self.hide_patterns(a, matches!(e, Expr::And(..)));
@@ -397,7 +398,7 @@ impl FreeNames<'_, '_> {
             | Expr::Plus(e)
             | Expr::Increment(e, ..)
             | Expr::Field(e, ..)
-            | Expr::RecordPattern(e, ..)
+            | Expr::Matches(e, ..)
             | Expr::InstanceOf(e, ..)
             | Expr::ReferenceCast(_, e, ..) => self.expr(e)?,
             Expr::Switch(s) => self.switch(s)?,

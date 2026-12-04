@@ -96,8 +96,8 @@ fn visit(expr: &mut Expr, f: &mut dyn FnMut(&mut Expr)) {
         }
         Expr::Index(a, b)
         | Expr::Compound(a, _, b, _)
-        | Expr::And(a, b)
-        | Expr::Or(a, b)
+        | Expr::And(a, b, _)
+        | Expr::Or(a, b, _)
         | Expr::Compare(a, _, b, _)
         | Expr::Binary(a, _, b, _) => {
             visit(a, f);
@@ -114,7 +114,7 @@ fn visit(expr: &mut Expr, f: &mut dyn FnMut(&mut Expr)) {
         }
         Expr::MethodReference(e, ..)
         | Expr::InstanceOf(e, ..)
-        | Expr::RecordPattern(e, ..)
+        | Expr::Matches(e, ..)
         | Expr::Increment(e, ..)
         | Expr::Not(e)
         | Expr::ReferenceCast(_, e, ..)
@@ -151,6 +151,7 @@ fn nested_classes(statements: &[Statement], found: &mut Vec<String>) -> Option<(
             | Stmt::DoWhile(b, _)
             | Stmt::Locals(b)
             | Stmt::Block(b)
+            | Stmt::For(b)
             | Stmt::StaticBlock(_, b)
             | Stmt::Try(b, _) => nested_classes(b, found)?,
             Stmt::Finally(a, b, _) | Stmt::Loop(_, a, b, _) | Stmt::If(_, a, b) => {
@@ -179,6 +180,7 @@ fn declared_names(statements: &[Statement], names: &mut HashSet<String>) {
             | Stmt::DoWhile(b, _)
             | Stmt::Locals(b)
             | Stmt::Block(b)
+            | Stmt::For(b)
             | Stmt::Try(b, _) => declared_names(b, names),
             Stmt::Finally(a, b, _) | Stmt::Loop(_, a, b, _) | Stmt::If(_, a, b) => {
                 declared_names(a, names);
@@ -205,6 +207,7 @@ fn used_names(statements: &[Statement], names: &mut HashSet<String>) {
             | Stmt::DoWhile(b, _)
             | Stmt::Locals(b)
             | Stmt::Block(b)
+            | Stmt::For(b)
             | Stmt::Try(b, _) => used_names(b, names),
             Stmt::Finally(a, b, _) | Stmt::Loop(_, a, b, _) | Stmt::If(_, a, b) => {
                 used_names(a, names);

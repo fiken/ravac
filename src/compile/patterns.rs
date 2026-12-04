@@ -49,7 +49,7 @@ impl Context<'_, '_> {
         &mut self,
         value: &Expr,
         ty: &Type,
-        patterns: &[ComponentPattern],
+        patterns: &[Pattern],
         when_true: bool,
     ) -> Result<Vec<usize>> {
         let scope = self.locals.len();
@@ -64,11 +64,89 @@ impl Context<'_, '_> {
         }
     }
 
+    /// Kollisjonene javac finner for `c ? y : z` (JLS 6.3.1.4).
+    pub(super) fn conditional_binding_clashes(
+        &mut self,
+        condition: &Expr,
+        yes: &Expr,
+        no: &Expr,
+        offset: usize,
+    ) -> Result<bool> {
+        let pairs = [
+            (0, true, 2, true),
+            (0, false, 1, true),
+            (1, true, 2, true),
+            (0, true, 2, false),
+            (0, false, 1, false),
+            (1, false, 2, false),
+        ];
+        self.binding_clashes(offset, &[condition, yes, no], &pairs)
+    }
+
+    /// javacs `MatchBindingsComputer`: et navn som innføres av begge sidene i et par
+    /// `(side, utfall, side, utfall)`, gir `match.binding.exists` ved operatoren, med mindre en
+    /// av bindingene alt har gitt feilen.
+    pub(super) fn binding_clashes(
+        &mut self,
+        offset: usize,
+        sides: &[&Expr],
+        pairs: &[(usize, bool, usize, bool)],
+    ) -> Result<bool> {
+        let mut found = false;
+        for &(left, left_outcome, right, right_outcome) in pairs {
+            let ours = sides[left].bindings(left_outcome);
+            for other in sides[right].bindings(right_outcome) {
+                if ours.iter().any(|local| {
+                    local.name == other.name && !self.clashed_bindings.contains(&local.name_offset)
+                }) && self.clashed_bindings.insert(other.name_offset)
+                {
+                    self.match_binding_exists(offset)?;
+                    found = true;
+                }
+            }
+        }
+        Ok(found)
+    }
+
+    /// Gjør bindingene uttrykket innfører når det er `outcome`, synlige uten å kompilere det:
+    /// etter en `match.binding.exists`-feil (som javac) eller når uttrykket er unåelig.
+    pub(super) fn recover_bindings(
+        &mut self,
+        expr: &Expr,
+        outcome: bool,
+        scope: usize,
+        match_binding: bool,
+    ) {
+        let mut recovered = vec![];
+        expr.collect_bindings(outcome, true, &mut recovered);
+        for local in recovered {
+            if let Some(ty) = &local.ty
+                && !self.locals[scope..]
+                    .iter()
+                    .any(|(name, _)| *name == local.name)
+            {
+                self.push_local(&local.name, ty);
+                if match_binding {
+                    self.match_bindings.insert(self.locals.len() - 1);
+                }
+            }
+        }
+    }
+
+    /// Kollisjonen påvirker ikke typene, så typeprober hopper over den.
+    pub(super) fn match_binding_exists(&mut self, offset: usize) -> Result<()> {
+        if self.probing_types {
+            return Ok(());
+        }
+        let error = "compiler.err.match.binding.exists".into();
+        self.case_error(offset, BodyError::MethodDeclaration(error))
+    }
+
     pub(super) fn record_case(
         &mut self,
         value: &Expr,
         ty: &Type,
-        patterns: &[ComponentPattern],
+        patterns: &[Pattern],
     ) -> Result<(TypedPattern, Vec<usize>)> {
         let scope = self.locals.len();
         let source = self.expr(value)?;
@@ -136,11 +214,24 @@ impl Context<'_, '_> {
         self.checkcast(target)
     }
 
+    /// Hvert recordmønster er et eget javac-skop for bindingene sine.
     fn deconstruct(
         &mut self,
         source: &Type,
         declared: &Type,
-        patterns: &[ComponentPattern],
+        patterns: &[Pattern],
+        pattern: &mut RecordMatch,
+    ) -> Result<TypedPattern> {
+        self.scoped(self.locals.len(), |s| {
+            s.deconstruct_components(source, declared, patterns, pattern)
+        })
+    }
+
+    fn deconstruct_components(
+        &mut self,
+        source: &Type,
+        declared: &Type,
+        patterns: &[Pattern],
         pattern: &mut RecordMatch,
     ) -> Result<TypedPattern> {
         let owner = self.object(declared.clone())?;
@@ -189,10 +280,10 @@ impl Context<'_, '_> {
                 self.checkcast(&ty)?;
             }
             let branch = match child {
-                ComponentPattern::Record(record, children) => {
+                Pattern::Record(record, children) => {
                     self.deconstruct(&ty, record, children, pattern)?
                 }
-                ComponentPattern::Bind(local) => {
+                Pattern::Bind(local) => {
                     let target = local.ty.as_ref().unwrap_or(&ty);
                     if target != &ty
                         && !(target.reference() && assignable(self.classes, &ty, target)?)
@@ -208,7 +299,9 @@ impl Context<'_, '_> {
                             -target.width(),
                         );
                     } else {
-                        self.store_local(local, target, true)?;
+                        self.check_declared_type(target, Some(TypeUseSite::At(local.name_offset)))?;
+                        self.check_binding(local)?;
+                        self.store_binding(local, target)?;
                     }
                     TypedPattern::binding(target)
                 }

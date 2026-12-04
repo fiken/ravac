@@ -1444,7 +1444,12 @@ impl<'a> Context<'a, '_> {
                 let maximal = maximally_specific(&applicable, |a, b| {
                     self.at_least_as_specific(a.0, &a.1, b.0, &b.1, expand)
                 })?;
-                if let [.., previous, last] = maximal.as_slice() {
+                if let [.., previous, last] = maximal.as_slice()
+                    && !args
+                        .iter()
+                        .zip(&actual)
+                        .any(|(arg, ty)| erroneous_value(arg, ty))
+                {
                     self.ambiguous_call(offset, applicable[*previous].0, applicable[*last].0)?;
                 }
                 maximal[0]

@@ -196,6 +196,7 @@ pub(super) fn return_expressions<'a>(statements: &'a [Statement], out: &mut Vec<
                 }
             }
             Stmt::Block(body)
+            | Stmt::For(body)
             | Stmt::Synchronized(_, body)
             | Stmt::Labeled(_, _, body)
             | Stmt::ForEach(_, _, body)

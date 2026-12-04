@@ -78,7 +78,7 @@ impl Context<'_, '_> {
             BranchTarget::Continue(i) => &mut self.loops[i],
             BranchTarget::Label(i) => &mut self.labels[i].exit,
         };
-        if target.yields != self.yields.len() {
+        if target.yields != self.yields.len() && !self.code.empty_stack() {
             return Err("break or continue cannot exit a switch expression".into());
         }
         let edge = self.code.jump(0xa7, 0);

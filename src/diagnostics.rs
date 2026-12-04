@@ -142,6 +142,9 @@ pub enum DeclarationError {
     SizedArrayInitializer,
     ConflictingModifiers(&'static str, &'static str),
     IllegalModifier(String),
+    RepeatedModifier,
+    RecordPatternAnnotation,
+    DefaultLabelNotAllowed,
     NativeBody,
     StaticReceiver,
     AnnotationMemberType,
@@ -327,6 +330,16 @@ impl DeclarationError {
             (Self::StaticReceiver, false) => "static methods cannot declare a receiver".into(),
             (Self::IllegalModifier(m), true) => format!("compiler.err.mod.not.allowed.here: {m}"),
             (Self::IllegalModifier(m), false) => format!("modifier {m} not allowed here"),
+            (Self::RepeatedModifier, true) => "compiler.err.repeated.modifier".into(),
+            (Self::RepeatedModifier, false) => "repeated modifier".into(),
+            (Self::DefaultLabelNotAllowed, true) => "compiler.err.default.label.not.allowed".into(),
+            (Self::DefaultLabelNotAllowed, false) => "default label not allowed here".into(),
+            (Self::RecordPatternAnnotation, true) => {
+                "compiler.err.record.patterns.annotations.not.allowed".into()
+            }
+            (Self::RecordPatternAnnotation, false) => {
+                "annotations not allowed on record patterns".into()
+            }
             (Self::LocalAnnotation, true) => "compiler.err.annotation.decl.not.allowed.here".into(),
             (Self::LocalAnnotation, false) => "annotation type declaration not allowed here".into(),
             (Self::LocalEnum, true) => "compiler.err.local.enum".into(),
@@ -440,6 +453,9 @@ pub enum CaptureKind {
     Lambda,
     InnerClass,
     Resource,
+    Guard,
+    /// Tilordning i en vakt til en variabel deklarert utenfor den.
+    GuardAssignment,
 }
 
 pub type CaptureSites = Vec<(usize, CaptureKind)>;
@@ -456,6 +472,18 @@ impl CaptureKind {
             ),
             (Self::Resource, true) => {
                 format!("compiler.err.try.with.resources.expr.effectively.final.var: {name}")
+            }
+            (Self::Guard, true) => format!(
+                "compiler.err.cant.ref.non.effectively.final.var: {name}, (compiler.misc.guard)"
+            ),
+            (Self::Guard, false) => {
+                format!("local {name} referenced from a guard must be effectively final")
+            }
+            (Self::GuardAssignment, true) => {
+                format!("compiler.err.cannot.assign.not.declared.guard: {name}")
+            }
+            (Self::GuardAssignment, false) => {
+                format!("cannot assign to {name}, as it was not declared inside the guard")
             }
             (Self::Lambda, false) => format!("captured local {name} must be effectively final"),
             (Self::Resource, false) => {

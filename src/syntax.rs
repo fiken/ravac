@@ -7,6 +7,7 @@ mod identifiers;
 pub(crate) mod imports;
 pub(crate) mod missing;
 mod numbers;
+mod patterns;
 mod records;
 mod sealed;
 mod unnamed;
@@ -948,7 +949,7 @@ pub enum CaseLabel {
         start: usize,
         offset: usize,
     },
-    Pattern(ComponentPattern, usize),
+    Pattern(Pattern, usize),
 }
 
 #[derive(Clone)]
@@ -967,6 +968,8 @@ pub struct SwitchGroup {
     pub guard: Option<(Expr, usize)>,
     pub body: Vec<Statement>,
     pub arrow: bool,
+    /// Pilkroppen var en blokk.
+    pub block: bool,
 }
 
 #[derive(Clone)]
@@ -1051,6 +1054,8 @@ pub enum Stmt {
     Locals(Vec<Statement>),
     If(Expr, Vec<Statement>, Vec<Statement>),
     Block(Vec<Statement>),
+    /// `for` med init: init-setningene, så løkka.
+    For(Vec<Statement>),
 }
 
 #[derive(Clone)]
@@ -1136,16 +1141,23 @@ impl BinaryOp {
 }
 
 #[derive(Clone)]
-pub enum ComponentPattern {
+pub enum Pattern {
     Bind(LocalDecl),
-    Record(Type, Vec<ComponentPattern>),
+    Record(Type, Vec<Pattern>),
 }
 
-impl ComponentPattern {
-    fn any_binding(&self, matches: &impl Fn(&str) -> bool) -> bool {
+impl Pattern {
+    pub fn any_binding(&self, matches: &impl Fn(&str) -> bool) -> bool {
+        let mut bindings = vec![];
+        self.collect_bindings(&mut bindings);
+        bindings.into_iter().any(|local| matches(&local.name))
+    }
+
+    fn collect_bindings<'a>(&'a self, out: &mut Vec<&'a LocalDecl>) {
         match self {
-            Self::Bind(local) => local.name != "_" && matches(&local.name),
-            Self::Record(_, children) => children.iter().any(|p| p.any_binding(matches)),
+            Self::Bind(local) if local.name != "_" => out.push(local),
+            Self::Bind(_) => {}
+            Self::Record(_, children) => children.iter().for_each(|p| p.collect_bindings(out)),
         }
     }
 }
@@ -1195,21 +1207,15 @@ pub enum Expr {
     MemberNew(Box<Expr>, Box<QualifiedNew>),
     MethodReference(Box<Expr>, String, usize),
     ArrayConstructor(Type, usize),
-    Conditional(Box<Expr>, Box<Expr>, Box<Expr>, [usize; 3]),
-    InstanceOf(
-        Box<Expr>,
-        Type,
-        Option<String>,
-        Box<[Annotation]>,
-        TypeTestSite,
-    ),
-    RecordPattern(Box<Expr>, Type, Vec<ComponentPattern>),
+    Conditional(Box<Expr>, Box<Expr>, Box<Expr>, [usize; 4]),
+    InstanceOf(Box<Expr>, Type, Box<[Annotation]>, TypeTestSite),
+    Matches(Box<Expr>, Pattern, TypeTestSite),
     Increment(Box<Expr>, bool, bool),
     Compound(Box<Expr>, BinaryOp, Box<Expr>, usize),
     Assign(Box<Expr>, Box<LocatedExpr>),
     Not(Box<Expr>),
-    And(Box<Expr>, Box<Expr>),
-    Or(Box<Expr>, Box<Expr>),
+    And(Box<Expr>, Box<Expr>, usize),
+    Or(Box<Expr>, Box<Expr>, usize),
     Compare(Box<Expr>, Compare, Box<Expr>, usize),
     Long(i64),
     EnumNew(InvocationArgs),
@@ -1222,7 +1228,8 @@ pub enum Expr {
     String(String),
     Name(String, Option<usize>),
     This,
-    Super(Option<String>),
+    /// Kvalifisert `T.super` har med posisjonen til punktumet.
+    Super(Option<(String, usize)>),
     SuperConstructor(Box<Expr>, InvocationArgs),
     Null,
     New(Type, InvocationArgs, bool, Vec<Annotation>),
@@ -1275,26 +1282,61 @@ impl Expr {
         }
     }
 
+    /// Om uttrykket innfører en mønstervariabel som passer, når det er `outcome`.
     pub fn any_binding(&self, outcome: bool, matches: &impl Fn(&str) -> bool) -> bool {
+        let mut bindings = vec![];
+        self.collect_bindings(outcome, true, &mut bindings);
+        bindings.into_iter().any(|local| matches(&local.name))
+    }
+
+    /// Mønstervariablene uttrykket innfører når det er `outcome` (JLS 6.3.1).
+    pub fn bindings(&self, outcome: bool) -> Vec<&LocalDecl> {
+        let mut bindings = vec![];
+        self.collect_bindings(outcome, false, &mut bindings);
+        bindings
+    }
+
+    /// Med `recovery` tas også bindingene javac lar være i skop etter en
+    /// `match.binding.exists`-feil med, slik at de ikke gir følgefeil.
+    pub fn collect_bindings<'a>(
+        &'a self,
+        outcome: bool,
+        recovery: bool,
+        out: &mut Vec<&'a LocalDecl>,
+    ) {
+        let clashing = |left: Vec<&LocalDecl>, right: Vec<&'a LocalDecl>, out: &mut Vec<_>| {
+            out.extend(
+                right
+                    .into_iter()
+                    .filter(|r| left.iter().any(|l| l.name == r.name)),
+            );
+        };
         match self {
-            Self::InstanceOf(_, _, Some(name), ..) => outcome && matches(name),
-            Self::RecordPattern(_, _, children) => {
-                outcome && children.iter().any(|p| p.any_binding(matches))
+            Self::Matches(_, pattern, _) if outcome => pattern.collect_bindings(out),
+            Self::Not(value) => value.collect_bindings(!outcome, recovery, out),
+            Self::And(a, b, _) if outcome => {
+                a.collect_bindings(true, recovery, out);
+                b.collect_bindings(true, recovery, out);
             }
-            Self::Not(value) => value.any_binding(!outcome, matches),
-            Self::And(a, b) if outcome => {
-                a.any_binding(true, matches) || b.any_binding(true, matches)
+            Self::Or(a, b, _) if !outcome => {
+                a.collect_bindings(false, recovery, out);
+                b.collect_bindings(false, recovery, out);
             }
-            Self::Or(a, b) if !outcome => {
-                a.any_binding(false, matches) || b.any_binding(false, matches)
+            Self::And(a, b, _) | Self::Or(a, b, _) if recovery => {
+                clashing(a.bindings(outcome), b.bindings(outcome), out);
             }
-            _ => false,
+            Self::Conditional(c, y, z, _) if recovery => {
+                clashing(c.bindings(true), z.bindings(outcome), out);
+                clashing(c.bindings(false), y.bindings(outcome), out);
+                clashing(y.bindings(outcome), z.bindings(outcome), out);
+            }
+            _ => {}
         }
     }
 
     pub fn branches(&self) -> bool {
         match self {
-            Self::RecordPattern(..)
+            Self::Matches(_, Pattern::Record(..), _)
             | Self::Switch(_)
             | Self::Conditional(..)
             | Self::Compare(..)
@@ -1317,6 +1359,7 @@ impl Expr {
             | Self::Increment(value, _, _)
             | Self::MethodReference(value, ..)
             | Self::InstanceOf(value, ..)
+            | Self::Matches(value, Pattern::Bind(_), _)
             | Self::Not(value) => value.branches(),
             Self::NewArray(_, lengths, _) => lengths.iter().any(|n| n.expr.branches()),
             Self::Assign(lhs, rhs) => lhs.branches() || rhs.expr.branches(),
@@ -2066,10 +2109,11 @@ impl<'a> Parser<'a> {
             Some([(_, "."), (_, "super")])
         ) && self.words.get(name_end + 2).is_none_or(|w| w.1 != "(")
         {
+            let dot = self.words[name_end].0;
             let owner = self.type_name()?;
             self.pos += 2;
             self.variable_use("this");
-            return Ok(Some(Expr::Super(Some(owner))));
+            return Ok(Some(Expr::Super(Some((owner, dot)))));
         }
         let mut type_end = name_end;
         while let Some(after) = self.type_arguments_end(type_end) {
@@ -3664,7 +3708,13 @@ impl<'a> Parser<'a> {
 
     fn arm(&mut self) -> Result<Vec<Statement>> {
         if self.peek() == "{" {
-            return self.block();
+            let offset = self.words[self.pos].0;
+            let body = self.block()?;
+            return Ok(if body.is_empty() {
+                body
+            } else {
+                vec![Stmt::Block(body).at(offset)]
+            });
         }
         let stmt = self.statement()?;
         if matches!(stmt.kind, Stmt::Local(..) | Stmt::Locals(..)) {
@@ -3860,8 +3910,9 @@ impl<'a> Parser<'a> {
             };
             self.need(")")?;
             let body_offset = self.words[self.pos].0;
-            scoped.push(Stmt::Loop(condition, self.arm()?, updates, body_offset).into());
-            return Ok(Stmt::Block(scoped));
+            let lp = Stmt::Loop(condition, self.arm()?, updates, body_offset);
+            scoped.push(lp.into());
+            return Ok(Stmt::For(scoped));
         }
         if self.take("do") {
             let body = self.arm()?;
@@ -4739,49 +4790,11 @@ impl<'a> Parser<'a> {
             *offset = self.words[self.pos].0;
             self.pos += width;
             if op == "instanceof" {
-                let left = Box::new(expr);
-                let type_start = self.pos;
-                let mut annotations = vec![];
-                let ty = self.locate_type_arguments(Some(TypeUseSite::At(*offset)), |p| {
-                    p.positioned_type(&mut annotations, TypeTarget::InstanceOf, false)
-                })?;
-                if self.take("(") {
-                    if !annotations.is_empty() {
-                        return Err("annotations on a record pattern are unsupported".into());
-                    }
-                    self.require_feature("deconstruction.patterns", self.pos - 1, 21);
-                    expr = Expr::RecordPattern(left, ty, self.component_patterns()?);
-                    continue;
-                }
-                let binding = if self.take_unnamed() {
-                    self.raw_type_use(type_start, &ty);
-                    None
-                } else if identifier(self.peek()) {
-                    if !annotations.is_empty() {
-                        return Err("annotations on a pattern binding are unsupported".into());
-                    }
-                    self.require_feature("pattern.matching.instanceof", self.pos, 16);
-                    self.raw_type_use(type_start, &ty);
-                    Some(self.name()?)
-                } else {
-                    None
+                let site = TypeTestSite {
+                    value: left_offset,
+                    operator: *offset,
                 };
-                if !ty.reference() {
-                    self.declaration_errors.push((
-                        self.words[type_start].0,
-                        DeclarationError::ReferenceTypeRequired(self.words[type_start].1.into()),
-                    ));
-                }
-                expr = Expr::InstanceOf(
-                    left,
-                    ty,
-                    binding,
-                    annotations.into_boxed_slice(),
-                    TypeTestSite {
-                        value: left_offset,
-                        operator: *offset,
-                    },
-                );
+                expr = self.instanceof_operand(Box::new(expr), site)?;
                 continue;
             }
             let right_start = self.words[self.pos].0;
@@ -4798,8 +4811,8 @@ impl<'a> Parser<'a> {
             let left = Box::new(expr);
             let right = Box::new(right);
             expr = match op {
-                "||" => Expr::Or(left, right),
-                "&&" => Expr::And(left, right),
+                "||" => Expr::Or(left, right, *offset),
+                "&&" => Expr::And(left, right, *offset),
                 "==" => Expr::Compare(left, Compare::Eq, right, *offset),
                 "!=" => Expr::Compare(left, Compare::Ne, right, *offset),
                 "<" => Expr::Compare(left, Compare::Lt, right, *offset),
@@ -4815,7 +4828,8 @@ impl<'a> Parser<'a> {
             };
         }
         if min == 0 && self.take("?") {
-            *offset = self.words[self.pos - 1].0;
+            let question = self.words[self.pos - 1].0;
+            *offset = question;
             let yes_start = self.words[self.pos].0;
             let yes = self.expr(0)?;
             self.need(":")?;
@@ -4829,7 +4843,7 @@ impl<'a> Parser<'a> {
                 Box::new(expr),
                 Box::new(yes),
                 Box::new(no),
-                [start, yes_start, no_start],
+                [start, yes_start, no_start, question],
             );
         }
         if min == 0

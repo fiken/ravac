@@ -580,6 +580,21 @@ pub(crate) fn bound_conflict(
     }))
 }
 
+/// javac godtar ingen `finalize()` i en enum, heller ikke i kroppen til en konstant.
+fn enum_finalize<'g>(class: &Class, group: &'g [Member<'g>], n: usize) -> Option<&'g Member<'g>> {
+    let m = group[..n].first()?;
+    let generic = m
+        .method
+        .binary_signature
+        .as_deref()
+        .is_some_and(|s| s.starts_with('<'));
+    (class.flags & ENUM != 0
+        && m.method.name == "finalize"
+        && m.method.params.is_empty()
+        && !generic)
+        .then_some(m)
+}
+
 pub(super) fn check(
     class: &Class,
     inherited: &[&Class],
@@ -667,6 +682,17 @@ pub(super) fn check(
             .iter()
             .take_while(|m| m.owner.name == class.name)
             .count();
+        if let Some(m) = enum_finalize(class, group, n) {
+            errors.push((
+                m.method.source_span.unwrap().name,
+                if raw {
+                    "compiler.err.enum.no.finalize".into()
+                } else {
+                    "enums cannot have finalize methods".into()
+                },
+            ));
+            continue;
+        }
         if group[n..].iter().any(|p| p.method.deprecated) {
             overrides::deprecated_methods(classes, class, &receiver, group, n);
         }
