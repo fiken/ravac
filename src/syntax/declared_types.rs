@@ -1,5 +1,12 @@
 use super::*;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum DimensionMode {
+    Type,
+    ExprOrType,
+    Varargs,
+}
+
 impl Parser<'_> {
     pub(super) fn locate_type_arguments(
         &mut self,
@@ -398,7 +405,8 @@ impl Parser<'_> {
         check_raw: bool,
     ) -> Result<Type> {
         let mut annotations = self.type_annotations(target)?;
-        let ty = self.declared_value_type(&mut annotations, check_raw, None)?;
+        let ty =
+            self.declared_value_type(&mut annotations, check_raw, None, DimensionMode::Type)?;
         for a in &mut annotations {
             a.type_use.as_mut().unwrap().target = target;
         }
@@ -406,17 +414,23 @@ impl Parser<'_> {
         Ok(ty)
     }
 
-    fn declared_value_type(
+    pub(super) fn declared_value_type(
         &mut self,
         annotations: &mut Vec<Annotation>,
         check_raw: bool,
         position: Option<&mut usize>,
+        mode: DimensionMode,
     ) -> Result<Type> {
         let mut site = SupertypeSite::default();
         let leaf =
             self.declared_prefix_at(annotations, position.as_ref().map(|_| &mut site), check_raw)?;
         let dimensions_start = self.words[self.pos].0;
-        let (dimensions, _) = self.declared_dimensions(annotations, false)?;
+        let mode = if mode == DimensionMode::ExprOrType && matches!(leaf, Type::Parameterized(..)) {
+            DimensionMode::Type
+        } else {
+            mode
+        };
+        let (dimensions, _) = self.declared_dimensions(annotations, mode)?;
         if let Some(offset) = position {
             *offset = if dimensions == 0 {
                 site.application.unwrap_or(site.offset)
@@ -491,7 +505,8 @@ impl Parser<'_> {
         if matches!(target, TypeTarget::Supertype(_)) && matches!(self.peek(), "[" | "@") {
             site.offset = self.words[self.pos].0;
             site.application = None;
-            let (dimensions, _) = self.declared_dimensions(&mut annotations, false)?;
+            let (dimensions, _) =
+                self.declared_dimensions(&mut annotations, DimensionMode::Type)?;
             ty = self.array_type(ty, dimensions, site.offset);
         }
         for annotation in &mut annotations {
@@ -1087,6 +1102,7 @@ impl Parser<'_> {
                     &mut annotations,
                     check_raw,
                     self.type_applications.is_some().then_some(&mut offset),
+                    DimensionMode::Type,
                 )?
             };
             if self.type_applications.is_some() {
@@ -1126,23 +1142,33 @@ impl Parser<'_> {
                     .push((self.words[self.pos].0, error));
             }
         }
-        self.declared_dimensions(annotations, false)
+        self.declared_dimensions(annotations, DimensionMode::Type)
             .map(|(depth, _)| depth)
     }
 
     pub(super) fn declared_dimensions(
         &mut self,
         leaf: &mut Vec<Annotation>,
-        allow_varargs: bool,
+        mode: DimensionMode,
     ) -> Result<(usize, bool)> {
+        let allow_varargs = mode == DimensionMode::Varargs;
         let mut depth = 0;
         let mut dimensions = vec![];
         let mut varargs = false;
         while self.peek() == "[" || self.peek() == "@" || (allow_varargs && self.peek() == "...") {
+            let start = self.words[self.pos].0;
             let mut level = self.type_annotations(TypeTarget::Declared)?;
             varargs = allow_varargs && self.take("...");
             if !varargs {
-                self.need("[")?;
+                if !self.take("[") {
+                    let error = if mode == DimensionMode::ExprOrType {
+                        DeclarationError::MissingExpression
+                    } else {
+                        DeclarationError::IllegalStartOfType
+                    };
+                    self.report_syntax_error(start, error);
+                    break;
+                }
                 if matches!(self.peek(), ")" | ",") {
                     self.expected_after_token(DeclarationError::MissingBracket);
                 } else {
