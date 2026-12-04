@@ -1618,7 +1618,7 @@ impl<'a, 'p> Context<'a, 'p> {
                         let offset = constructor_site
                             .or_else(|| self.class.hierarchy_sites.as_ref().map(|s| s.declaration));
                         if self.pool.emitting {
-                            crate::lint::deprecation::method(
+                            crate::lint::api::method(
                                 self.classes,
                                 self.class,
                                 owner,
@@ -2467,12 +2467,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 }
             }
             if self.pool.emitting && !self.probing_types {
-                crate::lint::deprecation::qualifier(
-                    self.classes,
-                    self.class,
-                    class,
-                    base.member_offset(),
-                );
+                crate::lint::api::qualifier(self.classes, self.class, class, base.member_offset());
             }
             self.mark_qualifier(base);
             return Ok(Qualifier::Class(class));
@@ -3727,7 +3722,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     self.diagnostics.is_some(),
                 );
             }
-            crate::lint::deprecation::method(
+            crate::lint::api::method(
                 self.classes,
                 self.class,
                 method.owner,
@@ -4040,7 +4035,7 @@ impl<'a, 'p> Context<'a, 'p> {
         };
         let method = call.method;
         if self.pool.emitting {
-            crate::lint::deprecation::constructor(
+            crate::lint::api::constructor(
                 self.classes,
                 self.class,
                 owner,

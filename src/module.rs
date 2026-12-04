@@ -284,7 +284,7 @@ impl<'a> Compilation<'a> {
         own: HashSet<&str>,
         output: &Path,
         modules: &SystemModules,
-        lint: &crate::lint::Lint,
+        lint: &mut crate::lint::Lint,
         raw: bool,
     ) -> syntax::Result<Checked<'a>> {
         let members = Members {
@@ -293,6 +293,7 @@ impl<'a> Compilation<'a> {
             source_roots: self.source_roots,
         };
         let mut errors = Vec::new();
+        let mut preview_warnings = Vec::new();
         let annotations = match annotations {
             Some(Ok(mut annotation)) => {
                 let mut seen = [HashSet::new()];
@@ -319,6 +320,7 @@ impl<'a> Compilation<'a> {
                     raw,
                     false,
                     &mut seen,
+                    |_, pos, symbol| preview_warnings.push((pos, symbol)),
                     &mut emit,
                 )?;
                 crate::annotation::check(checks, hosts, &[0], classes, raw, &mut seen, emit)?;
@@ -344,6 +346,18 @@ impl<'a> Compilation<'a> {
             lint,
             raw,
         )?;
+        for (pos, symbol) in preview_warnings {
+            if !suppressions.is_suppressed(Category::Preview, pos)
+                && lint.report_reflective_preview(
+                    &self.unit.path,
+                    classes.source_level,
+                    lint.warning_count + report.warnings.len() < lint.warning_limit.0,
+                )
+            {
+                let msg = crate::lint::preview::reflective_message(&symbol, raw);
+                report.warnings.push(self.unit.located(pos, &msg, raw));
+            }
+        }
         errors.append(&mut report.errors);
         report.errors = errors;
         if self.unit.declaration.annotated && !suppressions.is_suppressed(Category::Module, 0) {

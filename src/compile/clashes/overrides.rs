@@ -323,7 +323,7 @@ pub(super) fn deprecated_methods(
             continue;
         }
         let Some(mut usage) =
-            crate::lint::deprecation::method_use(classes, class, prior.owner, prior.method)
+            crate::lint::api::method_use(classes, class, prior.owner, prior.method)
         else {
             continue;
         };

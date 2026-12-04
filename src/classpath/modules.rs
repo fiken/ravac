@@ -358,6 +358,16 @@ impl SystemModules {
         })
     }
 
+    pub(crate) fn participates_in_preview(&self, owner: &str) -> bool {
+        self.reader.as_deref().is_some_and(|reader| {
+            owner
+                .rsplit_once('/')
+                .is_some_and(|(pkg, _)| self.package_owner(pkg) == Some(reader))
+                || self.package_owner("jdk/internal/javac").is_some()
+                    && !self.hidden.contains_key("jdk/internal/javac")
+        })
+    }
+
     pub fn module(&self, name: &str) -> Option<&ModuleFacts> {
         self.observable.get(name)
     }

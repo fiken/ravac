@@ -1,6 +1,69 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
+/// Markøren i javacs historiske plattformsignaturer (ct.sym).
+pub(crate) const SIGNATURE_ANNOTATION: &str = "jdk/internal/PreviewFeature+Annotation";
+
+pub(crate) fn reflective(
+    classes: &crate::classpath::Classes<'_>,
+    annotations: &[crate::annotation::Annotation],
+    owner: &str,
+) -> Option<bool> {
+    let annotation = annotations
+        .iter()
+        .find(|a| a.name == SIGNATURE_ANNOTATION)?;
+    if classes
+        .system_modules()
+        .is_ok_and(|m| m.participates_in_preview(owner))
+    {
+        return None;
+    }
+    Some(
+        annotation
+            .values
+            .iter()
+            .any(|(k, v)| k == "reflective" && matches!(v, crate::annotation::Value::Bool(true))),
+    )
+}
+
+pub(crate) fn reflective_message(symbol: &str, raw: bool) -> String {
+    if raw {
+        format!("compiler.warn.is.preview.reflective: {symbol}")
+    } else {
+        format!(
+            "warning: [preview] {symbol} is a reflective preview API and may be removed in a future release."
+        )
+    }
+}
+
+pub(crate) fn disabled_message(symbol: &str, raw: bool) -> String {
+    if raw {
+        format!("compiler.err.is.preview: {symbol}")
+    } else {
+        format!(
+            "{symbol} is a preview API and is disabled by default.\n  (use --enable-preview to enable preview APIs)"
+        )
+    }
+}
+
+pub(super) fn historical_api(
+    classes: &crate::classpath::Classes<'_>,
+    annotations: &[crate::annotation::Annotation],
+    owner: &str,
+    offset: Option<usize>,
+    symbol: impl FnOnce() -> String,
+) {
+    let Some(offset) = offset else { return };
+    match reflective(classes, annotations, owner) {
+        Some(true) => classes.warnings.borrow_mut().push(super::Warning {
+            offset,
+            kind: super::WarningKind::ReflectivePreview(symbol()),
+        }),
+        Some(false) => classes.preview_errors.borrow_mut().push((offset, symbol())),
+        None => {}
+    }
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct Diagnostics {
     pub warnings: Vec<String>,
@@ -9,6 +72,7 @@ pub(crate) struct Diagnostics {
     verbose: bool,
     /// Java SE release whose preview features are enabled.
     pub version: u8,
+    pub historical: bool,
 }
 
 impl Diagnostics {
@@ -35,7 +99,7 @@ impl Diagnostics {
         let additional = self.verbose && (multiple || self.reported.contains(first));
         if raw {
             let suffix = if additional { ".additional" } else { "" };
-            let version = if additional {
+            let version = if additional || self.historical {
                 self.version.to_string()
             } else {
                 "DEFAULT".into()
@@ -112,6 +176,20 @@ impl ClassFile {
 }
 
 impl super::Lint {
+    pub(crate) fn report_reflective_preview(
+        &mut self,
+        path: &Path,
+        source_level: u8,
+        within_limit: bool,
+    ) -> bool {
+        let verbose = self.enabled(super::Category::Preview, true);
+        let visible = verbose && within_limit;
+        self.preview.version = source_level;
+        self.preview.historical = true;
+        self.preview.record(path, visible, verbose);
+        visible
+    }
+
     pub fn preview_features(
         &mut self,
         path: &Path,

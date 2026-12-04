@@ -149,7 +149,7 @@ impl Problem {
 }
 
 enum Member<'c> {
-    Field(&'c Field),
+    Field(&'c Class, &'c Field),
     /// Et felt eller uttrykk som er løst, men ikke er en statisk konstant, som `this.x`.
     Value,
     Unbound(usize, Problem),
@@ -174,6 +174,7 @@ pub(super) struct Attribution<'u, 'c, 'e> {
     /// Gjeldende annotasjon står i en metodekropp; ukjente navn kan da være lokale variabler.
     body: bool,
     emit: &'e mut dyn FnMut(usize, String),
+    warn_preview: &'e mut dyn FnMut(usize, String),
 }
 
 impl<'u, 'c, 'e> Attribution<'u, 'c, 'e> {
@@ -184,6 +185,7 @@ impl<'u, 'c, 'e> Attribution<'u, 'c, 'e> {
         host: Option<&'c Class>,
         raw: bool,
         emit: &'e mut dyn FnMut(usize, String),
+        warn_preview: &'e mut dyn FnMut(usize, String),
     ) -> Self {
         Self {
             uses,
@@ -193,6 +195,7 @@ impl<'u, 'c, 'e> Attribution<'u, 'c, 'e> {
             raw,
             body: false,
             emit,
+            warn_preview,
         }
     }
 
@@ -504,7 +507,25 @@ impl<'u, 'c, 'e> Attribution<'u, 'c, 'e> {
                 return;
             }
             match self.member(member, scope) {
-                Ok(Member::Field(_) | Member::Value) => {}
+                Ok(Member::Field(owner, field)) => {
+                    if let Some(offset) = member.member_offset()
+                        && let Some(reflective) = crate::lint::preview::reflective(
+                            self.classes,
+                            &field.annotations,
+                            &owner.name,
+                        )
+                    {
+                        if reflective {
+                            (self.warn_preview)(offset, field.name.clone());
+                        } else {
+                            (self.emit)(
+                                offset,
+                                crate::lint::preview::disabled_message(&field.name, self.raw),
+                            );
+                        }
+                    }
+                }
+                Ok(Member::Value) => {}
                 Ok(Member::Missing(offset, problem) | Member::Unbound(offset, problem)) => {
                     failure = Some((offset, problem))
                 }
@@ -534,7 +555,7 @@ impl<'u, 'c, 'e> Attribution<'u, 'c, 'e> {
             }));
         }
         let constant = crate::constant::evaluate(expr, &|member| {
-            let Member::Field(field) = self.member(member, scope)? else {
+            let Member::Field(_, field) = self.member(member, scope)? else {
                 return Ok(None);
             };
             Ok(field
@@ -552,7 +573,7 @@ impl<'u, 'c, 'e> Attribution<'u, 'c, 'e> {
             match expr {
                 Expr::Null => operand.ty = Some(Type::Null),
                 Expr::Name(..) | Expr::Field(..) => {
-                    if let Member::Field(field) = self.member(expr, scope)? {
+                    if let Member::Field(_, field) = self.member(expr, scope)? {
                         operand.ty = Some(field.ty.clone());
                         operand.enum_constant = field.flags & ENUM != 0;
                     }
@@ -597,7 +618,7 @@ impl<'u, 'c, 'e> Attribution<'u, 'c, 'e> {
                 let Some(owner) = owner else {
                     // Et ukjent pakkeprefiks rapporteres ikke her.
                     return Ok(match self.member(base, scope.map(|c| c.name.as_str()))? {
-                        Member::Field(_) | Member::Value => Member::Value,
+                        Member::Field(..) | Member::Value => Member::Value,
                         missing @ Member::Missing(..) => missing,
                         unbound @ Member::Unbound(..)
                             if matches!(base.as_ref(), Expr::Name(..)) =>
@@ -623,7 +644,7 @@ impl<'u, 'c, 'e> Attribution<'u, 'c, 'e> {
                     ));
                 }
                 Ok(match search.unique(name)? {
-                    Some((_, field)) => Member::Field(field),
+                    Some((owner, field)) => Member::Field(owner, field),
                     None => Member::Missing(
                         offset.unwrap_or(0),
                         Problem::UnknownVariable(
@@ -652,12 +673,12 @@ impl<'u, 'c, 'e> Attribution<'u, 'c, 'e> {
         }
         let mut current = scope;
         while let Some(class) = current {
-            if let Some((_, field)) = self
+            if let Some((owner, field)) = self
                 .classes
                 .search_field_from(class, name, context)?
                 .unique(name)?
             {
-                return Ok(Member::Field(field));
+                return Ok(Member::Field(owner, field));
             }
             current = class
                 .enclosing
@@ -665,8 +686,8 @@ impl<'u, 'c, 'e> Attribution<'u, 'c, 'e> {
                 .map(|outer| self.classes.get(outer))
                 .transpose()?;
         }
-        if let Some((_, field)) = self.classes.imported_field(context, name)? {
-            return Ok(Member::Field(field));
+        if let Some((owner, field)) = self.classes.imported_field(context, name)? {
+            return Ok(Member::Field(owner, field));
         }
         let location = scope
             .filter(|class| class.anonymous.is_none())

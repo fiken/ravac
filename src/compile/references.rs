@@ -2587,7 +2587,7 @@ impl<'a> Context<'a, '_> {
                     self.diagnostics.is_some(),
                 );
             }
-            crate::lint::deprecation::method(
+            crate::lint::api::method(
                 self.classes,
                 self.class,
                 method.owner,

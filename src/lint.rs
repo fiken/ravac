@@ -1,5 +1,5 @@
 use crate::syntax::ResourceSite;
-pub(crate) mod deprecation;
+pub(crate) mod api;
 pub(crate) mod preview;
 pub(crate) mod serial;
 
@@ -96,7 +96,8 @@ pub(crate) enum WarningKind {
     Synchronization,
     LossyConversion(Type, Type),
     AuxiliaryClass(String, String),
-    Deprecated(deprecation::Use),
+    Deprecated(api::Deprecation),
+    ReflectivePreview(String),
     IneffectiveDeprecated(&'static str),
     InitializerReference(crate::diagnostics::InitializerReference, String),
     Serial(serial::Diagnostic),
@@ -181,6 +182,7 @@ pub(crate) struct SourceWarnings {
     pub serial_fields: Vec<serial::FieldSite>,
     pub rawtypes: bool,
     pub events: Vec<Warning>,
+    pub preview_imports: Vec<(String, usize)>,
     used_types: std::collections::HashMap<String, Vec<usize>>,
     pub top_levels: Vec<(String, Range<usize>)>,
     pub deferred_type_uses: Vec<Deferral>,
@@ -189,6 +191,13 @@ pub(crate) struct SourceWarnings {
 }
 
 impl SourceWarnings {
+    pub fn reflective_preview(&mut self, offset: usize, symbol: String) {
+        self.events.push(Warning {
+            offset,
+            kind: WarningKind::ReflectivePreview(symbol),
+        });
+    }
+
     pub fn new(rawtypes: bool, serial: bool) -> Self {
         Self {
             serial,
@@ -380,6 +389,9 @@ impl WarningKind {
         };
         let mut printer = TypePrinter::new(classes);
         let (source, target, key, label) = match self {
+            Self::ReflectivePreview(symbol) => {
+                return Some(preview::reflective_message(symbol, raw));
+            }
             Self::Synchronization => {
                 return basic(
                     "synchronization",
@@ -932,6 +944,7 @@ impl Lint {
                     WarningKind::Synchronization => Category::Synchronization,
                     WarningKind::LossyConversion(..) => Category::LossyConversions,
                     WarningKind::AuxiliaryClass(..) => Category::AuxiliaryClass,
+                    WarningKind::ReflectivePreview(_) => Category::Preview,
                     WarningKind::Deprecated(usage) if usage.removal => Category::Removal,
                     WarningKind::Deprecated(_) | WarningKind::IneffectiveDeprecated(_) => {
                         Category::Deprecation
@@ -975,6 +988,15 @@ impl Lint {
                 if source.is_suppressed(category, scope_offset) {
                     continue;
                 }
+                if category == Category::Preview
+                    && !self.report_reflective_preview(
+                        &paths[i],
+                        classes.source_level,
+                        scheduled || self.warning_count < self.warning_limit.0,
+                    )
+                {
+                    continue;
+                }
                 let mandatory = match category {
                     Category::Deprecation
                         if matches!(event.kind, WarningKind::IneffectiveDeprecated(_)) =>
@@ -1002,7 +1024,7 @@ impl Lint {
                     | Category::Parser
                     | Category::InexactVarargs
                     | Category::Uncategorized => true,
-                    Category::Removal | Category::Unchecked => true,
+                    Category::Removal | Category::Unchecked | Category::Preview => true,
                     Category::DepAnn => self.enabled(category, classes.source_level >= 9),
                     _ => self.enabled(
                         category,
