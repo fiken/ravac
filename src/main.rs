@@ -24,14 +24,27 @@ use syntax::{Class, Result};
 
 const USAGE: &str = "usage: ravac [-g|-g:none|-g:lines,vars,source] [-Werror] [-nowarn] [-Xlint|-Xlint:all|-Xlint:none|-Xlint:category,...] [-Xmaxerrs number] [-Xmaxwarns number] [-Xlint:unchecked] [-Xlint:rawtypes] [-Xlint:serial] [-Xlint:overrides] [-Xlint:cast] [-Xlint:dep-ann] [-deprecation|-Xlint:deprecation] [-Xlint:removal] [-Xlint:-strictfp] [-parameters] [-encoding charset] [-processor names] [--processor-path path] [-proc:none|only|full] [-s directory] [-XDrawDiagnostics] [-d directory] [-cp classpath] [--source-path path] [-implicit:none|class] [--add-modules modules] [--add-exports module/package=targets] [--enable-preview] [--release 8..25 | [-source 8..25] [-target 8..25] [--system jdk-home]] Class.java [Other.java ...]";
 
-fn check_filename(path: &Path, class: &Class) -> Result<()> {
-    if class.flags & syntax::PUBLIC != 0 || class.name.ends_with("/package-info") {
-        let name = class.name.rsplit('/').next().unwrap();
-        if path.file_name() != Some(std::ffi::OsStr::new(&format!("{name}.java"))) {
-            return Err(format!("public class {name} must be in {name}.java"));
-        }
+fn public_filename_error(path: &Path, class: &Class, raw: bool) -> Option<(usize, String)> {
+    if class.enclosing.is_some() || class.flags & syntax::PUBLIC == 0 {
+        return None;
     }
-    Ok(())
+    let name = class.name.rsplit('/').next().unwrap();
+    if path.file_stem() == Some(name.as_ref()) && path.extension() == Some("java".as_ref()) {
+        return None;
+    }
+    let kind = if class.flags & syntax::INTERFACE != 0 {
+        "interface"
+    } else if class.is_enum_declaration() {
+        "enum"
+    } else {
+        "class"
+    };
+    let message = if raw {
+        format!("compiler.err.class.public.should.be.in.file: kindname.{kind}, {name}")
+    } else {
+        format!("{kind} {name} is public, should be declared in a file named {name}.java")
+    };
+    Some((class.hierarchy_sites.as_ref()?.declaration, message))
 }
 
 fn map_source_files<T: Send>(
@@ -633,8 +646,8 @@ fn compile_sources(
     let mut origins = vec![];
     let mut errors = Vec::new();
     let mut diagnostics = Vec::new();
-    // Posisjoner med parserfeil; attribueringen melder ikke på dem igjen.
-    let mut parse_positions = std::collections::HashSet::new();
+    // Tidlige feil sperrer nye meldinger på samme posisjon.
+    let mut reported_positions = std::collections::HashSet::new();
     let mut recoverable = binary.stop.allows(Phase::Attr, true);
     let mut semantic_errors = 0;
     // Feil fra javacs `Check` faller bort når en fil har syntaksfeil.
@@ -680,7 +693,7 @@ fn compile_sources(
                     if lexical.contains(&offset) || !reported.insert(offset) {
                         return;
                     }
-                    parse_positions.insert((i, offset));
+                    reported_positions.insert((i, offset));
                     recoverable &= issue.recoverable();
                     syntax_errors |= issue.syntax();
                     if issue.semantic() {
@@ -689,7 +702,7 @@ fn compile_sources(
                     diagnostics.push(located(i, offset, issue.message(draw_diagnostics)))
                 },
             )
-            .and_then(|mut group| {
+            .map(|mut group| {
                 let info = group.iter().position(|c| c.name.ends_with("package-info"));
                 if let Some((name, offset)) = package.clone() {
                     if let Some(annotated) = package_infos.get_mut(&name) {
@@ -736,10 +749,12 @@ fn compile_sources(
                     let package = format!("{}/", name.replace('.', "/"));
                     group.push(syntax::Class::package_info(&package, vec![], Default::default()));
                 }
-                for top in group.iter().filter(|c| c.enclosing.is_none()) {
-                    check_filename(path, top)?;
+                for class in &group {
+                    if let Some((offset, message)) = public_filename_error(path, class, draw_diagnostics) {
+                        enter_errors.push(located(i, offset, message));
+                    }
                 }
-                Ok(group)
+                group
             });
         let vars = &mut source_checks[i].unnamed_variables;
         if binary.source_level >= 22 {
@@ -867,6 +882,11 @@ fn compile_sources(
         semantic_errors = checked.len();
     }
     if semantic_errors == diagnostics.len() && !enter_errors.is_empty() {
+        reported_positions.extend(
+            enter_errors
+                .iter()
+                .map(|(file, offset, _)| (*file, *offset)),
+        );
         semantic_errors += enter_errors.len();
         diagnostics.splice(0..0, enter_errors);
     }
@@ -903,8 +923,13 @@ fn compile_sources(
         diagnostics.push((0, 0, lint::warnings_error(draw_diagnostics).into()));
         return Ok(print_diagnostics(&diagnostics, &[], &[], lint));
     }
-    let parser_issues = diagnostics.len();
-    let mut report = |file, offset, msg| diagnostics.push(located(file, offset, msg));
+    let mut invalid_header = false;
+    let mut report = |file, offset, msg| {
+        invalid_header = true;
+        if !reported_positions.contains(&(file, offset)) {
+            diagnostics.push(located(file, offset, msg));
+        }
+    };
     let mut classes = libraries.bind(&units)?;
     if draw_diagnostics {
         classes.diagnostic_sources.extend(
@@ -941,7 +966,7 @@ fn compile_sources(
         missing_types,
         &mut report,
     )?;
-    recoverable &= diagnostics.len() == parser_issues && errors.is_empty();
+    recoverable &= !invalid_header && errors.is_empty();
     let mut import_errors = Vec::new();
     let mut body_issues = 0..0;
     syntax::imports::check(&source_checks, &classes, draw_diagnostics, |f, p, m| {
@@ -1192,7 +1217,6 @@ fn compile_sources(
     let mut compiled = vec![];
     let mut reported = std::collections::HashSet::new();
     // Som javacs `Log.shouldReport`: én feil per posisjon, slik at følgefeil i samme uttrykk forsvinner.
-    let mut reported_positions = parse_positions;
     let mut flush = |diagnostics: &mut Vec<_>,
                      reported_positions: &mut std::collections::HashSet<_>,
                      file: usize,
