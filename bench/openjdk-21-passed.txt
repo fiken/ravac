@@ -104,6 +104,7 @@ tools/javac/8138840/T8139249.java
 tools/javac/8161985/T8161985a.java
 tools/javac/8167000/T8167000.java
 tools/javac/8167000/T8167000b.java
+tools/javac/8167000/T8167000c.java
 tools/javac/8169345/T8169345a.java
 tools/javac/8169345/T8169345b.java
 tools/javac/8169345/T8169345c.java
@@ -991,9 +992,12 @@ tools/javac/annotations/typeAnnotations/classfile/TypeAnnotationPropagationTest.
 tools/javac/annotations/typeAnnotations/classfile/TypeCasts.java
 tools/javac/annotations/typeAnnotations/classfile/Wildcards.java
 tools/javac/annotations/typeAnnotations/failures/AnnotatedClassExpr.java
+tools/javac/annotations/typeAnnotations/failures/AnnotatedImport.java
 tools/javac/annotations/typeAnnotations/failures/AnnotatedMethodSelectorTest.java
 tools/javac/annotations/typeAnnotations/failures/AnnotatedMethodSelectorTest2.java
 tools/javac/annotations/typeAnnotations/failures/AnnotatedMethodSelectorTest3.java
+tools/javac/annotations/typeAnnotations/failures/AnnotatedPackage1.java
+tools/javac/annotations/typeAnnotations/failures/AnnotatedPackage2.java
 tools/javac/annotations/typeAnnotations/failures/AnnotationVersion.java
 tools/javac/annotations/typeAnnotations/failures/BadCast.java
 tools/javac/annotations/typeAnnotations/failures/CantAnnotateStaticClass.java
@@ -2388,6 +2392,7 @@ tools/javac/lambda/MethodReference60.java
 tools/javac/lambda/MethodReference61.java
 tools/javac/lambda/MethodReference62.java
 tools/javac/lambda/MethodReference63.java
+tools/javac/lambda/MethodReference64.java
 tools/javac/lambda/MethodReference65.java
 tools/javac/lambda/MethodReference66.java
 tools/javac/lambda/MethodReference67.java
@@ -2450,6 +2455,7 @@ tools/javac/lambda/T8031967.java
 tools/javac/lambda/T8037935/LambdaWithBinOpConstRefToConstString.java
 tools/javac/lambda/T8038420/LambdaIncrement.java
 tools/javac/lambda/T8041704/ErrorMessageTest.java
+tools/javac/lambda/T8042759/ImplicitLambdaConsideredForApplicabilityTest.java
 tools/javac/lambda/T8056014.java
 tools/javac/lambda/T8056984.java
 tools/javac/lambda/T8057794.java
@@ -2464,6 +2470,7 @@ tools/javac/lambda/T8195598.java
 tools/javac/lambda/T8209407/VerifierErrorInnerPlusLambda.java
 tools/javac/lambda/T8213703/InvalidReceiverTypeTest.java
 tools/javac/lambda/T8235564.java
+tools/javac/lambda/TargetType01.java
 tools/javac/lambda/TargetType03.java
 tools/javac/lambda/TargetType04.java
 tools/javac/lambda/TargetType05.java
@@ -2510,6 +2517,7 @@ tools/javac/lambda/TargetType62.java
 tools/javac/lambda/TargetType63.java
 tools/javac/lambda/TargetType64.java
 tools/javac/lambda/TargetType65.java
+tools/javac/lambda/TargetType66.java
 tools/javac/lambda/TargetType67.java
 tools/javac/lambda/TargetType68.java
 tools/javac/lambda/TargetType69.java
@@ -2871,6 +2879,7 @@ tools/javac/nested/4903103/T4903103.java
 tools/javac/nested/5009484/X.java
 tools/javac/nested/5009484/Y.java
 tools/javac/nestmates/CheckNestmateAttrs.java
+tools/javac/newlines/NewLineTest.java
 tools/javac/optimizeOuterThis/DontOptimizeOuterThis.java
 tools/javac/optimizeOuterThis/OptimizeOuterThis.java
 tools/javac/options/BCPOrSystemNotSpecified.java
