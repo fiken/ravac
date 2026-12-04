@@ -2,6 +2,11 @@ use super::{AnnotationScope, Constant, Pool, annotations, attribute, u2};
 use crate::classpath::{Classes, Reader, Slot, pool, text};
 use crate::syntax::{Class, FINAL, Method, Result};
 
+pub(super) enum BridgeAnnotations {
+    Source { owner: String, method: usize },
+    Binary(u16, Vec<u8>),
+}
+
 impl Pool {
     fn binary_annotation_index(&mut self, constants: &[Slot<'_>], index: u16) -> Result<u16> {
         Ok(match constants.get(usize::from(index)) {
@@ -27,26 +32,60 @@ impl Pool {
         if !self.emitting {
             return Ok(());
         }
-        let (count, data) = if let Some(site) = target.binary_metadata {
-            classes
+        let attributes = if let Some(site) = target.binary_metadata {
+            let (count, bytes) = classes
                 .read_binary(&owner.name, |bytes| {
                     binary_attributes(bytes, site.get(), target, bridge, self)
                 })?
-                .ok_or_else(|| format!("missing bridge target {}", owner.name))?
+                .ok_or_else(|| format!("missing bridge target {}", owner.name))?;
+            if count == 0 {
+                return Ok(());
+            }
+            BridgeAnnotations::Binary(count, bytes)
         } else {
-            annotations::encode(
-                &target.annotations,
-                annotations::Site::Method(target),
-                self,
-                AnnotationScope::new(owner, target.flags),
-                classes,
-            )?
+            if target.annotations.is_empty()
+                && target.parameter_annotations.iter().all(Vec::is_empty)
+            {
+                return Ok(());
+            }
+            let method = owner
+                .methods
+                .iter()
+                .position(|m| std::ptr::eq(m, target))
+                .ok_or("missing bridge declaration")?;
+            BridgeAnnotations::Source {
+                owner: owner.name.clone(),
+                method,
+            }
         };
-        if count != 0 {
-            self.bridge_annotations
-                .insert((bridge.name.clone(), bridge.descriptor()), (count, data));
-        }
+        self.bridge_annotations
+            .insert((bridge.name.clone(), bridge.descriptor()), attributes);
         Ok(())
+    }
+
+    pub(super) fn write_bridge_annotations(
+        &mut self,
+        bridge: &Method,
+        classes: &Classes<'_>,
+    ) -> Result<(u16, Vec<u8>)> {
+        match self
+            .bridge_annotations
+            .remove(&(bridge.name.clone(), bridge.descriptor()))
+        {
+            None => Ok((0, vec![])),
+            Some(BridgeAnnotations::Binary(count, bytes)) => Ok((count, bytes)),
+            Some(BridgeAnnotations::Source { owner, method }) => {
+                let owner = classes.get(&owner)?;
+                let target = &owner.methods[method];
+                annotations::encode(
+                    &target.annotations,
+                    annotations::Site::Method(target),
+                    self,
+                    AnnotationScope::new(owner, target.flags),
+                    classes,
+                )
+            }
+        }
     }
 }
 
@@ -145,52 +184,7 @@ fn copy_list(
             out.push(path);
             out.extend(r.bytes(2 * usize::from(path))?);
         }
-        copy_annotation(r, out, cp, dest)?;
-    }
-    Ok(())
-}
-
-fn copy_annotation(
-    r: &mut Reader<'_>,
-    out: &mut Vec<u8>,
-    cp: &[Slot<'_>],
-    dest: &mut Pool,
-) -> Result<()> {
-    u2(out, dest.binary_annotation_index(cp, r.u2()?)?);
-    let n = r.u2()?;
-    u2(out, n);
-    for _ in 0..n {
-        u2(out, dest.binary_annotation_index(cp, r.u2()?)?);
-        copy_value(r, out, cp, dest)?;
-    }
-    Ok(())
-}
-
-fn copy_value(
-    r: &mut Reader<'_>,
-    out: &mut Vec<u8>,
-    cp: &[Slot<'_>],
-    dest: &mut Pool,
-) -> Result<()> {
-    let tag = r.u1()?;
-    out.push(tag);
-    match tag {
-        b'@' => copy_annotation(r, out, cp, dest)?,
-        b'[' => {
-            let n = r.u2()?;
-            u2(out, n);
-            for _ in 0..n {
-                copy_value(r, out, cp, dest)?;
-            }
-        }
-        b'e' => {
-            u2(out, dest.binary_annotation_index(cp, r.u2()?)?);
-            u2(out, dest.binary_annotation_index(cp, r.u2()?)?);
-        }
-        b'B' | b'C' | b'D' | b'F' | b'I' | b'J' | b'S' | b'Z' | b's' | b'c' => {
-            u2(out, dest.binary_annotation_index(cp, r.u2()?)?)
-        }
-        _ => return Err(format!("invalid annotation value tag {tag}")),
+        annotations::copy_annotation(r, out, &mut |i| dest.binary_annotation_index(cp, i))?;
     }
     Ok(())
 }

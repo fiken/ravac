@@ -230,7 +230,7 @@ impl Helper {
             attribute(
                 &mut body,
                 pool.utf("Code"),
-                code.attribute(&mut pool, classes.debug.coverage)?,
+                code.attribute(&mut pool, None, classes.debug.coverage)?,
             )?;
         }
         let mut source_attributes = Vec::new();

@@ -338,3 +338,24 @@ class X {
     );
     assert_eq!(output, b"42\n");
 }
+
+#[test]
+fn code_annotation_constants_report_the_classfile_limit() {
+    let values = |start| {
+        (start..start + 33_000)
+            .map(|i: u32| i.to_string())
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+    let source = format!(
+        "import java.lang.annotation.*;
+         @Target(ElementType.TYPE_USE) @interface A {{ int[] value(); }}
+         class Huge {{
+             String f(Object x) {{ return (@A({{{}}}) String)x; }}
+             String g(Object x) {{ return (@A({{{}}}) String)x; }}
+         }}",
+        values(0),
+        values(33_000)
+    );
+    compare_diagnostics("code-annotation-pool-limit", &[("Huge.java", &source)], &[]);
+}
