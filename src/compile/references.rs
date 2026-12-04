@@ -1640,8 +1640,8 @@ impl<'a> Context<'a, '_> {
                     .thrown
                     .take()?
                     .into_iter()
-                    .filter_map(|event| event.ty.class_name().map(|n| n.into_owned()))
-                    .collect::<HashSet<_>>()
+                    .map(|event| event.ty)
+                    .collect::<Vec<_>>()
             }
             Expr::MethodReference(base, name, _, types) => {
                 let (owner, qualified, super_target) =
@@ -1658,14 +1658,13 @@ impl<'a> Context<'a, '_> {
                         super_target,
                     )
                     .ok()?;
-                generics::exception_names(&m.throws())?
-                    .into_iter()
-                    .collect()
+                m.throws().into_owned()
             }
             _ => return None,
         };
         let mut lower = Vec::new();
-        for name in thrown {
+        for ty in thrown {
+            let name = ty.class_name()?;
             if self
                 .classes
                 .is_subtype(&name, "java/lang/RuntimeException")
@@ -1674,11 +1673,11 @@ impl<'a> Context<'a, '_> {
             {
                 continue;
             }
-            let ty = Type::Object(name);
-            if !allowed
-                .iter()
-                .filter(|t| !t.signature().contains('#'))
-                .any(|bound| assignable(self.classes, &ty, bound).unwrap_or(false))
+            if !lower.contains(&ty)
+                && !allowed
+                    .iter()
+                    .filter(|t| !t.signature().contains('#'))
+                    .any(|bound| assignable(self.classes, &ty, bound).unwrap_or(false))
             {
                 lower.push(ty);
             }

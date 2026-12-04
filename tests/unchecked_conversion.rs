@@ -3,6 +3,25 @@ mod common;
 use common::{compare_diagnostics, compare_program};
 
 #[test]
+fn callback_throws_preserves_the_callers_type_variable() {
+    compare_diagnostics(
+        "callback-throws-variable",
+        &[(
+            "T.java",
+            r#"class T {
+        interface Effect<E extends Exception> { void run() throws E; }
+        static <P extends Exception> void invoke(Effect<P> effect) throws P { effect.run(); }
+        static <X extends Exception> void wrap(Effect<X> work) throws X {
+            invoke(() -> work.run());
+            invoke(work::run);
+        }
+    }"#,
+        )],
+        &[],
+    );
+}
+
+#[test]
 fn unchecked_calls_erase_the_instantiated_return_type() {
     let output = compare_program(
         "unchecked-return",
