@@ -994,6 +994,13 @@ enum FieldRef<'a> {
     Bridged(&'a Class, &'a str),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum QualifierMode {
+    Probe,
+    Diagnose,
+    Constructor,
+}
+
 enum Qualifier<'a> {
     Class(&'a Class),
     Value,
@@ -2224,7 +2231,7 @@ impl<'a, 'p> Context<'a, 'p> {
         self.classes.get(&self.type_name(name)?)
     }
     fn class_qualifier(&self, base: &Expr) -> Result<Option<&'a Class>> {
-        Ok(match self.qualifier(base, false)? {
+        Ok(match self.qualifier(base, QualifierMode::Probe)? {
             Qualifier::Class(class) => Some(class),
             _ => None,
         })
@@ -2286,7 +2293,7 @@ impl<'a, 'p> Context<'a, 'p> {
         )
     }
 
-    fn qualifier(&self, base: &Expr, diagnose: bool) -> Result<Qualifier<'a>> {
+    fn qualifier(&self, base: &Expr, mode: QualifierMode) -> Result<Qualifier<'a>> {
         let mut components = vec![];
         let mut root = base;
         while let Expr::Field(parent, name, _) = root {
@@ -2296,11 +2303,12 @@ impl<'a, 'p> Context<'a, 'p> {
         let (Expr::Name(first, _) | Expr::LocalQualifier(first, ..)) = root else {
             return Ok(Qualifier::Value);
         };
-        if self.bound_name(first)? {
+        if mode != QualifierMode::Constructor && self.bound_name(first)? {
             return Ok(Qualifier::Value);
         }
         // Selvreferansen i en `var`-initialisering rapporteres når navnet kompileres som verdi.
-        if components.is_empty()
+        if mode != QualifierMode::Constructor
+            && components.is_empty()
             && self.slot(first).is_none()
             && self
                 .inferring
@@ -2321,7 +2329,7 @@ impl<'a, 'p> Context<'a, 'p> {
             std::borrow::Cow::Owned(components.join("/"))
         };
         if let Some(class) = self.classes.find(&self.type_name(&path)?)? {
-            if diagnose
+            if mode == QualifierMode::Diagnose
                 && matches!(base, Expr::Name(name, _) | Expr::LocalQualifier(name, ..) | Expr::Field(_, name, _) if name == "yield")
                 && let Some(offset) = base.member_offset()
             {
@@ -2352,7 +2360,9 @@ impl<'a, 'p> Context<'a, 'p> {
             self.mark_qualifier(base);
             return Ok(Qualifier::Class(class));
         }
-        if diagnose && let Some(offset) = base.member_offset() {
+        if mode == QualifierMode::Diagnose
+            && let Some(offset) = base.member_offset()
+        {
             let mut prefix = path.as_ref();
             while let Some((parent, _)) = prefix.rsplit_once('/') {
                 if self.classes.find(&self.type_name(parent)?)?.is_some() {
@@ -2498,7 +2508,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     (owner, true, false)
                 }
             },
-            Some(base) => match self.qualifier(base, true)? {
+            Some(base) => match self.qualifier(base, QualifierMode::Diagnose)? {
                 Qualifier::Missing(offset, message) => {
                     self.case_error(offset, BodyError::Invocation(message))?;
                     return Ok(Member::Missing);
@@ -3186,7 +3196,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     (owner, Some(false))
                 }
             }
-            Some(expr) => match self.qualifier(expr, true)? {
+            Some(expr) => match self.qualifier(expr, QualifierMode::Diagnose)? {
                 Qualifier::Class(owner) => (owner, Some(false)),
                 Qualifier::Missing(offset, message) => {
                     self.unresolved_call_receiver(

@@ -560,7 +560,7 @@ impl Parser<'_> {
         );
     }
 
-    pub(super) fn imported_yield(&mut self, offset: usize) {
+    pub(super) fn restricted_yield_reference(&mut self, offset: usize, missing_type: bool) {
         if self.release < 14 {
             self.warn_yield_reference(offset);
         } else {
@@ -568,7 +568,7 @@ impl Parser<'_> {
                 offset,
                 Problem::RestrictedReference {
                     name: "yield".into(),
-                    missing_type: false,
+                    missing_type,
                 },
             );
         }

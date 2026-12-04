@@ -1501,8 +1501,7 @@ impl<'e> Solver<'_, '_, 'e> {
             Expr::MethodReference(base, name, _, types) => {
                 let mut pool = Pool::default();
                 let mut probe = ctx.type_probe(&mut pool);
-                let (owner, qualified, super_target) =
-                    probe.reference_receiver(base, false).ok()?;
+                let (owner, qualified, super_target) = probe.reference_receiver(base, name).ok()?;
                 let explicit = types.as_deref().and_then(InvocationTypes::explicit);
                 let (call, _) = ctx
                     .referenced_method(

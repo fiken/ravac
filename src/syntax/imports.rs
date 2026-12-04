@@ -201,7 +201,7 @@ impl Parser<'_> {
                 let dot = last_dot - (qualifiers.len() - index) * 2;
                 if self.words[dot + 1].1 == "yield" {
                     let offset = self.words[dot].0;
-                    self.imported_yield(offset);
+                    self.restricted_yield_reference(offset, false);
                     invalid_qualifier |=
                         self.release >= 14 && (index < qualifiers.len() || member.is_some());
                     // Enkeltimporten attribuerer kvalifikatoren også når medlemstypen importeres.

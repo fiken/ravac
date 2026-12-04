@@ -623,6 +623,28 @@ fn yield_names_and_switches_run_like_javac() {
 
 #[test]
 fn yield_named_binary_classes_follow_the_consumers_release() {
+    let missing = [(
+        "T.java",
+        "class T { static int yield; java.util.function.Supplier<?> f=yield::new; }",
+    )];
+    for flags in [
+        vec!["--release", "13", "-Werror"],
+        vec!["--release", "13", "-Werror", "-XDshould-stop.ifError=ATTR"],
+    ] {
+        compare_diagnostics("yield-constructor-missing", &missing, &flags);
+    }
+    for src in [
+        "class T { static int yield; java.util.function.Supplier<?> f=yield::new; }",
+        "class T { static int yield; static class yield {} java.util.function.Supplier<?> f=yield::new; }",
+    ] {
+        for release in ["13", "21"] {
+            compare_diagnostics(
+                "yield-constructor-shadow",
+                &[("T.java", src)],
+                &["--release", release],
+            );
+        }
+    }
     compare_diagnostics(
         "yield-package-constructor",
         &[(

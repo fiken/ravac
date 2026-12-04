@@ -2731,8 +2731,26 @@ impl<'a> Parser<'a> {
         {
             let pos = self.pos;
             let name = self.dotted_name()?;
-            self.pos = pos;
+            if name == "yield"
+                && !self.type_variables.contains_key(&name)
+                && !self
+                    .imports
+                    .resolve_qualified(
+                        self.package.trim_end_matches('/'),
+                        &name,
+                        self.lookup,
+                        None,
+                    )?
+                    .1
+            {
+                self.restricted_yield_reference(start, true);
+                if self.release < 14 {
+                    self.missing_type(pos, &name, false, &[])?;
+                }
+                return Ok(Some(Expr::Erroneous(start)));
+            }
             self.qualified_access(pos, &name, &[])?;
+            self.pos = pos;
         }
         let array_constructor = reference && end != type_end && self.words[end + 1].1 == "new";
         let primitive = self.peek() != "void" && primitive_keyword(self.peek());
@@ -6447,7 +6465,9 @@ impl<'a> Parser<'a> {
             }
             let types =
                 (!types.args.is_empty() || !types.annotations.is_empty()).then(|| Box::new(types));
-            expr = Expr::MethodReference(Box::new(expr), name, start, types);
+            if !matches!(expr, Expr::Erroneous(_)) {
+                expr = Expr::MethodReference(Box::new(expr), name, start, types);
+            }
         }
         if matches!(self.peek(), "++" | "--") {
             self.require_variable(&expr, *offset);
