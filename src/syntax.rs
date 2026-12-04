@@ -436,7 +436,7 @@ pub struct Anonymous {
 /// og -modifikatorer, og henter superklassens ytre instans og fangster fra sine egne.
 pub struct SuperConstructor {
     pub qualifier: Option<Type>,
-    pub bridge: Option<String>,
+    pub bridge: Option<(String, usize)>,
     pub descriptor: String,
     pub params: Vec<(String, Type)>,
     pub final_params: HashSet<String>,
@@ -493,6 +493,7 @@ impl LocalClass {
 }
 
 pub struct ProtectedCall {
+    pub used: bool,
     pub owner: String,
     pub name: String,
     pub descriptor: String,

@@ -101,7 +101,9 @@ impl Code {
             && let Some(owner) = class.outer_instance()
         {
             // javac utelater den syntetiske parameteren i private klasser.
-            if class.flags & crate::syntax::PRIVATE == 0 {
+            if method.flags & crate::syntax::SYNTHETIC != 0 {
+                self.local_range(0, slot, "x0", &Type::Object(owner.into()));
+            } else if class.flags & crate::syntax::PRIVATE == 0 {
                 let name = classes.outer_field(class)?;
                 self.local_range(0, slot, &name, &Type::Object(owner.into()));
             }

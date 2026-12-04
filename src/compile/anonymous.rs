@@ -257,14 +257,10 @@ impl<'a> Context<'a, '_> {
                 return Ok(Type::Object(binary.into()));
             };
             if !self.probing_types {
+                let bridge = protected::constructor_bridge(class, parent, method, self.classes)?;
                 let super_init = anon.super_constructor.get_or_init(|| SuperConstructor {
                     qualifier: qualifier.map(|(_, t)| t.clone()),
-                    bridge: protected::constructor_bridge(
-                        class,
-                        parent,
-                        method,
-                        self.classes.target_level,
-                    ),
+                    bridge,
                     descriptor: parent.binary_descriptor(method),
                     params: (**method)
                         .params
@@ -511,7 +507,7 @@ impl<'a> Context<'a, '_> {
             .constructor
             .get()
             .ok_or("missing anonymous constructor")?;
-        let (descriptor, slots) = self.constructor_target(class, init);
+        let (descriptor, slots) = self.constructor_target(class, init)?;
         let index = self.pool.method(binary, "<init>", &descriptor);
         self.code.indexed(0xb7, index, -1 - slots);
         Ok(Type::Object(binary.into()))

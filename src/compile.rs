@@ -755,9 +755,13 @@ pub fn compile(
     }
     if let Some(index) = anonymous_init {
         let anonymous = class.anonymous.as_ref().unwrap();
+        let mut flags = class.methods[index].flags;
+        if classes.target_level < 11 && class.flags & ENUM != 0 {
+            flags &= !PRIVATE;
+        }
         if class.has_instance_initializers() {
             let mut probe = Pool::default();
-            let constructor = anonymous.make_constructor(class.methods[index].flags);
+            let constructor = anonymous.make_constructor(flags);
             let mut context = Context::new(class, classes, &constructor, &mut probe);
             context.diagnostics = diagnostics.as_deref_mut();
             context.compile_method(&mut HashMap::new())?;
@@ -767,7 +771,7 @@ pub fn compile(
             .set(anonymous.thrown_by_constructor(classes)?);
         let ctor = anonymous
             .constructor
-            .get_or_init(|| anonymous.make_constructor(class.methods[index].flags));
+            .get_or_init(|| anonymous.make_constructor(flags));
         let mut context = Context::new(class, classes, ctor, &mut pool);
         context.diagnostics = diagnostics.as_deref_mut();
         methods[index] = context.compile_method(&mut delegates)?;
@@ -858,7 +862,7 @@ pub fn compile(
     if oversized || pool.long_string_reported {
         return Ok(None);
     }
-    pool.retain_enum_maps(&mut methods, class, classes)?;
+    pool.retain_helper_uses(&mut methods, class, classes)?;
     // Over grensen allerede: meld feilen med posisjon nå, ikke ved utsatt skriving.
     if pool.exceeded_limit().is_none()
         && (classes.policy.is_some()
@@ -1372,8 +1376,8 @@ impl<'a, 'p> Context<'a, 'p> {
                     self.code.load(slot, &ty)?;
                     width += ty.width();
                 }
-                let descriptor = if let Some(bridge) = &super_init.bridge {
-                    self.code.op(0x01, 1);
+                let descriptor = if let Some((bridge, index)) = &super_init.bridge {
+                    self.code.constructor_access(parent, *index);
                     width += 1;
                     bridge
                 } else {
@@ -4094,22 +4098,23 @@ impl<'a, 'p> Context<'a, 'p> {
         for c in owner.local_captures() {
             self.load_capture_argument(owner, c)?;
         }
-        Ok(self.constructor_target(owner, method))
+        self.constructor_target(owner, method)
     }
-    fn constructor_target(&mut self, owner: &Class, method: &Method) -> (String, i32) {
+    fn constructor_target(&mut self, owner: &Class, method: &Method) -> Result<(String, i32)> {
         let slots = method.parameter_slots()
             + i32::from(owner.outer_instance().is_some())
             + owner
                 .local_captures()
                 .map(|c| c.field.ty.width())
                 .sum::<i32>();
-        if let Some(bridge) =
-            protected::constructor_bridge(self.class, owner, method, self.classes.target_level)
+        if self.pool.emitting
+            && let Some((bridge, index)) =
+                protected::constructor_bridge(self.class, owner, method, self.classes)?
         {
-            self.code.op(0x01, 1);
-            (bridge, slots + 1)
+            self.code.constructor_access(&owner.name, index);
+            Ok((bridge, slots + 1))
         } else {
-            (owner.binary_descriptor(method), slots)
+            Ok((owner.binary_descriptor(method), slots))
         }
     }
 
