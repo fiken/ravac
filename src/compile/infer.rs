@@ -1100,7 +1100,7 @@ impl<'e> Solver<'_, '_, 'e> {
     }
 
     /// Reduces ‹arg → F› for a lambda expression or method reference (JLS 18.2.1).
-    fn functional(&mut self, ctx: &Context<'_, '_>, arg: &Expr, f: &Type) -> Option<()> {
+    fn functional(&mut self, ctx: &Context<'_, '_>, arg: &'e Expr, f: &Type) -> Option<()> {
         self.functional_value(ctx, arg, f)?;
         self.functional_throws(ctx, arg, f);
         Some(())
@@ -1134,7 +1134,7 @@ impl<'e> Solver<'_, '_, 'e> {
         }
     }
 
-    fn functional_value(&mut self, ctx: &Context<'_, '_>, arg: &Expr, f: &Type) -> Option<()> {
+    fn functional_value(&mut self, ctx: &Context<'_, '_>, arg: &'e Expr, f: &Type) -> Option<()> {
         let (sam, params, result) = ctx.functional_signature(f).ok()?;
         let mut inputs = vec![];
         let explicit = matches!(arg, Expr::Lambda(l) if !l.explicit_types.is_empty());
@@ -1157,22 +1157,31 @@ impl<'e> Solver<'_, '_, 'e> {
         }
         // An exact method reference constrains the function type's parameters by
         // its own declared parameter types.
+        let mut exact = false;
         if !inputs.is_empty()
             && let Expr::MethodReference(base, name, _) = arg
             && let Some(declared) = ctx.reference_inputs(base, name, params.len())
             && declared.len() == params.len()
         {
+            let known = |d: &Type| proper(d) && !d.signature().contains("T#");
+            exact = declared.iter().all(known) && ctx.exact_reference(base, name);
             for (p, d) in params.iter().zip(&declared) {
-                if proper(d) && !d.signature().contains("T#") {
+                if known(d) {
                     let mut attempt = self.clone();
                     if attempt.compatible(p, d).is_ok() {
                         *self = attempt;
+                    } else if exact && !d.reference() {
+                        return None;
                     }
                 }
             }
         }
-        self.resolve_some(&inputs)?;
-        let params: Vec<Type> = params.iter().map(|p| self.instantiate(p)).collect();
+        // An exact method reference has no input variables (JLS 18.5.2.2): they
+        // are resolved only to look the method up.
+        let mut lookup = self.clone();
+        let resolved = if exact { &mut lookup } else { &mut *self };
+        resolved.resolve_some(&inputs)?;
+        let params: Vec<Type> = params.iter().map(|p| resolved.instantiate(p)).collect();
         if params.iter().any(|p| !proper(p)) {
             return None;
         }
@@ -1196,14 +1205,32 @@ impl<'e> Solver<'_, '_, 'e> {
                     },
                 };
                 if let Some(body) = single
-                    && poly(body)
+                    && (poly(body) || matches!(body, Expr::Call(_, _, _, None, _)))
                 {
                     let mut pool = Pool::default();
                     let mut probe = ctx.type_probe(&mut pool);
                     for (name, input) in lambda.params.iter().zip(&params) {
                         probe.declare(name, input).ok()?;
                     }
-                    return self.functional(&probe, body, &result);
+                    if poly(body) {
+                        return self.functional(&probe, body, &result);
+                    }
+                    // A generic call returned by the body is lifted against the
+                    // function type's result (JLS 18.2.1).
+                    if !probe.standalone_call(body).ok()? {
+                        let mut attempt = self.clone();
+                        let pending = attempt.deferred.len();
+                        if attempt.argument(&probe, body, &result).is_some() {
+                            // The call's own functional arguments see the lambda's
+                            // parameters, so they are reduced here.
+                            let mut outer: Vec<_> = attempt.deferred.drain(..pending).collect();
+                            attempt.reduce_deferred(&probe);
+                            outer.append(&mut attempt.deferred);
+                            attempt.deferred = outer;
+                            *self = attempt;
+                            return Some(());
+                        }
+                    }
                 }
                 match ctx.lambda_returns(lambda, &params, sam) {
                     Some(returns) => returns,
@@ -1580,6 +1607,9 @@ fn argument_target_uncached(
         let mut attempt = solver.clone();
         if attempt.return_compatible(&result_type, target).is_ok() {
             solver = attempt;
+        } else if method.inference_target.is_some() {
+            // The parameters bound from this target are a better guess than none.
+            return None;
         }
     }
     solver.reduce_deferred(ctx);

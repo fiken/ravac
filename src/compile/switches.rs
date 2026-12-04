@@ -603,7 +603,10 @@ impl Context<'_, '_> {
         let standalone = !matches!(entry.context, YieldContext::Assignment(_));
         let ty = match entry.context.clone() {
             YieldContext::Assignment(expected) => {
-                self.checked_assignment(expr, &expected)?;
+                self.own_result = matches!(expr, Expr::Call(..));
+                let checked = self.checked_assignment(expr, &expected);
+                self.own_result = false;
+                checked?;
                 expected
             }
             YieldContext::ReturnEvidence => self.probe_return(expr)?,

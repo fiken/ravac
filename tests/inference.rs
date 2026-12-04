@@ -136,3 +136,666 @@ fn nested_collectors_conditionals_and_varargs_infer_like_javac() {
     );
     assert!(output.starts_with(b"[R[s=a], R[s=bb], R[s=cc]] {1=[a], 2=[bb, cc]}"));
 }
+#[test]
+fn lambda_parameters_keep_their_type_in_blocks_with_generic_calls_and_conditionals() {
+    compare_program(
+        "lambda-parameters-keep-their-type-in-blo",
+        r#"package demo;
+        import java.util.*;
+        class Main {
+            static String name(long id, String x) { return "n" + id + x; }
+            static List<String> names(Set<Long> ids, Map<Long, String> m) {
+                List<String> out = new ArrayList<>();
+                ids.stream().map(id -> {
+                    String s = Objects.requireNonNull(m.get(id));
+                    String t = s.isEmpty() ? s : null;
+                    return name(id, t);
+                }).forEach(out::add);
+                return out;
+            }
+
+            record In(Long id, String type) {}
+            record Out(Long id, String type, String status) {}
+            static List<Out> conv(List<In> in, Map<Long, String> status) {
+                return in.stream().map(p -> {
+                    String k = Objects.requireNonNull(status.get(p.id()));
+                    return new Out(p.id(), p.type(), k.isEmpty() ? null : k);
+                }).toList();
+            }
+            public static void main(String[] args) throws Exception {
+                System.out.println(names(new TreeSet<>(Set.of(1L, 2L)), Map.of(1L, "a", 2L, "")));
+                System.out.println(conv(List.of(new In(1L, "t")), Map.of(1L, "k")));
+            }
+        }"#,
+    );
+}
+
+#[test]
+fn bound_method_reference_on_a_lambda_parameter_in_a_block() {
+    compare_program(
+        "bound-method-reference-on-a-lambda-param",
+        r#"package demo;
+        import java.util.*;
+        import java.util.stream.Stream;
+        class Main {
+            record Zone(String nr, String name, int year) {
+                boolean same(Zone prev) { return year == prev.year() + 1 && nr.equals(prev.nr()); }
+                boolean sameName(Zone prev) { return name.equals(prev.name()); }
+            }
+            static List<Map.Entry<String, String>> a(Collection<Zone> now, Map<String, Zone> prev) {
+                return now.stream().flatMap(z -> {
+                    if (prev.values().stream().anyMatch(z::same)) {
+                        return Stream.of(Map.entry(z.nr(), z.nr()));
+                    }
+                    List<String> named = prev.values().stream().filter(z::sameName).map(Zone::nr).distinct().toList();
+                    return named.size() == 1 ? Stream.of(Map.entry(named.getFirst(), z.nr())) : Stream.empty();
+                }).toList();
+            }
+            public static void main(String[] args) throws Exception {
+                Zone a = new Zone("1", "x", 2000), b = new Zone("1", "x", 2001), c = new Zone("2", "x", 2001);
+                System.out.println(a(List.of(b, c), Map.of("1", a)));
+            }
+        }"#,
+    );
+}
+
+#[test]
+fn nested_lambdas_with_conditional_arguments() {
+    compare_program(
+        "nested-lambdas-with-conditional-argument",
+        r#"package demo;
+        import java.util.*;
+        class Main {
+            static class Special {
+                static final Map<Integer, Special> byNr = new HashMap<>();
+                String name = "s";
+                static boolean isSpecial(int nr) { return nr > 10; }
+            }
+            record Key(int nr) {
+                static Key of(int nr) { return new Key(nr); }
+                static Key of(Special s) { return new Key(1); }
+            }
+            record Code(int nr) {}
+            record Info(Code code, String name, Long amount) {}
+            static <T> T req(T t) { return t; }
+            static class Sum {
+                private final Map<Key, Map<Integer, Long>> sums = new HashMap<>();
+                private final List<Integer> accounts = new ArrayList<>();
+                private boolean negative = false;
+                List<Info> a() {
+                    return this.accounts.stream()
+                        .flatMap(k -> {
+                            Map<Integer, Long> m = this.sums.getOrDefault(Key.of(k), Collections.emptyMap());
+                            return m.keySet().stream().map(nr ->
+                                new Info(
+                                    new Code(nr),
+                                    Special.isSpecial(nr) ? req(Special.byNr.get(nr)).name : null,
+                                    negative ? m.getOrDefault(nr, 0L) : m.getOrDefault(nr, 1L)
+                                )
+                            );
+                        })
+                        .toList();
+                }
+            }
+            public static void main(String[] args) throws Exception {
+                Sum sum = new Sum();
+                sum.accounts.add(3);
+                sum.sums.put(Key.of(3), new TreeMap<>(Map.of(5, 7L)));
+                System.out.println(sum.a());
+            }
+        }"#,
+    );
+}
+
+#[test]
+fn generic_lambda_nested_in_a_generic_lambda_with_a_conditional_argument() {
+    compare_program(
+        "generic-lambda-nested-in-a-generic-lambd",
+        r#"package demo;
+        import java.util.*;
+        import java.util.function.Function;
+        import java.util.function.Predicate;
+        import static java.util.Objects.requireNonNullElse;
+        class Main {
+            record Contact(String name) {}
+            record Draft(String kind, Contact contact, boolean cash) {}
+            record Holder(List<Draft> drafts) {}
+            static <A, B> B ifPresent(A value, Function<A, B> mapper) {
+                return value == null ? null : mapper.apply(value);
+            }
+            static <A, B> B ifPresentOr(A value, Function<A, B> mapper, B other) {
+                return value == null ? other : mapper.apply(value);
+            }
+            static List<String> links(Holder h) {
+                List<String> out = new ArrayList<>();
+                ifPresent(h.drafts(), hu ->
+                    out.addAll(
+                        hu.stream()
+                            .map(u -> u.kind() + ifPresentOr(u.contact(), k -> " to " + k.name(), u.cash() ? " (cash)" : ""))
+                            .toList()
+                    )
+                );
+                return out;
+            }
+
+            record Group(int rate, Map<String, Integer> parts) {
+                int sum() { return rate; }
+                int carry() { return 0; }
+            }
+            record Form(int sum, int rate, int carry, boolean open, List<String> all, List<String> some) {}
+            static <T> List<T> filterList(Collection<T> in, Predicate<T> p) { return in.stream().filter(p).toList(); }
+            static boolean can(int year) { return year > 0; }
+            static List<Form> a(Map<String, List<Group>> byType, int year) {
+                List<Form> forms = requireNonNullElse(byType.remove("S"), List.<Group>of())
+                    .stream()
+                    .map(g ->
+                        new Form(
+                            g.sum(),
+                            g.rate,
+                            g.carry(),
+                            !g.parts.keySet().stream().allMatch(e -> e.length() > year),
+                            new ArrayList<>(g.parts.keySet()),
+                            can(year) ? filterList(g.parts.keySet(), e -> e.length() > year) : List.of()
+                        )
+                    )
+                    .toList();
+                return forms;
+            }
+            public static void main(String[] args) throws Exception {
+                System.out.println(links(new Holder(List.of(new Draft("k", new Contact("c"), false), new Draft("l", null, true)))));
+                Map<String, List<Group>> byType = new HashMap<>();
+                byType.put("S", List.of(new Group(2, new TreeMap<>(Map.of("ab", 1, "abcd", 2)))));
+                System.out.println(a(byType, 3));
+            }
+        }"#,
+    );
+}
+
+#[test]
+fn conditionals_in_arguments_of_calls_nested_in_generic_calls() {
+    compare_program(
+        "conditionals-in-arguments-of-calls-neste",
+        r#"package demo;
+        import java.util.HashMap;
+        import java.util.LinkedHashMap;
+        import java.util.List;
+        import java.util.Map;
+        class Main {
+            static Map<String, Object> model(StringBuilder name, Long id) {
+                Map<String, Object> m = new HashMap<>(Map.of("name", name.toString(), "created", id != null));
+                return m;
+            }
+
+            record Line(String text, int code) {}
+            static Line line(String text, int code) { return new Line(text, code); }
+            static List<Line> lines(StringBuilder text, boolean vat) {
+                return List.of(line(text.toString(), vat ? 1 : 2));
+            }
+
+            static Map<String, Object> copy(Map<String, Object> in) {
+                Map<String, Object> out = new LinkedHashMap<>(in == null ? Map.of() : in);
+                return out;
+            }
+            public static void main(String[] args) throws Exception {
+                System.out.println(new java.util.TreeMap<>(model(new StringBuilder("n"), 1L)));
+                System.out.println(lines(new StringBuilder("t"), true));
+                System.out.println(copy(null) + " " + copy(Map.of("a", 1)));
+            }
+        }"#,
+    );
+}
+
+#[test]
+fn anonymous_diamond_argument_waits_for_the_target_type() {
+    compare_program(
+        "anonymous-diamond-argument-waits-for-the",
+        r#"package demo;
+        import java.util.Map;
+        class Main {
+            abstract static class Ref<T> {}
+            static <T> T read(String json, Ref<T> ref) { return null; }
+            static Map<String, String> load(StringBuilder json) {
+                Map<String, String> m = read(json.toString(), new Ref<>() {});
+                return m;
+            }
+            public static void main(String[] args) throws Exception {
+                System.out.println(load(new StringBuilder("j")));
+            }
+        }"#,
+    );
+}
+
+#[test]
+fn anonymous_diamond_after_a_static_call_argument() {
+    compare_program(
+        "anonymous-diamond-after-a-static-call-ar",
+        r#"package demo;
+        import java.io.IOException;
+        import java.nio.file.Files;
+        import java.nio.file.Path;
+        import java.util.Map;
+        class Main {
+            abstract static class Ref<T> {}
+            static <T> T read(byte[] json, Ref<T> ref) { return null; }
+            static int load(Path file) throws IOException {
+                Map<String, Map<Long, Integer>> buckets = read(Files.readAllBytes(file), new Ref<>() {});
+                return buckets.size();
+            }
+            public static void main(String[] args) throws Exception {
+                System.out.println(new Ref<String>() {}.getClass().getGenericSuperclass());
+            }
+        }"#,
+    );
+}
+
+#[test]
+fn anonymous_diamond_nested_in_a_constructor_argument() {
+    compare_program(
+        "anonymous-diamond-nested-in-a-constructo",
+        r#"package demo;
+        import java.util.List;
+        class Main {
+            abstract static class Ref<T> {}
+            record Source(long id, String text) {}
+            record Info(long id, List<String> lines, String name) {}
+            static <T> T read(String json, Ref<T> ref) { return null; }
+            static Info info(Source s) {
+                return new Info(s.id(), read(s.text(), new Ref<>() {}), "n");
+            }
+            public static void main(String[] args) throws Exception {
+                System.out.println(info(new Source(1, "t")));
+            }
+        }"#,
+    );
+}
+
+#[test]
+fn entry_set_after_grouping_by_with_a_downstream_collector() {
+    compare_program(
+        "entry-set-after-grouping-by-with-a-downs",
+        r#"package demo;
+        import java.util.*;
+        import java.util.stream.Stream;
+        import static java.util.stream.Collectors.*;
+        class Main {
+            record Account(Long id, List<String> files) {
+                Long getId() { return id; }
+            }
+            static Map<Long, List<String>> nonEmpty(List<Account> in) {
+                return in.stream()
+                    .collect(groupingBy(Account::getId, flatMapping(a -> a.files().stream(), toList())))
+                    .entrySet()
+                    .stream()
+                    .filter(e -> !e.getValue().isEmpty())
+                    .collect(toMap(Map.Entry::getKey, Map.Entry::getValue));
+            }
+
+            record Row(Long owner, String name) {
+                Long getOwner() { return owner; }
+            }
+            record Out(Long owner, List<String> names) {}
+            static List<Out> group(List<Row> rows) {
+                return rows.stream()
+                    .collect(groupingBy(Row::getOwner, mapping(r -> r.name(), toCollection(ArrayList::new))))
+                    .entrySet()
+                    .stream()
+                    .map(e -> new Out(e.getKey(), e.getValue()))
+                    .toList();
+            }
+            public static void main(String[] args) throws Exception {
+                System.out.println(nonEmpty(List.of(new Account(1L, List.of("f")), new Account(2L, List.of()))));
+                System.out.println(group(List.of(new Row(1L, "a"), new Row(1L, "b"))));
+            }
+        }"#,
+    );
+}
+
+#[test]
+fn block_lambda_selects_the_value_callback() {
+    compare_program(
+        "block-lambda-selects-the-value-callback",
+        r#"package demo;
+        import java.util.*;
+        class Main {
+            interface Callback<T, E extends Exception> { T run() throws E; }
+            interface Effect<E extends Exception> { void run() throws E; }
+            static <T, E extends Exception> T with(String user, Callback<T, E> c) throws E { return c.run(); }
+            static <E extends Exception> void with(String user, Effect<E> c) throws E { c.run(); }
+            record Info(boolean present, String id) {}
+            static Info a(Map<Long, String> m) {
+                return with("sys", () -> {
+                    String s = m.get(1L);
+                    return new Info(s != null, s == null ? null : s.trim());
+                });
+            }
+            public static void main(String[] args) throws Exception {
+                System.out.println(a(Map.of(1L, " x ")));
+            }
+        }"#,
+    );
+}
+
+#[test]
+fn void_block_lambda_selects_the_effect_callback() {
+    compare_program(
+        "void-block-lambda-selects-the-effect-cal",
+        r#"package demo;
+        import java.util.*;
+        class Main {
+            interface Callback<T, E extends Exception> { T run() throws E; }
+            interface Effect<E extends Exception> { void run() throws E; }
+            interface Repo<T> { T findOne(Long id); T findByKey(String key); }
+            record Msg(Long id, String key) {}
+            static <T, E extends Exception> T with(String user, Callback<T, E> c) throws E { return c.run(); }
+            static <E extends Exception> void with(String user, Effect<E> c) throws E { c.run(); }
+            static void a(Msg msg, Repo<String> repo, List<String> out) {
+                with("sys", () -> {
+                    String f = msg.id() != null ? repo.findOne(msg.id()) : msg.key() != null ? repo.findByKey(msg.key()) : null;
+                    if (f == null) {
+                        return;
+                    }
+                    out.add(f);
+                });
+            }
+            public static void main(String[] args) throws Exception {
+                List<String> out = new ArrayList<>();
+                a(new Msg(1L, null), new Repo<>() {
+                    public String findOne(Long id) { return "one" + id; }
+                    public String findByKey(String key) { return key; }
+                }, out);
+                System.out.println(out);
+            }
+        }"#,
+    );
+}
+
+#[test]
+fn nested_generic_callbacks_returning_through_a_block_lambda() {
+    compare_program(
+        "nested-generic-callbacks-returning-throu",
+        r#"package demo;
+        import java.util.*;
+        class Main {
+            interface Callback<T, E extends Exception> { T run() throws E; }
+            interface TxCallback<T> { T in(Object status); }
+            record Inv(String due, boolean paid) {}
+            static <T, E extends Exception> T with(Callback<T, E> c) throws E { return c.run(); }
+            static <T> T execute(TxCallback<T> c) { return c.in(null); }
+            static String item(String due, boolean done) { return due + done; }
+            static List<String> a(List<Inv> invs) {
+                return execute(status ->
+                    with(() -> {
+                        if (invs == null) {
+                            return Collections.emptyList();
+                        }
+                        return invs.stream().map(i -> item(i.due(), i.paid() || i.paid())).toList();
+                    })
+                );
+            }
+            public static void main(String[] args) throws Exception {
+                System.out.println(a(List.of(new Inv("d", true))) + " " + a(null));
+            }
+        }"#,
+    );
+}
+
+#[test]
+fn bounded_type_parameter_result_selects_the_overload() {
+    compare_program(
+        "bounded-type-parameter-result-selects-th",
+        r#"package demo;
+        class Main {
+            static class Node {}
+            static class Location {}
+            static String get(Location location) { return "l"; }
+            static String get(Node node) { return "n"; }
+            static <T extends Node> T tree(Object value) { return null; }
+            static String a(Object v) {
+                return get(tree(v));
+            }
+            public static void main(String[] args) throws Exception {
+                System.out.println(a("v"));
+            }
+        }"#,
+    );
+}
+
+#[test]
+fn nested_collector_lambdas_wait_for_the_enclosing_call() {
+    compare_program(
+        "inference-nested-collector-lambdas",
+        r#"package demo;
+        import static java.util.stream.Collectors.*;
+        import java.util.*;
+        import java.util.function.Function;
+        import java.util.stream.Stream;
+        class Main {
+            static class Base { Long getId() { return 1L; } }
+            static class Konto extends Base { List<String> files() { return List.of("f"); } }
+            static Map<Long, List<String>> inherited(List<Konto> l) {
+                return l.stream()
+                    .collect(groupingBy(Base::getId, flatMapping(b -> b.files().stream(), toList())))
+                    .entrySet().stream()
+                    .collect(toMap(Map.Entry::getKey, Map.Entry::getValue));
+            }
+            static Map<String, Integer> identityKey(List<String> l) {
+                var perKey = l.stream().collect(toMap(v -> v, v -> 1));
+                return perKey;
+            }
+            static Map<Integer, Long> asArgument(Map<Integer, Long> m) {
+                return Optional.of(m.entrySet().stream().collect(toMap(Map.Entry::getKey, Map.Entry::getValue))).get();
+            }
+            static String byValue(Map<Integer, String> m) {
+                return m.entrySet().stream().collect(groupingBy(Map.Entry::getValue)).keySet().iterator().next().trim();
+            }
+            static String identityFunction(List<String> l) {
+                return l.stream().collect(toMap(Function.identity(), x -> 1)).keySet().iterator().next().trim();
+            }
+            static Map<String, Long> counted(List<String> l) {
+                return l.stream().collect(groupingBy(s -> s, counting())).entrySet().stream()
+                    .filter(e -> e.getValue() > 1)
+                    .collect(toMap(Map.Entry::getKey, Map.Entry::getValue));
+            }
+            @SafeVarargs
+            static <T> Stream<T> concat(Stream<? extends T>... streams) {
+                return Stream.of(streams).flatMap(s -> s);
+            }
+            static List<String> sorted(Stream<String> words) {
+                return concat(words, Stream.empty()).sorted(Comparator.comparing(String::length)).toList();
+            }
+            public static void main(String[] args) {
+                System.out.println(inherited(List.of(new Konto())));
+                System.out.println(identityKey(List.of("a")));
+                System.out.println(asArgument(Map.of(1, 2L)));
+                System.out.println(byValue(Map.of(1, " v ")));
+                System.out.println(identityFunction(List.of(" k ")));
+                System.out.println(counted(List.of("a", "a", "b")));
+                System.out.println(sorted(Stream.of("bb", "a")));
+            }
+        }"#,
+    );
+}
+
+#[test]
+fn method_references_on_generic_and_super_types_in_collectors() {
+    compare_program(
+        "inference-collector-method-references",
+        r#"package demo;
+        import static java.util.stream.Collectors.*;
+        import java.util.*;
+        import java.util.stream.Stream;
+        class Main {
+            interface Callback<T, E extends Exception> { T call() throws E; }
+            interface Effect<E extends Exception> { void run() throws E; }
+            static <T, E extends Exception> T with(Callback<T, E> c) throws E { return c.call(); }
+            static <E extends Exception> void with(Effect<E> c) throws E { c.run(); }
+            static void send(Integer length, List<String> words) { System.out.println(length + " " + words); }
+            static void grouped(List<String> s) {
+                with(() -> {
+                    s.stream().collect(groupingBy(CharSequence::length)).forEach(Main::send);
+                });
+            }
+            static Map<String, String> copied(Stream<Map.Entry<String, String>> s) {
+                return new HashMap<>(s.collect(toMap(Map.Entry::getKey, Map.Entry::getValue)));
+            }
+            record Pair<L, R>(L key, R value) implements Map.Entry<L, R> {
+                public L getKey() { return key; }
+                public R getValue() { return value; }
+                public R setValue(R value) { throw new UnsupportedOperationException(); }
+            }
+            static String keyed(Stream<Pair<String, Integer>> s) {
+                return s.collect(groupingBy(Pair::getKey)).keySet().iterator().next().trim();
+            }
+            public static void main(String[] args) {
+                grouped(List.of("a", "b"));
+                System.out.println(copied(Stream.of(Map.entry("k", "v"))));
+                System.out.println(keyed(Stream.of(new Pair<>(" p ", 1))));
+            }
+        }"#,
+    );
+}
+
+#[test]
+fn generic_calls_in_variable_arity_position() {
+    compare_program(
+        "inference-varargs-generic-calls",
+        r#"package demo;
+        import java.util.*;
+        import java.util.stream.Stream;
+        class Main {
+            @SafeVarargs
+            static <T> Stream<T> concat(Stream<? extends T>... streams) {
+                return Stream.of(streams).flatMap(s -> s);
+            }
+            static List<String> whole(String[] values) {
+                return Arrays.asList(Objects.requireNonNull(values));
+            }
+            static List<String> conditional(Stream<String> words, boolean empty) {
+                return concat(words, empty ? Stream.empty() : Stream.of("ccc"))
+                    .sorted(Comparator.comparing(String::length))
+                    .toList();
+            }
+            public static void main(String[] args) {
+                System.out.println(whole(new String[] {"a", "b"}));
+                System.out.println(conditional(Stream.of("bb", "a"), false));
+            }
+        }"#,
+    );
+}
+
+#[test]
+fn lambda_parameter_type_selects_the_overload_in_its_body() {
+    let output = compare_program(
+        "inference-lambda-parameter-overload",
+        r#"package demo;
+        import static java.util.stream.Collectors.*;
+        import java.util.*;
+        import java.util.function.BinaryOperator;
+        class Main {
+            static String kind(Object o) { return "Object"; }
+            static String kind(String s) { return "String"; }
+            static class Base { long id() { return 0; } }
+            static class Sub extends Base { String k() { return "k"; } }
+            static Map<String, Sub> smallest(List<Sub> l) {
+                Map<String, Sub> m = l.stream()
+                    .collect(toMap(s -> s.k(), s -> s, BinaryOperator.minBy(Comparator.comparing(Base::id))));
+                return m;
+            }
+            static Map<String, List<Integer>> grouped(List<Map.Entry<String, Integer>> p) {
+                return p.stream().collect(groupingBy(Map.Entry::getKey, mapping(Map.Entry::getValue, toList())));
+            }
+            public static void main(String[] args) {
+                Map<String, String> map = new HashMap<>();
+                map.putAll(List.of("x").stream().collect(toMap(i -> i, i -> kind(i))));
+                System.out.println(map.get("x"));
+                System.out.println(smallest(List.of(new Sub())).keySet());
+                System.out.println(grouped(List.of(Map.entry("a", 1), Map.entry("a", 2))));
+            }
+        }"#,
+    );
+    assert!(output.starts_with(b"String\n"));
+}
+
+#[test]
+fn implicit_lambda_result_and_yielded_call_follow_javac_types() {
+    let output = compare_program(
+        "inference-lambda-result-yield",
+        r#"package demo;
+        import java.lang.reflect.Method;
+        import java.util.*;
+        import java.util.function.*;
+        class Main {
+            static class B {}
+            static class R extends B {}
+            static <T> T exec(Supplier<? extends T> s) { return s.get(); }
+            static <T> T read(Class<T> c) { return null; }
+            @SuppressWarnings("unchecked")
+            static <T extends CharSequence> T text(Object o) { return (T) o; }
+            static B made() { return exec(() -> read(R.class)); }
+            static <K, V> HashMap<K, V> mapOf(K k, V v) { return new HashMap<>(Map.of(k, v)); }
+            static Map<String, List<String>> mapped() {
+                return exec(() -> mapOf("a", new ArrayList<String>()));
+            }
+            static Object yielded(int k, Object o) {
+                return switch (k) {
+                    case 1 -> text(o);
+                    default -> null;
+                };
+            }
+            public static void main(String[] args) {
+                made();
+                mapped();
+                List<String> results = new ArrayList<>();
+                for (Method m : Main.class.getDeclaredMethods()) {
+                    if (m.getName().startsWith("lambda$")) {
+                        results.add(m.getReturnType().getSimpleName());
+                    }
+                }
+                Collections.sort(results);
+                try {
+                    yielded(1, 42);
+                    results.add("no cast");
+                } catch (ClassCastException e) {
+                    results.add("cast");
+                }
+                System.out.println(results);
+            }
+        }"#,
+    );
+    assert_eq!(output, b"[HashMap, R, cast]\n");
+}
+
+#[test]
+fn generic_arguments_and_inexact_method_references_keep_their_own_types() {
+    let output = compare_program(
+        "inference-argument-own-type",
+        r#"package demo;
+        import java.util.*;
+        import java.util.function.Function;
+        class Main {
+            static <T> T both(T a, List<T> b) { return a; }
+            static <T> T first(List<T> l) { return l.get(0); }
+            static <T> int size(Function<T, char[]> f, T t) { return f.apply(t).length; }
+            interface Index<T> { T find(int n); T find(String s); }
+            record Info(String s) {
+                Info(StringBuilder b) { this("b"); }
+                Info(Integer i) { this("i"); }
+            }
+            static <A, B> B evt(A v, Function<A, B> f) { return v == null ? null : f.apply(v); }
+            public static void main(String[] args) {
+                Map<String, List<String>> m = new HashMap<>(Map.of("k", List.of("x")));
+                List<List<String>> lists = List.of(List.of("y"));
+                Collection<String> c = both(m.get("k"), lists);
+                Collection<String> d = both(first(lists), lists);
+                Iterable<String> e = both(Objects.requireNonNull(m.get("k")), lists);
+                Index<StringBuilder> index = new Index<>() {
+                    public StringBuilder find(int n) { return null; }
+                    public StringBuilder find(String s) { return new StringBuilder(s); }
+                };
+                Info info = evt(evt("o", o -> evt(o.trim(), index::find)), Info::new);
+                System.out.println(c + " " + d + " " + e + " " + size(Character::toChars, 'a') + " " + info.s());
+            }
+        }"#,
+    );
+    assert_eq!(output, b"[x] [y] [x] 1 b\n");
+}

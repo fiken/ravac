@@ -984,6 +984,9 @@ struct Context<'a, 'p> {
     in_initializer_block: bool,
     before_super: bool,
     failed_value_site: Option<usize>,
+    /// The next call is cast to its own type rather than to its target, as javac
+    /// does for yielded values and arguments.
+    own_result: bool,
     resources: Vec<resources::Cleanup>,
     resource_uses: HashMap<String, std::rc::Rc<std::cell::Cell<bool>>>,
     loops: Vec<JumpTarget>,
@@ -1047,6 +1050,7 @@ impl<'a, 'p> Context<'a, 'p> {
             in_initializer_block: false,
             before_super: false,
             failed_value_site: None,
+            own_result: false,
             resources: vec![],
             resource_uses: HashMap::new(),
             loops: vec![],
@@ -1689,6 +1693,7 @@ impl<'a, 'p> Context<'a, 'p> {
         if self.probing_types
             && self.thrown.is_none()
             && self.observe.is_none()
+            && !self.own_result
             && matches!(expr, Expr::Call(..) | Expr::New(_, _, true, _))
         {
             let key = self.probe_key(std::ptr::from_ref(expr) as usize, ty);
@@ -2519,6 +2524,7 @@ impl<'a, 'p> Context<'a, 'p> {
         site: Option<CallSite>,
         context: CallContext,
     ) -> Result<Type> {
+        let own_result = std::mem::take(&mut self.own_result);
         if types.is_none()
             && let Some(Expr::Field(base, field, _)) = receiver
             && matches!(base.as_ref(), Expr::Name(n, _) if n == "System" && !self.bound_name(n)?)
@@ -2927,6 +2933,24 @@ impl<'a, 'p> Context<'a, 'p> {
             );
         }
         if result.descriptor() != method.ret.descriptor() {
+            // Like javac, a generic result is cast to what its context expects
+            // rather than to the type inferred for it.
+            if let CallContext::Target(target) = context
+                && !own_result
+                && target.reference()
+                && result.reference()
+                && !matches!(
+                    target,
+                    Type::Variable(..) | Type::Capture(_) | Type::Intersection(_)
+                )
+                && target.erased().descriptor() != result.erased().descriptor()
+                && assignable(self.classes, &result, target)?
+            {
+                if !assignable(self.classes, &method.ret.erased(), &target.erased())? {
+                    self.checkcast(&target.erased())?;
+                }
+                return Ok(target.clone());
+            }
             self.checkcast(&result)?;
         }
         Ok(result)

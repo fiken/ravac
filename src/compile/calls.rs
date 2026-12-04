@@ -290,6 +290,35 @@ impl<'a> Candidate<'a> {
             .is_some_and(|s| s.starts_with('<'))
     }
 
+    /// Whether the type of parameter `index` mentions the method's own type
+    /// parameters, so that only the invocation's inference determines it.
+    fn inferred_parameter(&self, index: usize) -> bool {
+        let Some(signature) = self
+            .binary_signature
+            .as_deref()
+            .filter(|s| s.starts_with('<'))
+        else {
+            return false;
+        };
+        let Some((formals, _)) = crate::signature::formals(signature) else {
+            return false;
+        };
+        let Some((_, params)) = crate::signature::warning_parameters(signature) else {
+            return false;
+        };
+        let Some(declared) = params.get(index).or(params.last()) else {
+            return false;
+        };
+        let found = std::cell::Cell::new(false);
+        crate::syntax::map_variables(declared, &|name, _| {
+            if formals.iter().any(|(formal, _)| *formal == name) {
+                found.set(true);
+            }
+            None
+        });
+        found.get()
+    }
+
     fn fixed_object_result(&self) -> Option<&Type> {
         if !matches!(self.result, Type::Object(_)) || self.generic() {
             return None;
@@ -1007,11 +1036,14 @@ impl<'a> Context<'a, '_> {
             ) {
                 for method in methods.iter_mut() {
                     let param_index = index.min(method.params.len().saturating_sub(1));
+                    let declared = method
+                        .params
+                        .get(param_index)
+                        .is_some_and(|param| *param == method.method.params[param_index].1);
+                    // A parameter guessed from the target alone yields only to the solver.
+                    let guessed = !declared && method.inference_target.is_some();
                     if !method.fixed_parameters
-                        && method
-                            .params
-                            .get(param_index)
-                            .is_some_and(|param| *param == method.method.params[param_index].1)
+                        && (declared || guessed)
                         && let Some(target) = infer::argument_target(
                             self,
                             method,
@@ -1032,6 +1064,9 @@ impl<'a> Context<'a, '_> {
                             }
                         })
                         .or_else(|| {
+                            if guessed {
+                                return None;
+                            }
                             generics::argument_context(
                                 self,
                                 method,
@@ -1323,7 +1358,13 @@ impl<'a> Context<'a, '_> {
                     }
                 };
                 if let Some(target) = expected.as_ref() {
-                    self.conditional_arm(arg, ConditionalContext::Argument(target))?
+                    // javac casts an argument to the parameter type instantiated by
+                    // the enclosing inference, which is not known yet.
+                    self.own_result = matches!(arg, Expr::Call(..))
+                        && methods.iter().any(|m| m.inferred_parameter(index));
+                    let typed = self.conditional_arm(arg, ConditionalContext::Argument(target));
+                    self.own_result = false;
+                    typed?
                 } else {
                     self.invocation_expr(arg, CallContext::Infer)?
                 }

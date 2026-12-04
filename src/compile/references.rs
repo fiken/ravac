@@ -944,6 +944,39 @@ impl<'a> Context<'a, '_> {
         found
     }
 
+    /// Whether `base::name` is an exact method reference (JLS 15.13.1): its type
+    /// has exactly one such member, neither variable arity nor generic.
+    pub(super) fn exact_reference(&self, base: &Expr, name: &str) -> bool {
+        let Ok((ty, _, None)) = self
+            .type_probe(&mut Pool::default())
+            .reference_receiver(base, None)
+        else {
+            return false;
+        };
+        if matches!(ty, Type::Array(_)) {
+            return false;
+        }
+        let Ok(owner) = self.reference_class(&ty) else {
+            return false;
+        };
+        if name == "<init>"
+            && !matches!(ty, Type::Parameterized(..))
+            && owner
+                .signature
+                .as_deref()
+                .is_some_and(|s| s.starts_with('<'))
+        {
+            return false;
+        }
+        match self.lookup_candidates(owner, Some(&ty), name, None) {
+            Ok(methods) => match methods.as_slice() {
+                [only] => only.flags & VARARGS == 0 && !only.generic(),
+                _ => false,
+            },
+            Err(_) => false,
+        }
+    }
+
     pub(super) fn infer_callback(
         &self,
         method: &mut calls::Candidate<'a>,

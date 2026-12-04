@@ -227,6 +227,9 @@ impl<'a> Context<'a, '_> {
             {
                 return Err("anonymous superclass needs concrete type arguments".into());
             }
+            if args.iter().any(contains_intersection) {
+                return Err("anonymous superclass type arguments are not denotable".into());
+            }
             if anon.generic_parent.get_or_init(|| inferred.clone()) != &inferred {
                 return Err("inconsistent target types for anonymous class".into());
             }
@@ -559,5 +562,15 @@ impl<'a> Context<'a, '_> {
             scope = self.classes.get(outer)?;
         }
         Ok(None)
+    }
+}
+
+fn contains_intersection(ty: &Type) -> bool {
+    match ty {
+        Type::Intersection(_) => true,
+        Type::Array(t) | Type::Super(t) | Type::Extends(t) => contains_intersection(t),
+        Type::Member(owner, t) => contains_intersection(owner) || contains_intersection(t),
+        Type::Parameterized(_, ts) => ts.iter().any(contains_intersection),
+        _ => false,
     }
 }
