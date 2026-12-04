@@ -63,7 +63,11 @@ Adapteren sender jtregs kildefiler, søkestier og kompilatorflagg til ravac. Den
 
 Resultatmappen inneholder `report/html/report.html`, `report/text/summary.txt`, en `.jtr` per test i `work/`, adapterens kallogg `calls.jsonl` og `summary.json`. Feltet `with_ravac_call` teller tester med minst ett registrert ravac-kall per utfall. Jtreg returnerer en feilkode når testsuiten har avvik. Bruk `--run-ignored` for å kjøre tester merket `@ignore`.
 
-Med ravac `c7e0074` bestod 2 774 av 3 756 tester fra OpenJDK 21 GA. 844 fikk `Failed` og 138 fikk `Error`. Alle de 2 763 som bestod forrige gang, bestod igjen. Av 3 732 tester med et registrert ravac-kall bestod 2 759. De ni testene merket `@ignore` inngår i `Error`. Kjørt separat bestod én. [Maskinlesbart resultat](openjdk-21-javac.json)
+Med ravac `d89e8e9` bestod 2 778 av 3 756 tester fra OpenJDK 21 GA. 840 fikk `Failed` og 138 fikk `Error`. Alle de 2 774 som bestod forrige gang, bestod igjen. Av 3 732 tester med et registrert ravac-kall bestod 2 763. De ni testene merket `@ignore` inngår i `Error`. Kjørt separat bestod én. [Maskinlesbart resultat](openjdk-21-javac.json)
+
+De fire nye beståtte testene var `capture/T6594284`, `generics/typevars/6968793/T6968793`, `patterns/Reifiable` og `patterns/ReifiableOld`. Ravac kontrollerer nå øvre og nedre grenser for wildcard-argumenter og peker på det ugyldige argumentet. I 154 sammenligninger med javac 21 samsvarte avslutningskode og rådiagnostikk. I `generics/typevars/5060485/Compatibility` binder ravac fremdeles `Y` til den ytre typeparameteren der javac velger den nestede klassen `Test.Y`.
+
+Med ravac `c7e0074` bestod 2 774 av 3 756 tester fra OpenJDK 21 GA. 844 fikk `Failed` og 138 fikk `Error`. Alle de 2 763 som bestod forrige gang, bestod igjen. Av 3 732 tester med et registrert ravac-kall bestod 2 759. De ni testene merket `@ignore` inngår i `Error`. Kjørt separat bestod én.
 
 11 flere tester bestod, blant dem `T8312163`, `patterns/Domination` og `patterns/NestedDeconstructionPattern`. Ravac sjekker om en tidligere gren dekker et senere record-mønster, og om grenene til sammen dekker alle kombinasjoner av komponenttypene. I 56 sammenligninger med javac 21 samsvarte avslutningskode og rådiagnostikk. `patterns/Reifiable` feiler fortsatt når et typeargument bryter en generisk grense.
 
