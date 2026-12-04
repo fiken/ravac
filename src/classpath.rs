@@ -391,6 +391,9 @@ pub struct Libraries {
     pub target_level: u8,
     pub preview: bool,
     pub concat_mode: crate::compile::ConcatMode,
+    /// Null-check the enclosing instance in inner class constructors, as
+    /// javac does from target 25 unless `-XDnullCheckOuterThis=false`.
+    pub null_check_outer_this: bool,
     modules: OnceCell<SystemModules>,
     system_count: usize,
     missing: RefCell<HashSet<String>>,
@@ -455,6 +458,7 @@ impl Libraries {
         let sources = SourcePath::new(&mut entries, source_roots, prefer_source);
         Ok(Self {
             stop: Default::default(),
+            null_check_outer_this: false,
             policy: None,
             system_count,
             modules,

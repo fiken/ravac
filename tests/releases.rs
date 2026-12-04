@@ -1,0 +1,230 @@
+//! Tests for `--release 22` to `--release 25` and for reading the JDK from `lib/modules`.
+// The helpers move to tests/common/mod.rs once that module is on main.
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+    process::{Command, Output},
+};
+
+struct Workspace(PathBuf);
+
+impl Workspace {
+    fn new(name: &str) -> Self {
+        let root = env::temp_dir().join(format!("ravac-{name}-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        Self(root)
+    }
+}
+
+impl Drop for Workspace {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn jdk(tool: &str) -> Command {
+    let executable = env::var_os("JAVA_HOME")
+        .map(|home| PathBuf::from(home).join("bin").join(tool))
+        .unwrap_or_else(|| tool.into());
+    Command::new(executable)
+}
+
+fn success(command: &mut Command) -> Output {
+    let output = command
+        .output()
+        .unwrap_or_else(|err| panic!("{command:?}: {err}"));
+    assert!(
+        output.status.success(),
+        "{command:?}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    output
+}
+
+fn execute(classpath: &Path) -> Output {
+    success(
+        jdk("java")
+            .arg("-Xverify:all")
+            .arg("-cp")
+            .arg(classpath)
+            .arg("demo.Main"),
+    )
+}
+
+#[test]
+fn releases_22_to_25_match_javac_class_versions_and_outer_null_checks() {
+    let w = Workspace::new("releases-22-25");
+    if !success(jdk("javac").arg("-version"))
+        .stdout
+        .starts_with(b"javac 25")
+    {
+        return;
+    }
+    let file = w.0.join("Main.java");
+    fs::write(
+        &file,
+        "package demo;
+import java.lang.reflect.InvocationTargetException;
+public class Main {
+    int value = 5;
+    class Inner { int get() { return value; } }
+    class Unused { }
+    void local(int captured) throws Exception {
+        class Local { int get() { return value + captured; } }
+        System.out.println(new Local().get());
+        check(Local.class.getDeclaredConstructors()[0], null, captured);
+        Runnable anonymous = new Runnable() { public void run() { System.out.println(value); } };
+        anonymous.run();
+        check(anonymous.getClass().getDeclaredConstructors()[0], new Object[] { null });
+    }
+    static void check(java.lang.reflect.Constructor<?> constructor, Object... arguments) throws Exception {
+        constructor.setAccessible(true);
+        try {
+            constructor.newInstance(arguments);
+            System.out.println(\"created\");
+        } catch (InvocationTargetException e) {
+            System.out.println(e.getCause().getClass().getName());
+        }
+    }
+    public static void main(String[] args) throws Exception {
+        Main main = new Main();
+        System.out.println(main.new Inner().get());
+        check(Inner.class.getDeclaredConstructor(Main.class), new Object[] { null });
+        main.local(2);
+        java.util.List<String> names = java.util.List.of(\"a\", \"b\");
+        System.out.println(names.getFirst() + names.reversed());
+    }
+}",
+    )
+    .unwrap();
+    let home = env::var_os("JAVA_HOME");
+    for (release, checked) in [("22", false), ("23", false), ("24", false), ("25", true)] {
+        let mut outputs = vec![];
+        for tool in ["javac", "ravac"] {
+            let out = w.0.join(format!("{tool}-{release}"));
+            let mut command = if tool == "javac" {
+                jdk("javac")
+            } else {
+                Command::new(env!("CARGO_BIN_EXE_ravac"))
+            };
+            success(command.args(["--release", release, "-d"]).arg(&out).arg(&file));
+            let class = fs::read(out.join("demo/Main$Inner.class")).unwrap();
+            assert_eq!(
+                u16::from_be_bytes([class[6], class[7]]),
+                release.parse::<u16>().unwrap() + 44
+            );
+            outputs.push(execute(&out).stdout);
+        }
+        assert_eq!(outputs[0], outputs[1], "--release {release}");
+        let text = String::from_utf8(outputs.remove(0)).unwrap();
+        assert_eq!(
+            text.contains("java.lang.NullPointerException"),
+            checked,
+            "--release {release}: {text}"
+        );
+    }
+    for tool in ["javac", "ravac"] {
+        let out = w.0.join(format!("{tool}-unchecked"));
+        let mut command = if tool == "javac" {
+            jdk("javac")
+        } else {
+            Command::new(env!("CARGO_BIN_EXE_ravac"))
+        };
+        success(
+            command
+                .args(["--release", "25", "-XDnullCheckOuterThis=false", "-d"])
+                .arg(&out)
+                .arg(&file),
+        );
+        let text = String::from_utf8(execute(&out).stdout).unwrap();
+        assert!(!text.contains("java.lang.NullPointerException"), "{tool}: {text}");
+    }
+    // Without version options, the JDK in JAVA_HOME decides the class file version.
+    if home.is_some() {
+        let out = w.0.join("default");
+        success(
+            Command::new(env!("CARGO_BIN_EXE_ravac"))
+                .arg("-d")
+                .arg(&out)
+                .arg(&file),
+        );
+        assert_eq!(fs::read(out.join("demo/Main.class")).unwrap()[7], 69);
+    }
+    let rejected = Command::new(env!("CARGO_BIN_EXE_ravac"))
+        .args(["--release", "26", "-d"])
+        .arg(w.0.join("rejected"))
+        .arg(&file)
+        .output()
+        .unwrap();
+    assert_eq!(rejected.status.code(), Some(2));
+    assert_eq!(
+        String::from_utf8_lossy(&rejected.stderr),
+        "error: release version 26 not supported\n"
+    );
+}
+
+#[test]
+fn system_classes_are_read_from_the_runtime_image_without_jmods() {
+    let w = Workspace::new("runtime-image");
+    let Some(home) = env::var_os("JAVA_HOME").map(PathBuf::from) else {
+        return;
+    };
+    if !home.join("lib/modules").is_file() {
+        return;
+    }
+    // A JDK linked without JMOD files (JEP 493) only has lib/modules.
+    let image = w.0.join("jdk");
+    fs::create_dir_all(image.join("lib")).unwrap();
+    fs::copy(home.join("release"), image.join("release")).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(home.join("lib/modules"), image.join("lib/modules")).unwrap();
+    #[cfg(not(unix))]
+    fs::copy(home.join("lib/modules"), image.join("lib/modules")).unwrap();
+    let file = w.0.join("Main.java");
+    fs::write(
+        &file,
+        "package demo;
+import java.net.http.HttpClient;
+import java.sql.Types;
+public class Main {
+    public static void main(String[] args) {
+        System.out.println(HttpClient.Version.HTTP_2 + \" \" + Types.VARCHAR + \" \" + java.util.List.of(1, 2));
+    }
+}",
+    )
+    .unwrap();
+    let out = w.0.join("out");
+    success(
+        Command::new(env!("CARGO_BIN_EXE_ravac"))
+            .env("JAVA_HOME", &image)
+            .arg("-d")
+            .arg(&out)
+            .arg(&file),
+    );
+    assert_eq!(execute(&out).stdout, b"HTTP_2 12 [1, 2]\n");
+    fs::write(
+        w.0.join("Internal.java"),
+        "class Internal { Object o = jdk.internal.misc.Unsafe.getUnsafe(); }",
+    )
+    .unwrap();
+    let hidden = Command::new(env!("CARGO_BIN_EXE_ravac"))
+        .env("JAVA_HOME", &image)
+        .arg("-d")
+        .arg(&out)
+        .arg(w.0.join("Internal.java"))
+        .output()
+        .unwrap();
+    assert!(!hidden.status.success());
+    assert!(
+        String::from_utf8_lossy(&hidden.stderr).contains("jdk.internal.misc"),
+        "{}",
+        String::from_utf8_lossy(&hidden.stderr)
+    );
+    success(
+        Command::new(env!("CARGO_BIN_EXE_ravac"))
+            .env("JAVA_HOME", &image)
+            .args(["--add-exports", "java.base/jdk.internal.misc=ALL-UNNAMED", "-d"])
+            .arg(&out)
+            .arg(w.0.join("Internal.java")),
+    );
+}

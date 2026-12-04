@@ -1383,10 +1383,10 @@ impl<'a, 'p> Context<'a, 'p> {
         self.code.max_locals = self.code.max_locals.max(slot + ty.width() as usize);
         Ok(slot)
     }
-    /// From target 25, javac null-checks the enclosing instance passed to an
-    /// inner class constructor (JDK-8164714) before storing it.
+    /// javac null-checks the enclosing instance passed to an inner class
+    /// constructor (JDK-8164714) before storing it.
     fn null_check_outer_instance(&mut self) {
-        if self.classes.target_level >= 25 {
+        if self.classes.null_check_outer_this {
             self.code.op(0x59, 1);
             let check = self.pool.method(
                 "java/util/Objects",

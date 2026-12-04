@@ -95,6 +95,7 @@ fn run() -> Result<ExitCode> {
     let mut stop = phases::StopPolicy::default();
     let mut policy = None;
     let mut explicit_system = false;
+    let mut null_check_outer_this = true;
     let mut platform = env::var_os("JAVA_HOME").map(PathBuf::from);
     while let Some(arg) = args.next() {
         let start = arguments.len() - args.len() - 1;
@@ -143,6 +144,11 @@ fn run() -> Result<ExitCode> {
             lint.quiet = true;
         } else if arg == "-Werror" {
             lint.werror = true;
+        } else if let Some(value) = arg
+            .to_str()
+            .and_then(|s| s.strip_prefix("-XDnullCheckOuterThis="))
+        {
+            null_check_outer_this = value != "false";
         } else if arg == "-XDrawDiagnostics" {
             draw_diagnostics = true;
         } else if arg == "-sourcepath" || arg == "--source-path" {
@@ -333,6 +339,7 @@ fn run() -> Result<ExitCode> {
         (emit_parameters, debug, concat_mode),
     )?;
     libraries.stop = stop;
+    libraries.null_check_outer_this = null_check_outer_this && versions.target >= 25;
     libraries.policy = policy;
     let mut option_warnings = lint.warning_count;
     if !lint.quiet {
