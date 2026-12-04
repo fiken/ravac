@@ -3,6 +3,50 @@ mod common;
 use common::*;
 
 #[test]
+fn pattern_boolean_values_join_on_the_stack() {
+    let work = Workspace::new("pattern-boolean-stack");
+    let source = r#"package demo;
+        class Main {
+            static boolean empty(Object o) { return o instanceof String s && s.isEmpty(); }
+            static boolean value(Object o, long n) {
+                try { return (!(o instanceof String s) || s.length() == n) == empty(o); }
+                finally { System.out.print('.'); }
+            }
+            public static void main(String[] args) {
+                for (Object o : new Object[]{null, "", "x"}) System.out.println(value(o, 0));
+            }
+        }"#;
+    std::fs::write(work.0.join("Main.java"), source).unwrap();
+    let run = |mut compiler: std::process::Command, out| {
+        success(compiler.current_dir(&work.0).args([
+            "--release",
+            "21",
+            "-g",
+            "-d",
+            out,
+            "Main.java",
+        ]));
+        let classes = work.0.join(out);
+        let assembly = javap(&classes, "demo.Main");
+        let (_, empty) = assembly
+            .split_once("static boolean empty(java.lang.Object);")
+            .unwrap();
+        let (_, code) = empty.split_once("Code:").unwrap();
+        let (instructions, attributes) = code.split_once("ireturn").unwrap();
+        let binding = attributes
+            .lines()
+            .find(|line| line.ends_with(" s Ljava/lang/String;"))
+            .unwrap();
+        (
+            execute(&classes).stdout,
+            instructions.to_owned(),
+            binding.to_owned(),
+        )
+    };
+    assert_eq!(run(ravac(), "ours"), run(jdk("javac"), "reference"));
+}
+
+#[test]
 fn bindings_after_loops_and_in_conditions_match_javac() {
     let src = r#"package demo;
         class Main {

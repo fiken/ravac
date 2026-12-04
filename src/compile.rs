@@ -4770,13 +4770,22 @@ impl<'a, 'p> Context<'a, 'p> {
                 Ok(Type::Boolean)
             }
             Expr::Compare(..) | Expr::And(..) | Expr::Or(..) | Expr::Matches(..) => {
-                self.conditional_value(
-                    expr,
-                    &Expr::Boolean(true),
-                    &Expr::Boolean(false),
-                    None,
-                    ConditionalContext::Assignment(&Type::Boolean),
+                if !self.code.empty_stack() {
+                    return Err("conditional expression requires an empty operand stack".into());
+                }
+                let scope = self.locals.len();
+                let taken = expr.any_binding(false, &|_| true);
+                let branch = self.condition_jumps(expr, taken)?;
+                self.finals.merge(branch.taken);
+                self.code.push_condition(
+                    branch.jumps,
+                    taken,
+                    self.locals[..scope]
+                        .iter()
+                        .map(|(_, ty)| ty.clone())
+                        .collect(),
                 )?;
+                self.locals.truncate(scope);
                 Ok(Type::Boolean)
             }
             Expr::Unary(op, value, site) => self.unary_value(*op, value, *site),
