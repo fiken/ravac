@@ -117,6 +117,7 @@ enum Key {
 
 #[derive(Default)]
 struct Arm {
+    switch_edges: Vec<crate::classfile::SwitchEdge>,
     jumps: Vec<usize>,
     bindings: Vec<CaseBinding>,
 }
@@ -353,6 +354,116 @@ impl Context<'_, '_> {
         })
     }
 
+    fn enum_map_field(&mut self, owner: &str) -> Result<u16> {
+        let host = self.classes.nest_host(self.class)?;
+        let mut maps = self.classes.enum_maps.borrow_mut();
+        let map = maps
+            .entry(host.name.clone())
+            .or_insert_with(|| crate::classfile::enum_map::EnumMap::new(host, self.classes));
+        let field = map.field(owner).to_owned();
+        self.pool.enum_map = Some(map.name.clone());
+        Ok(self.pool.field(&map.name, &field, "[I"))
+    }
+
+    fn prepare_enum_map(&mut self, switch: &Switch) -> Result<Option<usize>> {
+        if !self.pool.emitting
+            || !switch.groups.iter().flat_map(|g| &g.labels).all(|label| {
+                matches!(
+                    label,
+                    CaseLabel::Default(_)
+                        | CaseLabel::Value {
+                            expr: Expr::Name(..) | Expr::Field(..),
+                            ..
+                        }
+                )
+            })
+        {
+            return Ok(None);
+        }
+        // Last tabellen før selektoren: initialisering av enumklassene kan ha sideeffekter.
+        let Ok(Type::Object(owner)) = self.type_probe(&mut Pool::default()).expr(&switch.selector)
+        else {
+            return Ok(None);
+        };
+        let Some(class) = self.classes.find(&owner)? else {
+            return Ok(None);
+        };
+        if !class.is_enum_declaration()
+            || self.classes.nest_host(class)?.name == self.classes.nest_host(self.class)?.name
+        {
+            return Ok(None);
+        }
+        let field = self.enum_map_field(&owner)?;
+        let ty = Type::Array(Box::new(Type::Int));
+        let slot = self.declare(&format!("<enum-map:{}>", self.locals.len()), &ty)?;
+        self.code
+            .load_enum_map(field, &owner, crate::classfile::enum_map::Site::new(switch));
+        self.code.store(slot, &ty)?;
+        Ok(Some(slot))
+    }
+
+    fn ordinary_enum_cases(
+        &mut self,
+        labels: &[(usize, String)],
+        owner: &str,
+        slot: usize,
+        ty: &Type,
+        groups: &mut [Arm],
+        switch: &Switch,
+        map_slot: Option<usize>,
+    ) -> Result<()> {
+        let host = self.classes.nest_host(self.class)?;
+        let class = self.classes.get(owner)?;
+        let direct = self.classes.nest_host(class)?.name == host.name || !self.pool.emitting;
+        let mut keys = if direct {
+            let ordinals: HashMap<_, _> = class
+                .fields
+                .iter()
+                .filter(|f| f.flags & ENUM != 0)
+                .enumerate()
+                .map(|(i, f)| (f.name.as_str(), i as i32))
+                .collect();
+            labels
+                .iter()
+                .map(|(group, name)| (ordinals[name.as_str()], *group))
+                .collect()
+        } else {
+            if let Some(map_slot) = map_slot {
+                self.code
+                    .load(map_slot, &Type::Array(Box::new(Type::Int)))?;
+            } else {
+                let field = self.enum_map_field(owner)?;
+                self.code.load_enum_map(
+                    field,
+                    owner,
+                    crate::classfile::enum_map::Site::new(switch),
+                );
+            }
+            self.classes
+                .enum_maps
+                .borrow_mut()
+                .get_mut(&host.name)
+                .unwrap()
+                .keys(owner, labels)
+        };
+        self.code.load(slot, ty)?;
+        self.code
+            .indexed(0xb6, self.pool.method(owner, "ordinal", "()I"), 0);
+        if !direct {
+            self.code.op(0x2e, -1);
+        }
+        if keys.is_empty() {
+            self.code.op(0x57, -1);
+            return Ok(());
+        }
+        for (group, edge) in self.code.integer_switch(&mut keys) {
+            groups[group].switch_edges.push(edge);
+        }
+        self.code
+            .mark(self.locals.iter().map(|(_, t)| t.clone()).collect());
+        Ok(())
+    }
+
     fn emit_enum_cases(
         &mut self,
         cases: &mut Vec<(usize, u16)>,
@@ -433,7 +544,7 @@ impl Context<'_, '_> {
             .iter()
             .map(|_| Arm {
                 jumps: vec![self.code.jump(0xa7, 0)],
-                bindings: vec![],
+                ..Arm::default()
             })
             .collect();
         let default = switch
@@ -457,6 +568,7 @@ impl Context<'_, '_> {
         slot: usize,
         ty: &Type,
         unresolved: bool,
+        map_slot: Option<usize>,
     ) -> Result<Dispatch> {
         let mut seen = HashSet::new();
         let mut enum_counts = HashMap::new();
@@ -499,10 +611,11 @@ impl Context<'_, '_> {
             || matches!(ty, Type::Int | Type::Char | Type::Byte | Type::Short);
         let enhanced = handles_null || patterns || !legacy_selector;
         let mut enum_cases = vec![];
+        let mut ordinary = vec![];
         let mut null_jump = None;
         if ty.reference() && handles_null {
             null_jump = Some(self.case_jump(&Key::Null, slot, ty)?);
-        } else if ty.reference() && primitive.is_none() {
+        } else if ty.reference() && primitive.is_none() && (enum_selector.is_none() || enhanced) {
             self.code.load(slot, ty)?;
             let require = self.pool.method(
                 "java/util/Objects",
@@ -736,11 +849,15 @@ impl Context<'_, '_> {
                 if let Key::Enum(owner, _) = &key {
                     *enum_counts.entry(owner.clone()).or_insert(0usize) += 1;
                 }
-                if enhanced && let Key::Enum(owner, name) = &key {
-                    enum_cases.push((
-                        index,
-                        self.pool.enum_label(owner, name, enum_selector.is_some())?,
-                    ));
+                if let Key::Enum(owner, name) = &key {
+                    if enhanced {
+                        enum_cases.push((
+                            index,
+                            self.pool.enum_label(owner, name, enum_selector.is_some())?,
+                        ));
+                    } else {
+                        ordinary.push((index, name.clone()));
+                    }
                 } else {
                     self.emit_enum_cases(&mut enum_cases, &mut groups, slot, ty, enum_selector)?;
                     let jump = if key == Key::Null {
@@ -776,6 +893,9 @@ impl Context<'_, '_> {
             }
         }
         self.emit_enum_cases(&mut enum_cases, &mut groups, slot, ty, enum_selector)?;
+        if !enhanced && let Some(owner) = enum_selector {
+            self.ordinary_enum_cases(&ordinary, owner, slot, ty, &mut groups, switch, map_slot)?;
+        }
         for (owner, labels) in enum_counts {
             let class = self.classes.get(&owner)?;
             if labels == class.fields.iter().filter(|f| f.flags & ENUM != 0).count() {
@@ -1002,6 +1122,10 @@ impl Context<'_, '_> {
         let fallthrough = (falls && !shared.is_empty()).then(|| self.code.jump(0xa7, 0));
         self.locals
             .extend(arm.bindings.iter().map(|b| (b.name.clone(), b.ty.clone())));
+        if !arm.switch_edges.is_empty() {
+            let locals = self.locals.iter().map(|(_, t)| t.clone()).collect();
+            self.code.land_switch(&arm.switch_edges, locals);
+        }
         self.land_all(arm.jumps)?;
         self.truncate_locals(base);
         if !shared.is_empty() {
@@ -1064,6 +1188,19 @@ impl Context<'_, '_> {
         &mut self,
         switch: &Switch,
         context: Option<YieldContext>,
+    ) -> Result<SwitchOutcome> {
+        let scope = self.locals.len();
+        let map_slot = self.prepare_enum_map(switch)?;
+        let result = self.switch_body_with_map(switch, context, map_slot);
+        self.truncate_locals(scope);
+        result
+    }
+
+    fn switch_body_with_map(
+        &mut self,
+        switch: &Switch,
+        context: Option<YieldContext>,
+        map_slot: Option<usize>,
     ) -> Result<SwitchOutcome> {
         let expression = context.is_some();
         if !self.code.empty_stack() {
@@ -1129,6 +1266,7 @@ impl Context<'_, '_> {
                 slot,
                 &ty,
                 unresolved,
+                map_slot,
             )?
         };
         if !expression {

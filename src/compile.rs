@@ -836,9 +836,11 @@ pub fn compile(
     if oversized || pool.long_string_reported {
         return Ok(None);
     }
+    pool.retain_enum_maps(&mut methods, class, classes)?;
     // Over grensen allerede: meld feilen med posisjon nå, ikke ved utsatt skriving.
     if pool.exceeded_limit().is_none()
         && (classes.policy.is_some()
+            || !class.nested.is_empty() && class.enclosing.is_none()
             || (classes.target_level < 11
                 && (class.enclosing.is_some() || !class.nested.is_empty()))
             || classes.may_omit_outer_this(class)?)

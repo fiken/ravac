@@ -56,7 +56,8 @@ fn instructions(bytes: &[u8]) -> Option<Vec<Instruction>> {
             0xb9..=0xba | 0xc8 => 5,
             0xc4 if bytes.get(pc + 1) == Some(&0x84) => 6,
             0xc4 => 4,
-            0xa8..=0xab | 0xc9..=0xff => return None,
+            0xaa | 0xab => instruction_length(bytes, pc),
+            0xa8 | 0xa9 | 0xc9..=0xff => return None,
             _ => 1,
         };
         let end = pc + len;
@@ -76,14 +77,35 @@ fn instructions(bytes: &[u8]) -> Option<Vec<Instruction>> {
     Some(result)
 }
 
+fn switch_entries(bytes: &[u8], pc: usize, end: usize) -> impl Iterator<Item = usize> {
+    let base = pc + 1 + switch_padding(pc);
+    let (first, stride) = if bytes[pc] == 0xaa {
+        (base + 12, 4)
+    } else {
+        (base + 12, 8)
+    };
+    std::iter::once(base).chain((first..end).step_by(stride))
+}
+
 impl Instruction {
-    fn successors(self) -> impl Iterator<Item = usize> {
-        let falls = !matches!(self.op, 0xa7 | 0xac..=0xb1 | 0xbf | 0xc8);
-        self.target.into_iter().chain(falls.then_some(self.end))
+    fn successors(self, bytes: &[u8]) -> impl Iterator<Item = usize> + '_ {
+        let switch = matches!(self.op, 0xaa | 0xab);
+        let falls = !switch && !matches!(self.op, 0xa7 | 0xac..=0xb1 | 0xbf | 0xc8);
+        self.target
+            .into_iter()
+            .chain(falls.then_some(self.end))
+            .chain(
+                switch
+                    .then(|| switch_entries(bytes, self.pc, self.end))
+                    .into_iter()
+                    .flatten()
+                    .map(move |at| self.pc.wrapping_add_signed(word(bytes, at) as isize)),
+            )
     }
 }
 
 fn trace(
+    bytes: &[u8],
     roots: impl IntoIterator<Item = usize>,
     ops: &[Instruction],
     index: &[usize],
@@ -99,7 +121,7 @@ fn trace(
                 continue;
             }
             if !stop(pc) {
-                work.extend(ops[index[pc]].successors());
+                work.extend(ops[index[pc]].successors(bytes));
             }
         }
         for (h, seen) in handlers.iter().zip(&mut active) {
@@ -123,6 +145,7 @@ fn trace(
 impl BlankLocals {
     fn ranges(
         &self,
+        bytes: &[u8],
         ops: &[Instruction],
         index: &[usize],
         handlers: &[super::Handler],
@@ -147,7 +170,9 @@ impl BlankLocals {
                 .iter()
                 .map(|op| op.pc)
                 .filter(|&pc| reachable[pc] && (pc == 0 || !range.contains(&pc)));
-            let (unassigned, _) = trace(roots, ops, index, handlers, |pc| stores.contains(&pc));
+            let (unassigned, _) = trace(bytes, roots, ops, index, handlers, |pc| {
+                stores.contains(&pc)
+            });
             for op in &ops[index[start]..index[end]] {
                 let (from, to) = (offsets[op.pc], offsets[op.end]);
                 if from == to || unassigned[op.pc] {
@@ -222,7 +247,8 @@ impl Code {
                 return Ok(len <= MAX_CODE);
             }
         }
-        let (reachable, active_handlers) = trace([0], &ops, &index, &self.handlers, |_| false);
+        let (reachable, active_handlers) =
+            trace(&self.bytes, [0], &ops, &index, &self.handlers, |_| false);
         let mut live = reachable.clone();
 
         // Offsets from the end let us drop jumps over dead code in one reverse pass.
@@ -242,11 +268,28 @@ impl Code {
             }
             offsets[op.pc] = size;
         }
+        if ops.iter().any(|op| matches!(op.op, 0xaa | 0xab)) {
+            size = 0;
+            for op in &ops {
+                offsets[op.pc] = size;
+                if live[op.pc] {
+                    size += match op.op {
+                        0xaa | 0xab => {
+                            op.end - op.pc - switch_padding(op.pc) + switch_padding(size)
+                        }
+                        _ if op.target.is_some() && op.op != 0xc8 => 3,
+                        _ => op.end - op.pc,
+                    };
+                }
+            }
+            offsets[len] = size;
+        } else {
+            for offset in &mut offsets {
+                *offset = size - *offset;
+            }
+        }
         if size > MAX_CODE {
             return Ok(false);
-        }
-        for offset in &mut offsets {
-            *offset = size - *offset;
         }
         let mut bytes = Vec::with_capacity(size);
         for op in ops.iter().filter(|op| live[op.pc]) {
@@ -260,13 +303,20 @@ impl Code {
                         i16::try_from(delta).map_err(|_| "branch exceeds signed 16-bit offset")?;
                     bytes.extend(offset.to_be_bytes());
                 }
+            } else if matches!(op.op, 0xaa | 0xab) {
+                relocate_switch(&self.bytes, op.pc, op.end, &offsets, &mut bytes);
             } else {
                 bytes.extend(&self.bytes[op.pc..op.end]);
             }
         }
-        let ranges = self
-            .blanks
-            .ranges(&ops, &index, &self.handlers, &reachable, &offsets);
+        let ranges = self.blanks.ranges(
+            &self.bytes,
+            &ops,
+            &index,
+            &self.handlers,
+            &reachable,
+            &offsets,
+        );
         let mut handler_indices = vec![];
         let mut next_handler = 0u16;
         self.handlers.retain_mut(|h| {
@@ -282,7 +332,16 @@ impl Code {
         let targets: std::collections::HashSet<_> = ops
             .iter()
             .filter(|op| live[op.pc])
-            .filter_map(|op| op.target.map(|t| offsets[t]))
+            .flat_map(|op| {
+                op.target.into_iter().chain(
+                    matches!(op.op, 0xaa | 0xab)
+                        .then(|| switch_entries(&self.bytes, op.pc, op.end))
+                        .into_iter()
+                        .flatten()
+                        .map(|at| op.pc.wrapping_add_signed(word(&self.bytes, at) as isize)),
+                )
+            })
+            .map(|t| offsets[t])
             .chain(self.handlers.iter().map(|h| h.entry))
             .collect();
         let mut frames = std::collections::BTreeMap::new();
@@ -302,6 +361,11 @@ impl Code {
             self.outer_this_store = Some((offsets[start], offsets[end], stack));
         }
         self.debug.relocate(&offsets, &ranges);
+        self.enum_reads.retain_mut(|(pc, _, _)| {
+            let keep = live[*pc];
+            *pc = offsets[*pc];
+            keep
+        });
         for &(start, _, _) in &self.folded {
             live[start] = false;
         }
@@ -320,6 +384,83 @@ fn word(bytes: &[u8], at: usize) -> i32 {
 
 fn switch_padding(pc: usize) -> usize {
     (4 - (pc + 1) % 4) % 4
+}
+
+fn relocate_switch(bytes: &[u8], pc: usize, end: usize, offsets: &[usize], out: &mut Vec<u8>) {
+    let next = out.len();
+    out.push(bytes[pc]);
+    out.resize(out.len() + switch_padding(next), 0);
+    let mut start = pc + 1 + switch_padding(pc);
+    for at in switch_entries(bytes, pc, end) {
+        out.extend_from_slice(&bytes[start..at]);
+        let target = pc.wrapping_add_signed(word(bytes, at) as isize);
+        out.extend(((offsets[target] as i64 - next as i64) as i32).to_be_bytes());
+        start = at + 4;
+    }
+    out.extend_from_slice(&bytes[start..end]);
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct SwitchEdge {
+    switch: usize,
+    offset: usize,
+}
+
+impl Code {
+    pub(crate) fn integer_switch(&mut self, keys: &mut [(i32, usize)]) -> Vec<(usize, SwitchEdge)> {
+        keys.sort_unstable_by_key(|(key, _)| *key);
+        let low = keys[0].0;
+        let high = keys.last().unwrap().0;
+        let width = (i64::from(high) - i64::from(low) + 1) as usize;
+        let table = 4 + width + 3 * 3 <= 3 + 2 * keys.len() + 3 * keys.len();
+        let switch = self.position();
+        self.op(if table { 0xaa } else { 0xab }, -1);
+        self.bytes
+            .resize(self.bytes.len() + switch_padding(switch), 0);
+        let base = self.bytes.len();
+        let end = base
+            + if table {
+                12 + width * 4
+            } else {
+                8 + keys.len() * 8
+            };
+        let fallback = ((end - switch) as i32).to_be_bytes();
+        self.bytes.extend(fallback);
+        if table {
+            self.bytes.extend(low.to_be_bytes());
+            self.bytes.extend(high.to_be_bytes());
+        } else {
+            self.bytes.extend((keys.len() as i32).to_be_bytes());
+        }
+        let mut edges = Vec::with_capacity(keys.len());
+        for &(key, group) in keys.iter() {
+            if table {
+                let offset = base + 12 + (key - low) as usize * 4;
+                while self.bytes.len() < offset {
+                    self.bytes.extend(fallback);
+                }
+            } else {
+                self.bytes.extend(key.to_be_bytes());
+            }
+            edges.push((
+                group,
+                SwitchEdge {
+                    switch,
+                    offset: self.bytes.len(),
+                },
+            ));
+            self.bytes.extend(fallback);
+        }
+        edges
+    }
+
+    pub(crate) fn land_switch(&mut self, edges: &[SwitchEdge], locals: Vec<super::Type>) {
+        let target = self.mark(locals);
+        for edge in edges {
+            let delta = (target - edge.switch) as i32;
+            self.bytes[edge.offset..edge.offset + 4].copy_from_slice(&delta.to_be_bytes());
+        }
+    }
 }
 
 fn instruction_length(bytes: &[u8], pc: usize) -> usize {
@@ -430,20 +571,7 @@ impl Code {
                     out.push(op);
                     out.extend((target(word(bytes, pc + 1)) as i32).to_be_bytes());
                 }
-                op @ (0xaa | 0xab) => {
-                    out.push(op);
-                    out.resize(out.len() + switch_padding(at), 0);
-                    let base = pc + 1 + switch_padding(pc);
-                    out.extend((target(word(bytes, base)) as i32).to_be_bytes());
-                    let (header, entry, jumps) = if op == 0xaa { (8, 4, 0) } else { (4, 8, 4) };
-                    out.extend(&bytes[base + 4..base + 4 + header]);
-                    let mut at_entry = base + 4 + header;
-                    while at_entry < pc + size {
-                        out.extend(&bytes[at_entry..at_entry + jumps]);
-                        out.extend((target(word(bytes, at_entry + jumps)) as i32).to_be_bytes());
-                        at_entry += entry;
-                    }
-                }
+                0xaa | 0xab => relocate_switch(bytes, pc, pc + size, &offsets, &mut out),
                 _ => out.extend(&bytes[pc..pc + size]),
             }
         }

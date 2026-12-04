@@ -465,3 +465,111 @@ fn switches_survive_separately_recompiled_enums() {
     assert_eq!(execute(&ours).stdout, result);
     assert_eq!(result, b"3\n3\nnew\n0\n1\n1\n11:-1:-1\n");
 }
+
+#[test]
+fn ordinary_enum_switch_links_constants_after_separate_compilation() {
+    let w = Workspace::new("ordinary-enum-switch");
+    let root = &w.0;
+    let initial = "package demo; enum E { A, B, C, D, E; static { System.out.print(\"E\"); } }";
+    let evolved = "package demo; enum E { D, C, F, A { public String toString() { return \"a\"; } }; static { System.out.print(\"E\"); } }";
+    std::fs::write(root.join("E.java"), initial).unwrap();
+    std::fs::write(
+        root.join("Main.java"),
+        r#"package demo;
+class Main {
+    static E select(boolean value) { System.out.print("S"); return value ? E.A : null; }
+    static int first(boolean value) {
+        switch (select(value)) { case A: return 1; default: return 0; }
+    }
+    static class Nested {
+        enum Z { X; static { System.out.print("Z"); } }
+        static int nested(Z z) { switch (z) { case X: return 1; default: return 0; } }
+    }
+    static int fromOther(Nested.Z z) { switch (z) { case X: return 1; default: return 0; } }
+    static int lookup(E e) {
+        switch(e) {
+            case B: case A: return 1;
+            case C: return 3;
+            case D: return 4;
+            case E: return 5;
+            default: return 0;
+        }
+    }
+    public static void main(String[] args) {
+        try { first(false); } catch (NullPointerException e) { System.out.println("N"); }
+        for (E e: E.values()) System.out.print(lookup(e));
+    }
+}"#,
+    )
+    .unwrap();
+    for level in ["8", "21"] {
+        std::fs::write(root.join("E.java"), initial).unwrap();
+        let dirs = ["javac", "ravac"].map(|tool| root.join(format!("{tool}-{level}")));
+        for (mut tool, output) in [jdk("javac"), ravac()].into_iter().zip(&dirs) {
+            success(
+                tool.current_dir(root)
+                    .args(["--release", level, "-d"])
+                    .arg(output)
+                    .args(["E.java", "Main.java"]),
+            );
+            assert!(output.join("demo/Main$1.class").is_file());
+            let listing = success(
+                jdk("javap")
+                    .args(["-c", "-p", "-classpath"])
+                    .arg(output)
+                    .arg("demo.Main"),
+            );
+            assert!(
+                String::from_utf8(listing.stdout)
+                    .unwrap()
+                    .contains("tableswitch")
+            );
+        }
+        assert_eq!(execute(&dirs[0]).stdout, execute(&dirs[1]).stdout);
+        std::fs::write(root.join("E.java"), evolved).unwrap();
+        for output in &dirs {
+            success(
+                jdk("javac")
+                    .current_dir(root)
+                    .args(["--release", level, "-d"])
+                    .arg(output)
+                    .arg("E.java"),
+            );
+        }
+        let reference = execute(&dirs[0]).stdout;
+        assert_eq!(reference, b"ESN\n4301");
+        assert_eq!(execute(&dirs[1]).stdout, reference);
+    }
+}
+
+#[test]
+fn enum_map_uses_live_switches_in_lowering_order() {
+    let w = Workspace::new("enum-map-initialization");
+    let src = r#"package demo;
+        enum A { ONE; static { System.out.print("A"); } }
+        enum B { ONE; static { System.out.print("B"); } }
+        enum Unused { ONE }
+        class Main {
+            static B select() { System.out.print("S"); return null; }
+            static long f() {
+                if (false) { switch ((Unused)null) { case ONE: return 3L; } }
+                return switch (switch (select()) { case ONE -> A.ONE; default -> null; }) {
+                    case ONE -> 1L; default -> 2L;
+                };
+            }
+            public static void main(String[] args) {
+                try { System.out.println(f()); } catch (NullPointerException e) { System.out.println("N"); }
+            }
+        }"#;
+    std::fs::write(w.0.join("Main.java"), src).unwrap();
+    for (mut compiler, dir) in [(jdk("javac"), "reference"), (ravac(), "ours")] {
+        success(
+            compiler
+                .current_dir(&w.0)
+                .args(["--release", "21", "-d", dir, "Main.java"]),
+        );
+        let out = w.0.join(dir);
+        std::fs::remove_file(out.join("demo/Unused.class")).unwrap();
+        assert_eq!(execute(&out).stdout, b"ABSN\n");
+    }
+}
