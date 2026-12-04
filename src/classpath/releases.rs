@@ -28,10 +28,11 @@ impl Signatures {
 
     pub(super) fn open(home: &Path, release: u8) -> Result<(Self, Vec<Descriptor>)> {
         let path = home.join("lib/ct.sym");
-        let mut entry = Entry::new(path.clone());
-        let archive = entry
+        let mut entry = Entry::new(path.clone(), 0);
+        let archive = &mut entry
             .archive()
-            .map_err(|e| format!("{}: {e}", path.display()))?;
+            .map_err(|e| format!("{}: {e}", path.display()))?
+            .zip;
         let code = char::from_digit(release.into(), 36)
             .unwrap()
             .to_ascii_uppercase();
@@ -85,6 +86,7 @@ impl Signatures {
         let mut bytes = Vec::new();
         self.entry
             .archive()?
+            .zip
             .by_index(index)
             .map_err(|e| e.to_string())?
             .read_to_end(&mut bytes)
