@@ -1332,9 +1332,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.code.op(0x2a, 1);
                 self.code.op(0x2b, 1);
                 self.null_check_outer_instance();
-                self.code.indexed(0xb5, 0, -2);
-                let stack = std::mem::replace(&mut self.code.max_stack, max_stack);
-                self.code.outer_this_store = Some((start, self.code.position(), stack));
+                self.code.store_outer_this(self.pool, start, max_stack);
             }
             if !delegating {
                 for c in self.class.local_captures() {
