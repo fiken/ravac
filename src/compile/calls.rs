@@ -64,6 +64,13 @@ impl ArgumentErrors {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum AmbiguousCall {
+    Invocation,
+    Diamond,
+    AnonymousSuper,
+}
+
 #[derive(Clone)]
 pub(super) struct Candidate<'a> {
     method: &'a Method,
@@ -584,7 +591,7 @@ fn signature_subtype(classes: &Classes<'_>, actual: &Type, required: &Type) -> R
     assignable(classes, actual, required)
 }
 
-fn maximally_specific<T>(
+pub(super) fn maximally_specific<T>(
     candidates: &[T],
     mut as_specific: impl FnMut(&T, &T) -> Result<bool>,
 ) -> Result<Vec<usize>> {
@@ -1159,11 +1166,76 @@ impl<'a> Context<'a, '_> {
             _ => false,
         }
     }
+    pub(super) fn select_diamond_constructor(
+        &mut self,
+        owner: &Class,
+        methods: &mut Vec<Candidate<'_>>,
+        choice: infer::DiamondConstructor,
+        super_site: Option<usize>,
+        offset: usize,
+    ) -> Result<()> {
+        let find = |index: usize| {
+            methods
+                .iter()
+                .position(|m| std::ptr::eq(m.method, &owner.methods[index]))
+        };
+        let Some(index) = find(choice.index) else {
+            return Ok(());
+        };
+        if let Some((first, second)) = choice
+            .ambiguous
+            .and_then(|(a, b)| Some((find(a)?, find(b)?)))
+        {
+            self.ambiguous_call(
+                Some(offset),
+                &methods[first],
+                &methods[second],
+                AmbiguousCall::Diamond,
+            )?;
+        } else if let Some(site) = super_site {
+            // The anonymous constructor passes its instantiated parameter types to super.
+            let selected = &methods[index];
+            for (i, other) in methods.iter().enumerate() {
+                if i != index
+                    && other.params == selected.params
+                    && self.at_least_as_specific(
+                        selected,
+                        &selected.params,
+                        other,
+                        &other.params,
+                        None,
+                        false,
+                    )?
+                    && self.at_least_as_specific(
+                        other,
+                        &other.params,
+                        selected,
+                        &selected.params,
+                        None,
+                        false,
+                    )?
+                {
+                    self.ambiguous_call(
+                        Some(site),
+                        &methods[i.min(index)],
+                        &methods[i.max(index)],
+                        AmbiguousCall::AnonymousSuper,
+                    )?;
+                    break;
+                }
+            }
+        }
+        let selected = methods.swap_remove(index);
+        methods.clear();
+        methods.push(selected);
+        Ok(())
+    }
     fn ambiguous_call(
         &mut self,
         offset: Option<usize>,
         first: &Candidate<'_>,
         second: &Candidate<'_>,
+        usage: AmbiguousCall,
     ) -> Result<()> {
         let (first, second) = if first.owner.name != second.owner.name {
             (second, first)
@@ -1198,6 +1270,24 @@ impl<'a> Context<'a, '_> {
                         m.method.params.iter().map(|(_, t)| t.clone()).collect(),
                     )
                 });
+            let vars = if usage == AmbiguousCall::Diamond
+                && let Type::Parameterized(_, formals) = m.owner.declaration_type()
+            {
+                let mut names = crate::diagnostics::print_types(self.classes, &formals);
+                if let Some(method_vars) = vars.strip_prefix('<').and_then(|v| v.strip_suffix('>'))
+                {
+                    names.push(',');
+                    names.push_str(method_vars);
+                }
+                format!("<{names}>")
+            } else {
+                vars
+            };
+            let symbol = if usage == AmbiguousCall::Invocation {
+                name
+            } else {
+                &owner
+            };
             let mut params = crate::diagnostics::print_types(self.classes, &params);
             if m.flags & VARARGS != 0 && params.ends_with("[]") {
                 params.truncate(params.len() - 2);
@@ -1205,7 +1295,7 @@ impl<'a> Context<'a, '_> {
             }
             (
                 name.to_owned(),
-                format!("kindname.{kind}, {vars}{name}({params}), {owner}"),
+                format!("kindname.{kind}, {vars}{symbol}({params}), {owner}"),
             )
         };
         let (name, a) = symbol(first);
@@ -1276,7 +1366,12 @@ impl<'a> Context<'a, '_> {
                 .rev()
                 .find(|&&i| applicable[i].1 != applicable[last].1)
                 .unwrap();
-            self.ambiguous_call(offset, applicable[*previous].0, applicable[last].0)?;
+            self.ambiguous_call(
+                offset,
+                applicable[*previous].0,
+                applicable[last].0,
+                AmbiguousCall::Invocation,
+            )?;
             targets = vec![applicable[*previous].1.clone()];
         }
         Ok(targets)
@@ -1457,7 +1552,12 @@ impl<'a> Context<'a, '_> {
                                 .find(|m| m.functional_parameter(index) == Some(t))
                                 .unwrap()
                         };
-                        self.ambiguous_call(offset, method(previous), method(last))?;
+                        self.ambiguous_call(
+                            offset,
+                            method(previous),
+                            method(last),
+                            AmbiguousCall::Invocation,
+                        )?;
                         targets = vec![*previous];
                     } else if !maximal.is_empty() {
                         targets = maximal;
@@ -1877,7 +1977,12 @@ impl<'a> Context<'a, '_> {
                         .zip(&actual)
                         .any(|(arg, ty)| erroneous_value(arg, ty))
                 {
-                    self.ambiguous_call(offset, applicable[*previous].0, applicable[*last].0)?;
+                    self.ambiguous_call(
+                        offset,
+                        applicable[*previous].0,
+                        applicable[*last].0,
+                        AmbiguousCall::Invocation,
+                    )?;
                 }
                 maximal[0]
             };

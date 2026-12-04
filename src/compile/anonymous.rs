@@ -96,6 +96,14 @@ impl Anonymous {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct Qualifier<'q> {
+    pub slot: usize,
+    pub receiver: &'q Type,
+    pub parent: &'q Type,
+    pub constructor: Option<infer::DiamondConstructor>,
+}
+
 impl<'a> Context<'a, '_> {
     pub(super) fn capture_binding(&self, local: &str, ty: &Type, field_name: String) -> Capture {
         Capture {
@@ -137,7 +145,7 @@ impl<'a> Context<'a, '_> {
         binary: &str,
         args: &InvocationArgs,
         target: Option<&Type>,
-        qualifier: Option<(usize, &Type)>,
+        qualifier: Option<Qualifier<'_>>,
     ) -> Result<Type> {
         let entry_depth = self.code.stack_depth();
         let access_site = self.attribution_site.unwrap_or(args.offset);
@@ -171,31 +179,35 @@ impl<'a> Context<'a, '_> {
                 "compiler.err.cant.apply.diamond.1: {owner}, (compiler.misc.feature.not.supported.in.source: (compiler.misc.feature.diamond.and.anon.class), {}, 9)", self.classes.source_level)) });
         }
         let mut diamond_arguments = None;
-        let qualified_diamond = qualifier
-            .and(anon.generic_parent.get())
-            .filter(|_| anon.diamond);
+        let qualified_diamond = qualifier.filter(|_| anon.diamond).and_then(|q| {
+            matches!(q.parent, Type::Parameterized(..) | Type::Member(..))
+                .then_some(q.parent)
+                .or_else(|| anon.generic_parent.get())
+        });
+        let mut constructor = qualifier.and_then(|q| q.constructor);
         let mut inferred = if let Some(ty) = qualified_diamond {
             Some(match ty {
                 Type::Member(_, leaf) => (**leaf).clone(),
                 _ => ty.clone(),
             })
         } else if anon.diamond {
-            let wildcards = |t: &Type| {
-                matches!(t, Type::Parameterized(_, ts)
-                    if ts.iter().any(|t| matches!(t, Type::Wildcard | Type::Extends(_) | Type::Super(_))))
-            };
             let enclosing = anon.diamond_outer.as_deref();
-            let jls = if enclosing.is_some() {
-                infer::diamond(self, parent, enclosing, target, &args.values)
+            let constructor_arguments = !args.values.is_empty()
+                || parent
+                    .methods
+                    .iter()
+                    .any(|m| m.name == "<init>" && m.flags & VARARGS != 0 && m.params.len() == 1);
+            let jls = if enclosing.is_some() || class.interfaces.is_empty() && constructor_arguments
+            {
+                infer::diamond(self, parent, enclosing, target, &args.values, true)
             } else {
-                target
-                    .filter(|t| {
-                        !args.values.is_empty() && class.interfaces.is_empty() && wildcards(t)
-                    })
-                    .and_then(|t| infer::diamond(self, parent, None, Some(t), &args.values))
+                None
             };
             match jls {
-                Some(t) => Some(t),
+                Some(d) => {
+                    constructor = Some(d.constructor);
+                    Some(d.ty)
+                }
                 None => target
                     .map(|t| generics::constructed_type(self.classes, parent, t))
                     .transpose()?,
@@ -247,9 +259,18 @@ impl<'a> Context<'a, '_> {
                 self.code.op(0x01, 1);
                 return Ok(Type::Object(binary.into()));
             };
+            if let Some(choice) = constructor {
+                self.select_diamond_constructor(
+                    parent,
+                    &mut candidates,
+                    choice,
+                    class.hierarchy_sites.as_ref().map(|s| s.declaration),
+                    args.offset,
+                )?;
+            }
             let outer = AllocationOuter::Anonymous {
                 enclosing: anon.has_outer.get(),
-                qualifier: qualifier.map(|(slot, _)| slot),
+                qualifier: qualifier.map(|q| q.slot),
             };
             let Some((method, actual)) =
                 self.allocation_arguments(binary, parent, receiver, &mut candidates, args, outer)?
@@ -258,7 +279,7 @@ impl<'a> Context<'a, '_> {
             };
             if !self.probing_types {
                 let super_init = anon.super_constructor.get_or_init(|| SuperConstructor {
-                    qualifier: qualifier.map(|(_, t)| t.clone()),
+                    qualifier: qualifier.map(|q| q.receiver.clone()),
                     bridge: protected::constructor_bridge(
                         class,
                         parent,
