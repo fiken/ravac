@@ -237,6 +237,19 @@ fn raw_supertypes_remain_erased_across_non_generic_classes() {
 }
 
 #[test]
+fn raw_method_warning_precedes_incompatible_result() {
+    let sources = [(
+        "Test.java",
+        "import java.util.List; class Test { String take(List raw) { return raw.set(0, 1); } }",
+    )];
+    for policy in [None, Some("-XDcompilePolicy=bytodo")] {
+        let mut flags = vec!["-Xlint:unchecked"];
+        flags.extend(policy);
+        compare_diagnostics("raw-method-result", &sources, &flags);
+    }
+}
+
+#[test]
 fn raw_constructor_warning_precedes_assignment_conversion() {
     let sources = [(
         "Test.java",
