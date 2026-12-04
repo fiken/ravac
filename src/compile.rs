@@ -2669,6 +2669,31 @@ impl<'a, 'p> Context<'a, 'p> {
             )),
         )
     }
+    fn cast_intersection_receiver(
+        &mut self,
+        receiver: &Type,
+        owner: &Class,
+        offset: Option<usize>,
+    ) -> Result<Option<Type>> {
+        if receiver.intersection_bounds().is_none()
+            || receiver.class_name().as_deref() == Some(&owner.name)
+        {
+            return Ok(None);
+        }
+        if !self.type_accessible(owner)? {
+            let message = crate::syntax::imports::access_message(
+                self.classes,
+                &owner.name,
+                self.diagnostics.is_some(),
+            )?;
+            let pos = offset.ok_or_else(|| message.clone())?;
+            self.case_error(pos, BodyError::Invocation(message))?;
+        }
+        let ty = Type::Object(owner.name.clone());
+        self.checkcast(&ty)?;
+        Ok(Some(ty))
+    }
+
     fn type_accessible(&self, receiver: &Class) -> Result<bool> {
         self.classes.type_accessible(receiver, self.class)
     }
@@ -3094,7 +3119,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 let methods =
                     self.lookup_candidates(owner, receiver_type.as_ref(), name, Some(args.len()))?;
                 if methods.is_empty() && self.diagnostics.is_some() {
-                    self.lookup_class_methods_from(None, owner, receiver_type.as_ref(), name, None)?
+                    self.lookup_candidates(owner, receiver_type.as_ref(), name, None)?
                 } else {
                     methods
                 }
@@ -3349,13 +3374,13 @@ impl<'a, 'p> Context<'a, 'p> {
                 }
                 self.code.op(0x57, -1)
             }
-            (Some(true), false)
-                if receiver_type.as_ref().is_some_and(|t| {
-                    t.intersection_bounds().is_some()
-                        && t.class_name().as_deref() != Some(&owner.name)
-                }) =>
-            {
-                self.checkcast(&Type::Object(owner.name.clone()))?;
+            (Some(true), false) => {
+                if let Some(ty) = &receiver_type {
+                    let offset = receiver
+                        .and_then(Expr::member_offset)
+                        .or(site.map(|s| s.selector));
+                    self.cast_intersection_receiver(ty, owner, offset)?;
+                }
             }
             _ => {}
         }

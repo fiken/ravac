@@ -262,3 +262,78 @@ enum E {
         &[],
     );
 }
+
+#[test]
+fn dependent_wildcards_expose_methods_from_all_intersection_bounds() {
+    let program = r#"package demo;
+public class Main {
+    interface Parent<R> { R left(); }
+    interface Left<R> extends Parent<R> {}
+    interface Right { int right(); }
+    static class Base { int n = 3; }
+    static class Half extends Base implements Parent<String> { public String left() { return "H"; } }
+    static class Both extends Base implements Left<String>, Right {
+        public String left() { return "L"; }
+        public int right() { return 7; }
+    }
+    static class Pair<W extends Base & Left<String>, T extends W> {
+        W w;
+        T t;
+        Pair(W w, T t) { this.w = w; this.t = t; }
+    }
+    static String read(Pair<? extends Base, ? extends Right> pair) {
+        String s = pair.t.left();
+        return s + pair.t.right() + pair.w.left() + pair.t.n;
+    }
+    static java.util.function.Supplier<String> reference(Pair<? extends Base, ? extends Right> pair) {
+        return pair.t::left;
+    }
+    @SuppressWarnings("unchecked")
+    public static void main(String[] args) {
+        Pair<Both,Both> pair = new Pair<>(new Both(), new Both());
+        System.out.println(read(pair) + reference(pair).get());
+        ((Pair)pair).t = new Half();
+        System.out.println(reference(pair).get());
+        ((Pair)pair).t = new Base();
+        try { reference(pair); } catch (ClassCastException expected) { System.out.println("cast"); }
+    }
+}"#;
+    assert_eq!(
+        common::compare_program("dependent-capture-intersection", program),
+        b"L7L3L\nH\ncast\n"
+    );
+    let invalid = program.replace("pair.t.left();", "pair.t.left(1);");
+    compare_diagnostics("dependent-capture-arity", &[("Main.java", &invalid)], &[]);
+    compare_diagnostics(
+        "intersection-inherited-methods",
+        &[(
+            "Outer.java",
+            r#"class Outer {
+            interface I { private void helper() {} static void utility() {} }
+            static class Base { private void hidden() {} static void visible() {} }
+            <T extends Base & I> void f(T t) { t.helper(); t.utility(); t.hidden(); t.visible(); }
+        }"#,
+        )],
+        &[],
+    );
+    compare_diagnostics(
+        "intersection-inaccessible-declaring-type",
+        &[
+            (
+                "p/Visible.java",
+                "package p; interface Hidden { default String get() { return null; } } public interface Visible extends Hidden {}",
+            ),
+            (
+                "Use.java",
+                r#"class Use {
+                interface Other {}
+                static class Base {}
+                static class Box<A extends Base & p.Visible,B extends A> { B b; }
+                String call(Box<?,? extends Other> box) { return box.b.get(); }
+                java.util.function.Supplier<String> ref(Box<?,? extends Other> box) { return box.b::get; }
+            }"#,
+            ),
+        ],
+        &[],
+    );
+}
