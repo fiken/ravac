@@ -1,5 +1,46 @@
 use super::*;
 
+pub(crate) fn object_completion_site(
+    units: &[Class],
+    origins: &[usize],
+    classes: &Classes<'_>,
+) -> Result<Option<(usize, usize)>> {
+    if classes.fail_complete.as_deref() != Some("java.lang.Object")
+        || classes.find("java/lang/Object")?.is_some()
+    {
+        return Ok(None);
+    }
+    let source: HashMap<_, _> = units
+        .iter()
+        .zip(origins)
+        .map(|(c, file)| (c.name.as_str(), (c, *file)))
+        .collect();
+    let mut visited = HashSet::new();
+    for (class, &file) in units.iter().zip(origins) {
+        let (mut owner, mut file) = (class, file);
+        while visited.insert(&owner.name) {
+            let Some(sites) = &owner.hierarchy_sites else {
+                break;
+            };
+            if sites.unresolved_supertype {
+                break;
+            }
+            if let Some(parent) = owner.parent.as_deref().and_then(|p| source.get(p)) {
+                (owner, file) = *parent;
+            } else {
+                return Ok(Some((
+                    file,
+                    sites
+                        .parent
+                        .as_ref()
+                        .map_or(sites.declaration, |s| s.offset),
+                )));
+            }
+        }
+    }
+    Ok(None)
+}
+
 pub(crate) fn check_inheritance(
     units: &[Class],
     origins: &[usize],

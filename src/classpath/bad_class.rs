@@ -1,4 +1,4 @@
-use super::{Class, Classes, Result, Type};
+use super::{Class, Classes, INTERFACE, Method, PUBLIC, Result, STATIC, Type};
 
 pub(super) enum BadMember {
     Field(usize),
@@ -6,9 +6,67 @@ pub(super) enum BadMember {
     ConstantType(String),
 }
 
-pub(super) struct BadClassFile {
-    pub member: BadMember,
-    pub path: String,
+pub(super) enum BadClassFile {
+    Malformed { member: BadMember, path: String },
+    CompletionFailure,
+}
+
+/// javacs Symtab erstatter enkelte plattformtyper når klasseinnlasting feiler.
+pub(super) fn synthesize(name: &str) -> Option<Class> {
+    let primitive = match name {
+        "java/lang/Cloneable"
+        | "java/io/Serializable"
+        | "java/lang/AutoCloseable"
+        | "java/lang/invoke/LambdaMetafactory"
+        | "java/lang/invoke/SerializedLambda"
+        | "java/lang/invoke/StringConcatFactory" => None,
+        "java/lang/Void" => Some(("voidValue", Type::Void)),
+        "java/lang/Float" => Some(("floatValue", Type::Float)),
+        "java/lang/Double" => Some(("doubleValue", Type::Double)),
+        _ => return None,
+    };
+    let flags = if primitive.is_some() {
+        PUBLIC
+    } else {
+        PUBLIC | INTERFACE
+    };
+    let mut class = Class::descriptor(
+        name.into(),
+        Some("java/lang/Object".into()),
+        flags,
+        vec![],
+        Default::default(),
+    );
+    if let Some((unbox, ty)) = primitive {
+        let boxed = Type::Object(name.into());
+        for (method, flags, params, ret) in [
+            (
+                "valueOf",
+                PUBLIC | STATIC,
+                vec![(String::new(), ty.clone())],
+                boxed,
+            ),
+            (unbox, PUBLIC, vec![], ty),
+        ] {
+            class.methods.push(Method {
+                name: method.into(),
+                flags,
+                params,
+                ret,
+                body: vec![],
+                deprecated: false,
+                source_span: None,
+                binary_metadata: None,
+                parameter_annotations: vec![],
+                annotations: vec![],
+                override_site: None,
+                binary_signature: None,
+                exceptions: vec![],
+                final_params: Default::default(),
+            });
+        }
+    }
+    Some(class)
 }
 
 impl Classes<'_> {
@@ -52,8 +110,10 @@ impl Classes<'_> {
 
     pub fn bad_class_message(&self, name: &str, raw: bool) -> String {
         let class = self.loaded.get(name).unwrap();
-        let error = self.bad_classes.get(name).unwrap();
-        let cause = match &error.member {
+        let BadClassFile::Malformed { member, path } = self.bad_classes.get(name).unwrap() else {
+            return crate::diagnostics::completion_failure(&self.display_name(name, raw), raw);
+        };
+        let cause = match member {
             BadMember::ConstantType(ty) => {
                 let ty = self.display_name(ty, raw);
                 if raw {
@@ -86,7 +146,6 @@ impl Classes<'_> {
                 "compiler.err.cant.access: {name}, (compiler.misc.bad.class.file.header: {file}.class, ({cause}))"
             )
         } else {
-            let path = &error.path;
             format!(
                 "cannot access {name}\n  bad class file: {path}\n    {cause}\n    Please remove or make sure it appears in the correct subdirectory of the classpath."
             )

@@ -426,3 +426,66 @@ fn launcher_line_separator_applies_to_help_and_diagnostics() {
         assert_eq!(run(common::ravac()), run(jdk("javac")), "{args:?}");
     }
 }
+
+#[test]
+fn selected_class_completion_matches_javac() {
+    let w = Workspace::new("selected-completion");
+    fs::create_dir_all(w.0.join("src/p")).unwrap();
+    fs::write(
+        w.0.join("src/p/Lib.java"),
+        "package p; public class Lib { public static class Nested {} }",
+    )
+    .unwrap();
+    success(
+        jdk("javac")
+            .current_dir(&w.0)
+            .args(["-d", "lib", "src/p/Lib.java"]),
+    );
+    for (name, body, options) in [
+        ("java.lang.String", "String field;", &[][..]),
+        ("java.lang.String", "int field;", &[]),
+        ("java.lang.Object", "", &[]),
+        ("java.lang.Object", "Object field;", &[]),
+        (
+            "java.lang.StringBuilder",
+            "String m(int n) { return \"a\" + n + \"b\"; }",
+            &["-XDstringConcat=inline"],
+        ),
+        (
+            "java.lang.StringBuilder",
+            "String m(int n) { return \"a\" + n; }",
+            &[],
+        ),
+        ("p.Lib", "p.Lib v;", &["-sourcepath", "src"]),
+        ("p.Lib", "p.Lib v;", &["src/p/Lib.java"]),
+        ("p.Lib.Nested", "p.Lib.Nested v;", &["-classpath", "lib"]),
+        ("p.Lib$Nested", "p.Lib.Nested v;", &["-classpath", "lib"]),
+        ("java.lang.Void", "void m(Void v) { v.voidValue(); }", &[]),
+        (
+            "java.lang.Double",
+            "double m(Double v) { return v.doubleValue(); }",
+            &[],
+        ),
+    ] {
+        fs::write(w.0.join("T.java"), format!("class T {{ {body} }}")).unwrap();
+        let compile = |mut cmd: Command, out| {
+            cmd.current_dir(&w.0)
+                .args(["-d", out, "-XDrawDiagnostics"])
+                .arg(format!("-XDfailcomplete={name}"))
+                .args(options)
+                .arg("T.java")
+                .output()
+                .unwrap()
+        };
+        let reference = compile(jdk("javac"), "reference");
+        let ours = compile(common::ravac(), "ours");
+        assert_eq!(
+            (ours.status.code(), String::from_utf8(ours.stderr).unwrap()),
+            (
+                reference.status.code(),
+                String::from_utf8(reference.stderr).unwrap()
+            ),
+            "{name} {body} {options:?}"
+        );
+    }
+}

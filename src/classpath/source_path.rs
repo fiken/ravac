@@ -39,6 +39,7 @@ pub(super) struct SourcePath {
     files: HashMap<String, usize>,
     requested: HashSet<String>,
     prefer_source: bool,
+    pub fail_complete: Option<String>,
     pub pending: Vec<(PathBuf, Vec<u8>)>,
 }
 
@@ -72,6 +73,7 @@ impl SourcePath {
             files: HashMap::new(),
             requested: HashSet::new(),
             prefer_source,
+            fail_complete: None,
             pending: Vec::new(),
         }
     }
@@ -183,6 +185,9 @@ impl SourcePath {
                 >= modified(&mut entries[i], &member)?
         {
             return Ok(false);
+        }
+        if self.fail_complete.as_deref() == Some(name) {
+            return Ok(true);
         }
         if self.requested.insert(name.to_owned()) {
             let bytes = entries[i]

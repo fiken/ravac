@@ -753,7 +753,7 @@ impl Class {
         Self::descriptor("module-info".into(), None, 0x8000, annotations, imports)
     }
 
-    fn descriptor(
+    pub(crate) fn descriptor(
         name: String,
         parent: Option<String>,
         flags: u16,
@@ -816,6 +816,7 @@ pub enum PackageLookup {
 
 pub struct Lookup<'a> {
     pub historical_signatures: bool,
+    pub verify_builtins: bool,
     pub bad_class: &'a dyn Fn(&str) -> bool,
     pub bad_sources: &'a HashMap<String, crate::classpath::BadSource>,
     pub print_type: &'a dyn Fn(&Type) -> String,
@@ -1010,7 +1011,7 @@ impl Imports {
             std::iter::once("java/lang").chain(self.file.packages.iter().map(String::as_str))
         {
             let binary = format!("{prefix}/{name}");
-            if (prefix == "java/lang" && builtin)
+            if (prefix == "java/lang" && builtin && !lookup.verify_builtins)
                 || (lookup.package_type)(&binary, PackageLookup::Simple)?
                     .is_some_and(|flags| flags & PUBLIC != 0)
             {

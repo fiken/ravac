@@ -100,6 +100,7 @@ fn run() -> Result<ExitCode> {
     let mut emit_implicit = true;
     let mut prefer_source = false;
     let mut concat_mode = None;
+    let mut fail_complete = None;
     let mut versions = versions::VersionOptions::new(
         env::var_os("JAVA_HOME").and_then(|home| classpath::platform_version(Path::new(&home))),
     );
@@ -364,6 +365,11 @@ fn run() -> Result<ExitCode> {
             .and_then(|s| s.strip_prefix("--debug=dumpmodifiers="))
         {
             dump_modifiers = Some(kinds.to_owned());
+        } else if let Some(name) = arg
+            .to_str()
+            .and_then(|s| s.strip_prefix("-XDfailcomplete="))
+        {
+            fail_complete = Some(name.to_owned());
         } else if arg
             .to_str()
             .is_some_and(|s| s.starts_with("-XD") || s.starts_with("--debug=") || s == "-doe")
@@ -710,6 +716,7 @@ fn run() -> Result<ExitCode> {
         (emit_parameters, debug, concat_mode),
     )?;
     libraries.stop = stop;
+    libraries.set_fail_complete(fail_complete);
     libraries.null_check_outer_this = null_check_outer_this && versions.target >= 25;
     libraries.optimize_outer_this = optimize_outer_this || versions.target >= 18;
     libraries.policy = policy;
@@ -957,6 +964,7 @@ fn compile_sources(
     };
     let direct = syntax::Lookup {
         historical_signatures: libraries.historical_signatures(),
+        verify_builtins: binary.fail_complete.is_some(),
         bad_class: &|n| libraries.is_bad_class(n),
         bad_sources: &libraries.bad_sources,
         print_type: &|t| diagnostics::TypePrinter::new(&libraries).print(t),
@@ -980,6 +988,7 @@ fn compile_sources(
     for _ in 0..3 {
         let inherited = syntax::Lookup {
             historical_signatures: libraries.historical_signatures(),
+            verify_builtins: binary.fail_complete.is_some(),
             bad_class: &|n| libraries.is_bad_class(n),
             bad_sources: &libraries.bad_sources,
             print_type: &|t| diagnostics::TypePrinter::new(&libraries).print(t),
@@ -1001,6 +1010,7 @@ fn compile_sources(
     }
     let lookup = syntax::Lookup {
         historical_signatures: libraries.historical_signatures(),
+        verify_builtins: binary.fail_complete.is_some(),
         bad_class: &|n| libraries.is_bad_class(n),
         bad_sources: &libraries.bad_sources,
         print_type: &|t| diagnostics::TypePrinter::new(&libraries).print(t),
@@ -1580,8 +1590,20 @@ fn compile_sources(
     let mut annotated = vec![std::collections::HashSet::new(); source_checks.len()];
     let mut annotations_checked = false;
     let mut bad_classes = std::collections::HashSet::new();
+    let entered = diagnostics.is_empty() || recoverable;
+    if let Some((file, offset)) = compile::object_completion_site(&units, &origins, &classes)? {
+        let name = if draw_diagnostics {
+            "java.lang.Object"
+        } else {
+            "Object"
+        };
+        diagnostics.push(located(
+            file,
+            offset,
+            diagnostics::completion_failure(name, draw_diagnostics),
+        ));
+    }
     if enter_issues {
-        let entered = diagnostics.is_empty() || recoverable;
         if entered {
             use syntax::missing::Phase;
             let mut phases = |diagnostics: &mut Vec<_>, phase| -> Result<()> {
