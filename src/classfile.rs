@@ -1568,7 +1568,7 @@ pub fn encode(
     }
     let header_scope = match class.enclosing.as_deref() {
         Some(outer) => AnnotationScope::new(classes.get(outer)?, 0),
-        None => AnnotationScope::new(class, crate::syntax::STATIC),
+        None => AnnotationScope::package(class),
     };
     let (mut n, annotation_data) = annotations::encode(
         &class.annotations,

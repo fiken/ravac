@@ -2307,6 +2307,9 @@ impl<'a, 'p> Context<'a, 'p> {
             if let Some(other) = scoped.ambiguous_with {
                 let search = FieldSearch::Ambiguous([(owner, field), (other, field)]);
                 self.unique_field(search, name, offset)?;
+                if self.method.flags & STATIC != 0 && field.flags & STATIC == 0 {
+                    return Ok(Member::Missing);
+                }
             }
             let static_capture = scoped.capture.is_some() && self.method.flags & STATIC != 0;
             if static_capture && let Some(pos) = offset {
@@ -2351,8 +2354,8 @@ impl<'a, 'p> Context<'a, 'p> {
         let (owner, qualified, loaded) = match receiver {
             None => match self.classes.search_imported_field(self.class, name)? {
                 FieldSearch::Missing => {
-                    if let Some(declaring) = denied {
-                        return self.package_field_error(declaring, name, offset);
+                    if let Some((declaring, field)) = denied {
+                        return self.inaccessible_field(declaring, field, offset);
                     }
                     (self.class, false, false)
                 }
@@ -2406,11 +2409,11 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         let qualifier = owner;
         let search = self.classes.search_field_from(owner, name, self.class)?;
-        if let FieldSearch::PackageAccess(declaring) = search {
+        if let FieldSearch::Inaccessible(declaring, field) = search {
             if loaded {
                 self.code.op(0x57, -1);
             }
-            return self.package_field_error(declaring, name, offset);
+            return self.inaccessible_field(declaring, field, offset);
         }
         let Some((owner, field)) = self.unique_field(search, name, offset)? else {
             let Some(offset) = offset else {
@@ -2464,19 +2467,18 @@ impl<'a, 'p> Context<'a, 'p> {
         };
         Ok(Member::Field(reference, field, address_type, ty, None))
     }
-    fn package_field_error(
+    fn inaccessible_field(
         &mut self,
         owner: &Class,
-        name: &str,
+        field: &Field,
         offset: Option<usize>,
     ) -> Result<Member<'a>> {
+        let name = &field.name;
         let offset = offset.ok_or_else(|| format!("'{}.{name}' is inaccessible", owner.name))?;
         let owner = self.classes.qualified_name(&owner.name);
         self.case_error(
             offset,
-            BodyError::Invocation(format!(
-                "compiler.err.not.def.public.cant.access: {name}, {owner}"
-            )),
+            BodyError::InaccessibleField(name.clone(), owner, field.flags),
         )?;
         Ok(Member::Missing)
     }

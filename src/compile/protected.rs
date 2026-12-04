@@ -18,22 +18,13 @@ impl<'a> Context<'a, '_> {
             || self.class.enclosing.is_none()
             || owner.name.rsplit_once('/').map(|p| p.0)
                 == self.class.name.rsplit_once('/').map(|p| p.0)
-            || self.classes.is_subtype(&self.class.name, &owner.name)?
-                && (flags & STATIC != 0
-                    || self.classes.is_subtype(&qualifier.name, &self.class.name)?)
         {
             return Ok(None);
         }
-        let mut scope = self.class;
-        while let Some(name) = &scope.enclosing {
-            scope = self.classes.get(name)?;
-            if self.classes.is_subtype(name, &owner.name)?
-                && (flags & STATIC != 0 || self.classes.is_subtype(&qualifier.name, name)?)
-            {
-                return Ok(Some(scope));
-            }
-        }
-        Ok(None)
+        Ok(self
+            .classes
+            .protected_scope(self.class, owner, flags, qualifier)?
+            .filter(|scope| scope.name != self.class.name))
     }
 
     pub(super) fn field_reference(

@@ -3,6 +3,23 @@ use crate::classpath::Classes;
 use crate::syntax::{CapturedType, Type};
 use std::fmt::Write;
 
+pub(crate) fn member_access_message(name: &str, owner: &str, flags: u16, raw: bool) -> String {
+    use crate::syntax::{PRIVATE, PROTECTED};
+    let access = match flags & (PRIVATE | PROTECTED) {
+        0 => None,
+        PRIVATE => Some("private"),
+        _ => Some("protected"),
+    };
+    match (access, raw) {
+        (Some(access), true) => format!("compiler.err.report.access: {name}, {access}, {owner}"),
+        (Some(access), false) => format!("{name} has {access} access in {owner}"),
+        (None, true) => format!("compiler.err.not.def.public.cant.access: {name}, {owner}"),
+        (None, false) => {
+            format!("{name} is not public in {owner}; cannot be accessed from outside package")
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct DiagnosticLimit(pub usize);
 
@@ -795,6 +812,7 @@ pub enum BodyError {
     QualifiedNewOfStatic(String),
     /// Feltnavn og de binære navnene til klassene som deklarerer de to kandidatene.
     AmbiguousField(String, [String; 2]),
+    InaccessibleField(String, String, u16),
 }
 
 impl BodyDiagnostic {
@@ -849,6 +867,9 @@ impl BodyError {
                 "an enclosing instance that contains {} is required",
                 classes.qualified_name(class)
             ),
+            Self::InaccessibleField(name, owner, flags) => {
+                member_access_message(name, owner, *flags, false)
+            }
             Self::AmbiguousField(name, [first, second]) => format!(
                 "reference to {name} is ambiguous: both variable {name} in {} and variable {name} in {} match",
                 classes.qualified_name(first),
@@ -905,6 +926,9 @@ impl BodyError {
                     "compiler.err.encl.class.required: {}",
                     classes.qualified_name(class)
                 );
+            }
+            BodyError::InaccessibleField(name, owner, flags) => {
+                return member_access_message(name, owner, *flags, true);
             }
             BodyError::AmbiguousField(name, [first, second]) => {
                 return format!(
