@@ -63,7 +63,13 @@ Adapteren sender jtregs kildefiler, kildesøkestier og kompilatorflagg til ravac
 
 Resultatmappen inneholder `report/html/report.html`, `report/text/summary.txt`, en `.jtr` per test i `work/`, adapterens kallogg `calls.jsonl` og `summary.json`. Feltet `with_ravac_call` teller tester med minst ett registrert ravac-kall per utfall. Jtreg returnerer en feilkode når testsuiten har avvik. Bruk `--run-ignored` for å kjøre tester merket `@ignore`.
 
-Med ravac `766b715` kjørte jtreg 3 756 tester fra OpenJDK 21 GA. 2 637 bestod, 875 fikk `Failed` og 244 fikk `Error`. Alle 2 630 som bestod med `a091887`, bestod igjen. Av 3 731 tester med registrert ravac-kall bestod 2 621. Av ni `@ignore`-tester kjørt separat bestod én, sju fikk `Failed` og én fikk `Error`. [Maskinlesbart resultat](openjdk-21-javac.json)
+Med ravac `d613de2` kjørte jtreg 3 756 tester fra OpenJDK 21 GA. 2 647 bestod, 865 fikk `Failed` og 244 fikk `Error`. Alle 2 637 som bestod med `766b715`, bestod igjen. Av 3 732 tester med registrert ravac-kall bestod 2 632. De ni `@ignore`-testene er med i hovedkjøringens `Error`. Kjørt separat bestod én, sju fikk `Failed` og én fikk `Error`. [Maskinlesbart resultat](openjdk-21-javac.json)
+
+Ti flere tester bestod. Ravac avviser sju tidligere godtatte programmer med ugyldige importer. Tre tester med kolliderende typenavn får nå forventet diagnostikk. Importer kontrolleres også i filer uten klassedeklarasjoner.
+
+I 106 importeksempler ga ravac og javac 21 samme avslutningskode. I 103 var også diagnostikken identisk. De tre avvikene gjelder en privat nøstet type som importeres via en underklasse. Javac melder om privat tilgang, ravac om ukjent type.
+
+Med ravac `766b715` kjørte jtreg 3 756 tester fra OpenJDK 21 GA. 2 637 bestod, 875 fikk `Failed` og 244 fikk `Error`. Alle 2 630 som bestod med `a091887`, bestod igjen. Av 3 731 tester med registrert ravac-kall bestod 2 621. Av ni `@ignore`-tester kjørt separat bestod én, sju fikk `Failed` og én fikk `Error`.
 
 Sju nye tester bestod, blant dem `T6342411`, som bruker refleksjon til å kalle en offentlig metode arvet fra en pakkeprivat superklasse. Ravac genererer en syntetisk brometode på den offentlige underklassen. Brometoder beholder metode-, parameter- og typeannotasjoner fra implementasjonen. Ved overstyring med omordnede generiske typegrenser tilpasser ravac både argumenter og returverdi.
 
