@@ -5,6 +5,32 @@ mod common;
 use common::{Workspace, execute, javap, jdk, ravac, success};
 use std::fs;
 
+#[test]
+fn method_reference_owners_precede_the_metafactory_lookup() {
+    common::compare_class_files(
+        "method-reference-inner-classes",
+        &[(
+            "Main.java",
+            r#"package demo;
+            class Ext {
+                static class First { static void f() {} }
+                static class Second { static void f() {} }
+            }
+            class Refs {
+                static Runnable first() { return Ext.First::f; }
+                static Runnable second() { return Ext.Second::f; }
+                static Runnable again() { return Ext.First::f; }
+            }
+            public class Main {
+                public static void main(String[] args) {
+                    Refs.first().run(); Refs.second().run(); Refs.again().run();
+                }
+            }"#,
+        )],
+        &["demo.Refs"],
+    );
+}
+
 /// Kompilerer `demo.Main` med begge, krever lik kjøring og lik klassefil for `classes`.
 fn compare_classes(name: &str, source: &str, classes: &[&str], flags: &[&str]) {
     let workspace = Workspace::new(name);

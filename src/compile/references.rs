@@ -1,4 +1,5 @@
 use super::*;
+use crate::classfile::LambdaMember;
 
 /// Mottakere der én klasse gir alle medlemmene; typevariabler og krysninger kan ha flere grenser.
 fn single_class_receiver(ty: &Type) -> bool {
@@ -832,7 +833,7 @@ impl<'a> Context<'a, '_> {
         functional: &serialization::FunctionalTarget,
         sam: &Method,
         captures: &[Type],
-        implementation: (u8, u16),
+        implementation: (u8, LambdaMember),
         instantiated: &str,
         object_method: bool,
     ) -> Result<()> {
@@ -840,7 +841,7 @@ impl<'a> Context<'a, '_> {
             &sam.name,
             &descriptor(captures, &Type::Object(functional.class.clone())),
             &sam.descriptor(),
-            implementation,
+            implementation.clone(),
             instantiated,
             functional.alternate.as_ref(),
         )?;
@@ -2102,7 +2103,7 @@ impl<'a> Context<'a, '_> {
         mut method: Method,
         code: Code,
         serial: Option<String>,
-    ) -> u16 {
+    ) -> LambdaMember {
         let signature = format!("{}{}", method.flags & STATIC, method.descriptor());
         if let Some(member) = self.pool.synthetic_body(key, &signature) {
             return member;
@@ -2111,18 +2112,14 @@ impl<'a> Context<'a, '_> {
             Some(prefix) => self.pool.serial_lambda_name(prefix),
             None => self.lambda_name(),
         };
-        let member = self.synthetic_member(method, code);
-        self.pool.remember_synthetic_body(key, signature, member);
-        member
-    }
-    fn synthetic_member(&mut self, method: Method, code: Code) -> u16 {
-        let member = if self.class.flags & INTERFACE != 0 {
-            self.pool
-                .interface_method(&self.class.name, &method.name, &method.descriptor())
-        } else {
-            self.pool
-                .method(&self.class.name, &method.name, &method.descriptor())
-        };
+        let member = LambdaMember::new(
+            &self.class.name,
+            &method.name,
+            method.descriptor(),
+            self.class.flags & INTERFACE != 0,
+        );
+        self.pool
+            .remember_synthetic_body(key, signature, member.clone());
         self.pool.add_lambda_method(method, code);
         member
     }
@@ -2137,7 +2134,7 @@ impl<'a> Context<'a, '_> {
         result: &Type,
         sam: &Method,
         shape: AdapterShape<'a>,
-    ) -> Result<u16> {
+    ) -> Result<LambdaMember> {
         let AdapterShape {
             expand,
             bridge,
@@ -2772,12 +2769,13 @@ impl<'a> Context<'a, '_> {
             .serializable()
             .then(|| self.serial_lambda_prefix(sam_owner, &[]));
         let implementation = if polymorphic {
-            let index = self.pool.method(
+            let member = LambdaMember::new(
                 &method.owner.name,
                 name,
-                &descriptor(actual, &method.result),
+                descriptor(actual, &method.result),
+                false,
             );
-            (5, index)
+            (5, member)
         } else if name == "clone"
             && matches!(method.result, Type::Array(_))
             && method.owner.name == "java/lang/Object"
@@ -2858,7 +2856,12 @@ impl<'a> Context<'a, '_> {
             };
             (kind, member)
         } else if let Some(index) = bridge {
-            (6, index)
+            (
+                6,
+                self.pool
+                    .lambda_member(index)
+                    .ok_or("missing access method")?,
+            )
         } else {
             let interface = method.binary_owner().flags & INTERFACE != 0;
             let kind = if name == "<init>" {
@@ -2872,16 +2875,13 @@ impl<'a> Context<'a, '_> {
             } else {
                 5
             };
-            let member = if interface {
-                self.pool
-                    .interface_method(&method.binary_owner().name, name, &method.descriptor())
+            let descriptor = if interface {
+                method.descriptor()
             } else {
-                self.pool.method(
-                    &method.binary_owner().name,
-                    name,
-                    &receiver.binary_descriptor(&method),
-                )
+                receiver.binary_descriptor(&method)
             };
+            let member =
+                LambdaMember::new(&method.binary_owner().name, name, descriptor, interface);
             (kind, member)
         };
         // javac: en Object-metode arvet av et grensesnitt deserialiseres som Object-metode.
