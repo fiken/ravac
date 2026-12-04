@@ -1733,6 +1733,8 @@ tools/javac/generics/7022054/T7022054pos1.java
 tools/javac/generics/7022054/T7022054pos2.java
 tools/javac/generics/7034019/T7034019a.java
 tools/javac/generics/7034019/T7034019b.java
+tools/javac/generics/7034019/T7034019c.java
+tools/javac/generics/7034019/T7034019d.java
 tools/javac/generics/7034511/T7034511a.java
 tools/javac/generics/7034511/T7034511b.java
 tools/javac/generics/7034511/T7041019.java
@@ -2506,8 +2508,10 @@ tools/javac/lambda/TargetType44.java
 tools/javac/lambda/TargetType45.java
 tools/javac/lambda/TargetType47.java
 tools/javac/lambda/TargetType48.java
+tools/javac/lambda/TargetType49.java
 tools/javac/lambda/TargetType50.java
 tools/javac/lambda/TargetType51.java
+tools/javac/lambda/TargetType52.java
 tools/javac/lambda/TargetType53.java
 tools/javac/lambda/TargetType54.java
 tools/javac/lambda/TargetType55.java
@@ -3402,6 +3406,7 @@ tools/javac/switchnull/SwitchNullDisabled.java
 tools/javac/sym/ElementStructureTest.java
 tools/javac/synthesize/Main.java
 tools/javac/template/Basic.java
+tools/javac/template/T8312814.java
 tools/javac/template/TreeScannerTest.java
 tools/javac/toolbox/TestGrepOfToolBox.java
 tools/javac/tree/ArrayTypeToString.java
