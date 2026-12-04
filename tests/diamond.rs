@@ -213,3 +213,42 @@ fn wildcard_capture_checks_the_declared_bound_of_an_inner_class() {
     );
     assert!(errors.contains("2 errors"));
 }
+
+#[test]
+fn anonymous_diamond_uses_the_final_invocation_target() {
+    let output = compare_program(
+        "diamond-anonymous-invocation-target",
+        r#"package demo;
+import java.util.List;
+import java.util.function.Supplier;
+public class Main {
+    static class Box<T> {
+        T value;
+        protected Box() {}
+        Box(T value) { this.value = value; }
+        T get() { return value; }
+    }
+    static <U> Supplier<U> value(Box<U> x) {
+        System.out.println(x.getClass().getGenericSuperclass());
+        return () -> null;
+    }
+    static <U> U get(Supplier<U> f) { return f.get(); }
+    static <T> List<T> list(Box<T> box) {
+        System.out.println(box.getClass().getGenericSuperclass());
+        return List.of();
+    }
+    static String pick(String s) { return "String"; }
+    static String pick(Object o) { return "Object"; }
+    public static void main(String[] args) {
+        get(value(new Box<>() {}));
+        List<String> strings = get(value(new Box<>() {}));
+        List<Long> longs = get(() -> list(new Box<>() {}));
+        System.out.println(pick(args.length == 0 ? new Box<>("x") {
+            private String mine() { return "s"; }
+        }.mine() : "z"));
+        System.out.println(pick(args.length == 0 ? new Box<>("x") {}.get() : "z"));
+    }
+}"#,
+    );
+    assert!(output.ends_with(b"String\nString\n"));
+}

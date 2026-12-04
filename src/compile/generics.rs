@@ -411,12 +411,8 @@ pub(crate) fn direct_parents(
 }
 
 fn instantiated_parents(classes: &Classes<'_>, class: &Class, actual: &Type) -> Result<Vec<Type>> {
-    if let Some(parent) = class
-        .anonymous
-        .as_ref()
-        .and_then(|a| a.generic_parent.get())
-    {
-        return Ok(vec![parent.clone()]);
+    if let Some(parent) = class.anonymous.as_ref().and_then(|a| a.attributed_parent()) {
+        return Ok(vec![parent]);
     }
     let parents = class.parent.iter().chain(&class.interfaces);
     let mut signature = class.signature.as_deref().unwrap_or("");
