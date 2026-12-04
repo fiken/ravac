@@ -353,6 +353,47 @@ impl Context<'_, '_> {
         })
     }
 
+    fn emit_enum_cases(
+        &mut self,
+        cases: &mut Vec<(usize, u16)>,
+        groups: &mut [Arm],
+        slot: usize,
+        ty: &Type,
+        enum_selector: Option<&str>,
+    ) -> Result<()> {
+        if cases.is_empty() {
+            return Ok(());
+        }
+        let call = self.pool.enum_switch(
+            enum_selector,
+            cases.iter().map(|(_, label)| *label).collect(),
+        )?;
+        self.code.load(slot, ty)?;
+        self.code.op(0x03, 1);
+        self.code.invoke_dynamic(call, -1);
+        let multiple = cases[0].0 != cases.last().unwrap().0;
+        let temp = self.local_slots();
+        if multiple {
+            self.code.store(temp, &Type::Int)?;
+        }
+        let mut end = 0;
+        for labels in cases.chunk_by(|a, b| a.0 == b.0) {
+            end += labels.len();
+            if multiple {
+                self.code.load(temp, &Type::Int)?;
+            }
+            let jump = if end == 1 {
+                self.code.jump(0x99, -1)
+            } else {
+                self.code.integer(end as i32, self.pool);
+                self.code.jump(0xa1, -2)
+            };
+            groups[labels[0].0].jumps.push(jump);
+        }
+        cases.clear();
+        Ok(())
+    }
+
     /// javacs gjenoppretting når selektoren har feiltype: er alle konstantetikettene enkle navn
     /// (kanskje enum-konstanter), attribueres de uten feil; ellers må hver være en konstant, og
     /// feiltypen regnes som `String`.
@@ -448,6 +489,16 @@ impl Context<'_, '_> {
         let primitive = conversions::wrapper_primitive(ty).filter(|p| {
             !patterns && matches!(p, Type::Int | Type::Short | Type::Byte | Type::Char)
         });
+        let enum_selector = match ty {
+            Type::Object(n) if self.classes.get(n)?.flags & ENUM != 0 => Some(n.as_str()),
+            _ => None,
+        };
+        let legacy_selector = enum_selector.is_some()
+            || matches!(ty, Type::Object(n) if n == "java/lang/String")
+            || primitive.is_some()
+            || matches!(ty, Type::Int | Type::Char | Type::Byte | Type::Short);
+        let enhanced = handles_null || patterns || !legacy_selector;
+        let mut enum_cases = vec![];
         let mut null_jump = None;
         if ty.reference() && handles_null {
             null_jump = Some(self.case_jump(&Key::Null, slot, ty)?);
@@ -471,7 +522,7 @@ impl Context<'_, '_> {
             (slot, ty)
         };
         for (index, group) in switch.groups.iter().enumerate() {
-            let mut arm = Arm::default();
+            groups.push(Arm::default());
             let mut group_patterns = Vec::new();
             let mut unconditional = true;
             for (label_index, label) in group.labels.iter().enumerate() {
@@ -491,6 +542,7 @@ impl Context<'_, '_> {
                     continue;
                 }
                 if let CaseLabel::Pattern(pattern, pos) = label {
+                    self.emit_enum_cases(&mut enum_cases, &mut groups, slot, ty, enum_selector)?;
                     let scope = self.locals.len();
                     let outer_scope = std::mem::replace(&mut self.binding_scope, scope);
                     let (shape, mut misses) = match pattern {
@@ -541,7 +593,7 @@ impl Context<'_, '_> {
                     let label_bindings = self.locals.len() > scope;
                     if let Some((guard, guard_offset)) = &group.guard {
                         if label_index + 1 == group.labels.len() {
-                            self.land_all(std::mem::take(&mut arm.jumps))?;
+                            self.land_all(std::mem::take(&mut groups[index].jumps))?;
                             let outer = self.guard_locals.replace(self.locals.len());
                             misses.extend(self.condition_jumps(guard, false)?.jumps);
                             self.guard_locals = outer;
@@ -591,8 +643,8 @@ impl Context<'_, '_> {
                     if !erroneous {
                         group_patterns.push((*pos, shape, conflict.is_some(), default.is_some()));
                     }
-                    arm.jumps.push(self.code.jump(0xa7, 0));
-                    arm.bindings = self
+                    groups[index].jumps.push(self.code.jump(0xa7, 0));
+                    groups[index].bindings = self
                         .locals
                         .drain(scope..)
                         .map(|(name, ty)| CaseBinding {
@@ -615,12 +667,8 @@ impl Context<'_, '_> {
                 };
                 let mut known = None;
                 // Som javacs `enumConstant` slås enumetiketter opp blant konstantene først.
-                let enum_selector = match ty {
-                    Type::Object(name) => self.classes.get(name)?.flags & ENUM != 0,
-                    _ => false,
-                };
                 if let Expr::Name(name, _) = expr
-                    && !enum_selector
+                    && enum_selector.is_none()
                     && let Some((local, init)) = block_local(switch, index, name)
                 {
                     // En lokal fra en tidligere case i switch-blokken er i skop, men aldri
@@ -688,12 +736,20 @@ impl Context<'_, '_> {
                 if let Key::Enum(owner, _) = &key {
                     *enum_counts.entry(owner.clone()).or_insert(0usize) += 1;
                 }
-                let jump = if key == Key::Null {
-                    null_jump.take().expect("first null case has a branch")
+                if enhanced && let Key::Enum(owner, name) = &key {
+                    enum_cases.push((
+                        index,
+                        self.pool.enum_label(owner, name, enum_selector.is_some())?,
+                    ));
                 } else {
-                    self.case_jump(&key, comparison_slot, comparison_type)?
-                };
-                arm.jumps.push(jump);
+                    self.emit_enum_cases(&mut enum_cases, &mut groups, slot, ty, enum_selector)?;
+                    let jump = if key == Key::Null {
+                        null_jump.take().expect("first null case has a branch")
+                    } else {
+                        self.case_jump(&key, comparison_slot, comparison_type)?
+                    };
+                    groups[index].jumps.push(jump);
+                }
                 seen.insert(key);
             }
             let prior_count = prior_patterns.len();
@@ -718,20 +774,8 @@ impl Context<'_, '_> {
             if !unconditional {
                 prior_patterns.truncate(prior_count);
             }
-            groups.push(arm);
         }
-        let legacy_selector = match ty {
-            Type::Object(n) => {
-                n == "java/lang/String"
-                    || self.classes.get(n)?.flags & ENUM != 0
-                    || matches!(
-                        conversions::unboxed(ty),
-                        Some(Type::Int | Type::Char | Type::Byte | Type::Short)
-                    )
-            }
-            t => matches!(t, Type::Int | Type::Short | Type::Byte | Type::Char),
-        };
-        let enhanced = handles_null || patterns || !legacy_selector;
+        self.emit_enum_cases(&mut enum_cases, &mut groups, slot, ty, enum_selector)?;
         for (owner, labels) in enum_counts {
             let class = self.classes.get(&owner)?;
             if labels == class.fields.iter().filter(|f| f.flags & ENUM != 0).count() {
