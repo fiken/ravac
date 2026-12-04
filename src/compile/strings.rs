@@ -133,6 +133,129 @@ pub(super) fn check_string_constant(
 }
 
 impl Context<'_, '_> {
+    pub(super) fn is_implicit_str(&self, processor: &Expr) -> Result<bool> {
+        let Expr::Name(name, _) = processor else {
+            return Ok(false);
+        };
+        if name != "STR" || self.slot(name).is_some() {
+            return Ok(false);
+        }
+        let search = match self.lexical_field(name)? {
+            Some(found) if found.capture.is_none() && found.ambiguous_with.is_none() => {
+                FieldSearch::Found(found.owner, found.field)
+            }
+            Some(_) => return Ok(false),
+            None => self.classes.search_imported_field(self.class, name)?,
+        };
+        Ok(
+            matches!(search, FieldSearch::Found(owner, _) if owner.name == "java/lang/StringTemplate"),
+        )
+    }
+
+    pub(super) fn str_template(
+        &mut self,
+        fragments: &[String],
+        values: &[Expr],
+        offset: usize,
+    ) -> Result<Type> {
+        let first = &fragments[0];
+        self.code.ldc(self.pool.string(first));
+        let string = Type::Object(STRING.into());
+        if values.is_empty() {
+            return Ok(string);
+        }
+        let literals: Vec<_> = fragments[1..].iter().cloned().map(Expr::String).collect();
+        let site = OperatorSite {
+            operator: offset,
+            left: offset,
+            right: offset,
+        };
+        let terms = values
+            .iter()
+            .zip(&literals)
+            .flat_map(|(v, f)| [(v, site), (f, site)]);
+        self.concat_from_value(string, offset, terms, &None)
+    }
+
+    pub(super) fn template_literal(
+        &mut self,
+        fragments: &[String],
+        values: &[Expr],
+    ) -> Result<Type> {
+        // Bare maler med mer enn 100 uttrykk kan overskride grensen på 200 JVM-slots.
+        let large = if values.len() > MAX_CONCAT_SLOTS as usize {
+            true
+        } else if values.len() > MAX_CONCAT_SLOTS as usize / 2 {
+            let mut pool = Pool::default();
+            let mut probe = self.type_probe(&mut pool);
+            let mut slots = 0;
+            for value in values {
+                let ty = probe.materialized_expr(value)?;
+                slots += ty.width();
+                probe.discard(&ty);
+            }
+            slots > MAX_CONCAT_SLOTS
+        } else {
+            false
+        };
+        if large {
+            let strings = Type::Object(STRING.into());
+            self.array_initializer(
+                &Type::Object("java/lang/Object".into()).array_of(1),
+                values,
+                None,
+            )?;
+            self.code.integer(fragments.len() as i32, self.pool);
+            self.code.new_array("[Ljava/lang/String;", self.pool)?;
+            for (index, fragment) in fragments.iter().enumerate() {
+                self.code.op(0x59, 1);
+                self.code.integer(index as i32, self.pool);
+                self.code.ldc(self.pool.string(fragment));
+                self.code.array_store(&strings);
+            }
+            self.code.op(0x5f, 0);
+            let call = self.pool.string_template(
+                "([Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/StringTemplate;",
+                None,
+            )?;
+            self.code.invoke_dynamic(call, -1);
+            return Ok(Type::Object("java/lang/StringTemplate".into()));
+        }
+        let scope = self.locals.len();
+        let spill = values.iter().skip(1).any(Expr::branches);
+        let mut descriptor = String::from("(");
+        let mut slots = 0;
+        for value in values {
+            let ty = self.materialized_expr(value)?;
+            if ty == Type::Void {
+                return Err("void is not allowed in a string template".into());
+            }
+            let ty = if ty == Type::Null {
+                Type::Object("java/lang/Object".into())
+            } else {
+                ty.erased()
+            };
+            descriptor.push_str(&ty.descriptor());
+            slots += ty.width();
+            if spill {
+                self.code.store(self.local_slots(), &ty)?;
+                self.locals.push(("<template>".into(), ty));
+            }
+        }
+        if spill {
+            let mut slot = self.local_slots() - slots as usize;
+            for (_, ty) in &self.locals[scope..] {
+                self.code.load(slot, ty)?;
+                slot += ty.width() as usize;
+            }
+            self.truncate_locals(scope);
+        }
+        descriptor.push_str(")Ljava/lang/StringTemplate;");
+        let call = self.pool.string_template(&descriptor, Some(fragments))?;
+        self.code.invoke_dynamic(call, 1 - slots);
+        Ok(Type::Object("java/lang/StringTemplate".into()))
+    }
+
     /// Javac beholder klassene fra det foldede uttrykket og fra betingelser fjernet av `Lower`.
     pub(super) fn record_constant_classes(&mut self, expr: &Expr, retained: bool) -> Result<()> {
         let class = match expr {

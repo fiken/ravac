@@ -387,6 +387,36 @@ impl Pool {
         self.bootstrap_phase = false;
         self.dynamic(name, descriptor, (handle, args), Constant::InvokeDynamic)
     }
+    pub fn string_template(
+        &mut self,
+        descriptor: &str,
+        fragments: Option<&[String]>,
+    ) -> Result<u16> {
+        self.bootstrap_phase = true;
+        let (name, bootstrap, args) = if let Some(fragments) = fragments {
+            (
+                "newStringTemplate",
+                "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;[Ljava/lang/String;)Ljava/lang/invoke/CallSite;",
+                fragments.iter().map(|s| self.string(s)).collect(),
+            )
+        } else {
+            (
+                "newLargeStringTemplate",
+                "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/CallSite;",
+                vec![],
+            )
+        };
+        let meta = self.method("java/lang/runtime/TemplateRuntime", name, bootstrap);
+        let handle = self.add(Constant::Handle(6, meta));
+        self.bootstrap_phase = false;
+        self.dynamic(
+            "process",
+            descriptor,
+            (handle, args),
+            Constant::InvokeDynamic,
+        )
+    }
+
     pub fn record_method(&mut self, class: &Class, method: &crate::syntax::Method) -> Result<u16> {
         self.bootstrap_phase = true;
         let bootstrap = self.method("java/lang/runtime/ObjectMethods", "bootstrap", "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/TypeDescriptor;Ljava/lang/Class;Ljava/lang/String;[Ljava/lang/invoke/MethodHandle;)Ljava/lang/Object;");

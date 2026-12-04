@@ -117,7 +117,7 @@ impl super::Lint {
         path: &Path,
         enabled: bool,
         raw: bool,
-        sites: [&[usize]; 2],
+        sites: [&[usize]; 3],
         locate: impl Fn(usize, String) -> super::Located,
         errors: &mut Vec<super::Located>,
     ) {
@@ -126,6 +126,7 @@ impl super::Lint {
         for (positions, (key, label)) in sites.into_iter().zip([
             ("unnamed.classes", "unnamed classes"),
             ("unnamed.variables", "unnamed variables"),
+            ("string.templates", "string templates"),
         ]) {
             for &offset in positions {
                 events.push((offset, key, label));

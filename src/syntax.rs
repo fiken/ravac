@@ -1574,6 +1574,11 @@ pub enum Expr {
     Boolean(bool),
     Int(i32),
     String(String),
+    TemplateLiteral(Vec<String>, Vec<Expr>),
+    TemplateProcessor {
+        receiver: Box<Expr>,
+        bare_name: bool,
+    },
     Name(String, Option<usize>),
     This(usize),
     /// Kvalifisert `T.super` har med posisjonen til punktumet.
@@ -1718,7 +1723,10 @@ impl Expr {
             Self::New(_, args, _, _) | Self::Anonymous(_, args) | Self::EnumNew(args) => {
                 args.values.iter().any(Self::branches)
             }
-            Self::ArrayInit(_, args, ..) => args.iter().any(Self::branches),
+            Self::ArrayInit(_, args, ..) | Self::TemplateLiteral(_, args) => {
+                args.iter().any(Self::branches)
+            }
+            Self::TemplateProcessor { receiver, .. } => receiver.branches(),
             Self::ReferenceCast(_, value, ..)
             | Self::Field(value, _, _)
             | Self::Unary(_, value, _)
@@ -1916,6 +1924,7 @@ impl<'a> Source<'a> {
         let source = self.text;
         let mut i = 0;
         let mut deprecated = false;
+        let mut templates: Vec<(bool, usize)> = Vec::new();
         while i < source.len() {
             let tail = &source[i..];
             let byte = tail.as_bytes()[0];
@@ -1939,11 +1948,30 @@ impl<'a> Source<'a> {
             if byte == 0x1a {
                 break;
             }
-            let len = if matches!(byte, b'"' | 39) {
+            let mut continuation = None;
+            if let Some((_, depth)) = templates.last_mut() {
+                match byte {
+                    b'{' => *depth += 1,
+                    b'}' if *depth == 0 => continuation = templates.pop().map(|(block, _)| block),
+                    b'}' => *depth -= 1,
+                    _ => {}
+                }
+            }
+            let len = if matches!(byte, b'"' | 39) || continuation.is_some() {
                 let before = self.lexical_errors.len();
-                let len = strings::length(tail, |offset, error| {
+                let template = continuation.is_some()
+                    || byte == b'"'
+                        && matches!(self.release, 21 | 22)
+                        && self.words.last().is_some_and(|&(_, t)| t == ".");
+                let len = strings::length(tail, template, continuation, |offset, error| {
                     self.lexical_errors.push((i, i + offset, error));
                 });
+                if template && tail[..len].ends_with(r"\{") {
+                    templates.push((
+                        continuation.unwrap_or_else(|| tail.starts_with("\"\"\"")),
+                        0,
+                    ));
+                }
                 if self.lexical_errors.len() != before {
                     self.words.push((i, ILLEGAL_TOKEN));
                     i += len;
@@ -2031,6 +2059,7 @@ pub struct SourceChecks {
     pub header_types: Vec<HeaderType>,
     pub type_applications: TypeApplications,
     pub unnamed_variables: Vec<usize>,
+    pub string_templates: Vec<usize>,
     pub imports: Vec<(usize, imports::Check)>,
     pub inner_statics: Vec<InnerStaticSite>,
     pub member_type_errors: Vec<(usize, DeclarationError, Option<String>)>,
@@ -2128,6 +2157,7 @@ struct Parser<'a> {
 }
 
 pub struct Source<'a> {
+    pub implicit_str: bool,
     deprecated_docs: Vec<usize>,
     pub lexical_errors: Vec<(usize, usize, LexicalError)>,
     token_ends: std::collections::BTreeMap<usize, usize>,
@@ -2147,6 +2177,7 @@ impl<'a> Source<'a> {
     ) -> Result<Self> {
         let mut source = Self {
             release,
+            implicit_str: false,
             text: &translated.text,
             unnamed_sites: Vec::new(),
             invalid_unnamed_items: Vec::new(),
@@ -6470,6 +6501,43 @@ impl<'a> Parser<'a> {
                 *offset
             };
             *offset = self.words[self.pos - 1].0;
+            if matches!(self.release, 21 | 22) && self.peek().starts_with('"') {
+                let site = self.words[self.pos].0;
+                self.checks.string_templates.push(site);
+                let bare_name = matches!(expr, Expr::Name(..)) && self.words[self.pos - 2].1 != ")";
+                let mut parts = vec![self.peek()];
+                let mut values = Vec::new();
+                self.pos += 1;
+                while parts.last().unwrap().ends_with(r"\{") {
+                    values.push(if self.peek().starts_with('}') {
+                        Expr::Null
+                    } else {
+                        self.expr(0)?
+                    });
+                    let tail = self.peek();
+                    if !tail.starts_with('}') || tail.len() < 2 {
+                        return Err(self.illegal_start(true));
+                    }
+                    parts.push(tail);
+                    self.pos += 1;
+                }
+                let fragments = strings::template(&parts)?;
+                expr = Expr::Call(
+                    Some(Box::new(Expr::TemplateProcessor {
+                        receiver: Box::new(expr),
+                        bare_name,
+                    })),
+                    "process".into(),
+                    vec![Expr::TemplateLiteral(fragments, values)],
+                    None,
+                    Some(CallSite {
+                        selector: site,
+                        arguments: site,
+                        last: self.previous_end(),
+                    }),
+                );
+                continue;
+            }
             if self.take("super") {
                 let mut args = self.args(self.words[self.pos].0)?;
                 args.qualified_at = Some(*offset);

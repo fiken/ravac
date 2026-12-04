@@ -138,6 +138,10 @@ impl Parser<'_> {
             self.package_issue(offset, package);
         }
         let mut file = FileImports::default();
+        if self.source.implicit_str {
+            file.static_members
+                .insert("STR".into(), vec!["java/lang/StringTemplate".into()]);
+        }
         while self.import_after_semicolons() {
             let offset = self.words[self.pos - 1].0;
             let is_static = self.take("static");

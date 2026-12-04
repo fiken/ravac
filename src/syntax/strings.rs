@@ -3,11 +3,17 @@ use crate::diagnostics::LexicalError;
 
 const DELIMITER: &str = "\"\"\"";
 
-pub(super) fn length(tail: &str, mut report: impl FnMut(usize, LexicalError)) -> usize {
+pub(super) fn length(
+    tail: &str,
+    template: bool,
+    continuation: Option<bool>,
+    mut report: impl FnMut(usize, LexicalError),
+) -> usize {
     let bytes = tail.as_bytes();
     let character = bytes[0] == b'\'';
-    let block = tail.starts_with(DELIMITER);
-    let mut at = if block { 3 } else { 1 };
+    let block = continuation.unwrap_or_else(|| tail.starts_with(DELIMITER));
+    let opening_block = block && continuation.is_none();
+    let mut at = if opening_block { 3 } else { 1 };
     if character {
         if bytes.get(at) == Some(&b'\'') {
             report(0, LexicalError::EmptyChar);
@@ -30,7 +36,7 @@ pub(super) fn length(tail: &str, mut report: impl FnMut(usize, LexicalError)) ->
         }
         return at;
     }
-    if block {
+    if opening_block {
         while matches!(bytes.get(at), Some(b' ' | b'\t' | 12)) {
             at += 1;
         }
@@ -58,6 +64,7 @@ pub(super) fn length(tail: &str, mut report: impl FnMut(usize, LexicalError)) ->
                 };
                 first_line_end.get_or_insert(at);
             }
+            b'\\' if template && bytes.get(at + 1) == Some(&b'{') => return at + 2,
             b'\\' => at = escape_end(bytes, at, block, &mut report),
             _ => at += 1,
         }
@@ -148,6 +155,35 @@ pub(super) fn decode(token: &str) -> Result<String> {
     } else {
         &token[1..token.len() - 1]
     };
+    let mut fragments = Vec::new();
+    decode_content(content, block, &mut fragments)
+}
+
+pub(super) fn template(parts: &[&str]) -> Result<Vec<String>> {
+    let block = parts[0].starts_with(DELIMITER);
+    let delimiter = if block { 3 } else { 1 };
+    let mut body = String::new();
+    for (i, part) in parts.iter().enumerate() {
+        let start = if i == 0 { delimiter } else { 1 };
+        let end = if i + 1 == parts.len() {
+            part.len()
+                .checked_sub(delimiter)
+                .ok_or("unterminated template")?
+        } else {
+            part.len()
+        };
+        body.push_str(part.get(start..end).ok_or("unterminated template")?);
+    }
+    if block {
+        body = strip_indent(&body)?;
+    }
+    let mut fragments = Vec::with_capacity(parts.len());
+    let last = decode_content(&body, block, &mut fragments)?;
+    fragments.push(last);
+    Ok(fragments)
+}
+
+fn decode_content(content: &str, block: bool, fragments: &mut Vec<String>) -> Result<String> {
     let mut chars = content.chars().peekable();
     let mut value = String::with_capacity(content.len());
     while let Some(ch) = chars.next() {
@@ -156,6 +192,10 @@ pub(super) fn decode(token: &str) -> Result<String> {
             continue;
         }
         let escaped = match chars.next() {
+            Some('{') => {
+                fragments.push(std::mem::take(&mut value));
+                continue;
+            }
             Some('\n') if block => continue,
             Some('n') => '\n',
             Some('r') => '\r',
