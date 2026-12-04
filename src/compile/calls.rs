@@ -1209,7 +1209,7 @@ impl<'a> Context<'a, '_> {
             Expr::Conditional(_, a, b, _) => {
                 self.needs_overload_target(a) || self.needs_overload_target(b)
             }
-            Expr::Switch(_) => self.type_probe(&mut Pool::default()).expr(arg).is_err(),
+            Expr::Switch(_) => self.probe_value_type(arg).is_none(),
             Expr::Lambda(_) | Expr::MethodReference(..) | Expr::ArrayConstructor(..) => true,
             Expr::New(_, _, diamond, _) => *diamond,
             _ => false,

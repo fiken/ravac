@@ -172,11 +172,7 @@ impl Context<'_, '_> {
     /// Da avvises en ikke-boolsk operand med javacs operatorfeil i stedet for å avbryte.
     pub(super) fn condition_operand(&self, value: &Expr) -> Option<Type> {
         self.diagnostics.as_ref()?;
-        let mut pool = Pool::default();
-        let mut probe = self.type_probe(&mut pool);
-        let ty = probe.expr(value).ok()?;
-        // En feiltype avvises ikke, som i javac.
-        (ty != Type::Null || probe.failed_value_site.is_none()).then_some(ty)
+        self.probe_value_type(value)
     }
 
     pub(super) fn discard(&mut self, ty: &Type) {

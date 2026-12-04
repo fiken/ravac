@@ -320,6 +320,26 @@ fn switch_recovery_and_erroneous_selectors_match_javac() {
 }
 
 #[test]
+fn erroneous_switch_results_match_overload_targets_like_javac() {
+    compare_diagnostics(
+        "switch-erroneous-overload",
+        &[(
+            "T.java",
+            r#"class T {
+                void pick(int x) {}
+                void pick(Object x) {}
+                void run(int n) {
+                    pick(switch (n) { default: yield; });
+                    pick(switch (n) { case 1: yield null; default: yield; });
+                    pick(switch (n) { default: yield null; });
+                }
+            }"#,
+        )],
+        &["-XDshould-stop.at=FLOW"],
+    );
+}
+
+#[test]
 fn switch_arguments_use_the_inferred_parameter_type() {
     let output = compare_program(
         "switch-argument-target",

@@ -2468,6 +2468,7 @@ impl<'a, 'p> Context<'a, 'p> {
         let offset = match expr {
             Expr::Call(_, _, _, _, Some(site)) => Some(site.selector),
             Expr::Binary(.., site) => Some(site.operator),
+            Expr::Erroneous(offset) => Some(*offset),
             Expr::Lambda(lambda) => Some(lambda.offset),
             Expr::Conditional(_, _, _, offsets) => Some(offsets.question),
             Expr::Switch(switch) => Some(switch.offset),
@@ -6195,6 +6196,13 @@ impl<'a, 'p> Context<'a, 'p> {
                 });
         }
         Ok(falls)
+    }
+
+    fn probe_value_type(&self, value: &Expr) -> Option<Type> {
+        let mut pool = Pool::default();
+        let mut probe = self.type_probe(&mut pool);
+        let ty = probe.expr(value).ok()?;
+        (ty != Type::Null || probe.failed_value_site.is_none()).then_some(ty)
     }
 
     fn type_probe<'b>(&'b self, pool: &'b mut Pool) -> Context<'a, 'b> {
