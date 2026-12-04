@@ -1140,12 +1140,7 @@ fn format_method_symbol(
 }
 
 pub fn print_types(classes: &Classes<'_>, types: &[Type]) -> String {
-    let mut printer = TypePrinter::new(classes);
-    types
-        .iter()
-        .map(|ty| printer.print(ty))
-        .collect::<Vec<_>>()
-        .join(",")
+    TypePrinter::new(classes).print_types(types)
 }
 
 pub(crate) struct TypePrinter<'a> {
@@ -1163,6 +1158,14 @@ impl<'a> TypePrinter<'a> {
             qualified: true,
             plain: false,
         }
+    }
+
+    pub fn print_types(&mut self, types: &'a [Type]) -> String {
+        types
+            .iter()
+            .map(|ty| self.print(ty))
+            .collect::<Vec<_>>()
+            .join(",")
     }
 
     fn plain(mut self) -> Self {

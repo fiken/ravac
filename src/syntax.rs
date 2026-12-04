@@ -229,6 +229,14 @@ impl Type {
             _ => true,
         }
     }
+    pub fn member_lookup_bound(&self) -> &Self {
+        match self {
+            Self::Variable(_, bound) => bound.member_lookup_bound(),
+            Self::Capture(c) => c.upper.member_lookup_bound(),
+            ty => ty,
+        }
+    }
+
     pub fn capture_upper_bound(&self) -> &Self {
         match self {
             Self::Capture(c) => c.upper.capture_upper_bound(),

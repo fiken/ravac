@@ -180,6 +180,78 @@ class Neg {
 }
 
 #[test]
+fn missing_members_use_the_captured_upper_bound() {
+    let sources = &[(
+        "Main.java",
+        r#"import java.util.List;
+class Main<T extends List<?>, U extends T, V extends Number & Runnable> {
+    interface Box<X> { X get(); }
+    <X> X read(Box<? super X> x) { return null; }
+    void test(Box<? extends T> list, Box<U> chain, Box<? super String> string,
+              Box<V> both, Box<? extends int[]> array, U named, Box<?> a, Box<?> b) {
+        read(string).absent(0);
+        list.get().<String>absent(a.get(), b.get());
+        int i = chain.get().absent;
+        both.get().absent();
+        int j = both.get().absent;
+        named.absent();
+        array.get().absent();
+        int k = array.get().absent;
+        int[] copy = array.get().clone();
+    }
+}"#,
+    )];
+    for flags in [&[][..], &["--diags=formatterOptions=simpleNames"][..]] {
+        compare_diagnostics("capture-member-site", sources, flags);
+    }
+}
+
+#[test]
+fn array_members_are_accessible_through_capture_bounds() {
+    let program = r#"package demo;
+public class Main {
+    record Box<T>(T value) {}
+    static int copies(Box<? extends String[]> strings, Box<? extends int[]> ints) {
+        String[] s = (String[]) strings.value().clone();
+        int[] i = (int[]) ints.value().clone();
+        return s.length + i[0] + strings.value().length + ints.value().length;
+    }
+    public static void main(String[] args) {
+        System.out.println(copies(new Box<>(new String[]{"a","b"}), new Box<>(new int[]{4})));
+    }
+}"#;
+    assert_eq!(
+        common::compare_program("capture-array-members", program),
+        b"9\n"
+    );
+    compare_diagnostics(
+        "capture-hidden-array",
+        &[
+            (
+                "api/Factory.java",
+                r#"package api;
+class Hidden {}
+public class Factory {
+    public interface Box<T> { T get(); }
+    public static Box<? extends Hidden[]> box() { return null; }
+}"#,
+            ),
+            (
+                "Client.java",
+                r#"class Client {
+    void use() {
+        Object o = api.Factory.box().get().clone();
+        int h = api.Factory.box().get().hashCode();
+        int n = api.Factory.box().get().length;
+    }
+}"#,
+            ),
+        ],
+        &[],
+    );
+}
+
+#[test]
 fn cast_bounds_of_captured_arguments_match_javac() {
     let diagnostics = compare_diagnostics(
         "capture-cast-bounds",
