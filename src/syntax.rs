@@ -1464,7 +1464,7 @@ pub enum Expr {
     Name(String, Option<usize>),
     This(usize),
     /// Kvalifisert `T.super` har med posisjonen til punktumet.
-    Super(Option<(String, usize)>),
+    Super(Option<String>, usize),
     SuperConstructor(Box<Expr>, InvocationArgs),
     Null,
     /// javacs `JCErroneous` ved posisjonen: parseren har meldt feil; typen er feiltypen.
@@ -2704,7 +2704,7 @@ impl<'a> Parser<'a> {
             let owner = self.type_name()?;
             self.pos += 2;
             self.variable_use("this");
-            return Ok(Some(Expr::Super(Some((owner, dot)))));
+            return Ok(Some(Expr::Super(Some(owner), dot)));
         }
         let mut type_end = name_end;
         while let Some(after) = self.type_arguments_end(type_end) {
@@ -6186,7 +6186,7 @@ impl<'a> Parser<'a> {
             Expr::TypeQualifier(ty, start)
         } else if self.take("super") {
             self.variable_use("this");
-            Expr::Super(None)
+            Expr::Super(None, self.words[self.pos - 1].0)
         } else if self.take("this") {
             self.variable_use("this");
             Expr::This(self.words[self.pos - 1].0)

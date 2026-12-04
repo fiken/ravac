@@ -11,6 +11,7 @@ pub(super) enum ConstructorUse {
 
 pub(super) enum RejectedCandidates<'m, 'a> {
     Overloads(&'m [Candidate<'a>]),
+    Inaccessible(&'m [Candidate<'a>]),
     Constructors { diamond: bool },
 }
 
@@ -764,7 +765,8 @@ impl<'a> Context<'a, '_> {
                     continue;
                 }
                 let class = self.object(bound.clone())?;
-                let members = self.class_method_groups(None, class, receiver, name, arity)?;
+                let members =
+                    self.class_method_groups(None, class, receiver, name, arity, false)?;
                 for mut candidate in members.declarations() {
                     if !hierarchy::inheritable_method(&candidate, candidate.owner) {
                         continue;
@@ -818,7 +820,17 @@ impl<'a> Context<'a, '_> {
         name: &str,
         arity: Option<usize>,
     ) -> Result<Vec<Candidate<'a>>> {
-        self.class_method_groups(super_host, owner, receiver, name, arity)?
+        self.class_method_groups(super_host, owner, receiver, name, arity, false)?
+            .merged(self.classes)
+    }
+
+    pub(super) fn inaccessible_call_candidates(
+        &self,
+        owner: &'a Class,
+        receiver: Option<&Type>,
+        name: &str,
+    ) -> Result<Vec<Candidate<'a>>> {
+        self.class_method_groups(None, owner, receiver, name, None, true)?
             .merged(self.classes)
     }
 
@@ -829,6 +841,7 @@ impl<'a> Context<'a, '_> {
         receiver: Option<&Type>,
         name: &str,
         arity: Option<usize>,
+        include_inaccessible: bool,
     ) -> Result<MethodGroups<'a>> {
         let scope = super_host.unwrap_or(self.class);
         let mut owners = vec![owner];
@@ -920,15 +933,17 @@ impl<'a> Context<'a, '_> {
                         && let Some(host) = self.protected_host(declaring, method.flags, owner)?
                     {
                         candidate.access_from = host;
-                    } else if !self.classes.member_accessible(
-                        scope,
-                        declaring,
-                        if name == "<init>" && super_host.is_none() {
-                            method.flags & !PROTECTED
-                        } else {
-                            method.flags
-                        },
-                    )? {
+                    } else if !include_inaccessible
+                        && !self.classes.member_accessible(
+                            scope,
+                            declaring,
+                            if name == "<init>" && super_host.is_none() {
+                                method.flags & !PROTECTED
+                            } else {
+                                method.flags
+                            },
+                        )?
+                    {
                         continue;
                     }
                     if name != "<init>"

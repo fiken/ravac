@@ -15,10 +15,12 @@ pub(super) struct SuperReceiver<'a> {
 impl<'a> Context<'a, '_> {
     pub(super) fn super_receiver(
         &mut self,
-        qualifier: Option<&(String, usize)>,
+        qualifier: Option<&str>,
+        offset: usize,
+        args: &[Expr],
     ) -> Result<SuperReceiver<'a>> {
         let mut host = self.class;
-        let site = qualifier.map(|q| q.1);
+        let site = qualifier.map(|_| offset);
         let receiver = |host, owner, invalid, erroneous| SuperReceiver {
             host,
             owner,
@@ -26,14 +28,14 @@ impl<'a> Context<'a, '_> {
             erroneous,
             site,
         };
-        if let Some((name, offset)) = qualifier {
+        if let Some(name) = qualifier {
             let owner = self.classes.get(name)?;
             if owner.flags & INTERFACE != 0 {
                 if !host.interfaces.contains(&owner.name) {
                     return Err(format!("{name} is not a direct superinterface"));
                 }
                 if self.before_super {
-                    self.case_error(*offset, BodyError::BeforeConstructor("super".into()))?;
+                    self.case_error(offset, BodyError::BeforeConstructor("super".into()))?;
                     return Ok(receiver(host, owner, true, true));
                 }
                 let mut redundant = None;
@@ -48,7 +50,7 @@ impl<'a> Context<'a, '_> {
                     let name = self.classes.qualified_name(name);
                     let other = self.classes.qualified_name(other);
                     self.case_error(
-                        *offset,
+                        offset,
                         BodyError::Invocation(format!(
                             "compiler.err.illegal.default.super.call: {name}, (compiler.misc.redundant.supertype: {name}, {other})"
                         )),
@@ -56,15 +58,15 @@ impl<'a> Context<'a, '_> {
                 }
                 return Ok(receiver(host, owner, invalid, false));
             }
-            while &host.name != name {
+            while host.name != name {
                 let Some(enclosing) = host.enclosing.as_deref() else {
-                    self.case_error(*offset, BodyError::NotEnclosingClass(name.clone()))?;
+                    self.case_error(offset, BodyError::NotEnclosingClass(name.into()))?;
                     return Ok(receiver(self.class, owner, true, true));
                 };
                 host = self.classes.get(enclosing)?;
             }
             if host.name == self.class.name && self.before_super {
-                self.case_error(*offset, BodyError::BeforeConstructor("super".into()))?;
+                self.case_error(offset, BodyError::BeforeConstructor("super".into()))?;
                 let parent = self
                     .classes
                     .get(host.parent.as_deref().ok_or("no superclass")?)?;
@@ -72,7 +74,30 @@ impl<'a> Context<'a, '_> {
             }
         }
         if host.flags & INTERFACE != 0 {
-            return Err("super requires a direct superinterface qualifier".into());
+            while host.flags & INTERFACE != 0 {
+                let Some(enclosing) = host.enclosing.as_deref() else {
+                    let message = self.missing_variable("super", self.class, None, None, true);
+                    self.unresolved_call_receiver(
+                        BodyDiagnostic {
+                            offset,
+                            kind: BodyError::Invocation(message),
+                        },
+                        args,
+                    )?;
+                    return Ok(receiver(self.class, self.class, true, true));
+                };
+                host = self.classes.get(enclosing)?;
+            }
+            self.case_error(
+                offset,
+                BodyError::Invocation(
+                    "compiler.err.non-static.cant.be.ref: kindname.variable, super".into(),
+                ),
+            )?;
+            let owner = self
+                .classes
+                .get(host.parent.as_deref().ok_or("no superclass")?)?;
+            return Ok(receiver(host, owner, true, true));
         }
         let owner = self
             .classes
@@ -135,7 +160,7 @@ impl<'a> Context<'a, '_> {
             let message = self.missing_variable(
                 name,
                 target.owner,
-                Some(&Expr::Super(None)),
+                Some(&Expr::Super(None, target.site.unwrap_or_default())),
                 Some(&actual),
                 true,
             );

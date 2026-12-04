@@ -460,6 +460,7 @@ pub(super) fn check_implementations<'a>(
         for required in owner
             .methods
             .iter()
+            .rev()
             .filter(|m| m.flags & (ABSTRACT | PRIVATE) == ABSTRACT)
         {
             let signature = required.descriptor();
@@ -487,6 +488,13 @@ pub(super) fn check_implementations<'a>(
                     if m.flags & ABSTRACT != 0
                         && owner.flags & INTERFACE == 0
                         && declaring.name != owner.name =>
+                {
+                    true
+                }
+                Some((declaring, m))
+                    if declaring.name == class.name
+                        && m.flags & (PUBLIC | STATIC | ABSTRACT) == 0
+                        && required.flags & PUBLIC != 0 =>
                 {
                     true
                 }

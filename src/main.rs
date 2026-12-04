@@ -1741,6 +1741,7 @@ fn compile_sources(
     let mut erasure_errors = vec![];
     let mut class_start = diagnostics.len();
     let mut sort_class_diagnostics = false;
+    let mut nested_class_errors = false;
     let mut compiled = vec![];
     let mut reported = std::collections::HashSet::new();
     // Som javacs `Log.shouldReport`: én feil per posisjon, slik at følgefeil i samme uttrykk forsvinner.
@@ -1812,7 +1813,23 @@ fn compile_sources(
                 flow_errors.push(entry);
             }
         }
+        nested_class_errors |= class.enclosing.is_some() && !mismatches.is_empty();
+        let mut header_offsets = Vec::new();
         for error in mismatches {
+            if nested_class_errors
+                && class.enclosing.is_none()
+                && matches!(error.kind, diagnostics::BodyError::MethodDeclaration(_))
+                && (class
+                    .hierarchy_sites
+                    .as_ref()
+                    .is_some_and(|s| s.declaration == error.offset)
+                    || class
+                        .methods
+                        .iter()
+                        .any(|m| m.source_span.is_some_and(|s| s.name == error.offset)))
+            {
+                header_offsets.push(error.offset);
+            }
             sort_class_diagnostics |=
                 matches!(error.kind, diagnostics::BodyError::InitializerReference(_));
             let (_, _, message) = located(file, error.offset, error.raw_message(&classes));
@@ -1853,6 +1870,34 @@ fn compile_sources(
             if sort_class_diagnostics {
                 sort_class_diagnostics = false;
                 diagnostics[class_start..].sort_by_key(|(_, offset, _)| *offset);
+            } else if nested_class_errors
+                && diagnostics.len() > class_start + 1
+                && !class.nested.is_empty()
+            {
+                let mut members: Vec<_> = class
+                    .nested
+                    .iter()
+                    .filter_map(|name| classes.find(name).ok().flatten())
+                    .filter(|nested| nested.member_name.is_some())
+                    .filter_map(|nested| nested.hierarchy_sites.as_ref().map(|s| s.declaration))
+                    .collect();
+                if !members.is_empty() {
+                    members.extend(class.fields.iter().filter_map(|f| f.offset));
+                    members.extend(
+                        class
+                            .methods
+                            .iter()
+                            .filter_map(|m| m.source_span.map(|s| s.start)),
+                    );
+                    members.sort_unstable();
+                    diagnostics[class_start..].sort_by_key(|(_, offset, _)| {
+                        if header_offsets.contains(offset) {
+                            0
+                        } else {
+                            1 + members.partition_point(|start| start <= offset)
+                        }
+                    });
+                }
             }
             if schedule.is_some() {
                 scheduled_flow.append(&mut flow_errors);
@@ -1869,6 +1914,7 @@ fn compile_sources(
                 flow_errors.clear();
                 capture_errors.clear();
             }
+            nested_class_errors = false;
             class_start = diagnostics.len();
         }
     }

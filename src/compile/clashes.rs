@@ -692,10 +692,12 @@ pub(super) fn check(
     inherited: &[&Class],
     classes: &Classes<'_>,
     raw: bool,
-) -> Result<Vec<(usize, String)>> {
+) -> Result<(Vec<(usize, String)>, bool)> {
     let mut groups = Groups::default();
     let receiver = generics::instance_type(classes, class)?;
     let mut errors = vec![];
+    let mut implementations = vec![];
+    let mut access_errors = 0;
     let branches: Vec<_> = class
         .parent
         .iter()
@@ -796,11 +798,13 @@ pub(super) fn check(
             } else if let Some((prior, problem)) =
                 declared_problem(classes, &receiver, m, &group[n..])
             {
+                let incompatible_return = m
+                    .signature(classes, &receiver)
+                    .zip(prior.signature(classes, &receiver))
+                    .is_some_and(|(a, b)| !returns::can_return(classes, a, b));
                 if class.flags & (ABSTRACT | INTERFACE) == 0
                     && prior.method.flags & ABSTRACT != 0
-                    && m.signature(classes, &receiver)
-                        .zip(prior.signature(classes, &receiver))
-                        .is_some_and(|(a, b)| !returns::can_return(classes, a, b))
+                    && incompatible_return
                     && let Some(sites) = &class.hierarchy_sites
                     && !errors.iter().any(|(pos, _)| *pos == sites.declaration)
                 {
@@ -809,7 +813,25 @@ pub(super) fn check(
                         missing_method(classes, class, prior.owner, prior.method, raw),
                     ));
                 }
-                errors.push((site, problem.message(classes, &receiver, m, prior, raw)));
+                access_errors += usize::from(
+                    !incompatible_return
+                        && matches!(problem, overrides::OverrideProblem::Access(_)),
+                );
+                let issue = (site, problem.message(classes, &receiver, m, prior, raw));
+                if (prior.owner.flags & INTERFACE != 0 || prior.method.flags & ABSTRACT != 0)
+                    && (m.method.flags | prior.method.flags) & STATIC == 0
+                    && m.method.flags & ABSTRACT == 0
+                {
+                    let index = prior
+                        .owner
+                        .methods
+                        .iter()
+                        .position(|method| std::ptr::eq(method, prior.method))
+                        .unwrap();
+                    implementations.push((prior.owner, std::cmp::Reverse(index), issue));
+                } else {
+                    errors.push(issue);
+                }
             }
         }
         if !name_clash
@@ -829,5 +851,24 @@ pub(super) fn check(
         }
     }
     errors.sort_by_key(|(site, _)| *site);
-    Ok(errors)
+    let mut ranks = HashMap::new();
+    implementations.sort_by_cached_key(|(owner, index, _)| {
+        (
+            std::cmp::Reverse(generics::hierarchy_rank(classes, &owner.name, &mut ranks)),
+            classes.qualified_name(&owner.name),
+            *index,
+        )
+    });
+    let class_end = errors.partition_point(|(site, _)| {
+        class
+            .hierarchy_sites
+            .as_ref()
+            .is_some_and(|s| *site <= s.declaration)
+    });
+    errors.splice(
+        class_end..class_end,
+        implementations.into_iter().map(|(_, _, issue)| issue),
+    );
+    let recoverable = errors.len() == access_errors;
+    Ok((errors, recoverable))
 }

@@ -447,6 +447,7 @@ impl<'a> Context<'a, '_> {
                     c.methods.iter().any(|m| {
                         m.name == name
                             && lookup_method(c, m)
+                            && hierarchy::method_in_scope(m, c, owner)
                             && (!intersection || hierarchy::inheritable_method(m, c))
                     })
                 })
@@ -479,7 +480,7 @@ impl<'a> Context<'a, '_> {
         let printed = TypePrinter::new(self.classes).print(&ty);
         let location =
             match receiver {
-                Some(Expr::This(_) | Expr::Super(_) | Expr::EnclosingThis(..)) => None,
+                Some(Expr::This(_) | Expr::Super(..) | Expr::EnclosingThis(..)) => None,
                 Some(
                     Expr::Name(var, _) | Expr::Field(_, var, _) | Expr::LocalQualifier(var, ..),
                 ) if self.class_qualifier(receiver.unwrap())?.is_none() => Some(format!(
@@ -679,8 +680,9 @@ impl<'a> Context<'a, '_> {
         compact: bool,
         shown: Option<&str>,
     ) -> Result<Option<InapplicableMessage>> {
+        let inaccessible = matches!(candidates, RejectedCandidates::Inaccessible(_));
         let (attempted, method_name, imported, diamond) = match candidates {
-            RejectedCandidates::Overloads(methods) => {
+            RejectedCandidates::Overloads(methods) | RejectedCandidates::Inaccessible(methods) => {
                 let Some(first) = methods.first() else {
                     return Ok(None);
                 };
@@ -698,6 +700,8 @@ impl<'a> Context<'a, '_> {
         };
         let alternatives = if constructor {
             self.lookup_class_methods_from(Some(owner), owner, receiver, method_name, None)?
+        } else if inaccessible {
+            self.inaccessible_call_candidates(owner, receiver, method_name)?
         } else if imported {
             let mut methods = self.imported_methods(method_name, None)?;
             methods.reverse();
@@ -763,7 +767,7 @@ impl<'a> Context<'a, '_> {
             };
             let (strict, fixed) = if let Some(ts) = types
                 .as_deref()
-                .filter(|ts| constructor && ts.len() == m.params.len())
+                .filter(|ts| (constructor || inaccessible) && ts.len() == m.params.len())
             {
                 let strict = self.compatible(ts, &m.params, false)?;
                 (
@@ -796,14 +800,16 @@ impl<'a> Context<'a, '_> {
                 params,
             );
             let access = reason.is_none()
-                && constructor
-                && selected.is_none()
+                && (inaccessible || constructor && selected.is_none())
                 && !self
                     .classes
                     .member_accessible(self.class, m.owner, m.flags & !PROTECTED)?;
             let reason = if access {
-                let mut access_symbol =
-                    crate::diagnostics::method_symbol(self.classes, m, &declaring);
+                let mut access_symbol = crate::diagnostics::method_symbol(
+                    self.classes,
+                    m,
+                    if constructor { &declaring } else { name },
+                );
                 if diamond
                     && let Some(signature) = owner.signature.as_deref()
                     && let Some((vars, _)) = crate::signature::formals(signature)

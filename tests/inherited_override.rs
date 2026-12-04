@@ -425,3 +425,45 @@ fn generic_parameter_signatures_survive_separate_compilation() {
     assert!(from_source.contains("1 error"), "{from_source}");
     assert_eq!(from_source, from_class);
 }
+
+#[test]
+fn private_interface_calls_and_implementations_match_source_and_binary_declarations() {
+    let parent = r#"package p;
+public interface Parent<T> {
+    private T result() { return null; }
+    private static void hidden() {}
+    private void accept(String s) {}
+    private void accept(int i) {}
+    void first();
+    default void last() {}
+}"#;
+    let client = r#"import p.Parent;
+interface Child extends Parent<String> {}
+class T implements Child {
+    int value = ((Parent<String>) this).result();
+    interface Nested {
+        default void fail() { super.missing(); }
+    }
+    private void first() {}
+    private void last() {}
+    void test(Parent<String> p, Child child) {
+        p.accept(null);
+        p.hidden();
+        child.accept(1);
+    }
+}"#;
+    let lib = Workspace::new("private-interface-library");
+    let file = lib.0.join("Parent.java");
+    fs::write(&file, parent).unwrap();
+    common::success(common::jdk("javac").arg("-d").arg(&lib.0).arg(&file));
+    compare_diagnostics(
+        "private-interface-source",
+        &[("p/Parent.java", parent), ("T.java", client)],
+        &[],
+    );
+    compare_diagnostics(
+        "private-interface-binary",
+        &[("T.java", client)],
+        &["-cp", lib.0.to_str().unwrap()],
+    );
+}
