@@ -467,3 +467,35 @@ class T implements Child {
         &["-cp", lib.0.to_str().unwrap()],
     );
 }
+
+#[test]
+fn unchecked_inherited_implementation_uses_the_receivers_return_type() {
+    compare_diagnostics(
+        "raw-inherited-return",
+        &[(
+            "C.java",
+            r#"import java.util.List;
+interface Base { List<? extends Number> f(); }
+interface Contract extends Base { List<? extends Number> f(); }
+class Parent<T> implements Contract { public List<Integer> f() { return null; } }
+class Raw extends Parent {}
+class Typed extends Parent<String> {}
+@SuppressWarnings("unchecked") class Quiet extends Raw {}
+class Fixed extends Raw { public List<Integer> f() { return null; } }
+"#,
+        )],
+        &["-Xlint:unchecked"],
+    );
+}
+
+#[test]
+fn invalid_enum_subclass_still_checks_inherited_methods() {
+    compare_diagnostics(
+        "raw-enum-subclass",
+        &[(
+            "C.java",
+            "class C extends Enum {}\n@SuppressWarnings(\"unchecked\") class Quiet extends Enum {}",
+        )],
+        &["-Xlint:unchecked"],
+    );
+}

@@ -282,10 +282,6 @@ fn check_supertype_kinds(
                 );
             }
             let restriction = match base.name.as_str() {
-                "java/lang/Enum" => Some((
-                    "compiler.err.enum.no.subclassing",
-                    "only enum declarations can extend java.lang.Enum",
-                )),
                 "java/lang/Record" => Some((
                     "compiler.err.invalid.supertype.record: java.lang.Record",
                     "only records can extend java.lang.Record",
