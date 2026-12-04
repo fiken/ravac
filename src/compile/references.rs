@@ -691,6 +691,13 @@ impl<'a> Context<'a, '_> {
         inner.probing_types = self.probing_types;
         inner.before_super = self.before_super;
         inner.capture_context = CaptureKind::Lambda;
+        inner.serial_access = if functional.serializable()
+            && (self.classes.lint_serial || self.classes.warn_serial_access)
+        {
+            Some(crate::lint::serial::AccessScope::Lambda)
+        } else {
+            self.serial_access
+        };
         inner.initializer_static = self.initializer_static;
         inner.initializing_field = self.initializing_field;
         inner.inferring.clone_from(&self.inferring);
@@ -2569,6 +2576,17 @@ impl<'a> Context<'a, '_> {
             return Ok(());
         }
         if self.pool.emitting {
+            if functional.serializable()
+                && (self.classes.lint_serial || self.classes.warn_serial_access)
+            {
+                crate::lint::serial::AccessScope::Lambda.method(
+                    self.classes,
+                    method.owner,
+                    &method,
+                    Some(offset),
+                    self.diagnostics.is_some(),
+                );
+            }
             crate::lint::deprecation::method(
                 self.classes,
                 self.class,

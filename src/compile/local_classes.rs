@@ -28,6 +28,12 @@ impl<'a> Context<'a, '_> {
                 .bindings
                 .set(bindings)
                 .map_err(|_| "duplicate local class declaration")?;
+            if let Some(scope) = self.serial_access {
+                self.classes
+                    .serial_scopes
+                    .borrow_mut()
+                    .insert(class.name.clone(), scope);
+            }
             for member in &self.classes.local_groups[name] {
                 if let Some(output) =
                     compile(member, self.classes, self.diagnostics.as_deref_mut())?

@@ -250,3 +250,37 @@ class Child extends Base {
     );
     assert!(diagnostics.contains("2 warnings"));
 }
+
+#[test]
+fn serializable_access_distinguishes_members_and_lambda_targets() {
+    let src = [(
+        "T.java",
+        r#"
+import java.io.Serializable;
+class Other { static void touch() {} }
+class T {
+    interface Task extends Serializable { Object run() throws Throwable; }
+    static class Holder implements Serializable {
+        private static final long serialVersionUID = 1L;
+        Runnable a() {
+            class Local { void call() { Other.touch(); } }
+            Runnable r = new Runnable() {
+                class Nested { void call() { Other.touch(); } }
+                public void run() { Other.touch(); }
+            };
+            return () -> Other.touch();
+        }
+        Task b() { return () -> { Other.touch(); return super.clone(); }; }
+    }
+    @SuppressWarnings("serial")
+    Task quiet() { return this::clone; }
+    Task warned() { return this::clone; }
+}"#,
+    )];
+    compare_diagnostics("serial-access-lint", &src, &["-Xlint:serial"]);
+    compare_diagnostics(
+        "serial-access-option",
+        &src,
+        &["-XDwarnOnAccessToMembers", "-Werror"],
+    );
+}

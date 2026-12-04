@@ -23,6 +23,7 @@ pub(crate) struct Lint {
     all: bool,
     pub quiet: bool,
     pub warn_forward_reference: bool,
+    pub warn_serial_access: bool,
     pub analyzers: crate::compile::Analyzers,
     pub force_preview: bool,
     /// `-Xdiags:compact` (`Some(true)`) eller `-Xdiags:verbose`.
@@ -99,6 +100,7 @@ pub(crate) enum WarningKind {
     IneffectiveDeprecated(&'static str),
     InitializerReference(crate::diagnostics::InitializerReference, String),
     Serial(serial::Diagnostic),
+    SerializableAccess(serial::AccessScope, String),
     UnreachableCatch(Vec<Type>),
     InexactVarargs(Type),
     Overload {
@@ -307,7 +309,7 @@ pub(crate) enum Category {
     Strictfp,
     Varargs,
     Static,
-    Analyzer,
+    Uncategorized,
     Module,
     Opens,
     RequiresTransitiveAutomatic,
@@ -411,6 +413,7 @@ impl WarningKind {
                     )
                 });
             }
+            Self::SerializableAccess(scope, member) => return Some(scope.message(member, raw)),
             Self::EmptyIf => return basic("empty", "empty.if", "empty statement after if"),
             Self::PotentialLambda => {
                 return Some(if raw {
@@ -942,7 +945,12 @@ impl Lint {
                     WarningKind::ExtraneousSemicolon => Category::Parser,
                     WarningKind::Strictfp => Category::Strictfp,
                     WarningKind::MissingDeprecatedAnnotation(_) => Category::DepAnn,
-                    WarningKind::Serial(_) => Category::Serial,
+                    WarningKind::SerializableAccess(..) if self.warn_serial_access => {
+                        Category::Uncategorized
+                    }
+                    WarningKind::Serial(_) | WarningKind::SerializableAccess(..) => {
+                        Category::Serial
+                    }
                     WarningKind::RedundantCast(..) => Category::Cast,
                     WarningKind::EqualsWithoutHash { .. }
                     | WarningKind::Override { varargs: true, .. } => Category::Overrides,
@@ -954,7 +962,7 @@ impl Lint {
                     WarningKind::StaticByExpression(..) => Category::Static,
                     WarningKind::PotentialLambda
                     | WarningKind::RedundantDiamond
-                    | WarningKind::RedundantLocalType => Category::Analyzer,
+                    | WarningKind::RedundantLocalType => Category::Uncategorized,
                     _ => Category::Unchecked,
                 };
                 let scope_offset = match &event.kind {
@@ -993,7 +1001,7 @@ impl Lint {
                     | Category::RestrictedType
                     | Category::Parser
                     | Category::InexactVarargs
-                    | Category::Analyzer => true,
+                    | Category::Uncategorized => true,
                     Category::Removal | Category::Unchecked => true,
                     Category::DepAnn => self.enabled(category, classes.source_level >= 9),
                     _ => self.enabled(

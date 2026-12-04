@@ -35,6 +35,9 @@ impl<'a> Context<'a, '_> {
         offset: Option<usize>,
     ) -> Result<(FieldRef<'a>, &'a Class)> {
         if self.pool.emitting {
+            if let Some(scope) = self.serial_access {
+                scope.field(self.classes, owner, field, offset);
+            }
             crate::lint::deprecation::field(self.classes, self.class, owner, field, offset);
         }
         self.check_enum_reference(owner, field, offset)?;

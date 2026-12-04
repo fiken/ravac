@@ -5,6 +5,132 @@ use crate::syntax::*;
 
 const SERIALIZABLE: &str = "java/io/Serializable";
 
+#[derive(Clone, Copy)]
+pub(crate) enum AccessScope {
+    Element,
+    Lambda,
+}
+
+impl AccessScope {
+    pub(crate) fn for_class(class: &Class, classes: &Classes<'_>) -> Result<Option<Self>> {
+        if !classes.warn_serial_access && !classes.lint_serial {
+            return Ok(None);
+        }
+        let scopes = classes.serial_scopes.borrow();
+        if !scopes.is_empty() {
+            let mut enclosing = Some(class);
+            while let Some(owner) = enclosing {
+                if let Some(scope) = scopes.get(owner.name.as_str()) {
+                    return Ok(Some(*scope));
+                }
+                enclosing = owner
+                    .enclosing
+                    .as_deref()
+                    .map(|name| classes.find(name))
+                    .transpose()?
+                    .flatten();
+            }
+        }
+        Ok(
+            (classes.warn_serial_access && classes.is_subtype(&class.name, SERIALIZABLE)?)
+                .then_some(Self::Element),
+        )
+    }
+
+    pub(super) fn message(self, member: &str, raw: bool) -> String {
+        let (scope, label) = match self {
+            Self::Element => ("element", ""),
+            Self::Lambda => ("lambda", "[serial] "),
+        };
+        if raw {
+            format!("compiler.warn.access.to.member.from.serializable.{scope}: {member}")
+        } else {
+            format!(
+                "warning: {label}access to member {member} from serializable {scope} can be publicly accessible to untrusted code"
+            )
+        }
+    }
+
+    pub(crate) fn method(
+        self,
+        classes: &Classes<'_>,
+        owner: &Class,
+        method: &Method,
+        offset: Option<usize>,
+        raw: bool,
+    ) {
+        self.check(classes, owner, method.flags, false, offset, || {
+            let name = if method.name == "<init>" {
+                if raw {
+                    &classes.qualified_name(&owner.name)
+                } else {
+                    owner
+                        .member_name
+                        .as_deref()
+                        .unwrap_or_else(|| owner.name.rsplit('/').next().unwrap())
+                }
+            } else {
+                &method.name
+            };
+            crate::diagnostics::display_method_symbol(classes, method, name, raw)
+        });
+    }
+
+    pub(crate) fn field(
+        self,
+        classes: &Classes<'_>,
+        owner: &Class,
+        field: &Field,
+        offset: Option<usize>,
+    ) {
+        self.check(classes, owner, field.flags, true, offset, || {
+            field.name.clone()
+        });
+    }
+
+    fn check(
+        self,
+        classes: &Classes<'_>,
+        owner: &Class,
+        flags: u16,
+        field: bool,
+        offset: Option<usize>,
+        member: impl FnOnce() -> String,
+    ) {
+        let Some(offset) = offset else { return };
+        if matches!(self, Self::Lambda) {
+            let pkg = owner.name.rsplit_once('/').map_or("", |(p, _)| p);
+            if !(pkg.starts_with("java/")
+                || pkg.starts_with("javax/")
+                || pkg.starts_with("sun/")
+                || pkg.contains("/internal/"))
+            {
+                return;
+            }
+        }
+        let mut non_public = flags & PUBLIC == 0;
+        let mut current = Some(owner);
+        while let Some(class) = current {
+            non_public |= class.flags & PUBLIC == 0;
+            current = class
+                .enclosing
+                .as_deref()
+                .and_then(|name| classes.find(name).ok().flatten());
+        }
+        if non_public
+            && !(field && classes.is_lexically_local(owner).unwrap_or(false))
+            && !classes
+                .is_subtype(&owner.name, SERIALIZABLE)
+                .unwrap_or(false)
+        {
+            classes.warnings.borrow_mut().push(Warning {
+                offset,
+                kind: WarningKind::SerializableAccess(self, member()),
+            });
+        }
+    }
+}
+
 pub(crate) struct Diagnostic {
     pub(super) class_end: usize,
     pub(super) member: usize,
