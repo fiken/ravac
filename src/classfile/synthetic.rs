@@ -227,20 +227,27 @@ impl Helper {
             u2(&mut body, pool.utf("<clinit>"));
             u2(&mut body, pool.utf("()V"));
             u2(&mut body, 1);
-            attribute(&mut body, pool.utf("Code"), code.attribute(&mut pool)?)?;
-        }
-        let source = host.source.as_ref().and_then(|s| s.file.as_deref());
-        u2(
-            &mut body,
-            2 + u16::from(source.is_some()) + u16::from(classes.target_level >= 11),
-        );
-        if let Some(file) = source {
             attribute(
                 &mut body,
+                pool.utf("Code"),
+                code.attribute(&mut pool, classes.debug.coverage)?,
+            )?;
+        }
+        let mut source_attributes = Vec::new();
+        let mut attr_count = 2 + u16::from(classes.target_level >= 11);
+        if let Some(file) = host.source.as_ref().and_then(|s| s.file.as_deref()) {
+            attribute(
+                &mut source_attributes,
                 pool.utf("SourceFile"),
                 pool.utf(file).to_be_bytes().to_vec(),
             )?;
+            attr_count += 1;
         }
+        if let Some(info) = host.source.as_ref().and_then(|s| s.coverage.as_ref()) {
+            attr_count += super::coverage_ids(&mut source_attributes, &mut pool, info.source_id)?;
+        }
+        u2(&mut body, attr_count);
+        body.extend(source_attributes);
         let owner = pool.class(&host.name).to_be_bytes();
         attribute(
             &mut body,

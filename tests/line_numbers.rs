@@ -174,3 +174,47 @@ fn coverage_records_statement_and_method_ranges() {
         reference = Some(rows);
     }
 }
+
+#[test]
+fn coverage_includes_synthetic_class_files() {
+    use common::{Workspace, jdk, ravac, success};
+    let workspace = Workspace::new("coverage-synthetic");
+    let source = r#"enum E { A }
+class M {
+    int f(E e) { switch(e) { case A: return 1; default: return 0; } }
+}
+class Old {
+    private Old() {}
+    static class N { Old o = new Old(); }
+}"#;
+    std::fs::write(workspace.0.join("M.java"), source).unwrap();
+    for (tool, out) in [(jdk("javac"), "javac"), (ravac(), "ravac")] {
+        let mut tool = tool;
+        success(tool.current_dir(&workspace.0).args([
+            "--release",
+            "8",
+            "-Xjcov",
+            "-d",
+            out,
+            "M.java",
+        ]));
+        for (class, has_code) in [("M$1", true), ("Old$1", false)] {
+            let output = success(
+                jdk("javap")
+                    .args(["-v", "-p", "-cp"])
+                    .arg(workspace.0.join(out))
+                    .arg(class),
+            );
+            let listing = String::from_utf8(output.stdout).unwrap();
+            assert!(
+                listing.contains("SourceID") && listing.contains("CompilationID"),
+                "{out}: {class}"
+            );
+            assert_eq!(
+                listing.contains("CharacterRangeTable:"),
+                has_code,
+                "{out}: {class}"
+            );
+        }
+    }
+}
