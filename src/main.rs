@@ -101,6 +101,7 @@ fn run() -> Result<ExitCode> {
     let mut prefer_source = false;
     let mut concat_mode = None;
     let mut fail_complete = None;
+    let mut expected = diagnostics::keys::ExpectedKeys::default();
     let mut versions = versions::VersionOptions::new(
         env::var_os("JAVA_HOME").and_then(|home| classpath::platform_version(Path::new(&home))),
     );
@@ -359,6 +360,11 @@ fn run() -> Result<ExitCode> {
             .and_then(|s| s.strip_prefix("--debug=dumpmodifiers="))
         {
             dump_modifiers = Some(kinds.to_owned());
+        } else if let Some(value) = arg.to_str().and_then(|s| {
+            s.strip_prefix("-XDexpectKeys=")
+                .or_else(|| (s == "-XDexpectKeys").then_some("expectKeys"))
+        }) {
+            expected = diagnostics::keys::ExpectedKeys::parse(value);
         } else if let Some(name) = arg
             .to_str()
             .and_then(|s| s.strip_prefix("-XDfailcomplete="))
@@ -414,6 +420,7 @@ fn run() -> Result<ExitCode> {
         }
         paths.splice(0..0, patches);
     }
+    lint.expected = expected;
     let mut messages = Vec::new();
     let resolved = versions.resolve(
         explicit_system,
@@ -526,9 +533,11 @@ fn run() -> Result<ExitCode> {
                 diagnosticln!("error: unsupported encoding: {encoding_name}");
             }
         }
+        lint.expected
+            .report(Some("compiler.err.unsupported.encoding"));
         lint.error_count = sources.len();
         lint.print_counts();
-        return Ok(ExitCode::FAILURE);
+        return Ok(lint.expected.finish(ExitCode::FAILURE));
     };
     let scratch;
     if processing.enabled() {
@@ -586,9 +595,11 @@ fn run() -> Result<ExitCode> {
             }
         }
         if malformed > 0 {
+            lint.expected
+                .report(Some("compiler.err.illegal.char.for.encoding"));
             lint.error_count = malformed;
             lint.print_counts();
-            return Ok(ExitCode::FAILURE);
+            return Ok(lint.expected.finish(ExitCode::FAILURE));
         }
         match layout.select(
             &mut inputs,
@@ -608,7 +619,7 @@ fn run() -> Result<ExitCode> {
             Err(report) => {
                 let status = report.print(&mut lint);
                 lint.print_counts();
-                return Ok(status);
+                return Ok(lint.expected.finish(status));
             }
         }
     } else {
@@ -630,7 +641,7 @@ fn run() -> Result<ExitCode> {
             };
             let status = report.print(&mut lint);
             lint.print_counts();
-            return Ok(status);
+            return Ok(lint.expected.finish(status));
         }
     };
     if let Some(selection) = &selection {
@@ -638,7 +649,7 @@ fn run() -> Result<ExitCode> {
         if !report.errors.is_empty() {
             let status = report.print(&mut lint);
             lint.print_counts();
-            return Ok(status);
+            return Ok(lint.expected.finish(status));
         }
     }
     module_options.module = match &module {
@@ -668,6 +679,7 @@ fn run() -> Result<ExitCode> {
             paths,
             !lint.quiet && lint.enabled(lint::Category::Path, false),
             draw_diagnostics,
+            &lint.expected,
             &mut path_warnings,
         );
     };
@@ -700,22 +712,22 @@ fn run() -> Result<ExitCode> {
     libraries.policy = policy;
     libraries.package_info_always = package_info_always;
     libraries.dump_modifiers = dump_modifiers;
-    let mut graph_warnings = vec![];
+    let mut graph = module::Report::default();
     if let Some(unit) = &module {
         let report = unit.check_graph(libraries.system_modules()?, &lint, draw_diagnostics);
         if !report.errors.is_empty() {
             let status = report.print(&mut lint);
             lint.print_counts();
-            return Ok(status);
+            return Ok(lint.expected.finish(status));
         }
-        graph_warnings = report.warnings;
+        graph = report;
     }
     let module = module.as_ref().map(|unit| module::Compilation {
         unit,
         emit_descriptor: emit_implicit || selection.as_ref().is_none_or(|s| s.explicit),
         version: module_version.as_deref(),
         source_roots: &source_roots,
-        graph_warnings: &graph_warnings,
+        graph: &graph,
     });
     let mut option_warnings = lint.warning_count;
     if !lint.quiet {
@@ -734,17 +746,20 @@ fn run() -> Result<ExitCode> {
         lint.error_count = 1;
         lint.warning_count = option_warnings;
         lint.print_counts();
-        return Ok(ExitCode::FAILURE);
+        lint.expected
+            .report(Some("compiler.err.warnings.and.werror"));
+        return Ok(lint.expected.finish(ExitCode::FAILURE));
     }
     // Varsler fra moduldeklarasjonen stopper ikke kompileringen før resten av den er sjekket.
     if module
         .as_ref()
         .is_some_and(|m| !m.unit.declaration.annotated)
     {
-        for message in &graph_warnings {
+        graph.report_keys(&lint.expected);
+        for message in &graph.warnings {
             diagnosticln!("{message}");
         }
-        option_warnings += graph_warnings.len();
+        option_warnings += graph.warnings.len();
     }
     let sources = if selection.is_some() {
         inputs
@@ -755,6 +770,7 @@ fn run() -> Result<ExitCode> {
         map_source_files(inputs.len(), |i| read_input(&inputs[i]))?
     };
     let mut texts = Vec::with_capacity(inputs.len());
+    let expected = lint.expected.fresh();
     let mut malformed = 0;
     let append = |path: &Path, source, malformed: &mut usize| match source {
         Ok(text) => Some(text),
@@ -779,9 +795,12 @@ fn run() -> Result<ExitCode> {
         lint.warning_count = option_warnings;
         if malformed > 0 {
             lint.error_count = malformed;
+            lint.expected
+                .report(Some("compiler.err.illegal.char.for.encoding"));
             lint.print_counts();
-            return Ok(ExitCode::FAILURE);
+            return Ok(lint.expected.finish(ExitCode::FAILURE));
         }
+        lint.expected = expected.fresh();
         let resolved = qualified_parents.len();
         let result = compile_sources(
             &inputs,
@@ -801,9 +820,9 @@ fn run() -> Result<ExitCode> {
         let pending = libraries.take_sources();
         if pending.is_empty() {
             lint.preview.flush_warnings();
-            lint.preview.print_notes(draw_diagnostics);
+            lint.preview.print_notes(draw_diagnostics, &lint.expected);
             lint.print_counts();
-            return result;
+            return result.map(|code| lint.expected.finish(code));
         }
         qualified_parents.retain(|_, parent| parent.is_some());
         for (path, bytes) in pending {
@@ -822,9 +841,12 @@ fn print_diagnostics(
     lint: &mut lint::Lint,
 ) -> ExitCode {
     lint.preview.flush_warnings();
+    for (_, _, msg) in diagnostics.iter().chain(warnings) {
+        lint.expected.report(msg.key.as_deref());
+    }
     for message in diagnostics
         .iter()
-        .map(|(_, _, text)| text)
+        .map(|(_, _, msg)| &msg.text)
         .chain(errors)
         .take(lint.error_limit.0)
     {
@@ -850,6 +872,7 @@ fn compile_sources(
     module: Option<&module::Compilation<'_>>,
 ) -> Result<ExitCode> {
     let mut libraries = classpath::Classes::new(binary);
+    libraries.track_keys = lint.expected.active();
     libraries.lint_divzero = lint.enabled(lint::Category::DivZero, false);
     libraries.lint_lossy_conversions = lint.enabled(lint::Category::LossyConversions, false);
     libraries.lint_auxiliary_class = lint.enabled(lint::Category::AuxiliaryClass, false);
@@ -889,26 +912,25 @@ fn compile_sources(
     .into_iter()
     .unzip();
     let layout = lint.layout.clone().filter(|_| !draw_diagnostics);
+    let track_keys = lint.expected.active();
     let located = |file: usize, offset, msg: String| {
-        if let Some(layout) = &layout {
-            return (
-                file,
-                offset,
-                layout.format(Some((&inputs[file], &texts[file], offset)), &msg),
-            );
-        }
-        let path = &inputs[file];
-        let (line, column) = texts[file].position(offset);
-        let path = if draw_diagnostics {
-            Path::new(path.file_name().unwrap_or_default())
+        let key = (track_keys && draw_diagnostics)
+            .then(|| diagnostics::keys::Message::raw_key(&msg))
+            .flatten()
+            .map(Into::into);
+        let text = if let Some(layout) = &layout {
+            layout.format(Some((&inputs[file], &texts[file], offset)), &msg)
         } else {
-            path
+            let path = &inputs[file];
+            let (line, column) = texts[file].position(offset);
+            let path = if draw_diagnostics {
+                Path::new(path.file_name().unwrap_or_default())
+            } else {
+                path
+            };
+            format!("{}:{line}:{column}: {msg}", path.display())
         };
-        (
-            file,
-            offset,
-            format!("{}:{line}:{column}: {msg}", path.display()),
-        )
+        (file, offset, diagnostics::keys::Message { text, key })
     };
     let flags: std::collections::HashMap<_, _> = declarations
         .iter()
@@ -1031,7 +1053,10 @@ fn compile_sources(
         ));
         let path = &inputs[i];
         for (anchor, offset, issue) in &source.lexical_errors {
-            let (_, _, message) = located(i, *offset, issue.message(draw_diagnostics));
+            let (_, _, mut message) = located(i, *offset, issue.message(draw_diagnostics));
+            if track_keys && !draw_diagnostics {
+                message = message.with_raw(&issue.message(true));
+            }
             diagnostics.push((i, *anchor, message));
         }
         let unnamed = !source.unnamed_sites.is_empty();
@@ -1061,7 +1086,10 @@ fn compile_sources(
                             attr_checks.insert((i, offset));
                         }
                     }
-                    let (_, _, message) = located(i, offset, issue.message(draw_diagnostics));
+                    let (_, _, mut message) = located(i, offset, issue.message(draw_diagnostics));
+                    if track_keys && !draw_diagnostics {
+                        message = message.with_raw(&issue.message(true));
+                    }
                     diagnostics.push((i, source.diagnostic_anchor(offset, &issue), message));
                 },
             )
@@ -1074,7 +1102,7 @@ fn compile_sources(
                         } else {
                             format!("warning: a package-info.java file has already been seen for package {name}")
                         };
-                        enter_warnings.push(located(i, offset, message).2);
+                        enter_warnings.push(located(i, offset, message).2.text);
                         // Som javacs `Annotate`: pakken har bare ett sett annotasjoner.
                         if let Some(index) = info
                             && std::mem::replace(annotated, true)
@@ -1276,7 +1304,9 @@ fn compile_sources(
             checks.yield_syntax.dedup_by_key(|w| w.0);
             for &(offset, warning) in &checks.yield_syntax {
                 lint.enter_warning(
-                    located(file, offset, warning.message(draw_diagnostics).into()).2,
+                    located(file, offset, warning.message(draw_diagnostics).into())
+                        .2
+                        .text,
                 );
             }
             if !checks
@@ -1298,7 +1328,8 @@ fn compile_sources(
                                 .message(draw_diagnostics)
                                 .into(),
                         )
-                        .2,
+                        .2
+                        .text,
                     );
                 }
             }
@@ -1393,7 +1424,10 @@ fn compile_sources(
         diagnostics.push((
             0,
             0,
-            lint.unpositioned(lint::warnings_error(draw_diagnostics), draw_diagnostics),
+            diagnostics::keys::Message::from(
+                lint.unpositioned(lint::warnings_error(draw_diagnostics), draw_diagnostics),
+            )
+            .with_raw(lint::warnings_error(true)),
         ));
         if !parse_werror || !binary.stop.allows(Phase::Attr, true) {
             return Ok(print_diagnostics(&diagnostics, &[], &[], lint));
@@ -1587,8 +1621,12 @@ fn compile_sources(
                         {
                             continue;
                         }
-                        if let Some(message) = issue.diagnostic(&classes, draw_diagnostics)? {
-                            diagnostics.push(located(file, issue.offset, message));
+                        if let Some(message) =
+                            issue.keyed_diagnostic(&classes, draw_diagnostics, track_keys)?
+                        {
+                            let mut entry = located(file, issue.offset, message.text);
+                            entry.2.key = message.key;
+                            diagnostics.push(entry);
                         }
                     }
                 }
@@ -1640,7 +1678,8 @@ fn compile_sources(
                                 .message(draw_diagnostics)
                                 .into(),
                         )
-                        .2,
+                        .2
+                        .text,
                     );
                 }
             }
@@ -1910,13 +1949,23 @@ fn compile_sources(
         match output {
             Ok(None) => (),
             Ok(Some(output)) => compiled.push((class, output)),
-            Err(ref err) if failure.as_ref().is_some_and(|(_, msg)| err.ends_with(msg)) => {
+            Err(ref err)
+                if failure
+                    .as_ref()
+                    .is_some_and(|(_, msg)| err.ends_with(&msg.text)) =>
+            {
                 let (offset, message) = failure.unwrap();
-                diagnostics.push(located(file, offset, message));
+                let mut entry = located(file, offset, message.text);
+                entry.2.key = message.key;
+                diagnostics.push(entry);
             }
             Err(err) if schedule.is_some() => {
                 let offset = class.hierarchy_sites.as_ref().map_or(0, |s| s.declaration);
-                diagnostics.push((file, offset, format!("ravac: {}: {err}", path.display())));
+                diagnostics.push((
+                    file,
+                    offset,
+                    format!("ravac: {}: {err}", path.display()).into(),
+                ));
             }
             Err(err) => errors.push(format!("{}: {err}", path.display())),
         }
@@ -1967,7 +2016,16 @@ fn compile_sources(
             }
             sort_class_diagnostics |=
                 matches!(error.kind, diagnostics::BodyError::InitializerReference(_));
-            let (_, _, message) = located(file, error.offset, error.raw_message(&classes));
+            let (_, _, mut message) = located(file, error.offset, error.raw_message(&classes));
+            if track_keys
+                && matches!(
+                    error.kind,
+                    diagnostics::BodyError::RewrittenInvocation(_)
+                        | diagnostics::BodyError::AnonymousConstructor { .. }
+                )
+            {
+                message.key = Some("compiler.err.cant.apply.symbol".into());
+            }
             let attribution = !matches!(error.kind, diagnostics::BodyError::InvalidCapture(..))
                 && !error.requires_flow_analysis();
             if attribution {
@@ -2111,7 +2169,7 @@ fn compile_sources(
     let module_errors = module_report.map_or(0, module::Report::error_count);
     let before = lint.warning_count;
     binary.report_preview_classes(draw_diagnostics, lint, |message| {
-        diagnostics.push((0, 0, message))
+        diagnostics.push((0, 0, message.into()))
     });
     if lint.werror
         && module_errors == 0
@@ -2122,7 +2180,10 @@ fn compile_sources(
         diagnostics.push((
             0,
             0,
-            lint.unpositioned(lint::warnings_error(draw_diagnostics), draw_diagnostics),
+            diagnostics::keys::Message::from(
+                lint.unpositioned(lint::warnings_error(draw_diagnostics), draw_diagnostics),
+            )
+            .with_raw(lint::warnings_error(true)),
         ));
     }
     let mut report = lint.report(
@@ -2138,7 +2199,7 @@ fn compile_sources(
         ..0,
         after_parse_werror
             .into_iter()
-            .map(|message| (0, 0, message)),
+            .map(|message| (0, 0, message.into())),
     );
     let count = report.warnings.len();
     if schedule.is_none()
@@ -2158,7 +2219,10 @@ fn compile_sources(
             diagnostics.push((
                 *file,
                 end.saturating_add(1),
-                lint.unpositioned(lint::warnings_error(draw_diagnostics), draw_diagnostics),
+                diagnostics::keys::Message::from(
+                    lint.unpositioned(lint::warnings_error(draw_diagnostics), draw_diagnostics),
+                )
+                .with_raw(lint::warnings_error(true)),
             ));
         }
     }
@@ -2232,6 +2296,9 @@ fn compile_sources(
     };
     let error_count = diagnostics.len() + errors.len() + module_errors;
     let has_located_errors = !diagnostics.is_empty() || module_errors != 0;
+    for (_, _, msg) in &diagnostics {
+        lint.expected.report(msg.key.as_deref());
+    }
     if error_count > lint.error_limit.0 {
         if count > 0 || has_bound_errors || has_paren_errors {
             diagnostics[attr_start..].sort_by_key(|(file, offset, _)| (*file, *offset));
@@ -2275,6 +2342,7 @@ fn compile_sources(
         diagnosticln!("{}", lint.unpositioned(&note, draw_diagnostics));
     }
     if classes.compressed_diagnostics.get() {
+        lint.expected.report(Some("compiler.note.compressed.diags"));
         diagnosticln!(
             "{}",
             if draw_diagnostics {

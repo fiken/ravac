@@ -42,7 +42,7 @@ impl Policy {
 }
 
 struct Message {
-    text: String,
+    text: crate::diagnostics::keys::Message,
     error: bool,
     pos: usize,
 }
@@ -71,6 +71,7 @@ pub(crate) struct Schedule<'a> {
     warnings: usize,
     warning_limit: usize,
     werror: Option<String>,
+    expected: crate::diagnostics::keys::ExpectedKeys,
 }
 
 impl<'a> Schedule<'a> {
@@ -150,6 +151,7 @@ impl<'a> Schedule<'a> {
             limit: lint.error_limit.0,
             warnings: 0,
             warning_limit: lint.warning_limit.0,
+            expected: lint.expected.clone(),
             werror: lint
                 .werror
                 .then(|| lint.unpositioned(crate::lint::warnings_error(raw), raw)),
@@ -196,6 +198,7 @@ impl<'a> Schedule<'a> {
     }
 
     fn report(&mut self, message: Message) {
+        self.expected.report(message.text.key.as_deref());
         if (message.error && self.errors < self.limit)
             || (!message.error && self.warnings < self.warning_limit)
         {
@@ -233,7 +236,8 @@ impl<'a> Schedule<'a> {
             && let Some(text) = self.werror.as_deref()
         {
             self.report(Message {
-                text: text.into(),
+                text: crate::diagnostics::keys::Message::from(text.to_owned())
+                    .with_raw(crate::lint::warnings_error(true)),
                 error: true,
                 pos: 0,
             });

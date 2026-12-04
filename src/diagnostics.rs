@@ -1,3 +1,4 @@
+pub(crate) mod keys;
 pub(crate) mod layout;
 pub(crate) mod names;
 pub(crate) mod where_clauses;
@@ -846,6 +847,7 @@ pub enum BodyError {
     Exception(String),
     MethodDeclaration(String),
     Invocation(String),
+    RewrittenInvocation(String),
     AnonymousConstructor {
         message: String,
         after_super: usize,
@@ -1009,6 +1011,7 @@ impl BodyError {
             BodyError::UnreachableStatement => return "compiler.err.unreachable.stmt".into(),
             BodyError::MethodDeclaration(message)
             | BodyError::Invocation(message)
+            | BodyError::RewrittenInvocation(message)
             | BodyError::AnonymousConstructor { message, .. }
             | BodyError::FlowException(message)
             | BodyError::Exception(message) => {

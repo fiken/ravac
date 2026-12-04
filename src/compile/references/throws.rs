@@ -127,10 +127,9 @@ impl<'a> Context<'a, '_> {
                         let message = format!(
                             "{name} cannot implement {parent} in {interface}: overridden method does not throw {exception}"
                         );
-                        self.classes
-                            .plain_failure
-                            .replace(Some((offset, message.clone())));
-                        return Err(message);
+                        return Err(self.classes.plain_error(offset, message, || {
+                            "compiler.err.override.meth.doesnt.throw".into()
+                        }));
                     }
                     self.case_error(
                         offset,

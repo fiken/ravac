@@ -14,6 +14,7 @@ use std::path::PathBuf;
 
 #[derive(Default)]
 pub(crate) struct Lint {
+    pub expected: crate::diagnostics::keys::ExpectedKeys,
     pub formatter: Option<crate::diagnostics::names::FormatterOptions>,
     pub layout: Option<crate::diagnostics::layout::Layout>,
     pub warning_limit: crate::diagnostics::DiagnosticLimit,
@@ -801,7 +802,7 @@ impl WarningKind {
     }
 }
 
-pub(crate) type Located = (usize, usize, String);
+pub(crate) type Located = (usize, usize, crate::diagnostics::keys::Message);
 
 #[derive(Default)]
 pub(crate) struct Report {
@@ -1028,6 +1029,15 @@ impl Lint {
                         continue;
                     };
                     if seen.insert((i, event.offset, message.clone())) {
+                        let key = self
+                            .expected
+                            .active()
+                            .then(|| event.kind.message(classes, true))
+                            .flatten()
+                            .and_then(|msg| {
+                                crate::diagnostics::keys::Message::raw_key(&msg)
+                                    .map(Box::<str>::from)
+                            });
                         let visible = scheduled || self.warning_count < self.warning_limit.0;
                         if let Some((k, _)) = mandatory {
                             if !visible {
@@ -1035,6 +1045,9 @@ impl Lint {
                                 continue;
                             }
                             reported[k].insert(i);
+                        }
+                        if !scheduled {
+                            self.expected.report(key.as_deref());
                         }
                         attr_warned |= !flow;
                         self.warning_count += 1;
@@ -1053,10 +1066,13 @@ impl Lint {
                         warnings.push((
                             i,
                             pos,
-                            if let Some(layout) = self.layout.as_ref().filter(|_| !raw) {
-                                layout.format(Some((path, &texts[i], event.offset)), &message)
-                            } else {
-                                format!("{}:{line}:{col}: {message}", name.to_string_lossy())
+                            crate::diagnostics::keys::Message {
+                                key,
+                                text: if let Some(layout) = self.layout.as_ref().filter(|_| !raw) {
+                                    layout.format(Some((path, &texts[i], event.offset)), &message)
+                                } else {
+                                    format!("{}:{line}:{col}: {message}", name.to_string_lossy())
+                                },
                             },
                         ));
                     }
@@ -1091,8 +1107,13 @@ impl Lint {
             };
             let multiple = deferred[k].len() > 1;
             let additional = enabled && (multiple || reported[k].contains(&first));
+            let suffix = if additional { ".additional" } else { "" };
+            if self.expected.active() {
+                let subject = if multiple { "plural" } else { "filename" };
+                self.expected
+                    .report(Some(&format!("compiler.note.{key}.{subject}{suffix}")));
+            }
             let note = if raw {
-                let suffix = if additional { ".additional" } else { "" };
                 if multiple {
                     format!("- compiler.note.{key}.plural{suffix}")
                 } else {
@@ -1124,6 +1145,10 @@ impl Lint {
             };
             result.notes.push(note);
             if !enabled {
+                if self.expected.active() {
+                    self.expected
+                        .report(Some(&format!("compiler.note.{key}.recompile")));
+                }
                 result.notes.push(if raw {
                     format!("- compiler.note.{key}.recompile")
                 } else {

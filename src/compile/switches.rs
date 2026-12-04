@@ -234,10 +234,9 @@ impl Context<'_, '_> {
                 )
         {
             let message = error.kind.plain_message(self.classes);
-            self.classes
-                .plain_failure
-                .replace(Some((offset, message.clone())));
-            Err(message)
+            Err(self
+                .classes
+                .plain_error(offset, message, || error.raw_message(self.classes)))
         } else {
             Err(error.raw_message(self.classes))
         }
