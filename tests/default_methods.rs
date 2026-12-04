@@ -46,3 +46,18 @@ fn default_method_beats_inherited_abstract_method_like_javac() {
     "#,
     );
 }
+
+#[test]
+fn conflicting_and_repeated_method_modifiers_match_javac() {
+    for source in [
+        "interface I { private private void m() {} }",
+        "interface I { abstract static void f() {} }",
+        "interface I { private abstract void f(); private abstract void g() { missing(); } }",
+        "interface I { private protected void f() {} private native final void g() {} }",
+        "interface I { abstract default private void f() {} private public void g() {} }",
+        "class C { private abstract void f(); private abstract void g() { missing(); } }",
+        "interface I { private void f(); private abstract void g(); void m(); private void m() {} }",
+    ] {
+        compare_diagnostics("interface-method-modifiers", &[("Test.java", source)], &[]);
+    }
+}

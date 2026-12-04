@@ -402,14 +402,21 @@ pub(super) fn check_implementations<'a>(
         return Ok(Implementations::Complete(flags));
     }
     if flags & ABSTRACT == 0
-        && let Some(own) = class.methods.iter().rfind(|m| m.flags & ABSTRACT != 0)
+        && let Some(own) = class
+            .methods
+            .iter()
+            .rfind(|m| m.flags & (ABSTRACT | PRIVATE) == ABSTRACT)
     {
         return Ok(Implementations::Missing(class, own));
     }
     let object = classes.find("java/lang/Object")?;
     let receiver = generics::instance_type(classes, class)?;
     for owner in supers.iter().chain(interfaces) {
-        for required in owner.methods.iter().filter(|m| m.flags & ABSTRACT != 0) {
+        for required in owner
+            .methods
+            .iter()
+            .filter(|m| m.flags & (ABSTRACT | PRIVATE) == ABSTRACT)
+        {
             let signature = required.descriptor();
             if bridges.contains(&(required.name.clone(), signature.clone())) {
                 continue;

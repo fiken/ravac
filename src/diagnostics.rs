@@ -269,7 +269,10 @@ impl DeclarationError {
     pub fn semantic(&self) -> bool {
         matches!(
             self,
-            Self::IllegalModifier(_) | Self::VoidParameter | Self::StaticReceiver
+            Self::IllegalModifier(_)
+                | Self::ConflictingModifiers(..)
+                | Self::VoidParameter
+                | Self::StaticReceiver
         )
     }
 
