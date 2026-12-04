@@ -194,3 +194,37 @@ fn local_classes_are_scoped_to_their_switch_group() {
         &["-XDrawDiagnostics"],
     );
 }
+
+#[test]
+fn malformed_type_arguments_resume_at_the_next_member() {
+    compare(
+        "type_argument_recovery",
+        "C.java",
+        r#"class C {
+    Box<? super A | B> field = null;
+    Box<A, B missing;
+    void method(Box<A argument) {}
+    int<X> void generic() {}
+    int (long x);
+    Box<A,> last;
+}"#,
+        &["--release", "21", "-XDrawDiagnostics"],
+    );
+}
+
+#[test]
+fn annotation_arrays_report_missing_values_at_the_delimiter() {
+    for (name, value) in [
+        ("annotation_leading_comma", "{, 7}"),
+        ("annotation_nested_comma", "{{,7}}"),
+        ("annotation_invalid_expression", "{1 +}"),
+    ] {
+        let source = format!("class C {{ @A({value}) void f() {{}} }}");
+        compare(
+            name,
+            "C.java",
+            &source,
+            &["--release", "21", "-XDrawDiagnostics"],
+        );
+    }
+}

@@ -546,11 +546,13 @@ impl Parser<'_> {
         let base =
             self.annotated_base_at(annotations, site.as_deref_mut(), &mut annotated_names)?;
         let args_start = annotations.len();
-        let application = (self.peek() == "<").then(|| self.words[self.pos].0);
+        let application = (self.peek() == "<" && !primitive_keyword(self.words[start].1))
+            .then(|| self.words[self.pos].0);
         let mut positions = vec![];
-        let args = if self.take("<") {
+        let args = if let Some(offset) = application {
+            self.pos += 1;
             if let Some(site) = site.as_deref_mut() {
-                site.application = Some(self.words[self.pos - 1].0);
+                site.application = Some(offset);
             }
             self.declared_arguments_at(
                 annotations,
@@ -1159,7 +1161,13 @@ impl Parser<'_> {
             if self.take(">") {
                 return Ok(args);
             }
-            self.need(",")?;
+            if !self.take(",") {
+                let err = self.expected_here(&[">", ","]);
+                if !self.recover_syntax_error() {
+                    return Err(err);
+                }
+                return Ok(args);
+            }
         }
     }
 

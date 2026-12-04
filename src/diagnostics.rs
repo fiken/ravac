@@ -167,6 +167,7 @@ pub enum DeclarationError {
     ExpectedVariable,
     MissingIdentifier,
     MissingExpression,
+    MissingAnnotationElementValue,
     /// Manglende uttrykk som parseren erstatter med et feiltre, så attribueringen kan fortsette.
     ErroneousExpression,
     InvalidYield,
@@ -283,6 +284,7 @@ impl DeclarationError {
                 | Self::MissingImportDot
                 | Self::MissingBracket
                 | Self::MissingIdentifier
+                | Self::MissingAnnotationElementValue
                 | Self::MissingExpression
                 | Self::ErroneousExpression
                 | Self::NotStatement
@@ -419,6 +421,8 @@ impl DeclarationError {
             (Self::PlainTry, false) => {
                 "try requires a catch, finally or resource declaration".into()
             }
+            (Self::MissingAnnotationElementValue, true) => "compiler.err.annotation.missing.element.value".into(),
+            (Self::MissingAnnotationElementValue, false) => "annotation is missing element value".into(),
             (Self::MissingExpression | Self::ErroneousExpression, true) => {
                 "compiler.err.illegal.start.of.expr".into()
             }
