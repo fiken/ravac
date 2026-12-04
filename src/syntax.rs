@@ -459,12 +459,37 @@ pub struct Capture {
     pub used: std::cell::Cell<bool>,
 }
 
+pub enum LocalNameConflict {
+    Duplicate,
+    Shadowed(String),
+}
+
+pub enum LocalInitializer {
+    Block { is_static: bool },
+    Lambda { is_static: bool },
+    Field(usize),
+}
+
+#[derive(Clone, Copy)]
+struct InitializerContext {
+    is_static: bool,
+    outer_lambdas: usize,
+    field: Option<usize>,
+}
+
 pub struct LocalClass {
-    pub static_initializer: bool,
+    pub name_conflict: Option<LocalNameConflict>,
+    pub initializer: Option<LocalInitializer>,
     pub bindings: std::cell::OnceCell<Vec<Capture>>,
     pub has_outer: std::cell::Cell<bool>,
     pub name: String,
     pub enclosing_method: Option<(String, String)>,
+}
+
+impl LocalClass {
+    pub fn is_duplicate(&self) -> bool {
+        matches!(self.name_conflict, Some(LocalNameConflict::Duplicate))
+    }
 }
 
 pub struct ProtectedCall {
@@ -762,6 +787,7 @@ pub struct Imports {
     file: Rc<FileImports>,
     lexical_owners: Vec<String>,
     local_types: Vec<LocalType>,
+    local_scope: usize,
 }
 
 #[derive(Clone)]
@@ -800,6 +826,10 @@ fn import_accessible(flags: u16, declaring: &str, package: &str) -> bool {
 }
 
 impl Imports {
+    fn contains_local(&self, binary: &str) -> bool {
+        self.local_types.iter().any(|local| local.binary == binary)
+    }
+
     pub fn static_sources(&self, name: &str) -> [&[String]; 2] {
         [
             self.file
@@ -1936,8 +1966,7 @@ struct Parser<'a> {
     has_assertion: bool,
     generated: Vec<Class>,
     enclosing_method: Option<(String, String)>,
-    /// Initialisereren vi står i (statisk, antall lambdaer utenfor den).
-    initializer_lambda: Option<(bool, usize)>,
+    initializer_lambda: Option<InitializerContext>,
     /// Lambdaene utenfor klassekroppen vi står i.
     class_lambdas: usize,
     /// Om klassen vi står i er lokal, anonym eller ligger i en slik.
@@ -3840,11 +3869,11 @@ impl<'a> Parser<'a> {
                         let first = self.peek();
                         let missing_start = self.checks.enter_issues.len();
                         self.initializer_depth += 1;
-                        // javacs `owner()` hopper over felt i lokale klasser; lambdaen eier klassen da.
-                        let static_field = is_interface || flags & STATIC != 0;
-                        let marker = (!self.in_local_class)
-                            .then_some((static_field, self.lambda_names.len()));
-                        let outer = std::mem::replace(&mut self.initializer_lambda, marker);
+                        let outer = self.initializer_lambda.replace(InitializerContext {
+                            is_static: is_interface || flags & STATIC != 0,
+                            outer_lambdas: self.lambda_names.len(),
+                            field: Some(name_offset),
+                        });
                         let expr = self.located_initializer(&field_type);
                         self.initializer_lambda = outer;
                         self.initializer_depth -= 1;
@@ -4462,9 +4491,11 @@ impl<'a> Parser<'a> {
         Ok(class)
     }
     fn initializer_block(&mut self, is_static: bool) -> Result<Vec<Statement>> {
-        let outer = self
-            .initializer_lambda
-            .replace((is_static, self.lambda_names.len()));
+        let outer = self.initializer_lambda.replace(InitializerContext {
+            is_static,
+            outer_lambdas: self.lambda_names.len(),
+            field: None,
+        });
         let body = self.block()?;
         self.initializer_lambda = outer;
         Ok(body)
@@ -4474,9 +4505,12 @@ impl<'a> Parser<'a> {
     /// `<clinit>` eller siste konstruktør (tom deskriptor), som javacs `LambdaToMethod.initSym`.
     fn enclosing_member(&self) -> Option<(String, String)> {
         self.enclosing_method.clone().or_else(|| {
-            let (is_static, outside) = self.initializer_lambda?;
-            (self.lambda_names.len() > outside).then(|| {
-                if is_static {
+            let init = self.initializer_lambda?;
+            if self.in_local_class && init.field.is_some() {
+                return None;
+            }
+            (self.lambda_names.len() > init.outer_lambdas).then(|| {
+                if init.is_static {
                     ("<clinit>".into(), "()V".into())
                 } else {
                     ("<init>".into(), String::new())
@@ -4493,21 +4527,33 @@ impl<'a> Parser<'a> {
     }
     fn block_statements(&mut self) -> Result<Vec<Statement>> {
         self.need("{")?;
-        let scope = self.imports.local_types.len();
-        let mut statements = vec![];
-        let mut last_error = None;
-        while !self.take("}") {
-            if self.peek().is_empty() {
-                // Som javacs `accept(RBRACE)`: ved slutten av forrige token.
-                return Err(self.expected(&["}"]));
+        self.with_local_type_scope(|parser| {
+            let mut statements = vec![];
+            let mut last_error = None;
+            while !parser.take("}") {
+                if parser.peek().is_empty() {
+                    return Err(parser.expected(&["}"]));
+                }
+                if !parser.recovering_block_statement(&mut statements, &mut last_error)? {
+                    break;
+                }
             }
-            if !self.recovering_block_statement(&mut statements, &mut last_error)? {
-                break;
-            }
-        }
-        self.imports.local_types.truncate(scope);
-        Ok(statements)
+            Ok(statements)
+        })
     }
+
+    fn with_local_type_scope<T>(
+        &mut self,
+        parse: impl FnOnce(&mut Self) -> Result<T>,
+    ) -> Result<T> {
+        let start = self.imports.local_types.len();
+        let outer = std::mem::replace(&mut self.imports.local_scope, start);
+        let result = parse(self);
+        self.imports.local_types.truncate(start);
+        self.imports.local_scope = outer;
+        result
+    }
+
     /// Parser en blokksetning og gjenoppretter etter syntaksfeil som javacs `blockStatements`.
     /// Gir `false` når parseren står fast der forrige feil stoppet: Da slutter blokken, og den
     /// manglende `}` meldes ikke.
@@ -4710,22 +4756,42 @@ impl<'a> Parser<'a> {
             .last()
             .ok_or("missing enclosing class")?
             .clone();
-        if self.imports.local_types.iter().any(|t| t.simple == simple) {
-            return Err(format!("duplicate local class {simple}"));
-        }
-        let ordinal = 1 + self
-            .generated
+        let owner_depth = self.imports.lexical_owners.len();
+        let previous = self
+            .imports
+            .local_types
             .iter()
-            .filter(|c| {
-                c.enclosing.as_ref() == Some(&host)
-                    && c.local.as_ref().is_some_and(|l| l.name == simple)
-            })
-            .count();
-        let binary = format!("{host}${ordinal}{simple}");
+            .enumerate()
+            .rev()
+            .take_while(|(_, t)| t.owner_depth == owner_depth)
+            .find(|(_, t)| t.simple == simple);
+        let duplicate = previous.filter(|(i, _)| *i >= self.imports.local_scope);
+        let binary = if let Some((_, previous)) = duplicate {
+            previous.binary.clone()
+        } else {
+            let ordinal = 1 + self
+                .generated
+                .iter()
+                .filter(|c| {
+                    c.enclosing.as_ref() == Some(&host)
+                        && c.local
+                            .as_ref()
+                            .is_some_and(|l| !l.is_duplicate() && l.name == simple)
+                })
+                .count();
+            format!("{host}${ordinal}{simple}")
+        };
+        let name_conflict = previous.map(|(_, t)| {
+            if duplicate.is_some() {
+                LocalNameConflict::Duplicate
+            } else {
+                LocalNameConflict::Shadowed(t.binary.clone())
+            }
+        });
         self.imports.local_types.push(LocalType {
             simple: simple.clone(),
             binary: binary.clone(),
-            owner_depth: self.imports.lexical_owners.len(),
+            owner_depth,
         });
         let imports = self.imports.clone();
         let variables = self.type_variables.clone();
@@ -4743,9 +4809,23 @@ impl<'a> Parser<'a> {
         let initializer_lambda = self.initializer_lambda.take();
         let offset = self.words[self.pos + usize::from(annotation)].0;
         let mut class = self.type_header(Some(&host), Some(binary), flags, annotations)?;
+        class.hierarchy_sites.as_mut().unwrap().start = start;
         class.member_name = None;
         class.local = Some(LocalClass {
-            static_initializer: initializer_lambda.is_some_and(|(is_static, _)| is_static),
+            name_conflict,
+            initializer: initializer_lambda.map(|init| {
+                if init.field.is_some() && self.lambda_names.len() > init.outer_lambdas {
+                    LocalInitializer::Lambda {
+                        is_static: init.is_static,
+                    }
+                } else if let Some(field) = init.field {
+                    LocalInitializer::Field(field)
+                } else {
+                    LocalInitializer::Block {
+                        is_static: init.is_static,
+                    }
+                }
+            }),
             bindings: Default::default(),
             has_outer: Default::default(),
             name: simple.clone(),
@@ -5583,7 +5663,7 @@ impl<'a> Parser<'a> {
     }
 
     fn note_constructor(&mut self, name: &str) {
-        if self.imports.local_types.iter().any(|t| t.binary == name) {
+        if self.imports.contains_local(name) {
             self.variable_use("this");
         }
         for names in &mut self.lambda_names {

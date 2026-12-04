@@ -21,6 +21,15 @@ pub(crate) fn member_access_message(name: &str, owner: &str, flags: u16, raw: bo
     }
 }
 
+pub(crate) fn anonymous_class_name(binary: &str, raw: bool) -> String {
+    let binary = binary.replace('/', ".");
+    if raw {
+        format!("compiler.misc.anonymous.class: {binary}")
+    } else {
+        format!("<anonymous {binary}>")
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct DiagnosticLimit(pub usize);
 
