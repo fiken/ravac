@@ -63,7 +63,9 @@ Adapteren sender jtregs kildefiler, søkestier og kompilatorflagg til ravac. Den
 
 Resultatmappen inneholder `report/html/report.html`, `report/text/summary.txt`, en `.jtr` per test i `work/`, adapterens kallogg `calls.jsonl` og `summary.json`. Feltet `with_ravac_call` teller tester med minst ett registrert ravac-kall per utfall. Jtreg returnerer en feilkode når testsuiten har avvik. Bruk `--run-ignored` for å kjøre tester merket `@ignore`.
 
-Med ravac `5a9f205` bestod 3 168 av 3 756 tester fra OpenJDK 21 GA, 16 flere enn sist. Alle tidligere beståtte tester bestod igjen. 559 fikk `Failed` og 29 fikk `Error`. Av 3 732 tester med registrert ravac-kall bestod 3 152. Ni tester merket `@ignore` inngår i `Error`. Syntaksfeil meldes med posisjon, og parseren gjenoppretter som javacs. [Maskinlesbart resultat](openjdk-21-javac.json)
+Med ravac `7726139` bestod 3 203 av 3 756 tester fra OpenJDK 21 GA, 35 flere enn sist. Alle tidligere beståtte tester bestod igjen. 524 fikk `Failed` og 29 fikk `Error`. Av 3 732 tester med registrert ravac-kall bestod 3 187. Ni tester merket `@ignore` inngår i `Error`. Ravac melder nå mottakerfeil, `var`-, enum- og nøkkelordfeil, lambdaer uten mål og typevariabler der javac krever en klasse. [Maskinlesbart resultat](openjdk-21-javac.json)
+
+Med ravac `5a9f205` bestod 3 168 av 3 756 tester fra OpenJDK 21 GA, 16 flere enn sist. Alle tidligere beståtte tester bestod igjen. 559 fikk `Failed` og 29 fikk `Error`. Av 3 732 tester med registrert ravac-kall bestod 3 152. Ni tester merket `@ignore` inngår i `Error`. Syntaksfeil meldes med posisjon, og parseren gjenoppretter som javacs.
 
 Med ravac `4a708b9` bestod 3 152 av 3 756 tester fra OpenJDK 21 GA, 13 flere enn sist. Alle tidligere beståtte tester bestod igjen. 575 fikk `Failed` og 29 fikk `Error`. Av 3 732 tester med registrert ravac-kall bestod 3 137. Ni tester merket `@ignore` inngår i `Error`. Indre, lokale og anonyme klasser får javacs klassefilform, og inferensløseren følger javacs typer for lambdaer og kall.
 

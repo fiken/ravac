@@ -240,6 +240,7 @@ tools/javac/DefiniteAssignment/ThrowBeforeTryFinally.java
 tools/javac/DefiniteAssignment/UncaughtException.java
 tools/javac/DepParam.java
 tools/javac/Diagnostics/6769027/T6769027.java
+tools/javac/Diagnostics/6864382/T6864382.java
 tools/javac/Diagnostics/7010608/Test.java
 tools/javac/Diagnostics/7039014/T7039014.java
 tools/javac/Diagnostics/7116676/T7116676.java
@@ -334,6 +335,7 @@ tools/javac/NameClash/One.java
 tools/javac/NameCollision.java
 tools/javac/NestedDuplicateLabels.java
 tools/javac/NestedFinallyReturn.java
+tools/javac/NewGeneric.java
 tools/javac/NoStringToLower.java
 tools/javac/NonStaticFieldExpr1.java
 tools/javac/NonStaticFieldExpr2.java
@@ -733,6 +735,7 @@ tools/javac/annotations/TestParameterAnnotationOnReceiverType.java
 tools/javac/annotations/clinit/AnnoWithClinit1.java
 tools/javac/annotations/clinit/AnnoWithClinitFail.java
 tools/javac/annotations/default/A.java
+tools/javac/annotations/neg/8022765/ErroneousAnnotations.java
 tools/javac/annotations/neg/8022765/T8022765.java
 tools/javac/annotations/neg/8022765/VerifyErroneousAnnotationsAttributed.java
 tools/javac/annotations/neg/8171322/TypeVariableAsAnnotationTest.java
@@ -910,6 +913,7 @@ tools/javac/annotations/typeAnnotations/failures/TypeVariable.java
 tools/javac/annotations/typeAnnotations/failures/TypeVariableCycleTest.java
 tools/javac/annotations/typeAnnotations/failures/TypeVariableMissingTA.java
 tools/javac/annotations/typeAnnotations/failures/VoidGenericMethod.java
+tools/javac/annotations/typeAnnotations/failures/common/arrays/DeclarationAnnotation.java
 tools/javac/annotations/typeAnnotations/failures/common/arrays/DuplicateAnnotationValue.java
 tools/javac/annotations/typeAnnotations/failures/common/arrays/DuplicateTypeAnnotation.java
 tools/javac/annotations/typeAnnotations/failures/common/arrays/InvalidLocation.java
@@ -922,6 +926,7 @@ tools/javac/annotations/typeAnnotations/failures/common/newarray/DuplicateAnnota
 tools/javac/annotations/typeAnnotations/failures/common/newarray/DuplicateTypeAnnotation.java
 tools/javac/annotations/typeAnnotations/failures/common/newarray/InvalidLocation.java
 tools/javac/annotations/typeAnnotations/failures/common/newarray/MissingAnnotationValue.java
+tools/javac/annotations/typeAnnotations/failures/common/parambounds/BrokenAnnotation.java
 tools/javac/annotations/typeAnnotations/failures/common/parambounds/DuplicateAnnotationValue.java
 tools/javac/annotations/typeAnnotations/failures/common/parambounds/DuplicateTypeAnnotation.java
 tools/javac/annotations/typeAnnotations/failures/common/parambounds/InvalidLocation.java
@@ -933,6 +938,7 @@ tools/javac/annotations/typeAnnotations/failures/common/receiver/InvalidLocation
 tools/javac/annotations/typeAnnotations/failures/common/receiver/MissingAnnotationValue.java
 tools/javac/annotations/typeAnnotations/failures/common/receiver/Nesting.java
 tools/javac/annotations/typeAnnotations/failures/common/receiver/StaticThings.java
+tools/javac/annotations/typeAnnotations/failures/common/receiver/WrongType.java
 tools/javac/annotations/typeAnnotations/failures/common/rest/DuplicateAnnotationValue.java
 tools/javac/annotations/typeAnnotations/failures/common/rest/DuplicateTypeAnnotation.java
 tools/javac/annotations/typeAnnotations/failures/common/rest/InvalidLocation.java
@@ -1388,6 +1394,7 @@ tools/javac/enum/6350057/T6350057.java
 tools/javac/enum/6424358/T6424358.java
 tools/javac/enum/7160084/T7160084a.java
 tools/javac/enum/7160084/T7160084b.java
+tools/javac/enum/AbstractEmptyEnum.java
 tools/javac/enum/AbstractEnum1.java
 tools/javac/enum/BigEnum.java
 tools/javac/enum/DA1.java
@@ -1397,6 +1404,7 @@ tools/javac/enum/Def.java
 tools/javac/enum/Enum1.java
 tools/javac/enum/Enum2.java
 tools/javac/enum/Enum3.java
+tools/javac/enum/EnumAsIdentifier.java
 tools/javac/enum/EnumImplicitPrivateConstructor.java
 tools/javac/enum/EnumInit.java
 tools/javac/enum/EnumLookupTableExceptionInInitializer.java
@@ -1412,6 +1420,8 @@ tools/javac/enum/ExplicitlyAbstractEnum2.java
 tools/javac/enum/ExplicitlyFinalEnum1.java
 tools/javac/enum/ExplicitlyFinalEnum2.java
 tools/javac/enum/FauxEnum3.java
+tools/javac/enum/FauxSpecialEnum1.java
+tools/javac/enum/FauxSpecialEnum2.java
 tools/javac/enum/LocalEnum.java
 tools/javac/enum/NestedEnum.java
 tools/javac/enum/NoFinal.java
@@ -1546,6 +1556,8 @@ tools/javac/generics/6910550/T6910550b.java
 tools/javac/generics/6910550/T6910550c.java
 tools/javac/generics/6910550/T6910550d.java
 tools/javac/generics/6910550/T6910550e.java
+tools/javac/generics/6946618/T6946618a.java
+tools/javac/generics/6946618/T6946618b.java
 tools/javac/generics/6956758/T6956758pos.java
 tools/javac/generics/6985719/T6985719a.java
 tools/javac/generics/6985719/T6985719b.java
@@ -1579,7 +1591,9 @@ tools/javac/generics/Casting.java
 tools/javac/generics/Casting2.java
 tools/javac/generics/Casting3.java
 tools/javac/generics/Casting4.java
+tools/javac/generics/CatchTyparam.java
 tools/javac/generics/CheckNoDuplicateErrors.java
+tools/javac/generics/ClassBoundCheckingOverflow.java
 tools/javac/generics/Conditional.java
 tools/javac/generics/Covar2.java
 tools/javac/generics/Covar4.java
@@ -1592,6 +1606,7 @@ tools/javac/generics/ExtendedRaw1.java
 tools/javac/generics/ExtendedRaw3.java
 tools/javac/generics/ExtendedRaw4.java
 tools/javac/generics/FinalBridge.java
+tools/javac/generics/GenLit2.java
 tools/javac/generics/GenericMerge.java
 tools/javac/generics/GenericOverride.java
 tools/javac/generics/GenericThrowable.java
@@ -1621,6 +1636,7 @@ tools/javac/generics/ReverseOrder.java
 tools/javac/generics/SilentUnchecked.java
 tools/javac/generics/T4683314.java
 tools/javac/generics/T4684378.java
+tools/javac/generics/T4695348.java
 tools/javac/generics/T4695415.java
 tools/javac/generics/T4695847.java
 tools/javac/generics/T4711570.java
@@ -1639,7 +1655,9 @@ tools/javac/generics/T6657499.java
 tools/javac/generics/T6660289.java
 tools/javac/generics/T6751514.java
 tools/javac/generics/T6869075.java
+tools/javac/generics/TyparamLit.java
 tools/javac/generics/TyparamStaticScope.java
+tools/javac/generics/TyparamStaticScope2.java
 tools/javac/generics/UncheckedArray.java
 tools/javac/generics/UncheckedCovariance.java
 tools/javac/generics/Varargs.java
@@ -1972,6 +1990,7 @@ tools/javac/lambda/BadAccess03.java
 tools/javac/lambda/BadBreakContinue.java
 tools/javac/lambda/BadConv03.java
 tools/javac/lambda/BadLambdaExpr.java
+tools/javac/lambda/BadLambdaPos.java
 tools/javac/lambda/BadReturn.java
 tools/javac/lambda/BadStatementInLambda.java
 tools/javac/lambda/BadStatementInLambda02.java
@@ -1991,7 +2010,9 @@ tools/javac/lambda/EffectivelyFinalThrows.java
 tools/javac/lambda/ExceptionsInLambda.java
 tools/javac/lambda/FunctionalInterfaceAnno02.java
 tools/javac/lambda/FunctionalInterfaceConversionTest.java
+tools/javac/lambda/ImplicitEnclosingInstanceTest.java
 tools/javac/lambda/InnerConstructor.java
+tools/javac/lambda/InnerInstanceCreationTest.java
 tools/javac/lambda/LambdaCapture01.java
 tools/javac/lambda/LambdaCapture02.java
 tools/javac/lambda/LambdaCapture03.java
@@ -2008,6 +2029,7 @@ tools/javac/lambda/LambdaConv10.java
 tools/javac/lambda/LambdaConv11.java
 tools/javac/lambda/LambdaConv12.java
 tools/javac/lambda/LambdaConv13.java
+tools/javac/lambda/LambdaConv16.java
 tools/javac/lambda/LambdaConv17.java
 tools/javac/lambda/LambdaConv18.java
 tools/javac/lambda/LambdaConv19.java
@@ -2042,6 +2064,9 @@ tools/javac/lambda/LambdaExpr20.java
 tools/javac/lambda/LambdaExpr21.java
 tools/javac/lambda/LambdaExprLeadsToMissingClassFilesTest.java
 tools/javac/lambda/LambdaExprNotVoid.java
+tools/javac/lambda/LambdaInSuperCallCapturingOuterThis.java
+tools/javac/lambda/LambdaInSuperCallCapturingOuterThis2.java
+tools/javac/lambda/LambdaInSuperCallCapturingOuterThis3.java
 tools/javac/lambda/LambdaInnerTypeVarArgs.java
 tools/javac/lambda/LambdaInnerTypeVarArgsSerialize.java
 tools/javac/lambda/LambdaInnerTypeVarReflect.java
@@ -2146,6 +2171,7 @@ tools/javac/lambda/NestedCapture01.java
 tools/javac/lambda/NestedCapture02.java
 tools/javac/lambda/NestedCapture03.java
 tools/javac/lambda/NestedCapture04.java
+tools/javac/lambda/NoTargetLambda.java
 tools/javac/lambda/SingleLocalTest.java
 tools/javac/lambda/T8025290/ExplicitVSImplicitLambdaTest.java
 tools/javac/lambda/T8025816/CrashMethodReferenceWithSiteTypeVarTest.java
@@ -2155,8 +2181,12 @@ tools/javac/lambda/T8038420/LambdaIncrement.java
 tools/javac/lambda/T8041704/ErrorMessageTest.java
 tools/javac/lambda/T8056014.java
 tools/javac/lambda/T8056984.java
+tools/javac/lambda/T8057794.java
 tools/javac/lambda/T8057800/NPEMethodReferenceAndGenericsTest.java
 tools/javac/lambda/T8077605.java
+tools/javac/lambda/T8129740/AllowEnclosingVarCaptureTest.java
+tools/javac/lambda/T8129740/CaptureInCtorChainingTest.java
+tools/javac/lambda/T8145051.java
 tools/javac/lambda/T8195598.java
 tools/javac/lambda/T8209407/VerifierErrorInnerPlusLambda.java
 tools/javac/lambda/T8213703/InvalidReceiverTypeTest.java
@@ -2185,6 +2215,7 @@ tools/javac/lambda/TargetType31.java
 tools/javac/lambda/TargetType32.java
 tools/javac/lambda/TargetType34.java
 tools/javac/lambda/TargetType35.java
+tools/javac/lambda/TargetType36.java
 tools/javac/lambda/TargetType37.java
 tools/javac/lambda/TargetType40.java
 tools/javac/lambda/TargetType42.java
@@ -2401,6 +2432,8 @@ tools/javac/literals/BinaryLiterals.java
 tools/javac/literals/T6891079.java
 tools/javac/literals/UnderscoreLiterals.java
 tools/javac/lvti/ConstantTypes.java
+tools/javac/lvti/ParserTest.java
+tools/javac/lvti/SelfRefTest.java
 tools/javac/lvti/T8200199.java
 tools/javac/lvti/TestBadArray.java
 tools/javac/lvti/harness/NonDenotableTest.java
@@ -2636,6 +2669,7 @@ tools/javac/patterns/TranslationTest.java
 tools/javac/patterns/TypedDeconstructionPatternExc.java
 tools/javac/patterns/UncheckedWarningOnMatchesTest.java
 tools/javac/patterns/Unnamed.java
+tools/javac/patterns/VarErrors.java
 tools/javac/patterns/scope/ScopeTest.java
 tools/javac/perf/SuperClassAndNesting.java
 tools/javac/platform/CanHandleClassFilesTest.java
@@ -3086,6 +3120,7 @@ tools/javac/util/T6597678.java
 tools/javac/util/filemanager/TestName.java
 tools/javac/util/list/ListBufferTest.java
 tools/javac/util/list/TList.java
+tools/javac/var_implicit_lambda/VarInImplicitLambdaNegTest01.java
 tools/javac/varargs/5088429/T5088429Neg01.java
 tools/javac/varargs/5088429/T5088429Neg02.java
 tools/javac/varargs/5088429/T5088429Pos01.java
