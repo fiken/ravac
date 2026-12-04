@@ -122,12 +122,26 @@ impl<'a> Processing<'a> {
         let host = scratch.0.join("ProcessorHost.java");
         fs::write(&host, include_str!("processing/ProcessorHost.java"))
             .map_err(|e| e.to_string())?;
+        let compiler = Command::new(&java)
+            .env_remove("JDK_JAVAC_OPTIONS")
+            .args(["-m", "jdk.compiler/com.sun.tools.javac.Main", "-proc:none"])
+            .arg("--add-exports=jdk.compiler/com.sun.tools.javac.api=ALL-UNNAMED")
+            .arg("-classpath")
+            .arg(&scratch.0)
+            .arg("-d")
+            .arg(&scratch.0)
+            .arg(host)
+            .status()
+            .map_err(|e| format!("cannot compile compiler extension host: {e}"))?;
+        if !compiler.success() {
+            return Err("cannot compile compiler extension host".into());
+        }
         let mut command = Command::new(java);
         command
             .args(&self.vm)
             .arg("--class-path")
             .arg(&scratch.0)
-            .arg(host)
+            .arg("ProcessorHost")
             .arg(&scratch.0)
             .arg(mode)
             .arg((self.options.len() + 4).to_string())

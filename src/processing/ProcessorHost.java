@@ -8,6 +8,7 @@ import javax.annotation.processing.Processor;
 
 // The JDK supplies the JSR 269 language model. Only ravac emits compiled source classes.
 class ProcessorHost {
+    @com.sun.tools.javac.api.ClientCodeWrapper.Trusted
     static class Output extends ForwardingJavaFileObject<JavaFileObject> {
         final String binaryName;
         boolean written;
@@ -103,7 +104,11 @@ class ProcessorHost {
         JavaCompiler compiler = ToolProvider.getSystemJavaCompiler();
         try (StandardJavaFileManager files = compiler.getStandardFileManager(null, null, null)) {
             List<Output> generated = new ArrayList<>();
-            var outputs = new ForwardingJavaFileManager<StandardJavaFileManager>(files) {
+            // Preserve the standard file manager's unchecked exceptions for processors.
+            @com.sun.tools.javac.api.ClientCodeWrapper.Trusted
+            class TrackingFiles extends ForwardingJavaFileManager<StandardJavaFileManager> {
+                TrackingFiles() { super(files); }
+
                 @Override
                 public JavaFileObject getJavaFileForOutput(Location loc, String name,
                         JavaFileObject.Kind kind, FileObject sibling) throws IOException {
@@ -124,8 +129,8 @@ class ProcessorHost {
                 @Override public Location getLocationForModule(Location location, JavaFileObject file) throws IOException {
                     return files.getLocationForModule(location, Output.original(file));
                 }
-            };
-            var task = compiler.getTask(null, only ? files : outputs, null, options, classes,
+            }
+            var task = compiler.getTask(null, only ? files : new TrackingFiles(), null, options, classes,
                     files.getJavaFileObjectsFromStrings(sources));
             boolean run = only || options.contains("-processor") || !classes.isEmpty();
             if (!run) {
