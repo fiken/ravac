@@ -826,7 +826,8 @@ impl<'a> Context<'a, '_> {
     ) -> Result<Option<String>> {
         let all;
         let candidates = if candidates.is_empty() {
-            all = self.lookup_candidates(owner, Some(receiver), name, None)?;
+            all =
+                self.call_candidates(owner, Some(receiver), name, None, MethodAccess::Reference)?;
             &all
         } else {
             candidates
@@ -896,7 +897,8 @@ impl<'a> Context<'a, '_> {
             methods.reverse();
             methods
         } else {
-            let mut methods = self.lookup_candidates(owner, receiver, method_name, None)?;
+            let mut methods =
+                self.call_candidates(owner, receiver, method_name, None, MethodAccess::Reference)?;
             for m in attempted {
                 if !methods.iter().any(|d| std::ptr::eq(m.method, d.method)) {
                     methods.push(m.clone());
@@ -1047,10 +1049,19 @@ impl<'a> Context<'a, '_> {
             );
             drop(_method_names);
             let access = reason.is_none()
-                && (inaccessible || constructor && selected.is_none())
-                && !self
-                    .classes
-                    .member_accessible(self.class, m.owner, m.flags & !PROTECTED)?;
+                && ((inaccessible || constructor && selected.is_none())
+                    && !self.classes.member_accessible(
+                        self.class,
+                        m.owner,
+                        m.flags & !PROTECTED,
+                    )?
+                    || !constructor
+                        && !self.classes.protected_receiver_accessible(
+                            m.access_from,
+                            m.owner,
+                            m.flags,
+                            owner,
+                        )?);
             let reason = if access {
                 let mut access_symbol = crate::diagnostics::method_symbol(
                     self.classes,

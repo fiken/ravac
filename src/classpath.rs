@@ -1094,6 +1094,18 @@ impl<'a> Classes<'a> {
         }
     }
 
+    pub fn protected_receiver_accessible(
+        &self,
+        scope: &Class,
+        owner: &Class,
+        flags: u16,
+        qualifier: &Class,
+    ) -> Result<bool> {
+        Ok(flags & (STATIC | PROTECTED) != PROTECTED
+            || owner.name.rsplit_once('/').map(|p| p.0) == scope.name.rsplit_once('/').map(|p| p.0)
+            || self.is_subtype(&qualifier.name, &scope.name)?)
+    }
+
     pub fn protected_scope<'b>(
         &'b self,
         mut scope: &'b Class,

@@ -347,3 +347,38 @@ class Owner<X> {
         );
     }
 }
+
+#[test]
+fn protected_methods_follow_the_qualifying_type() {
+    let base = (
+        "p/Base.java",
+        "package p; public class Base { protected String pick(String s) { return s; }
+            public Object pick(Object s) { return s; }
+            protected void only() {} protected static void stat() {}
+            protected void many(String... args) {} }",
+    );
+    let result = compare_diagnostics(
+        "protected-call-qualifier",
+        &[
+            base,
+            (
+                "q/Sub.java",
+                r#"package q;
+class Sub extends p.Base {
+    interface Tag {}
+    <T extends Sub & Tag> String allowed(T t) { t.only(); return t.pick(""); }
+    <T extends p.Base & Tag> Object overload(T t) { return t.pick(""); }
+    String inherited() { return super.pick(""); }
+    class Inner { void run(Sub s) { s.only(); p.Base.stat(); } }
+    <T extends p.Base & Tag> void invalid(T t) { t.only(); }
+    String wrongOverload(p.Base b) { return b.pick(""); }
+    Runnable hiddenVarargs(p.Base b) { return b::many; }
+    <T extends p.Base & Tag> void wrongArity() { java.util.function.Consumer<p.Base> r = T::only; }
+}"#,
+            ),
+        ],
+        &[],
+    );
+    assert!(result.contains("compiler.err.report.access"));
+    assert!(result.contains("inconvertible.types"));
+}

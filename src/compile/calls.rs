@@ -9,6 +9,13 @@ pub(super) enum ConstructorUse {
     Super,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum MethodAccess {
+    Invocation,
+    Reference,
+    All,
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum ReceiverType<'a> {
     Lexical(Option<&'a Type>),
@@ -808,6 +815,17 @@ impl<'a> Context<'a, '_> {
         name: &str,
         arity: Option<usize>,
     ) -> Result<Vec<Candidate<'a>>> {
+        self.call_candidates(owner, receiver, name, arity, MethodAccess::Invocation)
+    }
+
+    pub(super) fn call_candidates(
+        &self,
+        owner: &'a Class,
+        receiver: Option<&Type>,
+        name: &str,
+        arity: Option<usize>,
+        access: MethodAccess,
+    ) -> Result<Vec<Candidate<'a>>> {
         if name != "<init>"
             && let Some(bounds) = receiver.and_then(Type::intersection_bounds)
             && bounds[0].class_name().as_deref() == Some(&owner.name)
@@ -821,7 +839,7 @@ impl<'a> Context<'a, '_> {
                 }
                 let class = self.object(bound.clone())?;
                 let members =
-                    self.class_method_groups(None, class, receiver, name, arity, false)?;
+                    self.class_method_groups(None, class, receiver, name, arity, access)?;
                 for mut candidate in members.declarations() {
                     if !hierarchy::inheritable_method(&candidate, candidate.owner) {
                         continue;
@@ -855,16 +873,25 @@ impl<'a> Context<'a, '_> {
             }
             return group.merged(self.classes);
         }
-        self.lookup_class_methods_from(None, owner, receiver, name, arity)
+        self.class_method_groups(None, owner, receiver, name, arity, access)?
+            .merged(self.classes)
     }
-    pub(super) fn lookup_class_methods(
+    pub(super) fn class_reference_methods(
         &self,
         owner: &'a Class,
         receiver: Option<&Type>,
         name: &str,
         arity: usize,
     ) -> Result<Vec<Candidate<'a>>> {
-        self.lookup_class_methods_from(None, owner, receiver, name, Some(arity))
+        self.class_method_groups(
+            None,
+            owner,
+            receiver,
+            name,
+            Some(arity),
+            MethodAccess::Reference,
+        )?
+        .merged(self.classes)
     }
 
     pub(super) fn lookup_class_methods_from(
@@ -875,8 +902,15 @@ impl<'a> Context<'a, '_> {
         name: &str,
         arity: Option<usize>,
     ) -> Result<Vec<Candidate<'a>>> {
-        self.class_method_groups(super_host, owner, receiver, name, arity, false)?
-            .merged(self.classes)
+        self.class_method_groups(
+            super_host,
+            owner,
+            receiver,
+            name,
+            arity,
+            MethodAccess::Invocation,
+        )?
+        .merged(self.classes)
     }
 
     pub(super) fn inaccessible_call_candidates(
@@ -885,8 +919,7 @@ impl<'a> Context<'a, '_> {
         receiver: Option<&Type>,
         name: &str,
     ) -> Result<Vec<Candidate<'a>>> {
-        self.class_method_groups(None, owner, receiver, name, None, true)?
-            .merged(self.classes)
+        self.call_candidates(owner, receiver, name, None, MethodAccess::All)
     }
 
     fn class_method_groups(
@@ -896,7 +929,7 @@ impl<'a> Context<'a, '_> {
         receiver: Option<&Type>,
         name: &str,
         arity: Option<usize>,
-        include_inaccessible: bool,
+        access: MethodAccess,
     ) -> Result<MethodGroups<'a>> {
         let scope = super_host.unwrap_or(self.class);
         let mut owners = vec![owner];
@@ -988,8 +1021,8 @@ impl<'a> Context<'a, '_> {
                         && let Some(host) = self.protected_host(declaring, method.flags, owner)?
                     {
                         candidate.access_from = host;
-                    } else if !include_inaccessible
-                        && !self.classes.member_accessible(
+                    } else if access != MethodAccess::All
+                        && (!self.classes.member_accessible(
                             scope,
                             declaring,
                             if name == "<init>" && super_host.is_none() {
@@ -997,7 +1030,15 @@ impl<'a> Context<'a, '_> {
                             } else {
                                 method.flags
                             },
-                        )?
+                        )? || access == MethodAccess::Invocation
+                            && super_host.is_none()
+                            && name != "<init>"
+                            && !self.classes.protected_receiver_accessible(
+                                scope,
+                                declaring,
+                                method.flags,
+                                owner,
+                            )?)
                     {
                         continue;
                     }
