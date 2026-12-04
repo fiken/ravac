@@ -1329,6 +1329,7 @@ impl<'a, 'p> Context<'a, 'p> {
             return Ok(None);
         }
         let parameter_scope = self.locals.len();
+        let mut initializer_annotations = None;
         let mut body = method.body.as_slice();
         if method.name == "<init>" {
             self.source_line(method.source_span.map(|s| s.body).or_else(|| {
@@ -1664,6 +1665,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     }
                 }
             } else if self.class.has_instance_initializers() {
+                let start = self.code.annotation_counts();
                 let names: Vec<_> = self.locals[1..]
                     .iter_mut()
                     .map(|(name, _)| std::mem::replace(name, "<constructor local>".into()))
@@ -1706,6 +1708,7 @@ impl<'a, 'p> Context<'a, 'p> {
                         self.code.indexed(0xb5, index, -field.ty.width() - 1);
                     }
                 }
+                initializer_annotations = Some((start, self.code.annotation_counts()));
                 for ((name, _), original) in self.locals[1..].iter_mut().zip(names) {
                     *name = original;
                 }
@@ -1733,6 +1736,9 @@ impl<'a, 'p> Context<'a, 'p> {
             self.assignment_error(AssignmentError::Uninitialized, &name, offset)?;
         }
         self.close_scoped_locals(parameter_scope)?;
+        if let Some((start, end)) = initializer_annotations {
+            self.code.move_initializer_annotations_last(start, end);
+        }
         if let Some(coverage) = self.class.source.as_ref().and_then(|s| s.coverage.as_ref())
             && let Some(span) = method.source_span
         {
@@ -6139,10 +6145,10 @@ impl<'a, 'p> Context<'a, 'p> {
             Expr::Name(name, _) => self.slot(name),
             _ => None,
         };
-        let temp = self.local_slots();
+        let temp = self.local_slots() + 1;
         if source.is_none() {
-            self.code.op(0x59, 1);
             self.code.local(0x3a, temp, -1)?;
+            self.code.local(0x19, temp, 1)?;
         }
         self.code.indexed(0xc1, self.pool.class(&class), 0);
         let no = self.code.jump(0x99, -1);
@@ -6840,7 +6846,17 @@ impl<'a, 'p> Context<'a, 'p> {
                             self.code.store(slot, ty)?;
                             reserved = Some(slot);
                         }
-                        self.located_assignment(expr, ty)?;
+                        if reserved.is_none() && expr.expr.branches() {
+                            let depth = self.locals.len();
+                            let start = self.code.position();
+                            self.locals.push(("<initializer>".into(), ty.clone()));
+                            let result = self.located_assignment(expr, ty);
+                            self.truncate_locals(depth);
+                            result?;
+                            self.code.mark_reserved_local(depth, start);
+                        } else {
+                            self.located_assignment(expr, ty)?;
+                        }
                         ty.clone()
                     }
                     (None, init) => {

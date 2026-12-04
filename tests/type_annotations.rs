@@ -116,10 +116,15 @@ fn pattern_annotations_end_at_the_short_circuit_branch() {
                 boolean nested(Object o, boolean flag) {
                     return o instanceof @A String s && s.isEmpty() || flag;
                 }
+                static Object field;
+                void locals() {
+                    boolean first = field instanceof @A String s && s.isEmpty();
+                    boolean second = field instanceof @A String s && s.isEmpty();
+                }
             }"#,
         &["LOCAL_VARIABLE"],
     );
-    assert_eq!(javac.len(), 2);
+    assert_eq!(javac.len(), 4);
     assert_eq!(javac, ravac);
 }
 

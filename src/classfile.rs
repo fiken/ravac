@@ -605,7 +605,7 @@ impl MemberOrder {
 
 struct Frame {
     locals: Vec<Type>,
-    uninitialized: Vec<(usize, usize)>,
+    uninitialized: Vec<(usize, Option<usize>)>,
     stack: Option<StackItem>,
 }
 
@@ -1014,7 +1014,16 @@ impl Code {
     }
     pub fn mark_uninitialized_local(&mut self, local: usize, allocation: usize) {
         for (_, frame) in self.frames.range_mut((allocation + 1)..) {
-            frame.uninitialized.push((local, allocation));
+            frame.uninitialized.push((local, Some(allocation)));
+        }
+    }
+    pub fn mark_reserved_local(&mut self, local: usize, start: usize) {
+        for (_, frame) in self.frames.range_mut((start + 1)..) {
+            if frame.locals.len() == local + 1 {
+                frame.locals.truncate(local);
+            } else if frame.locals.len() > local {
+                frame.uninitialized.push((local, None));
+            }
         }
     }
     pub fn empty_stack(&self) -> bool {
@@ -1103,7 +1112,13 @@ impl Code {
                 table.push(255);
                 count(&mut table, offset - next)?;
                 next = offset + 1;
-                count(&mut table, locals.len())?;
+                let extra = uninitialized
+                    .iter()
+                    .filter(|(index, at)| {
+                        at.is_none() && locals.get(*index).is_some_and(|ty| ty.width() == 2)
+                    })
+                    .count();
+                count(&mut table, locals.len() + extra)?;
                 for (index, ty) in locals.into_iter().enumerate() {
                     if index == 0 && offset < self.initialized_this_at {
                         table.push(6);
@@ -1112,8 +1127,12 @@ impl Code {
                     if let Some((_, allocation)) =
                         uninitialized.iter().find(|(local, _)| *local == index)
                     {
-                        table.push(8);
-                        count(&mut table, *allocation)?;
+                        if let Some(at) = allocation {
+                            table.push(8);
+                            count(&mut table, *at)?;
+                        } else {
+                            table.resize(table.len() + ty.width() as usize, 0);
+                        }
                         continue;
                     }
                     match ty {

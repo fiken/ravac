@@ -349,10 +349,12 @@ impl Context<'_, '_> {
             self.discard(source);
             self.code.op(0x01, 1);
         }
+        let record_depth = self.locals.len();
         let slot = self.declare(&format!("<record:{}>", self.local_slots()), target)?;
         self.code.store(slot, target)?;
         let mut children = Vec::with_capacity(patterns.len());
-        for ((component, descriptor, ty), child) in accessors.iter().zip(patterns) {
+        for (i, ((component, descriptor, ty), child)) in accessors.iter().zip(patterns).enumerate()
+        {
             self.code.load(slot, target)?;
             let start = self.code.position();
             self.code.indexed(
@@ -363,6 +365,9 @@ impl Context<'_, '_> {
             pattern.accessors.push((start, self.code.position()));
             if ty.descriptor() != component.ty.descriptor() {
                 self.checkcast(ty)?;
+            }
+            if i + 1 == components.len() && self.locals.len() == record_depth + 1 {
+                self.truncate_locals(record_depth);
             }
             let branch = match child {
                 Pattern::Record(record, children, offset) => {
