@@ -962,6 +962,27 @@ impl<'a> Classes<'a> {
         )
     }
 
+    /// javacs `Resolve.isAccessible` for en type, sett fra `from` eller en klasse rundt den.
+    pub fn type_accessible(&self, class: &Class, from: &Class) -> Result<bool> {
+        if class.flags & PUBLIC != 0 {
+            return Ok(true);
+        }
+        let owner = match &class.enclosing {
+            Some(name) => self.get(name)?,
+            None => class,
+        };
+        let mut scope = from;
+        loop {
+            if self.member_accessible(scope, owner, class.flags)? {
+                return Ok(true);
+            }
+            let Some(enclosing) = &scope.enclosing else {
+                return Ok(false);
+            };
+            scope = self.get(enclosing)?;
+        }
+    }
+
     pub fn check_access(
         &self,
         caller: &Class,

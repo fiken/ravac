@@ -612,8 +612,10 @@ impl Parser<'_> {
                     self.variable_member(upper, &name, dot)?
                 }
             } else {
-                (self.lookup.member)(&owner, &name)?
-                    .ok_or_else(|| format!("unknown member type {owner}.{name}"))?
+                let binary = (self.lookup.member)(&owner, &name)?
+                    .ok_or_else(|| format!("unknown member type {owner}.{name}"))?;
+                self.member_access(dot, &binary)?;
+                binary
             };
             self.warnings.use_type(&binary, dot);
             let application = (self.peek() == "<").then(|| self.words[self.pos].0);
@@ -911,6 +913,7 @@ impl Parser<'_> {
                     .copied()
                     .unwrap_or_else(|| end.saturating_sub(2).max(start));
                 self.warnings.use_type(&binary, self.words[pos].0);
+                self.qualified_access(start, &name, &dots)?;
             } else {
                 self.missing_type(start, &name, false, &dots)?;
             }

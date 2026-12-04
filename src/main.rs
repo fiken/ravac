@@ -866,6 +866,10 @@ fn compile_sources(
                 .map(|(c, &file)| (c.name.as_str(), &texts[file])),
         );
     }
+    for checks in &mut source_checks {
+        syntax::missing::resolve_access(&mut checks.enter_issues, &classes)?;
+    }
+    let enter_issues = enter_issues && source_checks.iter().any(|c| !c.enter_issues.is_empty());
     let mut header_errors = Vec::new();
     if !missing_types {
         for (file, checks) in source_checks.iter().enumerate() {

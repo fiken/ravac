@@ -721,6 +721,8 @@ pub enum BodyError {
     InitializerReference(InitializerReference),
     Operator(&'static str, Vec<Type>),
     VoidNotAllowed,
+    /// Superklassen er en indre klasse uten omsluttende instans (javacs `encl.class.required`).
+    EnclosingInstanceRequired(String),
     /// Feltnavn og de binære navnene til klassene som deklarerer de to kandidatene.
     AmbiguousField(String, [String; 2]),
 }
@@ -762,6 +764,10 @@ impl BodyError {
                 }
             }
             Self::VoidNotAllowed => "'void' type not allowed here".into(),
+            Self::EnclosingInstanceRequired(class) => format!(
+                "an enclosing instance that contains {} is required",
+                classes.qualified_name(class)
+            ),
             Self::AmbiguousField(name, [first, second]) => format!(
                 "reference to {name} is ambiguous: both variable {name} in {} and variable {name} in {} match",
                 classes.qualified_name(first),
@@ -792,6 +798,12 @@ impl BodyError {
             }
             BodyError::EnumStaticReference => return "compiler.err.illegal.enum.static.ref".into(),
             BodyError::VoidNotAllowed => return "compiler.err.void.not.allowed.here".into(),
+            BodyError::EnclosingInstanceRequired(class) => {
+                return format!(
+                    "compiler.err.encl.class.required: {}",
+                    classes.qualified_name(class)
+                );
+            }
             BodyError::AmbiguousField(name, [first, second]) => {
                 return format!(
                     "compiler.err.ref.ambiguous: {name}, kindname.variable, {name}, {}, kindname.variable, {name}, {}",

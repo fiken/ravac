@@ -571,6 +571,18 @@ impl<'a> Context<'a, '_> {
     /// Laster ytre instans for `class`. Som javacs `makeThis`/`makeOwnerThis`: lokale klasser
     /// krever eksakt leksikalsk klasse, nøstede klasser godtar subtyper.
     pub(super) fn load_enclosing_instance(&mut self, class: &Class) -> Result<()> {
+        let scope = self.enclosing_instance(class)?.ok_or_else(|| {
+            format!(
+                "{} needs an enclosing instance",
+                class.outer_instance().unwrap_or_default()
+            )
+        })?;
+        self.load_lexical_this(scope)
+    }
+
+    /// Den leksikalt omsluttende klassen som gir `class` sin ytre instans, som javacs
+    /// `resolveSelfContaining`.
+    pub(super) fn enclosing_instance(&self, class: &Class) -> Result<Option<&'a Class>> {
         let outer = class
             .outer_instance()
             .ok_or_else(|| format!("{} has no enclosing instance", class.name))?;
@@ -584,7 +596,7 @@ impl<'a> Context<'a, '_> {
                     self.classes.is_subtype(&scope.name, outer)?
                 }
             {
-                return self.load_lexical_this(scope);
+                return Ok(Some(scope));
             }
             // En anonym klasse uten ytre instans (i this()/super()-argumenter) når bare
             // konstruktørens ytre instans, via `val$this$N`.
@@ -594,9 +606,9 @@ impl<'a> Context<'a, '_> {
                 .filter(|_| scope.outer_instance().is_none())
                 .and_then(|a| a.binding("<outer>"))
                 .and_then(|b| b.field.ty.declared_name());
-            let name = captured
-                .or(scope.enclosing.as_deref())
-                .ok_or_else(|| format!("{outer} needs an enclosing instance"))?;
+            let Some(name) = captured.or(scope.enclosing.as_deref()) else {
+                return Ok(None);
+            };
             scope = self.classes.get(name)?;
         }
     }

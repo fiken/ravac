@@ -31,8 +31,26 @@ pub struct EnterIssue {
 }
 
 enum Problem {
-    Missing { name: String, location: Location },
+    /// `context` er de leksikalt omsluttende klassene for et enkelt navn, der javac kan
+    /// finne en arvet medlemstype som ikke er tilgjengelig.
+    Missing {
+        name: String,
+        location: Location,
+        context: Vec<String>,
+    },
     Receiver(Receiver),
+    /// Klassene i et kvalifisert typenavn, med posisjonen til `.` foran hver; javac melder
+    /// den første som ikke er tilgjengelig fra `context` (de leksikalt omsluttende klassene).
+    Access {
+        classes: Vec<(usize, String)>,
+        context: Vec<String>,
+        package: String,
+    },
+    /// `unresolved`: typen ble ikke funnet i Enter, bare som arvet medlem etterpå.
+    Inaccessible {
+        class: String,
+        unresolved: bool,
+    },
 }
 
 pub(super) enum Receiver {
@@ -67,6 +85,107 @@ pub(crate) fn package_message(
     })
 }
 
+/// Avgjør tilgangen til kvalifiserte typenavn nå som alle klasser er kjent, som javacs
+/// `Resolve.isAccessible`; tilgjengelige navn fjernes.
+pub fn resolve_access(issues: &mut Vec<EnterIssue>, classes: &Classes) -> Result<()> {
+    let mut resolved = Vec::with_capacity(issues.len());
+    for mut issue in issues.drain(..) {
+        if let Problem::Missing { name, context, .. } = &issue.problem {
+            for owner in context.iter().rev() {
+                if let Some(member) = inherited_member(classes, owner, name)? {
+                    let class = classes.get(&member)?;
+                    if !accessible(classes, class, context, package_of(&context[0]))? {
+                        issue.problem = Problem::Inaccessible {
+                            class: member,
+                            unresolved: true,
+                        };
+                    }
+                    break;
+                }
+            }
+        }
+        if let Problem::Access {
+            classes: candidates,
+            context,
+            package,
+        } = &issue.problem
+        {
+            let mut found = None;
+            for (offset, binary) in candidates {
+                let Some(class) = classes.find(binary)? else {
+                    break;
+                };
+                if !accessible(classes, class, context, package)? {
+                    found = Some((*offset, binary.clone()));
+                    break;
+                }
+            }
+            let Some((offset, binary)) = found else {
+                continue;
+            };
+            issue.offset = offset;
+            issue.problem = Problem::Inaccessible {
+                class: binary,
+                unresolved: false,
+            };
+        }
+        resolved.push(issue);
+    }
+    *issues = resolved;
+    Ok(())
+}
+
+fn package_of(binary: &str) -> &str {
+    binary.rsplit_once('/').map_or("", |p| p.0)
+}
+
+/// En medlemstype `name` i en supertype av `owner`, uansett tilgang (javacs
+/// `findInheritedMemberType` gir da en tilgangsfeil).
+fn inherited_member(classes: &Classes, owner: &str, name: &str) -> Result<Option<String>> {
+    fn search(
+        classes: &Classes,
+        owner: &str,
+        name: &str,
+        seen: &mut std::collections::HashSet<String>,
+    ) -> Result<Option<String>> {
+        if !seen.insert(owner.to_owned()) {
+            return Ok(None);
+        }
+        let Some(class) = classes.find(owner)? else {
+            return Ok(None);
+        };
+        for parent in class.parent.iter().chain(&class.interfaces) {
+            let member = format!("{parent}${name}");
+            if classes
+                .find(&member)?
+                .is_some_and(|m| m.enclosing.as_deref() == Some(parent))
+            {
+                return Ok(Some(member));
+            }
+            if let Some(found) = search(classes, parent, name, seen)? {
+                return Ok(Some(found));
+            }
+        }
+        Ok(None)
+    }
+    search(classes, owner, name, &mut Default::default())
+}
+
+fn accessible(
+    classes: &Classes,
+    class: &crate::syntax::Class,
+    context: &[String],
+    package: &str,
+) -> Result<bool> {
+    for owner in context.iter().rev() {
+        if let Some(from) = classes.find(owner)? {
+            return classes.type_accessible(class, from);
+        }
+    }
+    Ok(class.flags & PRIVATE == 0
+        && (class.flags & PUBLIC != 0 || package_of(&class.name) == package))
+}
+
 /// Feilene i `phase` i den rekkefølgen javac melder dem: en klasses medlemmer før nøstede klassers.
 pub fn in_order(issues: &[EnterIssue], phase: Phase) -> Vec<&EnterIssue> {
     let mut ordered: Vec<_> = issues.iter().filter(|i| i.phase == phase).collect();
@@ -87,7 +206,14 @@ impl EnterIssue {
 
     /// Typen finnes ikke; javac kan ikke attribuere videre.
     pub fn unresolved(&self) -> bool {
-        matches!(self.problem, Problem::Missing { .. })
+        matches!(
+            self.problem,
+            Problem::Missing { .. }
+                | Problem::Inaccessible {
+                    unresolved: true,
+                    ..
+                }
+        )
     }
 
     /// En type i deklarasjonen mangler, ikke bare en annotasjon på den.
@@ -113,8 +239,12 @@ impl EnterIssue {
 
     pub fn message(&self, classes: &Classes, raw: bool) -> Result<String> {
         let (absent, location) = match &self.problem {
-            Problem::Missing { name, location } => (name, location),
+            Problem::Missing { name, location, .. } => (name, location),
             Problem::Receiver(receiver) => return Ok(receiver.message(classes, raw)),
+            Problem::Inaccessible { class, .. } => {
+                return super::imports::access_message(classes, class, raw);
+            }
+            Problem::Access { .. } => unreachable!("tilgang avgjøres i resolve_access"),
         };
         let (kind, owner) = match location {
             Location::Package(package) => return package_message(classes, package, absent, raw),
@@ -196,14 +326,79 @@ impl Parser<'_> {
         if found {
             let site = self.pos.saturating_sub(2).max(start);
             self.warnings.use_type(&binary, self.words[site].0);
+            self.qualified_access(start, name, &[])?;
         } else {
             self.missing_type(start, name, false, &[])?;
         }
         Ok(binary)
     }
 
+    /// Husker klassene i et kvalifisert typenavn for tilgangssjekken (`resolve_access`).
+    pub(super) fn qualified_access(
+        &mut self,
+        start: usize,
+        name: &str,
+        dots: &[usize],
+    ) -> Result<()> {
+        if !name.contains('/') {
+            return Ok(());
+        }
+        let mut candidates = vec![];
+        let mut owner: Option<String> = None;
+        let mut package = String::new();
+        for (i, segment) in name.split('/').enumerate() {
+            let binary = match &owner {
+                Some(owner) => (self.lookup.member)(owner, segment)?,
+                None if i == 0 => Some(self.qualified(segment)?),
+                None => Some(format!("{package}/{segment}")),
+            };
+            let flags = match &binary {
+                Some(binary) => (self.lookup.flags)(binary)?,
+                None => None,
+            };
+            let (Some(binary), Some(flags)) = (binary, flags) else {
+                if owner.is_some() {
+                    break;
+                }
+                if i > 0 {
+                    package.push('/');
+                }
+                package.push_str(segment);
+                continue;
+            };
+            if i > 0 && flags & PUBLIC == 0 {
+                let dot = dots.get(i - 1).copied().unwrap_or(start + 2 * i - 1);
+                candidates.push((self.words[dot].0, binary.clone()));
+            }
+            owner = Some(binary);
+        }
+        self.record_access(self.words[start].0, candidates);
+        Ok(())
+    }
+
+    /// Som `qualified_access`, for en medlemstype valgt etter typeargumenter (`G<T>.Inner`).
+    pub(super) fn member_access(&mut self, dot: usize, binary: &str) -> Result<()> {
+        if (self.lookup.flags)(binary)?.is_some_and(|f| f & PUBLIC == 0) {
+            self.record_access(dot, vec![(dot, binary.to_owned())]);
+        }
+        Ok(())
+    }
+
+    fn record_access(&mut self, offset: usize, classes: Vec<(usize, String)>) {
+        if classes.is_empty() {
+            return;
+        }
+        let problem = Problem::Access {
+            classes,
+            context: self.imports.lexical_owners.clone(),
+            package: self.package.trim_end_matches('/').to_owned(),
+        };
+        self.record_enter_issue(offset, problem);
+    }
+
     pub(super) fn missing_variable_member(&mut self, offset: usize, name: &str, upper: &Type) {
-        self.record_missing_type(offset, name, Location::Enclosing(Some(upper.clone())));
+        let location = Location::Enclosing(Some(upper.clone()));
+        self.record_missing_type(offset, name, location, vec![]);
     }
 
     pub(super) fn missing_type(
@@ -250,13 +445,31 @@ impl Parser<'_> {
                 }
             }
         }
-        self.record_missing_type(offset, simple, location);
+        let context = if matches!(location, Location::Enclosing(_)) {
+            self.imports.lexical_owners.clone()
+        } else {
+            vec![]
+        };
+        self.record_missing_type(offset, simple, location, context);
         Ok(())
     }
 
-    fn record_missing_type(&mut self, offset: usize, simple: &str, location: Location) {
+    fn record_missing_type(
+        &mut self,
+        offset: usize,
+        simple: &str,
+        location: Location,
+        context: Vec<String>,
+    ) {
         let name = simple.into();
-        self.record_enter_issue(offset, Problem::Missing { name, location });
+        self.record_enter_issue(
+            offset,
+            Problem::Missing {
+                name,
+                location,
+                context,
+            },
+        );
     }
 
     pub(super) fn receiver_issue(&mut self, offset: usize, receiver: Receiver) {

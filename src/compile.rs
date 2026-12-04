@@ -1300,6 +1300,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     }) if args.qualified_at.is_some() => args.qualified_at,
                     first => first.and_then(|s| s.offset),
                 };
+                let explicit_super = matches!(body.first().map(|s| &s.kind), Some(Stmt::Super(..)));
                 let access_site = match body.first().map(|s| &s.kind) {
                     Some(Stmt::This(args) | Stmt::Super(_, args)) => Some(args.offset),
                     _ => self
@@ -1357,6 +1358,30 @@ impl<'a, 'p> Context<'a, 'p> {
                         ("()V".into(), 0)
                     } else {
                         let owner = self.classes.get(owner_name)?;
+                        // En utilgjengelig superklasse er meldt i Enter og er feilaktig hos
+                        // javac, så konstruktøren slås ikke opp.
+                        if !self.type_accessible(owner)? {
+                            if self.diagnostics.is_none() {
+                                return Err(format!("inaccessible superclass '{owner_name}'"));
+                            }
+                            return Ok(None);
+                        }
+                        if qualifier.is_none()
+                            && owner_name != self.class.name
+                            && owner.outer_instance().is_some()
+                            && self.enclosing_instance(owner)?.is_none()
+                        {
+                            let site = if explicit_super {
+                                constructor_site
+                            } else {
+                                access_site
+                            };
+                            self.case_error(
+                                site.unwrap_or_default(),
+                                BodyError::EnclosingInstanceRequired(owner_name.to_owned()),
+                            )?;
+                            return Ok(None);
+                        }
                         let receiver = generics::instance_type(self.classes, self.class)?;
                         let qualified_outer = if let Some(base) = qualifier {
                             let outer = owner.outer_instance().ok_or_else(|| {
@@ -2175,6 +2200,18 @@ impl<'a, 'p> Context<'a, 'p> {
                     if self.discard_failed_value(base, &ty) {
                         return Ok(Member::Missing);
                     }
+                    if let Some(offset) = offset
+                        && let Some(location) = self.inaccessible_site(&ty, name)?
+                    {
+                        self.case_error(
+                            offset,
+                            BodyError::Invocation(format!(
+                                "compiler.err.not.def.access.class.intf.cant.access: {name}, {location}"
+                            )),
+                        )?;
+                        self.code.op(0x57, -1);
+                        return Ok(Member::Missing);
+                    }
                     if matches!(ty, Type::Array(_)) && name == "length" {
                         return Ok(Member::ArrayLength);
                     }
@@ -2367,27 +2404,49 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         Ok(result)
     }
-    fn type_accessible(&self, receiver: &Class) -> Result<bool> {
-        if receiver.flags & PUBLIC != 0 {
-            return Ok(true);
+    /// Klassen som deklarerer feltet `name`, når det velges gjennom en type som ikke er
+    /// tilgjengelig herfra (javacs `AccessError` med utilgjengelig `site`).
+    fn inaccessible_site(&self, site: &Type, name: &str) -> Result<Option<String>> {
+        let mut leaf = site;
+        while let Type::Array(component) = leaf {
+            leaf = component;
         }
-        let owner = match &receiver.enclosing {
-            Some(name) => self.classes.get(name)?,
-            None => receiver,
+        let Some(class) = leaf.class_name() else {
+            return Ok(None);
         };
-        let mut scope = self.class;
-        loop {
-            if self
-                .classes
-                .member_accessible(scope, owner, receiver.flags)?
-            {
-                return Ok(true);
-            }
-            let Some(enclosing) = &scope.enclosing else {
-                return Ok(false);
-            };
-            scope = self.classes.get(enclosing)?;
+        let Some(class) = self.classes.find(&class)? else {
+            return Ok(None);
+        };
+        if self.type_accessible(class)? {
+            return Ok(None);
         }
+        if matches!(site, Type::Array(_)) {
+            return Ok((name == "length").then(|| "Array".into()));
+        }
+        Ok(match self.classes.search_field(class, name)? {
+            FieldSearch::Found(owner, _) => Some(self.classes.qualified_name(&owner.name)),
+            _ => None,
+        })
+    }
+    /// javacs `AccessError` for en metode valgt gjennom en type som ikke er tilgjengelig herfra.
+    fn inaccessible_method(
+        &mut self,
+        method: &Method,
+        declaring: &Class,
+        name: &str,
+        site: CallSite,
+    ) -> Result<()> {
+        let symbol = crate::diagnostics::method_symbol(self.classes, method, name);
+        let location = self.classes.qualified_name(&declaring.name);
+        self.case_error(
+            site.selector,
+            BodyError::Invocation(format!(
+                "compiler.err.not.def.access.class.intf.cant.access: {symbol}, {location}"
+            )),
+        )
+    }
+    fn type_accessible(&self, receiver: &Class) -> Result<bool> {
+        self.classes.type_accessible(receiver, self.class)
     }
     fn access(&self, owner: &Class, flags: u16, name: &str) -> Result<()> {
         self.classes.check_access(self.class, owner, flags, name)
@@ -2755,7 +2814,8 @@ impl<'a, 'p> Context<'a, 'p> {
                 }
             },
         };
-        if receiver.is_some() && !super_call && !self.type_accessible(owner)? {
+        let inaccessible = receiver.is_some() && !super_call && !self.type_accessible(owner)?;
+        if inaccessible && has_instance != Some(true) {
             return Err(format!("inaccessible receiver type '{}'", owner.name));
         }
         let mut candidates = match imported {
@@ -2785,6 +2845,16 @@ impl<'a, 'p> Context<'a, 'p> {
                 }
             }
         };
+        if inaccessible && candidates.is_empty() {
+            // Private metoder er ikke kandidater, men javac melder typen før metoden.
+            let mut declared = owner.methods.iter().filter(|m| m.name == name);
+            if let (Some(site), Some(method), None) = (site, declared.next(), declared.next())
+                && method.params.len() == args.len()
+            {
+                self.inaccessible_method(method, owner, name, site)?;
+                return Ok(self.failed_call_value(context, &Type::Null, Some(site), has_instance));
+            }
+        }
         if candidates.is_empty() {
             if let Some(site) = site
                 && self.diagnostics.is_some()
@@ -2926,6 +2996,19 @@ impl<'a, 'p> Context<'a, 'p> {
             self.truncate_locals(scope);
             return Ok(self.failed_call_value(context, &candidates[0].result, site, has_instance));
         };
+        if inaccessible {
+            // javacs `AccessError`: metoden passer, men mottakertypen er ikke tilgjengelig herfra.
+            let overloads =
+                self.lookup_class_methods_from(None, owner, receiver_type.as_ref(), name, None)?;
+            let Some(site) = site.filter(|_| overloads.len() == 1) else {
+                return Err(format!("inaccessible receiver type '{}'", owner.name));
+            };
+            let method = &call.method;
+            self.inaccessible_method(method, method.owner, name, site)?;
+            self.truncate_locals(scope);
+            let result = method.result.clone();
+            return Ok(self.failed_call_value(context, &result, Some(site), has_instance));
+        }
         if call.check_varargs_access(self, site.map(|s| s.arguments), None, &source_types)?
             && self.pool.emitting
             && let Some(offset) = site.map(|s| s.arguments)

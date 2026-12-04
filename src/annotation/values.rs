@@ -249,6 +249,9 @@ impl<'u, 'c, 'e> Attribution<'u, 'c, 'e> {
         let Some(class) = self.classes.find(&site.name)? else {
             return Ok(None);
         };
+        if site.inaccessible(class, self.host, self.classes)? {
+            return Ok(None);
+        }
         let found = Type::Object(class.name.clone());
         if !crate::compile::assignable(self.classes, &found, expected)? {
             let problem = Problem::Incompatible(self.print(&found), self.print(expected), false);

@@ -27,6 +27,35 @@ pub enum Check {
     },
 }
 
+/// javacs `report.access` eller `not.def.public.cant.access` for en utilgjengelig klasse.
+pub(crate) fn access_message(classes: &Classes, binary: &str, raw: bool) -> Result<String> {
+    let class = classes.get(binary)?;
+    let name = classes.qualified_name(binary);
+    let owner = class
+        .enclosing
+        .as_ref()
+        .map(|o| classes.qualified_name(o))
+        .unwrap_or_else(|| {
+            binary
+                .rsplit_once('/')
+                .map_or("", |p| p.0)
+                .replace('/', ".")
+        });
+    let access = match class.flags & (PRIVATE | PROTECTED) {
+        0 => None,
+        PRIVATE => Some("private"),
+        _ => Some("protected"),
+    };
+    Ok(match (access, raw) {
+        (Some(access), true) => format!("compiler.err.report.access: {name}, {access}, {owner}"),
+        (Some(access), false) => format!("{name} has {access} access in {owner}"),
+        (None, true) => format!("compiler.err.not.def.public.cant.access: {name}, {owner}"),
+        (None, false) => {
+            format!("{name} is not public in {owner}; cannot be accessed from outside package")
+        }
+    })
+}
+
 impl Parser<'_> {
     fn single_import(
         &mut self,
@@ -331,27 +360,7 @@ pub fn check(
                         format!("import requires canonical name {name}")
                     }
                 }
-                Check::Access(c) => {
-                    let class = classes.get(c)?;
-                    let name = classes.qualified_name(c);
-                    let owner = class
-                        .enclosing
-                        .as_ref()
-                        .map(|o| classes.qualified_name(o))
-                        .unwrap_or_else(|| c.rsplit_once('/').unwrap().0.replace('/', "."));
-                    if !raw {
-                        format!("{name} is inaccessible in {owner}")
-                    } else if class.flags & (PRIVATE | PROTECTED) != 0 {
-                        let access = if class.flags & PRIVATE != 0 {
-                            "private"
-                        } else {
-                            "protected"
-                        };
-                        format!("compiler.err.report.access: {name}, {access}, {owner}")
-                    } else {
-                        format!("compiler.err.not.def.public.cant.access: {name}, {owner}")
-                    }
-                }
+                Check::Access(c) => access_message(classes, c, raw)?,
                 Check::AccessThrough(c, owner) => {
                     let name = classes.qualified_name(c);
                     let owner = classes.qualified_name(owner);

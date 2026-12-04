@@ -23,7 +23,8 @@ fn lossy_compound_assignments_are_reported() {
     );
 }
 
-const USER: &str = "class User {\n    Helper h;\n    Other.Nested n;\n    java.util.List<Helper> list;\n}\n";
+const USER: &str =
+    "class User {\n    Helper h;\n    Other.Nested n;\n    java.util.List<Helper> list;\n}\n";
 const OTHER: &str = "public class Other {\n    public static class Nested {}\n    Helper own;\n}\n\nclass Helper {\n    Helper self;\n}\n";
 
 #[test]
@@ -52,11 +53,21 @@ fn auxiliary_classes_from_class_files_are_reported() {
     let run = |mut compiler: std::process::Command, out: &str| {
         let output = compiler
             .current_dir(&workspace.0)
-            .args(["-XDrawDiagnostics", "-Xlint:auxiliaryclass", "-cp", "lib", "-d", out])
+            .args([
+                "-XDrawDiagnostics",
+                "-Xlint:auxiliaryclass",
+                "-cp",
+                "lib",
+                "-d",
+                out,
+            ])
             .arg("User.java")
             .output()
             .unwrap();
-        (output.status.code(), String::from_utf8_lossy(&output.stderr).into_owned())
+        (
+            output.status.code(),
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        )
     };
     assert_eq!(run(ravac(), "ours"), run(jdk("javac"), "reference"));
 }

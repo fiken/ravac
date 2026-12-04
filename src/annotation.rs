@@ -82,10 +82,7 @@ pub fn attribute(
     reported: &mut [HashSet<usize>],
     mut report: impl FnMut(usize, usize, String),
 ) -> crate::syntax::Result<()> {
-    let mut hosts = vec![None; checks.len()];
-    for (unit, &origin) in units.iter().zip(origins).rev() {
-        hosts[origin] = Some(unit);
-    }
+    let hosts = hosts(checks, units, origins);
     for (file, checks) in checks.iter().enumerate() {
         let seen = &mut reported[file];
         let mut emit = |offset, message| {
@@ -149,10 +146,12 @@ pub fn check(
 ) -> crate::syntax::Result<bool> {
     let sites = declaration_sites(units, origins, checks);
     let mut stops = false;
+    let hosts = hosts(checks, units, origins);
     for (file, checks) in checks.iter().enumerate() {
         stops |= check_uses(
             &checks.annotations,
             &sites[file],
+            hosts[file],
             classes,
             raw,
             &mut reported[file],
@@ -162,9 +161,42 @@ pub fn check(
     Ok(stops)
 }
 
-pub fn check_uses(
+/// Den første toppnivåklassen i hver fil.
+fn hosts<'u>(
+    checks: &[crate::syntax::SourceChecks],
+    units: &'u [crate::syntax::Class],
+    origins: &[usize],
+) -> Vec<Option<&'u crate::syntax::Class>> {
+    let mut hosts = vec![None; checks.len()];
+    for (unit, &origin) in units.iter().zip(origins).rev() {
+        hosts[origin] = Some(unit);
+    }
+    hosts
+}
+
+impl UseSite {
+    /// Annotasjonstypen er utilgjengelig herfra; Enter har meldt det, og javac validerer den ikke.
+    pub(crate) fn inaccessible(
+        &self,
+        class: &crate::syntax::Class,
+        host: Option<&crate::syntax::Class>,
+        classes: &crate::classpath::Classes<'_>,
+    ) -> crate::syntax::Result<bool> {
+        let from = match &self.scope {
+            Some(scope) => classes.find(scope)?,
+            None => host,
+        };
+        Ok(match from {
+            Some(from) => !classes.type_accessible(class, from)?,
+            None => false,
+        })
+    }
+}
+
+fn check_uses(
     uses: &[UseSite],
     sites: &HashMap<usize, targets::Site<'_>>,
+    host: Option<&crate::syntax::Class>,
     classes: &crate::classpath::Classes<'_>,
     raw: bool,
     reported: &mut HashSet<usize>,
@@ -185,6 +217,9 @@ pub fn check_uses(
         let Some(def) = &class.definition else {
             continue;
         };
+        if site.inaccessible(class, host, classes)? {
+            continue;
+        }
         let name = || classes.qualified_name(&site.name);
         for (i, arg) in site.arguments.iter().enumerate() {
             if let Some(key) = site.key(arg)
