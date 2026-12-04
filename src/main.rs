@@ -26,29 +26,6 @@ use syntax::{Class, Result};
 
 const USAGE: &str = "usage: ravac [-g|-g:none|-g:lines,vars,source] [-Werror] [-nowarn] [-Xlint|-Xlint:all|-Xlint:none|-Xlint:category,...] [-Xmaxerrs number] [-Xmaxwarns number] [-Xlint:unchecked] [-Xlint:rawtypes] [-Xlint:serial] [-Xlint:overrides] [-Xlint:cast] [-Xlint:dep-ann] [-deprecation|-Xlint:deprecation] [-Xlint:removal] [-Xlint:-strictfp] [-parameters] [-encoding charset] [-processor names] [--processor-path path] [-proc:none|only|full] [-s directory] [-XDrawDiagnostics] [-d directory] [-cp classpath] [--source-path path] [-implicit:none|class] [--add-modules modules] [--add-exports module/package=targets] [--enable-preview] [--release 8..25 | [-source 8..25] [-target 8..25] [--system jdk-home]] Class.java [Other.java ...]";
 
-fn public_filename_error(path: &Path, class: &Class, raw: bool) -> Option<(usize, String)> {
-    if class.enclosing.is_some() || class.flags & syntax::PUBLIC == 0 {
-        return None;
-    }
-    let name = class.name.rsplit('/').next().unwrap();
-    if path.file_stem() == Some(name.as_ref()) && path.extension() == Some("java".as_ref()) {
-        return None;
-    }
-    let kind = if class.flags & syntax::INTERFACE != 0 {
-        "interface"
-    } else if class.is_enum_declaration() {
-        "enum"
-    } else {
-        "class"
-    };
-    let message = if raw {
-        format!("compiler.err.class.public.should.be.in.file: kindname.{kind}, {name}")
-    } else {
-        format!("{kind} {name} is public, should be declared in a file named {name}.java")
-    };
-    Some((class.hierarchy_sites.as_ref()?.declaration, message))
-}
-
 fn map_source_files<T: Send>(
     count: usize,
     process: impl Fn(usize) -> Result<T> + Sync,
@@ -372,6 +349,10 @@ fn run() -> Result<ExitCode> {
         }
     }
 
+    let source_identity = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_owned());
+    let mut known_paths = std::collections::HashSet::with_capacity(inputs.len());
+    let is_source = |path: &Path| path.as_os_str().as_encoded_bytes().ends_with(b".java");
+    inputs.retain(|path| !is_source(path) || known_paths.insert(source_identity(path)));
     let error_limit = lint.error_limit;
     let Some(encoding) = encoding::Encoding::named(encoding_name) else {
         let sources: std::collections::HashSet<_> = inputs.iter().collect();
@@ -394,8 +375,13 @@ fn run() -> Result<ExitCode> {
         if status != ExitCode::SUCCESS || processing.only() {
             return Ok(status);
         }
-        inputs.retain(|p| p.extension().is_some_and(|ext| ext == "java"));
-        inputs.extend(scratch.sources()?);
+        inputs.retain(|path| is_source(path));
+        inputs.extend(
+            scratch
+                .sources()?
+                .into_iter()
+                .filter(|path| known_paths.insert(source_identity(path))),
+        );
         if inputs.is_empty() {
             return Ok(ExitCode::SUCCESS);
         }
@@ -488,7 +474,6 @@ fn run() -> Result<ExitCode> {
     } else {
         inputs.len()
     };
-    let mut known_paths = None;
     let mut qualified_parents = std::collections::HashMap::new();
     loop {
         lint.preview = Default::default();
@@ -523,15 +508,8 @@ fn run() -> Result<ExitCode> {
             return result;
         }
         qualified_parents.retain(|_, parent| parent.is_some());
-        let identity = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_owned());
-        let known = known_paths.get_or_insert_with(|| {
-            inputs
-                .iter()
-                .map(|p| identity(p))
-                .collect::<std::collections::HashSet<_>>()
-        });
         for (path, bytes) in pending {
-            if known.insert(identity(&path)) {
+            if known_paths.insert(source_identity(&path)) {
                 texts.extend(append(&path, load(&path, bytes)?, &mut malformed));
                 inputs.push(path);
             }
@@ -808,7 +786,7 @@ fn compile_sources(
                     group.push(syntax::Class::package_info(&package, vec![], Default::default()));
                 }
                 for class in &group {
-                    if let Some((offset, message)) = public_filename_error(path, class, draw_diagnostics) {
+                    if let Some((offset, message)) = class_names::public_filename_error(path, class, draw_diagnostics) {
                         enter_errors.push(located(i, offset, message));
                     }
                 }
@@ -1019,7 +997,7 @@ fn compile_sources(
         return Ok(print_diagnostics(&diagnostics, &[], &[], lint));
     }
     if let Some((preview, warning_count)) = initial_lint {
-        let rejected = class_names::duplicates(&units, &origins);
+        let rejected = class_names::duplicates(&units, &origins, inputs, draw_diagnostics);
         if !rejected.is_empty() {
             // Parsefeil er allerede meldt. Enter ser bare den første deklarasjonen av hvert navn.
             lint.preview = preview;

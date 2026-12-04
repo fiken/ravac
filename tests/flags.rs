@@ -248,3 +248,45 @@ fn diagnostic_layout_uses_original_source_positions_and_javac_messages() {
         assert_eq!(invoke(common::ravac()), invoke(jdk("javac")), "{source}");
     }
 }
+
+#[test]
+fn repeated_source_arguments_match_javac() {
+    let w = Workspace::new("repeated-source-arguments");
+    fs::create_dir(w.0.join("other")).unwrap();
+    fs::write(w.0.join("A.java"), "public class A {}").unwrap();
+    fs::write(w.0.join("other/A.java"), "public class A {}").unwrap();
+    let compare = |args: &[&str], ok| {
+        let compile = |mut cmd: Command, out| {
+            let output = cmd
+                .current_dir(&w.0)
+                .args(["-XDrawDiagnostics", "-d", out])
+                .args(args)
+                .output()
+                .unwrap();
+            assert_eq!(output.status.success(), ok, "{args:?}: {output:?}");
+            (output.stderr, output.stdout)
+        };
+        assert_eq!(
+            compile(common::ravac(), "ours"),
+            compile(jdk("javac"), "reference"),
+            "{args:?}"
+        );
+    };
+
+    compare(&["A.java", "A.java", "./A.java", "other/../A.java"], true);
+    assert!(w.0.join("ours/A.class").is_file());
+    fs::write(w.0.join(".java"), "class Hidden {}").unwrap();
+    compare(&[".java", ".java"], true);
+    compare(&["A.java", "other/A.java", "other/A.java"], false);
+    #[cfg(unix)]
+    {
+        fs::hard_link(w.0.join("A.java"), w.0.join("Hard.java")).unwrap();
+        compare(&["A.java", "Hard.java"], false);
+        std::os::unix::fs::symlink("A.java", w.0.join("Alias.java")).unwrap();
+        compare(&["A.java", "Alias.java"], true);
+        compare(&["Alias.java", "A.java"], false);
+        compare(&["-encoding", "unknown", "A.java", "Alias.java"], false);
+        std::os::unix::fs::symlink("A.java", w.0.join("java.lang.Void")).unwrap();
+        compare(&["-Xprint", "A.java", "java.lang.Void"], true);
+    }
+}
