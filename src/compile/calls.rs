@@ -459,6 +459,7 @@ impl<'a> Context<'a, '_> {
         owner: &'a Class,
         receiver: Option<&Type>,
         args: &[Expr],
+        explicit: Option<&InvocationTypes>,
         offset: Option<usize>,
         usage: ConstructorUse,
     ) -> Result<Option<Vec<Candidate<'a>>>> {
@@ -498,6 +499,27 @@ impl<'a> Context<'a, '_> {
         {
             for method in &mut methods {
                 method.erase();
+            }
+        } else if let Some(types) = explicit {
+            for arg in &types.args {
+                check_type(arg, self.classes)?;
+            }
+            methods.retain_mut(|m| {
+                let declared = m.params.clone();
+                if generics::explicit_arguments(self.classes, receiver, m, &types.args).is_none() {
+                    return false;
+                }
+                // The generic signature omits synthetic leading parameters, such
+                // as an enum constructor's name and ordinal.
+                let synthetic = declared.len().saturating_sub(m.params.len());
+                m.params.splice(0..0, declared[..synthetic].iter().cloned());
+                true
+            });
+            if methods.is_empty() {
+                return Err(format!(
+                    "no constructor of {} accepts these explicit type arguments",
+                    owner.name
+                ));
             }
         }
         Ok(Some(methods))

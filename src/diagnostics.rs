@@ -116,6 +116,7 @@ impl NumberError {
 
 pub enum DeclarationError {
     TypeVariableDereference,
+    ArrayTypeArguments,
     /// En typeparameter der javac krever en klasse.
     ClassRequired(String),
     ReferenceTypeRequired(String),
@@ -430,6 +431,12 @@ impl DeclarationError {
             }
             (Self::ConflictingModifiers(a, b), true) => {
                 format!("compiler.err.illegal.combination.of.modifiers: {a}, {b}")
+            }
+            (Self::ArrayTypeArguments, true) => {
+                "compiler.err.cannot.create.array.with.type.arguments".into()
+            }
+            (Self::ArrayTypeArguments, false) => {
+                "cannot create array with type arguments".into()
             }
             (Self::TypeVariableDereference, true) => "compiler.err.type.var.cant.be.deref".into(),
             (Self::TypeVariableDereference, false) => "type variable cannot be dereferenced".into(),

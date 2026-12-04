@@ -1270,7 +1270,13 @@ impl<'a, 'p> Context<'a, 'p> {
                 let index = self.pool.method(parent, "<init>", descriptor);
                 self.code.indexed(0xb7, index, -width);
             } else {
-                let constructor_site = body.first().and_then(|s| s.offset);
+                let constructor_site = match body.first() {
+                    Some(Statement {
+                        kind: Stmt::Super(_, args),
+                        ..
+                    }) if args.qualified_at.is_some() => args.qualified_at,
+                    first => first.and_then(|s| s.offset),
+                };
                 let access_site = match body.first().map(|s| &s.kind) {
                     Some(Stmt::This(args) | Stmt::Super(_, args)) => Some(args.offset),
                     _ => self
@@ -1278,6 +1284,12 @@ impl<'a, 'p> Context<'a, 'p> {
                         .source_span
                         .map(|span| span.body)
                         .or_else(|| self.class.hierarchy_sites.as_ref().map(|s| s.declaration)),
+                };
+                let explicit = match body.first().map(|s| &s.kind) {
+                    Some(Stmt::Super(_, args) | Stmt::This(args)) => {
+                        args.constructor_types.as_deref()
+                    }
+                    _ => None,
                 };
                 let (owner_name, qualifier, args, last_arg, positions) = match body {
                     [
@@ -1351,6 +1363,7 @@ impl<'a, 'p> Context<'a, 'p> {
                             owner,
                             Some(&receiver),
                             args,
+                            explicit,
                             access_site,
                             calls::ConstructorUse::Super,
                         )?
@@ -3221,6 +3234,14 @@ impl<'a, 'p> Context<'a, 'p> {
         if inner.outer_instance().is_none() {
             return Err(format!("{binary} does not take an enclosing instance"));
         }
+        if self.reject_explicit_diamond(inner, args)? {
+            self.code.op(0x57, -1);
+            self.code.op(0x01, 1);
+            return Ok(target
+                .filter(|t| t.reference())
+                .cloned()
+                .unwrap_or(Type::Object(binary)));
+        }
         self.check_not_null();
         let scope = self.locals.len();
         let slot = self.declare(&format!("<qualifier:{scope}>"), &receiver)?;
@@ -3309,6 +3330,25 @@ impl<'a, 'p> Context<'a, 'p> {
         Ok(result)
     }
 
+    /// javac forbids diamond together with explicit constructor type arguments.
+    fn reject_explicit_diamond(&mut self, class: &Class, args: &InvocationArgs) -> Result<bool> {
+        let (Some(offset), Some(_)) = (args.diamond, &args.constructor_types) else {
+            return Ok(false);
+        };
+        if self.diagnostics.is_none() || self.probing_types {
+            return Err("diamond cannot have explicit constructor type arguments".into());
+        }
+        let printed =
+            crate::diagnostics::TypePrinter::new(self.classes).print(&class.declaration_type());
+        self.case_error(
+            offset,
+            BodyError::Invocation(format!(
+                "compiler.err.cant.apply.diamond.1: {printed}, (compiler.misc.diamond.and.explicit.params: {printed})"
+            )),
+        )?;
+        Ok(true)
+    }
+
     fn new_object(
         &mut self,
         owner: &Type,
@@ -3319,6 +3359,32 @@ impl<'a, 'p> Context<'a, 'p> {
         let name = owner
             .class_name()
             .ok_or("expected a class to instantiate")?;
+        if let Some(class) = self.classes.find(&name)?
+            && self.reject_explicit_diamond(class, args)?
+        {
+            self.code.op(0x01, 1);
+            return Ok(target.filter(|t| t.reference()).unwrap_or(owner).clone());
+        }
+        if let Some(offset) = args.diamond
+            && self.diagnostics.is_some()
+            && !self.probing_types
+            && matches!(owner, Type::Object(_))
+            && let Some(class) = self.classes.find(&name)?
+            && !class
+                .signature
+                .as_deref()
+                .is_some_and(|s| s.starts_with('<'))
+        {
+            let printed = crate::diagnostics::TypePrinter::new(self.classes).print(owner);
+            self.case_error(
+                offset,
+                BodyError::Invocation(format!(
+                    "compiler.err.cant.apply.diamond.1: {printed}, (compiler.misc.diamond.non.generic: {printed})"
+                )),
+            )?;
+            self.code.op(0x01, 1);
+            return Ok(target.filter(|t| t.reference()).unwrap_or(owner).clone());
+        }
         let inferred;
         let expected = match owner {
             Type::Object(_) => {
@@ -3435,6 +3501,7 @@ impl<'a, 'p> Context<'a, 'p> {
             owner,
             receiver,
             &args.values,
+            args.constructor_types.as_deref(),
             Some(args.offset),
             calls::ConstructorUse::New {
                 diamond: args.diamond.is_some(),

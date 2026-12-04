@@ -285,6 +285,7 @@ impl Context<'_, '_> {
             .as_deref()
             .and_then(crate::signature::warning_parameters)
             .map(|(v, _)| v)
+            .filter(|_| !method.fixed_parameters)
             .unwrap_or_default();
         let vars = variables.trim_matches(['<', '>']);
         let Some(params) = method.parameters_for(args.len(), method.flags & VARARGS != 0)? else {

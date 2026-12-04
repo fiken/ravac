@@ -1,0 +1,84 @@
+mod common;
+
+use common::{compare_diagnostics, compare_program};
+
+#[test]
+fn explicit_constructor_type_arguments_compile_like_javac() {
+    let output = compare_program(
+        "explicit-constructor-types",
+        r#"package demo;
+        public class Main<X> {
+            final String label;
+            <A> Main(A a) { label = "main:" + a; }
+            <A extends Number> Main(A a, int scale) { <A>this(a); }
+            class Inner<Y> {
+                <B> Inner(B b) { System.out.println(label + "/" + b); }
+            }
+            static class Sub extends Main<String> {
+                <C> Sub(C c) { <C>super(c); }
+            }
+            enum E {
+                A;
+                final String s;
+                <V> E(V v, int i) { s = v + ":" + i; }
+                E() { <String>this("e", 0); }
+            }
+            static class Outside extends Main<String>.Inner<Integer> {
+                Outside(Main<String> m) { m.<String>super("q"); }
+            }
+            public static void main(String[] args) {
+                Main<String> m = new <Integer>Main<String>(1);
+                System.out.println(m.label + " " + new <Long>Main<String>(2L, 3).label);
+                System.out.println(new <String>Sub("s").label);
+                m.new <Double>Inner<Float>(1.5);
+                new Outside(m);
+                Object anon = new <String>Main<Object>("a") {};
+                System.out.println(((Main<?>) anon).label + " " + E.A.s);
+            }
+        }"#,
+    );
+    assert_eq!(
+        output,
+        b"main:1 main:2\nmain:s\nmain:1/1.5\nmain:1/q\nmain:a e:0\n"
+    );
+}
+
+#[test]
+fn explicit_constructor_type_argument_errors_match_javac() {
+    compare_diagnostics(
+        "explicit-constructor-type-errors",
+        &[(
+            "Main.java",
+            r#"class Main<X> {
+    <A> Main(A a) {}
+    Main(int i) { <Integer>this(""); }
+    void m() {
+        new <Integer>Main<String>("");
+        Main<String> d = new <String>Main<>("");
+    }
+}
+class S extends Main<String> {
+    <C> S() { <Integer>super(""); }
+}
+class Outer { class U { <B> U(B b) {} } }
+class Q extends Outer.U {
+    Q(Outer o) { o.<Integer>super(""); }
+    Q(Outer o, int i) { o.super(1, 2); }
+}
+"#,
+        )],
+        &[],
+    );
+}
+
+#[test]
+fn array_creation_with_type_arguments_is_a_syntax_error() {
+    compare_diagnostics(
+        "explicit-array-type-arguments",
+        &[(
+            "Main.java",
+            "class Main {\n    Object[] a = new <String, Missing.Type<Int>>Object[5];\n}\n",
+        )],
+        &[],
+    );
+}

@@ -86,6 +86,7 @@ impl<'a> Context<'a, '_> {
         args: &InvocationArgs,
         target: Option<&Type>,
     ) -> Result<Type> {
+        let entry_depth = self.code.stack_depth();
         let class = self.classes.get(binary)?;
         let anon = class.anonymous.as_ref().ok_or("expected anonymous class")?;
         if self.classes.recover_missing && self.classes.find(class.anonymous_parent())?.is_none() {
@@ -152,6 +153,7 @@ impl<'a> Context<'a, '_> {
                 parent,
                 receiver,
                 &args.values,
+                args.constructor_types.as_deref(),
                 Some(args.offset),
                 calls::ConstructorUse::Super,
             )?
@@ -221,18 +223,82 @@ impl<'a> Context<'a, '_> {
                 .or(diamond_arguments);
         }
         if anon.diamond {
-            let inferred = inferred.ok_or("cannot infer anonymous superclass type arguments")?;
-            let Type::Parameterized(_, args) = &inferred else {
+            let diamond = args.diamond;
+            let formals = parent
+                .signature
+                .as_deref()
+                .and_then(crate::signature::declaration_parameters)
+                .unwrap_or_default();
+            // Without a target every argument is inferred from its bound alone.
+            let mut inferred = inferred
+                .or_else(|| {
+                    (!formals.is_empty() && !self.probing_types).then(|| {
+                        Type::Parameterized(
+                            parent.name.clone(),
+                            vec![Type::Wildcard; formals.len()],
+                        )
+                    })
+                })
+                .ok_or("cannot infer anonymous superclass type arguments")?;
+            let Type::Parameterized(_, args) = &mut inferred else {
                 return Err("cannot infer anonymous superclass type arguments".into());
             };
-            if args
-                .iter()
-                .any(|t| matches!(t, Type::Wildcard | Type::Extends(_) | Type::Super(_)))
-            {
-                return Err("anonymous superclass needs concrete type arguments".into());
+            // `?` leaves the variable at its declared bound, with the other
+            // arguments substituted. A bound that still mentions a variable makes
+            // inference create a fresh, non-denotable one.
+            let known: Vec<_> = args.clone();
+            let mut invalid = None;
+            for (arg, (_, formal)) in args.iter_mut().zip(&formals) {
+                if let (Type::Wildcard, Type::Variable(name, bound)) = (&*arg, formal) {
+                    let open = std::cell::Cell::new(false);
+                    let resolved = crate::syntax::map_variables(bound, &|n, _| {
+                        let known = formals
+                            .iter()
+                            .position(|(f, _)| *f == n)
+                            .and_then(|i| known.get(i))
+                            .filter(|t| {
+                                !matches!(t, Type::Wildcard | Type::Extends(_) | Type::Super(_))
+                            });
+                        if known.is_none() {
+                            open.set(true);
+                        }
+                        known.cloned()
+                    });
+                    if open.get() {
+                        invalid.get_or_insert(Type::Variable(name.clone(), bound.clone()));
+                    } else {
+                        *arg = resolved;
+                    }
+                }
             }
-            if args.iter().any(contains_intersection) {
-                return Err("anonymous superclass type arguments are not denotable".into());
+            let args = &*args;
+            let invalid = invalid.or_else(|| {
+                args.iter()
+                    .zip(&formals)
+                    .find_map(|(t, (_, formal))| match t {
+                        Type::Extends(_) | Type::Super(_) => Some(formal.clone()),
+                        t if contains_intersection(t) => Some(t.clone()),
+                        _ => None,
+                    })
+            });
+            if let Some(invalid) = invalid {
+                let (Some(offset), false) = (diamond, self.probing_types) else {
+                    return Err("anonymous superclass type arguments are not denotable".into());
+                };
+                let print = |t: &Type| crate::diagnostics::TypePrinter::new(self.classes).print(t);
+                let owner = print(&Type::Object(parent.name.clone()));
+                let invalid = print(&invalid);
+                self.case_error(
+                    offset,
+                    BodyError::Invocation(format!(
+                        "compiler.err.cant.apply.diamond.1: (compiler.misc.diamond: {owner}), (compiler.misc.diamond.invalid.arg: {invalid}, (compiler.misc.diamond: {owner}))"
+                    )),
+                )?;
+                while self.code.stack_depth() > entry_depth {
+                    self.code.op(0x57, -1);
+                }
+                self.code.op(0x01, 1);
+                return Ok(Type::Object(binary.into()));
             }
             if anon.generic_parent.get_or_init(|| inferred.clone()) != &inferred {
                 return Err("inconsistent target types for anonymous class".into());

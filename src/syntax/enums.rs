@@ -30,6 +30,8 @@ impl Parser<'_> {
                 InvocationArgs {
                     diamond: None,
                     type_arguments: None,
+                    constructor_types: None,
+                    qualified_at: None,
                     offset,
                     last: offset,
                     positions: [].into(),
@@ -163,6 +165,8 @@ pub(super) fn lower(
         let args = InvocationArgs {
             diamond: None,
             type_arguments: None,
+            constructor_types: None,
+            qualified_at: None,
             offset: c.args.offset,
             last: c.args.last,
             positions: [c.args.offset; 2]

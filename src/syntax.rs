@@ -1111,6 +1111,10 @@ pub struct InvocationArgs {
     pub diamond: Option<usize>,
     /// Posisjonen til `<` når konstruktørkallet har eksplisitte typeargumenter.
     pub type_arguments: Option<usize>,
+    /// Eksplisitte typeargumenter til en generisk konstruktør, som i `new <T>C()`.
+    pub constructor_types: Option<Box<InvocationTypes>>,
+    /// Posisjonen til `.` i `q.super(...)`, der javac plasserer diagnoser for kallet.
+    pub qualified_at: Option<usize>,
     pub last: usize,
     /// javacs posisjon for hvert argument, som i diagnoser om argumentet.
     pub positions: std::rc::Rc<[usize]>,
@@ -2379,6 +2383,40 @@ impl<'a> Parser<'a> {
     }
     fn after_type_arguments(&self, start: usize) -> Option<&str> {
         self.words.get(self.type_arguments_end(start)?).map(|t| t.1)
+    }
+    /// Posisjonen javac gir typen som starter ved `start`: siste `.` i et kvalifisert navn,
+    /// ellers `<` eller `[` etter navnet.
+    fn first_type_argument_site(&self, mut start: usize) -> usize {
+        let word = |i: usize| self.words.get(i).map_or("", |t| t.1);
+        let mut site = self.words[start].0;
+        start += 1;
+        while word(start) == "." && identifier(word(start + 1)) {
+            site = self.words[start].0;
+            start += 2;
+        }
+        if matches!(word(start), "<" | "[") {
+            site = self.words[start].0;
+        }
+        site
+    }
+
+    /// Om typen som starter ved `start` følges av `[`, som i en arrayopprettelse.
+    fn array_after_type(&self, mut start: usize) -> bool {
+        loop {
+            match self.words.get(start).map(|t| t.1) {
+                Some("@") => return false,
+                Some(word) if identifier(word) => start += 1,
+                _ => return false,
+            }
+            if let Some(end) = self.type_arguments_end(start) {
+                start = end;
+            }
+            match self.words.get(start).map(|t| t.1) {
+                Some(".") => start += 1,
+                Some("[") => return true,
+                _ => return false,
+            }
+        }
     }
     fn type_arguments_end(&self, start: usize) -> Option<usize> {
         if self.words.get(start)?.1 != "<" {
@@ -4519,10 +4557,20 @@ impl<'a> Parser<'a> {
         if self.peek() == "{" {
             return Ok(Stmt::Block(self.block()?));
         }
+        let constructor_types = if let Some(end) = self.type_arguments_end(self.pos)
+            && matches!(self.words.get(end).map(|t| t.1), Some("super" | "this"))
+            && self.words.get(end + 1).map(|t| t.1) == Some("(")
+        {
+            self.pos += 1;
+            Some(Box::new(self.invocation_types()?))
+        } else {
+            None
+        };
         if matches!(self.peek(), "super" | "this") && self.words[self.pos + 1].1 == "(" {
             let own = self.peek() == "this";
             self.pos += 1;
-            let args = self.args(self.words[self.pos].0)?;
+            let mut args = self.args(self.words[self.pos].0)?;
+            args.constructor_types = constructor_types;
             self.need(";")?;
             return Ok(if own {
                 Stmt::This(args)
@@ -4968,6 +5016,8 @@ impl<'a> Parser<'a> {
         Ok(InvocationArgs {
             diamond: None,
             type_arguments: None,
+            constructor_types: None,
+            qualified_at: None,
             values: args,
             offset,
             last,
@@ -5340,6 +5390,22 @@ impl<'a> Parser<'a> {
         } else if self.take("null") {
             Expr::Null
         } else if self.take("new") {
+            let constructor_types = match self.type_arguments_end(self.pos) {
+                // javac rejects type arguments to array creation while parsing,
+                // without resolving them.
+                Some(end) if self.array_after_type(end) => {
+                    let site = self.first_type_argument_site(self.pos + 1);
+                    self.declaration_errors
+                        .push((site, DeclarationError::ArrayTypeArguments));
+                    self.pos = end;
+                    None
+                }
+                Some(_) => {
+                    self.pos += 1;
+                    Some(Box::new(self.invocation_types()?))
+                }
+                None => None,
+            };
             let mut annotations = self.type_annotations(TypeTarget::New)?;
             let leading = annotations.len();
             let type_start = self.pos;
@@ -5427,6 +5493,7 @@ impl<'a> Parser<'a> {
                 let mut args = self.args(start)?;
                 args.diamond = diamond_site;
                 args.type_arguments = (angle && !diamond).then_some(angle_offset);
+                args.constructor_types = constructor_types;
                 if self.peek() == "{" {
                     self.variable_use("this");
                     let nested =
@@ -5520,11 +5587,18 @@ impl<'a> Parser<'a> {
             }
             *offset = self.words[self.pos - 1].0;
             if self.take("super") {
-                expr = Expr::SuperConstructor(Box::new(expr), self.args(self.words[self.pos].0)?);
+                let mut args = self.args(self.words[self.pos].0)?;
+                args.qualified_at = Some(*offset);
+                expr = Expr::SuperConstructor(Box::new(expr), args);
                 continue;
             }
             if self.take("new") {
                 *offset = self.words[self.pos - 1].0;
+                let constructor_types = if self.take("<") {
+                    Some(Box::new(self.invocation_types()?))
+                } else {
+                    None
+                };
                 let mut annotations = self.type_annotations(TypeTarget::New)?;
                 let name_site = self.words[self.pos].0;
                 let member = self.name()?;
@@ -5545,6 +5619,7 @@ impl<'a> Parser<'a> {
                 }
                 let mut args = self.args(*offset)?;
                 args.diamond = (types.as_deref() == Some(&[])).then_some(angle);
+                args.constructor_types = constructor_types;
                 expr = Expr::MemberNew(
                     Box::new(expr),
                     Box::new(QualifiedNew {
@@ -5570,6 +5645,14 @@ impl<'a> Parser<'a> {
             } else {
                 None
             };
+            if types.is_some() && self.peek() == "super" && self.words[self.pos + 1].1 == "(" {
+                self.pos += 1;
+                let mut args = self.args(self.words[self.pos].0)?;
+                args.constructor_types = types;
+                args.qualified_at = Some(*offset);
+                expr = Expr::SuperConstructor(Box::new(expr), args);
+                continue;
+            }
             let name = self.name()?;
             let types = match types {
                 // javac flytter typeargumentene til neste ledd, der nye typeargumenter erstatter dem.

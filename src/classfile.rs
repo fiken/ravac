@@ -755,6 +755,9 @@ impl Code {
     pub fn empty_stack(&self) -> bool {
         self.depth == 0
     }
+    pub fn stack_depth(&self) -> i32 {
+        self.depth
+    }
     pub fn position(&self) -> usize {
         self.bytes.len()
     }
