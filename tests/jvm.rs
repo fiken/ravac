@@ -12366,10 +12366,9 @@ public class Gen extends AbstractProcessor {
         success(
             compiler
                 .current_dir(&w.0)
+                .env("JDK_JAVAC_OPTIONS", "--release 17")
                 .args([
                     mode,
-                    "--release",
-                    "17",
                     "--processor-path",
                     "processors",
                     "-Alabel=ran",
