@@ -116,6 +116,8 @@ impl NumberError {
 
 pub enum DeclarationError {
     TypeVariableDereference,
+    /// En typeparameter der javac krever en klasse.
+    ClassRequired(String),
     ReferenceTypeRequired(String),
     Number(NumberError),
     MissingSemicolon,
@@ -431,6 +433,12 @@ impl DeclarationError {
             }
             (Self::TypeVariableDereference, true) => "compiler.err.type.var.cant.be.deref".into(),
             (Self::TypeVariableDereference, false) => "type variable cannot be dereferenced".into(),
+            (Self::ClassRequired(name), true) => format!(
+                "compiler.err.type.found.req: (compiler.misc.type.parameter: {name}), (compiler.misc.type.req.class)"
+            ),
+            (Self::ClassRequired(name), false) => {
+                format!("unexpected type: type parameter {name}, class required")
+            }
             (Self::ReferenceTypeRequired(ty), true) => {
                 format!("compiler.err.type.found.req: {ty}, (compiler.misc.type.req.class.array)")
             }

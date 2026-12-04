@@ -1999,6 +1999,11 @@ impl<'a, 'p> Context<'a, 'p> {
     fn discard_failed_value(&mut self, expr: &Expr, ty: &Type) -> bool {
         let offset = match expr {
             Expr::Call(_, _, _, _, Some(site)) => Some(site.selector),
+            Expr::Binary(.., site) => Some(site.operator),
+            Expr::Lambda(lambda) => Some(lambda.offset),
+            Expr::MethodReference(_, _, offset) | Expr::ArrayConstructor(_, offset) => {
+                Some(*offset)
+            }
             _ => expr.member_offset(),
         };
         if offset.is_some() && offset == self.failed_value_site {
@@ -3677,7 +3682,21 @@ impl<'a, 'p> Context<'a, 'p> {
                 CallContext::Infer,
             ),
             Expr::Lambda(_) | Expr::MethodReference(..) | Expr::ArrayConstructor(..) => {
-                Err("method reference requires a target interface".into())
+                let (offset, kind) = match expr {
+                    Expr::Lambda(lambda) => (lambda.offset, "lambda"),
+                    Expr::MethodReference(_, _, offset) | Expr::ArrayConstructor(_, offset) => {
+                        (*offset, "mref")
+                    }
+                    _ => unreachable!(),
+                };
+                if self.diagnostics.is_none() || self.probing_types {
+                    return Err("method reference requires a target interface".into());
+                }
+                let message = format!("compiler.err.unexpected.{kind}");
+                self.case_error(offset, BodyError::Invocation(message))?;
+                self.failed_value_site = Some(offset);
+                self.code.op(0x01, 1);
+                Ok(Type::Object("java/lang/Object".into()))
             }
             Expr::Conditional(c, y, n, offsets) => {
                 self.conditional_value(c, y, n, Some(offsets), ConditionalContext::Standalone)
@@ -5372,7 +5391,7 @@ impl<'a, 'p> Context<'a, 'p> {
                         "return in instance initializer",
                     );
                 }
-                if self.before_super {
+                if self.before_super && self.method.name == "<init>" {
                     return Err("return before constructor invocation".into());
                 }
                 if !self.yields.is_empty() {

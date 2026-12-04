@@ -2410,7 +2410,10 @@ impl<'a> Parser<'a> {
             element = inner;
         }
         if matches!(element, Type::Variable(..)) {
-            return Err("expected a reifiable type".into());
+            self.declaration_errors.push((
+                self.words[self.pos].0,
+                DeclarationError::TypeVariableDereference,
+            ));
         }
         // Implisitt parameterisert omsluttende type (`Inner.class` i generisk klasse) slettes.
         let ty = if ty.reifiable() { ty } else { ty.erased() };
@@ -2838,8 +2841,15 @@ impl<'a> Parser<'a> {
             Type::Parameterized("java/lang/Enum".into(), vec![Type::Object(name.clone())])
         } else if !is_interface && self.take("extends") {
             let (ty, site) = self.supertype(&mut annotations, u16::MAX)?;
+            let offset = site.offset;
             sites.parent = Some(site);
-            ty
+            if let Type::Variable(variable, _) = ty {
+                self.header_errors
+                    .push((offset, DeclarationError::ClassRequired(variable)));
+                Type::Object("java/lang/Object".into())
+            } else {
+                ty
+            }
         } else {
             Type::Object("java/lang/Object".into())
         };
@@ -2874,6 +2884,14 @@ impl<'a> Parser<'a> {
             loop {
                 let index = u16::try_from(interfaces.len()).map_err(|_| "too many interfaces")?;
                 let (ty, site) = self.supertype(&mut annotations, index)?;
+                if let Type::Variable(variable, _) = ty {
+                    self.header_errors
+                        .push((site.offset, DeclarationError::ClassRequired(variable)));
+                    if !self.take(",") {
+                        break;
+                    }
+                    continue;
+                }
                 let name = class_name(&ty)?;
                 if interfaces.contains(&name) {
                     self.header_errors.push((
@@ -4347,8 +4365,14 @@ impl<'a> Parser<'a> {
         loop {
             let mut site = SupertypeSite::default();
             let ty = self.declared_prefix_at(&mut annotations, Some(&mut site), true)?;
-            let Type::Object(name) = ty else {
-                return Err("expected exception class".into());
+            let name = match ty {
+                Type::Object(name) => name,
+                Type::Variable(variable, _) => {
+                    self.declaration_errors
+                        .push((site.offset, DeclarationError::ClassRequired(variable)));
+                    "java/lang/Throwable".into()
+                }
+                _ => return Err("expected exception class".into()),
             };
             alternatives.push(CatchType {
                 name,
@@ -5129,15 +5153,16 @@ impl<'a> Parser<'a> {
     fn expression(&mut self, min: u8, offset: &mut usize, mode: ExpressionMode) -> Result<Expr> {
         let start = self.words[self.pos].0;
         *offset = start;
-        if min == 0 && mode != ExpressionMode::SwitchLabel && self.lambda_head() {
-            return self.lambda();
-        }
         if self.peek() == ";" {
             self.declaration_errors
                 .push((start, DeclarationError::MissingExpression));
             return Ok(Expr::Int(0));
         }
-        let mut expr = if self.take("switch") {
+        // Like javac, a lambda is a primary that operators may follow; only a
+        // block body leaves anything for them.
+        let mut expr = if mode != ExpressionMode::SwitchLabel && self.lambda_head() {
+            self.lambda()?
+        } else if self.take("switch") {
             Expr::Switch(self.switch(true)?)
         } else if matches!(self.peek(), "++" | "--") {
             let up = self.take("++");
@@ -5261,7 +5286,17 @@ impl<'a> Parser<'a> {
             let mut annotated_names = vec![];
             // javac sjekker ikke begrensede typenavn i `new`.
             self.var_type_allowed = true;
-            let base = self.annotated_base_at(&mut annotations, None, &mut annotated_names)?;
+            let mut base = self.annotated_base_at(&mut annotations, None, &mut annotated_names)?;
+            if let Some(variable) = base
+                .strip_prefix('T')
+                .and_then(|b| b.strip_suffix(';'))
+                .filter(|v| self.type_variables.contains_key(*v))
+                .filter(|_| !matches!(self.peek(), "[" | "@"))
+            {
+                let error = DeclarationError::ClassRequired(variable.into());
+                self.declaration_errors.push((class_offset, error));
+                base = "Ljava/lang/Object;".into();
+            }
             let angle_offset = self.words[self.pos].0;
             let angle = self.take("<");
             if angle && !base.starts_with('L') {

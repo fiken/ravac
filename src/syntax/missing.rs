@@ -4,6 +4,8 @@ use crate::diagnostics::TypePrinter;
 
 pub(super) enum Location {
     Enclosing(Option<Type>),
+    /// En typevariabel i en omsluttende klasse, skjult av en statisk kontekst.
+    StaticVariable,
     Record(String),
     Class(String),
     Package(String),
@@ -116,6 +118,16 @@ impl EnterIssue {
         };
         let (kind, owner) = match location {
             Location::Package(package) => return package_message(classes, package, absent, raw),
+            Location::StaticVariable if raw => {
+                return Ok(format!(
+                    "compiler.err.non-static.cant.be.ref: kindname.type.variable, {absent}"
+                ));
+            }
+            Location::StaticVariable => {
+                return Ok(format!(
+                    "non-static type variable {absent} cannot be referenced from a static context"
+                ));
+            }
             Location::Record(name) => {
                 let owner = if let Some(class) = classes.find(name)? {
                     TypePrinter::new(classes).print(&class.declaration_type())
@@ -203,8 +215,19 @@ impl Parser<'_> {
     ) -> Result<()> {
         let mut offset = self.words[start].0;
         let mut simple = name;
+        fn declares(owner: &Type, name: &str) -> bool {
+            match owner {
+                Type::Parameterized(_, args) => args
+                    .iter()
+                    .any(|a| matches!(a, Type::Variable(n, _) if n == name)),
+                Type::Member(outer, inner) => declares(outer, name) || declares(inner, name),
+                _ => false,
+            }
+        }
         let mut location = Location::Enclosing(self.generic_owners.last().cloned());
-        if let Some((package, last)) = name.rsplit_once('/') {
+        if !import && self.generic_owners.iter().any(|o| declares(o, name)) {
+            location = Location::StaticVariable;
+        } else if let Some((package, last)) = name.rsplit_once('/') {
             simple = last;
             location = Location::Package(package.into());
             for (i, (slash, _)) in name.match_indices('/').enumerate() {

@@ -118,7 +118,7 @@ impl<'a> Context<'a, '_> {
     pub(super) fn abstract_methods(&self, interface: &'a Class) -> Result<AbstractMethods<'a>> {
         let parents = hierarchy::interfaces(interface, &[], self.classes)?;
         let mut seen = HashSet::new();
-        let mut found = None;
+        let mut found: Option<(&'a Class, &'a Method)> = None;
         for owner in std::iter::once(interface).chain(parents) {
             for method in &owner.methods {
                 if method.flags & (STATIC | PRIVATE | 0x0040) != 0 {
@@ -130,9 +130,24 @@ impl<'a> Context<'a, '_> {
                     ("equals", "(Ljava/lang/Object;)Z")
                         | ("toString", "()Ljava/lang/String;")
                         | ("hashCode", "()I")
-                ) || !seen.insert(key)
-                    || method.flags & ABSTRACT == 0
-                {
+                ) {
+                    continue;
+                }
+                let is_abstract = method.flags & ABSTRACT != 0;
+                if !seen.insert(key) {
+                    // Of abstract methods with one erasure, the function type takes
+                    // the subsignature and the most specific return (JLS 9.9).
+                    if is_abstract
+                        && let Some((_, chosen)) = found
+                        && chosen.name == method.name
+                        && chosen.descriptor() == method.descriptor()
+                        && self.better_signature(method, chosen)?
+                    {
+                        found = Some((owner, method));
+                    }
+                    continue;
+                }
+                if !is_abstract {
                     continue;
                 }
                 if found.replace((owner, method)).is_some() {
@@ -143,6 +158,17 @@ impl<'a> Context<'a, '_> {
         Ok(found.map_or(AbstractMethods::None, |(owner, method)| {
             AbstractMethods::One(owner, method)
         }))
+    }
+
+    /// Whether `a` has raw parameters where `b` has parameterized ones, or the same
+    /// parameters and a more specific return type.
+    fn better_signature(&self, a: &Method, b: &Method) -> Result<bool> {
+        let params = |m: &Method| m.params.iter().map(|(_, t)| t.clone()).collect::<Vec<_>>();
+        let (pa, pb) = (params(a), params(b));
+        if pa != pb {
+            return Ok(pa.iter().zip(&pb).all(|(x, y)| x == y || *x == y.erased()));
+        }
+        Ok(a.ret != b.ret && assignable(self.classes, &a.ret, &b.ret)?)
     }
 
     pub(super) fn ground_target(target: &Type) -> Type {
@@ -275,6 +301,19 @@ impl<'a> Context<'a, '_> {
             captures.push(ty.clone());
             method_params.push((name.clone(), ty.clone()));
         }
+        // Before super() a lambda reaches the enclosing instance through the
+        // constructor's, which it captures after the locals like javac.
+        if self.before_super && self.lambda_needs_receiver(lambda)? {
+            let outer = self
+                .slot("<outer>")
+                .filter(|_| self.method.name == "<init>")
+                .or_else(|| self.slot("<capture:<outer>>"));
+            if let Some((slot, ty)) = outer {
+                self.code.load(slot, &ty)?;
+                captures.push(ty.clone());
+                method_params.push(("<capture:<outer>>".to_string(), ty));
+            }
+        }
         let mut method = lambda_method("lambda$".into(), is_static, result.clone(), sam);
         method.flags |= self.method.flags & STRICTFP;
         if let Some(types) = self.functional_throws(target, sam)
@@ -320,6 +359,7 @@ impl<'a> Context<'a, '_> {
             }
         }
         inner.probing_types = self.probing_types;
+        inner.before_super = self.before_super;
         inner.capture_context = CaptureKind::Lambda;
         inner.initializer_static = self.initializer_static;
         inner.initializing_field = self.initializing_field;

@@ -80,7 +80,14 @@ impl Context<'_, '_> {
             .filter(|o| *o.declared == Type::Void)
             .map(|o| o.offset)
             .collect();
-        if voids.is_empty() || compound {
+        let failed = operands
+            .iter()
+            .any(|o| Some(o.offset) == self.failed_value_site);
+        if failed {
+            self.failed_value_site = Some(operator);
+        }
+        if failed && voids.is_empty() {
+        } else if voids.is_empty() || compound {
             let types = operands.iter().map(|o| o.declared.clone()).collect();
             self.report_body_error(operator, BodyError::Operator(op, types))?;
         } else {
@@ -143,10 +150,12 @@ impl Context<'_, '_> {
         if *declared == Type::Void {
             self.report_body_error(site.left, BodyError::VoidNotAllowed)?;
         } else {
-            self.report_body_error(
-                site.operator,
-                BodyError::Operator(op.symbol(), vec![declared.clone()]),
-            )?;
+            if self.failed_value_site != Some(site.left) {
+                self.report_body_error(
+                    site.operator,
+                    BodyError::Operator(op.symbol(), vec![declared.clone()]),
+                )?;
+            }
             self.discard(stacked);
         }
         let natural = if op == UnaryOp::Not {
