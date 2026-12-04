@@ -546,3 +546,49 @@ class Unused {
         assert_eq!(observations[0], observations[1], "release {release}");
     }
 }
+
+#[test]
+fn only_retained_enclosing_fields_have_constant_pool_references() {
+    let workspace = Workspace::new("outer-field-constant-pool");
+    let file = workspace.0.join("Main.java");
+    fs::write(
+        &file,
+        r#"package demo;
+        class Main {
+            int n = 42;
+            class Empty { Empty() { this(0); } Empty(int x) {} }
+            class UsesOuter { int read() { return n; } }
+            public static void main(String[] args) {
+                Main m = new Main();
+                m.new Empty();
+                System.out.println(m.new UsesOuter().read());
+            }
+        }"#,
+    )
+    .unwrap();
+    for release in ["17", "21"] {
+        for (mut compiler, dir) in [(jdk("javac"), "javac"), (ravac(), "ravac")] {
+            let out = workspace.0.join(format!("{dir}-{release}"));
+            success(
+                compiler
+                    .args(["--release", release, "-g", "-d"])
+                    .arg(&out)
+                    .arg(&file),
+            );
+            assert_eq!(execute(&out).stdout, b"42\n");
+            for (class, retained) in [("Empty", release == "17"), ("UsesOuter", true)] {
+                let listing = success(
+                    jdk("javap")
+                        .args(["-v", "-cp"])
+                        .arg(&out)
+                        .arg(format!("demo.Main${class}")),
+                );
+                let has_outer = String::from_utf8(listing.stdout)
+                    .unwrap()
+                    .lines()
+                    .any(|line| line.contains("= Fieldref") && line.contains(".this$0:"));
+                assert_eq!(has_outer, retained, "{dir} {release} {class}");
+            }
+        }
+    }
+}
