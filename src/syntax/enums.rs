@@ -93,6 +93,7 @@ impl Parser<'_> {
                 constructor_types: None,
                 qualified_at: None,
                 offset,
+                end: offset,
                 last: offset,
                 positions: [].into(),
                 values: vec![],
@@ -223,6 +224,7 @@ pub(super) fn lower(
             constructor_types: None,
             qualified_at: None,
             offset: c.args.offset,
+            end: c.args.end,
             last: c.args.last,
             positions: [c.args.offset; 2]
                 .into_iter()

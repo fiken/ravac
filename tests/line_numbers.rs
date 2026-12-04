@@ -122,3 +122,55 @@ public class Main {
     .replace("CLEANUP", &"{ int unused; calls++; }\n".repeat(3450));
     common::compare_program("large-finally-lines", &source);
 }
+
+#[test]
+fn coverage_records_statement_and_method_ranges() {
+    use common::{Workspace, jdk, ravac, success};
+    let workspace = Workspace::new("coverage-ranges");
+    let source = r#"class Ranges {
+    static int sum(int x) {
+        /*𐐀*/ int a = x, b = a + 1;
+        { b++; }
+        return \u0062;
+    }
+    public static void main(String[] args) { System.out.print(sum(2)); }
+}"#
+    .replace("        return", "\treturn")
+    .replace('\n', "\r\n");
+    std::fs::write(workspace.0.join("Ranges.java"), source).unwrap();
+    let mut reference = None;
+    for (tool, out) in [(jdk("javac"), "javac"), (ravac(), "ravac")] {
+        let mut tool = tool;
+        success(tool.current_dir(&workspace.0).args([
+            "-Xjcov",
+            "-g:lines",
+            "-d",
+            out,
+            "Ranges.java",
+        ]));
+        let classes = workspace.0.join(out);
+        let run = success(
+            jdk("java")
+                .args(["-Xverify:all", "-cp"])
+                .arg(&classes)
+                .arg("Ranges"),
+        );
+        assert_eq!(run.stdout, b"4");
+        let listing = success(jdk("javap").args(["-v", "-cp"]).arg(&classes).arg("Ranges"));
+        let listing = String::from_utf8(listing.stdout).unwrap();
+        assert!(listing.contains("SourceID") && listing.contains("CompilationID"));
+        let rows: Vec<_> = listing
+            .lines()
+            .filter(|l| {
+                l.contains("CharacterRangeTable:")
+                    || l.contains("//") && (l.ends_with("statement") || l.ends_with("block"))
+            })
+            .map(|l| l.trim().to_owned())
+            .collect();
+        assert!(rows.len() > 8);
+        if let Some(expected) = &reference {
+            assert_eq!(&rows, expected);
+        }
+        reference = Some(rows);
+    }
+}

@@ -14,6 +14,7 @@ const ACC_MANDATED: u16 = 0x8000;
 
 pub(crate) struct ModuleOutput<'a> {
     pub target: u8,
+    pub coverage_source: Option<i128>,
     /// The `SourceFile` attribute, unless debug information is off.
     pub source_file: Option<&'a str>,
     /// `--module-version`.
@@ -65,6 +66,9 @@ pub(crate) fn encode_module(
             file.to_be_bytes().to_vec(),
         )?;
         attribute_count += 1;
+    }
+    if let Some(id) = output.coverage_source {
+        attribute_count += super::coverage_ids(&mut attributes, &mut pool, id)?;
     }
     if let Some(host) = output.annotations {
         let (n, data) = super::annotations::encode(

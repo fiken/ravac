@@ -1664,6 +1664,12 @@ impl<'a, 'p> Context<'a, 'p> {
             self.assignment_error(AssignmentError::Uninitialized, &name, offset)?;
         }
         self.close_scoped_locals(parameter_scope)?;
+        if let Some(coverage) = self.class.source.as_ref().and_then(|s| s.coverage.as_ref())
+            && let Some(span) = method.source_span
+        {
+            self.code
+                .cover(0, coverage.range(span.body, span.end + 1), 2);
+        }
         Ok(Some(self.code))
     }
     /// javacs `TreeInfo.endPos` for siste setning i `<clinit>` og konstruktører uten
@@ -5990,7 +5996,8 @@ impl<'a, 'p> Context<'a, 'p> {
             Stmt::Return(_) => self.attribution_site,
             _ => stmt.offset,
         };
-        self.attribution_at(site, |ctx| {
+        let start = self.code.position();
+        let result = self.attribution_at(site, |ctx| {
             if !ctx.analyzing() {
                 return ctx.compile_statement(stmt);
             }
@@ -5998,7 +6005,18 @@ impl<'a, 'p> Context<'a, 'p> {
             let falls_through = ctx.compile_statement(stmt)?;
             ctx.analyze(stmt, &before);
             Ok(falls_through)
-        })
+        });
+        if let Some(coverage) = self.class.source.as_ref().and_then(|s| s.coverage.as_ref()) {
+            let offset = stmt.offset.or_else(|| match &stmt.kind {
+                Stmt::Local(local, _) => Some(local.name_offset),
+                _ => None,
+            });
+            if let Some(site) = offset.and_then(|p| coverage.sites.get(&p)) {
+                self.code
+                    .cover(start, coverage.range(site.start, site.end), site.flags);
+            }
+        }
+        result
     }
 
     fn compile_statement(&mut self, stmt: &Statement) -> Result<bool> {

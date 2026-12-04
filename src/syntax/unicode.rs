@@ -14,11 +14,43 @@ pub(crate) struct NameParens {
 
 pub(crate) struct SourceInfo {
     pub preview: bool,
+    pub coverage: Option<Box<Coverage>>,
     pub type_applications: super::TypeApplications,
     pub name_parens: std::collections::BTreeMap<usize, NameParens>,
     pub call_arguments: std::collections::HashMap<usize, std::rc::Rc<[usize]>>,
     pub file: Option<String>,
     pub starts: Vec<usize>,
+}
+
+pub(crate) struct CoverageSite {
+    pub start: usize,
+    pub end: usize,
+    pub flags: u16,
+}
+
+pub(crate) fn source_id(path: &std::path::Path) -> i128 {
+    path.metadata()
+        .and_then(|m| m.modified())
+        .map_or(0, |time| {
+            time.duration_since(std::time::UNIX_EPOCH).map_or_else(
+                |e| -(e.duration().as_millis() as i128),
+                |d| d.as_millis() as i128,
+            )
+        })
+}
+
+pub(crate) struct Coverage {
+    positions: Vec<u32>,
+    pub sites: std::collections::HashMap<usize, CoverageSite>,
+    pub source_id: i128,
+}
+
+impl Coverage {
+    pub fn range(&self, start: usize, end: usize) -> Option<(u32, u32)> {
+        let start = *self.positions.get(start)?;
+        let end = *self.positions.get(end)?;
+        (start != 0 && end != 0).then_some((start, end))
+    }
 }
 
 impl SourceInfo {
@@ -38,6 +70,60 @@ fn line_starts(text: &str) -> Vec<usize> {
 }
 
 impl Translated {
+    pub fn coverage(
+        &self,
+        sites: std::collections::HashMap<usize, CoverageSite>,
+        path: &std::path::Path,
+    ) -> Coverage {
+        let (raw, escapes) = self
+            .original
+            .as_ref()
+            .map_or((self.text.as_str(), &[][..]), |(raw, escapes)| {
+                (raw.as_str(), escapes.as_slice())
+            });
+        let mut positions = vec![0; self.text.len() + 1];
+        let mut units = raw.encode_utf16();
+        let mut escapes = escapes.iter().peekable();
+        let (mut line, mut col) = (1usize, 1usize);
+        let (mut decoded, mut original, mut extra) = (0, 0, 0);
+        let mut cr = false;
+        for (byte, ch) in self
+            .text
+            .char_indices()
+            .chain(std::iter::once((self.text.len(), '\0')))
+        {
+            while let Some(&&(_, n)) = escapes.peek().filter(|&&(at, _)| *at <= decoded) {
+                extra = n;
+                escapes.next();
+            }
+            for unit in units.by_ref().take(decoded + extra - original) {
+                match unit {
+                    13 => {
+                        line += 1;
+                        col = 1;
+                    }
+                    10 if cr => {}
+                    10 => {
+                        line += 1;
+                        col = 1;
+                    }
+                    _ => col += 1,
+                }
+                cr = unit == 13;
+            }
+            original = decoded + extra;
+            decoded += ch.len_utf16();
+            if line < (1 << 22) && col < (1 << 10) {
+                positions[byte] = ((line << 10) | col) as u32;
+            }
+        }
+        Coverage {
+            positions,
+            sites,
+            source_id: source_id(path),
+        }
+    }
+
     pub fn line_starts(&self) -> Vec<usize> {
         let Some((raw, escapes)) = &self.original else {
             return line_starts(&self.text);
