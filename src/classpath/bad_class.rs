@@ -3,6 +3,7 @@ use super::{Class, Classes, Result, Type};
 pub(super) enum BadMember {
     Field(usize),
     Method(usize),
+    ConstantType(String),
 }
 
 pub(super) struct BadClassFile {
@@ -52,59 +53,74 @@ impl Classes<'_> {
     pub fn bad_class_message(&self, name: &str, raw: bool) -> String {
         let class = self.loaded.get(name).unwrap();
         let error = self.bad_classes.get(name).unwrap();
-        let (kind, flags, member) = match error.member {
+        let cause = match &error.member {
+            BadMember::ConstantType(ty) => {
+                let ty = self.display_name(ty, raw);
+                if raw {
+                    format!("compiler.misc.bad.constant.value.type: {ty}")
+                } else {
+                    format!(
+                        "variable of type '{ty}' cannot have a constant value, but has one specified"
+                    )
+                }
+            }
             BadMember::Field(index) => {
-                let field = &class.fields[index];
-                ("field", field.flags, field.name.clone())
+                let field = &class.fields[*index];
+                bad_flags_message(field.flags, "field", &field.name, raw)
             }
             BadMember::Method(index) => {
-                let method = &class.methods[index];
+                let method = &class.methods[*index];
                 let name = if method.name == "<init>" {
                     self.display_name(&class.name, raw)
                 } else {
                     method.name.clone()
                 };
-                (
-                    "method",
-                    method.flags,
-                    crate::diagnostics::method_symbol(self, method, &name),
-                )
+                let member = crate::diagnostics::method_symbol(self, method, &name);
+                bad_flags_message(method.flags, "method", &member, raw)
             }
         };
-        let flags = [
-            "public",
-            "private",
-            "protected",
-            "static",
-            "final",
-            "synchronized",
-            "volatile",
-            "transient",
-            "native",
-            "interface",
-            "abstract",
-            "strictfp",
-            "synthetic",
-            "annotation",
-            "enum",
-            "mandated",
-        ]
-        .into_iter()
-        .enumerate()
-        .filter_map(|(bit, name)| (flags & (1 << bit) != 0).then_some(name))
-        .collect::<Vec<_>>()
-        .join(" ");
         let name = self.display_name(&class.name, raw);
         if raw {
             let file = class.name.rsplit('/').next().unwrap();
             format!(
-                "compiler.err.cant.access: {name}, (compiler.misc.bad.class.file.header: {file}.class, (compiler.misc.illegal.flag.combo: {flags}, {kind}, {member}))"
+                "compiler.err.cant.access: {name}, (compiler.misc.bad.class.file.header: {file}.class, ({cause}))"
             )
         } else {
             let path = &error.path;
             format!(
-                "cannot access {name}\n  bad class file: {path}\n    class file contains illegal flag combination {flags} for {kind} {member}\n    Please remove or make sure it appears in the correct subdirectory of the classpath."
+                "cannot access {name}\n  bad class file: {path}\n    {cause}\n    Please remove or make sure it appears in the correct subdirectory of the classpath."
             )
         }
+    }
+}
+
+fn bad_flags_message(flags: u16, kind: &str, member: &str, raw: bool) -> String {
+    let flags = [
+        "public",
+        "private",
+        "protected",
+        "static",
+        "final",
+        "synchronized",
+        "volatile",
+        "transient",
+        "native",
+        "interface",
+        "abstract",
+        "strictfp",
+        "synthetic",
+        "annotation",
+        "enum",
+        "mandated",
+    ]
+    .into_iter()
+    .enumerate()
+    .filter_map(|(bit, name)| (flags & (1 << bit) != 0).then_some(name))
+    .collect::<Vec<_>>()
+    .join(" ");
+    if raw {
+        format!("compiler.misc.illegal.flag.combo: {flags}, {kind}, {member}")
+    } else {
+        format!("class file contains illegal flag combination {flags} for {kind} {member}")
     }
 }

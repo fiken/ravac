@@ -1787,7 +1787,7 @@ fn decode(bytes: &[u8], expected: &str) -> Result<(Class, Option<BadMember>)> {
                     }
                 } else if !is_method && attr == "ConstantValue" {
                     let index = usize::from(Reader(data).u2()?);
-                    constant = match pool.get(index) {
+                    let value = match pool.get(index) {
                         Some(Slot::String(i)) => {
                             Some(Literal::String(text(&pool, *i)?.into_owned()))
                         }
@@ -1797,6 +1797,17 @@ fn decode(bytes: &[u8], expected: &str) -> Result<(Class, Option<BadMember>)> {
                         Some(Slot::Int(v)) => Some(Literal::Int(*v)),
                         _ => None,
                     };
+                    if flags & FINAL != 0 && !descriptor.starts_with('[') {
+                        if let Some(name) = descriptor
+                            .strip_prefix('L')
+                            .and_then(|s| s.strip_suffix(';'))
+                            && name != "java/lang/String"
+                        {
+                            bad.get_or_insert_with(|| BadMember::ConstantType(name.to_owned()));
+                        } else {
+                            constant = value;
+                        }
+                    }
                 }
             }
             if deprecated
