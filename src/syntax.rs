@@ -3408,15 +3408,21 @@ impl<'a> Parser<'a> {
         let mut fields = HashSet::new();
         let mut static_init = vec![];
         self.need("{")?;
-        let constants = if is_enum {
-            self.enum_constants(&class.name, &mut fields)?
-        } else {
-            vec![]
-        };
+        let mut enum_body = enums::Body::default();
+        if is_enum && self.take(",") && !matches!(self.peek(), ";" | "}") {
+            let error = self.expected(&["}", ";"]);
+            if !self.recover_syntax_error() {
+                return Err(error);
+            }
+            enum_body.bad_separator = true;
+        }
         while !self.take("}") {
             if self.peek().is_empty() {
                 // Som javacs `accept(RBRACE)`: ved slutten av forrige token.
                 return Err(self.expected(&["}"]));
+            }
+            if is_enum && self.enum_item(&mut enum_body, &class.name, simple, &mut fields)? {
+                continue;
             }
             if self.take(";") {
                 continue;
@@ -4270,7 +4276,7 @@ impl<'a> Parser<'a> {
                     m.flags &= !visible;
                 }
             }
-            enums::lower(&mut class, constants, &mut static_init)?;
+            enums::lower(&mut class, enum_body.constants, &mut static_init)?;
             self.shift_method_indices(&class.name, 2);
         }
         if std::mem::replace(&mut self.has_assertion, enclosing_assertion) {

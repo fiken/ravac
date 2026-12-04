@@ -53,3 +53,26 @@ fn abstract_enum_with_constant_bodies_runs_like_javac() {
     "#,
     );
 }
+
+#[test]
+fn enum_constants_and_members_follow_javacs_separator_rules() {
+    compare_diagnostics(
+        "enum-member-order",
+        &[
+            (
+                "Before.java",
+                "enum Before { Before(String arg) {} A(\"x\"); }",
+            ),
+            ("After.java", "enum After { A; int n; B, C; }"),
+            ("Field.java", "enum Field { private String name; }"),
+            ("Duplicate.java", "enum Duplicate { A; A, A; }"),
+            ("Argument.java", "enum Argument { A(,B) }"),
+            ("Broken.java", "enum Broken { A ) { } }"),
+            (
+                "Valid.java",
+                "enum Valid { Valid, A {}; Valid() {} Valid field; }",
+            ),
+        ],
+        &[],
+    );
+}

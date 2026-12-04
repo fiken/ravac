@@ -8,67 +8,116 @@ pub(super) struct Constant {
     subclass: Option<String>,
 }
 
+#[derive(Default)]
+pub(super) struct Body {
+    pub(super) constants: Vec<Constant>,
+    pub(super) bad_separator: bool,
+    after_semicolon: bool,
+    reported_order: bool,
+}
+
 impl Parser<'_> {
-    pub(super) fn enum_constants(
+    pub(super) fn enum_item(
         &mut self,
+        body: &mut Body,
         owner: &str,
+        simple: &str,
         names: &mut HashSet<String>,
-    ) -> Result<Vec<Constant>> {
-        let mut constants = vec![];
-        self.skip_empty_list_comma(&[";", "}"]);
-        while !matches!(self.peek(), ";" | "}") {
-            let start = self.words[self.pos].0;
-            let annotations = self.annotations()?;
-            let offset = self.words[self.pos].0;
-            let name = self.name()?;
-            if !names.insert(name.clone()) {
-                return Err(format!("duplicate enum constant {name}"));
-            }
-            let args = if self.peek() == "(" {
-                self.args(offset)?
-            } else {
-                InvocationArgs {
-                    diamond: None,
-                    type_arguments: None,
-                    constructor_types: None,
-                    qualified_at: None,
-                    offset,
-                    last: offset,
-                    positions: [].into(),
-                    values: vec![],
-                }
-            };
-            let subclass = if self.peek() == "{" {
-                Some(self.anonymous_class(
-                    Type::Object(owner.into()),
-                    false,
-                    true,
-                    offset,
-                    vec![],
-                )?)
-            } else {
-                None
-            };
-            self.warnings
-                .scope(&annotations, start..self.words[self.pos].0);
-            constants.push(Constant {
-                deprecated: self.deprecated(start, &annotations, offset, offset),
-                name,
-                annotations,
-                args,
-                subclass,
-            });
-            if !self.take(",") {
-                if !matches!(self.peek(), ";" | "}") {
-                    return Err(self.expected(&[",", "}", ";"]));
-                }
-                break;
-            }
+    ) -> Result<bool> {
+        if self.take(";") {
+            body.after_semicolon = true;
+            return Ok(true);
         }
-        if self.peek() != "}" {
-            self.need(";")?;
+        let token = self.peek();
+        let next = self.words[self.pos + 1].1;
+        let constant =
+            if identifier(token) && token != simple && matches!(next, "(" | "{" | "," | ";") {
+                true
+            } else if token == "record" && identifier(next) {
+                false
+            } else {
+                !body.after_semicolon && (identifier(token) || matches!(token, "@" | "<" | "_"))
+            };
+        let bad_separator = std::mem::take(&mut body.bad_separator);
+        if constant == body.after_semicolon && !body.reported_order && (constant || !bad_separator)
+        {
+            self.report_syntax_error(
+                self.words[self.pos].0,
+                if constant {
+                    DeclarationError::EnumConstantNotExpected
+                } else {
+                    DeclarationError::EnumConstantExpected
+                },
+            );
+            body.reported_order = true;
         }
-        Ok(constants)
+        if !constant {
+            if bad_separator {
+                let start = self.pos;
+                self.skip_to_statement();
+                if start != self.pos {
+                    self.report_syntax_error(
+                        self.words[start].0,
+                        DeclarationError::IllegalStartOfType,
+                    );
+                    return Ok(true);
+                }
+            }
+            return Ok(false);
+        }
+        let start = self.words[self.pos].0;
+        let annotations = self.annotations()?;
+        let offset = self.words[self.pos].0;
+        let name = self.name()?;
+        if !names.insert(name.clone()) && self.syntax_error_end.is_none() {
+            return Err(format!("duplicate enum constant {name}"));
+        }
+        let args = if self.peek() == "(" {
+            match self.args(offset) {
+                Ok(args) => args,
+                Err(_)
+                    if matches!(&self.syntax_error,
+                        Some((_, DeclarationError::Expected(tokens))) if tokens == &[")", ","]
+                    ) =>
+                {
+                    self.recover_syntax_error();
+                    self.skip_to_statement();
+                    return Ok(true);
+                }
+                Err(err) => return Err(err),
+            }
+        } else {
+            InvocationArgs {
+                diamond: None,
+                type_arguments: None,
+                constructor_types: None,
+                qualified_at: None,
+                offset,
+                last: offset,
+                positions: [].into(),
+                values: vec![],
+            }
+        };
+        let subclass = if self.peek() == "{" {
+            Some(self.anonymous_class(Type::Object(owner.into()), false, true, offset, vec![])?)
+        } else {
+            None
+        };
+        self.warnings
+            .scope(&annotations, start..self.words[self.pos].0);
+        body.constants.push(Constant {
+            deprecated: self.deprecated(start, &annotations, offset, offset),
+            name,
+            annotations,
+            args,
+            subclass,
+        });
+        if !self.take(",") && !matches!(self.peek(), ";" | "}" | "") {
+            self.expected(&[",", "}", ";"]);
+            self.recover_syntax_error();
+            body.bad_separator = true;
+        }
+        Ok(true)
     }
 }
 

@@ -192,6 +192,8 @@ pub enum DeclarationError {
     ElseWithoutIf,
     ExtraneousSemicolon,
     EnumGeneric,
+    EnumConstantExpected,
+    EnumConstantNotExpected,
     FinallyWithoutTry,
     CatchWithoutTry,
     /// En variabeldeklarasjon der javac krever en setning, som i `if (b) int x;`.
@@ -258,6 +260,8 @@ impl DeclarationError {
                 | Self::ElseWithoutIf
                 | Self::FinallyWithoutTry
                 | Self::CatchWithoutTry
+                | Self::EnumConstantExpected
+                | Self::EnumConstantNotExpected
                 | Self::EnumGeneric
                 | Self::ExtraneousSemicolon
                 | Self::VariableNotAllowed
@@ -299,6 +303,10 @@ impl DeclarationError {
             (Self::PrematureEof, false) => "reached end of file while parsing".into(),
             (Self::VariableNotAllowed, true) => "compiler.err.variable.not.allowed".into(),
             (Self::VariableNotAllowed, false) => "variable declaration not allowed here".into(),
+            (Self::EnumConstantExpected, true) => "compiler.err.enum.constant.expected".into(),
+            (Self::EnumConstantExpected, false) => "enum constant expected here".into(),
+            (Self::EnumConstantNotExpected, true) => "compiler.err.enum.constant.not.expected".into(),
+            (Self::EnumConstantNotExpected, false) => "enum constant not expected here".into(),
             (Self::EnumGeneric, true) => "compiler.err.enum.cant.be.generic".into(),
             (Self::EnumGeneric, false) => "enums cannot be generic".into(),
             (Self::ExtraneousSemicolon, true) => "compiler.err.extraneous.semicolon".into(),
