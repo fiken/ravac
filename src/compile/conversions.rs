@@ -66,16 +66,12 @@ pub(super) fn unchecked_conversion(classes: &Classes<'_>, from: &Type, to: &Type
 
 /// An unchecked conversion javac warns about: `to` is not reifiable (`isUnbounded`).
 pub(super) fn unchecked_warning(classes: &Classes<'_>, from: &Type, to: &Type) -> Result<bool> {
-    let unbounded = |t: &Type| {
-        matches!(t, Type::Wildcard)
-            || matches!(t, Type::Extends(b) if **b == Type::Object("java/lang/Object".into()))
-    };
     let mut target = to;
     while let Type::Array(element) = target {
         target = element;
     }
     if let Type::Parameterized(_, args) = target
-        && args.iter().all(unbounded)
+        && args.iter().all(Type::unbounded_wildcard)
     {
         return Ok(false);
     }

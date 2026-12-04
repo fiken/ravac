@@ -230,12 +230,17 @@ impl Type {
             _ => self.declared_name().map(Into::into),
         }
     }
+    pub fn unbounded_wildcard(&self) -> bool {
+        matches!(self, Self::Wildcard)
+            || matches!(self, Self::Extends(bound) if matches!(&**bound, Self::Object(name) if name == "java/lang/Object"))
+    }
+
     pub fn reifiable(&self) -> bool {
         match self {
             Self::Variable(..) | Self::Intersection(_) | Self::Capture(_) => false,
             Self::Array(element) => element.reifiable(),
             Self::Member(outer, inner) => outer.reifiable() && inner.reifiable(),
-            Self::Parameterized(_, args) => args.iter().all(|a| *a == Self::Wildcard),
+            Self::Parameterized(_, args) => args.iter().all(Self::unbounded_wildcard),
             _ => true,
         }
     }
@@ -1638,6 +1643,20 @@ impl Expr {
         }
     }
 
+    pub fn constructor_value_kind(&self) -> Option<&'static str> {
+        match self {
+            Self::TypeQualifier(..)
+            | Self::LocalQualifier(..)
+            | Self::Name(..)
+            | Self::Field(..)
+            | Self::This(..)
+            | Self::Super(..)
+            | Self::EnclosingThis(..) => None,
+            Self::ClassLiteral(..) | Self::Index(..) => Some("variable"),
+            _ => Some("value"),
+        }
+    }
+
     fn variable(&self) -> bool {
         matches!(
             self,
@@ -2895,6 +2914,15 @@ impl<'a> Parser<'a> {
             self.allow_restricted_type = self.peek() == "yield";
             self.ty()?
         };
+        if array_constructor {
+            self.pos += 2;
+            let site = if ty.reifiable() {
+                start
+            } else {
+                self.words[type_end].0
+            };
+            return Ok(Some(Expr::ArrayConstructor(ty, site)));
+        }
         let mut element = &ty;
         while let Type::Array(inner) = element {
             element = inner;
@@ -2911,11 +2939,7 @@ impl<'a> Parser<'a> {
         // Implisitt parameterisert omsluttende type (`Inner.class` i generisk klasse) slettes.
         let ty = if ty.reifiable() { ty } else { ty.erased() };
         self.pos += 2;
-        Ok(Some(if array_constructor {
-            Expr::ArrayConstructor(ty, start)
-        } else {
-            Expr::ClassLiteral(ty)
-        }))
+        Ok(Some(Expr::ClassLiteral(ty)))
     }
     /// `@A int.class` og `String @A [].class`: javac avviser annotasjonene, men leser literalen.
     fn annotated_class_literal(&mut self) -> Result<Option<Expr>> {
@@ -6613,6 +6637,7 @@ impl<'a> Parser<'a> {
         }
         if self.take("::") {
             let qualifier_end = self.pos - 1;
+            let qualifier_site = *offset;
             *offset = start;
             let mut types = if self.take("<") {
                 self.invocation_types(|index| TypeTarget::ReferenceArgument {
@@ -6649,7 +6674,12 @@ impl<'a> Parser<'a> {
             let types =
                 (!types.args.is_empty() || !types.annotations.is_empty()).then(|| Box::new(types));
             if !matches!(expr, Expr::Erroneous(_)) {
-                expr = Expr::MethodReference(Box::new(expr), name, start, types);
+                let site = if name == "<init>" && expr.constructor_value_kind().is_some() {
+                    qualifier_site
+                } else {
+                    start
+                };
+                expr = Expr::MethodReference(Box::new(expr), name, site, types);
             }
         }
         if matches!(self.peek(), "++" | "--") {

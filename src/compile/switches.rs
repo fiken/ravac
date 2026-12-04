@@ -226,7 +226,10 @@ impl Context<'_, '_> {
                 && !self.probing_types
                 && matches!(
                     error.kind,
-                    BodyError::BadClass(_) | BodyError::StaticTypeVariable(_)
+                    BodyError::BadClass(_)
+                        | BodyError::StaticTypeVariable(_)
+                        | BodyError::ConstructorQualifier(_)
+                        | BodyError::GenericArray
                 )
         {
             let message = error.kind.plain_message(self.classes);

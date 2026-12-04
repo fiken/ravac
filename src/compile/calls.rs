@@ -1609,17 +1609,14 @@ impl<'a> Context<'a, '_> {
                 // og melder den uten argumenttyper. Konstruktørfeil meldes alltid slik.
                 if (targets.len() > 1
                     || methods.iter().any(|m| m.inferred_parameter(index))
-                    || matches!(arg, Expr::MethodReference(_, name, _, _) if name == "<init>"))
+                    || matches!(arg, Expr::MethodReference(_, name, _, _) if name == "<init>")
+                    || matches!(arg, Expr::ArrayConstructor(..)))
                     && !targets.is_empty()
                     && self.diagnostics.is_some()
                     && !self.probing_types
-                    && let Expr::MethodReference(base, name, site, types) = arg
-                    && let Some(message) = self.erroneous_reference(base, name, types.as_deref())
+                    && let Some(error) = self.reference_argument_error(arg)
                 {
-                    self.case_error(
-                        Self::reference_error_site(base, name, *site),
-                        BodyError::Invocation(message),
-                    )?;
+                    self.case_error(error.offset, error.kind)?;
                     self.code.op(0x01, 1);
                     errors.record(arg, targets[0], first_error, self.diagnostic_count());
                     actual.push(targets[0].clone());

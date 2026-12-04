@@ -505,3 +505,31 @@ fn yield_is_a_member_name_in_calls_and_method_references() {
         &[],
     );
 }
+
+#[test]
+fn constructor_references_require_a_type_and_reifiable_arrays() {
+    compare_diagnostics(
+        "mref-constructor-qualifiers",
+        &[(
+            "Main.java",
+            r#"import java.util.*;
+        import java.util.function.*;
+        class Main<T> {
+            static void take(Object o) {}
+            static void f(Supplier<?> s) {}
+            static void f(IntFunction<?> s) {}
+            void test(int[] a) {
+                IntFunction<?> valid = List<?>[][]::new;
+                IntFunction<?> unbounded = List<? extends Object>[]::new;
+                f(1L::new);
+                f(List<String>[][]::new);
+                take(T[]::new);
+                Supplier<?> indexed = a[0]::new;
+                Object literal = String.class::new;
+                Object call = a.clone()::new;
+            }
+        }"#,
+        )],
+        &[],
+    );
+}
