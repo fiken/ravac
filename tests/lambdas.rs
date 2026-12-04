@@ -270,3 +270,63 @@ public class Main {
     );
     assert_eq!(output, b"9\n3\n");
 }
+
+#[test]
+fn lambda_classes_check_inherited_object_implementations() {
+    let errors = compare_diagnostics(
+        "lambda-object-default",
+        &[(
+            "T.java",
+            r#"class T {
+    interface Base { default Object clone() { return null; } }
+    interface F extends Base { void run(); }
+    interface G { default void finalize() {} Object[] make(int n); }
+    interface Valid extends Base { Object clone(); }
+    interface Args { default Object clone(int n) { return null; } void run(); }
+    static void take(F f) {}
+    static void run() {}
+    F f = () -> {};
+    F r = T::run;
+    G a = Object[]::new;
+    Valid a2 = Object::new;
+    Args b = () -> {};
+    interface Narrow extends Base { default String clone() { return ""; } }
+    interface Other extends Base {}
+    interface Diamond extends Narrow, Other { void run(); }
+    Diamond d = () -> {};
+    F wrongArity = x -> {};
+    Runnable intersection = (Runnable & Base) () -> {};
+    Object cast = (Runnable & Valid) (Object) null;
+    void use() { take(T::run); }
+}"#,
+        )],
+        &[],
+    );
+    assert_eq!(
+        errors
+            .matches("compiler.err.override.weaker.access")
+            .count(),
+        9
+    );
+}
+
+#[test]
+fn lambda_object_conflicts_report_each_expression_in_plain_diagnostics() {
+    let workspace = common::Workspace::new("lambda-object-default-plain");
+    let file = workspace.0.join("T.java");
+    std::fs::write(
+        &file,
+        "class T { interface F { default Object clone() { return null; } void m(); }\n F a = () -> {}; F b = this::missing; }",
+    )
+    .unwrap();
+    let output = common::ravac().arg(&file).output().unwrap();
+    let errors = String::from_utf8(output.stderr).unwrap();
+    assert!(!output.status.success());
+    assert_eq!(
+        errors
+            .matches("clone() in Object cannot implement clone() in F")
+            .count(),
+        2
+    );
+    assert!(errors.contains("2 errors"));
+}

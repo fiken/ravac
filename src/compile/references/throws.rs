@@ -30,7 +30,8 @@ impl<'a> Context<'a, '_> {
                 vec![interface]
             }
         };
-        let candidates = functional_candidates(self.classes, &interfaces, false).ok()??;
+        let closure = functional_closure(self.classes, &interfaces).ok()?;
+        let candidates = functional_candidates(self.classes, &closure, false).ok()??;
         if let [(owner, method, _)] = candidates.as_slice() {
             return Some((
                 generics::receiver_throws(self.classes, owner, Some(target), method)?,

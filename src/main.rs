@@ -1946,6 +1946,11 @@ fn compile_sources(
         let mut mismatches = Vec::new();
         let output = compile::compile(class, &classes, draw_diagnostics.then_some(&mut mismatches));
         let failure = classes.plain_failure.take();
+        for (offset, message) in classes.plain_attr.take() {
+            if reported_positions.insert((file, offset)) {
+                diagnostics.push(located(file, offset, message));
+            }
+        }
         match output {
             Ok(None) => (),
             Ok(Some(output)) => compiled.push((class, output)),
