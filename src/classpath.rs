@@ -588,7 +588,14 @@ pub struct LocalParents {
     pub types: Vec<Type>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DuplicateMethod {
+    Hidden,
+    Clash,
+}
+
 pub struct Classes<'a> {
+    pub duplicate_methods: HashMap<(&'a str, usize), DuplicateMethod>,
     pub qualified_parents: Option<RefCell<HashMap<String, Type>>>,
     pub where_clauses: bool,
     pub disambiguate_tvars: bool,
@@ -640,9 +647,18 @@ impl std::ops::Deref for Classes<'_> {
 }
 
 impl<'a> Classes<'a> {
+    pub fn duplicate_method(&self, owner: &Class, method: &Method) -> Option<DuplicateMethod> {
+        if self.duplicate_methods.is_empty() {
+            return None;
+        }
+        self.duplicate_methods
+            .get(&(owner.name.as_str(), method.source_span?.name))
+            .copied()
+    }
     pub fn new(libraries: &'a Libraries) -> Self {
         Self {
             libraries,
+            duplicate_methods: Default::default(),
             qualified_parents: None,
             where_clauses: false,
             disambiguate_tvars: false,

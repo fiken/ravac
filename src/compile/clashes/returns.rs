@@ -29,6 +29,22 @@ pub(super) fn trivial_result(a: &Member<'_>, b: &Member<'_>) -> bool {
             || a.method.binary_signature.is_none() && b.method.binary_signature.is_none())
 }
 
+fn scope_parameters(ty: &Type) -> Type {
+    match ty {
+        Type::Parameterized(owner, _) => crate::syntax::map_variables(ty, &|name, bound| {
+            Some(Type::Variable(
+                format!("{owner}#{name}"),
+                bound.clone().into(),
+            ))
+        }),
+        Type::Member(outer, inner) => Type::Member(
+            scope_parameters(outer).into(),
+            scope_parameters(inner).into(),
+        ),
+        _ => ty.clone(),
+    }
+}
+
 pub(super) struct Inheritance<'a> {
     pub(super) classes: &'a Classes<'a>,
     pub(super) receiver: &'a Type,
@@ -68,59 +84,103 @@ impl Inheritance<'_> {
                 .is_some_and(|(a, b)| a.subsignature(b))
         })
     }
-    pub(super) fn concrete_conflict(&self, group: &[Member<'_>], n: usize) -> Option<String> {
-        let parent = self.class?.parent.as_deref()?;
-        if !self
-            .classes
-            .find(parent)
-            .ok()??
-            .signature
-            .as_deref()
-            .is_some_and(|s| s.starts_with('<'))
-        {
-            return None;
+    fn implementation<'g, 'm>(
+        &self,
+        group: &'g [Member<'m>],
+        target: &'g Member<'m>,
+        check_return: bool,
+    ) -> &'g Member<'m> {
+        for methods in group.chunk_by(|a, b| a.owner.name == b.owner.name) {
+            if methods[0].owner.flags & INTERFACE != 0 {
+                continue;
+            }
+            let mut abstract_method = None;
+            for m in methods
+                .iter()
+                .rev()
+                .filter(|m| m.method.flags & (STATIC | PRIVATE) == 0)
+            {
+                let concrete = m.method.flags & ABSTRACT == 0;
+                let matches = |a: &Signature, b: &Signature| {
+                    a.subsignature(b) && (!check_return || can_return(self.classes, a, b))
+                };
+                let overrides = || {
+                    let owner = generics::instance_type(self.classes, m.owner).ok()?;
+                    let a = m.adapt(self.classes, &owner, "M")?;
+                    let b = target.adapt(self.classes, &owner, "M")?;
+                    Some(matches(&a, &b))
+                };
+                if std::ptr::eq(m.method, target.method)
+                    || overrides() == Some(true)
+                    || concrete
+                        && target.method.flags & ABSTRACT != 0
+                        && m.signature(self.classes, self.receiver)
+                            .zip(target.signature(self.classes, self.receiver))
+                            .is_some_and(|(a, b)| matches(a, b))
+                {
+                    if concrete {
+                        return m;
+                    }
+                    abstract_method = Some(m);
+                }
+            }
+            if let Some(m) = abstract_method {
+                return m;
+            }
         }
+        target
+    }
+    pub(super) fn concrete_conflict(
+        &self,
+        group: &[Member<'_>],
+        n: usize,
+        generic_supers: &[&Class],
+    ) -> Option<String> {
+        let parent = &generic_supers.first()?.name;
         let projected = |m: &Member<'_>| {
             generics::as_super(self.classes, self.receiver, &m.owner.name)
                 .ok()
                 .flatten()
         };
-        let concrete = |m: &Member<'_>| {
-            m.owner.flags & INTERFACE == 0 && m.method.flags & (STATIC | ABSTRACT) == 0
-        };
-        let overridden = |m: &Member<'_>| {
-            group.iter().any(|other| {
-                other.owner.name != m.owner.name
-                    && other.method.flags & (STATIC | PRIVATE) == 0
-                    && self.classes.is_subtype(&other.owner.name, &m.owner.name) == Ok(true)
-                    && adapted_return(
-                        self.classes,
-                        &other.owner.declaration_type(),
-                        other.owner,
-                        other.method,
-                        m.owner,
-                        m.method,
-                    )
-            })
-        };
-        for a in group[n..]
-            .iter()
-            .rev()
-            .filter(|m| concrete(m) && m.method.binary_signature.is_some())
+        let instance_method =
+            |m: &Member<'_>| m.owner.flags & INTERFACE == 0 && m.method.flags & STATIC == 0;
+        let inherited = group[n..]
+            .chunk_by(|a, b| a.owner.name == b.owner.name)
+            .flat_map(|methods| methods.iter().rev())
+            .filter(|m| instance_method(m));
+        let scoped_receiver = OnceCell::new();
+        for a in inherited
+            .clone()
+            .take_while(|m| generic_supers.iter().any(|s| s.name == m.owner.name))
         {
-            let site = a.signature(self.classes, self.receiver)?;
-            let declared = a.adapt(self.classes, &a.owner.declaration_type(), "M")?;
-            if site.same(&declared) {
+            let raw_owner = matches!(projected(a)?, Type::Object(_));
+            if !raw_owner && a.method.binary_signature.is_none() {
                 continue;
             }
-            for b in group[n..].iter().rev().filter(|m| concrete(m)) {
-                if std::ptr::eq(a, b) || a.erased_matches(b) {
+            let site = a.signature(self.classes, self.receiver)?;
+            if !raw_owner {
+                let owner = generics::instance_type(self.classes, a.owner).ok()?;
+                let declared = a.adapt(self.classes, &scope_parameters(&owner), "M")?;
+                let scoped = a.adapt(
+                    self.classes,
+                    scoped_receiver.get_or_init(|| scope_parameters(self.receiver)),
+                    "M",
+                )?;
+                if scoped.same(&declared)
+                    && same_type(&scoped.result, &declared.result)
+                    && same_types(&scoped.throws, &declared.throws)
+                {
+                    continue;
+                }
+            }
+            for b in inherited.clone() {
+                if std::ptr::eq(a.method, b.method) {
                     continue;
                 }
                 let other = b.signature(self.classes, self.receiver)?;
                 if !(site.subsignature(other) || other.subsignature(site))
-                    || overridden(a)
-                    || overridden(b)
+                    || !std::ptr::eq(self.implementation(group, a, true).method, a.method)
+                    || !std::ptr::eq(self.implementation(group, b, true).method, b.method)
                 {
                     continue;
                 }
@@ -129,6 +189,21 @@ impl Inheritance<'_> {
                     projected(b)?,
                     generics::as_super(self.classes, self.receiver, parent).ok()??,
                 ];
+                if generic_supers[0].flags & ABSTRACT != 0
+                    && matches!(owners[2], Type::Parameterized(..) | Type::Member(_, _))
+                    && a.method.flags & b.method.flags & ABSTRACT != 0
+                    && !return_subtype(self.classes, &site.result, &other.result)
+                    && !return_subtype(self.classes, &other.result, &site.result)
+                    && self.implementation(group, a, false).method.flags & ABSTRACT != 0
+                    && self.implementation(group, b, false).method.flags & ABSTRACT != 0
+                {
+                    let [first, second, _] = owners;
+                    return Some(self.incompatible_returns(
+                        &[first, second],
+                        &a.method.name,
+                        &other.params_text(self.classes),
+                    ));
+                }
                 let mut names = crate::diagnostics::TypePrinter::new(self.classes);
                 let [left, right, owner] = owners.each_ref().map(|t| names.print(t));
                 let (first, second) = (
@@ -147,6 +222,23 @@ impl Inheritance<'_> {
             }
         }
         None
+    }
+    fn incompatible_returns(&self, owners: &[Type; 2], name: &str, params: &str) -> String {
+        let mut printer = crate::diagnostics::TypePrinter::new(self.classes);
+        let left = printer.print(&owners[0]);
+        let right = printer.print(&owners[1]);
+
+        if !self.raw {
+            return format!("{left} and {right} give {name}({params}) incompatible return types");
+        }
+        if owners[0] == owners[1] {
+            return format!(
+                "compiler.err.incompatible.diff.ret.same.type: {left}, {name}, {params}"
+            );
+        }
+        format!(
+            "compiler.err.types.incompatible: {left}, {right}, (compiler.misc.incompatible.diff.ret: {name}, {params})"
+        )
     }
     pub(super) fn returns(&self, group: &[Member<'_>], n: usize) -> Option<String> {
         let classes = self.classes;
@@ -251,24 +343,10 @@ impl Inheritance<'_> {
                         .flatten()
                         .unwrap_or_else(|| Type::Object(m.owner.name.clone()))
                 };
-                let owners = [projected(second), projected(first)];
-                let mut printer = crate::diagnostics::TypePrinter::new(classes);
-                let left = printer.print(&owners[0]);
-                let right = printer.print(&owners[1]);
-                let params = a.params_text(classes);
-                let name = &first.method.name;
-                if !self.raw {
-                    return Some(format!(
-                        "{left} and {right} give {name}({params}) incompatible return types"
-                    ));
-                }
-                if same_owner {
-                    return Some(format!(
-                        "compiler.err.incompatible.diff.ret.same.type: {left}, {name}, {params}"
-                    ));
-                }
-                return Some(format!(
-                    "compiler.err.types.incompatible: {left}, {right}, (compiler.misc.incompatible.diff.ret: {name}, {params})"
+                return Some(self.incompatible_returns(
+                    &[projected(second), projected(first)],
+                    &first.method.name,
+                    &a.params_text(classes),
                 ));
             }
         }
