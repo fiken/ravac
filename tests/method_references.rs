@@ -94,6 +94,41 @@ fn generic_references_report_incompatible_return_bounds() {
 }
 
 #[test]
+fn static_references_reject_type_arguments_on_the_qualifier() {
+    compare_diagnostics(
+        "mref-parameterized-static",
+        &[(
+            "Ref.java",
+            r#"import java.util.function.*;
+import java.lang.annotation.*;
+@Target(ElementType.TYPE_USE) @interface A {}
+class Ref<T> {
+    static String read() { return ""; }
+    static <U> U id(U x) { return x; }
+    T value() { return null; }
+    class Inner<U> { static void run() {} }
+    class Leaf { static void run() {} }
+    static void use(Function<String, String> f) {}
+    static void over(Supplier<String> f) {}
+    static void over(Function<String, String> f) {}
+    void test() {
+        Function<String, String> raw = Ref::<String>id;
+        Function<Ref<String>, String> unbound = Ref<String>::value;
+        Supplier<Ref<String>> ctor = Ref<String>::new;
+        Runnable nested = Ref<String>.Leaf::run;
+        Function<String, String> bad = Ref<?>::id;
+        use(Ref<String>::<String>id);
+        Runnable inner = Ref<String>.Inner<Integer>::run;
+        Supplier<String> annotated = @A Ref<String>::read;
+        over(Ref<@A String>::read);
+    }
+}"#,
+        )],
+        &[],
+    );
+}
+
+#[test]
 fn invalid_method_references_report_javac_reasons() {
     compare_diagnostics(
         "mref-invalid",

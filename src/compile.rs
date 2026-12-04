@@ -1969,13 +1969,21 @@ impl<'a, 'p> Context<'a, 'p> {
         let Some(offset) = offset else {
             return Err(kind.plain_message(self.classes));
         };
+        self.attribution_error(offset, kind);
+        Ok(())
+    }
+
+    fn attribution_error(&mut self, offset: usize, kind: BodyError) {
         if let Some(errors) = &mut self.diagnostics {
             errors.push(BodyDiagnostic { offset, kind });
         } else if self.pool.emitting {
-            let message = kind.plain_message(self.classes);
+            let mut message =
+                crate::diagnostics::keys::Message::from(kind.plain_message(self.classes));
+            if self.classes.track_keys {
+                message = message.with_raw(&kind.raw_message(self.classes));
+            }
             self.classes.plain_attr.borrow_mut().push((offset, message));
         }
-        Ok(())
     }
 
     fn load_this(&mut self) -> Result<Type> {

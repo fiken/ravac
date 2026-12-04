@@ -630,7 +630,7 @@ pub struct Classes<'a> {
     pub track_keys: bool,
     pub plain_failure: RefCell<Option<(usize, crate::diagnostics::keys::Message)>>,
     pub preview_errors: RefCell<Vec<(usize, String)>>,
-    pub plain_attr: RefCell<Vec<(usize, String)>>,
+    pub plain_attr: RefCell<Vec<(usize, crate::diagnostics::keys::Message)>>,
     pub erasure_errors: RefCell<Vec<(usize, String)>>,
     pub plain_flow: RefCell<Vec<(usize, String)>>,
     pub rawtypes: bool,
