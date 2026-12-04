@@ -10079,6 +10079,75 @@ fn formal_bounds_and_generic_throwables_match_javac() {
 }
 
 #[test]
+fn unused_imports_match_javac_with_source_and_binary_dependencies() {
+    let w = Workspace::new("unused-imports");
+    fs::write(w.0.join("Root.java"), "package lib; public class Root { public static class Nested {} public static int field; static int local; }").unwrap();
+    fs::write(
+        w.0.join("Child.java"),
+        "package child; public class Child extends lib.Root {}",
+    )
+    .unwrap();
+    fs::write(
+        w.0.join("Real$Name.java"),
+        "package lib; public class Real$Name {}",
+    )
+    .unwrap();
+    let dependencies = ["Root.java", "Child.java", "Real$Name.java"];
+    success(
+        jdk("javac")
+            .current_dir(&w.0)
+            .args(["-d", "bin"])
+            .args(dependencies),
+    );
+    for (release, valid, text) in [
+        ("21", true, "import static child.Child.field;"),
+        ("21", true, "import static child.Child.Nested;"),
+        ("21", false, "package lib; import static child.Child.local;"),
+        ("21", false, "import static child.Child.missing;"),
+        ("21", false, "import child.Child.Nested;"),
+        ("21", false, "import lib.Root.field.*;"),
+        ("21", false, "import lib.Root$Nested;"),
+        ("21", true, "import lib.Real$Name;"),
+        (
+            "21",
+            false,
+            "package client; import lib.Root; class Root {}",
+        ),
+        ("8", true, "import javax.*; import javax.swing.*;"),
+        ("21", false, "import javax.*; import javax.swing.*;"),
+    ] {
+        fs::write(w.0.join("Unit.java"), text).unwrap();
+        for from_source in [true, false] {
+            let compile = |mut compiler: Command, dest| {
+                compiler.current_dir(&w.0).args([
+                    "--release",
+                    release,
+                    "-Xlint:-options",
+                    "-XDrawDiagnostics",
+                    "-d",
+                    dest,
+                ]);
+                if from_source {
+                    compiler.args(dependencies);
+                } else {
+                    compiler.args(["-cp", "bin"]);
+                }
+                compiler.arg("Unit.java").output().unwrap()
+            };
+            let reference = compile(jdk("javac"), "jdk");
+            let actual = compile(Command::new(env!("CARGO_BIN_EXE_ravac")), "rust");
+            assert_eq!(reference.status.success(), valid, "{text}");
+            assert_eq!(actual.status.code(), reference.status.code(), "{text}");
+            assert_eq!(
+                String::from_utf8_lossy(&actual.stderr),
+                String::from_utf8_lossy(&reference.stderr),
+                "{text}"
+            );
+        }
+    }
+}
+
+#[test]
 fn wildcard_imports_from_types_in_jars_respect_scope() {
     let w = Workspace::new("member-imports");
     let lib = w.0.join("Lib.java");

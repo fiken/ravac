@@ -410,17 +410,25 @@ fn compile_sources(
     let flags: std::collections::HashMap<_, _> = declarations
         .iter()
         .flatten()
-        .map(|d| (d.name.as_str(), d.flags))
+        .map(|d| (d.name.as_str(), d))
         .collect();
     let type_flags = |classes: &classpath::Classes, name: &str| {
         if let Some(&value) = flags.get(name) {
-            Ok(Some(value))
+            Ok(Some(value.flags))
         } else {
             Ok(classes.find(name)?.map(|c| c.flags))
         }
     };
+    let import_root = |classes: &classpath::Classes, n: &str| {
+        if let Some(d) = flags.get(n) {
+            Ok(d.owner.is_none())
+        } else {
+            Ok(classes.find(n)?.is_some_and(|c| c.enclosing.is_none()))
+        }
+    };
     let direct = syntax::Lookup {
         check_package: &|p| libraries.check_package(p),
+        import_root: &|n| import_root(&libraries, n),
         project: &|_, _| Ok(None),
         flags: &|name| type_flags(&libraries, name),
         member: &|owner, name| {
@@ -435,6 +443,7 @@ fn compile_sources(
     libraries.index_sources(&declarations, headers);
     let lookup = syntax::Lookup {
         check_package: &|p| libraries.check_package(p),
+        import_root: &|n| import_root(&libraries, n),
         project: &|ty, owner| compile::as_super(&libraries, ty, owner),
         flags: &|name| type_flags(&libraries, name),
         member: &|o, n| libraries.member_type(o, n),
@@ -552,6 +561,10 @@ fn compile_sources(
         missing_types,
         &mut report,
     )?;
+    let mut import_errors = Vec::new();
+    syntax::imports::check(&source_checks, &classes, draw_diagnostics, |f, p, m| {
+        import_errors.push(located(f, p, m))
+    })?;
     if missing_types {
         if diagnostics.is_empty() {
             use syntax::missing::Phase;
@@ -570,8 +583,11 @@ fn compile_sources(
         if binary.discovering() {
             return Ok(ExitCode::SUCCESS);
         }
+        diagnostics.append(&mut import_errors);
         return Ok(print_diagnostics(&diagnostics, &[], &[], lint));
     }
+    diagnostics.append(&mut import_errors);
+    let mut report = |file, offset, msg| diagnostics.push(located(file, offset, msg));
     let mut bound_errors = vec![];
     let sites = annotation::declaration_sites(&units, &origins, &source_checks);
     for (file, checks) in source_checks.iter().enumerate() {

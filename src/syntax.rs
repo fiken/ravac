@@ -3,6 +3,7 @@ mod annotations;
 mod declared_types;
 mod enums;
 mod identifiers;
+pub(crate) mod imports;
 pub(crate) mod missing;
 mod numbers;
 mod records;
@@ -462,6 +463,7 @@ pub struct Declaration {
 }
 
 pub struct Lookup<'a> {
+    pub import_root: &'a dyn Fn(&str) -> Result<bool>,
     pub check_package: &'a dyn Fn(&str) -> Result<()>,
     pub project: &'a dyn Fn(&Type, &str) -> Result<Option<Type>>,
     pub flags: &'a dyn Fn(&str) -> Result<Option<u16>>,
@@ -477,7 +479,8 @@ pub struct Imports {
 
 #[derive(Default)]
 struct FileImports {
-    singles: HashMap<String, String>,
+    singles: HashMap<String, imports::Single>,
+    ambiguous: HashMap<String, String>,
     static_members: HashMap<String, Vec<String>>,
     static_wildcards: Vec<String>,
     type_wildcards: Vec<String>,
@@ -491,17 +494,6 @@ pub fn statically_importable(flags: u16, declaring: &str, package: &str) -> bool
 fn import_accessible(flags: u16, declaring: &str, package: &str) -> bool {
     flags & PRIVATE == 0
         && (flags & PUBLIC != 0 || declaring.rsplit_once('/').map_or("", |p| p.0) == package)
-}
-
-impl FileImports {
-    fn import_type(&mut self, name: &str, binary: String) -> Result<()> {
-        if let Some(previous) = self.singles.insert(name.to_owned(), binary.clone())
-            && previous != binary
-        {
-            return Err(format!("conflicting imports for {name}"));
-        }
-        Ok(())
-    }
 }
 
 impl Imports {
@@ -548,7 +540,7 @@ impl Imports {
             }
         }
         if let Some(binary) = self.file.singles.get(name) {
-            return Ok((binary.clone(), true));
+            return Ok((binary.binary.clone(), true));
         }
         let local = if package.is_empty() {
             name.to_owned()
@@ -1269,6 +1261,7 @@ impl<'a> Source<'a> {
 
 #[derive(Default)]
 pub struct SourceChecks {
+    pub imports: Vec<(usize, imports::Check)>,
     pub inner_statics: Vec<InnerStaticSite>,
     pub missing_types: Vec<missing::MissingType>,
     pub name_parens: std::collections::BTreeMap<usize, unicode::NameParens>,
@@ -1744,125 +1737,6 @@ impl<'a> Parser<'a> {
         self.imports
             .resolve(self.package.trim_end_matches('/'), name, self.lookup)
     }
-    fn static_import_type(&self, name: &str) -> Result<String> {
-        let (owner, _) = Imports::binary_name(name, self.lookup, None)?;
-        let package = self.package.trim_end_matches('/');
-        if let Some(flags) = (self.lookup.flags)(&owner)?
-            && (flags & PRIVATE != 0
-                || flags & PUBLIC == 0 && owner.rsplit_once('/').map_or("", |p| p.0) != package)
-        {
-            return Err(format!("inaccessible static import from {owner}"));
-        }
-        Ok(owner)
-    }
-    fn import_on_demand(&self, file: &mut FileImports, name: String) -> Result<()> {
-        let mut qualifiers = Vec::new();
-        let (binary, _) = Imports::binary_name(&name, self.lookup, Some(&mut qualifiers))?;
-        let Some(flags) = (self.lookup.flags)(&binary)? else {
-            (self.lookup.check_package)(&name)?;
-            if !file.packages.contains(&name) {
-                file.packages.push(name);
-            }
-            return Ok(());
-        };
-        if !binary.contains('/') {
-            return Err(format!("cannot import {name} from the unnamed package"));
-        }
-        if let Some(first) = qualifiers.first() {
-            let suffix = name[first.len()..].replace('/', "$");
-            if format!("{first}{suffix}") != binary {
-                return Err(format!("import requires canonical name for {binary}"));
-            }
-        }
-        let package = self.package.trim_end_matches('/');
-        if !import_accessible(flags, &binary, package) {
-            return Err(format!("inaccessible import from {binary}"));
-        }
-        for qualifier in qualifiers {
-            if (self.lookup.flags)(&qualifier)?
-                .is_some_and(|flags| !import_accessible(flags, &qualifier, package))
-            {
-                return Err(format!("inaccessible import from {qualifier}"));
-            }
-        }
-        if !file.type_wildcards.contains(&binary) {
-            file.type_wildcards.push(binary);
-        }
-        Ok(())
-    }
-
-    fn import_declarations(&mut self) -> Result<Option<usize>> {
-        let annotated_package = if self.peek() == "@" {
-            self.words.iter().position(|(_, word)| *word == "package")
-        } else {
-            None
-        };
-        if let Some(start) = annotated_package {
-            self.pos = start;
-        }
-        if self.take("package") {
-            loop {
-                let name = self.name()?;
-                self.package.push_str(&name);
-                self.package.push('/');
-                if !self.take(".") {
-                    break;
-                }
-            }
-            self.need(";")?;
-        }
-        let mut file = FileImports::default();
-        while self.take("import") {
-            let is_static = self.take("static");
-            let start = self.pos;
-            let mut name = self.name()?;
-            let mut wildcard = false;
-            while self.take(".") {
-                if self.take("*") {
-                    wildcard = true;
-                    break;
-                }
-                name.push('/');
-                name.push_str(&self.name()?);
-            }
-            self.need(";")?;
-            if is_static {
-                if wildcard {
-                    let owner = self.static_import_type(&name)?;
-                    if !file.static_wildcards.contains(&owner) {
-                        file.static_wildcards.push(owner);
-                    }
-                    continue;
-                }
-                let (owner, member) = name.rsplit_once('/').ok_or("expected a static member")?;
-                let owner = self.static_import_type(owner)?;
-                if let Some(binary) = (self.lookup.member)(&owner, member)?
-                    && let Some(flags) = (self.lookup.flags)(&binary)?
-                    && statically_importable(flags, &binary, self.package.trim_end_matches('/'))
-                {
-                    file.import_type(member, binary)?;
-                }
-                let owners = file.static_members.entry(member.into()).or_default();
-                if !owners.contains(&owner) {
-                    owners.push(owner);
-                }
-                continue;
-            }
-            if wildcard {
-                self.import_on_demand(&mut file, name)?;
-                continue;
-            }
-            let simple = name.rsplit('/').next().unwrap().to_owned();
-            let (binary, found) = Imports::binary_name(&name, self.lookup, None)?;
-            if found {
-                file.import_type(&simple, binary)?;
-            } else {
-                self.missing_type(start, &name, true, &[])?;
-            }
-        }
-        self.imports.file = Rc::new(file);
-        Ok(annotated_package)
-    }
     fn compilation_unit(&mut self) -> Result<Vec<Class>> {
         if let Some(start) = self.import_declarations()? {
             if !self.peek().is_empty() {
@@ -1907,6 +1781,15 @@ impl<'a> Parser<'a> {
             self.imports.clone_from(&imports);
             self.type_variables.clear();
             let mut class = self.top_level_type()?;
+            let simple = class.name.rsplit('/').next().unwrap();
+            if let Some(single) = self.imports.file.singles.get(simple)
+                && single.binary != class.name
+            {
+                self.checks.imports.push((
+                    single.offset,
+                    imports::Check::DeclaredHere(class.name.replace('/', ".")),
+                ));
+            }
             class.nested = self.generated.iter().map(|c| c.name.clone()).collect();
             result.append(&mut self.generated);
             result.push(class);

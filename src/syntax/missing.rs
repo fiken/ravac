@@ -35,7 +35,7 @@ impl MissingType {
         let (kind, owner) = match &self.location {
             Location::Package(package) => {
                 let name = package.replace('/', ".");
-                if !classes.has_package(package)? {
+                if !classes.has_package(package, true)? {
                     return Ok(if raw {
                         format!("compiler.err.doesnt.exist: {name}")
                     } else {
@@ -105,6 +105,7 @@ impl Parser<'_> {
             self.lookup,
             qualifiers,
         )?;
+        self.ambiguous_import(start, name, &binary);
         if !found {
             self.missing_type(start, name, false, &[])?;
         }

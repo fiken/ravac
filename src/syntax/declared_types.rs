@@ -527,6 +527,7 @@ impl Parser<'_> {
                 self.lookup,
                 site.map(|s| &mut s.qualifiers),
             )?;
+            self.ambiguous_import(start, &name, &binary);
             if !found {
                 self.missing_type(start, &name, false, &dots)?;
             }

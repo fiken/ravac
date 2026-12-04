@@ -117,6 +117,7 @@ impl NumberError {
 pub enum DeclarationError {
     Number(NumberError),
     MissingSemicolon,
+    MissingImportDot,
     MissingBracket,
     ParameterDelimiter,
     MissingType,
@@ -182,6 +183,8 @@ impl DeclarationError {
                 "compiler.err.record.component.and.old.array.syntax".into()
             }
             (Self::RecordOldArray, false) => "array brackets after record component".into(),
+            (Self::MissingImportDot, true) => "compiler.err.expected: '.'".into(),
+            (Self::MissingImportDot, false) => "expected '.' in import".into(),
             (Self::MissingSemicolon, true) => "compiler.err.expected: ';'".into(),
             (Self::MissingSemicolon, false) => "expected ';'".into(),
             (Self::MissingIdentifier, true) => "compiler.err.expected: token.identifier".into(),

@@ -289,6 +289,7 @@ pub struct Libraries {
     modules: OnceCell<SystemModules>,
     system_count: usize,
     missing: RefCell<HashSet<String>>,
+    legacy_packages: RefCell<HashSet<String>>,
     loaded: FrozenMap<String, Box<Class>>,
     path: RefCell<SearchPath>,
 }
@@ -347,6 +348,7 @@ impl Libraries {
             concat_mode: output.2,
             source_level: versions.source,
             target_level: versions.target,
+            legacy_packages: Default::default(),
             missing: RefCell::new(HashSet::new()),
             loaded: FrozenMap::new(),
             path: RefCell::new(SearchPath {
@@ -530,6 +532,7 @@ impl<'a> Classes<'a> {
             name,
             &Lookup {
                 check_package: &|p| self.check_package(p),
+                import_root: &|n| Ok(self.find(n)?.is_some_and(|c| c.enclosing.is_none())),
                 flags: &|n| Ok(self.find(n)?.map(|c| c.flags)),
                 member: &|o, n| self.member_type(o, n),
                 project: &|ty, owner| crate::compile::as_super(self, ty, owner),
@@ -569,16 +572,35 @@ impl<'a> Classes<'a> {
         Ok(false)
     }
 
-    pub fn has_package(&self, package: &str) -> Result<bool> {
+    pub fn legacy_subpackage_seen(&self, package: &str) -> bool {
+        self.source_level < 9
+            && (package == "java"
+                || self.legacy_packages.borrow().contains(package)
+                || self
+                    .headers
+                    .keys()
+                    .any(|n| Self::subpackage_of(ArchiveIndex::package(n), package)))
+    }
+
+    fn subpackage_of(child: &str, parent: &str) -> bool {
+        child
+            .strip_prefix(parent)
+            .is_some_and(|tail| tail.starts_with('/'))
+    }
+
+    pub fn has_package(&self, package: &str, include_subpackages: bool) -> Result<bool> {
         let prefix = format!("{package}/");
-        if self.headers.keys().any(|name| name.starts_with(&prefix)) {
+        if self.headers.keys().any(|name| {
+            name.strip_prefix(&prefix)
+                .is_some_and(|tail| include_subpackages || !tail.contains('/'))
+        }) {
             return Ok(true);
         }
         let mut path = self.path.borrow_mut();
         if path
             .signatures
             .as_ref()
-            .is_some_and(|s| s.has_package(&prefix))
+            .is_some_and(|s| s.has_package(&prefix, include_subpackages))
         {
             return Ok(true);
         }
@@ -599,10 +621,11 @@ impl<'a> Classes<'a> {
         }
         let index = index.as_ref().unwrap();
         if index.packages.contains_key(package)
-            || index
-                .packages
-                .iter()
-                .any(|(p, entries)| p.starts_with(&prefix) && entries[0] < self.system_count)
+            || include_subpackages
+                && index
+                    .packages
+                    .iter()
+                    .any(|(p, entries)| p.starts_with(&prefix) && entries[0] < self.system_count)
         {
             return Ok(true);
         }
@@ -770,6 +793,16 @@ impl<'a> Classes<'a> {
             return Err(format!("invalid binary class name '{name}'"));
         }
         if let Some(class) = self.read_binary(name, |bytes| decode(bytes, name))? {
+            if self.source_level < 9 {
+                let mut parent = ArchiveIndex::package(name);
+                let mut seen = self.legacy_packages.borrow_mut();
+                while let Some((next, _)) = parent.rsplit_once('/') {
+                    if !seen.insert(next.to_owned()) {
+                        break;
+                    }
+                    parent = next;
+                }
+            }
             return Ok(Some(self.loaded.insert(name.into(), Box::new(class))));
         }
         self.missing.borrow_mut().insert(name.into());
@@ -1225,6 +1258,8 @@ fn decode(bytes: &[u8], expected: &str) -> Result<Class> {
                 .map(|_| class_name(entries.u2()?))
                 .collect::<Result<_>>()?;
             class.sealing = crate::syntax::Sealing::Sealed(names);
+        } else if name == "EnclosingMethod" {
+            class.enclosing = Some(class_name(Reader(data).u2()?)?);
         } else if name == "InnerClasses" {
             let mut entries = Reader(data);
             for _ in 0..entries.u2()? {

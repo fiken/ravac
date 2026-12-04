@@ -19,8 +19,11 @@ pub(super) struct Signatures {
 }
 
 impl Signatures {
-    pub(super) fn has_package(&self, prefix: &str) -> bool {
-        self.classes.keys().any(|n| n.starts_with(prefix))
+    pub(super) fn has_package(&self, prefix: &str, include_subpackages: bool) -> bool {
+        self.classes.keys().any(|n| {
+            n.strip_prefix(prefix)
+                .is_some_and(|tail| include_subpackages || !tail.contains('/'))
+        })
     }
 
     pub(super) fn open(home: &Path, release: u8) -> Result<(Self, Vec<Descriptor>)> {

@@ -1,0 +1,475 @@
+use super::*;
+use crate::classpath::Classes;
+
+pub(super) struct Single {
+    pub(super) binary: String,
+    pub(super) offset: usize,
+    is_static: bool,
+}
+
+pub enum Check {
+    Package(String),
+    Static {
+        owner: String,
+        member: String,
+        package: String,
+    },
+    StaticOwner,
+    Canonical(String),
+    Access(String),
+    AccessThrough(String, String),
+    Conflict(String, bool),
+    DeclaredHere(String),
+    Ambiguous {
+        simple: String,
+        first: String,
+        other: String,
+    },
+}
+
+impl Parser<'_> {
+    fn single_import(
+        &mut self,
+        file: &mut FileImports,
+        simple: &str,
+        binary: String,
+        offset: usize,
+        is_static: bool,
+    ) {
+        if let Some(prior) = file.singles.get(simple) {
+            if prior.binary != binary {
+                if !(prior.is_static && is_static) {
+                    self.checks.imports.push((
+                        offset,
+                        Check::Conflict(prior.binary.clone(), prior.is_static),
+                    ));
+                }
+                file.ambiguous.entry(simple.into()).or_insert(binary);
+            }
+        } else {
+            file.singles.insert(
+                simple.into(),
+                Single {
+                    binary,
+                    offset,
+                    is_static,
+                },
+            );
+        }
+    }
+
+    pub(super) fn ambiguous_import(&mut self, start: usize, name: &str, resolved: &str) {
+        if let Some(other) = self.imports.file.ambiguous.get(name)
+            && let Some(first) = self.imports.file.singles.get(name)
+            && first.binary == resolved
+        {
+            self.checks.imports.push((
+                self.words[start].0,
+                Check::Ambiguous {
+                    simple: name.into(),
+                    first: resolved.into(),
+                    other: other.clone(),
+                },
+            ));
+        }
+    }
+    pub(super) fn import_declarations(&mut self) -> Result<Option<usize>> {
+        let annotated_package = if self.peek() == "@" {
+            self.words.iter().position(|(_, word)| *word == "package")
+        } else {
+            None
+        };
+        if let Some(start) = annotated_package {
+            self.pos = start;
+        }
+        if self.take("package") {
+            loop {
+                let name = self.name()?;
+                self.package.push_str(&name);
+                self.package.push('/');
+                if !self.take(".") {
+                    break;
+                }
+            }
+            self.need(";")?;
+        }
+        let mut file = FileImports::default();
+        while self.take("import") {
+            let offset = self.words[self.pos - 1].0;
+            let is_static = self.take("static");
+            let start = self.pos;
+            let mut name = self.name()?;
+            let mut wildcard = false;
+            while self.take(".") {
+                if self.take("*") {
+                    wildcard = true;
+                    break;
+                }
+                name.push('/');
+                name.push_str(&self.name()?);
+            }
+            if !wildcard && !name.contains('/') {
+                self.expected_after_token(DeclarationError::MissingImportDot);
+                self.need(";")?;
+                continue;
+            }
+            self.need(";")?;
+            let (path, member) = if is_static && !wildcard {
+                let (owner, member) = name.rsplit_once('/').unwrap();
+                (owner, Some(member))
+            } else {
+                (name.as_str(), None)
+            };
+            let mut qualifiers = Vec::new();
+            let mut root = None;
+            for end in std::iter::once(path.len()).chain(path.rmatch_indices('/').map(|p| p.0)) {
+                let candidate = &path[..end];
+                if candidate.contains('/') && (self.lookup.import_root)(candidate)? {
+                    root = Some(candidate);
+                    break;
+                }
+            }
+            let binary = match root {
+                Some(r) => {
+                    (self.lookup.check_package)(r.rsplit_once('/').unwrap().0)?;
+                    match path.get(r.len() + 1..) {
+                        Some(rest) => Imports::member_path(
+                            r.into(),
+                            rest,
+                            self.lookup,
+                            Some(&mut qualifiers),
+                        )?,
+                        None => Some(r.into()),
+                    }
+                }
+                None => None,
+            };
+            let package = self.package.trim_end_matches('/');
+            let Some(binary) = binary else {
+                if root.is_none() && wildcard && !is_static {
+                    (self.lookup.check_package)(path)?;
+                    self.checks
+                        .imports
+                        .push((offset, Check::Package(path.into())));
+                    if !file.packages.iter().any(|p| p == path) {
+                        file.packages.push(path.into());
+                    }
+                } else {
+                    self.missing_type(start, path, true, &[])?;
+                    if member.is_some() {
+                        self.checks.imports.push((offset, Check::StaticOwner));
+                    }
+                }
+                continue;
+            };
+            let last_dot = start + path.bytes().filter(|&b| b == b'/').count() * 2 - 1;
+            let mut inaccessible = None;
+            for (index, q) in qualifiers
+                .iter()
+                .chain(std::iter::once(&binary))
+                .enumerate()
+            {
+                if (self.lookup.flags)(q)?
+                    .is_some_and(|flags| !import_accessible(flags, q, package))
+                {
+                    inaccessible = Some((index, q));
+                    break;
+                }
+            }
+            if let Some((index, q)) = inaccessible {
+                if index == 0 && wildcard && !is_static {
+                    self.checks
+                        .imports
+                        .push((offset, Check::Package(path.into())));
+                } else if q != &binary {
+                    self.checks.imports.push((
+                        self.words[last_dot].0,
+                        Check::AccessThrough(binary.clone(), q.clone()),
+                    ));
+                } else {
+                    self.checks
+                        .imports
+                        .push((self.words[last_dot].0, Check::Access(q.clone())));
+                }
+                if member.is_some() {
+                    self.checks.imports.push((offset, Check::StaticOwner));
+                }
+                continue;
+            } else if let Some(first) = qualifiers.first()
+                && format!("{first}{}", path[first.len()..].replace('/', "$")) != binary
+            {
+                self.checks
+                    .imports
+                    .push((self.words[last_dot].0, Check::Canonical(binary.clone())));
+            }
+            if let Some(member) = member {
+                if let Some(nested) = (self.lookup.member)(&binary, member)?
+                    && let Some(flags) = (self.lookup.flags)(&nested)?
+                    && statically_importable(flags, &nested, package)
+                {
+                    self.single_import(&mut file, member, nested, offset, true);
+                } else {
+                    self.checks.imports.push((
+                        offset,
+                        Check::Static {
+                            owner: binary.clone(),
+                            member: member.into(),
+                            package: package.into(),
+                        },
+                    ));
+                }
+                let owners = file.static_members.entry(member.into()).or_default();
+                if !owners.contains(&binary) {
+                    owners.push(binary);
+                }
+            } else if wildcard {
+                let owners = if is_static {
+                    &mut file.static_wildcards
+                } else {
+                    &mut file.type_wildcards
+                };
+                if !owners.contains(&binary) {
+                    owners.push(binary);
+                }
+            } else {
+                self.single_import(
+                    &mut file,
+                    path.rsplit('/').next().unwrap(),
+                    binary,
+                    offset,
+                    false,
+                );
+            }
+        }
+        self.imports.file = Rc::new(file);
+        Ok(annotated_package)
+    }
+}
+
+pub fn check(
+    sources: &[SourceChecks],
+    classes: &Classes<'_>,
+    raw: bool,
+    mut report: impl FnMut(usize, usize, String),
+) -> Result<()> {
+    let mut packages = HashMap::new();
+    for checks in sources {
+        for (_, check) in &checks.imports {
+            if let Check::Package(p) = check
+                && !packages.contains_key(p.as_str())
+            {
+                packages.insert(p.as_str(), classes.has_package(p, false)?);
+            }
+        }
+    }
+    for (file, checks) in sources.iter().enumerate() {
+        for (offset, check) in &checks.imports {
+            let msg = match check {
+                Check::Package(p) => {
+                    if packages[p.as_str()]
+                        || classes.source_level < 9
+                            && (classes.legacy_subpackage_seen(p)
+                                || packages.iter().any(|(child, found)| {
+                                    *found
+                                        && child.strip_prefix(p).is_some_and(|s| s.starts_with('/'))
+                                }))
+                    {
+                        continue;
+                    }
+                    let p = p.replace('/', ".");
+                    if raw {
+                        format!("compiler.err.doesnt.exist: {p}")
+                    } else {
+                        format!("package {p} does not exist")
+                    }
+                }
+                Check::Static {
+                    owner,
+                    member,
+                    package,
+                } => {
+                    let Some(c) = classes.find(owner)? else {
+                        continue;
+                    };
+                    if has_static(classes, c, member, package)? {
+                        continue;
+                    }
+                    let name = classes.qualified_name(owner);
+                    let kind = if c.flags & ANNOTATION != 0 {
+                        "annotation"
+                    } else if c.flags & INTERFACE != 0 {
+                        "interface"
+                    } else {
+                        "class"
+                    };
+                    if raw {
+                        format!(
+                            "compiler.err.cant.resolve.location: kindname.static, {member}, null, null, (compiler.misc.location: kindname.{kind}, {name}, null)"
+                        )
+                    } else {
+                        format!("cannot find static member {member} in {name}")
+                    }
+                }
+                Check::StaticOwner => if raw {
+                    "compiler.err.static.imp.only.classes.and.interfaces"
+                } else {
+                    "static import only from classes and interfaces"
+                }
+                .into(),
+                Check::Canonical(c) => {
+                    let name = classes.qualified_name(c);
+                    if raw {
+                        format!("compiler.err.import.requires.canonical: {name}")
+                    } else {
+                        format!("import requires canonical name {name}")
+                    }
+                }
+                Check::Access(c) => {
+                    let class = classes.get(c)?;
+                    let name = classes.qualified_name(c);
+                    let owner = class
+                        .enclosing
+                        .as_ref()
+                        .map(|o| classes.qualified_name(o))
+                        .unwrap_or_else(|| c.rsplit_once('/').unwrap().0.replace('/', "."));
+                    if !raw {
+                        format!("{name} is inaccessible in {owner}")
+                    } else if class.flags & (PRIVATE | PROTECTED) != 0 {
+                        let access = if class.flags & PRIVATE != 0 {
+                            "private"
+                        } else {
+                            "protected"
+                        };
+                        format!("compiler.err.report.access: {name}, {access}, {owner}")
+                    } else {
+                        format!("compiler.err.not.def.public.cant.access: {name}, {owner}")
+                    }
+                }
+                Check::AccessThrough(c, owner) => {
+                    let name = classes.qualified_name(c);
+                    let owner = classes.qualified_name(owner);
+                    if raw {
+                        format!(
+                            "compiler.err.not.def.access.class.intf.cant.access: {name}, {owner}"
+                        )
+                    } else {
+                        format!("{name} is inaccessible through {owner}")
+                    }
+                }
+                Check::Conflict(c, is_static) => {
+                    let name = classes.qualified_name(c);
+                    let kind = if *is_static { "static." } else { "" };
+                    if raw {
+                        format!("compiler.err.already.defined.{kind}single.import: {name}")
+                    } else {
+                        format!("conflicting import with {name}")
+                    }
+                }
+                Check::DeclaredHere(name) => {
+                    if raw {
+                        format!("compiler.err.already.defined.this.unit: {name}")
+                    } else {
+                        format!("{name} is already defined in this compilation unit")
+                    }
+                }
+                Check::Ambiguous {
+                    simple,
+                    first,
+                    other,
+                } => {
+                    let describe = |n: &str| -> Result<String> {
+                        let c = classes.get(n)?;
+                        let kind = if c.flags & INTERFACE != 0 {
+                            "interface"
+                        } else {
+                            "class"
+                        };
+                        let owner = c
+                            .enclosing
+                            .as_ref()
+                            .map(|p| classes.qualified_name(p))
+                            .unwrap_or_else(|| {
+                                n.rsplit_once('/')
+                                    .map_or(String::new(), |(p, _)| p.replace('/', "."))
+                            });
+                        Ok(format!(
+                            "kindname.{kind}, {}, {owner}",
+                            classes.qualified_name(n)
+                        ))
+                    };
+                    if raw {
+                        format!(
+                            "compiler.err.ref.ambiguous: {simple}, {}, {}",
+                            describe(first)?,
+                            describe(other)?
+                        )
+                    } else {
+                        format!("ambiguous imported type {simple}")
+                    }
+                }
+            };
+            report(file, *offset, msg);
+        }
+    }
+    Ok(())
+}
+
+fn has_static(classes: &Classes<'_>, owner: &Class, name: &str, package: &str) -> Result<bool> {
+    if let Some(nested) = classes.member_type(&owner.name, name)?
+        && let Some(class) = classes.find(&nested)?
+        && statically_importable(class.flags, &nested, package)
+    {
+        return Ok(true);
+    }
+    let mut pending = vec![(owner, true, true, true)];
+    let mut seen = HashSet::new();
+    while let Some((c, fields, methods, same_package)) = pending.pop() {
+        if !seen.insert((c.name.as_str(), fields, methods, same_package)) {
+            continue;
+        }
+        let field = fields
+            .then(|| c.fields.iter().find(|f| f.name == name))
+            .flatten();
+        let importable = |flags| {
+            statically_importable(flags, &c.name, package)
+                && (same_package || flags & (PUBLIC | PROTECTED) != 0)
+        };
+        if field.is_some_and(|f| importable(f.flags))
+            || methods
+                && c.methods
+                    .iter()
+                    .any(|m| m.name == name && importable(m.flags))
+        {
+            return Ok(true);
+        }
+        let fields = fields && field.is_none();
+        if fields {
+            for i in &c.interfaces {
+                if let Some(parent) = classes.find(i)? {
+                    pending.push((
+                        parent,
+                        true,
+                        false,
+                        same_package
+                            && c.name.rsplit_once('/').map(|p| p.0)
+                                == i.rsplit_once('/').map(|p| p.0),
+                    ));
+                }
+            }
+        }
+        if (fields || methods)
+            && let Some(p) = &c.parent
+            && p != "java/lang/Object"
+            && let Some(parent) = classes.find(p)?
+        {
+            pending.push((
+                parent,
+                fields,
+                methods,
+                same_package
+                    && c.name.rsplit_once('/').map(|p| p.0) == p.rsplit_once('/').map(|p| p.0),
+            ));
+        }
+    }
+    Ok(false)
+}
