@@ -1825,10 +1825,17 @@ fn argument_target_uncached(
             }
         }
     }
-    // A nested call's variable that nothing constrains yet would be defaulted too
-    // early; the enclosing invocation may still determine it.
+    // A bare result variable can use the parameterized target once its type arguments
+    // are resolved. Other unconstrained nested variables must wait for the enclosing call.
     let determined = solver.determined();
-    if nested.into_iter().any(|i| !determined[i]) {
+    let contextual_result = lifted
+        .as_ref()
+        .and_then(ivar)
+        .filter(|_| matches!(f, Type::Parameterized(..)));
+    if nested
+        .into_iter()
+        .any(|i| !determined[i] && Some(i) != contextual_result)
+    {
         return None;
     }
     let values = solver.solve()?;

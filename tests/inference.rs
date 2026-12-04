@@ -818,3 +818,23 @@ fn deeply_nested_generic_calls_infer_from_the_innermost_argument() {
     );
     assert_eq!(compare_program("inference-deep-nesting", &source), b"3\n");
 }
+
+#[test]
+fn nested_call_preserves_the_inferred_throws_bound() {
+    let source = r#"import java.io.IOException;
+        import java.sql.SQLException;
+        class Main {
+            interface Pair<T, E extends Exception> {}
+            static <T, E extends Exception> T read(Pair<T, E> x) throws IOException, E { return null; }
+            static <T> T any() { return null; }
+            static <T> void use(T value) {}
+            static <T, E extends Exception> Pair<T, E> pair() { return null; }
+            void ok() throws IOException { use(read(any())); String s = read(any()); }
+            void unconstrained() throws IOException { read(pair()); }
+            void missing() { use(read(any())); }
+            void checked(Pair<String, SQLException> p) throws IOException { use(read(p)); }
+        }"#;
+    let diagnostics = compare_diagnostics("inferred-throws-bound", &[("Main.java", source)], &[]);
+    assert!(diagnostics.contains("java.io.IOException"));
+    assert!(diagnostics.contains("java.sql.SQLException"));
+}
