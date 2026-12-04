@@ -556,3 +556,51 @@ public class Main {
         &["demo.C"],
     );
 }
+
+#[test]
+fn conflicting_inherited_members_preserve_the_declaration_and_subclass_scopes() {
+    compare_diagnostics(
+        "inherited-member-clashes",
+        &[(
+            "A.java",
+            r#"class A<X,T> {
+    Object f(X x) { return null; }
+    String f(T x) { return null; }
+}
+class B<T> extends A<T,T> {}
+class Outer<X> {
+    class Parent { void f(X x) {} }
+    class Child<T> extends Parent { void f(String x) {} }
+}
+class Nested extends Outer<String>.Child<Integer> { Nested(Outer<String> o) { o.super(); } }
+abstract class Parent<T> { abstract void f(T v); }
+abstract class Middle<U extends CharSequence> extends Parent<String> { abstract void f(U x); }
+abstract class Child extends Middle<String> {}
+"#,
+        )],
+        &[],
+    );
+}
+
+#[test]
+fn erasure_clashes_recover_overload_choices_and_method_bodies() {
+    compare_diagnostics(
+        "clashing-overload-resolution",
+        &[(
+            "C.java",
+            r#"class C<X,Y,Z> {
+    Object m(X x) { return null; }
+    String m(Y x) { return null; }
+    Integer m(Z x) { return null; }
+}
+class Use {
+    void test(C<String,String,String> all, C<Float,String,String> pair) {
+        String a = all.m("");
+        String b = pair.m("");
+        Integer c = pair.m("");
+    }
+}"#,
+        )],
+        &[],
+    );
+}

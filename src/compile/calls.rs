@@ -959,6 +959,8 @@ impl<'a> Context<'a, '_> {
         for declaring in owners {
             for method in declaring.methods.iter().filter(|m| m.name == name) {
                 if !lookup_method(declaring, method)
+                    || self.classes.duplicate_method(declaring, method)
+                        == Some(crate::classpath::DuplicateMethod::Hidden)
                     || arity.is_some_and(|n| {
                         method.params.len() != n
                             && !(method.flags & VARARGS != 0 && method.params.len() <= n + 1)
@@ -2249,6 +2251,17 @@ impl<'a> Context<'a, '_> {
         mut maximal: Vec<usize>,
         receiver: Option<&Type>,
     ) -> Result<Vec<usize>> {
+        if maximal.len() > 1 && !self.classes.duplicate_methods.is_empty() {
+            let unclashed = |&i: &usize| {
+                let m = applicable[i].0;
+                self.classes.duplicate_method(m.owner, m.method).is_none()
+            };
+            if maximal.iter().any(unclashed) {
+                maximal.retain(unclashed);
+            } else {
+                maximal.drain(..maximal.len() - 1);
+            }
+        }
         let erased = |m: &Candidate<'_>| -> Vec<Type> {
             m.method.params.iter().map(|(_, t)| t.erased()).collect()
         };

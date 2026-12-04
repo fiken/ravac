@@ -1551,17 +1551,23 @@ fn compile_sources(
     let mut header_errors = Vec::new();
     if !missing_types {
         let start = diagnostics.len();
+        let mut duplicates = std::collections::HashMap::new();
         for (owner, &file) in units.iter().zip(&origins) {
             compile::check_duplicate_methods(
                 &classes,
                 owner,
                 draw_diagnostics,
-                |offset, message| {
+                |offset, kind, message| {
+                    duplicates.insert((owner.name.as_str(), offset), kind);
                     if !reported_positions.contains(&(file, offset)) {
                         diagnostics.push(located(file, offset, message));
                     }
                 },
             )?;
+        }
+        classes.duplicate_methods = duplicates;
+        if start == 0 && !diagnostics.is_empty() {
+            recoverable = true;
         }
         diagnostics[start..].sort_by_key(|(file, offset, _)| (*file, *offset));
     }

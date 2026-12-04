@@ -3,6 +3,7 @@ mod overrides;
 pub(super) use overrides::incompatible_throws;
 mod returns;
 use super::*;
+use crate::classpath::DuplicateMethod;
 use crate::diagnostics::print_types;
 use crate::signature::{formals, ty};
 use overrides::declared_problem;
@@ -415,7 +416,7 @@ pub(crate) fn check_duplicate_methods(
     classes: &Classes<'_>,
     owner: &Class,
     raw: bool,
-    mut report: impl FnMut(usize, String),
+    mut report: impl FnMut(usize, DuplicateMethod, String),
 ) -> Result<()> {
     let mut erased = HashMap::new();
     let mut intersections: HashMap<_, Vec<(usize, Member<'_>)>> = HashMap::new();
@@ -475,17 +476,21 @@ pub(crate) fn check_duplicate_methods(
             }
         }
         if let Some(i) = prior {
-            let message = if raw {
-                duplicate(
-                    classes,
-                    receiver()?,
-                    &Member::new(owner, &owner.methods[i]),
-                    &member,
-                )?
-            } else {
-                format!("duplicate method '{}'", method.name)
-            };
-            report(span.name, message);
+            let (kind, message) = duplicate(
+                classes,
+                receiver()?,
+                &Member::new(owner, &owner.methods[i]),
+                &member,
+            )?;
+            report(
+                span.name,
+                kind,
+                if raw {
+                    message
+                } else {
+                    format!("duplicate method '{}'", method.name)
+                },
+            );
         } else {
             erased.insert(erased_key, index);
         }
@@ -498,7 +503,7 @@ fn duplicate(
     receiver: &Type,
     prior: &Member<'_>,
     m: &Member<'_>,
-) -> Result<String> {
+) -> Result<(DuplicateMethod, String)> {
     let a = m.signature(classes, receiver);
     let b = prior.signature(classes, receiver);
     let (Some(a), Some(b)) = (a, b) else {
@@ -506,13 +511,19 @@ fn duplicate(
     };
     let class = m.owner;
     let name = classes.qualified_name(&class.name);
-    let message = if (m.method.flags ^ prior.method.flags) & VARARGS != 0 {
+    let varargs = (m.method.flags ^ prior.method.flags) & VARARGS != 0;
+    let kind = if !varargs && a.same(b) {
+        DuplicateMethod::Hidden
+    } else {
+        DuplicateMethod::Clash
+    };
+    let message = if varargs {
         format!(
             "compiler.err.array.and.varargs: {}, {}, {name}",
             a.display(m, classes),
             b.display(prior, classes)
         )
-    } else if a.same(b) {
+    } else if kind == DuplicateMethod::Hidden {
         let kind = if m.method.name == "<init>" {
             "constructor"
         } else {
@@ -538,7 +549,7 @@ fn duplicate(
             b.display(prior, classes)
         )
     };
-    Ok(message)
+    Ok((kind, message))
 }
 
 fn declared_clash(
@@ -753,14 +764,18 @@ pub(super) fn check(
         .cloned()
         .collect();
     let multiple_parents = branches.len() > 1;
+    let generic_class = |c: &Class| {
+        c.signature.as_deref().is_some_and(|s| s.starts_with('<'))
+            || c.outer_instance().is_some()
+                && matches!(generics::instance_type(classes, c), Ok(Type::Member(..)))
+    };
+    let generic_supers = &inherited[..inherited
+        .iter()
+        .take_while(|c| c.flags & INTERFACE == 0 && generic_class(c))
+        .count()];
     let compare_inherited = multiple_parents
         || class.flags & INTERFACE == 0 && !class.interfaces.is_empty()
-        || inherited.iter().any(|owner| {
-            owner
-                .signature
-                .as_deref()
-                .is_some_and(|s| s.starts_with('<'))
-        });
+        || inherited.iter().any(|owner| generic_class(owner));
     let mut package_visible = true;
     let package = class.name.rsplit_once('/').map(|p| p.0);
     for owner in
@@ -772,6 +787,7 @@ pub(super) fn check(
         }
         for method in &owner.methods {
             if method.flags & (0x0040 | 0x1000) != 0
+                || classes.duplicate_method(owner, method) == Some(DuplicateMethod::Hidden)
                 || if declared {
                     method.source_span.is_none()
                 } else {
@@ -884,9 +900,12 @@ pub(super) fn check(
         if !name_clash
             && let Some(sites) = &class.hierarchy_sites
             && compare_inherited
-            && let Some(message) = inheritance
-                .concrete_conflict(group, n)
-                .or_else(|| inheritance.returns(group, n))
+        {
+            if let Some(message) = inheritance.concrete_conflict(group, n, generic_supers) {
+                errors.push((sites.declaration, message));
+                recoverable_errors += 1;
+            } else if let Some(message) = inheritance
+                .returns(group, n)
                 .or_else(|| {
                     let clash = multiple_parents
                         .then(|| inherited_clash(&inheritance, group, n))
@@ -895,8 +914,9 @@ pub(super) fn check(
                     clash
                 })
                 .or_else(|| inheritance.defaults(group))
-        {
-            errors.push((sites.declaration, message));
+            {
+                errors.push((sites.declaration, message));
+            }
         }
     }
     errors.sort_by_key(|(site, _)| *site);
