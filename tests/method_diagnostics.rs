@@ -314,3 +314,36 @@ class Use {
     );
     assert!(diagnostics.is_empty());
 }
+
+#[test]
+fn rich_diagnostics_scope_type_variables_and_captures_per_error() {
+    let source = r#"import java.util.List;
+class Scope<T extends String> {
+    void classBound(T t) {}
+    <T extends Number> void inside(T t) { classBound(t); }
+    <U> void same(List<U> a, List<U> b) {}
+    void captures(List<? super Number> values) { same(values, values); }
+    <U> U choose(U a, U b) { return a; }
+    static class A {} static class B {}
+    void bounds() { A a = choose(new A(), new B()); }
+}
+class Owner<X> {
+    static class Box<X> { void put(X x, int i) {} }
+    <X> void bad(Box<X> b, X x) { b.put(x, x); }
+    <M extends X> Owner(M m) {}
+    void constructor(String s) { new Owner<X>(s); }
+}
+"#;
+    for options in [
+        "where",
+        "disambiguateTvars",
+        "where,disambiguateTvars,simpleNames",
+        "where,-where,disambiguateTvars,-disambiguateTvars",
+    ] {
+        compare_diagnostics(
+            "rich-invocation-diagnostics",
+            &[("Scope.java", source)],
+            &[&format!("--diags=formatterOptions={options}")],
+        );
+    }
+}

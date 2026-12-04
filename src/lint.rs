@@ -14,7 +14,7 @@ use std::path::PathBuf;
 
 #[derive(Default)]
 pub(crate) struct Lint {
-    pub simple_names: bool,
+    pub formatter: Option<crate::diagnostics::names::FormatterOptions>,
     pub layout: Option<crate::diagnostics::layout::Layout>,
     pub warning_limit: crate::diagnostics::DiagnosticLimit,
     pub error_limit: crate::diagnostics::DiagnosticLimit,

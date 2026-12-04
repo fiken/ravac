@@ -1161,6 +1161,7 @@ pub(super) fn applicability_error(
     receiver: Option<&Type>,
     method: &Method,
     actual: &[Type],
+    variables: &str,
 ) -> Option<String> {
     let mut solver = Solver::new(classes);
     let MethodType { mut params, .. } = solver.method_type(owner, receiver, method)?;
@@ -1196,7 +1197,14 @@ pub(super) fn applicability_error(
         // argument that does not fit by itself at once.
         if solver.compatible(a, p).is_err() {
             if solver.failure.is_none() {
-                return None;
+                let actual = solver.show(match a {
+                    Type::Capture(c) => &c.upper,
+                    t => t,
+                });
+                let formal = solver.show(p);
+                return Some(format!(
+                    "(compiler.misc.infer.no.conforming.assignment.exists: {variables}, (compiler.misc.inconvertible.types: {actual}, {formal}))"
+                ));
             }
             failed = true;
         }

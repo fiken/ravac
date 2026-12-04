@@ -1144,7 +1144,7 @@ struct Context<'a, 'p> {
     /// `(` i kallet som løses, der javac melder feil som først oppdages ved sjekken etter valget.
     call_parens: Vec<Option<usize>>,
     /// Inference errors by invocation `(`, reported if the result does not fit the target.
-    target_errors: HashMap<usize, String>,
+    target_errors: HashMap<usize, (String, String)>,
     missing_return_fields: Vec<(String, Option<usize>)>,
     next_loop: usize,
     final_write_sites: Vec<FinalWriteSite>,
@@ -1546,7 +1546,7 @@ impl<'a, 'p> Context<'a, 'p> {
                                 self.with_argument_positions((positions.clone(), None), |this| {
                                     this.branch_parameters(
                                         owner,
-                                        Some(&receiver),
+                                        calls::ReceiverType::Lexical(Some(&receiver)),
                                         &mut candidates,
                                         args,
                                         constructor_site,
@@ -1572,7 +1572,7 @@ impl<'a, 'p> Context<'a, 'p> {
                             self.with_argument_positions((positions, None), |this| {
                                 this.select(
                                     owner,
-                                    Some(&receiver),
+                                    calls::ReceiverType::Lexical(Some(&receiver)),
                                     &mut candidates,
                                     args,
                                     CallContext::Infer,
@@ -2920,7 +2920,7 @@ impl<'a, 'p> Context<'a, 'p> {
     fn branch_parameters(
         &mut self,
         owner: &'a Class,
-        receiver_type: Option<&Type>,
+        receiver_type: calls::ReceiverType,
         candidates: &mut [calls::Candidate<'a>],
         args: &[Expr],
         offset: Option<usize>,
@@ -2956,7 +2956,7 @@ impl<'a, 'p> Context<'a, 'p> {
     fn branch_parameter_types(
         &mut self,
         owner: &'a Class,
-        receiver_type: Option<&Type>,
+        receiver_type: calls::ReceiverType,
         candidates: &mut [calls::Candidate<'a>],
         args: &[Expr],
         offset: Option<usize>,
@@ -3416,11 +3416,17 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         let first_argument_error = self.diagnostic_count();
         let scope = self.locals.len();
+        let selection_receiver = match receiver {
+            None | Some(Expr::This(_) | Expr::Super(_) | Expr::EnclosingThis(..)) => {
+                calls::ReceiverType::Lexical(receiver_type.as_ref())
+            }
+            _ => calls::ReceiverType::Explicit(receiver_type.as_ref()),
+        };
         let mut saved = SavedCallArguments::default();
         let args = if args.iter().any(Expr::branches) {
             let Some(parameter_types) = self.branch_parameters(
                 owner,
-                receiver_type.as_ref(),
+                selection_receiver,
                 &mut candidates,
                 args,
                 site.map(|s| s.selector),
@@ -3455,7 +3461,7 @@ impl<'a, 'p> Context<'a, 'p> {
         };
         let Some(call) = self.select(
             owner,
-            receiver_type.as_ref(),
+            selection_receiver,
             &mut candidates,
             args,
             context,
@@ -3761,7 +3767,7 @@ impl<'a, 'p> Context<'a, 'p> {
         let args = if args.iter().any(Expr::branches) {
             let Some(params) = self.branch_parameters(
                 owner,
-                receiver,
+                calls::ReceiverType::Explicit(receiver),
                 candidates,
                 args,
                 Some(allocation_args.offset),
@@ -3809,7 +3815,7 @@ impl<'a, 'p> Context<'a, 'p> {
         let Some(call) = self.attribution_at(Some(allocation_args.offset), |ctx| {
             ctx.select(
                 owner,
-                receiver,
+                calls::ReceiverType::Explicit(receiver),
                 candidates,
                 args,
                 CallContext::Infer,
