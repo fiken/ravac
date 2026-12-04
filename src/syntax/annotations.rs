@@ -1,6 +1,63 @@
 use super::*;
 use crate::annotation::{DefaultSite, ValueSite};
 
+pub(super) fn after_annotation(words: &[(usize, &str)], mut pos: usize) -> Option<usize> {
+    pos += 1;
+    if !identifier(words[pos].1) {
+        return None;
+    }
+    pos += 1;
+    while words[pos].1 == "." && identifier(words[pos + 1].1) {
+        pos += 2;
+    }
+    if words[pos].1 == "(" {
+        let mut depth = 0usize;
+        loop {
+            match words.get(pos)?.1 {
+                "(" => depth += 1,
+                ")" => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return Some(pos + 1);
+                    }
+                }
+                _ => {}
+            }
+            pos += 1;
+        }
+    }
+    Some(pos)
+}
+
+#[derive(Default)]
+pub(super) struct ModifierAnnotations {
+    pub(super) parsed: Vec<Annotation>,
+    pub(super) deferred: Vec<usize>,
+}
+
+pub(super) fn after_modifiers(words: &[(usize, &str)], mut pos: usize) -> usize {
+    loop {
+        match words[pos].1 {
+            "abstract" | "public" | "protected" | "private" | "final" | "strictfp" | "static"
+            | "native" | "synchronized" | "volatile" | "transient" | "sealed" | "default" => {
+                pos += 1
+            }
+            "non"
+                if words
+                    .get(pos + 1..pos + 3)
+                    .is_some_and(|s| s[0].1 == "-" && s[1].1 == "sealed") =>
+            {
+                pos += 3
+            }
+            "@" => match after_annotation(words, pos) {
+                Some(next) => pos = next,
+                None => return pos,
+            },
+            _ => return pos,
+        }
+    }
+}
+
 impl Parser<'_> {
     pub(super) fn variable_annotations(
         &mut self,
@@ -173,8 +230,11 @@ impl Parser<'_> {
         if self.peek() == "new" {
             return self.annotation_creation(offset);
         }
-        let expr = std::rc::Rc::new(self.expr_at(0, offset)?);
-        let site = ValueSite::Expression(*offset, expr.clone());
+        let outer = self.annotation_literal_errors.replace(vec![]);
+        let expr = self.expr_at(0, offset);
+        let errors = std::mem::replace(&mut self.annotation_literal_errors, outer).unwrap();
+        let expr = std::rc::Rc::new(expr?);
+        let site = ValueSite::Expression(*offset, expr.clone(), errors.into_boxed_slice());
         if let Expr::ClassLiteral(ty) = expr.as_ref() {
             return Ok((Value::Class(ty.descriptor()), site));
         }
@@ -272,6 +332,48 @@ impl Parser<'_> {
                 _ => self.pos += 1,
             }
         }
+    }
+    pub(super) fn declaration_annotations(
+        &mut self,
+        annotations: &mut ModifierAnnotations,
+    ) -> Result<()> {
+        if self.peek() != "@" || self.annotation_declaration() {
+            return Ok(());
+        }
+        let decl = after_modifiers(self.words, self.pos);
+        let generic = self.words[decl].1 == "<"
+            || matches!(self.words[decl].1, "class" | "interface" | "record")
+                && self.words.get(decl + 2).is_some_and(|w| w.1 == "<");
+        if generic {
+            while self.peek() == "@"
+                && let Some(next) = after_annotation(self.words, self.pos)
+            {
+                annotations.deferred.push(self.pos);
+                self.pos = next;
+            }
+        }
+        self.extend_annotations(&mut annotations.parsed)
+    }
+
+    pub(super) fn resolve_modifier_annotations(
+        &mut self,
+        sites: &[usize],
+        values: &mut Vec<Annotation>,
+    ) -> Result<()> {
+        if sites.is_empty() {
+            return Ok(());
+        }
+        let resume = self.pos;
+        let mut annotations = Vec::with_capacity(sites.len() + values.len());
+        for &start in sites {
+            self.pos = start + 1;
+            let annotation = self.annotation(&annotations, None, false);
+            self.pos = resume;
+            annotations.push(annotation?);
+        }
+        annotations.append(values);
+        *values = annotations;
+        Ok(())
     }
     pub(super) fn annotations(&mut self) -> Result<Vec<Annotation>> {
         let mut annotations = vec![];

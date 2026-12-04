@@ -123,7 +123,7 @@ impl Parser<'_> {
         loop {
             match self.words[pos].1 {
                 "@" if self.words[pos + 1].1 != "interface" => {
-                    let Some(end) = self.skip_annotation(pos) else {
+                    let Some(end) = super::annotations::after_annotation(self.words, pos) else {
                         return false;
                     };
                     pos = end;
@@ -136,37 +136,9 @@ impl Parser<'_> {
             .is_some_and(|end| self.binding_start(end))
     }
 
-    fn skip_annotation(&self, mut pos: usize) -> Option<usize> {
-        pos += 1;
-        if !identifier(self.words[pos].1) {
-            return None;
-        }
-        pos += 1;
-        while self.words[pos].1 == "." && identifier(self.words[pos + 1].1) {
-            pos += 2;
-        }
-        if self.words[pos].1 == "(" {
-            let mut depth = 0usize;
-            loop {
-                match self.words.get(pos)?.1 {
-                    "(" => depth += 1,
-                    ")" => {
-                        depth -= 1;
-                        if depth == 0 {
-                            return Some(pos + 1);
-                        }
-                    }
-                    _ => {}
-                }
-                pos += 1;
-            }
-        }
-        Some(pos)
-    }
-
     fn skip_type_annotations(&self, mut pos: usize) -> Option<usize> {
         while self.words[pos].1 == "@" {
-            pos = self.skip_annotation(pos)?;
+            pos = super::annotations::after_annotation(self.words, pos)?;
         }
         Some(pos)
     }
