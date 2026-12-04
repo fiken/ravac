@@ -998,6 +998,35 @@ pub(super) fn receiver_throws(
     throws_types(sig, &receiver_bindings(classes, owner, receiver)?)
 }
 
+pub(super) fn declared_throws(
+    classes: &Classes<'_>,
+    owner: &Class,
+    receiver: Option<&Type>,
+    method: &Method,
+) -> Vec<Type> {
+    let from_signature = || {
+        let sig = method.binary_signature.as_deref()?;
+        if !sig.contains('^') {
+            return None;
+        }
+        let mut vars = receiver_bindings(classes, owner, receiver)?;
+        if sig.starts_with('<') {
+            let parameters =
+                crate::signature::scoped_parameters(sig, &|name| vars.get(name).cloned())?;
+            vars.extend(parameters);
+        }
+        throws_types(sig, &vars)
+    };
+    from_signature().unwrap_or_else(|| {
+        method
+            .exceptions
+            .iter()
+            .cloned()
+            .map(Type::Object)
+            .collect()
+    })
+}
+
 pub(super) fn exception_names(types: &[Type]) -> Option<Vec<String>> {
     types
         .iter()
@@ -1822,7 +1851,7 @@ pub(super) fn from_target(
     Some(InferredCall {
         params,
         result: ty(&mut &*result, &vars)?,
-        exceptions: throws_types(result, &vars).and_then(|ts| exception_names(&ts)),
+        exceptions: throws_types(result, &vars),
         target_error: None,
     })
 }
@@ -1911,7 +1940,7 @@ pub(super) fn explicit_arguments(
         let mut exceptions = vec![];
         while !result.is_empty() {
             result = result.strip_prefix('^')?;
-            exceptions.push(ty(&mut result, &vars)?.class_name()?.into_owned());
+            exceptions.push(ty(&mut result, &vars)?);
         }
         method.inferred_exceptions = Some(exceptions);
     }
@@ -2290,7 +2319,7 @@ fn common_type(
 pub(super) struct InferredCall {
     pub params: Vec<Type>,
     pub result: Type,
-    pub exceptions: Option<Vec<String>>,
+    pub exceptions: Option<Vec<Type>>,
     /// Why the return type is incompatible with the target type, when inference gave up on
     /// it (javac reports it at the invocation).
     pub target_error: Option<String>,
@@ -2429,7 +2458,7 @@ pub(super) fn from_arguments(
     Some(InferredCall {
         params,
         result: ty(&mut &*result, &vars)?,
-        exceptions: throws_types(result, &vars).and_then(|ts| exception_names(&ts)),
+        exceptions: throws_types(result, &vars),
         target_error: None,
     })
 }
@@ -2438,7 +2467,7 @@ pub(super) struct CallbackCall {
     pub variable: Type,
     pub parameter: Type,
     pub result: Type,
-    pub exceptions: Vec<String>,
+    pub exceptions: Vec<Type>,
 }
 
 // Specialize one method variable from a functional argument's return type.
@@ -2492,13 +2521,11 @@ pub(super) fn callback_call(
     };
     let mut exceptions = vec![];
     if sig.is_empty() {
-        exceptions.clone_from(&method.exceptions);
+        exceptions.extend(method.exceptions.iter().cloned().map(Type::Object));
     } else {
         while let Some(tail) = sig.strip_prefix('^') {
             sig = tail;
-            let Some(name) =
-                ty(&mut sig, &vars).and_then(|t| t.class_name().map(|n| n.into_owned()))
-            else {
+            let Some(name) = ty(&mut sig, &vars) else {
                 return Ok(None);
             };
             exceptions.push(name);

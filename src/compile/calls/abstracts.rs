@@ -100,12 +100,6 @@ impl<'a> Candidate<'a> {
                 .all(|((_, a), (_, b))| a == b || a.erased() == b.erased())
     }
 
-    fn throws(&self) -> &[String] {
-        self.inferred_exceptions
-            .as_deref()
-            .unwrap_or(&self.exceptions)
-    }
-
     fn abstract_signature<'m>(
         group: impl Iterator<Item = &'m Self> + Clone,
         classes: &Classes<'a>,
@@ -128,12 +122,13 @@ impl<'a> Candidate<'a> {
                 }
                 let mut selected = candidate.clone();
                 for other in group {
-                    if selected.throws() != other.throws() {
-                        selected.inferred_exceptions = Some(intersect_throws(
-                            selected.throws(),
-                            other.throws(),
-                            |a, b| classes.is_subtype(a, b),
-                        )?);
+                    let current = selected.throws();
+                    let inherited = other.throws();
+                    if current != inherited {
+                        selected.inferred_exceptions =
+                            Some(intersect_throws(&current, &inherited, |a, b| {
+                                assignable(classes, a, b)
+                            })?);
                     }
                 }
                 return Ok(Some(selected));

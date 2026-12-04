@@ -1,7 +1,7 @@
 use super::*;
 
-#[derive(PartialEq)]
-pub(super) struct Thrown {
+#[derive(Clone, PartialEq)]
+pub(crate) struct Thrown {
     pub(super) ty: Type,
     offset: Option<usize>,
     resource: Option<String>,
@@ -64,7 +64,7 @@ impl Context<'_, '_> {
             return Ok(());
         }
         let name = event.ty.class_name().ok_or("invalid exception type")?;
-        match self.anonymous_initializer_escape(&name, event.offset)? {
+        match self.anonymous_initializer_escape(&name, &event)? {
             Some(true) => return Ok(()),
             Some(false) => {}
             None => {
@@ -90,27 +90,29 @@ impl Context<'_, '_> {
             }
             None => format!("compiler.err.unreported.exception.need.to.catch.or.throw: {display}"),
         };
-        self.flow_issue(event.offset, BodyError::FlowException(message), || {
+        let kind = BodyError::FlowException(message);
+        if self.diagnostics.is_some()
+            && !self.probing_types
+            && let Some(offset) = event.offset
+            && let Some(uncaught) = &mut self.uncaught
+        {
+            uncaught.push(BodyDiagnostic { offset, kind });
+            return Ok(());
+        }
+        self.flow_issue(event.offset, kind, || {
             format!("unhandled checked exception {name}")
         })
     }
-    /// En anonym klasses instansinitialisatorer kaster til skaperen (javacs `Flow`): et sjekket
-    /// unntak legges i konstruktørens `throws` når skaperen håndterer det. `None` utenfor dem.
-    fn anonymous_initializer_escape(
-        &self,
-        name: &str,
-        offset: Option<usize>,
-    ) -> Result<Option<bool>> {
-        if self.method.name != "<init>" {
+    fn anonymous_initializer_escape(&self, name: &str, event: &Thrown) -> Result<Option<bool>> {
+        if !matches!(self.method.name.as_str(), "<init>" | "<clinit>") {
             return Ok(None);
         }
         let Some(anon) = &self.class.anonymous else {
             return Ok(None);
         };
-        if anon.enclosing_handlers.get().is_none() {
+        let Some(handlers) = anon.enclosing_handlers.get() else {
             return Ok(None);
-        }
-        let handlers = anon.handlers();
+        };
         if self
             .classes
             .is_subtype(name, "java/lang/RuntimeException")?
@@ -118,15 +120,13 @@ impl Context<'_, '_> {
         {
             return Ok(Some(true));
         }
-        let mut handled = handlers.is_none();
-        for allowed in handlers.iter().flatten() {
-            handled |= self.classes.is_subtype(name, allowed)?;
+        let mut handled = false;
+        for allowed in handlers {
+            handled |= assignable(self.classes, &event.ty, allowed)?;
         }
-        if handled {
-            let mut thrown = anon.initializer_thrown.borrow_mut();
-            if !thrown.iter().any(|(t, o)| t == name && *o == offset) {
-                thrown.push((name.to_owned(), offset));
-            }
+        let mut thrown = anon.initializer_thrown.borrow_mut();
+        if !thrown.contains(event) {
+            thrown.push(event.clone());
         }
         Ok(Some(handled))
     }

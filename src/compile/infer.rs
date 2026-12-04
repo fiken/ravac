@@ -1085,13 +1085,12 @@ fn invocation(
         return Some(generics::InferredCall {
             params: inferred,
             result: Solver::apply(&result_type, &values).erased(),
-            exceptions: generics::exception_names(
-                &thrown
+            exceptions: (!thrown.is_empty()).then(|| {
+                thrown
                     .iter()
                     .map(|t| Solver::apply(t, &values).erased())
-                    .collect::<Vec<_>>(),
-            )
-            .filter(|_| !thrown.is_empty()),
+                    .collect()
+            }),
             target_error: None,
         });
     }
@@ -1104,7 +1103,7 @@ fn invocation(
     Some(generics::InferredCall {
         params: inferred,
         result: Solver::apply(&result_type, &values),
-        exceptions: generics::exception_names(&thrown).filter(|_| !thrown.is_empty()),
+        exceptions: (!thrown.is_empty()).then_some(thrown),
         target_error,
     })
 }

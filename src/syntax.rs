@@ -422,12 +422,8 @@ pub struct Anonymous {
     /// Finale felt i klassen som oppretter den anonyme klassen, som ennå ikke er tilordnet der;
     /// javac melder lesing av dem i den anonyme klassens initialiserere.
     pub unassigned_fields: std::cell::OnceCell<(String, std::cell::RefCell<HashSet<String>>)>,
-    /// Unntakene skaperen håndterer der klassen opprettes; `None` når skaperen samler opp
-    /// kastede unntak (lambdakropper). Instansinitialisatorene kan kaste disse videre.
-    pub enclosing_handlers: std::cell::OnceCell<Option<Vec<String>>>,
-    /// Sjekkede unntak instansinitialisatorene kaster videre til skaperen, med posisjonen der
-    /// de kastes.
-    pub initializer_thrown: std::cell::RefCell<Vec<(String, Option<usize>)>>,
+    pub enclosing_handlers: std::cell::OnceCell<Vec<Type>>,
+    pub(crate) initializer_thrown: std::cell::RefCell<Vec<crate::compile::Thrown>>,
     /// Konstruktørens `throws`, som javacs `Flow` setter: initialisatorenes unntak, så
     /// superkonstruktørens, hvert lagt foran listen.
     pub exceptions: std::cell::OnceCell<Vec<String>>,
@@ -445,10 +441,8 @@ pub struct SuperConstructor {
     pub varargs: bool,
     pub outer: Option<String>,
     pub captures: Vec<String>,
-    pub exceptions: Vec<String>,
-    /// `throws` sett fra den anonyme klassens supertype; `true` for metodens egne typevariabler,
-    /// som javac sammenligner som typevariabler og visker til grensen.
-    pub thrown: Vec<(String, bool)>,
+    pub exceptions: Vec<Type>,
+    pub thrown: Vec<Type>,
 }
 
 pub struct Capture {

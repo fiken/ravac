@@ -640,8 +640,9 @@ impl<'a> Context<'a, '_> {
         } else {
             component
         };
-        if let Some(types) = self.functional_throws(throws_target, sam)
-            && let Some(names) = generics::exception_names(&types)
+        let lambda_throws = self.functional_throws(throws_target, sam);
+        if let Some(types) = &lambda_throws
+            && let Some(names) = generics::exception_names(types)
         {
             method.exceptions = names;
         }
@@ -660,7 +661,10 @@ impl<'a> Context<'a, '_> {
             .filter(|name| self.erroneous_local(name))
             .cloned()
             .collect();
+        let mut uncaught = vec![];
         let mut inner = Context::new(self.class, self.classes, &method, self.pool);
+        inner.uncaught = Some(&mut uncaught);
+        inner.lambda_throws = lambda_throws.as_deref();
         if self.classes.lint_try {
             for (name, _) in &method.params[..capture_count] {
                 if let Some(used) = self.resource_uses.get(name) {
@@ -762,6 +766,9 @@ impl<'a> Context<'a, '_> {
                     inner.emit_return()?;
                 }
             }
+        }
+        if let (Some(errors), Some(uncaught)) = (&mut inner.diagnostics, inner.uncaught.take()) {
+            errors.append(uncaught);
         }
         let code = inner.code;
         let writes = inner.reassigned;
@@ -1661,11 +1668,8 @@ impl<'a> Context<'a, '_> {
                         super_target,
                     )
                     .ok()?;
-                m.inferred_exceptions
-                    .as_ref()
-                    .unwrap_or(&m.exceptions)
-                    .iter()
-                    .cloned()
+                generics::exception_names(&m.throws())?
+                    .into_iter()
                     .collect()
             }
             _ => return None,
@@ -2588,11 +2592,9 @@ impl<'a> Context<'a, '_> {
         let allowed_names = self
             .functional_throws(target, sam)
             .and_then(|ts| generics::exception_names(&ts));
-        let exceptions = method
-            .inferred_exceptions
-            .as_ref()
-            .unwrap_or(&method.exceptions);
-        for exception in exceptions {
+        let exceptions =
+            generics::exception_names(&method.throws()).ok_or("invalid exception type")?;
+        for exception in &exceptions {
             let mut allowed = false;
             for bound in allowed_names
                 .as_ref()

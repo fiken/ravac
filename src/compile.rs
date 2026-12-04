@@ -10,7 +10,7 @@ mod conversions;
 pub(crate) use conversions::{unboxed, wrapper};
 mod enums;
 mod exceptions;
-use exceptions::Thrown;
+pub(crate) use exceptions::Thrown;
 mod generics;
 mod infer;
 mod inferred_locals;
@@ -628,6 +628,7 @@ pub fn compile(
         }
     }
     let mut anonymous_init = None;
+    let mut anonymous_method_uncaught = vec![];
     let class_start = diagnostics.as_ref().map_or(0, |errors| errors.len());
     for method in &class.methods {
         if class.anonymous.is_some() && method.name == "<init>" {
@@ -720,13 +721,20 @@ pub fn compile(
                 declaration_error(&mut diagnostics, span.body, &error)?;
             }
         }
+        let mut uncaught = vec![];
         let mut context = Context::new(class, classes, method, &mut pool);
+        context.uncaught = Some(&mut uncaught);
         context.diagnostics = diagnostics.as_deref_mut();
         methods.push(
             context
                 .compile_method(&mut delegates)
                 .map_err(|err| format!("{}: {err}", method.name))?,
         );
+        if class.anonymous.is_some() && method.source_span.is_some() {
+            anonymous_method_uncaught.append(&mut uncaught);
+        } else if let Some(errors) = diagnostics.as_deref_mut() {
+            errors.append(&mut uncaught);
+        }
     }
     if let Some(errors) = diagnostics.as_deref_mut() {
         sort_by_member(class, &mut errors[class_start..]);
@@ -749,6 +757,9 @@ pub fn compile(
         let mut context = Context::new(class, classes, ctor, &mut pool);
         context.diagnostics = diagnostics.as_deref_mut();
         methods[index] = context.compile_method(&mut delegates)?;
+        if let Some(errors) = diagnostics.as_deref_mut() {
+            errors.append(&mut anonymous_method_uncaught);
+        }
     }
     if let Some(annotation) = class
         .annotations
@@ -1076,7 +1087,9 @@ struct Context<'a, 'p> {
     breaks: Vec<JumpTarget>,
     labels: Vec<Label>,
     catches: Vec<String>,
+    lambda_throws: Option<&'p [Type]>,
     thrown: Option<Vec<Thrown>>,
+    uncaught: Option<&'p mut Vec<BodyDiagnostic>>,
     inferred_returns: Option<(probes::ReturnMode, Vec<Type>)>,
     rethrow_types: HashMap<String, Vec<Type>>,
     protected_writes: Vec<FinalAssignments>,
@@ -1153,7 +1166,9 @@ impl<'a, 'p> Context<'a, 'p> {
             breaks: vec![],
             labels: vec![],
             catches: vec![],
+            lambda_throws: None,
             thrown: None,
+            uncaught: None,
             inferred_returns: None,
             rethrow_types: HashMap::new(),
             protected_writes: vec![],

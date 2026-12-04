@@ -71,7 +71,7 @@ pub(super) struct Candidate<'a> {
     abstract_arity: AbstractArity,
     imported: bool,
     pub(super) fixed_parameters: bool,
-    pub(super) inferred_exceptions: Option<Vec<String>>,
+    pub(super) inferred_exceptions: Option<Vec<Type>>,
     pub(super) access_from: &'a Class,
     pub(super) owner: &'a Class,
     pub(super) qualifier: &'a Class,
@@ -87,7 +87,7 @@ pub(super) struct SelectedCall<'m, 'a> {
     pub(super) method: &'m Candidate<'a>,
     /// Return type and thrown types after an unchecked argument conversion: javac erases the
     /// types instantiated without the target type.
-    pub(super) unchecked: Option<(Type, Option<Vec<String>>)>,
+    pub(super) unchecked: Option<(Type, Option<Vec<Type>>)>,
     actual: Vec<Type>,
     code: Vec<Code>,
     pub(super) errors: ArgumentErrors,
@@ -348,16 +348,12 @@ impl SelectedCall<'_, '_> {
         {
             self.warn_inexact(ctx.classes, last)?;
         }
-        let exceptions = if let Some((_, thrown)) = &self.unchecked {
-            thrown.as_ref().unwrap_or(&self.method.exceptions)
-        } else {
-            self.method
-                .inferred_exceptions
-                .as_ref()
-                .unwrap_or(&self.method.exceptions)
+        let inferred = match &self.unchecked {
+            Some((_, thrown)) => thrown.as_deref(),
+            None => self.method.inferred_exceptions.as_deref(),
         };
-        for name in exceptions {
-            ctx.escape(Thrown::new(Type::Object(name.clone()), offset))?;
+        for ty in self.method.exception_types(inferred).into_owned() {
+            ctx.escape(Thrown::new(ty, offset))?;
         }
         ctx.emit_arguments(self.method, &self.actual, self.code, self.expand)?;
         Ok(self.actual)
@@ -386,6 +382,19 @@ pub(super) fn intersect_throws<T: Eq + Clone>(
 }
 
 impl<'a> Candidate<'a> {
+    fn exception_types<'e>(&self, inferred: Option<&'e [Type]>) -> std::borrow::Cow<'e, [Type]> {
+        match inferred {
+            Some(types) => std::borrow::Cow::Borrowed(types),
+            None => {
+                std::borrow::Cow::Owned(self.exceptions.iter().cloned().map(Type::Object).collect())
+            }
+        }
+    }
+
+    pub(super) fn throws(&self) -> std::borrow::Cow<'_, [Type]> {
+        self.exception_types(self.inferred_exceptions.as_deref())
+    }
+
     pub(super) fn report_raw_call(&self, classes: &Classes<'_>, offset: usize) {
         use crate::lint::{Warning, WarningKind};
         if self.raw_receiver
@@ -825,8 +834,7 @@ impl<'a> Context<'a, '_> {
                             declaring,
                             receiver,
                             method,
-                        )
-                        .and_then(|ts| generics::exception_names(&ts)),
+                        ),
                         fixed_parameters: false,
                         access_from: scope,
                         owner: declaring,
