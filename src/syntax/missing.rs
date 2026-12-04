@@ -84,7 +84,9 @@ pub(crate) fn package_message(
         (true, true) => format!(
             "compiler.err.cant.resolve.location: kindname.class, {absent}, , , (compiler.misc.location: kindname.package, {name}, null)"
         ),
-        (true, false) => format!("cannot find symbol: class {absent} in package {name}"),
+        (true, false) => {
+            crate::diagnostics::missing_symbol("class", absent, Some(("package", &name)))
+        }
         (false, true) => format!("compiler.err.doesnt.exist: {name}"),
         (false, false) => format!("package {name} does not exist"),
     })
@@ -298,9 +300,11 @@ impl EnterIssue {
             }
             Location::Record(name) => {
                 let owner = if let Some(class) = classes.find(name)? {
-                    TypePrinter::new(classes).print(&class.declaration_type())
+                    TypePrinter::new(classes)
+                        .qualified(raw)
+                        .print(&class.declaration_type())
                 } else {
-                    classes.qualified_name(name)
+                    classes.display_name(name, raw)
                 };
                 ("class", Some(owner))
             }
@@ -329,8 +333,8 @@ impl EnterIssue {
                         Some(local.name.clone())
                     } else {
                         Some(ty.map_or_else(
-                            || classes.qualified_name(&binary),
-                            |t| TypePrinter::new(classes).print(t),
+                            || classes.display_name(&binary, raw),
+                            |t| TypePrinter::new(classes).qualified(raw).print(t),
                         ))
                     };
                 (kind, owner)
@@ -341,8 +345,10 @@ impl EnterIssue {
                 "compiler.err.cant.resolve.location: kindname.class, {absent}, , , (compiler.misc.location: kindname.{kind}, {owner}, null)"
             ),
             (true, None) => format!("compiler.err.cant.resolve: kindname.class, {absent}, , "),
-            (false, Some(owner)) => format!("cannot find symbol: class {absent} in {kind} {owner}"),
-            (false, None) => format!("cannot find symbol: class {absent}"),
+            (false, Some(owner)) => {
+                crate::diagnostics::missing_symbol("class", absent, Some((kind, &owner)))
+            }
+            (false, None) => crate::diagnostics::missing_symbol("class", absent, None),
         })
     }
 }

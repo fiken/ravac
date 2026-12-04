@@ -1,5 +1,7 @@
+pub(crate) mod layout;
 use crate::classpath::Classes;
 use crate::syntax::{CapturedType, Type};
+use std::fmt::Write;
 
 #[derive(Clone, Copy)]
 pub struct DiagnosticLimit(pub usize);
@@ -939,6 +941,7 @@ impl BodyError {
         let mut printer = TypePrinter {
             classes,
             captures: Vec::new(),
+            qualified: true,
         };
         let mismatch = format!(
             "(compiler.misc.{key}: {}, {})",
@@ -1007,6 +1010,7 @@ pub fn print_types(classes: &Classes<'_>, types: &[Type]) -> String {
     let mut printer = TypePrinter {
         classes,
         captures: Vec::new(),
+        qualified: true,
     };
     types
         .iter()
@@ -1018,6 +1022,7 @@ pub fn print_types(classes: &Classes<'_>, types: &[Type]) -> String {
 pub(crate) struct TypePrinter<'a> {
     classes: &'a Classes<'a>,
     captures: Vec<&'a CapturedType>,
+    qualified: bool,
 }
 
 impl<'a> TypePrinter<'a> {
@@ -1025,14 +1030,20 @@ impl<'a> TypePrinter<'a> {
         Self {
             classes,
             captures: Vec::new(),
+            qualified: true,
         }
+    }
+
+    pub fn qualified(mut self, enabled: bool) -> Self {
+        self.qualified = enabled;
+        self
     }
 
     pub fn print(&mut self, ty: &'a Type) -> String {
         match ty {
-            Type::Object(name) => self.classes.qualified_name(name),
+            Type::Object(name) => self.classes.display_name(name, self.qualified),
             Type::Parameterized(name, args) => {
-                let name = self.classes.qualified_name(name);
+                let name = self.classes.display_name(name, self.qualified);
                 self.parameterized(name, args)
             }
             Type::Member(outer, inner) => {
@@ -1107,4 +1118,12 @@ impl<'a> TypePrinter<'a> {
             .join(",");
         format!("{name}<{args}>")
     }
+}
+
+pub(crate) fn missing_symbol(kind: &str, name: &str, location: Option<(&str, &str)>) -> String {
+    let mut msg = format!("cannot find symbol\n  symbol:   {kind} {name}");
+    if let Some((kind, owner)) = location {
+        write!(msg, "\n  location: {kind} {owner}").unwrap();
+    }
+    msg
 }

@@ -175,6 +175,18 @@ fn run() -> Result<ExitCode> {
             .and_then(|s| s.strip_prefix("-XDoptimizeOuterThis="))
         {
             optimize_outer_this = value == "true";
+        } else if arg == "--diags" || arg.to_str().is_some_and(|s| s.starts_with("--diags=")) {
+            let options = arg
+                .to_str()
+                .and_then(|s| s.strip_prefix("--diags="))
+                .or_else(|| args.next().and_then(|a| a.to_str()))
+                .ok_or(USAGE)?;
+            for option in options.split(';') {
+                let value = option
+                    .strip_prefix("layout=")
+                    .ok_or_else(|| format!("unsupported option '--diags={option}'"))?;
+                lint.layout = Some(diagnostics::layout::Layout::parse(value)?);
+            }
         } else if arg == "-XDrawDiagnostics" {
             draw_diagnostics = true;
         } else if arg == "-sourcepath" || arg == "--source-path" {
@@ -431,13 +443,16 @@ fn run() -> Result<ExitCode> {
     if !lint.quiet {
         for message in path_warnings.iter().chain(libraries.module_warnings()) {
             if option_warnings < lint.warning_limit.0 {
-                eprintln!("{message}");
+                eprintln!("{}", lint.unpositioned(message, draw_diagnostics));
             }
             option_warnings += 1;
         }
     }
     if option_warnings != 0 && lint.werror {
-        eprintln!("{}", lint::warnings_error(draw_diagnostics));
+        eprintln!(
+            "{}",
+            lint.unpositioned(lint::warnings_error(draw_diagnostics), draw_diagnostics)
+        );
         lint.error_count = 1;
         lint.warning_count = option_warnings;
         lint.print_counts();
@@ -568,7 +583,15 @@ fn compile_sources(
     })?
     .into_iter()
     .unzip();
+    let layout = lint.layout.clone().filter(|_| !draw_diagnostics);
     let located = |file: usize, offset, msg: String| {
+        if let Some(layout) = &layout {
+            return (
+                file,
+                offset,
+                layout.format(Some((&inputs[file], &texts[file], offset)), &msg),
+            );
+        }
         let path = &inputs[file];
         let (line, column) = texts[file].position(offset);
         let path = if draw_diagnostics {
@@ -928,7 +951,11 @@ fn compile_sources(
         && diagnostics.is_empty()
         && errors.is_empty()
     {
-        diagnostics.push((0, 0, lint::warnings_error(draw_diagnostics).into()));
+        diagnostics.push((
+            0,
+            0,
+            lint.unpositioned(lint::warnings_error(draw_diagnostics), draw_diagnostics),
+        ));
         return Ok(print_diagnostics(&diagnostics, &[], &[], lint));
     }
     let mut classes = libraries.bind(&units)?;
@@ -1265,9 +1292,15 @@ fn compile_sources(
             continue;
         }
         let mut mismatches = Vec::new();
-        match compile::compile(class, &classes, draw_diagnostics.then_some(&mut mismatches)) {
+        let output = compile::compile(class, &classes, draw_diagnostics.then_some(&mut mismatches));
+        let failure = classes.plain_failure.take();
+        match output {
             Ok(None) => (),
             Ok(Some(output)) => compiled.push((class, output)),
+            Err(ref err) if failure.as_ref().is_some_and(|(_, msg)| err.ends_with(msg)) => {
+                let (offset, message) = failure.unwrap();
+                diagnostics.push(located(file, offset, message));
+            }
             Err(err) if schedule.is_some() => {
                 let offset = class.hierarchy_sites.as_ref().map_or(0, |s| s.declaration);
                 diagnostics.push((file, offset, format!("ravac: {}: {err}", path.display())));
@@ -1286,12 +1319,7 @@ fn compile_sources(
         for error in mismatches {
             sort_class_diagnostics |=
                 matches!(error.kind, diagnostics::BodyError::InitializerReference(_));
-            let (line, column) = texts[file].position(error.offset);
-            let basename = path.file_name().unwrap_or_default().to_string_lossy();
-            let message = format!(
-                "{basename}:{line}:{column}: {}",
-                error.raw_message(&classes)
-            );
+            let (_, _, message) = located(file, error.offset, error.raw_message(&classes));
             let attribution = !matches!(error.kind, diagnostics::BodyError::InvalidCapture(..))
                 && !error.requires_flow_analysis();
             if attribution {
@@ -1404,7 +1432,11 @@ fn compile_sources(
         diagnostics.push((0, 0, message))
     });
     if lint.werror && lint.warning_count > before && diagnostics.is_empty() && errors.is_empty() {
-        diagnostics.push((0, 0, lint::warnings_error(draw_diagnostics).into()));
+        diagnostics.push((
+            0,
+            0,
+            lint.unpositioned(lint::warnings_error(draw_diagnostics), draw_diagnostics),
+        ));
     }
     let report = lint.report(
         &mut warnings,
@@ -1431,7 +1463,7 @@ fn compile_sources(
             diagnostics.push((
                 *file,
                 end.saturating_add(1),
-                lint::warnings_error(draw_diagnostics).into(),
+                lint.unpositioned(lint::warnings_error(draw_diagnostics), draw_diagnostics),
             ));
         }
     }
@@ -1460,7 +1492,7 @@ fn compile_sources(
             lint.error_count += 1;
         }
         for note in report.notes {
-            eprintln!("{note}");
+            eprintln!("{}", lint.unpositioned(&note, draw_diagnostics));
         }
         return Ok(if lint.error_count == 0 {
             ExitCode::SUCCESS
@@ -1495,7 +1527,7 @@ fn compile_sources(
         eprintln!("ravac: {}", errors.join("\n"));
     }
     for note in report.notes {
-        eprintln!("{note}");
+        eprintln!("{}", lint.unpositioned(&note, draw_diagnostics));
     }
     if classes.compressed_diagnostics.get() {
         eprintln!(

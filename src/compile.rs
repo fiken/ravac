@@ -2084,6 +2084,7 @@ impl<'a, 'p> Context<'a, 'p> {
         owner: &Class,
         receiver: Option<&Expr>,
         actual: Option<&Type>,
+        raw: bool,
     ) -> String {
         let key = format!("kindname.variable, {name}, , ");
         if matches!(
@@ -2091,23 +2092,42 @@ impl<'a, 'p> Context<'a, 'p> {
             Some(Expr::This(_) | Expr::Super(_) | Expr::EnclosingThis(..))
         ) || receiver.is_none() && owner.anonymous.is_some()
         {
-            return format!("compiler.err.cant.resolve: {key}");
+            return if raw {
+                format!("compiler.err.cant.resolve: {key}")
+            } else {
+                crate::diagnostics::missing_symbol("variable", name, None)
+            };
         }
-        let mut printer = crate::diagnostics::TypePrinter::new(self.classes);
+        let mut printer = crate::diagnostics::TypePrinter::new(self.classes).qualified(raw);
         if let (
             Some(Expr::Name(var, _) | Expr::Field(_, var, _) | Expr::LocalQualifier(var, ..)),
             Some(ty),
         ) = (receiver, actual)
         {
             let printed = printer.print(ty);
+            if !raw {
+                return format!(
+                    "cannot find symbol\n  symbol:   variable {name}\n  location: variable {var} of type {printed}"
+                );
+            }
             return format!(
                 "compiler.err.cant.resolve.location: {key}, (compiler.misc.location.1: kindname.variable, {var}, {printed})"
             );
         }
         let ty = match actual {
             Some(ty) => printer.print(ty),
-            None => location_name(self.classes, owner, receiver.is_some()),
+            None if raw => location_name(self.classes, owner, receiver.is_some()),
+            None => crate::diagnostics::TypePrinter::new(self.classes)
+                .qualified(false)
+                .print(&owner.declaration_type()),
         };
+        if !raw {
+            return crate::diagnostics::missing_symbol(
+                "variable",
+                name,
+                Some((owner.location_kind(), &ty)),
+            );
+        }
         format!(
             "compiler.err.cant.resolve.location: {key}, (compiler.misc.location: kindname.{}, {ty}, null)",
             owner.location_kind()
@@ -2172,7 +2192,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 Some((package, name)) => {
                     crate::syntax::missing::package_message(self.classes, package, name, true)?
                 }
-                None => self.missing_variable(first, self.class, None, None),
+                None => self.missing_variable(first, self.class, None, None, true),
             };
             return Ok(Qualifier::Missing(offset, message));
         }
@@ -2358,7 +2378,14 @@ impl<'a, 'p> Context<'a, 'p> {
             let Some(offset) = offset else {
                 return Err(format!("unknown field '{}.{name}'", owner.name));
             };
-            let message = self.missing_variable(name, owner, receiver, receiver_type.as_ref());
+            let raw = self.diagnostics.is_some() || !self.pool.emitting || self.probing_types;
+            let message = self.missing_variable(name, owner, receiver, receiver_type.as_ref(), raw);
+            if !raw {
+                self.classes
+                    .plain_failure
+                    .replace(Some((offset, message.clone())));
+                return Err(message);
+            }
             self.case_error(offset, BodyError::Invocation(message))?;
             if loaded {
                 self.code.op(0x57, -1);

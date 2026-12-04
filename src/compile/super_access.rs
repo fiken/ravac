@@ -132,8 +132,13 @@ impl<'a> Context<'a, '_> {
             return self.package_field_error(declaring, name, offset);
         }
         let Some((owner, field)) = search.unique(name)? else {
-            let message =
-                self.missing_variable(name, target.owner, Some(&Expr::Super(None)), Some(&actual));
+            let message = self.missing_variable(
+                name,
+                target.owner,
+                Some(&Expr::Super(None)),
+                Some(&actual),
+                true,
+            );
             self.case_error(
                 offset.ok_or_else(|| message.clone())?,
                 BodyError::Invocation(message),
