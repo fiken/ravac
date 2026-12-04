@@ -157,16 +157,10 @@ impl<'a> Context<'a, '_> {
             if name == "this" || !lambda.names.contains(name) {
                 continue;
             }
-            if self.reassigned.contains(name) || self.finals.unassigned.contains(name) {
-                return Err(format!(
-                    "captured local {name} must be initialized and effectively final"
-                ));
-            }
             if let Some(value) = self.local_constants.get(name) {
                 constants.push((name, ty, value));
                 continue;
             }
-            self.captured.insert(name.clone());
             self.code.load(self.slot(name).unwrap().0, ty)?;
             captures.push(ty.clone());
             method_params.push((name.clone(), ty.clone()));
@@ -183,9 +177,7 @@ impl<'a> Context<'a, '_> {
         {
             method.exceptions = names;
         }
-        method
-            .final_params
-            .extend(method_params.iter().map(|(name, _)| name.clone()));
+        let capture_count = method_params.len();
         method_params.extend(lambda.params.iter().cloned().zip(params.iter().cloned()));
         method.params = method_params;
         method
@@ -202,6 +194,27 @@ impl<'a> Context<'a, '_> {
         }
         for (n, t) in &method.params {
             inner.declare(n, t)?;
+        }
+        inner.probing_types = self.probing_types;
+        inner.capture_context = CaptureKind::Lambda;
+        inner.blank_final_static = self.blank_final_static;
+        if inner.blank_final_static.is_some() {
+            inner.finals.definite.clone_from(&self.finals.definite);
+        }
+        for (name, _) in &method.params[..capture_count] {
+            inner.lambda_inputs.insert(name.clone(), Vec::new());
+            if self.finals.unassigned.contains(name) || self.initializing.as_ref() == Some(name) {
+                inner.finals.unassigned.insert(name.clone());
+            }
+            let final_kind = self.final_locals.get(name).map(|v| v.1).or_else(|| {
+                self.method
+                    .final_params
+                    .contains(name)
+                    .then_some(AssignmentError::FinalParameter)
+            });
+            if let Some(kind) = final_kind {
+                inner.final_locals.insert(name.clone(), (0, kind));
+            }
         }
         for (name, ty, value) in constants {
             let slot = inner.declare(name, ty)?;
@@ -256,6 +269,15 @@ impl<'a> Context<'a, '_> {
             }
         }
         let code = inner.code;
+        let writes = inner.reassigned;
+        for (name, sites) in inner.lambda_inputs {
+            if writes.contains(&name) {
+                self.mark_reassigned(&name)?;
+            }
+            if !sites.is_empty() {
+                self.remember_capture(&name, sites.into_iter())?;
+            }
+        }
         let interface = self.class.flags & INTERFACE != 0;
         let member = self.synthetic_member(method, code);
         let kind = if is_static {

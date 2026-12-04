@@ -299,6 +299,11 @@ pub struct SuperConstructor {
 }
 
 pub struct Capture {
+    pub initially_unassigned: bool,
+    pub readonly: bool,
+    pub reads: std::cell::RefCell<crate::diagnostics::CaptureSites>,
+    pub writes: std::cell::RefCell<crate::diagnostics::CaptureSites>,
+    pub uninitialized: std::cell::RefCell<Vec<usize>>,
     pub local: String,
     pub field: Field,
     pub used: std::cell::Cell<bool>,

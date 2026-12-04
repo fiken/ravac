@@ -317,6 +317,7 @@ impl AssignmentError {
                 | Self::DefaultConstructor
                 | Self::AlreadyAssigned
                 | Self::AssignedInLoop
+                | Self::FinalParameter
         )
     }
 
@@ -352,12 +353,43 @@ impl AssignmentError {
     }
 }
 
+#[derive(Clone, Copy)]
+pub enum CaptureKind {
+    Lambda,
+    InnerClass,
+    Resource,
+}
+
+pub type CaptureSites = Vec<(usize, CaptureKind)>;
+
+impl CaptureKind {
+    pub fn message(self, name: &str, raw: bool) -> String {
+        match (self, raw) {
+            (Self::InnerClass, true) => format!(
+                "compiler.err.cant.ref.non.effectively.final.var: {name}, (compiler.misc.inner.cls)"
+            ),
+            (Self::InnerClass, false) => format!("captured local {name} must be effectively final"),
+            (Self::Lambda, true) => format!(
+                "compiler.err.cant.ref.non.effectively.final.var: {name}, (compiler.misc.lambda)"
+            ),
+            (Self::Resource, true) => {
+                format!("compiler.err.try.with.resources.expr.effectively.final.var: {name}")
+            }
+            (Self::Lambda, false) => format!("captured local {name} must be effectively final"),
+            (Self::Resource, false) => {
+                format!("resource {name} must be final or effectively final")
+            }
+        }
+    }
+}
+
 pub enum BodyError {
     MissingReturn,
     InitializerCompletion,
     UnreachableStatement,
     SwitchFlow(&'static str),
     LambdaStatementExpected,
+    InvalidCapture(CaptureKind, String),
     FlowException(String),
     Exception(String),
     MethodDeclaration(String),
@@ -376,12 +408,14 @@ impl BodyDiagnostic {
                 | BodyError::InitializerCompletion
                 | BodyError::SwitchFlow(_)
                 | BodyError::UnreachableStatement
+                | BodyError::InvalidCapture(..)
                 | BodyError::FlowException(_)
         ) || matches!(self.kind, BodyError::Assignment(kind, _) if kind.requires_flow())
     }
 
     pub fn raw_message(&self, classes: &Classes<'_>) -> String {
         let (from, to) = match &self.kind {
+            BodyError::InvalidCapture(kind, name) => return kind.message(name, true),
             BodyError::SwitchFlow(code) => return (*code).into(),
             BodyError::InitializerCompletion => {
                 return "compiler.err.initializer.must.be.able.to.complete.normally".into();

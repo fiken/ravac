@@ -1,4 +1,5 @@
 mod anonymous;
+use crate::diagnostics::{CaptureKind, CaptureSites};
 mod calls;
 mod clashes;
 pub(crate) use clashes::{bound_conflict, duplicate as duplicate_method};
@@ -601,15 +602,28 @@ enum FieldRef<'a> {
 
 enum Member<'a> {
     Missing,
-    Field(FieldRef<'a>, &'a Field, &'a Class, Type),
+    Field(
+        FieldRef<'a>,
+        &'a Field,
+        &'a Class,
+        Type,
+        Option<&'a Capture>,
+    ),
     CapturedConstant(&'a Literal, &'a Field),
     ArrayLength,
 }
 
 impl<'a> Member<'a> {
+    fn capture(&self) -> Option<&'a Capture> {
+        match self {
+            Self::Field(_, _, _, _, capture) => *capture,
+            _ => None,
+        }
+    }
+
     fn writable(self) -> Result<(FieldRef<'a>, &'a Field, &'a Class, Type)> {
         match self {
-            Self::Field(index, f, owner, ty) => Ok((index, f, owner, ty)),
+            Self::Field(index, f, owner, ty, _) => Ok((index, f, owner, ty)),
             Self::CapturedConstant(_, f) => Err(format!("cannot assign final variable {}", f.name)),
             Self::Missing => Err("unresolved assignment target".into()),
             Self::ArrayLength => Err("array length is read-only".into()),
@@ -685,7 +699,10 @@ struct Context<'a, 'p> {
     next_loop: usize,
     final_write_sites: Vec<FinalWriteSite>,
     finals: FinalAssignments,
-    captured: HashSet<String>,
+    capture_context: CaptureKind,
+    lambda_inputs: HashMap<String, CaptureSites>,
+    capture_uses: HashMap<String, CaptureSites>,
+    blank_final_static: Option<bool>,
     reassigned: HashSet<String>,
     forbidden_locals: HashSet<String>,
     conditional: bool,
@@ -729,7 +746,14 @@ impl<'a, 'p> Context<'a, 'p> {
             next_loop: 0,
             final_write_sites: vec![],
             finals: FinalAssignments::default(),
-            captured: HashSet::new(),
+            capture_context: CaptureKind::InnerClass,
+            lambda_inputs: HashMap::new(),
+            capture_uses: HashMap::new(),
+            blank_final_static: match method.name.as_str() {
+                "<init>" => Some(false),
+                "<clinit>" => Some(true),
+                _ => None,
+            },
             reassigned: HashSet::new(),
             forbidden_locals: HashSet::new(),
             conditional: false,
@@ -1125,7 +1149,7 @@ impl<'a, 'p> Context<'a, 'p> {
             return Err(format!("duplicate local '{name}'"));
         }
         self.reassigned.remove(name);
-        self.captured.remove(name);
+        self.capture_uses.remove(name);
         self.final_locals.remove(name);
         self.local_constants.remove(name);
         self.finals.local_writes.remove(name);
@@ -1352,6 +1376,7 @@ impl<'a, 'p> Context<'a, 'p> {
         receiver: Option<&Expr>,
         name: &str,
         offset: Option<usize>,
+        write: bool,
     ) -> Result<Member<'a>> {
         if let Some(Expr::Super(qualifier)) = receiver {
             let target = self.super_receiver(qualifier.as_deref())?;
@@ -1362,7 +1387,7 @@ impl<'a, 'p> Context<'a, 'p> {
         {
             let owner = scoped.owner;
             let field = scoped.field;
-            if let Some(value) = self.capture_constant(&scoped)? {
+            if !write && let Some(value) = self.capture_constant(&scoped)? {
                 return Ok(Member::CapturedConstant(value, field));
             }
             let (reference, address_type) =
@@ -1379,7 +1404,13 @@ impl<'a, 'p> Context<'a, 'p> {
                 &generics::instance_type(self.classes, scoped.receiver)?,
                 field,
             )?;
-            return Ok(Member::Field(reference, field, address_type, ty));
+            return Ok(Member::Field(
+                reference,
+                field,
+                address_type,
+                ty,
+                scoped.capture,
+            ));
         }
         let mut receiver_type = None;
         let (owner, qualified, loaded) = match receiver {
@@ -1421,7 +1452,7 @@ impl<'a, 'p> Context<'a, 'p> {
             Some(actual) => generics::field_type(self.classes, owner, &actual, field)?,
             None => field.ty.clone(),
         };
-        Ok(Member::Field(reference, field, address_type, ty))
+        Ok(Member::Field(reference, field, address_type, ty, None))
     }
     fn check_forward_read(&self, field: &Field) -> Result<()> {
         if let Some(before) = self.initializer_block_before
@@ -1451,7 +1482,7 @@ impl<'a, 'p> Context<'a, 'p> {
         name: &str,
         offset: Option<usize>,
     ) -> Result<Type> {
-        let field = self.field_access(receiver, name, offset)?;
+        let field = self.field_access(receiver, name, offset, false)?;
         self.load_field(field, receiver, name, offset)
     }
     fn load_field(
@@ -1468,14 +1499,19 @@ impl<'a, 'p> Context<'a, 'p> {
             self.code.literal(value, self.pool);
             return Ok(field.ty.clone());
         }
-        let Member::Field(index, field, _, ty) = member else {
+        let Member::Field(index, field, _, ty, capture) = member else {
             self.code.op(0xbe, 0);
             return Ok(Type::Int);
         };
+        if let Some(c) = capture {
+            self.capture_access(c, offset, false, true);
+        }
         if receiver.is_none() {
             self.check_forward_read(field)?;
         }
-        if self.initializes_final(field)
+        if self.blank_final_static == Some(field.flags & STATIC != 0)
+            && field.flags & FINAL != 0
+            && field.constant.get().is_none()
             && self.class.fields.iter().any(|f| std::ptr::eq(f, field))
             && field.initializer.is_none()
             && matches!(receiver, None | Some(Expr::This))
@@ -2472,6 +2508,8 @@ impl<'a, 'p> Context<'a, 'p> {
                             name,
                             expr.member_offset(),
                         )?;
+                    } else if let Some(sites) = self.lambda_inputs.get_mut(name) {
+                        sites.extend(expr.member_offset().map(|p| (p, CaptureKind::Lambda)));
                     }
                     self.code.load(slot, &ty)?;
                     return Ok(ty);
@@ -2722,6 +2760,14 @@ impl<'a, 'p> Context<'a, 'p> {
         Ok(())
     }
     fn check_local_write(&mut self, name: &str, offset: Option<usize>) -> Result<()> {
+        if let Some(sites) = self.lambda_inputs.get_mut(name) {
+            if let Some(&(_, error)) = self.final_locals.get(name) {
+                return self.assignment_error(error, name, offset);
+            }
+            sites.extend(offset.map(|p| (p, CaptureKind::Lambda)));
+            self.reassigned.insert(name.into());
+            return Ok(());
+        }
         if self.method.final_params.contains(name) {
             self.assignment_error(AssignmentError::FinalParameter, name, offset)
         } else if self
@@ -2757,12 +2803,47 @@ impl<'a, 'p> Context<'a, 'p> {
         if let Some(&(_, error)) = self.final_locals.get(name) {
             return self.assignment_error(error, name, offset);
         }
-        if self.captured.contains(name) {
-            return Err(format!("captured local {name} must be effectively final"));
-        }
+        self.mark_reassigned(name)
+    }
+
+    fn capture_error(&mut self, name: &str, kind: CaptureKind, offset: usize) -> Result<()> {
+        self.flow_issue(
+            Some(offset),
+            BodyError::InvalidCapture(kind, name.into()),
+            || kind.message(name, false),
+        )
+    }
+
+    fn mark_reassigned(&mut self, name: &str) -> Result<()> {
         self.reassigned.insert(name.into());
+        if let Some(sites) = self.capture_uses.remove(name) {
+            for (offset, kind) in sites {
+                self.capture_error(name, kind, offset)?;
+            }
+        }
         Ok(())
     }
+
+    fn remember_capture(
+        &mut self,
+        name: &str,
+        sites: impl Iterator<Item = (usize, CaptureKind)>,
+    ) -> Result<()> {
+        if let Some(input) = self.lambda_inputs.get_mut(name) {
+            input.extend(sites);
+        } else if self.reassigned.contains(name) {
+            for (offset, kind) in sites {
+                self.capture_error(name, kind, offset)?;
+            }
+        } else {
+            self.capture_uses
+                .entry(name.into())
+                .or_default()
+                .extend(sites);
+        }
+        Ok(())
+    }
+
     fn array_index(&mut self, base: &Expr, index: &Expr) -> Result<Type> {
         let array = self.expr(base)?;
         let Type::Array(element) = &array else {
@@ -2842,6 +2923,7 @@ impl<'a, 'p> Context<'a, 'p> {
         } else {
             None
         };
+        let mut captured = false;
         let (index, field, owner, value_type) = if let Some(field) = early_field {
             if field.initializer.is_some() {
                 return Err(format!(
@@ -2853,7 +2935,11 @@ impl<'a, 'p> Context<'a, 'p> {
                 .field(&self.class.name, name, &field.ty.descriptor());
             (FieldRef::Direct(index), field, self.class, field.ty.clone())
         } else {
-            let target = self.field_access(receiver, name, lhs.member_offset())?;
+            let target = self.field_access(receiver, name, lhs.member_offset(), true)?;
+            if let Some(c) = target.capture() {
+                self.capture_access(c, lhs.member_offset(), true, false);
+                captured = true;
+            }
             if matches!(target, Member::Missing)
                 && let Some((errors, offset)) =
                     self.diagnostics.as_deref_mut().zip(lhs.member_offset())
@@ -2870,7 +2956,8 @@ impl<'a, 'p> Context<'a, 'p> {
             }
             target.writable()?
         };
-        if field.flags & FINAL != 0
+        if !captured
+            && field.flags & FINAL != 0
             && !(self.initializes_final(field)
                 && !self.conditional
                 && self.class.fields.iter().any(|f| std::ptr::eq(f, field))
@@ -3019,6 +3106,7 @@ impl<'a, 'p> Context<'a, 'p> {
         }
     }
     fn check_loop_backedge(&mut self, before: &HashSet<String>, writes: &LoopWrites) -> Result<()> {
+        let mut invalidated = Vec::new();
         for name in self.finals.local_writes.difference(before) {
             if self.slot(name).is_none() {
                 continue;
@@ -3026,10 +3114,10 @@ impl<'a, 'p> Context<'a, 'p> {
             if self.final_locals.contains_key(name) {
                 continue;
             }
-            if self.captured.contains(name) {
-                return Err(format!("captured local {name} must be effectively final"));
-            }
-            self.reassigned.insert(name.clone());
+            invalidated.push(name.clone());
+        }
+        for name in invalidated {
+            self.mark_reassigned(&name)?;
         }
         for i in writes.first_site..self.final_write_sites.len() {
             let site = &self.final_write_sites[i];

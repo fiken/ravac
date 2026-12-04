@@ -257,19 +257,29 @@ impl Context<'_, '_> {
     fn existing_resource(&mut self, init: &Expr) -> Result<Type> {
         let (receiver, name) = match init {
             Expr::Name(name, _) if self.slot(name).is_some() => {
-                if self.reassigned.contains(name) {
-                    return Err(format!("resource {name} must be effectively final"));
+                let unassigned = self.finals.unassigned.contains(name);
+                let ty = self.expr(init)?;
+                if !unassigned {
+                    self.remember_capture(
+                        name,
+                        init.member_offset()
+                            .into_iter()
+                            .map(|p| (p, CaptureKind::Resource)),
+                    )?;
                 }
-                self.captured.insert(name.clone());
-                return self.expr(init);
+                return Ok(ty);
             }
             Expr::Name(name, _) => (None, name),
             Expr::Field(base, name, _) => (Some(base.as_ref()), name),
             _ => return Err("expected a resource variable".into()),
         };
-        let field = self.field_access(receiver, name, init.member_offset())?;
-        if !matches!(field, Member::Field(_, f, _, _) if f.flags & FINAL != 0) {
-            return Err(format!("resource field {name} must be final"));
+        let field = self.field_access(receiver, name, init.member_offset(), false)?;
+        if !matches!(field, Member::Field(_, f, _, _, _) if f.flags & FINAL != 0) {
+            self.flow_issue(
+                init.member_offset(),
+                BodyError::InvalidCapture(CaptureKind::Resource, name.clone()),
+                || CaptureKind::Resource.message(name, false),
+            )?;
         }
         self.load_field(field, receiver, name, init.member_offset())
     }

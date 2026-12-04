@@ -698,6 +698,7 @@ fn compile_sources(
     }
     compile::resolve_enum_modifiers(&units, &classes)?;
     let mut flow_errors = vec![];
+    let mut capture_errors = vec![];
     let mut class_start = diagnostics.len();
     let mut compiled = vec![];
     let mut reported = std::collections::HashSet::new();
@@ -736,7 +737,9 @@ fn compile_sources(
             );
             if reported.insert((file, message.clone())) {
                 let entry = (file, error.offset, message);
-                if error.requires_flow_analysis() {
+                if matches!(error.kind, diagnostics::BodyError::InvalidCapture(..)) {
+                    capture_errors.push(entry);
+                } else if error.requires_flow_analysis() {
                     flow_errors.push(entry);
                 } else {
                     diagnostics.push(entry);
@@ -753,8 +756,11 @@ fn compile_sources(
                 .allows(Phase::Flow, !diagnostics.is_empty() || !errors.is_empty())
             {
                 diagnostics.append(&mut flow_errors);
+                capture_errors.sort_by_key(|(f, pos, _)| (*f, *pos));
+                diagnostics.append(&mut capture_errors);
             } else {
                 flow_errors.clear();
+                capture_errors.clear();
             }
             class_start = diagnostics.len();
         }

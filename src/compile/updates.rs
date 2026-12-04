@@ -101,10 +101,13 @@ impl<'a> Context<'a, '_> {
             }
             _ => return Err("expected a variable to update".into()),
         };
-        let (index, field, owner, ty) = self
-            .field_access(receiver, name, place.member_offset())?
-            .writable()?;
-        if field.flags & FINAL != 0 {
+        let member = self.field_access(receiver, name, place.member_offset(), true)?;
+        let capture = member.capture();
+        if let Some(c) = capture {
+            self.capture_access(c, place.member_offset(), true, true);
+        }
+        let (index, field, owner, ty) = member.writable()?;
+        if capture.is_none() && field.flags & FINAL != 0 {
             return Err(format!("cannot update final field {name}"));
         }
         if receiver.is_none() {

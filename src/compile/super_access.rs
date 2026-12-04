@@ -80,7 +80,7 @@ impl<'a> Context<'a, '_> {
             self.code.op(0x57, -1);
         }
         let ty = generics::field_type(self.classes, owner, &actual, field)?;
-        Ok(Member::Field(reference, field, target.host, ty))
+        Ok(Member::Field(reference, field, target.host, ty, None))
     }
 
     pub(super) fn lookup_super_methods(

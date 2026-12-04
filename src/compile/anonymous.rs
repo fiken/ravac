@@ -152,6 +152,13 @@ impl<'a> Context<'a, '_> {
                     !name.starts_with('<') && (name != "this" || !self.before_super)
                 })
                 .map(|(local, ty)| Capture {
+                    initially_unassigned: self.finals.unassigned.contains(local)
+                        || self.initializing.as_ref() == Some(local),
+                    readonly: self.final_locals.contains_key(local)
+                        || self.method.final_params.contains(local),
+                    reads: Default::default(),
+                    writes: Default::default(),
+                    uninitialized: Default::default(),
                     local: local.clone(),
                     field: Field {
                         offset: None,
@@ -186,15 +193,20 @@ impl<'a> Context<'a, '_> {
         }
         for c in anon.captures() {
             let name = &c.local;
-            if self.reassigned.contains(name)
-                || self.finals.unassigned.contains(name)
-                || self.initializing.as_ref() == Some(name)
-            {
-                return Err(format!(
-                    "captured local {name} must be initialized and effectively final"
-                ));
+            for &offset in c.uninitialized.borrow().iter() {
+                self.assignment_error(AssignmentError::Uninitialized, name, Some(offset))?;
             }
-            self.captured.insert(name.clone());
+            let writes = c.writes.borrow();
+            for &(offset, kind) in writes.iter() {
+                if c.readonly {
+                    self.assignment_error(AssignmentError::FinalLocal, name, Some(offset))?;
+                } else {
+                    self.capture_error(name, kind, offset)?;
+                }
+            }
+            if !c.readonly {
+                self.remember_capture(name, c.reads.borrow().iter().copied())?;
+            }
             let (slot, ty) = self
                 .slot(name)
                 .ok_or_else(|| format!("missing capture {name}"))?;
@@ -207,6 +219,37 @@ impl<'a> Context<'a, '_> {
         let index = self.pool.method(binary, "<init>", &init.descriptor());
         self.code.indexed(0xb7, index, -1 - init.parameter_slots());
         Ok(Type::Object(binary.into()))
+    }
+
+    pub(super) fn capture_access(
+        &mut self,
+        capture: &Capture,
+        offset: Option<usize>,
+        write: bool,
+        read: bool,
+    ) {
+        let Some(offset) = offset else { return };
+        if self.probing_types {
+            return;
+        }
+        if read
+            && !(write && capture.readonly)
+            && capture.initially_unassigned
+            && !self.finals.definite.contains(&capture.field.name)
+        {
+            capture.uninitialized.borrow_mut().push(offset);
+            self.finals.definite.insert(capture.field.name.clone());
+        } else if write {
+            capture
+                .writes
+                .borrow_mut()
+                .push((offset, self.capture_context));
+        } else {
+            capture
+                .reads
+                .borrow_mut()
+                .push((offset, self.capture_context));
+        }
     }
 
     pub(super) fn lexical_field(&self, name: &str) -> Result<Option<ScopedField<'a>>> {

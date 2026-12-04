@@ -10079,6 +10079,56 @@ fn formal_bounds_and_generic_throwables_match_javac() {
 }
 
 #[test]
+fn captured_locals_match_javac_across_nested_scopes_and_phases() {
+    let w = Workspace::new("capture-phases");
+    for body in [
+        "int n; if(b)n=7; else n=9; Runnable r=()->use(n); r.run();",
+        "int n; Runnable r=()->use(n+n);",
+        "int n=0; Runnable r=()->{use(n);n++;};",
+        "int n=0; Runnable r=()->{Runnable q=new Runnable(){public void run(){use(n);}};}; n++;",
+        "int n=0; Runnable r=new Runnable(){public void run(){Runnable q=()->use(n);}}; n++;",
+        "int n; Runnable r=new Runnable(){public void run(){n=2;use(n);}};",
+        "final int n=val(); Runnable r=()->{n++;};",
+        "java.io.InputStream s=null; try(s){} s=null;",
+    ] {
+        fs::write(w.0.join("Probe.java"), format!("class Probe {{ static int val(){{return 1;}} static void use(int n){{System.out.println(n);}} static void test(boolean b)throws Exception{{{body}}} public static void main(String[] a)throws Exception{{test(true);}} }}")).unwrap();
+        for analyze_only in [false, true] {
+            let run = |label, mut compiler: Command| {
+                let dest = w.0.join(label);
+                let cmd = compiler
+                    .current_dir(&w.0)
+                    .args(["-XDrawDiagnostics", "-d"])
+                    .arg(&dest);
+                if analyze_only {
+                    cmd.arg("--should-stop=ifNoError=ATTR");
+                }
+                let r = cmd.arg("Probe.java").output().unwrap();
+                let stdout = (r.status.success() && !analyze_only).then(|| {
+                    success(
+                        jdk("java")
+                            .arg("-Xverify:all")
+                            .arg("-cp")
+                            .arg(&dest)
+                            .arg("Probe"),
+                    )
+                    .stdout
+                });
+                (
+                    r.status.code(),
+                    String::from_utf8(r.stderr).unwrap(),
+                    stdout,
+                )
+            };
+            assert_eq!(
+                run("rust", Command::new(env!("CARGO_BIN_EXE_ravac"))),
+                run("jdk", jdk("javac")),
+                "{body}, analyze_only={analyze_only}"
+            );
+        }
+    }
+}
+
+#[test]
 fn stop_policies_match_javac_diagnostics_and_output() {
     let w = Workspace::new("stop-policy");
     let valid =
