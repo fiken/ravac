@@ -72,6 +72,22 @@ fn missing_tokens_are_reported_where_javac_reports_them() {
 }
 
 #[test]
+fn void_parameters_and_varargs_are_diagnosed() {
+    compare(
+        "void_parameters",
+        "Methods.java",
+        r#"class Methods {
+    Methods(final void... values) {}
+    void call(void value, int x) { if (x != 2) x = 5; System.out.println(x); }
+    void many(void... values) {}
+    void many(String... values) {}
+    void valid(java.lang.Void... values) {}
+}"#,
+        &[],
+    );
+}
+
+#[test]
 fn check_errors_are_reported_without_syntax_errors() {
     compare(
         "modifiers",

@@ -3848,18 +3848,20 @@ impl<'a> Parser<'a> {
                         2 * parameter_start + 1,
                     ));
                     let issues_before = self.checks.enter_issues.len();
-                    let parameter =
-                        if self.peek() == "void" && identifier(self.words[self.pos + 1].1) {
-                            self.declaration_errors
-                                .push((self.words[self.pos].0, DeclarationError::VoidParameter));
-                            self.pos += 1;
-                            Type::Object("java/lang/Object".into())
-                        } else {
-                            self.locate_type_arguments(
-                                Some(TypeUseSite::Parameter(name_offset, params.len())),
-                                |p| p.declared_prefix(&mut positioned),
-                            )?
-                        };
+                    let parameter = if self.peek() == "void"
+                        && (self.words[self.pos + 1].1 == "..."
+                            || identifier(self.words[self.pos + 1].1))
+                    {
+                        self.declaration_errors
+                            .push((self.words[self.pos].0, DeclarationError::VoidParameter));
+                        self.pos += 1;
+                        Type::Object("java/lang/Object".into())
+                    } else {
+                        self.locate_type_arguments(
+                            Some(TypeUseSite::Parameter(name_offset, params.len())),
+                            |p| p.declared_prefix(&mut positioned),
+                        )?
+                    };
                     let (dims, varargs) = self.declared_dimensions(&mut positioned, true)?;
                     let param_site = self.words[self.pos].0;
                     self.warnings.deferred_type_uses.push(Deferral::new(
