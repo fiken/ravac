@@ -46,6 +46,7 @@ tools/javac/6567415/T6567415.java
 tools/javac/6589361/T6589361.java
 tools/javac/6627362/T6627362.java
 tools/javac/6668794/badClass/Test.java
+tools/javac/6668794/badSource/Test.java
 tools/javac/6717241/T6717241a.java
 tools/javac/6717241/T6717241b.java
 tools/javac/6734819/T6734819a.java
@@ -420,6 +421,7 @@ tools/javac/OverrideChecks/T8139255.java
 tools/javac/OverrideChecks/ThrowsConflict.java
 tools/javac/OverridePosition.java
 tools/javac/PackageClassAmbiguity/Bad.java
+tools/javac/PackageClassAmbiguity/util.java
 tools/javac/Parens1.java
 tools/javac/Parens2.java
 tools/javac/Parens3.java
@@ -620,6 +622,8 @@ tools/javac/T8024437/ExceptionInferenceFromClassFileTest.java
 tools/javac/T8026963/TypeAnnotationsCrashWithErroneousTreeTest.java
 tools/javac/T8028504/DontGenerateLVTForGNoneOpTest.java
 tools/javac/T8029002/MultipleUpperBoundsIncorporationTest.java
+tools/javac/T8029102/WarnSerializableElementTest.java
+tools/javac/T8029102/WarnSerializableLambdaTestb.java
 tools/javac/T8029102/WarnSerializableLambdaTestc.java
 tools/javac/T8029179/CompileErrorForValidBooleanExpTest.java
 tools/javac/T8029569/VarargsAmbiguityCrashTest.java
@@ -1201,6 +1205,7 @@ tools/javac/api/file/SJFM_Locations.java
 tools/javac/api/guide/Test.java
 tools/javac/api/lambdaErrorRecovery/TestGetTypeMirrorReference.java
 tools/javac/api/lazy/LoadParameterNamesLazily.java
+tools/javac/api/snippets/TestJavaxToolsSnippets.java
 tools/javac/api/taskListeners/CompileEvent.java
 tools/javac/api/taskListeners/EventsBalancedTest.java
 tools/javac/api/taskListeners/TestSimpleAddRemove.java
@@ -2351,6 +2356,7 @@ tools/javac/lambda/MethodReference28.java
 tools/javac/lambda/MethodReference29.java
 tools/javac/lambda/MethodReference30.java
 tools/javac/lambda/MethodReference31.java
+tools/javac/lambda/MethodReference32.java
 tools/javac/lambda/MethodReference33.java
 tools/javac/lambda/MethodReference34.java
 tools/javac/lambda/MethodReference35.java
@@ -2859,6 +2865,7 @@ tools/javac/nativeHeaders/NativeHeaderTest.java
 tools/javac/nested/4903103/T4903103.java
 tools/javac/nested/5009484/X.java
 tools/javac/nested/5009484/Y.java
+tools/javac/nestmates/CheckNestmateAttrs.java
 tools/javac/optimizeOuterThis/DontOptimizeOuterThis.java
 tools/javac/optimizeOuterThis/OptimizeOuterThis.java
 tools/javac/options/BCPOrSystemNotSpecified.java
@@ -2989,6 +2996,7 @@ tools/javac/platform/createsymbols/CreateSymbolsTest.java
 tools/javac/plugin/AutostartPlugins.java
 tools/javac/plugin/InternalAPI.java
 tools/javac/plugin/MultiplePlugins.java
+tools/javac/plugin/missing/PluginNotFound.java
 tools/javac/plugin/showtype/Test.java
 tools/javac/policy/test1/Test1a.java#id0
 tools/javac/policy/test1/Test1a.java#id1
