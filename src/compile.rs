@@ -201,10 +201,19 @@ fn subtype_check(
     match (actual, wanted) {
         (Type::Null, target) => Ok(target.reference()),
         (Type::Capture(from), Type::Capture(_)) if subtype(&from.upper, wanted)? => Ok(true),
-        (_, Type::Capture(c)) => match &c.wildcard {
-            Type::Super(lower) => subtype(actual, lower),
-            _ => Ok(false),
-        },
+        (_, Type::Capture(c)) => {
+            if let Type::Intersection(bounds) = actual {
+                for bound in bounds {
+                    if subtype(bound, wanted)? {
+                        return Ok(true);
+                    }
+                }
+            }
+            match &c.wildcard {
+                Type::Super(lower) => subtype(actual, lower),
+                _ => Ok(false),
+            }
+        }
         (Type::Capture(c), target) => subtype(&c.upper, target),
         (source, Type::Intersection(bounds)) => {
             for bound in bounds {
@@ -695,6 +704,8 @@ enum ConditionalContext<'a> {
     ReturnEvidence,
     Assignment(&'a Type),
     Argument(&'a Type),
+    /// A method argument typed before its target is known.
+    PendingArgument,
     StringOperand,
 }
 
@@ -1454,16 +1465,24 @@ impl<'a, 'p> Context<'a, 'p> {
     }
 
     fn target_expr(&mut self, expr: &Expr, ty: &Type) -> Result<Type> {
-        // Speculative typing has no observable effect besides its result, so a
-        // nested generic call is typed once per target instead of once per probe.
+        // Speculative typing has no observable effect besides its result and the value
+        // it leaves on the stack, so a nested generic call is typed once per target
+        // instead of once per probe.
         if self.probing_types
             && self.thrown.is_none()
+            && self.observe.is_none()
             && matches!(expr, Expr::Call(..) | Expr::New(_, _, true, _))
         {
             let key = self.probe_key(std::ptr::from_ref(expr) as usize, ty);
             let probes = self.probes.get_or_init(Default::default).clone();
-            if let Some(cached) = probes.borrow().typed.get(&key) {
-                return cached.clone();
+            let cached = probes.borrow().typed.get(&key).cloned();
+            if let Some(cached) = cached {
+                if let Ok(ty) = &cached
+                    && *ty != Type::Void
+                {
+                    self.code.default_value(ty);
+                }
+                return cached;
             }
             let result = self.target_expr_uncached(expr, ty);
             probes.borrow_mut().typed.insert(key, result.clone());
@@ -1476,10 +1495,10 @@ impl<'a, 'p> Context<'a, 'p> {
         use std::hash::{Hash, Hasher};
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         self.method.name.hash(&mut hasher);
-        ty.signature().hash(&mut hasher);
+        ty.hash(&mut hasher);
         for (name, local) in &self.locals {
             name.hash(&mut hasher);
-            local.signature().hash(&mut hasher);
+            local.hash(&mut hasher);
         }
         (site, hasher.finish())
     }
@@ -2192,17 +2211,19 @@ impl<'a, 'p> Context<'a, 'p> {
     }
 
     fn invocation_expr(&mut self, expr: &Expr, context: CallContext) -> Result<Type> {
-        if let Expr::Call(receiver, name, args, types, offset) = expr {
-            self.target_call(
+        match (expr, context) {
+            (Expr::Call(receiver, name, args, types, offset), _) => self.target_call(
                 receiver.as_deref(),
                 name,
                 args,
                 types.as_deref(),
                 *offset,
                 context,
-            )
-        } else {
-            self.expr(expr)
+            ),
+            (Expr::Conditional(c, y, n, offsets), CallContext::Infer) => {
+                self.conditional_value(c, y, n, Some(offsets), ConditionalContext::PendingArgument)
+            }
+            _ => self.expr(expr),
         }
     }
 
@@ -2865,21 +2886,13 @@ impl<'a, 'p> Context<'a, 'p> {
             .class_name()
             .ok_or("expected a class to instantiate")?;
         let inferred;
-        let jls;
         let expected = match owner {
-            Type::Object(_)
-                if {
-                    jls = target.and_then(|t| {
-                        let class = self.classes.get(&name).ok()?;
-                        let target = Some(t).filter(|t| **t != Type::Wildcard && t.reference());
-                        infer::diamond(self, class, target, &args.values)
-                    });
-                    jls.is_some()
-                } =>
-            {
-                jls.as_ref()
-            }
             Type::Object(_) => {
+                let jls = target.and_then(|t| {
+                    let class = self.classes.get(&name).ok()?;
+                    let target = Some(t).filter(|t| **t != Type::Wildcard && t.reference());
+                    infer::diamond(self, class, target, &args.values)
+                });
                 let target = target.map(|t| match t {
                     Type::Member(..) => t,
                     Type::Parameterized(_, args) if args.iter().all(|arg| {
@@ -2888,8 +2901,13 @@ impl<'a, 'p> Context<'a, 'p> {
                     Type::Parameterized(..) => t,
                     _ => &Type::Wildcard,
                 });
-                inferred = target.and_then(|t| {
-                    generics::diamond_context(self, self.classes.get(&name).ok()?, t, &args.values)
+                inferred = jls.or_else(|| {
+                    generics::diamond_context(
+                        self,
+                        self.classes.get(&name).ok()?,
+                        target?,
+                        &args.values,
+                    )
                 });
                 inferred.as_ref().or(target)
             }
@@ -4272,6 +4290,8 @@ impl<'a, 'p> Context<'a, 'p> {
     fn type_probe<'b>(&'b self, pool: &'b mut Pool) -> Context<'a, 'b> {
         let mut probe = Context::new(self.class, self.classes, self.method, pool);
         probe.probing_types = true;
+        // Initialized first, so that the probe shares the caches instead of its own.
+        self.probes.get_or_init(Default::default);
         probe.probes = self.probes.clone();
         probe.before_super = self.before_super;
         probe.locals.clone_from(&self.locals);

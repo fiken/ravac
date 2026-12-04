@@ -14,7 +14,7 @@ fn object() -> Type {
     Type::Object("java/lang/Object".into())
 }
 
-pub(super) fn ivar(t: &Type) -> Option<usize> {
+fn ivar(t: &Type) -> Option<usize> {
     match t {
         Type::Variable(name, _) => name.strip_prefix(INFERENCE)?.parse().ok(),
         _ => None,
@@ -54,6 +54,24 @@ fn substitute(t: &Type, values: &[Option<Type>]) -> Type {
     })
 }
 
+fn debug() -> bool {
+    static DEBUG: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *DEBUG.get_or_init(|| std::env::var_os("RAVAC_INFER_DEBUG").is_some())
+}
+
+fn wildcard(t: &Type) -> bool {
+    matches!(t, Type::Wildcard | Type::Extends(_) | Type::Super(_))
+}
+
+fn wildcarded(t: &Type) -> bool {
+    matches!(t, Type::Parameterized(_, args) if args.iter().any(wildcard))
+}
+
+/// A class or interface type other than `Object`.
+fn proper_class(t: &Type) -> bool {
+    matches!(t, Type::Parameterized(..)) || matches!(t, Type::Object(_)) && !is_object(t)
+}
+
 fn is_object(t: &Type) -> bool {
     matches!(t, Type::Object(n) if n == "java/lang/Object")
 }
@@ -68,32 +86,38 @@ struct Var {
     upper: Vec<Type>,
     lower: Vec<Type>,
     throws: bool,
+    /// The capture variable this variable stands for (JLS 18.5.2.1).
+    capture: Option<Type>,
 }
 
 #[derive(Clone)]
-pub(super) struct Solver<'c, 'l> {
+struct Solver<'c, 'l, 'e> {
     classes: &'c Classes<'l>,
     vars: Vec<Var>,
     steps: usize,
     /// Set when applicability needed an unchecked conversion (JLS 18.5.2.1).
-    pub(super) unchecked: bool,
+    unchecked: bool,
+    /// Functional arguments of lifted invocations, reduced only once the enclosing
+    /// invocation has contributed its own constraints (JLS 18.5.2.2).
+    deferred: Vec<(&'e Expr, Type)>,
 }
 
 type Outcome = std::result::Result<(), ()>;
 
-impl<'c, 'l> Solver<'c, 'l> {
-    pub(super) fn new(classes: &'c Classes<'l>) -> Self {
+impl<'c, 'l> Solver<'c, 'l, '_> {
+    fn new(classes: &'c Classes<'l>) -> Self {
         Self {
             classes,
             vars: vec![],
             steps: 0,
             unchecked: false,
+            deferred: vec![],
         }
     }
 
     /// Introduces one inference variable per formal type parameter, together with
     /// the bounds implied by their declarations (JLS 18.1.3).
-    pub(super) fn fresh<'a>(
+    fn fresh<'a>(
         &mut self,
         formals: &[(&'a str, Vec<&'a str>)],
         outer: &Bindings<'a>,
@@ -125,7 +149,7 @@ impl<'c, 'l> Solver<'c, 'l> {
         Some(vars)
     }
 
-    pub(super) fn mark_throws(&mut self, t: &Type) {
+    fn mark_throws(&mut self, t: &Type) {
         if let Some(i) = ivar(t) {
             self.vars[i].throws = true;
         }
@@ -145,7 +169,7 @@ impl<'c, 'l> Solver<'c, 'l> {
     }
 
     /// ‹S → T› in a loose invocation context (JLS 18.2.2).
-    pub(super) fn compatible(&mut self, s: &Type, t: &Type) -> Outcome {
+    fn compatible(&mut self, s: &Type, t: &Type) -> Outcome {
         self.step()?;
         if proper(s) && proper(t) {
             if !self.assignable(s, t)
@@ -196,7 +220,7 @@ impl<'c, 'l> Solver<'c, 'l> {
     }
 
     /// ‹S <: T› (JLS 18.2.3).
-    pub(super) fn subtype(&mut self, s: &Type, t: &Type) -> Outcome {
+    fn subtype(&mut self, s: &Type, t: &Type) -> Outcome {
         self.step()?;
         if s == t {
             return Ok(());
@@ -311,18 +335,6 @@ impl<'c, 'l> Solver<'c, 'l> {
     /// ‹S <= T›: type argument containment (JLS 18.2.3).
     fn contained(&mut self, s: &Type, t: &Type) -> Outcome {
         self.step()?;
-        let s = match s {
-            Type::Capture(c) if proper(t) => {
-                return if self.assignable(&Type::Capture(c.clone()), t)
-                    || Type::Capture(c.clone()) == *t
-                {
-                    Ok(())
-                } else {
-                    self.equal(&Type::Capture(c.clone()), t)
-                };
-            }
-            other => other,
-        };
         match t {
             Type::Wildcard => Ok(()),
             Type::Extends(tb) => match s {
@@ -350,7 +362,7 @@ impl<'c, 'l> Solver<'c, 'l> {
     }
 
     /// ‹S = T› (JLS 18.2.4).
-    pub(super) fn equal(&mut self, s: &Type, t: &Type) -> Outcome {
+    fn equal(&mut self, s: &Type, t: &Type) -> Outcome {
         self.step()?;
         if s == t {
             return Ok(());
@@ -396,12 +408,8 @@ impl<'c, 'l> Solver<'c, 'l> {
 
     /// ‹R → T› for an invocation's return type, resolving R first where JLS 18.5.2.1
     /// requires it.
-    pub(super) fn return_compatible(&mut self, r: &Type, t: &Type) -> Outcome {
+    fn return_compatible(&mut self, r: &Type, t: &Type) -> Outcome {
         if let Some(a) = ivar(r) {
-            let wildcarded = |t: &Type| {
-                matches!(t, Type::Parameterized(_, args)
-                    if args.iter().any(|a| matches!(a, Type::Wildcard | Type::Extends(_) | Type::Super(_))))
-            };
             let var = self.vars[a].clone();
             let sources: Vec<&Type> = var.eq.iter().chain(&var.lower).collect();
             let mut eager = false;
@@ -517,21 +525,26 @@ impl<'c, 'l> Solver<'c, 'l> {
         for l in &var.lower {
             self.subtype(l, &t)?;
         }
-        // α <: G<S..> and α <: G<T..> imply Si = Ti for non-wildcard arguments.
-        if let Type::Parameterized(name, args) = &t {
-            for u in &var.upper {
-                if u == &t {
+        // α <: S and α <: T with supertypes G<S..> and G<T..> imply Si = Ti for
+        // non-wildcard arguments.
+        let others: Vec<&Type> = var
+            .upper
+            .iter()
+            .filter(|u| **u != t && proper_class(u))
+            .collect();
+        if !others.is_empty() && proper_class(&t) {
+            for name in self.generic_supertypes(&t) {
+                let Some(Type::Parameterized(_, args)) = self.supertype(&t, &name) else {
                     continue;
-                }
-                if let Some(Type::Parameterized(_, other)) = self.supertype(u, name)
-                    && other.len() == args.len()
-                {
-                    for (x, y) in other.iter().zip(args) {
-                        let wild = |t: &Type| {
-                            matches!(t, Type::Wildcard | Type::Extends(_) | Type::Super(_))
-                        };
-                        if !wild(x) && !wild(y) {
-                            self.equal(x, y)?;
+                };
+                for u in &others {
+                    if let Some(Type::Parameterized(_, other)) = self.supertype(u, &name)
+                        && other.len() == args.len()
+                    {
+                        for (x, y) in other.iter().zip(&args) {
+                            if !wildcard(x) && !wildcard(y) {
+                                self.equal(x, y)?;
+                            }
                         }
                     }
                 }
@@ -602,12 +615,25 @@ impl<'c, 'l> Solver<'c, 'l> {
             1 => minimal.pop(),
             _ => {
                 let interface = |t: &Type| {
-                    t.class_name()
-                        .and_then(|n| self.classes.get(&n).ok())
-                        .is_some_and(|c| c.flags & INTERFACE != 0)
+                    !matches!(t, Type::Variable(..) | Type::Capture(_))
+                        && t.class_name()
+                            .and_then(|n| self.classes.get(&n).ok())
+                            .is_some_and(|c| c.flags & INTERFACE != 0)
                 };
-                if minimal.iter().any(|t| matches!(t, Type::Array(_))) {
-                    return None;
+                if minimal.iter().filter(|t| !interface(t)).count() > 1 {
+                    // As javac does, retry with lower-bounded capture variables
+                    // replaced by their lower bounds.
+                    let lowered: Vec<Type> = minimal
+                        .iter()
+                        .map(|t| match t {
+                            Type::Capture(c) => match &c.wildcard {
+                                Type::Super(lower) => (**lower).clone(),
+                                _ => t.clone(),
+                            },
+                            _ => t.clone(),
+                        })
+                        .collect();
+                    return (lowered != minimal).then(|| self.glb(lowered)).flatten();
                 }
                 minimal.sort_by_key(|t| interface(t));
                 Some(Type::Intersection(minimal))
@@ -615,10 +641,38 @@ impl<'c, 'l> Solver<'c, 'l> {
         }
     }
 
+    /// Which variables something other than `Object` determines: a capture, or a
+    /// bound whose own variables are determined.
+    fn determined(&self) -> Vec<bool> {
+        let mut determined: Vec<bool> = self.vars.iter().map(|v| v.capture.is_some()).collect();
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for (i, v) in self.vars.iter().enumerate() {
+                let known = |t: &Type| {
+                    let mut all = true;
+                    visit(t, &mut |j| all &= determined[j]);
+                    all
+                };
+                if !determined[i]
+                    && (v.eq.iter().chain(&v.lower).any(known)
+                        || v.upper.iter().any(|u| !is_object(u) && known(u)))
+                {
+                    determined[i] = true;
+                    changed = true;
+                }
+            }
+        }
+        determined
+    }
+
     fn candidate(&self, a: usize) -> Option<Type> {
         let var = &self.vars[a];
         if let Some(e) = var.eq.iter().find(|t| proper(t)) {
             return Some(e.clone());
+        }
+        if let Some(capture) = &var.capture {
+            return Some(capture.clone());
         }
         let lower: Vec<_> = var.lower.iter().filter(|t| proper(t)).cloned().collect();
         if !lower.is_empty() {
@@ -643,8 +697,8 @@ impl<'c, 'l> Solver<'c, 'l> {
     }
 
     /// Resolves every inference variable, returning the instantiation of each.
-    pub(super) fn solve(&mut self) -> Option<Vec<Type>> {
-        if std::env::var_os("RAVAC_INFER_DEBUG").is_some() {
+    fn solve(&mut self) -> Option<Vec<Type>> {
+        if debug() {
             for (i, v) in self.vars.iter().enumerate() {
                 let show =
                     |ts: &[Type]| ts.iter().map(Type::signature).collect::<Vec<_>>().join(" ");
@@ -685,7 +739,7 @@ impl<'c, 'l> Solver<'c, 'l> {
                 .collect();
             let batch = if ready.is_empty() {
                 // A dependency cycle: resolve one variable at a time, preferring one
-                // with a proper equality or lower bound, as javac does.
+                // with a proper equality or lower bound, as javac does, then a capture.
                 let pick = remaining
                     .iter()
                     .copied()
@@ -695,6 +749,12 @@ impl<'c, 'l> Solver<'c, 'l> {
                             .iter()
                             .copied()
                             .find(|&a| self.vars[a].lower.iter().any(proper))
+                    })
+                    .or_else(|| {
+                        remaining
+                            .iter()
+                            .copied()
+                            .find(|&a| self.vars[a].capture.is_some())
                     })
                     .unwrap_or(remaining[0]);
                 vec![pick]
@@ -716,14 +776,7 @@ impl<'c, 'l> Solver<'c, 'l> {
                         .collect();
                     value = self.glb(partial);
                 }
-                let mut value = value?;
-                if !proper(&value) {
-                    value = substitute(&value, &values);
-                    if !proper(&value) {
-                        return None;
-                    }
-                }
-                chosen.push((a, value));
+                chosen.push((a, value?));
             }
             for (a, value) in chosen {
                 values[a] = Some(value.clone());
@@ -760,7 +813,7 @@ impl<'c, 'l> Solver<'c, 'l> {
         Some(values)
     }
 
-    pub(super) fn apply(t: &Type, values: &[Type]) -> Type {
+    fn apply(t: &Type, values: &[Type]) -> Type {
         let values: Vec<Option<Type>> = values.iter().cloned().map(Some).collect();
         substitute(t, &values)
     }
@@ -782,10 +835,54 @@ fn receiver_bindings<'a>(
     }
 }
 
+struct MethodType {
+    params: Vec<Type>,
+    result: Type,
+    thrown: Vec<Type>,
+}
+
+impl<'e> Solver<'_, '_, 'e> {
+    /// Introduces inference variables for the type parameters of `method`, a member
+    /// of `owner` accessed through `receiver`, and returns its type in their terms.
+    fn method_type(
+        &mut self,
+        owner: &Class,
+        receiver: Option<&Type>,
+        method: &Method,
+    ) -> Option<MethodType> {
+        let (formals, signature) = formals(method.binary_signature.as_deref()?)?;
+        let mut outer = receiver_bindings(self.classes, owner, receiver)?;
+        for (name, _) in &formals {
+            outer.remove(name);
+        }
+        let vars = self.fresh(&formals, &outer)?;
+        let (parameters, result) = signature.strip_prefix('(')?.split_once(')')?;
+        let mut rest = parameters;
+        let mut params = vec![];
+        while !rest.is_empty() {
+            params.push(ty(&mut rest, &vars)?);
+        }
+        let mut parts = result.split('^');
+        let mut ret = parts.next()?;
+        let result = ty(&mut ret, &vars)?;
+        let thrown = parts
+            .map(|mut t| ty(&mut t, &vars))
+            .collect::<Option<Vec<_>>>()?;
+        for t in &thrown {
+            self.mark_throws(t);
+        }
+        Some(MethodType {
+            params,
+            result,
+            thrown,
+        })
+    }
+}
+
 /// Invocation type inference for a generic method whose arguments all have
 /// standalone types (JLS 18.5.1 and 18.5.2). `target` is the assignment or
 /// invocation context's target type, when there is one.
-pub(super) fn invocation(
+fn invocation(
     classes: &Classes<'_>,
     owner: &Class,
     receiver: Option<&Type>,
@@ -793,36 +890,18 @@ pub(super) fn invocation(
     actual: &[Type],
     target: Option<&Type>,
 ) -> Option<generics::InferredCall> {
-    let (formals, signature) = formals(method.binary_signature.as_deref()?)?;
-    let (parameters, result) = signature.strip_prefix('(')?.split_once(')')?;
-    let mut outer = receiver_bindings(classes, owner, receiver)?;
-    for (name, _) in &formals {
-        outer.remove(name);
-    }
     let mut solver = Solver::new(classes);
-    let vars = solver.fresh(&formals, &outer)?;
-    let mut rest = parameters;
-    let mut params = vec![];
-    while !rest.is_empty() {
-        params.push(ty(&mut rest, &vars)?);
-    }
+    let MethodType {
+        params,
+        result: result_type,
+        thrown,
+    } = solver.method_type(owner, receiver, method)?;
     let hidden = generics::hidden_parameters(owner, method);
     if params.len() + hidden != method.params.len() {
         return None;
     }
     let actual = actual.get(hidden..)?;
     let varargs = method.flags & VARARGS != 0;
-    let (ret, throws) = match result.split_once('^') {
-        Some((r, t)) => (r, Some(t)),
-        None => (result, None),
-    };
-    let result_type = ty(&mut &*ret, &vars)?;
-    let thrown: Option<Vec<Type>> = throws
-        .map(|t| t.split('^').map(|mut s| ty(&mut s, &vars)).collect())
-        .unwrap_or(Some(vec![]));
-    for t in thrown.iter().flatten() {
-        solver.mark_throws(t);
-    }
     // Applicability by strict/loose invocation, then by variable arity.
     let mut applicable = None;
     if actual.len() == params.len() {
@@ -832,7 +911,7 @@ pub(super) fn invocation(
             .zip(&params)
             .all(|(a, p)| attempt.compatible(a, p).is_ok())
         {
-            applicable = Some((attempt, false));
+            applicable = Some(attempt);
         }
     }
     if applicable.is_none() && varargs && actual.len() + 1 >= params.len() {
@@ -849,10 +928,10 @@ pub(super) fn invocation(
                 .iter()
                 .all(|a| attempt.compatible(a, component).is_ok());
         if ok {
-            applicable = Some((attempt, true));
+            applicable = Some(attempt);
         }
     }
-    let (mut solver, _expanded) = applicable?;
+    let mut solver = applicable?;
     let unchecked = solver.unchecked;
     if let Some(target) = target
         && *target != Type::Void
@@ -881,18 +960,11 @@ pub(super) fn invocation(
         .map(|(_, t)| t.clone())
         .collect();
     inferred.extend(params.iter().map(|p| Solver::apply(p, &values)));
-    let exceptions = thrown
-        .map(|ts| {
-            ts.iter()
-                .map(|t| Solver::apply(t, &values))
-                .collect::<Vec<_>>()
-        })
-        .filter(|ts| !ts.is_empty())
-        .and_then(|ts| generics::exception_names(&ts));
+    let thrown: Vec<Type> = thrown.iter().map(|t| Solver::apply(t, &values)).collect();
     Some(generics::InferredCall {
         params: inferred,
         result: Solver::apply(&result_type, &values),
-        exceptions: if throws.is_some() { exceptions } else { None },
+        exceptions: generics::exception_names(&thrown).filter(|_| !thrown.is_empty()),
     })
 }
 
@@ -918,6 +990,26 @@ pub(super) fn from_arguments(
     generics::from_arguments(classes, owner, receiver, method, actual, context)
 }
 
+/// Whether a conditional is a numeric or boolean conditional (JLS 15.25), which
+/// is typed standalone.
+fn standalone_conditional(ctx: &Context<'_, '_>, yes: &Expr, no: &Expr) -> bool {
+    let kind = |e: &Expr| {
+        if poly(e) || ctx.method_variable_result(e) {
+            return None;
+        }
+        let t = ctx.evidence(e)?;
+        let t = conversions::wrapper_primitive(&t).unwrap_or(t);
+        if t.numeric() {
+            Some(true)
+        } else if t == Type::Boolean {
+            Some(false)
+        } else {
+            None
+        }
+    };
+    matches!((kind(yes), kind(no)), (Some(a), Some(b)) if a == b)
+}
+
 fn poly(arg: &Expr) -> bool {
     matches!(
         arg,
@@ -925,7 +1017,7 @@ fn poly(arg: &Expr) -> bool {
     )
 }
 
-impl Solver<'_, '_> {
+impl<'e> Solver<'_, '_, 'e> {
     /// Resolves the given variables (JLS 18.5.2.2 input variables) and records
     /// their instantiations as equality bounds.
     fn resolve_some(&mut self, wanted: &[usize]) -> Option<()> {
@@ -1147,31 +1239,13 @@ impl Solver<'_, '_> {
                         call.owner.name.clone(),
                         fs.iter().map(|(n, _)| fresh[n].clone()).collect(),
                     );
-                } else if let Some((fs, sig)) = call.binary_signature.as_deref().and_then(formals) {
-                    let mut outer = receiver_bindings(ctx.classes, call.owner, Some(&owner))
-                        .unwrap_or_default();
-                    for (n, _) in &fs {
-                        outer.remove(n);
-                    }
-                    let fresh = self.fresh(&fs, &outer)?;
-                    if let Some((ps, r)) = sig.strip_prefix('(').and_then(|s| s.split_once(')')) {
-                        let mut r = r.split('^').next().unwrap_or(r);
-                        if let Some(t) = ty(&mut r, &fresh) {
-                            output = t;
-                        }
-                        let mut rest = ps;
-                        let mut formal = vec![];
-                        while !rest.is_empty() {
-                            match ty(&mut rest, &fresh) {
-                                Some(t) => formal.push(t),
-                                None => {
-                                    formal.clear();
-                                    break;
-                                }
-                            }
-                        }
-                        if formal.len() == params.len() && call.flags & VARARGS == 0 {
-                            for (a, p) in params.iter().zip(&formal) {
+                } else if call.generic() {
+                    let mut attempt = self.clone();
+                    if let Some(method) = attempt.method_type(call.owner, Some(&owner), &call) {
+                        *self = attempt;
+                        output = method.result;
+                        if method.params.len() == params.len() && call.flags & VARARGS == 0 {
+                            for (a, p) in params.iter().zip(&method.params) {
                                 self.compatible(a, p).ok()?;
                             }
                         }
@@ -1192,11 +1266,22 @@ impl Solver<'_, '_> {
     }
 }
 
-impl Solver<'_, '_> {
+impl<'e> Solver<'_, '_, 'e> {
     /// Reduces ‹arg → F› for any argument expression.
-    fn argument(&mut self, ctx: &Context<'_, '_>, arg: &Expr, f: &Type) -> Option<()> {
+    fn argument(&mut self, ctx: &Context<'_, '_>, arg: &'e Expr, f: &Type) -> Option<()> {
+        self.lifted_argument(ctx, arg, f).map(drop)
+    }
+
+    /// Like `argument`, also returning the type of a generic method invocation or
+    /// diamond allocation in terms of its lifted inference variables.
+    fn lifted_argument(
+        &mut self,
+        ctx: &Context<'_, '_>,
+        arg: &'e Expr,
+        f: &Type,
+    ) -> Option<Option<Type>> {
         if poly(arg) {
-            return self.functional(ctx, arg, f);
+            return self.functional(ctx, arg, f).map(|()| None);
         }
         if let Expr::Call(_, _, _, None, _) = arg
             && !ctx.standalone_call(arg).ok()?
@@ -1206,93 +1291,175 @@ impl Solver<'_, '_> {
             let mut attempt = self.clone();
             if let Some(result) = attempt.lift_call(ctx, arg) {
                 *self = attempt;
-                return self.return_compatible(&result, f).ok();
+                self.return_compatible(&result, f).ok()?;
+                return Some(Some(result));
+            }
+        }
+        if let Expr::Conditional(_, yes, no, _) = arg
+            && !standalone_conditional(ctx, yes, no)
+        {
+            // A reference conditional pushes its target to both operands (JLS 18.2.1).
+            let mut attempt = self.clone();
+            if attempt.operand(ctx, yes, f).is_some() && attempt.operand(ctx, no, f).is_some() {
+                *self = attempt;
+                return Some(None);
+            }
+        }
+        let diamond = match arg {
+            Expr::New(ty, inputs, true, _) => Some((ty.class_name()?.into_owned(), inputs, false)),
+            Expr::Anonymous(name, inputs) => {
+                let class = ctx.classes.get(name).ok()?;
+                class
+                    .anonymous
+                    .as_ref()
+                    .filter(|a| a.diamond)
+                    .map(|_| (class.anonymous_parent().to_owned(), inputs, true))
+            }
+            _ => None,
+        };
+        if let Some((name, inputs, anonymous)) = diamond {
+            // A diamond allocation is a poly expression as well. Typing an anonymous
+            // class standalone would fix its superclass, so it is never done here.
+            let owner = ctx.classes.get(&name).ok()?;
+            let mut attempt = self.clone();
+            if let Some(result) = attempt.lift_diamond(ctx, owner, &inputs.values) {
+                *self = attempt;
+                self.compatible(&result, f).ok()?;
+                return Some((!anonymous).then_some(result));
+            }
+            if anonymous {
+                return None;
             }
         }
         let actual = ctx.evidence(arg)?;
         if actual == Type::Null {
-            return Some(());
+            return Some(None);
         }
         let actual = generics::capture_conversion(ctx.classes, actual, arg);
         let actual = self.lift(&actual)?;
-        self.compatible(&actual, f).ok()
+        self.compatible(&actual, f).ok()?;
+        Some(None)
+    }
+
+    fn operand(&mut self, ctx: &Context<'_, '_>, arg: &'e Expr, f: &Type) -> Option<()> {
+        if poly(arg) {
+            self.deferred.push((arg, f.clone()));
+            Some(())
+        } else {
+            self.argument(ctx, arg, f)
+        }
+    }
+
+    /// Adds the constraints of the arguments of a lifted invocation, deferring the
+    /// functional ones (JLS 18.5.2.2).
+    fn lift_arguments(
+        &mut self,
+        ctx: &Context<'_, '_>,
+        args: &'e [Expr],
+        params: &[Type],
+    ) -> Option<()> {
+        if params.len() != args.len() {
+            return None;
+        }
+        for (arg, param) in args.iter().zip(params) {
+            self.operand(ctx, arg, param)?;
+        }
+        Some(())
+    }
+
+    /// Reduces the deferred functional arguments, dropping those that do not fit.
+    fn reduce_deferred(&mut self, ctx: &Context<'_, '_>) {
+        for (arg, param) in std::mem::take(&mut self.deferred) {
+            let mut attempt = self.clone();
+            if attempt.functional(ctx, arg, &param).is_some() {
+                *self = attempt;
+            }
+        }
     }
 
     /// Adds the inference variables and argument constraints of a nested generic
     /// method invocation, returning its return type in terms of those variables.
-    fn lift_call(&mut self, ctx: &Context<'_, '_>, call: &Expr) -> Option<Type> {
+    fn lift_call(&mut self, ctx: &Context<'_, '_>, call: &'e Expr) -> Option<Type> {
         let Expr::Call(receiver, name, args, None, _) = call else {
             return None;
         };
-        let methods = ctx
-            .argument_methods(receiver.as_deref(), name, args)
-            .ok()??;
+        // The receiver of an invocation is never a poly expression: it is typed
+        // standalone.
+        let receiver_type = match receiver.as_deref() {
+            Some(base) if ctx.class_qualifier(base).ok()?.is_none() => {
+                Some(match ctx.known_expression_type(base).ok()? {
+                    Some(ty) => ty,
+                    None => ctx.receiver_type(base)?,
+                })
+            }
+            _ => None,
+        };
+        let methods = match &receiver_type {
+            Some(ty) => ctx.receiver_methods(ty, name, args),
+            None => ctx.argument_methods(receiver.as_deref(), name, args),
+        }
+        .ok()??;
         let [method] = methods.as_slice() else {
             return None;
         };
         if method.fixed_parameters || method.flags & VARARGS != 0 {
             return None;
         }
-        let receiver_type = match receiver.as_deref() {
-            Some(base) => {
-                if ctx.class_qualifier(base).ok()?.is_some() {
-                    None
-                } else {
-                    Some(ctx.known_expression_type(base).ok()??)
-                }
+        let receiver_type = match receiver_type {
+            None if receiver.is_none() && method.flags & STATIC == 0 => {
+                Some(generics::instance_type(ctx.classes, method.owner).ok()?)
             }
-            None if method.flags & STATIC != 0 => None,
-            None => Some(generics::instance_type(ctx.classes, method.owner).ok()?),
+            other => other,
         };
-        let (formals, signature) = formals(method.binary_signature.as_deref()?)?;
-        let (parameters, result) = signature.strip_prefix('(')?.split_once(')')?;
-        let mut outer = receiver_bindings(ctx.classes, method.owner, receiver_type.as_ref())?;
-        for (n, _) in &formals {
-            outer.remove(n);
-        }
-        let vars = self.fresh(&formals, &outer)?;
-        let mut rest = parameters;
-        let mut params = vec![];
-        while !rest.is_empty() {
-            params.push(ty(&mut rest, &vars)?);
-        }
-        if params.len() != args.len() {
-            return None;
-        }
-        for (arg, param) in args.iter().zip(&params) {
-            if !poly(arg) {
-                self.argument(ctx, arg, param)?;
-            }
-        }
-        for (arg, param) in args.iter().zip(&params) {
-            if poly(arg) {
-                let mut attempt = self.clone();
-                if attempt.functional(ctx, arg, param).is_some() {
-                    *self = attempt;
-                }
-            }
-        }
-        let mut ret = result.split('^').next()?;
-        let result = ty(&mut ret, &vars)?;
+        let MethodType { params, result, .. } =
+            self.method_type(method.owner, receiver_type.as_ref(), method)?;
+        self.lift_arguments(ctx, args, &params)?;
         if result == Type::Void {
             return None;
         }
-        // A wildcard-parameterized return type would need capture variables that
-        // mention inference variables; such calls are typed standalone instead.
-        if let Type::Parameterized(_, args) = &result
-            && args
-                .iter()
-                .any(|a| matches!(a, Type::Wildcard | Type::Extends(_) | Type::Super(_)))
-        {
-            return None;
+        if wildcarded(&result) {
+            return self.capture(ctx, result, call);
         }
         Some(result)
+    }
+
+    /// Captures a wildcard-parameterized return type, with fresh inference variables
+    /// for the capture variables (JLS 18.5.2.1). Captures whose bounds mention
+    /// inference variables are not supported.
+    fn capture(&mut self, ctx: &Context<'_, '_>, result: Type, call: &Expr) -> Option<Type> {
+        let Type::Parameterized(name, args) =
+            generics::capture_conversion(ctx.classes, result, call)
+        else {
+            return None;
+        };
+        let mut lifted = vec![];
+        for arg in args {
+            let Type::Capture(c) = &arg else {
+                lifted.push(arg);
+                continue;
+            };
+            if !proper(&c.upper) || !proper(&c.wildcard) {
+                return None;
+            }
+            let a = self.vars.len();
+            self.vars.push(Var {
+                capture: Some(arg.clone()),
+                ..Var::default()
+            });
+            let var = Type::Variable(format!("{INFERENCE}{a}"), object().into());
+            self.subtype(&var, &c.upper).ok()?;
+            if let Type::Super(lower) = &c.wildcard {
+                self.subtype(lower, &var).ok()?;
+            }
+            lifted.push(var);
+        }
+        Some(Type::Parameterized(name, lifted))
     }
 }
 
 /// The target type for the argument expression `args[0]`, passed to `method` after
-/// arguments of types `prefix`, inferred per JLS 18.5.2. `target` is the target
-/// type of the invocation itself, if any.
+/// arguments of types `prefix`, inferred per JLS 18.5.2: the element type for a
+/// variable-arity argument. `target` is the target type of the invocation itself.
 pub(super) fn argument_target(
     ctx: &Context<'_, '_>,
     method: &calls::Candidate<'_>,
@@ -1311,7 +1478,7 @@ pub(super) fn argument_target(
     );
     ctx.memo(args.as_ptr() as usize, &salt, &types, || {
         let result = argument_target_inner(ctx, method, receiver, prefix, args, target);
-        if std::env::var_os("RAVAC_INFER_DEBUG").is_some() {
+        if debug() {
             eprintln!(
                 "target {}.{} arg#{} -> {}",
                 method.owner.name,
@@ -1349,20 +1516,12 @@ fn argument_target_uncached(
     force_expanded: bool,
 ) -> Option<Type> {
     let arg = args.first()?;
-    let classes = ctx.classes;
-    let (formals, signature) = formals(method.binary_signature.as_deref()?)?;
-    let (parameters, result) = signature.strip_prefix('(')?.split_once(')')?;
-    let mut outer = receiver_bindings(classes, method.owner, receiver)?;
-    for (name, _) in &formals {
-        outer.remove(name);
-    }
-    let mut solver = Solver::new(classes);
-    let vars = solver.fresh(&formals, &outer)?;
-    let mut rest = parameters;
-    let mut params = vec![];
-    while !rest.is_empty() {
-        params.push(ty(&mut rest, &vars)?);
-    }
+    let mut solver = Solver::new(ctx.classes);
+    let MethodType {
+        params,
+        result: result_type,
+        ..
+    } = solver.method_type(method.owner, receiver, method)?;
     let hidden = generics::hidden_parameters(method.owner, method);
     if params.len() + hidden != method.params.len() {
         return None;
@@ -1387,13 +1546,6 @@ fn argument_target_uncached(
     if !expanded && total != params.len() {
         return None;
     }
-    let ret = result.split('^').next()?;
-    let result_type = ty(&mut &*ret, &vars)?;
-    for t in result.split('^').skip(1) {
-        if let Some(t) = ty(&mut &*t, &vars) {
-            solver.mark_throws(&t);
-        }
-    }
     for (j, actual) in prefix.iter().enumerate() {
         solver.compatible(actual, &param_for(j)?).ok()?;
     }
@@ -1415,10 +1567,11 @@ fn argument_target_uncached(
     }
     let f = param_for(index)?;
     let own = solver.vars.len();
+    let mut lifted = None;
     if !poly(arg) {
         // When the nested call's own type does not fit, its inference depends on
         // the target in ways the placeholders do not capture: leave it alone.
-        solver.argument(ctx, arg, &f)?;
+        lifted = solver.lifted_argument(ctx, arg, &f)?;
     }
     let nested = own..solver.vars.len();
     if let Some(target) = method.inference_target.as_ref().or(target)
@@ -1429,6 +1582,7 @@ fn argument_target_uncached(
             solver = attempt;
         }
     }
+    solver.reduce_deferred(ctx);
     if poly(arg) {
         solver.functional(ctx, arg, &f)?;
     }
@@ -1445,23 +1599,48 @@ fn argument_target_uncached(
     }
     // A nested call's variable that nothing constrains yet would be defaulted too
     // early; the enclosing invocation may still determine it.
-    if solver.vars[nested].iter().any(|v| {
-        !v.eq.iter().any(proper)
-            && !v.lower.iter().any(proper)
-            && !v.upper.iter().any(|u| proper(u) && !is_object(u))
-    }) {
+    let determined = solver.determined();
+    if nested.into_iter().any(|i| !determined[i]) {
         return None;
     }
     let values = solver.solve()?;
-    let target = Solver::apply(&f, &values);
-    // Only commit to a target the argument can actually be typed against.
-    let mut pool = Pool::default();
-    ctx.type_probe(&mut pool).checked_expr(arg, &target).ok()?;
-    Some(if expanded && index + 1 >= params.len() {
-        target.array_of(1)
-    } else {
-        target
-    })
+    // A poly invocation is typed against its own instantiation, as javac infers
+    // it, rather than the parameter type, which may be a proper supertype. An
+    // intersection is no target to type against. Only commit to a target the
+    // argument can actually be typed against.
+    let own = lifted
+        .map(|t| Solver::apply(&t, &values))
+        .filter(|t| !matches!(t, Type::Intersection(_)));
+    own.into_iter()
+        .chain([Solver::apply(&f, &values)])
+        .map(|t| uncapture(&t, arg))
+        .find(|target| {
+            let mut pool = Pool::default();
+            ctx.type_probe(&mut pool).checked_expr(arg, target).is_ok()
+        })
+}
+
+/// Replaces the capture variables that capture conversion of `arg` introduced by
+/// the wildcards they capture, so that `arg` can be typed against the result again.
+fn uncapture(t: &Type, arg: &Expr) -> Type {
+    match t {
+        Type::Parameterized(name, args) => Type::Parameterized(
+            name.clone(),
+            args.iter()
+                .map(|a| match a {
+                    Type::Capture(c) if a.captures_from(arg) => c.wildcard.clone(),
+                    _ => uncapture(a, arg),
+                })
+                .collect(),
+        ),
+        Type::Member(outer, inner) => {
+            Type::Member(uncapture(outer, arg).into(), uncapture(inner, arg).into())
+        }
+        Type::Array(e) => Type::Array(uncapture(e, arg).into()),
+        Type::Extends(b) => Type::Extends(uncapture(b, arg).into()),
+        Type::Super(b) => Type::Super(uncapture(b, arg).into()),
+        _ => t.clone(),
+    }
 }
 
 /// Infers the class type arguments of `new C<>(args)` (JLS 18.5.2 applied to the
@@ -1491,67 +1670,27 @@ fn diamond_uncached(
     target: Option<&Type>,
     args: &[Expr],
 ) -> Option<Type> {
-    let (class_formals, _) = formals(owner.signature.as_deref()?)?;
     let mut inferred: Option<Type> = None;
-    for ctor in owner.methods.iter().filter(|m| m.name == "<init>") {
-        let hidden = generics::hidden_parameters(owner, ctor);
-        if ctor.flags & VARARGS != 0 {
-            if args.len() + 1 >= ctor.params.len() - hidden {
-                return None;
-            }
-            continue;
-        }
-        if ctor.params.len() - hidden != args.len() {
-            continue;
-        }
-        let mut all = class_formals.clone();
-        let mut inputs = None;
-        if let Some(sig) = ctor.binary_signature.as_deref() {
-            if let Some((own, rest)) = formals(sig) {
-                all.extend(own);
-                inputs = rest.strip_prefix('(');
-            } else {
-                inputs = sig.strip_prefix('(');
-            }
-        }
+    for ctor in diamond_constructors(owner, args.len())? {
         let mut solver = Solver::new(ctx.classes);
-        let vars = solver.fresh(&all, &Bindings::new())?;
-        let mut params = vec![];
-        match inputs {
-            Some(mut rest) => {
-                while !rest.starts_with(')') {
-                    params.push(ty(&mut rest, &vars)?);
-                }
-            }
-            None => {
-                for (_, t) in &ctor.params[hidden..] {
-                    params.push(map_variables(t, &|name, _| vars.get(name).cloned()));
-                }
-            }
-        }
+        let (params, class_type) = solver.constructor_type(owner, Some(ctor))?;
         if params.len() != args.len() {
             return None;
         }
-        let mut applicable = true;
-        for (arg, param) in args.iter().zip(&params) {
-            if !poly(arg) && solver.argument(ctx, arg, param).is_none() {
-                applicable = false;
-                break;
-            }
-        }
-        if !applicable {
+        if args
+            .iter()
+            .zip(&params)
+            .any(|(arg, param)| !poly(arg) && solver.argument(ctx, arg, param).is_none())
+        {
             continue;
         }
-        let class_type = Type::Parameterized(
-            owner.name.clone(),
-            class_formals.iter().map(|(n, _)| vars[n].clone()).collect(),
-        );
         if let Some(target) = target {
             let mut attempt = solver.clone();
             if attempt.compatible(&class_type, target).is_ok() {
                 solver = attempt;
             }
         }
+        solver.reduce_deferred(ctx);
         for (arg, param) in args.iter().zip(&params) {
             if poly(arg) {
                 solver.functional(ctx, arg, param)?;
@@ -1565,6 +1704,85 @@ fn diamond_uncached(
         inferred = Some(result);
     }
     inferred
+}
+
+/// The constructors of `owner` that a diamond allocation with `arity` arguments
+/// can select, or `None` when a variable-arity constructor might apply.
+fn diamond_constructors(owner: &Class, arity: usize) -> Option<Vec<&Method>> {
+    let mut found = vec![];
+    for ctor in owner.methods.iter().filter(|m| m.name == "<init>") {
+        let declared = ctor.params.len() - generics::hidden_parameters(owner, ctor);
+        if ctor.flags & VARARGS != 0 {
+            if arity + 1 >= declared {
+                return None;
+            }
+        } else if declared == arity {
+            found.push(ctor);
+        }
+    }
+    Some(found)
+}
+
+impl<'e> Solver<'_, '_, 'e> {
+    /// Introduces inference variables for the type parameters of `owner` and of
+    /// `ctor`, viewed as a generic method returning `owner<P1..Pn>` (JLS 15.9.3),
+    /// and returns its parameter types and that class type.
+    fn constructor_type(
+        &mut self,
+        owner: &Class,
+        ctor: Option<&Method>,
+    ) -> Option<(Vec<Type>, Type)> {
+        let (class_formals, _) = formals(owner.signature.as_deref()?)?;
+        let mut all = class_formals.clone();
+        let mut inputs = None;
+        if let Some(sig) = ctor.and_then(|c| c.binary_signature.as_deref()) {
+            if let Some((own, rest)) = formals(sig) {
+                all.extend(own);
+                inputs = rest.strip_prefix('(');
+            } else {
+                inputs = sig.strip_prefix('(');
+            }
+        }
+        let vars = self.fresh(&all, &Bindings::new())?;
+        let mut params = vec![];
+        match (inputs, ctor) {
+            (Some(mut rest), _) => {
+                while !rest.starts_with(')') {
+                    params.push(ty(&mut rest, &vars)?);
+                }
+            }
+            (None, Some(ctor)) => {
+                let hidden = generics::hidden_parameters(owner, ctor);
+                for (_, t) in &ctor.params[hidden..] {
+                    params.push(map_variables(t, &|name, _| vars.get(name).cloned()));
+                }
+            }
+            (None, None) => {}
+        }
+        let class_type = Type::Parameterized(
+            owner.name.clone(),
+            class_formals.iter().map(|(n, _)| vars[n].clone()).collect(),
+        );
+        Some((params, class_type))
+    }
+
+    /// Adds the inference variables and argument constraints of a nested diamond
+    /// allocation, returning its class type in terms of those variables.
+    fn lift_diamond(
+        &mut self,
+        ctx: &Context<'_, '_>,
+        owner: &Class,
+        args: &'e [Expr],
+    ) -> Option<Type> {
+        let ctor = match diamond_constructors(owner, args.len())?.as_slice() {
+            [ctor] => Some(*ctor),
+            [] if owner.flags & INTERFACE != 0 && args.is_empty() => None,
+            _ => return None,
+        };
+        let (params, class_type) = self.constructor_type(owner, ctor)?;
+        self.lift_arguments(ctx, args, &params)?;
+        Some(class_type)
+    }
 }
 
 impl Context<'_, '_> {
@@ -1581,11 +1799,9 @@ impl Context<'_, '_> {
         self.method.name.hash(&mut hasher);
         for (name, ty) in &self.locals {
             name.hash(&mut hasher);
-            ty.signature().hash(&mut hasher);
+            ty.hash(&mut hasher);
         }
-        for ty in types {
-            ty.map(Type::signature).hash(&mut hasher);
-        }
+        types.hash(&mut hasher);
         let key = (site, hasher.finish());
         let probes = self.probes.get_or_init(Default::default);
         if let Some(cached) = probes.borrow().evidence.get(&key) {
@@ -1594,6 +1810,14 @@ impl Context<'_, '_> {
         let result = compute();
         probes.borrow_mut().evidence.insert(key, result.clone());
         result
+    }
+
+    /// The type of the receiver of an invocation, which is typed standalone.
+    fn receiver_type(&self, base: &Expr) -> Option<Type> {
+        self.memo(std::ptr::from_ref(base) as usize, "receiver", &[], || {
+            let mut pool = Pool::default();
+            self.type_probe(&mut pool).expr(base).ok()
+        })
     }
 
     /// The standalone type of an argument expression, with `#name` placeholders for

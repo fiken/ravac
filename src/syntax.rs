@@ -123,6 +123,21 @@ pub struct CapturedType {
     pub upper: Type,
 }
 
+impl std::hash::Hash for Type {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        std::mem::discriminant(self).hash(state);
+        match self {
+            Self::Array(t) | Self::Extends(t) | Self::Super(t) => t.hash(state),
+            Self::Object(name) | Self::Variable(name, _) => name.hash(state),
+            Self::Capture(c) => (&c.owner, c.site, c.index).hash(state),
+            Self::Intersection(ts) => ts.hash(state),
+            Self::Parameterized(name, args) => (name, args).hash(state),
+            Self::Member(outer, inner) => (outer, inner).hash(state),
+            _ => {}
+        }
+    }
+}
+
 impl PartialEq for CapturedType {
     fn eq(&self, other: &Self) -> bool {
         self.site == other.site

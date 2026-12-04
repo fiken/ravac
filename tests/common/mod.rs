@@ -76,3 +76,28 @@ pub fn compare_program(name: &str, source: &str) -> Vec<u8> {
     assert_eq!(output, execute(&reference).stdout);
     output
 }
+
+/// Kompilerer `file_name` med javac og ravac med `-XDrawDiagnostics` og krever lik
+/// avslutningskode og rådiagnostikk.
+pub fn compare_diagnostics(name: &str, file_name: &str, source: &str, flags: &[&str]) -> String {
+    let workspace = Workspace::new(name);
+    fs::write(workspace.0.join(file_name), source).unwrap();
+    let mut outputs = vec![];
+    for (out, mut compiler) in [("reference", jdk("javac")), ("ours", ravac())] {
+        let output = compiler
+            .current_dir(&workspace.0)
+            .arg("-XDrawDiagnostics")
+            .args(flags)
+            .arg("-d")
+            .arg(out)
+            .arg(file_name)
+            .output()
+            .unwrap();
+        outputs.push((
+            output.status.success(),
+            String::from_utf8(output.stderr).unwrap(),
+        ));
+    }
+    assert_eq!(outputs[1], outputs[0]);
+    outputs.pop().unwrap().1
+}

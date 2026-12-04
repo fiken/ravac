@@ -284,7 +284,7 @@ impl<'a> Candidate<'a> {
         }
     }
 
-    fn generic(&self) -> bool {
+    pub(super) fn generic(&self) -> bool {
         self.binary_signature
             .as_ref()
             .is_some_and(|s| s.starts_with('<'))
@@ -774,10 +774,8 @@ impl<'a> Context<'a, '_> {
             Some(base) => {
                 if let Some(owner) = self.class_qualifier(base)? {
                     self.lookup_candidates(owner, None, name, Some(args.len()))?
-                } else if let Some(ty) = self.known_expression_type(base)?
-                    && let Ok(owner) = self.object(ty.clone())
-                {
-                    self.lookup_candidates(owner, Some(&ty), name, Some(args.len()))?
+                } else if let Some(ty) = self.known_expression_type(base)? {
+                    return self.receiver_methods(&ty, name, args);
                 } else {
                     return Ok(None);
                 }
@@ -794,6 +792,21 @@ impl<'a> Context<'a, '_> {
         Ok(Some(methods))
     }
 
+    /// The candidates for `name` invoked on a receiver of type `ty`.
+    pub(super) fn receiver_methods(
+        &self,
+        ty: &Type,
+        name: &str,
+        args: &[Expr],
+    ) -> Result<Option<Vec<Candidate<'a>>>> {
+        let Ok(owner) = self.object(ty.clone()) else {
+            return Ok(None);
+        };
+        let mut methods = self.lookup_candidates(owner, Some(ty), name, Some(args.len()))?;
+        self.prune_overloads(&mut methods, args);
+        Ok(Some(methods))
+    }
+
     pub(super) fn standalone_call(&self, arg: &Expr) -> Result<bool> {
         let Expr::Call(receiver, name, args, types, _) = arg else {
             return Ok(false);
@@ -802,6 +815,31 @@ impl<'a> Context<'a, '_> {
             || self
                 .argument_methods(receiver.as_deref(), name, args)?
                 .is_some_and(|methods| !methods.is_empty() && methods.iter().all(|m| !m.generic())))
+    }
+
+    /// Whether `expr` invokes a generic method whose declared return type is one of
+    /// its own type parameters. JLS 15.25 classifies such an operand by the type
+    /// before instantiation, so it is neither numeric nor boolean.
+    pub(super) fn method_variable_result(&self, expr: &Expr) -> bool {
+        let Expr::Call(receiver, name, args, _, _) = expr else {
+            return false;
+        };
+        let Ok(Some(methods)) = self.argument_methods(receiver.as_deref(), name, args) else {
+            return false;
+        };
+        !methods.is_empty()
+            && methods.iter().all(|m| {
+                let Some((formals, rest)) = m
+                    .binary_signature
+                    .as_deref()
+                    .and_then(crate::signature::formals)
+                else {
+                    return false;
+                };
+                let ret = rest.split_once(')').map_or("", |(_, r)| r);
+                let ret = ret.split('^').next().unwrap_or(ret);
+                formals.iter().any(|(n, _)| ret == format!("T{n};"))
+            })
     }
 
     fn needs_overload_target(&self, arg: &Expr) -> bool {
@@ -985,6 +1023,14 @@ impl<'a> Context<'a, '_> {
                                 _ => None,
                             },
                         )
+                        .map(|target| {
+                            // A variable-arity argument's target is the element type.
+                            if method.flags & VARARGS != 0 && index + 1 >= method.params.len() {
+                                target.array_of(1)
+                            } else {
+                                target
+                            }
+                        })
                         .or_else(|| {
                             generics::argument_context(
                                 self,
@@ -1131,7 +1177,20 @@ impl<'a> Context<'a, '_> {
                         }
                         return Some((**element).clone());
                     }
-                    let param = m.params.get(index)?;
+                    // Trailing variable-arity arguments take the element type.
+                    let (param, declared) = match (m.params.get(index), m.method.params.get(index))
+                    {
+                        (Some(param), Some((_, declared))) => (param, declared),
+                        _ if m.flags & VARARGS != 0 => {
+                            match (m.params.last(), m.method.params.last()) {
+                                (Some(Type::Array(param)), Some((_, Type::Array(declared)))) => {
+                                    (&**param, &**declared)
+                                }
+                                _ => return None,
+                            }
+                        }
+                        _ => return None,
+                    };
                     if param.captures_from(arg) {
                         let Type::Parameterized(owner, args) = param else {
                             return None;
@@ -1148,7 +1207,7 @@ impl<'a> Context<'a, '_> {
                         return Some(Type::Parameterized(owner.clone(), projected));
                     }
                     if matches!(param, Type::Parameterized(..))
-                        && (m.fixed_parameters || *param != m.method.params[index].1)
+                        && (m.fixed_parameters || param != declared)
                     {
                         return Some(param.clone());
                     }
@@ -1169,7 +1228,9 @@ impl<'a> Context<'a, '_> {
                             })
                             .clone()
                     };
-                    let jls = if !m.fixed_parameters && matches!(arg, Expr::Call(..)) {
+                    let jls = if !m.fixed_parameters
+                        && matches!(arg, Expr::Call(..) | Expr::Conditional(..))
+                    {
                         infer::argument_target(
                             self,
                             m,

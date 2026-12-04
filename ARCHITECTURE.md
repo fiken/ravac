@@ -8,7 +8,7 @@ Ravac er ett Rust-crate som leser Java-kilder og skriver klassefiler. Dette nota
 2. **Lesing og tokenisering** (`encoding.rs`, `syntax/unicode.rs`, `syntax.rs`). Kildefilene dekodes og tokeniseres, parallelt fra 64 filer. Et token er `(offset, &str)`.
 3. **Parsing** (`syntax.rs`, `syntax/`). `Parser` bygger `Class`, `Method`, `Stmt` og `Expr`. Parseren slår opp typenavn underveis via `Lookup` og `Imports`, og senker enum, record og lokale klasser til syntetiske medlemmer og setninger.
 4. **Klassetabell** (`classpath.rs`, `classpath/`). `Classes` samler kildeklassene og laster klassefiler lat fra kataloger, JAR-er, `jmods` og `ct.sym`. Kildeklasser og innleste klasser deler typen `syntax::Class`.
-5. **Kompilering av klasser** (`compile.rs`, `compile/`). `compile::compile` tar én klasse om gangen. `Context` typesjekker, gjør flytanalyse og skriver bytekode til `classfile::Code` i samme gjennomgang. Lambdaer og overlastvalg avgjøres ved spekulativ kompilering (`compile/probes.rs`). Generisk inferens ligger i `compile/generics.rs`.
+5. **Kompilering av klasser** (`compile.rs`, `compile/`). `compile::compile` tar én klasse om gangen. `Context` typesjekker, gjør flytanalyse og skriver bytekode til `classfile::Code` i samme gjennomgang. Lambdaer og overlastvalg avgjøres ved spekulativ kompilering (`compile/probes.rs`). Generisk inferens gjøres av en JLS 18-løser i `compile/infer.rs`, med den eldre inferensen i `compile/generics.rs` som reserve der løseren gir opp.
 6. **Koding og skriving** (`classfile.rs`, `classfile/`, `output.rs`). Konstantpool, stack map-rammer og attributter kodes. Klassefilene skrives til midlertidige filer og publiseres samlet.
 
 Ved siden av hovedflyten:

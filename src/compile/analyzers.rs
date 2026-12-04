@@ -254,6 +254,9 @@ impl<'a> Context<'a, '_> {
 
     fn analysis_probe<'b>(&'b self, before: &Snapshot<'a>, pool: &'b mut Pool) -> Context<'a, 'b> {
         let mut probe = self.type_probe(pool);
+        // Probebufferne er nøklet på uttrykkets adresse, og omskrevne kopier frigjøres
+        // mellom analysene.
+        probe.probes = Default::default();
         probe.locals.clone_from(&before.locals);
         probe.local_constants.clone_from(&before.local_constants);
         probe.catches.clone_from(&before.catches);
