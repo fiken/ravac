@@ -200,10 +200,10 @@ impl<'a> Context<'a, '_> {
                 self.classes.qualified_name(&method.owner.name),
             )));
         }
-        if target.owner.flags & INTERFACE == 0 {
+        if target.owner.flags & INTERFACE == 0 || method.owner.name == "java/lang/Object" {
             return Ok(None);
         }
-        if method.owner.flags & INTERFACE == 0 || method.flags & STATIC != 0 {
+        if method.flags & STATIC != 0 {
             return Err(format!("{name} is not an interface default method"));
         }
         let this = generics::instance_type(self.classes, target.host)?;
