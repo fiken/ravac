@@ -696,10 +696,10 @@ impl ModuleUnit {
         let mut services = Services::default();
         // En moduldeklarasjon ligger utenfor alle pakker og når bare offentlige typer.
         let resolve = |findings: &mut Findings, named: &Named| -> syntax::Result<_> {
-            let binary =
+            let (binary, found) =
                 classes
                     .resolve_type_with(imports, "", &named.name.replace('.', "/"), &|_| Ok(()))?;
-            if classes.find(&binary)?.is_none() {
+            if !found || classes.find(&binary)?.is_none() {
                 findings.error(named.offset, self.missing(classes, &named.name)?);
                 return Ok(None);
             }

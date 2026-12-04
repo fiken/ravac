@@ -407,3 +407,37 @@ fn invalid_binary_member_flags_are_reported_at_use() {
         assert!(ok.is_empty());
     }
 }
+
+#[test]
+fn qualified_names_prefer_visible_types_over_packages() {
+    use common::{Workspace, jdk, success};
+    use std::fs;
+
+    let library = Workspace::new("package-type-collision");
+    let classpath = library.0.join("classes");
+    for (file, source) in [
+        ("q.java", "package p; class q { public static class C {} }"),
+        (
+            "B.java",
+            "package p.q; public class B { public static int field; }",
+        ),
+    ] {
+        let file = library.0.join(file);
+        fs::write(&file, source).unwrap();
+        success(jdk("javac").arg("-d").arg(&classpath).arg(file));
+    }
+    for source in [
+        "package client; import p.q.B; import p.q.*; class T { B a; p.q.B b; int x = p.q.B.field; }",
+        "package p; import p.q.C; class T { C a; p.q.C b; }",
+        "package p; import p.q.B; class T { B a; p.q.B b; }",
+        "class A {} class A$B { static int v; } class T { int x = A.B.v; }",
+        "class p {} class T { int x = p.q.B.field; }",
+        "@interface N { int value(); } class p {} @N(p.q.B.field) class T {}",
+    ] {
+        compare_diagnostics(
+            "package-type-use",
+            &[("T.java", source)],
+            &["-cp", classpath.to_str().unwrap()],
+        );
+    }
+}

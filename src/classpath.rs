@@ -841,7 +841,20 @@ impl<'a> Classes<'a> {
     }
 
     pub fn resolve_type(&self, imports: &Imports, package: &str, name: &str) -> Result<String> {
-        self.resolve_type_with(imports, package, name, &|p| self.check_package(p))
+        Ok(self
+            .resolve_type_with(imports, package, name, &|p| self.check_package(p))?
+            .0)
+    }
+
+    pub fn resolve_class(
+        &self,
+        imports: &Imports,
+        package: &str,
+        name: &str,
+    ) -> Result<Option<&Class>> {
+        let (binary, found) =
+            self.resolve_type_with(imports, package, name, &|p| self.check_package(p))?;
+        if found { self.find(&binary) } else { Ok(None) }
     }
 
     pub fn resolve_type_with(
@@ -850,20 +863,22 @@ impl<'a> Classes<'a> {
         package: &str,
         name: &str,
         check_package: &dyn Fn(&str) -> Result<()>,
-    ) -> Result<String> {
-        imports.resolve(
+    ) -> Result<(String, bool)> {
+        imports.resolve_qualified(
             package,
             name,
             &Lookup {
                 bad_class: &|n| self.is_bad_class(n),
                 print_type: &|t| crate::diagnostics::TypePrinter::new(self).print(t),
                 parameters: &|n| self.class_parameters(n),
+                has_package: &|p| self.has_package(p, true),
                 check_package,
                 package_type: &|n, mode| self.package_type_flags(n, mode),
                 flags: &|n| Ok(self.find(n)?.map(|c| c.flags)),
                 member: &|o, n| self.member_type(o, n),
                 project: &|ty, owner| crate::compile::as_super(self, ty, owner),
             },
+            None,
         )
     }
 

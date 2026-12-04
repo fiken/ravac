@@ -2389,18 +2389,32 @@ impl<'a, 'p> Context<'a, 'p> {
         {
             return Ok(Qualifier::Value);
         }
-        let first = match root {
-            Expr::LocalQualifier(_, binary, _) => binary.as_str(),
-            _ => first.as_str(),
+        let package = self.class.name.rsplit_once('/').map_or("", |p| p.0);
+        let resolve = |path: &str| {
+            self.classes
+                .resolve_class(&self.class.imports, package, path)
         };
         let path = if components.is_empty() {
-            std::borrow::Cow::Borrowed(first)
+            std::borrow::Cow::Borrowed(first.as_str())
         } else {
             components.push(first);
             components.reverse();
             std::borrow::Cow::Owned(components.join("/"))
         };
-        if let Some(class) = self.classes.find(&self.type_name(&path)?)? {
+        let class = if let Expr::LocalQualifier(_, binary, _) = root {
+            let mut class = self.classes.find(binary)?;
+            for part in components.iter().skip(1) {
+                let Some(owner) = class else { break };
+                class = match self.classes.member_type(&owner.name, part)? {
+                    Some(member) => self.classes.find(&member)?,
+                    None => None,
+                };
+            }
+            class
+        } else {
+            resolve(&path)?
+        };
+        if let Some(class) = class {
             if mode == QualifierMode::Diagnose
                 && self.classes.is_bad_class(&class.name)
                 && let Some(offset) = base.member_offset()
@@ -2446,9 +2460,12 @@ impl<'a, 'p> Context<'a, 'p> {
         if mode == QualifierMode::Diagnose
             && let Some(offset) = base.member_offset()
         {
+            if matches!(root, Expr::LocalQualifier(..)) {
+                return Ok(Qualifier::Value);
+            }
             let mut prefix = path.as_ref();
             while let Some((parent, _)) = prefix.rsplit_once('/') {
-                if self.classes.find(&self.type_name(parent)?)?.is_some() {
+                if resolve(parent)?.is_some() {
                     return Ok(Qualifier::Value);
                 }
                 prefix = parent;
