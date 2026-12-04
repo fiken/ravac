@@ -648,7 +648,9 @@ impl Parser<'_> {
             let owner = value.class_name().ok_or("expected enclosing class")?;
             if let Some(site) = site.as_deref_mut() {
                 site.offset = self.words[self.pos].0;
-                site.qualifiers.push(owner.to_string());
+                if self.in_supertype {
+                    site.qualifiers.push((owner.to_string(), site.offset));
+                }
                 site.application = None;
             }
             let dot = self.words[self.pos].0;
@@ -979,12 +981,22 @@ impl Parser<'_> {
                     annotations.extend(level);
                 }
             }
+            let mut qualifiers = Vec::new();
             let (binary, found) = self.imports.resolve_qualified(
                 self.package.trim_end_matches('/'),
                 &name,
                 self.lookup,
-                site.map(|s| &mut s.qualifiers),
+                (self.in_supertype && site.is_some()).then_some(&mut qualifiers),
             )?;
+            if let Some(site) = site {
+                let start_dot = annotated_names.len() - 1 - qualifiers.len();
+                site.qualifiers
+                    .extend(qualifiers.into_iter().enumerate().map(|(i, owner)| {
+                        let index = start_dot + i;
+                        let dot = dots.get(index).copied().unwrap_or(start + 2 * index + 1);
+                        (owner, self.words[dot].0)
+                    }));
+            }
             self.ambiguous_import(start, &name, &binary);
             if found {
                 let pos = dots

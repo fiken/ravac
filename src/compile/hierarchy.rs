@@ -22,6 +22,7 @@ pub(crate) fn check_inheritance(
     let mut active = HashSet::new();
     let mut cyclic = HashSet::new();
     let mut pending = Vec::new();
+    let mut completed_headers = HashSet::new();
     for (root, file, sites) in roots {
         if root
             .enclosing
@@ -71,6 +72,7 @@ pub(crate) fn check_inheritance(
                 })?;
             }
         }
+        let mut cycles = Vec::new();
         pending.push((root, false));
         while let Some((class, leaving)) = pending.pop() {
             let name = class.name.as_str();
@@ -100,7 +102,7 @@ pub(crate) fn check_inheritance(
                     } else {
                         format!("cyclic inheritance involving {label}")
                     };
-                    report(file, offset, msg);
+                    cycles.push((name, file, offset, msg));
                 }
                 continue;
             }
@@ -111,6 +113,20 @@ pub(crate) fn check_inheritance(
                 {
                     pending.push((base, false));
                 }
+            }
+        }
+        if !cycles.is_empty() {
+            check_cyclic_selections(
+                root,
+                classes,
+                &locations,
+                raw,
+                &mut completed_headers,
+                &mut cycles,
+                &mut report,
+            )?;
+            for (_, file, offset, message) in cycles {
+                report(file, offset, message);
             }
         }
     }
@@ -161,44 +177,184 @@ pub(crate) fn check_interface_bounds(
     Ok(())
 }
 
-fn cycle_anchor<'a>(class: &'a Class, classes: &'a Classes<'_>) -> Result<&'a Class> {
-    let Some(sites) = &class.hierarchy_sites else {
-        return Ok(class);
-    };
-    // A member lookup in the first base type can complete its owner before this declaration.
-    let first_base = class
-        .parent
-        .as_ref()
-        .zip(sites.parent.as_ref())
-        .or_else(|| class.interfaces.first().zip(sites.interfaces.first()));
-    if let Some((base, site)) = first_base
-        && let Some(member) = classes.find(base)?
-        && let Some(owner) = member.enclosing.as_deref()
-        && (site.qualifiers.last().is_some_and(|q| q == owner)
-            || site.qualifiers.is_empty()
-                && member
-                    .member_name
-                    .as_ref()
-                    .is_some_and(|simple| class.imports.named_type_import(simple, base)))
-        && let Some(owner) = classes.find(owner)?
-        && owner.hierarchy_sites.is_some()
-    {
-        let mut pending = vec![owner];
-        let mut visited = HashSet::new();
-        while let Some(current) = pending.pop() {
-            if current.name == class.name {
-                return Ok(owner);
+// A header publishes its superclass before its interfaces. A recursive completion
+// can only inherit member types through bases published at the point of lookup.
+fn check_cyclic_selections<'a>(
+    root: &'a Class,
+    classes: &'a Classes<'_>,
+    locations: &HashMap<&str, (usize, usize)>,
+    raw: bool,
+    seen: &mut HashSet<&'a str>,
+    cycles: &mut Vec<(&str, usize, usize, String)>,
+    report: &mut impl FnMut(usize, usize, String),
+) -> Result<()> {
+    enum Step<'a> {
+        Enter(&'a str),
+        Base(&'a str, &'a SupertypeSite, usize),
+        Select(&'a str, &'a str, usize, usize),
+        PublishParent(&'a str),
+        Finish(&'a str),
+    }
+    let mut steps = vec![Step::Enter(&root.name)];
+    let mut active = HashMap::new();
+    let mut erroneous = HashSet::new();
+    while let Some(step) = steps.pop() {
+        match step {
+            Step::Enter(name) => {
+                let Some(class) = classes.source_class(name) else {
+                    continue;
+                };
+                let Some(sites) = &class.hierarchy_sites else {
+                    continue;
+                };
+                if !seen.insert(name) {
+                    continue;
+                }
+                active.insert(name, false);
+                let file = locations[name].0;
+                steps.push(Step::Finish(name));
+                for (base, site) in class.interfaces.iter().zip(&sites.interfaces).rev() {
+                    steps.push(Step::Base(base, site, file));
+                }
+                steps.push(Step::PublishParent(name));
+                if let Some((base, site)) = class.parent.as_ref().zip(sites.parent.as_ref()) {
+                    steps.push(Step::Base(base, site, file));
+                }
             }
-            if visited.insert(current.name.as_str()) {
-                for dependency in inheritance_dependencies(current) {
-                    if let Some(base) = classes.find(dependency)? {
-                        pending.push(base);
+            Step::Base(base, site, file) => {
+                steps.push(Step::Enter(base));
+                let mut member = base;
+                for (owner, offset) in site.qualifiers.iter().rev() {
+                    steps.push(Step::Select(owner, member, file, *offset));
+                    steps.push(Step::Enter(owner));
+                    member = owner;
+                }
+            }
+            Step::Select(owner, binary, file, offset) => {
+                let Some(member) = classes.find(binary)? else {
+                    continue;
+                };
+                let Some((declaring, simple)) = member
+                    .enclosing
+                    .as_deref()
+                    .zip(member.member_name.as_deref())
+                else {
+                    continue;
+                };
+                if owner != declaring && !visible_header_base(classes, owner, declaring, &active)? {
+                    report(
+                        file,
+                        offset,
+                        crate::syntax::missing::member_type_message(classes, owner, simple, raw)?,
+                    );
+                }
+            }
+            Step::PublishParent(name) => {
+                active.insert(name, true);
+            }
+            Step::Finish(name) => {
+                active.remove(name);
+                if let Some(index) = cycles.iter().position(|c| c.0 == name) {
+                    let (_, file, offset, message) = cycles.remove(index);
+                    if erroneous.is_empty()
+                        || depends_on(classes.get(name)?, name, classes, &erroneous)?
+                    {
+                        report(file, offset, message);
+                        erroneous.insert(name);
                     }
                 }
             }
         }
     }
+    Ok(())
+}
+
+fn visible_header_base(
+    classes: &Classes<'_>,
+    owner: &str,
+    declaring: &str,
+    active: &HashMap<&str, bool>,
+) -> Result<bool> {
+    let mut pending = vec![owner];
+    let mut visited = HashSet::new();
+    while let Some(name) = pending.pop() {
+        if name == declaring {
+            return Ok(true);
+        }
+        if !visited.insert(name) {
+            continue;
+        }
+        let Some(class) = classes.find(name)? else {
+            continue;
+        };
+        let completion = active.get(name);
+        if completion != Some(&false) {
+            pending.extend(class.parent.as_deref());
+        }
+        if completion.is_none() {
+            pending.extend(class.interfaces.iter().map(String::as_str));
+        }
+    }
+    Ok(false)
+}
+
+fn cycle_anchor<'a>(class: &'a Class, classes: &'a Classes<'_>) -> Result<&'a Class> {
+    let Some(sites) = &class.hierarchy_sites else {
+        return Ok(class);
+    };
+    for (base, site) in class
+        .parent
+        .iter()
+        .zip(&sites.parent)
+        .chain(class.interfaces.iter().zip(&sites.interfaces))
+    {
+        let Some(member) = classes.find(base)? else {
+            continue;
+        };
+        let Some(owner) = member.enclosing.as_deref() else {
+            continue;
+        };
+        if !(site.qualifiers.last().is_some_and(|(q, _)| q == owner)
+            || site.qualifiers.is_empty()
+                && member
+                    .member_name
+                    .as_ref()
+                    .is_some_and(|simple| class.imports.named_type_import(simple, base)))
+        {
+            continue;
+        }
+        if let Some(owner) = classes.source_class(owner)
+            && depends_on(owner, &class.name, classes, &HashSet::new())?
+        {
+            return Ok(owner);
+        }
+        break;
+    }
     Ok(class)
+}
+
+fn depends_on<'a>(
+    start: &'a Class,
+    target: &str,
+    classes: &'a Classes<'_>,
+    erroneous: &HashSet<&str>,
+) -> Result<bool> {
+    let mut pending = vec![start];
+    let mut visited = HashSet::new();
+    while let Some(current) = pending.pop() {
+        if erroneous.contains(current.name.as_str()) || !visited.insert(current.name.as_str()) {
+            continue;
+        }
+        for dependency in inheritance_dependencies(current) {
+            if dependency == target {
+                return Ok(true);
+            }
+            if let Some(base) = classes.find(dependency)? {
+                pending.push(base);
+            }
+        }
+    }
+    Ok(false)
 }
 
 fn inheritance_dependencies(class: &Class) -> impl Iterator<Item = &String> {
@@ -207,7 +363,7 @@ fn inheritance_dependencies(class: &Class) -> impl Iterator<Item = &String> {
             .parent
             .iter()
             .chain(&sites.interfaces)
-            .flat_map(|s| &s.qualifiers)
+            .flat_map(|s| s.qualifiers.iter().map(|(name, _)| name))
     });
     let owner = class
         .enclosing
