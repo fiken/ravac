@@ -136,33 +136,21 @@ pub fn attribute(
 
 /// Attribuerer annotasjonene i kropper (og deklarasjonene om de ikke er attribuert) og validerer alle.
 #[allow(clippy::too_many_arguments)]
-pub fn attribute_and_check(
+/// Validerer alle annotasjonsbruk som javacs `Check.validateAnnotation`. Gir om en feil må
+/// stoppe attribueringen; feil i signaturer gjør ikke det, som i javac.
+pub fn check(
     checks: &[crate::syntax::SourceChecks],
     units: &[crate::syntax::Class],
     origins: &[usize],
     classes: &crate::classpath::Classes<'_>,
     raw: bool,
-    declarations_done: bool,
     reported: &mut [HashSet<usize>],
     mut report: impl FnMut(usize, usize, String),
-) -> crate::syntax::Result<()> {
-    for body in [false, true] {
-        if body || !declarations_done {
-            attribute(
-                checks,
-                units,
-                origins,
-                classes,
-                raw,
-                body,
-                reported,
-                &mut report,
-            )?;
-        }
-    }
+) -> crate::syntax::Result<bool> {
     let sites = declaration_sites(units, origins, checks);
+    let mut stops = false;
     for (file, checks) in checks.iter().enumerate() {
-        check_uses(
+        stops |= check_uses(
             &checks.annotations,
             &sites[file],
             classes,
@@ -171,7 +159,7 @@ pub fn attribute_and_check(
             |offset, msg| report(file, offset, msg),
         )?;
     }
-    Ok(())
+    Ok(stops)
 }
 
 pub fn check_uses(
@@ -181,12 +169,14 @@ pub fn check_uses(
     raw: bool,
     reported: &mut HashSet<usize>,
     mut report: impl FnMut(usize, String),
-) -> crate::syntax::Result<()> {
+) -> crate::syntax::Result<bool> {
     let mut validation = Vec::new();
     let mut emit = |offset, message| {
-        if reported.insert(offset) {
+        let new = reported.insert(offset);
+        if new {
             report(offset, message);
         }
+        new
     };
     for site in uses {
         let Some(class) = classes.find(&site.name)? else {
@@ -204,6 +194,7 @@ pub fn check_uses(
                 let name = name();
                 validation.push((
                     site.validation_order(),
+                    true,
                     arg.offset,
                     if raw {
                         format!("compiler.err.duplicate.annotation.member.value: {key}, {name}")
@@ -214,10 +205,31 @@ pub fn check_uses(
             }
         }
         let validated = site.validation_order();
-        if let Some(placement) = targets::placement(site, sites)
+        let placement = targets::placement(site, sites);
+        if let Some(placement) = placement
             && let Some(error) = placement.check(def, &site.name, false, raw, classes)
         {
-            validation.push((validated, site.offset, error));
+            validation.push((validated, placement.class().is_none(), site.offset, error));
+        }
+        // javacs `validateAnnotation`; grensesnitt sjekkes etter klassekroppen.
+        if site.name == "java/lang/FunctionalInterface"
+            && let Some(target) = placement.and_then(|p| p.class())
+            && target.flags & (crate::syntax::INTERFACE | crate::syntax::ANNOTATION)
+                != crate::syntax::INTERFACE
+        {
+            let target = classes.qualified_name(&target.name);
+            validation.push((
+                validated,
+                false,
+                site.offset,
+                if raw {
+                    format!(
+                        "compiler.err.bad.functional.intf.anno.1: (compiler.misc.not.a.functional.intf: {target})"
+                    )
+                } else {
+                    format!("Unexpected @FunctionalInterface annotation: {target} is not a functional interface")
+                },
+            ));
         }
         let missing: Vec<_> = class
             .methods
@@ -236,6 +248,7 @@ pub fn check_uses(
             let name = name();
             validation.push((
                 validated,
+                true,
                 site.offset,
                 if raw {
                     format!("compiler.err.annotation.missing.default.value{suffix}: {name}, {keys}")
@@ -245,12 +258,15 @@ pub fn check_uses(
             ));
         }
     }
-    repeatable::check_groups(uses, sites, classes, raw, &mut emit)?;
+    let mut stops = false;
+    repeatable::check_groups(uses, sites, classes, raw, &mut |offset, message| {
+        stops |= emit(offset, message);
+    })?;
     validation.sort_by_key(|(validated, ..)| *validated);
-    for (_, offset, message) in validation {
-        emit(offset, message);
+    for ((body, ..), malformed, offset, message) in validation {
+        stops |= emit(offset, message) && (body || malformed);
     }
-    Ok(())
+    Ok(stops)
 }
 
 #[derive(Clone, Default, PartialEq, Eq)]

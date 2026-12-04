@@ -1,0 +1,128 @@
+mod common;
+
+use common::{compare_diagnostics, compare_program};
+
+#[test]
+fn functional_interface_annotations_are_checked_like_javac() {
+    let source = r#"
+class F {
+    @FunctionalInterface static class A { }
+    @FunctionalInterface @interface D { }
+    @FunctionalInterface interface E { default void m() { } }
+    @FunctionalInterface interface G { String toString(); }
+    @FunctionalInterface interface H { void m(); void n(); }
+    @FunctionalInterface sealed interface S permits T { void m(); }
+    static final class T implements S { public void m() { } }
+    interface Foo<X, N extends Number> { void m(X x); void m(N n); }
+    @FunctionalInterface interface Baz extends Foo<Integer, Integer> { }
+    @FunctionalInterface interface I { void m(); }
+    void local() { @FunctionalInterface interface M { } }
+}
+"#;
+    compare_diagnostics(
+        "functional-interface-annotations",
+        &[("F.java", source)],
+        &[],
+    );
+}
+
+#[test]
+fn sealed_and_annotation_interfaces_are_not_lambda_targets() {
+    let source = r#"
+sealed interface Se<T> permits Im { void m(T t); }
+final class Im implements Se<String> { public void m(String s) { } }
+class D {
+    static void takeS(Se<String> t) { }
+    static void takeA(Override o) { }
+    void f() { takeS(x -> { }); takeA(() -> { }); }
+}
+"#;
+    compare_diagnostics("non-functional-targets", &[("D.java", source)], &[]);
+}
+
+#[test]
+fn lambda_parameters_keep_only_type_annotations() {
+    let output = compare_program(
+        "lambda-parameter-annotations",
+        r#"package demo;
+import java.lang.annotation.*;
+import java.lang.reflect.Method;
+import java.util.Arrays;
+public class Main {
+    @Retention(RetentionPolicy.RUNTIME) @Target({ElementType.TYPE_USE, ElementType.PARAMETER}) @interface T {}
+    @Retention(RetentionPolicy.RUNTIME) @Target(ElementType.PARAMETER) @interface P {}
+    interface F { void m(String s, int x); }
+    public static void main(String[] args) {
+        int captured = args.length;
+        F f = (@T @P String s, @P int x) -> System.out.println(s + x + captured);
+        f.m("a", 1);
+        for (Method m : Main.class.getDeclaredMethods()) {
+            if (m.getName().startsWith("lambda$")) {
+                System.out.println(Arrays.deepToString(m.getParameterAnnotations()));
+                System.out.println(Arrays.toString(m.getAnnotatedParameterTypes()[0].getAnnotations()));
+            }
+        }
+    }
+}"#,
+    );
+    assert_eq!(
+        String::from_utf8(output).unwrap(),
+        "a10\n[[], [], []]\n[@demo.Main.T()]\n"
+    );
+}
+
+#[test]
+fn deprecated_annotations_are_reported_after_the_signature() {
+    let source = r#"
+@DA
+class T<X extends DC> extends DC {
+    @DA DC f1 = new DC();
+    @DA <Y extends DC> DC m(@DA DC a, @DA int b, DC c) throws DE {
+        @DA DC lv = new DC();
+        class L extends DC { @DA DC g; }
+        Runnable r = () -> { @DA DC x; };
+        return null;
+    }
+    @DA T() throws DE { }
+    @DA enum E { @DA A }
+    @DA void old() { }
+}
+class Base { @Deprecated void old() { } }
+@DA(DC.class) class M<X extends DC> extends Base implements Comparable<DC>, DI {
+    public int compareTo(DC o) { return 0; }
+    @DA void old() { }
+}
+@Deprecated interface DI { }
+@Deprecated class DC { }
+@Deprecated class DE extends Exception { }
+@Deprecated @interface DA { Class<?> value() default Object.class; }
+"#;
+    compare_diagnostics(
+        "deprecated-annotation-order",
+        &[("T.java", source)],
+        &["-Xlint:deprecation"],
+    );
+}
+
+#[test]
+fn duplicate_package_infos_are_reported_like_javac() {
+    let annotated = "@Deprecated\npackage a.bc;\n";
+    let plain = "package a.bc;\n";
+    let both = "@Deprecated @SuppressWarnings(\"x\")\npackage a.bc;\n";
+    compare_diagnostics(
+        "duplicate-package-info",
+        &[
+            ("p1/package-info.java", annotated),
+            ("p2/package-info.java", both),
+        ],
+        &[],
+    );
+    compare_diagnostics(
+        "single-annotated-package-info",
+        &[
+            ("p1/package-info.java", plain),
+            ("p2/package-info.java", annotated),
+        ],
+        &[],
+    );
+}

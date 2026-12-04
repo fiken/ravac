@@ -5,7 +5,7 @@ use crate::syntax::{Class, Field, Method};
 use std::ops::Range;
 
 pub struct Use {
-    pub order: Option<(usize, usize)>,
+    pub order: Option<(usize, usize, usize)>,
     symbol: String,
     owner: String,
     pub removal: bool,
@@ -140,7 +140,10 @@ impl SourceWarnings {
             if classes.lint_auxiliary_class
                 && let Some(file) = &class.auxiliary
                 && !self.top_levels.iter().any(|(n, _)| n == &class.name)
-                && self.top_levels.first().is_some_and(|(n, _)| same_package(n, &class.name))
+                && self
+                    .top_levels
+                    .first()
+                    .is_some_and(|(n, _)| same_package(n, &class.name))
             {
                 for &offset in &offsets {
                     self.events.push(Warning {
@@ -168,8 +171,8 @@ impl SourceWarnings {
                 usage.order = self
                     .deferred_type_uses
                     .iter()
-                    .find(|(span, _)| span.contains(&offset))
-                    .map(|(_, anchor)| (*anchor, offset));
+                    .find(|d| d.span.contains(&offset))
+                    .map(|d| d.order(offset));
                 self.events.push(Warning {
                     offset,
                     kind: WarningKind::Deprecated(usage),

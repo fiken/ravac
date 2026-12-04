@@ -610,6 +610,9 @@ fn compile_sources(
     let mut source_checks = Vec::with_capacity(sources.len());
     let mut syntax_failed = false;
     let mut grouped_names = vec![];
+    // Pakker med `package-info.java`, og om den har annotasjoner.
+    let mut package_infos = std::collections::HashMap::new();
+    let mut enter_warnings = vec![];
     for (i, source) in sources.into_iter().enumerate() {
         source_checks.push(syntax::SourceChecks::default());
         warnings.push(lint::SourceWarnings::new(
@@ -624,6 +627,8 @@ fn compile_sources(
         let unnamed = !source.unnamed_sites.is_empty();
         let mut reported = std::collections::HashSet::new();
         let lexical: Vec<_> = source.lexical_errors.iter().map(|e| e.1).collect();
+        let package_info = path.file_name() == Some(std::ffi::OsStr::new("package-info.java"));
+        let package = package_info.then(|| source.package_name()).flatten();
         let parsed = source
             .parse(
                 &lookup,
@@ -645,7 +650,33 @@ fn compile_sources(
                 },
             )
             .and_then(|mut group| {
-                if path.file_name() != Some(std::ffi::OsStr::new("package-info.java"))
+                let info = group.iter().position(|c| c.name.ends_with("package-info"));
+                if let Some((name, offset)) = package {
+                    if let Some(annotated) = package_infos.get_mut(&name) {
+                        let message = if draw_diagnostics {
+                            format!("compiler.warn.pkg-info.already.seen: {name}")
+                        } else {
+                            format!("warning: a package-info.java file has already been seen for package {name}")
+                        };
+                        enter_warnings.push(located(i, offset, message).2);
+                        // Som javacs `Annotate`: pakken har bare ett sett annotasjoner.
+                        if let Some(index) = info
+                            && std::mem::replace(annotated, true)
+                        {
+                            let offset = group[index].annotations[0].offset.unwrap_or(0);
+                            let message = if draw_diagnostics {
+                                format!("compiler.err.already.annotated: kindname.package, {name}")
+                            } else {
+                                format!("package {name} has already been annotated")
+                            };
+                            enter_errors.push(located(i, offset, message));
+                            group.remove(index);
+                        }
+                    } else {
+                        package_infos.insert(name, info.is_some());
+                    }
+                }
+                if !package_info
                     && let Some(index) = group.iter().position(|c| c.name.ends_with("package-info"))
                 {
                     let offset = group[index].annotations[0].offset.unwrap_or(0);
@@ -782,6 +813,9 @@ fn compile_sources(
             diagnostics.remove(index);
         }
     } else {
+        for warning in enter_warnings {
+            lint.enter_warning(warning);
+        }
         semantic_errors = checked.len();
     }
     if semantic_errors == diagnostics.len() && !enter_errors.is_empty() {
@@ -893,10 +927,10 @@ fn compile_sources(
                 &mut annotated,
                 |file, offset, msg| diagnostics.push(located(file, offset, msg)),
             )?;
-            let annotation_errors = diagnostics.len() - before;
+            let mut annotation_errors = diagnostics.len() - before;
             phases(&mut diagnostics, Phase::Body)?;
             let before = diagnostics.len();
-            annotation::attribute_and_check(
+            annotation::attribute(
                 &source_checks,
                 &units,
                 &origins,
@@ -906,9 +940,19 @@ fn compile_sources(
                 &mut annotated,
                 |file, offset, msg| diagnostics.push(located(file, offset, msg)),
             )?;
+            annotation_errors += diagnostics.len() - before;
+            let stops = annotation::check(
+                &source_checks,
+                &units,
+                &origins,
+                &classes,
+                draw_diagnostics,
+                &mut annotated,
+                |file, offset, msg| diagnostics.push(located(file, offset, msg)),
+            )?;
             annotations_checked = true;
-            // Som når annotasjonene attribueres etter Enter: feil i dem stopper før kroppene.
-            recoverable &= annotation_errors == 0 && diagnostics.len() == before;
+            // Som når annotasjonene attribueres etter Enter: feil i verdiene stopper før kroppene.
+            recoverable &= annotation_errors == 0 && !stops;
         }
         if missing_types {
             if !recoverable && !binary.policy.is_some_and(|p| p.attributes_after_error()) {
@@ -922,20 +966,38 @@ fn compile_sources(
         }
     }
     diagnostics.append(&mut import_errors);
-    let entered_issues = diagnostics.len();
     if !annotations_checked {
         compile::resolve_constants(&units, &classes)?;
-        annotation::attribute_and_check(
+        let before = diagnostics.len();
+        for body in [false, true] {
+            annotation::attribute(
+                &source_checks,
+                &units,
+                &origins,
+                &classes,
+                draw_diagnostics,
+                body,
+                &mut annotated,
+                |file, offset, msg| diagnostics.push(located(file, offset, msg)),
+            )?;
+        }
+        let attributed = diagnostics.len() == before;
+        let stops = annotation::check(
             &source_checks,
             &units,
             &origins,
             &classes,
             draw_diagnostics,
-            false,
             &mut annotated,
             |file, offset, msg| diagnostics.push(located(file, offset, msg)),
         )?;
+        // Valideringsfeil i signaturer (javacs `Check`) stopper ikke attribueringen.
+        if before == 0 && diagnostics.len() > before {
+            recoverable = binary.stop.attributes_after_error();
+        }
+        recoverable &= attributed && !stops;
     }
+    let entered_issues = diagnostics.len();
     let mut report = |file, offset, msg| diagnostics.push(located(file, offset, msg));
     let mut bound_errors = vec![];
     let sites = annotation::declaration_sites(&units, &origins, &source_checks);

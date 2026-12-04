@@ -51,15 +51,172 @@ type Signature = (Vec<Type>, Type);
 /// Abstrakt metode som kan være funksjonsmetoden: eier, metode og signatur.
 type SamCandidate<'a> = (&'a Class, &'a Method, Signature);
 
+/// Den felles abstrakte metoden for grensesnittene sammen (krysninger som javacs notional
+/// interface).
+pub(super) fn joint_abstract_methods<'a>(
+    classes: &'a Classes<'a>,
+    interfaces: &[&'a Class],
+) -> Result<AbstractMethods<'a>> {
+    let Some(candidates) = functional_candidates(classes, interfaces)? else {
+        return Ok(AbstractMethods::Multiple);
+    };
+    // javacs `findDescriptorInternal`: en metode faller bort når en tidligere funnet er
+    // fra et undergrensesnitt; så `mergeAbstracts`: første med returtype som passer for alle.
+    let mut open: Vec<(&'a Class, &'a Method, &Signature)> = vec![];
+    for (owner, method, ret) in &candidates {
+        let mut hidden = false;
+        for (prior, _, _) in &open {
+            if classes.is_subtype(&prior.name, &owner.name)? {
+                hidden = true;
+                break;
+            }
+        }
+        if !hidden {
+            open.push((owner, method, ret));
+        }
+    }
+    // Subsignatur: like parametre, eller rå der den andre er parametrisert (JLS 9.9).
+    let subsignature =
+        |a: &[Type], b: &[Type]| a.iter().zip(b).all(|(x, y)| x == y || *x == y.erased());
+    for &(owner, method, (params, ret)) in &open {
+        let mut fits = true;
+        for (_, _, (other_params, other)) in &open {
+            if !subsignature(params, other_params) || !super::assignable(classes, ret, other)? {
+                fits = false;
+                break;
+            }
+        }
+        if fits {
+            return Ok(AbstractMethods::One(owner, method));
+        }
+    }
+    Ok(open
+        .first()
+        .map_or(AbstractMethods::None, |&(owner, method, _)| {
+            AbstractMethods::One(owner, method)
+        }))
+}
+
+/// Abstrakte metoder som sammen er funksjonsmetoden, mest avledet først; `None` når de
+/// ikke er overstyringsekvivalente.
+fn functional_candidates<'a>(
+    classes: &'a Classes<'a>,
+    interfaces: &[&'a Class],
+) -> Result<Option<Vec<SamCandidate<'a>>>> {
+    // javacs `membersClosure`: egne medlemmer, så supergrensesnittene baklengs, rekursivt.
+    fn visit<'c>(
+        class: &'c Class,
+        receiver: &Type,
+        classes: &'c Classes<'c>,
+        closure: &mut Vec<(&'c Class, Type)>,
+    ) -> Result<()> {
+        if closure.iter().any(|(c, _)| c.name == class.name) {
+            return Ok(());
+        }
+        closure.push((class, receiver.clone()));
+        for name in class.interfaces.iter().rev() {
+            visit(classes.get(name)?, receiver, classes, closure)?;
+        }
+        Ok(())
+    }
+    let mut closure: Vec<(&'a Class, Type)> = vec![];
+    for &interface in interfaces.iter().rev() {
+        let receiver = generics::instance_type(classes, interface)?;
+        visit(interface, &receiver, classes, &mut closure)?;
+    }
+    let inherited = |method: &Method| method.flags & (STATIC | PRIVATE | 0x0040) == 0;
+    let mut found: Vec<SamCandidate<'a>> = vec![];
+    let mut first_params: Option<Vec<String>> = None;
+    for (owner, receiver) in &closure {
+        for method in &owner.methods {
+            let descriptor = method.descriptor();
+            if !inherited(method)
+                || method.flags & ABSTRACT == 0
+                || matches!(
+                    (method.name.as_str(), descriptor.as_str()),
+                    ("equals", "(Ljava/lang/Object;)Z")
+                        | ("toString", "()Ljava/lang/String;")
+                        | ("hashCode", "()I")
+                )
+            {
+                continue;
+            }
+            let mut overridden = false;
+            for (other, _) in &closure {
+                if other.name != owner.name
+                    && other.methods.iter().any(|m| {
+                        inherited(m) && m.name == method.name && m.descriptor() == descriptor
+                    })
+                    && classes.is_subtype(&other.name, &owner.name)?
+                {
+                    overridden = true;
+                    break;
+                }
+            }
+            if overridden {
+                continue;
+            }
+            // Parametrene sett fra grensesnittet: metoder med annen erasure kan likevel
+            // være samme funksjonsmetode (javac lager broer).
+            let (types, ret) = match generics::method_types(classes, owner, Some(receiver), method)?
+            {
+                Some(types) => types,
+                None => (
+                    method.params.iter().map(|(_, t)| t.clone()).collect(),
+                    method.ret.clone(),
+                ),
+            };
+            let params: Vec<String> = types.iter().map(Type::descriptor).collect();
+            match (&first_params, found.first()) {
+                (Some(first), Some((_, prior, _)))
+                    if prior.name != method.name || *first != params =>
+                {
+                    return Ok(None);
+                }
+                (None, _) => first_params = Some(params),
+                _ => {}
+            }
+            found.push((owner, method, (types, ret)));
+        }
+    }
+    Ok(Some(found))
+}
+
+/// javacs `findDescriptorSymbol`-feil for `interface`, som `compiler.misc`-tekst.
+pub(super) fn functional_problem(
+    classes: &Classes<'_>,
+    interface: &Class,
+) -> Result<Option<String>> {
+    let symbol =
+        crate::diagnostics::TypePrinter::new(classes).print(&Type::Object(interface.name.clone()));
+    if interface.flags & (INTERFACE | ANNOTATION) != INTERFACE
+        || matches!(interface.sealing, Sealing::Sealed(_))
+    {
+        return Ok(Some(format!(
+            "(compiler.misc.not.a.functional.intf: {symbol})"
+        )));
+    }
+    let reason = match joint_abstract_methods(classes, &[interface])? {
+        AbstractMethods::One(..) => return Ok(None),
+        AbstractMethods::None => "no.abstracts",
+        AbstractMethods::Multiple => "incompatible.abstracts",
+    };
+    Ok(Some(format!(
+        "(compiler.misc.not.a.functional.intf.1: {symbol}, (compiler.misc.{reason}: kindname.interface, {symbol}))"
+    )))
+}
+
 impl<'a> Context<'a, '_> {
     pub(super) fn functional_method(
         &self,
         interface: &'a Class,
     ) -> Result<(&'a Class, &'a Method)> {
-        if interface.flags & INTERFACE == 0 {
+        if interface.flags & (INTERFACE | ANNOTATION) != INTERFACE
+            || matches!(interface.sealing, Sealing::Sealed(_))
+        {
             return Err(format!("{} is not a functional interface", interface.name));
         }
-        match self.abstract_methods(interface)? {
+        match joint_abstract_methods(self.classes, &[interface])? {
             AbstractMethods::One(owner, method) => Ok((owner, method)),
             AbstractMethods::None => Err(format!("{} has no abstract method", interface.name)),
             AbstractMethods::Multiple => {
@@ -91,15 +248,8 @@ impl<'a> Context<'a, '_> {
         if interface.flags & INTERFACE == 0 {
             return not_functional(target);
         }
-        let reason = match self.abstract_methods(interface)? {
-            AbstractMethods::One(..) => return Ok(None),
-            AbstractMethods::None => "no.abstracts",
-            AbstractMethods::Multiple => "incompatible.abstracts",
-        };
-        let symbol = printed(&Type::Object(name.into_owned()));
-        Ok(Some(format!(
-            "compiler.err.prob.found.req: (compiler.misc.not.a.functional.intf.1: {symbol}, (compiler.misc.{reason}: kindname.interface, {symbol}))"
-        )))
+        Ok(functional_problem(self.classes, interface)?
+            .map(|problem| format!("compiler.err.prob.found.req: {problem}")))
     }
 
     /// Rapporterer et ugyldig funksjonelt mål som posisjonert diagnostikk og
@@ -120,143 +270,6 @@ impl<'a> Context<'a, '_> {
         Ok(true)
     }
 
-    pub(super) fn abstract_methods(&self, interface: &'a Class) -> Result<AbstractMethods<'a>> {
-        self.joint_abstract_methods(&[interface])
-    }
-
-    /// Den felles abstrakte metoden for grensesnittene sammen (krysninger som javacs notional
-    /// interface).
-    pub(super) fn joint_abstract_methods(
-        &self,
-        interfaces: &[&'a Class],
-    ) -> Result<AbstractMethods<'a>> {
-        let Some(candidates) = self.functional_candidates(interfaces)? else {
-            return Ok(AbstractMethods::Multiple);
-        };
-        // javacs `findDescriptorInternal`: en metode faller bort når en tidligere funnet er
-        // fra et undergrensesnitt; så `mergeAbstracts`: første med returtype som passer for alle.
-        let mut open: Vec<(&'a Class, &'a Method, &Signature)> = vec![];
-        for (owner, method, ret) in &candidates {
-            let mut hidden = false;
-            for (prior, _, _) in &open {
-                if self.classes.is_subtype(&prior.name, &owner.name)? {
-                    hidden = true;
-                    break;
-                }
-            }
-            if !hidden {
-                open.push((owner, method, ret));
-            }
-        }
-        // Subsignatur: like parametre, eller rå der den andre er parametrisert (JLS 9.9).
-        let subsignature =
-            |a: &[Type], b: &[Type]| a.iter().zip(b).all(|(x, y)| x == y || *x == y.erased());
-        for &(owner, method, (params, ret)) in &open {
-            let mut fits = true;
-            for (_, _, (other_params, other)) in &open {
-                if !subsignature(params, other_params)
-                    || !super::assignable(self.classes, ret, other)?
-                {
-                    fits = false;
-                    break;
-                }
-            }
-            if fits {
-                return Ok(AbstractMethods::One(owner, method));
-            }
-        }
-        Ok(open
-            .first()
-            .map_or(AbstractMethods::None, |&(owner, method, _)| {
-                AbstractMethods::One(owner, method)
-            }))
-    }
-
-    /// Abstrakte metoder som sammen er funksjonsmetoden, mest avledet først; `None` når de
-    /// ikke er overstyringsekvivalente.
-    fn functional_candidates(
-        &self,
-        interfaces: &[&'a Class],
-    ) -> Result<Option<Vec<SamCandidate<'a>>>> {
-        // javacs `membersClosure`: egne medlemmer, så supergrensesnittene baklengs, rekursivt.
-        fn visit<'c>(
-            class: &'c Class,
-            receiver: &Type,
-            classes: &'c Classes<'c>,
-            closure: &mut Vec<(&'c Class, Type)>,
-        ) -> Result<()> {
-            if closure.iter().any(|(c, _)| c.name == class.name) {
-                return Ok(());
-            }
-            closure.push((class, receiver.clone()));
-            for name in class.interfaces.iter().rev() {
-                visit(classes.get(name)?, receiver, classes, closure)?;
-            }
-            Ok(())
-        }
-        let mut closure: Vec<(&'a Class, Type)> = vec![];
-        for &interface in interfaces.iter().rev() {
-            let receiver = generics::instance_type(self.classes, interface)?;
-            visit(interface, &receiver, self.classes, &mut closure)?;
-        }
-        let inherited = |method: &Method| method.flags & (STATIC | PRIVATE | 0x0040) == 0;
-        let mut found: Vec<SamCandidate<'a>> = vec![];
-        let mut first_params: Option<Vec<String>> = None;
-        for (owner, receiver) in &closure {
-            for method in &owner.methods {
-                let descriptor = method.descriptor();
-                if !inherited(method)
-                    || method.flags & ABSTRACT == 0
-                    || matches!(
-                        (method.name.as_str(), descriptor.as_str()),
-                        ("equals", "(Ljava/lang/Object;)Z")
-                            | ("toString", "()Ljava/lang/String;")
-                            | ("hashCode", "()I")
-                    )
-                {
-                    continue;
-                }
-                let mut overridden = false;
-                for (other, _) in &closure {
-                    if other.name != owner.name
-                        && other.methods.iter().any(|m| {
-                            inherited(m) && m.name == method.name && m.descriptor() == descriptor
-                        })
-                        && self.classes.is_subtype(&other.name, &owner.name)?
-                    {
-                        overridden = true;
-                        break;
-                    }
-                }
-                if overridden {
-                    continue;
-                }
-                // Parametrene sett fra grensesnittet: metoder med annen erasure kan likevel
-                // være samme funksjonsmetode (javac lager broer).
-                let (types, ret) =
-                    match generics::method_types(self.classes, owner, Some(receiver), method)? {
-                        Some(types) => types,
-                        None => (
-                            method.params.iter().map(|(_, t)| t.clone()).collect(),
-                            method.ret.clone(),
-                        ),
-                    };
-                let params: Vec<String> = types.iter().map(Type::descriptor).collect();
-                match (&first_params, found.first()) {
-                    (Some(first), Some((_, prior, _)))
-                        if prior.name != method.name || *first != params =>
-                    {
-                        return Ok(None);
-                    }
-                    (None, _) => first_params = Some(params),
-                    _ => {}
-                }
-                found.push((owner, method, (types, ret)));
-            }
-        }
-        Ok(Some(found))
-    }
-
     /// Ekstra deskriptorer lambdafabrikken må bygge bro til (javacs
     /// `Types.functionalInterfaceBridges`): ikke de grensesnittet selv har bro for.
     pub(super) fn functional_bridges(
@@ -264,7 +277,7 @@ impl<'a> Context<'a, '_> {
         interfaces: &[&'a Class],
         sam: &Method,
     ) -> Result<Vec<String>> {
-        let candidates = self.functional_candidates(interfaces)?.unwrap_or_default();
+        let candidates = functional_candidates(self.classes, interfaces)?.unwrap_or_default();
         let mut kept: Vec<(&Class, &Method)> = vec![];
         'candidates: for (owner, method, _) in candidates {
             let descriptor = method.descriptor();

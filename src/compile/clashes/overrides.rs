@@ -342,7 +342,7 @@ pub(super) fn deprecated_methods(
                 .iter()
                 .position(|m| std::ptr::eq(m, prior.method))
                 .unwrap();
-            usage.order = Some((site.declaration, usize::MAX - index));
+            usage.order = Some((site.declaration, usize::MAX - index, 0));
         }
         classes.warnings.borrow_mut().push(crate::lint::Warning {
             offset,

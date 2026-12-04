@@ -721,6 +721,29 @@ pub fn compile(
         context.diagnostics = diagnostics.as_deref_mut();
         methods[index] = context.compile_method(&mut delegates)?;
     }
+    if let Some(annotation) = class
+        .annotations
+        .iter()
+        .find(|a| a.type_use.is_none() && a.name == "java/lang/FunctionalInterface")
+        && class.flags & (INTERFACE | ANNOTATION) == INTERFACE
+        && let Some(problem) = references::functional_problem(classes, class)?
+    {
+        let Some(errors) = diagnostics.as_deref_mut() else {
+            return Err(format!(
+                "{}: Unexpected @FunctionalInterface annotation",
+                classes.qualified_name(&class.name)
+            ));
+        };
+        let offset = annotation
+            .offset
+            .or(class.hierarchy_sites.as_ref().map(|s| s.declaration));
+        errors.push(BodyDiagnostic {
+            offset: offset.unwrap_or_default(),
+            kind: BodyError::MethodDeclaration(format!(
+                "compiler.err.bad.functional.intf.anno.1: {problem}"
+            )),
+        });
+    }
     if let hierarchy::Implementations::Missing(owner, method) = hierarchy::check_implementations(
         class,
         &supers,

@@ -50,7 +50,7 @@ impl<'a> Context<'a, '_> {
                 let class = self.classes.get(&name)?;
                 if class.flags & INTERFACE != 0
                     && let references::AbstractMethods::One(_, sam) =
-                        self.abstract_methods(class)?
+                        references::joint_abstract_methods(self.classes, &[class])?
                 {
                     bridges = self.functional_bridges(&[class], sam)?;
                 }
@@ -85,7 +85,7 @@ impl<'a> Context<'a, '_> {
             }
         }
         let references::AbstractMethods::One(sam_owner, sam) =
-            self.joint_abstract_methods(&interfaces)?
+            references::joint_abstract_methods(self.classes, &interfaces)?
         else {
             return Err(not_functional());
         };

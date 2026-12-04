@@ -97,6 +97,22 @@ impl<'a> Source<'a> {
         self.words.iter().find(|w| w.1 == "package").map(|w| w.0)
     }
 
+    /// Pakkenavnet med javacs posisjon for det: siste punktum, ellers navnet.
+    pub fn package_name(&self) -> Option<(String, usize)> {
+        let start = self.words.iter().position(|w| w.1 == "package")?;
+        let mut offset = self.words.get(start + 1)?.0;
+        let mut name = String::new();
+        for &(pos, word) in &self.words[start + 1..] {
+            match word {
+                ";" => break,
+                "." => offset = pos,
+                _ => {}
+            }
+            name.push_str(word);
+        }
+        Some((name, offset))
+    }
+
     fn after_modifiers(&self, mut pos: usize) -> usize {
         loop {
             match self.words[pos].1 {

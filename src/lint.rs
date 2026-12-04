@@ -37,20 +37,20 @@ pub(crate) struct Warning {
 }
 
 impl Warning {
-    fn order(&self) -> (usize, usize) {
+    fn order(&self) -> (usize, usize, usize) {
         match &self.kind {
-            WarningKind::Deprecated(usage) => usage.order.unwrap_or((self.offset, self.offset)),
-            WarningKind::MissingDeprecatedAnnotation(end) => (*end, self.offset),
-            WarningKind::Serial(w) => (w.class_end, w.member),
-            WarningKind::UnusedResource(_, site) => (site.body_end, self.offset),
-            WarningKind::RedundantCast(_, end) => (*end, usize::MAX - self.offset),
-            WarningKind::EqualsWithoutHash { end, .. } => (*end, self.offset),
+            WarningKind::Deprecated(usage) => usage.order.unwrap_or((self.offset, self.offset, 0)),
+            WarningKind::MissingDeprecatedAnnotation(end) => (*end, self.offset, 0),
+            WarningKind::Serial(w) => (w.class_end, w.member, 0),
+            WarningKind::UnusedResource(_, site) => (site.body_end, self.offset, 0),
+            WarningKind::RedundantCast(_, end) => (*end, usize::MAX - self.offset, 0),
+            WarningKind::EqualsWithoutHash { end, .. } => (*end, self.offset, 0),
             WarningKind::Override {
                 scope,
                 varargs: true,
                 ..
-            } => (*scope, self.offset),
-            _ => (self.offset, self.offset),
+            } => (*scope, self.offset, 0),
+            _ => (self.offset, self.offset, 0),
         }
     }
 }
@@ -103,6 +103,29 @@ pub(crate) enum WarningKind {
     RedundantLocalType,
 }
 
+/// Typebruk javac melder samlet når deklarasjonen attribueres, som `deferredLintHandler`:
+/// signaturtypene, så annotasjonene, og parametrene etter metoden. Ordnes etter
+/// (`anchor`, `group`, posisjon).
+pub(crate) struct Deferral {
+    pub span: Range<usize>,
+    pub anchor: usize,
+    pub group: usize,
+}
+
+impl Deferral {
+    pub fn new(span: Range<usize>, anchor: usize, group: usize) -> Self {
+        Self {
+            span,
+            anchor,
+            group,
+        }
+    }
+
+    pub fn order(&self, offset: usize) -> (usize, usize, usize) {
+        (self.anchor, self.group, offset)
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct SourceWarnings {
     pub serial: bool,
@@ -111,7 +134,7 @@ pub(crate) struct SourceWarnings {
     pub events: Vec<Warning>,
     used_types: std::collections::HashMap<String, Vec<usize>>,
     pub top_levels: Vec<(String, Range<usize>)>,
-    pub deferred_type_uses: Vec<(Range<usize>, usize)>,
+    pub deferred_type_uses: Vec<Deferral>,
     suppressed: Vec<(Range<usize>, Category)>,
     pending: Vec<(Range<usize>, Value)>,
 }
@@ -481,7 +504,9 @@ impl WarningKind {
             Self::AuxiliaryClass(class, file) => {
                 return Some(if raw {
                     let file = file.rsplit_once('/').map_or(file.as_str(), |(_, f)| f);
-                    format!("compiler.warn.auxiliary.class.accessed.from.outside.of.its.source.file: {class}, {file}")
+                    format!(
+                        "compiler.warn.auxiliary.class.accessed.from.outside.of.its.source.file: {class}, {file}"
+                    )
                 } else {
                     format!(
                         "warning: auxiliary class {class} in {file} should not be accessed from outside its own source file"
@@ -571,6 +596,14 @@ pub(crate) struct Report {
 }
 
 impl Lint {
+    /// Advarsel fra javacs Enter (ikke lint). Den skrives før feilene, som preview-advarslene.
+    pub fn enter_warning(&mut self, message: String) {
+        if !self.quiet && self.warning_count < self.warning_limit.0 {
+            self.preview.warnings.push(message);
+            self.warning_count += 1;
+        }
+    }
+
     pub fn print_counts(&self) {
         self.error_limit.report_count(self.error_count, "error");
         self.warning_limit
@@ -657,8 +690,8 @@ impl Lint {
                         .map_or(span.end - 1, |s| s.end);
                     (end, flow, event.order())
                 } else {
-                    let (pos, tie) = event.order();
-                    (pos, flow, (pos, tie))
+                    let order = event.order();
+                    (order.0, flow, order)
                 }
             };
             source.events.sort_by_cached_key(&order);

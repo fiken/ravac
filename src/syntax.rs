@@ -18,7 +18,9 @@ pub(crate) mod unicode;
 use crate::annotation::{
     Annotation, Definition, Element, ElementDefault, TypeTarget, TypeUse, Value,
 };
+use crate::lint::Deferral;
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 use std::rc::Rc;
 
 pub type Result<T> = std::result::Result<T, String>;
@@ -457,6 +459,8 @@ pub struct HierarchySites {
     pub parameterized: bool,
     strict_context: bool,
     pub declaration: usize,
+    /// Typeparameterne med grensene.
+    pub formals: Range<usize>,
     pub end: usize,
     pub parent: Option<SupertypeSite>,
     pub interfaces: Vec<SupertypeSite>,
@@ -2606,9 +2610,11 @@ impl<'a> Parser<'a> {
         let mut result = vec![];
         if let Some(start) = self.import_declarations()? {
             let after_imports = self.pos;
-            self.warnings
-                .deferred_type_uses
-                .push((0..self.words[start].0, self.words[after_imports].0));
+            self.warnings.deferred_type_uses.push(Deferral::new(
+                0..self.words[start].0,
+                self.words[after_imports].0,
+                0,
+            ));
             self.pos = 0;
             let annotations = self.annotations()?;
             if self.pos != start {
@@ -2772,6 +2778,7 @@ impl<'a> Parser<'a> {
         let offset = self.words[self.pos + usize::from(self.annotation_declaration())].0;
         let mut class = self.type_header(owner, None, flags, annotations)?;
         self.permits_clause(&mut class, sealing)?;
+        self.defer_header_uses(start, offset, &class);
         let simple = class
             .member_name
             .as_deref()
@@ -2790,6 +2797,67 @@ impl<'a> Parser<'a> {
             self.words[self.pos - 1].0,
         );
         Ok(class)
+    }
+
+    /// Som javac: rå supertypenavn straks, så annotasjonsnavn, supertypenes typeargumenter,
+    /// grensene og til slutt annotasjonsargumentene.
+    fn defer_header_uses(&mut self, start: usize, keyword: usize, class: &Class) {
+        let index = |offset: usize| self.words.partition_point(|w| w.0 < offset);
+        let body = self.pos;
+        let formals = class
+            .hierarchy_sites
+            .as_ref()
+            .map_or(0..0, |s| s.formals.clone());
+        let span = |i: usize| self.words[i].0..self.words[i].0 + self.words[i].1.len();
+        let mut deferrals = vec![];
+        let mut depth = 0usize;
+        let mut i = index(formals.end.max(keyword));
+        while i < body {
+            match self.words[i].1 {
+                "<" => depth += 1,
+                word if word.bytes().all(|b| b == b'>') => depth = depth.saturating_sub(word.len()),
+                "extends" | "implements" | "permits" => {}
+                word if depth == 0 && identifier(word) => {
+                    deferrals.push(Deferral::new(span(i), start, 0))
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        for annotation in class.annotations.iter().filter_map(|a| a.offset) {
+            let mut i = index(annotation) + 1;
+            while identifier(self.words[i].1) || self.words[i].1 == "." {
+                i += 1;
+            }
+            if self.words[i].1 != "(" {
+                continue;
+            }
+            let open = i;
+            let mut depth = 0usize;
+            while i < body {
+                match self.words[i].1 {
+                    "(" => depth += 1,
+                    ")" => depth -= 1,
+                    _ => {}
+                }
+                if depth == 0 {
+                    break;
+                }
+                i += 1;
+            }
+            deferrals.push(Deferral::new(
+                self.words[open].0..self.words[i].0 + 1,
+                start,
+                4,
+            ));
+        }
+        let anchor_body = self.words[body].0;
+        deferrals.extend([
+            Deferral::new(start..keyword, start, 1),
+            Deferral::new(formals.clone(), start, 3),
+            Deferral::new(formals.end.max(keyword)..anchor_body, start, 2),
+        ]);
+        self.warnings.deferred_type_uses.extend(deferrals);
     }
 
     fn type_header(
@@ -2909,7 +2977,9 @@ impl<'a> Parser<'a> {
                 }
             }
         }
+        let formals_start = self.words[self.pos].0;
         let class_formals = self.type_parameters(false, &mut annotations)?;
+        sites.formals = formals_start..self.words[self.pos].0;
         let bound_errors = self.header_errors.len() - header_start;
         sites.parameterized =
             !class_formals.is_empty() || (flags & STATIC == 0 && self.parameterized_context);
@@ -3304,6 +3374,8 @@ impl<'a> Parser<'a> {
                 flags |= flag;
                 self.pos += 1;
             }
+            // javac melder bruk i deklarasjonens annotasjoner etter signaturen (`deferredLintHandler`).
+            let modifiers = declaration_start..self.words[self.pos].0;
             let override_site = annotations
                 .iter()
                 .find(|a| a.name == "java/lang/Override")
@@ -3469,6 +3541,12 @@ impl<'a> Parser<'a> {
                 continue;
             }
             let field = matches!(self.peek(), ";" | "=" | "," | "[" | "@");
+            if field {
+                self.warnings.deferred_type_uses.extend([
+                    Deferral::new(modifiers.end..name_offset, declaration_start, 0),
+                    Deferral::new(modifiers.clone(), declaration_start, 1),
+                ]);
+            }
             if is_interface && flags & PRIVATE != 0 && !field {
                 self.require_feature("private.intf.methods", self.pos, 9);
             }
@@ -3657,6 +3735,7 @@ impl<'a> Parser<'a> {
             let mut receiver_annotations = None;
             let mut annotation_param_site = None;
             let mut first_parameter = None;
+            let parameter_deferrals = self.warnings.deferred_type_uses.len();
             if !compact && !self.take(")") {
                 loop {
                     let parameter_start = self.words[self.pos].0;
@@ -3665,6 +3744,12 @@ impl<'a> Parser<'a> {
                     self.extend_annotations(&mut modifiers)?;
                     let mut positioned = vec![];
                     let type_start = self.pos;
+                    // Typen meldes før parameterens annotasjoner; ankeret settes etter `throws`.
+                    self.warnings.deferred_type_uses.push(Deferral::new(
+                        parameter_start..self.words[type_start].0,
+                        0,
+                        2 * parameter_start + 1,
+                    ));
                     let issues_before = self.checks.enter_issues.len();
                     let parameter =
                         if self.peek() == "void" && identifier(self.words[self.pos + 1].1) {
@@ -3680,6 +3765,11 @@ impl<'a> Parser<'a> {
                         };
                     let (dims, varargs) = self.declared_dimensions(&mut positioned, true)?;
                     let param_site = self.words[self.pos].0;
+                    self.warnings.deferred_type_uses.push(Deferral::new(
+                        self.words[type_start].0..param_site,
+                        0,
+                        2 * parameter_start,
+                    ));
                     if class.definition.is_some() && params.is_empty() {
                         annotation_param_site = Some(param_site);
                     }
@@ -3836,8 +3926,10 @@ impl<'a> Parser<'a> {
             let mut exceptions = vec![];
             let mut thrown_signature = String::new();
             let mut generic_throws = false;
+            let mut parameters_end = None;
             if self.take("throws") {
                 let before_throws = self.words[self.pos - 1].0;
+                parameters_end = Some(before_throws);
                 loop {
                     let index = u16::try_from(exceptions.len())
                         .map_err(|_| "too many declared exceptions")?;
@@ -3869,10 +3961,20 @@ impl<'a> Parser<'a> {
                         break;
                     }
                 }
-                self.warnings
-                    .deferred_type_uses
-                    .push((name_offset..before_throws, self.words[self.pos].0));
             }
+            let header_end = self.words[self.pos].0;
+            for deferral in &mut self.warnings.deferred_type_uses[parameter_deferrals..] {
+                deferral.anchor = header_end;
+            }
+            // Metodens signatur og annotasjoner meldes før overstyringssjekken ved navnet,
+            // parametrene etter den.
+            let parameters_end = parameters_end.unwrap_or(header_end);
+            self.warnings.deferred_type_uses.extend([
+                Deferral::new(name_offset..parameters_end, header_end, 0),
+                Deferral::new(modifiers.end..name_offset, declaration_start, 0),
+                Deferral::new(parameters_end..header_end, declaration_start, 0),
+                Deferral::new(modifiers, declaration_start, 1),
+            ]);
             if is_interface {
                 if flags & (PROTECTED | FINAL | NATIVE) != 0
                     || default_method && flags & (PRIVATE | STATIC | ABSTRACT) != 0
@@ -4810,6 +4912,14 @@ impl<'a> Parser<'a> {
         }
         let name = self.binding_name()?;
         let name_offset = self.words[self.pos - 1].0;
+        if let Some(first) = annotations.iter().filter_map(|a| a.offset).min()
+            && first < type_start
+        {
+            self.warnings.deferred_type_uses.extend([
+                Deferral::new(type_start..name_offset, first, 0),
+                Deferral::new(first..type_start, first, 1),
+            ]);
+        }
         // javac advarer om typen `var` før Java 10 ved navnet til den lokale variabelen.
         for warning in &mut self.warnings.events[warnings..] {
             if warning.offset == type_start

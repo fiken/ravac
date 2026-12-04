@@ -923,13 +923,18 @@ impl<'a> Classes<'a> {
     pub fn qualified_name(&self, binary: &str) -> String {
         let mut name = binary;
         let mut members = Vec::new();
-        while let Ok(Some(class)) = self.find(name)
-            && let (Some(parent), Some(member)) = (&class.enclosing, &class.member_name)
-        {
-            members.push(member.as_str());
-            name = parent;
+        let mut local = None;
+        while let Ok(Some(class)) = self.find(name) {
+            if let (Some(parent), Some(member)) = (&class.enclosing, &class.member_name) {
+                members.push(member.as_str());
+                name = parent;
+            } else {
+                // Som javac: en lokal klasse heter bare det enkle navnet.
+                local = class.local.as_ref().map(|l| l.name.clone());
+                break;
+            }
         }
-        let mut qualified = name.replace('/', ".");
+        let mut qualified = local.unwrap_or_else(|| name.replace('/', "."));
         for member in members.into_iter().rev() {
             qualified.push('.');
             qualified.push_str(member);
@@ -1757,7 +1762,8 @@ fn decode(bytes: &[u8], expected: &str) -> Result<Class> {
 /// Om en toppklasse fra `file` er en hjelpeklasse: kildefilen er ikke navngitt etter klassen.
 pub(crate) fn auxiliary_source(class: &str, file: &str) -> bool {
     let simple = class.rsplit_once('/').map_or(class, |(_, s)| s);
-    file.strip_suffix(".java").is_some_and(|stem| stem != simple)
+    file.strip_suffix(".java")
+        .is_some_and(|stem| stem != simple)
 }
 
 /// Feature version of the JDK at `home`, from its `release` file.

@@ -47,7 +47,16 @@ pub struct Site<'a> {
     symbol: Option<Symbol<'a>>,
 }
 
-impl Site<'_> {
+impl<'a> Site<'a> {
+    pub(super) fn class(self) -> Option<&'a Class> {
+        match self.symbol {
+            Some(Symbol::Class(class)) if matches!(self.kind, "TYPE" | "ANNOTATION_TYPE") => {
+                Some(class)
+            }
+            _ => None,
+        }
+    }
+
     pub(super) fn check(
         self,
         def: &Definition,

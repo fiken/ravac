@@ -296,7 +296,6 @@ impl Receiver {
                         format!("<anonymous {parent}>")
                     }
                 }
-                Some(class) if class.local.is_some() => class.local.as_ref().unwrap().name.clone(),
                 _ => TypePrinter::new(classes).print(ty),
             }
         };

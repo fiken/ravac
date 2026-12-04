@@ -196,15 +196,7 @@ impl Context<'_, '_> {
             if let Ok(interface) = self.object(to.clone())
                 && interface.flags & INTERFACE != 0
             {
-                let key = match self.abstract_methods(interface)? {
-                    references::AbstractMethods::None => "no.abstracts",
-                    references::AbstractMethods::Multiple => "incompatible.abstracts",
-                    references::AbstractMethods::One(..) => return Ok(None),
-                };
-                let name = self.classes.qualified_name(&interface.name);
-                return Ok(Some(format!(
-                    "(compiler.misc.not.a.functional.intf.1: {ty}, (compiler.misc.{key}: kindname.interface, {name}))"
-                )));
+                return references::functional_problem(self.classes, interface);
             }
             return Ok(Some(format!("(compiler.misc.not.a.functional.intf: {ty})")));
         };

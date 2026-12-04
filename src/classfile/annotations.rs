@@ -29,7 +29,8 @@ pub(super) enum Site<'a> {
     Component(&'a Type),
     Field(&'a Type),
     Method(&'a Method),
-    Parameter(u8, &'a Type),
+    /// Indeks, type og om deklarasjonsannotasjoner skrives (ikke for lambdaparametre, som i javac).
+    Parameter(u8, &'a Type, bool),
 }
 
 #[derive(Default)]
@@ -74,7 +75,7 @@ fn type_location(position: &TypeUse, site: Site<'_>) -> Result<Vec<u8>> {
             Site::Catch(index) => catch_location(index),
             Site::Field(_) | Site::Component(_) => vec![0x13],
             Site::Method(_) => vec![0x14],
-            Site::Parameter(i, _) => vec![0x16, i],
+            Site::Parameter(i, ..) => vec![0x16, i],
             Site::Instruction(_) | Site::Class => {
                 return Err("missing supertype annotation index".into());
             }
@@ -273,7 +274,7 @@ fn collect(
                 &m.ret,
                 vec![0x14],
             ),
-            Site::Parameter(i, t) => ("PARAMETER", t, vec![0x16, i]),
+            Site::Parameter(i, t, _) => ("PARAMETER", t, vec![0x16, i]),
         };
         let on_type = targets.is_some_and(|set| set.contains("TYPE_USE"))
             && (*ty != Type::Void || declaration == "CONSTRUCTOR");
@@ -291,7 +292,10 @@ fn collect(
             if matches!(site, Site::Local(..)) {
                 continue;
             }
-            if let Site::Parameter(index, _) = site {
+            if let Site::Parameter(index, _, declared) = site {
+                if !declared {
+                    continue;
+                }
                 group
                     .parameters
                     .resize_with(group.parameters.len().max(index as usize + 1), Vec::new);
@@ -424,11 +428,12 @@ pub(super) fn encode(
         parameter_count = method.parameter_annotations.len();
         // Java reflection numbers declared parameters independently of synthetic enum parameters.
         let offset = method.params.len() - parameter_count;
+        let lambda = method.flags & 0x1000 != 0 && method.name.starts_with("lambda$");
         for (index, items) in method.parameter_annotations.iter().enumerate() {
             let i = u8::try_from(index).map_err(|_| "too many method parameters")?;
             collect(
                 items,
-                Site::Parameter(i, &method.params[offset + index].1),
+                Site::Parameter(i, &method.params[offset + index].1, !lambda),
                 &mut groups,
                 pool,
                 scope,
