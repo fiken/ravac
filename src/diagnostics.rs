@@ -1,4 +1,5 @@
 pub(crate) mod layout;
+pub(crate) mod names;
 use crate::classpath::Classes;
 use crate::syntax::{CapturedType, Type};
 use std::fmt::Write;
@@ -880,6 +881,21 @@ impl BodyError {
     }
 
     pub fn raw_message(&self, classes: &Classes<'_>) -> String {
+        let _names = names::NameScope::enter(classes, |names| match self {
+            Self::TypeMismatch(from, to)
+            | Self::Incomparable(from, to)
+            | Self::LambdaReturn(from, to)
+            | Self::ArmMismatch(_, from, to) => {
+                names.add(classes, from);
+                names.add(classes, to);
+            }
+            Self::Operator(_, operands) => {
+                for ty in operands {
+                    names.add(classes, ty);
+                }
+            }
+            _ => {}
+        });
         let (from, to) = match self {
             BodyError::InvalidCapture(kind, name) => return kind.message(name, true),
             BodyError::SwitchFlow(code) => return (*code).into(),
@@ -1110,11 +1126,21 @@ impl<'a> TypePrinter<'a> {
         self
     }
 
+    pub(crate) fn class_name(&self, binary: &str) -> String {
+        if self.qualified
+            && let Some(names) = &self.classes.simple_names
+        {
+            names.borrow().display(self.classes, binary)
+        } else {
+            self.classes.display_name(binary, self.qualified)
+        }
+    }
+
     pub fn print(&mut self, ty: &'a Type) -> String {
         match ty {
-            Type::Object(name) => self.classes.display_name(name, self.qualified),
+            Type::Object(name) => self.class_name(name),
             Type::Parameterized(name, args) => {
-                let name = self.classes.display_name(name, self.qualified);
+                let name = self.class_name(name);
                 self.parameterized(name, args)
             }
             Type::Member(outer, inner) => {
@@ -1141,9 +1167,11 @@ impl<'a> TypePrinter<'a> {
             Type::Super(bound) => format!("? super {}", self.print(bound)),
             Type::Capture(c) => {
                 let index = self
-                    .captures
-                    .iter()
-                    .position(|other| *other == c.as_ref())
+                    .classes
+                    .simple_names
+                    .as_ref()
+                    .and_then(|names| names.borrow().capture_index(c))
+                    .or_else(|| self.captures.iter().position(|other| *other == c.as_ref()))
                     .unwrap_or_else(|| {
                         self.captures.push(c);
                         self.captures.len() - 1
@@ -1162,7 +1190,7 @@ impl<'a> TypePrinter<'a> {
                     .and_then(|name| self.classes.find(&name).ok().flatten())
                     .is_some_and(|class| class.flags & crate::syntax::INTERFACE != 0);
                 interface
-                    .then(|| "java.lang.Object".to_owned())
+                    .then(|| self.class_name("java/lang/Object"))
                     .into_iter()
                     .chain(bounds.iter().map(|t| self.print(t)))
                     .collect::<Vec<_>>()

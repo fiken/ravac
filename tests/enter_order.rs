@@ -297,3 +297,12 @@ fn nested_name_clashes_follow_lexical_scope() {
         &[],
     );
 }
+
+#[test]
+fn rich_names_identify_declarations_in_their_package() {
+    compare_diagnostics(
+        "nested-class-rich-name",
+        &[("A.java", "package sample; class A { static class A {} }")],
+        &["--diags=formatterOptions=simpleNames"],
+    );
+}

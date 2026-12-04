@@ -575,6 +575,7 @@ pub struct LocalParents {
 
 pub struct Classes<'a> {
     pub qualified_parents: Option<RefCell<HashMap<String, Type>>>,
+    pub simple_names: Option<Box<RefCell<crate::diagnostics::names::SimpleNames>>>,
     pub diagnostic_sources: HashMap<&'a str, &'a crate::syntax::unicode::Translated>,
     pub recover_missing: bool,
     pub entered_with_errors: bool,
@@ -621,6 +622,7 @@ impl<'a> Classes<'a> {
         Self {
             libraries,
             qualified_parents: None,
+            simple_names: None,
             diagnostic_sources: Default::default(),
             recover_missing: false,
             entered_with_errors: false,
