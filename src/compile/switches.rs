@@ -646,7 +646,18 @@ impl Context<'_, '_> {
         let mut exits = vec![];
         let mut joined = None;
         let mut falls = false;
+        let mut previous_nonempty = false;
         for (group, arm) in switch.groups.iter().zip(dispatch.groups) {
+            if falls && previous_nonempty && self.pool.emitting {
+                self.classes
+                    .warnings
+                    .borrow_mut()
+                    .push(crate::lint::Warning {
+                        offset: group.offset,
+                        kind: crate::lint::WarningKind::Fallthrough,
+                    });
+            }
+            previous_nonempty = !group.body.is_empty();
             if falls {
                 self.finals.merge(direct.clone());
             } else {

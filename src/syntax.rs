@@ -845,7 +845,7 @@ pub enum Stmt {
     Switch(Switch),
     Yield(Expr),
     Try(Vec<Statement>, Vec<Catch>),
-    Finally(Vec<Statement>, Vec<Statement>),
+    Finally(Vec<Statement>, Vec<Statement>, usize),
     Resource(Option<LocalDecl>, Expr, Vec<Statement>, usize),
     Super(Option<Expr>, InvocationArgs),
     This(InvocationArgs),
@@ -976,7 +976,7 @@ pub enum Expr {
     InstanceOf(Box<Expr>, Type, Option<String>, Box<[Annotation]>),
     RecordPattern(Box<Expr>, Type, Vec<ComponentPattern>),
     Increment(Box<Expr>, bool, bool),
-    Compound(Box<Expr>, BinaryOp, Box<Expr>),
+    Compound(Box<Expr>, BinaryOp, Box<Expr>, usize),
     Assign(Box<Expr>, Box<LocatedExpr>),
     Not(Box<Expr>),
     And(Box<Expr>, Box<Expr>),
@@ -1007,7 +1007,7 @@ pub enum Expr {
     ),
     Neg(Box<Expr>),
     Plus(Box<Expr>),
-    Binary(Box<Expr>, BinaryOp, Box<Expr>),
+    Binary(Box<Expr>, BinaryOp, Box<Expr>, usize),
 }
 
 #[derive(Clone, Copy)]
@@ -1091,9 +1091,9 @@ impl Expr {
             | Self::Not(value) => value.branches(),
             Self::NewArray(_, lengths, _) => lengths.iter().any(|n| n.expr.branches()),
             Self::Assign(lhs, rhs) => lhs.branches() || rhs.expr.branches(),
-            Self::Binary(lhs, _, rhs) | Self::Compound(lhs, _, rhs) | Self::Index(lhs, rhs) => {
-                lhs.branches() || rhs.branches()
-            }
+            Self::Binary(lhs, _, rhs, _)
+            | Self::Compound(lhs, _, rhs, _)
+            | Self::Index(lhs, rhs) => lhs.branches() || rhs.branches(),
             _ => false,
         }
     }
@@ -3286,7 +3286,8 @@ impl<'a> Parser<'a> {
                 return Err("try requires catch or finally".into());
             }
             return if self.take("finally") {
-                Ok(Stmt::Finally(body, self.block()?))
+                let cleanup = self.block()?;
+                Ok(Stmt::Finally(body, cleanup, self.words[self.pos - 1].0))
             } else {
                 Ok(Stmt::Block(body))
             };
@@ -3341,9 +3342,16 @@ impl<'a> Parser<'a> {
             let condition = self.expr(0)?;
             self.need(")")?;
             let body_offset = self.words[self.pos].0;
+            let empty = self.peek() == ";";
             let yes = self.arm()?;
             if is_loop {
                 return Ok(Stmt::Loop(Some(condition), yes, vec![], body_offset));
+            }
+            if empty && self.peek() != "else" {
+                self.warnings.events.push(crate::lint::Warning {
+                    offset: body_offset,
+                    kind: crate::lint::WarningKind::EmptyIf,
+                });
             }
             let no = if self.take("else") {
                 self.arm()?
@@ -3739,6 +3747,15 @@ impl<'a> Parser<'a> {
         })
     }
 
+    fn operand(&mut self, min: u8) -> Result<(Expr, usize)> {
+        let start = self.words[self.pos].0;
+        let mut offset = start;
+        let expr = self.expr_at(min, &mut offset)?;
+        if self.last_group == Some((start, self.pos)) {
+            offset = start;
+        }
+        Ok((expr, offset))
+    }
     fn expr_at(&mut self, min: u8, offset: &mut usize) -> Result<Expr> {
         self.expression(min, offset, true)
     }
@@ -3770,6 +3787,7 @@ impl<'a> Parser<'a> {
                 Box::new(self.expr(11)?),
                 BinaryOp::BitXor,
                 Box::new(Expr::Int(-1)),
+                start,
             )
         } else if self.take("!") {
             Expr::Not(Box::new(self.expr(11)?))
@@ -4113,7 +4131,7 @@ impl<'a> Parser<'a> {
                 continue;
             }
             let right_start = self.words[self.pos].0;
-            let right = self.expr(precedence + 1)?;
+            let (right, right_offset) = self.operand(precedence + 1)?;
             if op == "+"
                 && !left_grouped
                 && self.last_group != Some((right_start, self.pos))
@@ -4134,7 +4152,12 @@ impl<'a> Parser<'a> {
                 "<=" => Expr::Compare(left, Compare::Le, right),
                 ">" => Expr::Compare(left, Compare::Gt, right),
                 ">=" => Expr::Compare(left, Compare::Ge, right),
-                _ => Expr::Binary(left, BinaryOp::from_symbol(op).unwrap(), right),
+                _ => Expr::Binary(
+                    left,
+                    BinaryOp::from_symbol(op).unwrap(),
+                    right,
+                    right_offset,
+                ),
             };
         }
         if min == 0 && self.take("?") {
@@ -4160,7 +4183,8 @@ impl<'a> Parser<'a> {
             self.require_variable(&expr, *offset);
             *offset = self.words[self.pos].0;
             self.pos += 1;
-            return Ok(Expr::Compound(Box::new(expr), op, Box::new(self.expr(0)?)));
+            let (rhs, offset) = self.operand(0)?;
+            return Ok(Expr::Compound(Box::new(expr), op, Box::new(rhs), offset));
         }
         if min == 0 && assignment && self.take("=") {
             self.require_variable(&expr, *offset);

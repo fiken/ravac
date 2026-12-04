@@ -34,18 +34,7 @@ def compiler(home, ravac, log, arguments):
             return subprocess.run([Path(home) / "bin/javac", *original]).returncode
     processing = any(a in ("-processor", "-processorpath", "--processor-path", "-proc:only", "-proc:full")
                      or a.startswith("--processor-path=") for a in arguments)
-    translated = []
-    args = iter(arguments)
-    for arg in args:
-        if arg.startswith("-J") and not processing:
-            continue
-        if arg in ("--class-path", "-classpath", "-cp"):
-            paths = next(args, "").split(os.pathsep)
-            existing = [p for p in paths if p and Path(p).exists()]
-            if existing:
-                translated.extend(["-cp", os.pathsep.join(existing)])
-            continue
-        translated.append(arg)
+    translated = [arg for arg in arguments if processing or not arg.startswith("-J")]
 
     record(log, event="start", test=test, args=translated)
     result = subprocess.run([ravac, *translated], env={**os.environ, "JAVA_HOME": str(home)}, stderr=subprocess.PIPE)

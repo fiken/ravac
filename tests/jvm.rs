@@ -12256,3 +12256,125 @@ class C extends Parent implements I<String> {
         );
     }
 }
+
+#[test]
+fn lint_groups_order_and_suppress_flow_diagnostics_like_javac() {
+    let w = Workspace::new("lint-flow");
+    fs::write(
+        w.0.join("Main.java"),
+        r#"class Main {
+    static final int ZERO = 0;
+    static int f(int n) {
+        if (n == 0);
+        if (n == 0); else {}
+        if (n == 0) {}
+        switch (n) {
+            case 0:
+            case 1: n++;
+            case 2: break;
+        }
+        try { return n; } finally { return 4; }
+    }
+    static int q(int n) { return n / (ZERO + 0); }
+    static void r(long n) { n %= 0; }
+    static double d(double n) { return n / 0; }
+    @SuppressWarnings({"empty", "divzero"}) static int quiet(int n) {
+        if (n == 0);
+        return n / 0;
+    }
+    public static void main(String[] args) { System.out.println(f(1)); }
+}
+"#,
+    )
+    .unwrap();
+    for flags in [
+        &["-Xlint"][..],
+        &["-Xlint:all,-divzero"],
+        &["-Xlint:-divzero,divzero"],
+        &["-Xlint:divzero,-divzero"],
+        &["-nowarn", "-Xlint"],
+        &["-Xlint", "-Werror"],
+        &["-Xlint:fallthrough,finally", "-Werror"],
+    ] {
+        let compile = |mut cmd: Command| {
+            let result = cmd
+                .current_dir(&w.0)
+                .args(flags)
+                .args(["-XDrawDiagnostics", "Main.java"])
+                .output()
+                .unwrap();
+            (
+                result.status.code(),
+                String::from_utf8(result.stderr).unwrap(),
+            )
+        };
+        assert_eq!(
+            compile(Command::new(env!("CARGO_BIN_EXE_ravac"))),
+            compile(jdk("javac")),
+            "{flags:?}"
+        );
+    }
+    success(
+        Command::new(env!("CARGO_BIN_EXE_ravac"))
+            .current_dir(&w.0)
+            .args(["-Xlint", "Main.java"]),
+    );
+    assert_eq!(
+        success(
+            jdk("java")
+                .current_dir(&w.0)
+                .args(["-Xverify:all", "-cp", ".", "Main"])
+        )
+        .stdout,
+        b"4\n"
+    );
+}
+
+#[test]
+fn lint_path_keeps_usable_archives_and_reports_search_paths_in_option_order() {
+    let w = Workspace::new("lint-path");
+    fs::write(w.0.join("D.java"), "package lib; public class D {}").unwrap();
+    fs::create_dir(w.0.join("libout")).unwrap();
+    success(
+        jdk("javac")
+            .current_dir(&w.0)
+            .args(["-d", "libout", "D.java"]),
+    );
+    success(
+        jdk("jar")
+            .current_dir(&w.0)
+            .args(["cf", "valid.data", "-C", "libout", "."]),
+    );
+    fs::write(w.0.join("C.java"), "class C { lib.D field; }").unwrap();
+    fs::write(w.0.join("loose.file"), "text").unwrap();
+    let cp = env::join_paths(["absent", "absent", "valid.data", "loose.file"]).unwrap();
+    let cp = cp.to_str().unwrap();
+    for options in [
+        vec!["-Xlint:path", "-cp", cp, "--source-path", "absent"],
+        vec!["-Xlint:path", "--source-path", "absent", "-cp", cp],
+        vec!["-Xlint:path", "-cp", cp, "-Werror"],
+        vec!["-Xlint:all,-path", "-Werror", "-cp", cp],
+    ] {
+        let compile = |mut cmd: Command| {
+            let out = cmd
+                .current_dir(&w.0)
+                .args(&options)
+                .args(["-XDrawDiagnostics", "C.java"])
+                .output()
+                .unwrap();
+            (out.status.code(), String::from_utf8(out.stderr).unwrap())
+        };
+        let reference = compile(jdk("javac"));
+        assert_eq!(
+            reference.0,
+            Some(i32::from(
+                options.contains(&"-Werror") && options.contains(&"-Xlint:path")
+            ))
+        );
+        assert_eq!(
+            compile(Command::new(env!("CARGO_BIN_EXE_ravac"))),
+            reference,
+            "{options:?}"
+        );
+    }
+}

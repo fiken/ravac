@@ -22,7 +22,7 @@ use std::{
 };
 use syntax::{Class, Result};
 
-const USAGE: &str = "usage: ravac [-g|-g:none|-g:lines,vars,source] [-Werror] [-nowarn|-Xlint:none] [-Xmaxerrs number] [-Xmaxwarns number] [-Xlint:unchecked] [-Xlint:rawtypes] [-Xlint:serial] [-Xlint:overrides] [-Xlint:cast] [-Xlint:dep-ann] [-deprecation|-Xlint:deprecation] [-Xlint:removal] [-Xlint:-strictfp] [-parameters] [-encoding charset] [-processor names] [--processor-path path] [-proc:none|only|full] [-s directory] [-XDrawDiagnostics] [-d directory] [-cp classpath] [--source-path path] [-implicit:none|class] [--add-modules modules] [--add-exports module/package=targets] [--release 8..21 | [-source 8..21] [-target 8..21] [--system jdk-home]] Class.java [Other.java ...]";
+const USAGE: &str = "usage: ravac [-g|-g:none|-g:lines,vars,source] [-Werror] [-nowarn] [-Xlint|-Xlint:all|-Xlint:none|-Xlint:category,...] [-Xmaxerrs number] [-Xmaxwarns number] [-Xlint:unchecked] [-Xlint:rawtypes] [-Xlint:serial] [-Xlint:overrides] [-Xlint:cast] [-Xlint:dep-ann] [-deprecation|-Xlint:deprecation] [-Xlint:removal] [-Xlint:-strictfp] [-parameters] [-encoding charset] [-processor names] [--processor-path path] [-proc:none|only|full] [-s directory] [-XDrawDiagnostics] [-d directory] [-cp classpath] [--source-path path] [-implicit:none|class] [--add-modules modules] [--add-exports module/package=targets] [--release 8..21 | [-source 8..21] [-target 8..21] [--system jdk-home]] Class.java [Other.java ...]";
 
 fn check_filename(path: &Path, class: &Class) -> Result<()> {
     if class.flags & syntax::PUBLIC != 0 || class.name.ends_with("/package-info") {
@@ -84,6 +84,8 @@ fn run() -> Result<ExitCode> {
         |p| env::split_paths(&p).collect(),
     );
     let mut source_roots = None;
+    let mut class_path_pos = None;
+    let mut source_path_pos = None;
     let mut emit_implicit = true;
     let mut prefer_source = false;
     let mut concat_mode = None;
@@ -132,8 +134,10 @@ fn run() -> Result<ExitCode> {
         } else if arg == "-XDrawDiagnostics" {
             draw_diagnostics = true;
         } else if arg == "-sourcepath" || arg == "--source-path" {
+            source_path_pos.get_or_insert(start);
             source_roots = Some(env::split_paths(args.next().ok_or(USAGE)?).collect::<Vec<_>>());
         } else if let Some(path) = arg.to_str().and_then(|s| s.strip_prefix("--source-path=")) {
+            source_path_pos.get_or_insert(start);
             source_roots = Some(env::split_paths(path).collect());
         } else if arg == "-implicit:none" || arg == "-implicit:class" {
             emit_implicit = arg == "-implicit:class";
@@ -162,7 +166,11 @@ fn run() -> Result<ExitCode> {
         } else if arg == "-parameters" {
             emit_parameters = true;
         } else if arg == "-cp" || arg == "-classpath" || arg == "--class-path" {
+            class_path_pos.get_or_insert(start);
             paths = env::split_paths(args.next().ok_or(USAGE)?).collect();
+        } else if let Some(path) = arg.to_str().and_then(|s| s.strip_prefix("--class-path=")) {
+            class_path_pos.get_or_insert(start);
+            paths = env::split_paths(path).collect();
         } else if let Some((option, value)) = arg.to_str().and_then(|s| {
             let (key, value) = s.split_once('=').map_or((s, None), |(k, v)| (k, Some(v)));
             matches!(key, "--add-modules" | "--add-exports").then_some((key, value))
@@ -247,7 +255,7 @@ fn run() -> Result<ExitCode> {
             *path = PathBuf::from(".");
         }
     }
-    paths.retain(|path| path.exists());
+
     let error_limit = lint.error_limit;
     let Some(encoding) = encoding::Encoding::named(encoding_name) else {
         let sources: std::collections::HashSet<_> = inputs.iter().collect();
@@ -280,6 +288,26 @@ fn run() -> Result<ExitCode> {
             paths.insert(0, generated);
         }
     }
+    let mut path_warnings = Vec::new();
+    let mut check = |paths: &mut Vec<PathBuf>| {
+        classpath::check_search_path(
+            paths,
+            !lint.quiet && lint.enabled(lint::Category::Path, false),
+            draw_diagnostics,
+            &mut path_warnings,
+        );
+    };
+    if let Some(roots) = &mut source_roots
+        && source_path_pos.unwrap_or(usize::MAX) < class_path_pos.unwrap_or(usize::MAX)
+    {
+        check(roots);
+        check(&mut paths);
+    } else {
+        check(&mut paths);
+        if let Some(roots) = &mut source_roots {
+            check(roots);
+        }
+    }
     let source_roots = source_roots.unwrap_or_else(|| paths.clone());
     let mut libraries = classpath::Libraries::new(
         paths,
@@ -293,7 +321,7 @@ fn run() -> Result<ExitCode> {
     libraries.stop = stop;
     let mut option_warnings = lint.warning_count;
     if !lint.quiet {
-        for message in libraries.module_warnings() {
+        for message in path_warnings.iter().chain(libraries.module_warnings()) {
             if option_warnings < lint.warning_limit.0 {
                 eprintln!("{message}");
             }
@@ -406,9 +434,10 @@ fn compile_sources(
     lint: &mut lint::Lint,
 ) -> Result<ExitCode> {
     let mut libraries = classpath::Classes::new(binary);
-    libraries.rawtypes = lint.rawtypes;
-    libraries.overrides = lint.overrides;
-    libraries.lint_cast = lint.cast;
+    libraries.lint_divzero = lint.enabled(lint::Category::DivZero, false);
+    libraries.rawtypes = lint.enabled(lint::Category::Rawtypes, false);
+    libraries.overrides = lint.enabled(lint::Category::Overrides, false);
+    libraries.lint_cast = lint.enabled(lint::Category::Cast, false);
     libraries.warn_forward_reference = lint.warn_forward_reference;
     let release = binary.source_level;
     let names = elsa::sync::FrozenVec::new();
@@ -490,7 +519,10 @@ fn compile_sources(
     let mut grouped_names = vec![];
     for (i, source) in sources.into_iter().enumerate() {
         source_checks.push(syntax::SourceChecks::default());
-        warnings.push(lint::SourceWarnings::new(lint.rawtypes, lint.serial));
+        warnings.push(lint::SourceWarnings::new(
+            lint.enabled(lint::Category::Rawtypes, false),
+            lint.enabled(lint::Category::Serial, false),
+        ));
         let path = &inputs[i];
         for (anchor, offset, issue) in &source.lexical_errors {
             let (_, _, message) = located(i, *offset, issue.message(draw_diagnostics));
@@ -719,7 +751,7 @@ fn compile_sources(
         if file >= emit_count {
             continue;
         }
-        if lint.serial {
+        if lint.enabled(lint::Category::Serial, false) {
             lint::serial::check(class, &classes, &mut warnings[file])?;
         }
         let path = &inputs[file];

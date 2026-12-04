@@ -120,7 +120,7 @@ impl<'a> VersionOptions<'a> {
         }
 
         let mut warning = |messages: &mut Vec<String>, key: &str, value: &str, text: &str| {
-            if lint.quiet || lint.options == Some(false) {
+            if lint.quiet || !lint.enabled(crate::lint::Category::Options, true) {
                 return;
             }
             if lint.warning_count < lint.warning_limit.0 {

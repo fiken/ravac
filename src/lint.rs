@@ -14,18 +14,11 @@ use std::path::PathBuf;
 pub(crate) struct Lint {
     pub warning_limit: crate::diagnostics::DiagnosticLimit,
     pub error_limit: crate::diagnostics::DiagnosticLimit,
-    pub unchecked: bool,
-    pub deprecation: bool,
-    pub removal: Option<bool>,
+    enabled: u32,
+    disabled: u32,
+    all: bool,
     pub quiet: bool,
-    pub overrides: bool,
-    pub cast: bool,
     pub warn_forward_reference: bool,
-    pub serial: bool,
-    pub rawtypes: bool,
-    pub strictfp: Option<bool>,
-    pub dep_ann: Option<bool>,
-    pub options: Option<bool>,
     pub werror: bool,
     pub warning_count: usize,
     pub error_count: usize,
@@ -55,6 +48,10 @@ impl Warning {
 }
 
 pub(crate) enum WarningKind {
+    EmptyIf,
+    Fallthrough,
+    AbruptFinally,
+    DivisionByZero,
     Deprecated(deprecation::Use),
     IneffectiveDeprecated(&'static str),
     InitializerReference(crate::diagnostics::InitializerReference, String),
@@ -149,17 +146,8 @@ impl SourceWarnings {
     fn suppress(&mut self, value: &Value, span: &Range<usize>) {
         match value {
             Value::String(key) => {
-                let category = match key.as_str() {
-                    "unchecked" => Category::Unchecked,
-                    "deprecation" => Category::Deprecation,
-                    "removal" => Category::Removal,
-                    "overrides" => Category::Overrides,
-                    "cast" => Category::Cast,
-                    "strictfp" => Category::Strictfp,
-                    "rawtypes" => Category::Rawtypes,
-                    "serial" => Category::Serial,
-                    "dep-ann" => Category::DepAnn,
-                    _ => return,
+                let Some(category) = Category::named(key) else {
+                    return;
                 };
                 self.suppressed.push((span.clone(), category));
             }
@@ -177,7 +165,13 @@ impl SourceWarnings {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Category {
+pub(crate) enum Category {
+    Options,
+    Path,
+    Empty,
+    Fallthrough,
+    Finally,
+    DivZero,
     Deprecation,
     Removal,
     InitializerReference,
@@ -193,10 +187,56 @@ enum Category {
     Strictfp,
 }
 
+impl Category {
+    fn named(name: &str) -> Option<Self> {
+        Some(match name {
+            "unchecked" => Self::Unchecked,
+            "rawtypes" => Self::Rawtypes,
+            "deprecation" => Self::Deprecation,
+            "removal" => Self::Removal,
+            "dep-ann" => Self::DepAnn,
+            "cast" => Self::Cast,
+            "overrides" => Self::Overrides,
+            "options" => Self::Options,
+            "path" => Self::Path,
+            "serial" => Self::Serial,
+            "strictfp" => Self::Strictfp,
+            "empty" => Self::Empty,
+            "fallthrough" => Self::Fallthrough,
+            "finally" => Self::Finally,
+            "divzero" => Self::DivZero,
+            _ => return None,
+        })
+    }
+}
+
 impl WarningKind {
     fn message(&self, classes: &Classes<'_>, raw: bool) -> Option<String> {
+        let basic = |category, key, message| {
+            Some(if raw {
+                format!("compiler.warn.{key}")
+            } else {
+                format!("warning: [{category}] {message}")
+            })
+        };
         let mut printer = TypePrinter::new(classes);
         let (source, target, key, label) = match self {
+            Self::EmptyIf => return basic("empty", "empty.if", "empty statement after if"),
+            Self::Fallthrough => {
+                return basic(
+                    "fallthrough",
+                    "possible.fall-through.into.case",
+                    "possible fall-through into case",
+                );
+            }
+            Self::AbruptFinally => {
+                return basic(
+                    "finally",
+                    "finally.cannot.complete",
+                    "finally clause cannot complete normally",
+                );
+            }
+            Self::DivisionByZero => return basic("divzero", "div.zero", "division by zero"),
             Self::Deprecated(usage) => return Some(usage.message(raw)),
             Self::IneffectiveDeprecated(kind) => {
                 return Some(if raw {
@@ -420,30 +460,36 @@ impl Lint {
             .report_truncation(self.warning_count, "warning", "-Xmaxwarns");
     }
 
+    pub fn enabled(&self, category: Category, default: bool) -> bool {
+        let bit = 1 << category as u32;
+        self.enabled & bit != 0 || self.disabled & bit == 0 && (self.all || !self.quiet && default)
+    }
+
     pub fn categories(&mut self, arg: &str) -> bool {
-        if arg == "-deprecation" {
-            self.deprecation = true;
-            return true;
-        }
-        let Some(names) = arg.strip_prefix("-Xlint:") else {
-            return false;
+        let names = match arg {
+            "-Xlint" => "all",
+            "-deprecation" => "deprecation",
+            _ => match arg.strip_prefix("-Xlint:") {
+                Some(names) => names,
+                None => return false,
+            },
         };
         for option in names.split(',') {
-            let name = option.strip_prefix('-').unwrap_or(option);
-            let enabled = name == option;
-            match name {
-                "none" if enabled => self.quiet = true,
-                "options" => self.options = Some(self.options.unwrap_or(false) || enabled),
-                "dep-ann" => self.dep_ann = Some(self.dep_ann.unwrap_or(false) || enabled),
-                "serial" => self.serial |= enabled,
-                "overrides" => self.overrides |= enabled,
-                "cast" => self.cast |= enabled,
-                "strictfp" => self.strictfp = Some(self.strictfp.unwrap_or(false) || enabled),
-                "rawtypes" => self.rawtypes |= enabled,
-                "unchecked" => self.unchecked |= enabled,
-                "deprecation" => self.deprecation |= enabled,
-                "removal" => self.removal = Some(self.removal.unwrap_or(false) || enabled),
-                _ => return false,
+            match option {
+                "all" => self.all = true,
+                "none" => self.quiet = true,
+                _ => {
+                    let name = option.strip_prefix('-').unwrap_or(option);
+                    let Some(category) = Category::named(name) else {
+                        return false;
+                    };
+                    let bit = 1 << category as u32;
+                    if name == option {
+                        self.enabled |= bit;
+                    } else {
+                        self.disabled |= bit;
+                    }
+                }
             }
         }
         true
@@ -461,10 +507,46 @@ impl Lint {
         let mut deferred: [BTreeSet<usize>; 3] = Default::default();
         let mut reported: [HashSet<usize>; 3] = Default::default();
         let mut seen = HashSet::new();
+        let mut attr_warned = false;
         for (i, source) in sources.iter_mut().enumerate() {
-            source.events.sort_by_key(Warning::order);
+            let order = |event: &Warning| {
+                let flow = matches!(
+                    event.kind,
+                    WarningKind::Fallthrough | WarningKind::AbruptFinally
+                );
+                if flow
+                    && let Some((name, span)) = source
+                        .top_levels
+                        .iter()
+                        .find(|(_, span)| span.contains(&event.offset))
+                {
+                    let end = classes
+                        .find(name)
+                        .ok()
+                        .flatten()
+                        .and_then(|c| c.hierarchy_sites.as_ref())
+                        .map_or(span.end - 1, |s| s.end);
+                    (end, flow, event.offset)
+                } else {
+                    let (pos, tie) = event.order();
+                    (pos, flow, tie)
+                }
+            };
+            source.events.sort_by_cached_key(&order);
             for event in &source.events {
+                let (pos, flow, _) = order(event);
+                if flow
+                    && !classes
+                        .stop
+                        .allows(crate::phases::Phase::Flow, self.werror && attr_warned)
+                {
+                    continue;
+                }
                 let category = match &event.kind {
+                    WarningKind::EmptyIf => Category::Empty,
+                    WarningKind::Fallthrough => Category::Fallthrough,
+                    WarningKind::AbruptFinally => Category::Finally,
+                    WarningKind::DivisionByZero => Category::DivZero,
                     WarningKind::Deprecated(usage) if usage.removal => Category::Removal,
                     WarningKind::Deprecated(_) | WarningKind::IneffectiveDeprecated(_) => {
                         Category::Deprecation
@@ -500,9 +582,9 @@ impl Lint {
                     {
                         None
                     }
-                    Category::Deprecation => Some((0, self.deprecation)),
-                    Category::Removal => Some((1, self.removal.unwrap_or(!self.quiet))),
-                    Category::Unchecked => Some((2, self.unchecked)),
+                    Category::Deprecation => Some((0, self.enabled(Category::Deprecation, false))),
+                    Category::Removal => Some((1, self.enabled(Category::Removal, true))),
+                    Category::Unchecked => Some((2, self.enabled(Category::Unchecked, false))),
                     _ => None,
                 };
                 if let Some((k, enabled)) = mandatory
@@ -519,14 +601,9 @@ impl Lint {
                     | Category::UnreachableCatch
                     | Category::RestrictedType
                     | Category::InexactVarargs => true,
-                    Category::Serial => self.serial,
-                    Category::DepAnn => self.dep_ann.unwrap_or(classes.source_level >= 9),
-                    Category::Cast => self.cast,
-                    Category::Overrides => self.overrides,
-                    Category::Rawtypes => self.rawtypes,
-                    Category::Deprecation => self.deprecation,
                     Category::Removal | Category::Unchecked => true,
-                    Category::Strictfp => self.strictfp.unwrap_or(true),
+                    Category::DepAnn => self.enabled(category, classes.source_level >= 9),
+                    _ => self.enabled(category, category == Category::Strictfp),
                 } {
                     let path = &paths[i];
                     let name = if raw {
@@ -546,6 +623,7 @@ impl Lint {
                             }
                             reported[k].insert(i);
                         }
+                        attr_warned |= !flow;
                         self.warning_count += 1;
                         if !visible {
                             continue;
@@ -553,7 +631,7 @@ impl Lint {
                         let (line, col) = texts[i].position(event.offset);
                         result.warnings.push((
                             i,
-                            event.order().0,
+                            pos,
                             format!("{}:{line}:{col}: {message}", name.to_string_lossy()),
                         ));
                     }
@@ -565,19 +643,19 @@ impl Lint {
                 "deprecated",
                 "a deprecated API",
                 "deprecation",
-                self.deprecation,
+                self.enabled(Category::Deprecation, false),
             ),
             (
                 "removal",
                 "a deprecated API that is marked for removal",
                 "removal",
-                self.removal.unwrap_or(!self.quiet),
+                self.enabled(Category::Removal, true),
             ),
             (
                 "unchecked",
                 "unchecked or unsafe operations",
                 "unchecked",
-                self.unchecked,
+                self.enabled(Category::Unchecked, false),
             ),
         ]
         .into_iter()

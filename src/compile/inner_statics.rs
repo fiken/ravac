@@ -146,7 +146,7 @@ impl<'a> Context<'a, '_> {
             Expr::ReferenceCast(ty, x, ..) => {
                 constant_type(ty) && self.is_constant_expression(x, constants)?
             }
-            Expr::Binary(a, op, b) => {
+            Expr::Binary(a, op, b, _) => {
                 if matches!(op, BinaryOp::Div | BinaryOp::Rem)
                     && matches!(
                         self.constant(b)?

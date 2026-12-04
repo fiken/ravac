@@ -177,7 +177,7 @@ impl Context<'_, '_> {
         }
         let mut first = left;
         let mut terms = Vec::new();
-        while let Expr::Binary(lhs, BinaryOp::Add, rhs) = first {
+        while let Expr::Binary(lhs, BinaryOp::Add, rhs, _) = first {
             terms.push(rhs.as_ref());
             first = lhs;
         }

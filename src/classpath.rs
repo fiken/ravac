@@ -21,6 +21,70 @@ use crate::syntax::{
     Result, STATIC, Type,
 };
 
+pub(crate) fn check_search_path(
+    paths: &mut Vec<PathBuf>,
+    warn: bool,
+    raw: bool,
+    warnings: &mut Vec<String>,
+) {
+    let mut missing = HashSet::new();
+    let mut archives = HashSet::new();
+    paths.retain(|path| {
+        if path.as_os_str().is_empty() {
+            return false;
+        }
+        let mut report = |key: &str, message: String| {
+            warnings.push(if raw {
+                format!("- compiler.warn.{key}: {}", path.display())
+            } else {
+                format!("warning: [path] {message}")
+            });
+        };
+        let Ok(metadata) = path.metadata() else {
+            if warn && missing.insert(path.clone()) {
+                report(
+                    "path.element.not.found",
+                    format!(
+                        "bad path element \"{}\": no such file or directory",
+                        path.display()
+                    ),
+                );
+            }
+            return false;
+        };
+        if !metadata.is_file() {
+            return true;
+        }
+        let canonical = warn.then(|| path.canonicalize().ok()).flatten();
+        if canonical.as_ref().is_some_and(|p| archives.contains(p)) {
+            return false;
+        }
+        if path.extension().and_then(|s| s.to_str()).is_some_and(|s| {
+            s.eq_ignore_ascii_case("jar") || s.eq_ignore_ascii_case("zip") || s == "jmod"
+        }) || path.ends_with("modules")
+        {
+            archives.extend(canonical);
+            return true;
+        }
+        let valid = Entry::new(path.clone()).archive().is_ok();
+        if warn {
+            if valid {
+                archives.extend(canonical);
+            }
+            let (key, message) = if valid {
+                (
+                    "unexpected.archive.file",
+                    "Unexpected extension for archive file",
+                )
+            } else {
+                ("invalid.archive.file", "Unexpected file on path")
+            };
+            report(key, format!("{message}: {}", path.display()));
+        }
+        valid
+    });
+}
+
 struct Entry {
     path: PathBuf,
     kind: EntryKind,
@@ -403,6 +467,7 @@ pub struct Classes<'a> {
     pub rawtypes: bool,
     pub overrides: bool,
     pub lint_cast: bool,
+    pub lint_divzero: bool,
     pub warn_forward_reference: bool,
     pub warnings: RefCell<Vec<crate::lint::Warning>>,
     libraries: &'a Libraries,
@@ -428,6 +493,7 @@ impl<'a> Classes<'a> {
             rawtypes: false,
             overrides: false,
             lint_cast: false,
+            lint_divzero: false,
             warn_forward_reference: false,
             warnings: Default::default(),
             headers: HashMap::new(),

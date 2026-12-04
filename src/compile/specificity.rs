@@ -178,7 +178,7 @@ fn return_expressions<'a>(statements: &'a [Statement], out: &mut Vec<&'a Expr>) 
     for statement in statements {
         match &statement.kind {
             Stmt::Return(Some(value)) => out.push(&value.expr),
-            Stmt::If(_, a, b) | Stmt::Finally(a, b) | Stmt::Loop(_, a, b, _) => {
+            Stmt::If(_, a, b) | Stmt::Finally(a, b, _) | Stmt::Loop(_, a, b, _) => {
                 return_expressions(a, out);
                 return_expressions(b, out);
             }

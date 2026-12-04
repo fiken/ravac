@@ -2652,7 +2652,7 @@ impl<'a, 'p> Context<'a, 'p> {
             Expr::Conditional(c, y, n, offsets) => {
                 self.conditional_value(c, y, n, Some(offsets), ConditionalContext::Standalone)
             }
-            Expr::Compound(place, op, rhs) => self.compound(place, *op, rhs),
+            Expr::Compound(place, op, rhs, offset) => self.compound(place, *op, rhs, *offset),
             Expr::Increment(place, up, prefix) => self.increment(place, *up, *prefix),
             Expr::Assign(lhs, rhs) => self.assignment(lhs, rhs, true),
             Expr::InstanceOf(value, ty, binding, annotations) => {
@@ -2703,21 +2703,39 @@ impl<'a, 'p> Context<'a, 'p> {
                     ty
                 })
             }
-            Expr::Binary(lhs, BinaryOp::Add, rhs) => self.add(lhs, rhs),
-            Expr::Binary(lhs, op, rhs) => {
+            Expr::Binary(lhs, BinaryOp::Add, rhs, _) => self.add(lhs, rhs),
+            Expr::Binary(lhs, op, rhs, offset) => {
                 let lhs = self.expr(lhs)?;
-                self.binary_value(lhs, *op, rhs)
+                self.binary_value(lhs, *op, rhs, *offset)
             }
         }
     }
 
-    fn binary_value(&mut self, lhs: Type, op: BinaryOp, rhs: &Expr) -> Result<Type> {
+    fn binary_value(&mut self, lhs: Type, op: BinaryOp, rhs: &Expr, offset: usize) -> Result<Type> {
         if op == BinaryOp::Add {
             return self.add_value(lhs, rhs);
         }
         let (left, right) =
             self.binary_operands(lhs, rhs, |ctx, left, _| ctx.unbox_operand(left))?;
         let right = self.unbox_operand(&right)?;
+        if self.classes.lint_divzero
+            && self.pool.emitting
+            && matches!(op, BinaryOp::Div | BinaryOp::Rem)
+            && left.numeric()
+            && left.numeric_kind() <= 1
+            && right.numeric()
+            && right.numeric_kind() <= 1
+            && let Some(value) = self.constant(rhs)?
+            && (value.as_int() == Some(0) || matches!(value, crate::constant::Constant::Long(0)))
+        {
+            self.classes
+                .warnings
+                .borrow_mut()
+                .push(crate::lint::Warning {
+                    offset,
+                    kind: crate::lint::WarningKind::DivisionByZero,
+                });
+        }
         let opcode = match op {
             BinaryOp::BitAnd | BinaryOp::BitOr | BinaryOp::BitXor => {
                 let opcode = match op {
@@ -3715,8 +3733,20 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.emit_yield(expr)?;
                 return Ok(false);
             }
-            Stmt::Finally(body, cleanup) => {
-                return self.try_finally(body, |ctx| ctx.block(cleanup));
+            Stmt::Finally(body, cleanup, end) => {
+                return self.try_finally(body, |ctx| {
+                    let falls = ctx.block(cleanup)?;
+                    if !falls && ctx.pool.emitting {
+                        ctx.classes
+                            .warnings
+                            .borrow_mut()
+                            .push(crate::lint::Warning {
+                                offset: *end,
+                                kind: crate::lint::WarningKind::AbruptFinally,
+                            });
+                    }
+                    Ok(falls)
+                });
             }
             Stmt::Synchronized(monitor, body) => return self.synchronized_block(monitor, body),
             Stmt::Try(body, catches) => return self.try_catch(body, catches),

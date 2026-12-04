@@ -143,7 +143,13 @@ impl<'a> Context<'a, '_> {
         ))
     }
 
-    pub(super) fn compound(&mut self, place: &Expr, op: BinaryOp, rhs: &Expr) -> Result<Type> {
+    pub(super) fn compound(
+        &mut self,
+        place: &Expr,
+        op: BinaryOp,
+        rhs: &Expr,
+        offset: usize,
+    ) -> Result<Type> {
         let (target, ty) = self.update_target(place)?;
         let scope = self.locals.len();
         let saved = if rhs.branches() {
@@ -153,7 +159,7 @@ impl<'a> Context<'a, '_> {
         };
         target.read(self, &ty, saved.is_empty())?;
         let left = ty.clone().read_type();
-        let result = self.binary_value(left, op, rhs)?;
+        let result = self.binary_value(left, op, rhs, offset)?;
         if result.numeric() && ty.numeric() {
             self.convert_numeric(&result, &ty);
             self.narrow_integer(&ty);
