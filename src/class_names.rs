@@ -114,6 +114,11 @@ pub(crate) fn enclosing_conflict<'a>(
     class: &Class,
     classes: &'a Classes<'_>,
 ) -> Option<(&'a Class, bool)> {
+    if let Some(syntax::LocalNameConflict::Shadowed(previous)) =
+        class.local.as_ref().and_then(|l| l.name_conflict.as_ref())
+    {
+        return classes.find(previous).ok()?.map(|c| (c, true));
+    }
     let name = simple(class)?;
     let mut parent = class.enclosing.as_deref()?;
     if !parent.contains(name) {
@@ -181,29 +186,51 @@ pub(crate) fn defined(
     let kind = kind_of(class);
     let (owner_kind, owner) = if let Some(parent) = &class.enclosing {
         let parent = classes.get(parent)?;
-        let parent_name = classes.qualified_name(&parent.name);
+        let parent_name = if parent.anonymous.is_some() {
+            crate::diagnostics::anonymous_class_name(&parent.name, raw)
+        } else {
+            classes.display_name(&parent.name, raw)
+        };
         if let Some(local) = &class.local {
-            if let Some((method_name, desc)) = class.declaring_method()
-                && let Some(method) = parent
-                    .methods
-                    .iter()
-                    .find(|m| &m.name == method_name && m.descriptor() == *desc)
+            use syntax::LocalInitializer;
+            let site = class.hierarchy_sites.as_ref().map(|s| s.declaration);
+            let method = match local.initializer {
+                Some(LocalInitializer::Lambda { is_static: false }) => {
+                    parent.methods.iter().rfind(|m| m.name == "<init>")
+                }
+                None => parent.methods.iter().find(|m| {
+                    m.source_span
+                        .zip(site)
+                        .is_some_and(|(span, pos)| span.body <= pos && pos < span.end)
+                }),
+                _ => None,
+            };
+            if let Some(LocalInitializer::Field(offset)) = local.initializer
+                && let Some(field) = parent.fields.iter().find(|f| f.offset == Some(offset))
             {
-                let constructor = method_name == "<init>";
+                ("variable", field.name.clone())
+            } else if let Some(method) = method {
+                let constructor = method.name == "<init>";
                 (
                     if constructor { "constructor" } else { "method" },
                     method_symbol(
                         classes,
                         method,
                         if constructor {
-                            simple(parent).unwrap_or("")
+                            &parent_name
                         } else {
-                            method_name
+                            &method.name
                         },
                     ),
                 )
             } else {
-                let is_static = local.static_initializer;
+                let is_static = matches!(
+                    local.initializer,
+                    Some(
+                        LocalInitializer::Block { is_static: true }
+                            | LocalInitializer::Lambda { is_static: true }
+                    )
+                );
                 let init = if is_static { "static" } else { "instance" };
                 return Ok(if raw {
                     format!(

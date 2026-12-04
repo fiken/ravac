@@ -26,12 +26,10 @@ pub(crate) fn check_inner_statics(
                 }
                 if ancestor.anonymous.is_some() {
                     in_body = true;
-                    let binary = ancestor.name.replace('/', ".");
-                    name.push(if raw {
-                        format!("compiler.misc.anonymous.class: {binary}")
-                    } else {
-                        format!("<anonymous {binary}>")
-                    });
+                    name.push(crate::diagnostics::anonymous_class_name(
+                        &ancestor.name,
+                        raw,
+                    ));
                     break;
                 }
                 if let (Some(member), Some(parent)) = (&ancestor.member_name, &ancestor.enclosing) {

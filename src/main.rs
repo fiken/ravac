@@ -692,9 +692,8 @@ fn compile_sources(
         .flatten()
         .map(|d| (d.name.as_str(), d))
         .collect();
-    let duplicate_names =
-        duplicates.is_empty() && flags.len() != declarations.iter().map(Vec::len).sum::<usize>();
-    let initial_lint = duplicate_names.then(|| (lint.preview.clone(), lint.warning_count));
+    let mut duplicate_names = flags.len() != declarations.iter().map(Vec::len).sum::<usize>();
+    let initial_lint = (lint.preview.clone(), lint.warning_count);
     let type_flags = |classes: &classpath::Classes, name: &str| {
         if let Some(&value) = flags.get(name) {
             Ok((value.flags & syntax::SYNTHETIC == 0).then_some(value.flags))
@@ -871,6 +870,7 @@ fn compile_sources(
                     group.push(syntax::Class::package_info(&package, vec![], Default::default()));
                 }
                 for class in &group {
+                    duplicate_names |= class.local.as_ref().is_some_and(syntax::LocalClass::is_duplicate);
                     if let Some((offset, message)) = class_names::public_filename_error(path, class, draw_diagnostics) {
                         enter_errors.push(located(i, offset, message));
                     }
@@ -985,7 +985,7 @@ fn compile_sources(
             }
         }
     }
-    let rejected = if duplicate_names {
+    let rejected = if duplicates.is_empty() && duplicate_names {
         class_names::duplicates(&units, &origins, inputs, draw_diagnostics)
     } else {
         Vec::new()
@@ -1086,12 +1086,9 @@ fn compile_sources(
         ));
         return Ok(print_diagnostics(&diagnostics, &[], &[], lint));
     }
-    if let Some((preview, warning_count)) = initial_lint
-        && !rejected.is_empty()
-    {
+    if !rejected.is_empty() {
         // Parsefeil er allerede meldt. Enter ser bare den første deklarasjonen av hvert navn.
-        lint.preview = preview;
-        lint.warning_count = warning_count;
+        (lint.preview, lint.warning_count) = initial_lint;
         return compile_sources(
             inputs,
             texts,
@@ -1109,11 +1106,22 @@ fn compile_sources(
     let mut name_errors = vec![];
     let mut member_errors = std::collections::HashMap::<_, Vec<_>>::new();
     for duplicate in duplicates {
-        name_errors.push(located(
+        let error = located(
             duplicate.file,
             duplicate.offset,
             class_names::message(&duplicate.issue, &classes, draw_diagnostics)?,
-        ));
+        );
+        if let class_names::Collision::Defined(name) = &duplicate.issue
+            && let previous = classes.get(name)?
+            && previous.local.is_some()
+        {
+            member_errors
+                .entry(classes.nest_host(previous)?.name.clone())
+                .or_default()
+                .push(error);
+        } else {
+            name_errors.push(error);
+        }
     }
     for (class, &file) in units.iter().zip(&origins) {
         if let Some((other, local)) = class_names::enclosing_conflict(class, &classes)
@@ -1274,6 +1282,14 @@ fn compile_sources(
         if missing_types {
             if !recoverable && !binary.policy.is_some_and(|p| p.attributes_after_error()) {
                 diagnostics.append(&mut import_errors);
+                if entered
+                    && binary.policy.is_none()
+                    && binary.stop.attributes_after_error()
+                    && !member_errors.is_empty()
+                {
+                    diagnostics.extend(member_errors.into_values().flatten());
+                    diagnostics[body_issues.start..].sort_by_key(|(file, pos, _)| (*file, *pos));
+                }
                 let module_errors = module_report.map_or(&[][..], |r| &r.errors);
                 return Ok(print_diagnostics(&diagnostics, module_errors, &[], lint));
             }

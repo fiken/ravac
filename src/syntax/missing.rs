@@ -495,7 +495,9 @@ impl Parser<'_> {
                 } else {
                     self.qualified(prefix)?
                 };
-                if (self.lookup.flags)(&owner)?.is_some() {
+                if (self.lookup.flags)(&owner)?.is_some()
+                    || (!import && self.imports.contains_local(&owner))
+                {
                     let rest = &name[slash + 1..];
                     let next = rest.split('/').next().unwrap();
                     if (self.lookup.member)(&owner, next)?.is_none() {
@@ -547,13 +549,19 @@ impl Parser<'_> {
         } else {
             Phase::Declaration
         };
+        let recoverable = phase == Phase::Body
+            && !self.in_supertype
+            && matches!(&problem, Problem::Missing { location, .. } if
+                self.in_local_class && self.enclosing_method.is_none()
+                    || matches!(location, Location::Class(owner)
+                        if self.imports.contains_local(owner)));
         let class = self.class_order.last().copied().unwrap_or(0);
         self.checks.enter_issues.push(EnterIssue {
             offset,
             phase,
             class,
             annotation: false,
-            recoverable: false,
+            recoverable,
             problem,
         });
     }

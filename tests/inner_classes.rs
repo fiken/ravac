@@ -400,3 +400,27 @@ public class Main {
         &[],
     );
 }
+
+#[test]
+fn local_type_names_shadow_across_class_bodies() {
+    compare_classes(
+        "local-type-shadowing",
+        r#"package demo;
+public class Main {
+    static String names() {
+        class Local {}
+        class Holder {
+            Class<?> outer() { return Local.class; }
+            Class<?> inner() {
+                class Local {}
+                return new Local().getClass();
+            }
+        }
+        return new Holder().outer().getName() + "/" + new Holder().inner().getName();
+    }
+    public static void main(String[] args) { System.out.println(names()); }
+}"#,
+        &["1Local", "1Holder$1Local"],
+        &[],
+    );
+}

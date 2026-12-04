@@ -297,3 +297,35 @@ fn nested_name_clashes_follow_lexical_scope() {
         &[],
     );
 }
+
+#[test]
+fn local_type_conflicts_follow_block_scope() {
+    compare_diagnostics(
+        "duplicate-local-types",
+        &[(
+            "X.java",
+            r#"class X {
+            void f(int n) {
+                class Local { int a; }
+                { @Deprecated final class Local { Missing x; int b; } }
+                Runnable r = () -> { interface Local {} };
+                new Local().b = 1;
+            }
+            void same() { class L {} @Deprecated final class L { Missing v; int x; } new L().x = 1; L.Absent v; }
+            Object o = new Object() { { interface T {} class T {} } };
+            Runnable r = () -> { class R {} class R {} };
+            { Runnable block = () -> { class R {} class R {} }; }
+            int n = switch (0) { default -> { class S {} class S {} yield 0; } };
+        }"#,
+        )],
+        &[],
+    );
+    compare_diagnostics(
+        "local-class-missing-supertype",
+        &[(
+            "X.java",
+            "class X { void f() { class L extends Missing { void t() {} } L x = null; x.t(); } }",
+        )],
+        &[],
+    );
+}

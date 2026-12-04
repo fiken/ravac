@@ -114,17 +114,18 @@ impl Parser<'_> {
                     }
                     self.report_syntax_error(end, DeclarationError::CaseLabelEnd);
                 }
-                let scope = self.imports.local_types.len();
-                let mut last_error = None;
-                while !matches!(self.peek(), "case" | "default" | "}" | "")
-                    && self.recovering_block_statement(&mut body, &mut last_error)?
-                {
-                }
+                self.with_local_type_scope(|parser| {
+                    let mut last_error = None;
+                    while !matches!(parser.peek(), "case" | "default" | "}" | "")
+                        && parser.recovering_block_statement(&mut body, &mut last_error)?
+                    {
+                    }
+                    Ok(())
+                })?;
                 // javac beholder de forkastede tokenene som en feilsetning i gruppen.
                 if let Some(offset) = erroneous.filter(|_| body.is_empty()) {
                     body.push(Stmt::Eval(Expr::Erroneous(offset)).at(offset));
                 }
-                self.imports.local_types.truncate(scope);
             }
             groups.push(SwitchGroup {
                 offset: group_offset,
