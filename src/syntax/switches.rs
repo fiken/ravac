@@ -82,9 +82,11 @@ impl Parser<'_> {
                     body.push(self.statement()?);
                 } else if expression {
                     let offset = self.words[self.pos].0;
+                    let value = self.located_expr()?;
                     let stmt = Stmt::Yield {
-                        value: self.located_expr()?,
-                        parenthesized: false,
+                        value,
+                        parenthesized: (self.last_group == Some((offset, self.pos)))
+                            .then_some(offset),
                     };
                     self.end_statement();
                     body.push(stmt.at(offset));

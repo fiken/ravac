@@ -5,6 +5,7 @@ use crate::constant::Constant;
 #[derive(Clone)]
 pub(super) enum YieldContext {
     Standalone,
+    PendingArgument,
     AnonymousQualifier,
     Assignment(Type),
     Argument(Type),
@@ -22,6 +23,7 @@ pub(super) struct YieldTarget {
     crossing: Vec<(Type, Option<i32>)>,
     context: YieldContext,
     exits: Vec<YieldExit>,
+    void_arms: Vec<usize>,
     state: Option<FinalAssignments>,
     taken: Vec<usize>,
     taken_state: Option<FinalAssignments>,
@@ -926,7 +928,11 @@ impl Context<'_, '_> {
         })
     }
 
-    pub(super) fn emit_yield(&mut self, value: &LocatedExpr) -> Result<()> {
+    pub(super) fn emit_yield(
+        &mut self,
+        value: &LocatedExpr,
+        parenthesized: Option<usize>,
+    ) -> Result<()> {
         let expr = &value.expr;
         let entry = self
             .yields
@@ -935,7 +941,11 @@ impl Context<'_, '_> {
         let crossing = entry.resources != self.resources.len();
         let slot = entry.slot;
         if let YieldContext::Condition(when_true) = entry.context {
-            let branch = self.condition_jumps(expr, when_true)?;
+            let branch = self.condition_jumps_at(
+                expr,
+                when_true,
+                value.offset.map(|p| (p, "switch.expression")),
+            )?;
             if crossing {
                 // Hver gren går gjennom opprydningen for seg; 1 markerer den tatte.
                 let index = self.yields.len() - 1;
@@ -980,18 +990,24 @@ impl Context<'_, '_> {
             }
             YieldContext::Argument(expected) => {
                 self.own_result = matches!(expr, Expr::Call(..));
-                let checked = self.checked_argument(expr, &expected);
+                let checked = self.checked_argument(expr, &expected, value.offset);
                 self.own_result = false;
                 checked?;
                 expected
             }
             YieldContext::ReturnEvidence => self.probe_return(expr)?,
-            YieldContext::Standalone => self.expr(expr)?,
+            YieldContext::Standalone | YieldContext::PendingArgument => self.expr(expr)?,
             YieldContext::AnonymousQualifier => self.anonymous_qualifier(expr)?,
             YieldContext::Condition(_) => unreachable!(),
         };
         if ty == Type::Void {
-            return Err("switch expression arm must produce a value".into());
+            let entry = self.yields.last_mut().unwrap();
+            let offset = if matches!(entry.context, YieldContext::PendingArgument) {
+                value.offset
+            } else {
+                parenthesized.or(value.offset)
+            };
+            entry.void_arms.push(offset.ok_or("void switch arm")?);
         }
         let int_constant = if ty == Type::Int && standalone {
             match self.constant(expr)? {
@@ -1002,13 +1018,16 @@ impl Context<'_, '_> {
             None
         };
         let ty = match self.yields.last().unwrap().result.clone() {
+            _ if ty == Type::Void => ty,
             Some(result) => {
                 self.convert_assignment(&ty, &result, expr)?;
                 result
             }
             None => ty,
         };
-        self.code.store(slot, &ty)?;
+        if ty != Type::Void {
+            self.code.store(slot, &ty)?;
+        }
         let index = self.yields.len() - 1;
         let entry = self.yields.last_mut().unwrap();
         if crossing {
@@ -1215,6 +1234,7 @@ impl Context<'_, '_> {
         let result = match &context {
             Some(
                 context @ (YieldContext::Standalone
+                | YieldContext::PendingArgument
                 | YieldContext::AnonymousQualifier
                 | YieldContext::Assignment(_)
                 | YieldContext::Argument(_)),
@@ -1227,7 +1247,7 @@ impl Context<'_, '_> {
                         .switch_value(switch, context.clone())
                         .ok(),
                 };
-                match ty {
+                match ty.filter(|ty| *ty != Type::Void) {
                     Some(ty) => {
                         let slot = self.declare(&format!("<switch-result:{scope}>"), &ty)?;
                         self.code.default_value(&ty);
@@ -1299,6 +1319,7 @@ impl Context<'_, '_> {
                 crossing: vec![],
                 context,
                 exits: vec![],
+                void_arms: vec![],
                 state: None,
                 taken: vec![],
                 taken_state: None,
@@ -1476,6 +1497,29 @@ impl Context<'_, '_> {
                     taken: target.taken_state.unwrap(),
                     primitive_boolean: true,
                 }));
+            }
+            if !target.void_arms.is_empty() {
+                let argument = matches!(target.context, YieldContext::PendingArgument);
+                let mut values = target.exits;
+                for exit in &values {
+                    self.land(exit.jump)?;
+                }
+                values.retain(|e| e.ty != Type::Void);
+                self.finals = target.state.unwrap();
+                if values.is_empty() && !argument {
+                    return Ok(SwitchOutcome::Value(Type::Void));
+                }
+                for offset in target.void_arms {
+                    self.report_body_error(offset, BodyError::VoidNotAllowed)?;
+                }
+                self.failed_value_site = Some(switch.offset);
+                let result = if argument && !values.is_empty() {
+                    switch_result(self.classes, &values)?
+                } else {
+                    Type::Null
+                };
+                self.code.default_value(&result);
+                return Ok(SwitchOutcome::Value(result));
             }
             let result = switch_result(self.classes, &target.exits)?;
             let slot = target.slot;

@@ -656,3 +656,25 @@ fn yield_named_binary_classes_follow_the_consumers_release() {
         }
     }
 }
+
+#[test]
+fn void_arms_report_in_their_expression_context() {
+    let src = r#"class T {
+        static void v() {}
+        static void print(Integer i) {}
+        static void print(String s) {}
+        static void take(Object o) {}
+        void f(boolean b, int n) {
+            print(b ? 1 : v());
+            print(switch(n) { case 0 -> (v()); default -> 1; });
+            take(b ? v() : v());
+            (b ? "a" : (v())).toString();
+            (switch(n) { case 0 -> (v()); default -> 1; }).toString();
+            Integer i = b ? "s" : v();
+            if (b ? v() : false) {}
+            if (switch(n) { case 0 -> v(); default -> true; }) {}
+            var x = switch(n) { case 0 -> { try { yield v(); } finally { v(); } } default -> v(); };
+        }
+    }"#;
+    compare_diagnostics("void-arms", &[("T.java", src)], &[]);
+}
