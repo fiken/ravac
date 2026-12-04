@@ -113,6 +113,42 @@ fn type_annotations_on_allocations_match_javac() {
     assert_eq!(javac, ravac);
 }
 
+#[test]
+fn constructor_result_annotations_follow_enclosing_instances() {
+    let [javac, ravac] = compiled_annotations(
+        "constructor-result-annotations",
+        r#"package demo;
+            import java.lang.annotation.*;
+            @Target({ElementType.CONSTRUCTOR, ElementType.TYPE_USE})
+            @Retention(RetentionPolicy.RUNTIME) @interface A {}
+            class Base { Base(Object arg) {} }
+            class Main extends Base {
+                @A Main() {
+                    super(new Object() { class BeforeSuper { @A BeforeSuper() {} } });
+                }
+                class Outer$Member {
+                    @A Outer$Member() {}
+                    class Inner { @A Inner() {} }
+                    static class Nested { @A Nested() {} }
+                }
+                void method() { class Local { @A Local() {} } }
+                static void staticMethod() {
+                    class Local { @A Local() {} class Inner { @A Inner() {} } }
+                }
+                Runnable lambda = () -> { class Local { @A Local() {} } };
+                interface I { Object field = new Object() { class Member { @A Member() {} } }; }
+                enum E {
+                    FIRST(new Object(){ class Member { @A Member() {} } }),
+                    SECOND((Runnable) () -> { class Local { @A Local() {} } });
+                    E(Object arg) {}
+                }
+            }"#,
+        &["METHOD_RETURN"],
+    );
+    assert_eq!(javac.len(), 12);
+    assert_eq!(javac, ravac);
+}
+
 const REFERENCES: &str = r#"package demo;
 import java.lang.annotation.*;
 import java.util.function.*;
