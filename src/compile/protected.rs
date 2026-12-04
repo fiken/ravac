@@ -302,7 +302,7 @@ pub(super) fn emit(class: &Class, classes: &Classes<'_>, pool: &mut Pool) -> Res
             .indexed(call.opcode, index, call.bridge.ret.width() - slot as i32);
         ctx.emit_return()?;
         let code = ctx.code;
-        pool.add_synthetic(call.bridge, code);
+        pool.add_access_method(call.bridge, code);
     }
     Ok(())
 }

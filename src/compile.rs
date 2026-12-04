@@ -26,6 +26,7 @@ mod probes;
 mod protected;
 mod references;
 mod resources;
+mod serialization;
 mod specificity;
 mod strings;
 mod super_access;
@@ -327,6 +328,14 @@ fn subtype_check(
 fn reference_cast(classes: &Classes<'_>, source: &Type, target: &Type) -> Result<bool> {
     if !source.reference() {
         return Ok(false);
+    }
+    if let Type::Intersection(bounds) = target {
+        for bound in bounds {
+            if !reference_cast(classes, source, bound)? {
+                return Ok(false);
+            }
+        }
+        return Ok(true);
     }
     if assignable(classes, source, target)? || assignable(classes, target, source)? {
         return Ok(true);
@@ -746,6 +755,8 @@ pub fn compile(
     if !classes.stop.allows(crate::phases::Phase::Generate, false) {
         return Ok(None);
     }
+    let deserialize = serialization::deserialize_method(&mut pool)?;
+    pool.finish_lambda_methods(deserialize);
     let mut oversized = false;
     for (method, code) in class.methods.iter().zip(&mut methods) {
         if let Some(code) = code
@@ -982,6 +993,8 @@ struct Context<'a, 'p> {
     scoped_locals: Vec<ScopedLocal>,
     initializing: Option<String>,
     inferring: Option<inferred_locals::InferredLocal>,
+    /// Lokal variabel hvis initialiserer kompileres (javacs `assignedTo` for lambdanavn).
+    declaring: Option<String>,
     initializing_field: Option<&'a Field>,
     in_initializer_block: bool,
     before_super: bool,
@@ -1011,6 +1024,8 @@ struct Context<'a, 'p> {
     finals: FinalAssignments,
     capture_context: CaptureKind,
     lambda_inputs: HashMap<String, CaptureSites>,
+    /// Skrivesteder blant `lambda_inputs`.
+    lambda_input_writes: HashSet<usize>,
     capture_uses: HashMap<String, CaptureSites>,
     initializer_static: Option<bool>,
     reassigned: HashSet<String>,
@@ -1053,6 +1068,7 @@ impl<'a, 'p> Context<'a, 'p> {
             scoped_locals: vec![],
             initializing: None,
             inferring: None,
+            declaring: None,
             initializing_field: None,
             in_initializer_block: false,
             before_super: false,
@@ -1079,6 +1095,7 @@ impl<'a, 'p> Context<'a, 'p> {
             finals: FinalAssignments::default(),
             capture_context: CaptureKind::InnerClass,
             lambda_inputs: HashMap::new(),
+            lambda_input_writes: HashSet::new(),
             capture_uses: HashMap::new(),
             initializer_static: match method.name.as_str() {
                 "<init>" => Some(false),
@@ -3018,6 +3035,33 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         Ok(result)
     }
+    /// Som javac: ingen checkcast når den statiske typen allerede er en subtype.
+    fn needless_checkcast(&self, from: &Type, to: &Type) -> Result<bool> {
+        let (from, to) = (from.erased(), to.erased());
+        Ok(from == to
+            || match (&from, &to) {
+                (Type::Array(_), Type::Object(to)) => to == "java/lang/Object",
+                (Type::Object(from), Type::Object(to)) => self.classes.is_subtype(from, to)?,
+                _ => false,
+            })
+    }
+
+    /// Krysningskast som javacs `TransTypes`: hver komponent utenom den første som indre
+    /// kast, så kastet til den første (erasure av krysningen).
+    fn intersection_casts(&mut self, from: &Type, bounds: &[Type]) -> Result<()> {
+        let head = bounds[0].erased();
+        let mut current = from.erased();
+        for bound in bounds.iter().map(Type::erased).filter(|b| *b != head) {
+            if current != Type::Null && !self.needless_checkcast(&current, &bound)? {
+                self.checkcast(&bound)?;
+                current = bound;
+            }
+        }
+        if !self.needless_checkcast(&current, &head)? {
+            self.checkcast(&head)?;
+        }
+        Ok(())
+    }
     fn checkcast(&mut self, ty: &Type) -> Result<()> {
         let name = ty.class_name().ok_or("expected reference cast")?;
         self.code.indexed(0xc0, self.pool.class(&name), 0);
@@ -3599,6 +3643,10 @@ impl<'a, 'p> Context<'a, 'p> {
                     Expr::MethodReference(..) | Expr::ArrayConstructor(..) | Expr::Lambda(_)
                 ) {
                     self.checked_expr(value, ty)?;
+                    if let Type::Intersection(bounds) = ty {
+                        let class = Type::Object(self.functional_target(ty)?.class);
+                        self.intersection_casts(&class, bounds)?;
+                    }
                     self.instruction_annotations(annotations)?;
                     return Ok(ty.clone());
                 }
@@ -3627,17 +3675,9 @@ impl<'a, 'p> Context<'a, 'p> {
                         });
                 }
                 self.instruction_annotations(annotations)?;
-                // Som javac: ingen checkcast når den statiske typen allerede er en subtype.
-                let (from, to) = (actual.erased(), ty.erased());
-                let redundant = from == to
-                    || match (&from, &to) {
-                        (Type::Array(_), Type::Object(to)) => to == "java/lang/Object",
-                        (Type::Object(from), Type::Object(to)) => {
-                            self.classes.is_subtype(from, to)?
-                        }
-                        _ => false,
-                    };
-                if !redundant {
+                if let Type::Intersection(bounds) = ty {
+                    self.intersection_casts(&actual, bounds)?;
+                } else if !self.needless_checkcast(&actual, ty)? {
                     self.code.indexed(0xc0, self.pool.class(&name), 0);
                 }
                 Ok(ty.clone())
@@ -4040,6 +4080,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 return self.assignment_error(error, name, offset);
             }
             sites.extend(offset.map(|p| (p, CaptureKind::Lambda)));
+            self.lambda_input_writes.extend(offset);
             self.reassigned.insert(name.into());
             return Ok(());
         }
@@ -5334,6 +5375,7 @@ impl<'a, 'p> Context<'a, 'p> {
             Stmt::Local(local, init) => {
                 let mut reserved = None;
                 let mut erroneous = false;
+                let declaring = self.declaring.replace(local.name.clone());
                 let ty = match (&local.ty, init) {
                     (Some(ty), Some(expr)) => {
                         if local.name_in_initializer {
@@ -5360,6 +5402,7 @@ impl<'a, 'p> Context<'a, 'p> {
                         ty.clone()
                     }
                 };
+                self.declaring = declaring;
                 let constant = if local.readonly
                     && let Some(init) = init
                     && (ty.numeric()

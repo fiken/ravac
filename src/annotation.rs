@@ -276,7 +276,8 @@ pub enum TypeTarget {
     Throws(u16),
     Invocation(u8),
     Receiver,
-    Cast,
+    /// Komponentindeks i et krysningskast.
+    Cast(u8),
     InstanceOf,
     New,
 }

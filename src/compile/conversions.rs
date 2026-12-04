@@ -65,6 +65,14 @@ pub(super) fn unchecked_cast(classes: &Classes<'_>, from: &Type, to: &Type) -> R
         return Ok(false);
     }
     match (from, to) {
+        (_, Type::Intersection(bounds)) => {
+            for bound in bounds {
+                if unchecked_cast(classes, from, bound)? {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        }
         (Type::Array(from), Type::Array(to)) => unchecked_cast(classes, from, to),
         (Type::Variable(_, bound), _) => {
             unchecked_cast(classes, &generics::upper_bound(bound, from), to)

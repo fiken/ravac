@@ -359,10 +359,14 @@ impl Context<'_, '_> {
         let temporary = format!("<resource:{scope}>");
         let name = local.map_or(temporary.as_str(), |decl| decl.name.as_str());
         self.initializing = local.map(|decl| decl.name.clone());
+        let declaring = std::mem::replace(&mut self.declaring, self.initializing.clone());
         let ty = match local {
             None => match self.existing_resource(init)? {
                 Some(ty) => ty,
-                None => return self.block(body),
+                None => {
+                    self.declaring = declaring;
+                    return self.block(body);
+                }
             },
             Some(LocalDecl { ty: Some(ty), .. }) => {
                 self.checked_expr(init, ty)?;
@@ -377,6 +381,7 @@ impl Context<'_, '_> {
             }
         };
         self.initializing = None;
+        self.declaring = declaring;
         check_type(&ty, self.classes)?;
         let slot = self.declare_validated_at(name, &ty, local.map(|decl| decl.name_offset))?;
         self.code.store(slot, &ty)?;

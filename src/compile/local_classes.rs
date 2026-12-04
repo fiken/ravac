@@ -169,25 +169,49 @@ impl FreeNames<'_, '_> {
                 self.hidden.push(name.into());
             }
         }
+        // Medlemmene i kildeorden, som javacs tre før `Gen` flytter initialisererne.
+        enum Member<'c> {
+            Field(&'c Expr),
+            Block(&'c [Statement]),
+            Method(&'c Method),
+            Class(&'c Class),
+        }
+        let mut members: Vec<(usize, Member)> = vec![];
         for f in &c.fields {
             if let Some(i) = &f.initializer {
-                self.expr(&i.expr)?;
+                members.push((f.offset.unwrap_or(0), Member::Field(&i.expr)));
             }
         }
         for b in &c.initializer_blocks {
-            self.block(&b.body)?;
+            members.push((b.offset, Member::Block(&b.body)));
         }
         for m in &c.methods {
-            let start = self.hidden.len();
-            self.hidden.extend(m.params.iter().map(|(n, _)| n.clone()));
-            self.block(&m.body)?;
-            self.hidden.truncate(start);
+            let offset = m.source_span.as_ref().map_or(usize::MAX, |s| s.start);
+            members.push((offset, Member::Method(m)));
         }
         if let Some(host) = self.classes.local_hosts.get(c.name.as_str()) {
             for member in &self.classes.local_groups[host] {
                 if member.member_name.is_some() && member.enclosing.as_deref() == Some(&c.name) {
-                    self.class(member)?;
+                    let offset = member
+                        .hierarchy_sites
+                        .as_ref()
+                        .map_or(usize::MAX, |s| s.declaration);
+                    members.push((offset, Member::Class(member)));
                 }
+            }
+        }
+        members.sort_by_key(|(offset, _)| *offset);
+        for (_, member) in members {
+            match member {
+                Member::Field(value) => self.expr(value)?,
+                Member::Block(body) => self.block(body)?,
+                Member::Method(m) => {
+                    let start = self.hidden.len();
+                    self.hidden.extend(m.params.iter().map(|(n, _)| n.clone()));
+                    self.block(&m.body)?;
+                    self.hidden.truncate(start);
+                }
+                Member::Class(member) => self.class(member)?,
             }
         }
         self.hidden.truncate(scope);

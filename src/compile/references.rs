@@ -46,6 +46,11 @@ pub(super) enum AbstractMethods<'a> {
     Multiple,
 }
 
+/// Parametre og returtype sett fra målet.
+type Signature = (Vec<Type>, Type);
+/// Abstrakt metode som kan være funksjonsmetoden: eier, metode og signatur.
+type SamCandidate<'a> = (&'a Class, &'a Method, Signature);
+
 impl<'a> Context<'a, '_> {
     pub(super) fn functional_method(
         &self,
@@ -116,59 +121,177 @@ impl<'a> Context<'a, '_> {
     }
 
     pub(super) fn abstract_methods(&self, interface: &'a Class) -> Result<AbstractMethods<'a>> {
-        let parents = hierarchy::interfaces(interface, &[], self.classes)?;
-        let mut seen = HashSet::new();
-        let mut found: Option<(&'a Class, &'a Method)> = None;
-        for owner in std::iter::once(interface).chain(parents) {
-            for method in &owner.methods {
-                if method.flags & (STATIC | PRIVATE | 0x0040) != 0 {
-                    continue;
-                }
-                let key = (method.name.as_str(), method.descriptor());
-                if matches!(
-                    (key.0, key.1.as_str()),
-                    ("equals", "(Ljava/lang/Object;)Z")
-                        | ("toString", "()Ljava/lang/String;")
-                        | ("hashCode", "()I")
-                ) {
-                    continue;
-                }
-                let is_abstract = method.flags & ABSTRACT != 0;
-                if !seen.insert(key) {
-                    // Of abstract methods with one erasure, the function type takes
-                    // the subsignature and the most specific return (JLS 9.9).
-                    if is_abstract
-                        && let Some((_, chosen)) = found
-                        && chosen.name == method.name
-                        && chosen.descriptor() == method.descriptor()
-                        && self.better_signature(method, chosen)?
-                    {
-                        found = Some((owner, method));
-                    }
-                    continue;
-                }
-                if !is_abstract {
-                    continue;
-                }
-                if found.replace((owner, method)).is_some() {
-                    return Ok(AbstractMethods::Multiple);
-                }
-            }
-        }
-        Ok(found.map_or(AbstractMethods::None, |(owner, method)| {
-            AbstractMethods::One(owner, method)
-        }))
+        self.joint_abstract_methods(&[interface])
     }
 
-    /// Whether `a` has raw parameters where `b` has parameterized ones, or the same
-    /// parameters and a more specific return type.
-    fn better_signature(&self, a: &Method, b: &Method) -> Result<bool> {
-        let params = |m: &Method| m.params.iter().map(|(_, t)| t.clone()).collect::<Vec<_>>();
-        let (pa, pb) = (params(a), params(b));
-        if pa != pb {
-            return Ok(pa.iter().zip(&pb).all(|(x, y)| x == y || *x == y.erased()));
+    /// Den felles abstrakte metoden for grensesnittene sammen (krysninger som javacs notional
+    /// interface).
+    pub(super) fn joint_abstract_methods(
+        &self,
+        interfaces: &[&'a Class],
+    ) -> Result<AbstractMethods<'a>> {
+        let Some(candidates) = self.functional_candidates(interfaces)? else {
+            return Ok(AbstractMethods::Multiple);
+        };
+        // javacs `findDescriptorInternal`: en metode faller bort når en tidligere funnet er
+        // fra et undergrensesnitt; så `mergeAbstracts`: første med returtype som passer for alle.
+        let mut open: Vec<(&'a Class, &'a Method, &Signature)> = vec![];
+        for (owner, method, ret) in &candidates {
+            let mut hidden = false;
+            for (prior, _, _) in &open {
+                if self.classes.is_subtype(&prior.name, &owner.name)? {
+                    hidden = true;
+                    break;
+                }
+            }
+            if !hidden {
+                open.push((owner, method, ret));
+            }
         }
-        Ok(a.ret != b.ret && assignable(self.classes, &a.ret, &b.ret)?)
+        // Subsignatur: like parametre, eller rå der den andre er parametrisert (JLS 9.9).
+        let subsignature =
+            |a: &[Type], b: &[Type]| a.iter().zip(b).all(|(x, y)| x == y || *x == y.erased());
+        for &(owner, method, (params, ret)) in &open {
+            let mut fits = true;
+            for (_, _, (other_params, other)) in &open {
+                if !subsignature(params, other_params)
+                    || !super::assignable(self.classes, ret, other)?
+                {
+                    fits = false;
+                    break;
+                }
+            }
+            if fits {
+                return Ok(AbstractMethods::One(owner, method));
+            }
+        }
+        Ok(open
+            .first()
+            .map_or(AbstractMethods::None, |&(owner, method, _)| {
+                AbstractMethods::One(owner, method)
+            }))
+    }
+
+    /// Abstrakte metoder som sammen er funksjonsmetoden, mest avledet først; `None` når de
+    /// ikke er overstyringsekvivalente.
+    fn functional_candidates(
+        &self,
+        interfaces: &[&'a Class],
+    ) -> Result<Option<Vec<SamCandidate<'a>>>> {
+        // javacs `membersClosure`: egne medlemmer, så supergrensesnittene baklengs, rekursivt.
+        fn visit<'c>(
+            class: &'c Class,
+            receiver: &Type,
+            classes: &'c Classes<'c>,
+            closure: &mut Vec<(&'c Class, Type)>,
+        ) -> Result<()> {
+            if closure.iter().any(|(c, _)| c.name == class.name) {
+                return Ok(());
+            }
+            closure.push((class, receiver.clone()));
+            for name in class.interfaces.iter().rev() {
+                visit(classes.get(name)?, receiver, classes, closure)?;
+            }
+            Ok(())
+        }
+        let mut closure: Vec<(&'a Class, Type)> = vec![];
+        for &interface in interfaces.iter().rev() {
+            let receiver = generics::instance_type(self.classes, interface)?;
+            visit(interface, &receiver, self.classes, &mut closure)?;
+        }
+        let inherited = |method: &Method| method.flags & (STATIC | PRIVATE | 0x0040) == 0;
+        let mut found: Vec<SamCandidate<'a>> = vec![];
+        let mut first_params: Option<Vec<String>> = None;
+        for (owner, receiver) in &closure {
+            for method in &owner.methods {
+                let descriptor = method.descriptor();
+                if !inherited(method)
+                    || method.flags & ABSTRACT == 0
+                    || matches!(
+                        (method.name.as_str(), descriptor.as_str()),
+                        ("equals", "(Ljava/lang/Object;)Z")
+                            | ("toString", "()Ljava/lang/String;")
+                            | ("hashCode", "()I")
+                    )
+                {
+                    continue;
+                }
+                let mut overridden = false;
+                for (other, _) in &closure {
+                    if other.name != owner.name
+                        && other.methods.iter().any(|m| {
+                            inherited(m) && m.name == method.name && m.descriptor() == descriptor
+                        })
+                        && self.classes.is_subtype(&other.name, &owner.name)?
+                    {
+                        overridden = true;
+                        break;
+                    }
+                }
+                if overridden {
+                    continue;
+                }
+                // Parametrene sett fra grensesnittet: metoder med annen erasure kan likevel
+                // være samme funksjonsmetode (javac lager broer).
+                let (types, ret) =
+                    match generics::method_types(self.classes, owner, Some(receiver), method)? {
+                        Some(types) => types,
+                        None => (
+                            method.params.iter().map(|(_, t)| t.clone()).collect(),
+                            method.ret.clone(),
+                        ),
+                    };
+                let params: Vec<String> = types.iter().map(Type::descriptor).collect();
+                match (&first_params, found.first()) {
+                    (Some(first), Some((_, prior, _)))
+                        if prior.name != method.name || *first != params =>
+                    {
+                        return Ok(None);
+                    }
+                    (None, _) => first_params = Some(params),
+                    _ => {}
+                }
+                found.push((owner, method, (types, ret)));
+            }
+        }
+        Ok(Some(found))
+    }
+
+    /// Ekstra deskriptorer lambdafabrikken må bygge bro til (javacs
+    /// `Types.functionalInterfaceBridges`): ikke de grensesnittet selv har bro for.
+    pub(super) fn functional_bridges(
+        &self,
+        interfaces: &[&'a Class],
+        sam: &Method,
+    ) -> Result<Vec<String>> {
+        let candidates = self.functional_candidates(interfaces)?.unwrap_or_default();
+        let mut kept: Vec<(&Class, &Method)> = vec![];
+        'candidates: for (owner, method, _) in candidates {
+            let descriptor = method.descriptor();
+            for (prior_owner, prior) in &kept {
+                if prior.descriptor() == descriptor
+                    || prior_owner.name != owner.name
+                        && self.classes.is_subtype(&prior_owner.name, &owner.name)?
+                        && (prior_owner.source.is_some()
+                            || prior_owner
+                                .methods
+                                .iter()
+                                .any(|m| m.name == method.name && m.descriptor() == descriptor))
+                {
+                    continue 'candidates;
+                }
+            }
+            kept.push((owner, method));
+        }
+        let own = sam.descriptor();
+        let mut bridges: Vec<String> = vec![];
+        for (_, method) in kept {
+            let descriptor = method.descriptor();
+            if descriptor != own && !bridges.contains(&descriptor) {
+                bridges.push(descriptor);
+            }
+        }
+        Ok(bridges)
     }
 
     pub(super) fn ground_target(target: &Type) -> Type {
@@ -222,11 +345,27 @@ impl<'a> Context<'a, '_> {
             return Ok(true);
         }
         for name in &lambda.names {
+            if let Some(class) = name.strip_prefix("<new>") {
+                if self
+                    .classes
+                    .find(class)?
+                    .is_none_or(|c| c.outer_instance().is_some())
+                {
+                    return Ok(true);
+                }
+                continue;
+            }
+            if let Some(method) = name.strip_prefix("<call>") {
+                if self.instance_method_in_scope(method)? {
+                    return Ok(true);
+                }
+                continue;
+            }
             if !lambda.params.contains(name)
                 && self.slot(name).is_none()
                 && self
                     .lexical_field(name)?
-                    .is_some_and(|f| f.field.flags & STATIC == 0)
+                    .is_some_and(|f| f.capture.is_none() && f.field.flags & STATIC == 0)
             {
                 return Ok(true);
             }
@@ -234,7 +373,29 @@ impl<'a> Context<'a, '_> {
         Ok(false)
     }
 
+    /// Om et ukvalifisert kall kan treffe en instansmetode (da trenger lambdaen `this`).
+    fn instance_method_in_scope(&self, name: &str) -> Result<bool> {
+        let Some(scope) = self.lexical_method_owner(name)? else {
+            return Ok(false);
+        };
+        let parents = self.classes.superclasses(&scope.name)?;
+        let interfaces = hierarchy::interfaces(scope, &parents, self.classes)?;
+        Ok(std::iter::once(scope)
+            .chain(parents)
+            .chain(interfaces)
+            .chain(self.classes.find("java/lang/Object")?)
+            .any(|owner| {
+                owner.methods.iter().any(|m| {
+                    m.name == name
+                        && m.flags & STATIC == 0
+                        && hierarchy::method_in_scope(m, owner, scope)
+                })
+            }))
+    }
+
     pub(super) fn lambda(&mut self, lambda: &Lambda, target: &Type) -> Result<()> {
+        let functional = self.functional_target(target)?;
+        let target = &functional.component;
         let ground = generics::explicit_lambda_target(self, target, &lambda.explicit_types);
         let target = ground.as_ref().unwrap_or(target);
         if self.report_functional_target(target, lambda.offset)? {
@@ -280,26 +441,49 @@ impl<'a> Context<'a, '_> {
         if !is_static {
             captures.push(self.load_this()?);
         }
-        let mut implicit = HashSet::new();
-        for binary in &lambda.local_constructors {
-            for c in self.classes.get(binary)?.local_captures() {
-                implicit.insert(&c.local);
+        // Fangster i javacs rekkefølge: første forekomst i kroppen, lokale klassers ved `new`.
+        let mut used: Vec<&str> = vec![];
+        for name in &lambda.names {
+            if let Some(binary) = name.strip_prefix("<new>") {
+                for c in self.classes.get(binary)?.local_captures() {
+                    used.push(&c.local);
+                }
+            } else {
+                used.push(name);
             }
         }
-        for (name, ty) in &self.locals {
-            if name == "this"
-                || lambda.params.contains(name)
-                || !(lambda.names.contains(name) || implicit.contains(name))
-            {
+        let mut seen = HashSet::new();
+        let mut field_captures = HashMap::new();
+        for name in used {
+            if name == "this" || lambda.params.iter().any(|p| p == name) || !seen.insert(name) {
                 continue;
             }
+            let Some((slot, ty)) = self.slot(name) else {
+                // Lokal variabel fanget av en omsluttende lokal klasse: javac fanger den
+                // som lambdaparameter (lest fra `val$x` her), ikke via `this`.
+                if let Some(field) = self.lexical_field(name)?
+                    && let Some(capture) = field.capture
+                {
+                    let ty = capture.field.ty.clone();
+                    match self.slot(&format!("<capture:{name}>")) {
+                        Some((slot, ty)) if self.before_super => self.code.load(slot, &ty)?,
+                        _ => {
+                            self.read_field(None, name, None)?;
+                        }
+                    }
+                    field_captures.insert(name.to_owned(), capture);
+                    captures.push(ty.clone());
+                    method_params.push((name.to_owned(), ty));
+                }
+                continue;
+            };
             if let Some(value) = self.local_constants.get(name) {
-                constants.push((name, ty, value));
+                constants.push((name.to_owned(), ty, value.clone()));
                 continue;
             }
-            self.code.load(self.slot(name).unwrap().0, ty)?;
+            self.code.load(slot, &ty)?;
             captures.push(ty.clone());
-            method_params.push((name.clone(), ty.clone()));
+            method_params.push((name.to_owned(), ty));
         }
         // Before super() a lambda reaches the enclosing instance through the
         // constructor's, which it captures after the locals like javac.
@@ -384,10 +568,10 @@ impl<'a> Context<'a, '_> {
             }
         }
         for (name, ty, value) in constants {
-            let slot = inner.declare(name, ty)?;
-            inner.code.literal(value, inner.pool);
-            inner.code.store(slot, ty)?;
-            inner.local_constants.insert(name.clone(), value.clone());
+            let slot = inner.declare(&name, &ty)?;
+            inner.code.literal(&value, inner.pool);
+            inner.code.store(slot, &ty)?;
+            inner.local_constants.insert(name.clone(), value);
             inner
                 .final_locals
                 .insert(name.clone(), (0, AssignmentError::FinalLocal));
@@ -439,7 +623,19 @@ impl<'a> Context<'a, '_> {
         }
         let code = inner.code;
         let writes = inner.reassigned;
+        let write_sites = inner.lambda_input_writes;
         for (name, sites) in inner.lambda_inputs {
+            // Fangst fra en omsluttende lokal klasse: sjekkes der, som en feltlesing i lambdaen.
+            if let Some(capture) = field_captures.get(&name) {
+                let context = self.capture_context;
+                for (offset, kind) in sites {
+                    self.capture_context = kind;
+                    let write = write_sites.contains(&offset);
+                    self.capture_access(capture, Some(offset), write, !write);
+                }
+                self.capture_context = context;
+                continue;
+            }
             if writes.contains(&name) {
                 self.mark_reassigned(&name)?;
             }
@@ -448,7 +644,12 @@ impl<'a> Context<'a, '_> {
             }
         }
         let interface = self.class.flags & INTERFACE != 0;
-        let member = self.shared_synthetic(std::ptr::from_ref(lambda) as usize, method, code);
+        let sam_owner = self.functional_method(self.object(target.clone())?)?.0;
+        let serial = functional
+            .serializable()
+            .then(|| self.serial_lambda_prefix(sam_owner, &method.params[..capture_count]));
+        let member =
+            self.shared_synthetic(std::ptr::from_ref(lambda) as usize, method, code, serial);
         let kind = if is_static {
             6
         } else if self.classes.target_level < 11 {
@@ -458,13 +659,44 @@ impl<'a> Context<'a, '_> {
         } else {
             5
         };
-        let index = self.pool.lambda_factory(
-            &sam.name,
-            &descriptor(&captures, target),
-            &sam.descriptor(),
+        self.functional_factory(
+            &functional,
+            sam,
+            &captures,
             (kind, member),
             &descriptor(&params, &result),
+            false,
+        )
+    }
+
+    /// `invokedynamic` mot (alt)metafabrikken, og tilfelle i `$deserializeLambda$`.
+    fn functional_factory(
+        &mut self,
+        functional: &serialization::FunctionalTarget,
+        sam: &Method,
+        captures: &[Type],
+        implementation: (u8, u16),
+        instantiated: &str,
+        object_method: bool,
+    ) -> Result<()> {
+        let index = self.pool.lambda_factory(
+            &sam.name,
+            &descriptor(captures, &Type::Object(functional.class.clone())),
+            &sam.descriptor(),
+            implementation,
+            instantiated,
+            functional.alternate.as_ref(),
         )?;
+        if functional.serializable() {
+            self.deserialization_case(
+                sam,
+                functional.class.clone(),
+                implementation,
+                captures,
+                index,
+                object_method,
+            )?;
+        }
         self.code
             .invoke_dynamic(index, 1 - captures.iter().map(Type::width).sum::<i32>());
         Ok(())
@@ -1062,6 +1294,8 @@ impl<'a> Context<'a, '_> {
 
     pub(super) fn array_constructor(&mut self, array: &Type, target: &Type) -> Result<()> {
         let key = std::ptr::from_ref(array) as usize;
+        let functional = self.functional_target(target)?;
+        let target = &functional.component;
         let (sam, params, result) = self.functional_signature(target)?;
         if params.len() != 1
             || !self.convertible(&params[0], &Type::Int, true)?
@@ -1091,29 +1325,43 @@ impl<'a> Context<'a, '_> {
         code.max_locals = 1;
         code.new_array(&array.descriptor(), self.pool)?;
         code.op(0xb0, -1);
-        let member = self.shared_synthetic(key, method, code);
-        let index = self.pool.lambda_factory(
-            &sam.name,
-            &descriptor(&[], target),
-            &sam.descriptor(),
+        let sam_owner = self.functional_method(self.object(target.clone())?)?.0;
+        let serial = functional
+            .serializable()
+            .then(|| self.serial_lambda_prefix(sam_owner, &[]));
+        let member = self.shared_synthetic(key, method, code, serial);
+        self.functional_factory(
+            &functional,
+            sam,
+            &[],
             (6, member),
             &descriptor(&params, &result),
-        )?;
-        self.code.invoke_dynamic(index, 1);
-        Ok(())
+            false,
+        )
     }
     fn lambda_name(&mut self) -> String {
-        self.pool.lambda_name(self.class, &self.lexical_method.name)
+        let enclosing = self.lambda_enclosing_name();
+        self.pool.lambda_name(self.class, &enclosing)
     }
 
     /// Initialiserere og `finally`-blokker kompileres én gang per kopi, men javac lager én
     /// syntetisk metode per lambda eller metodereferanse. `key` identifiserer kildeuttrykket.
-    fn shared_synthetic(&mut self, key: usize, mut method: Method, code: Code) -> u16 {
+    /// `serial` er navneprefikset for serialiserbare lambdaer.
+    fn shared_synthetic(
+        &mut self,
+        key: usize,
+        mut method: Method,
+        code: Code,
+        serial: Option<String>,
+    ) -> u16 {
         let signature = format!("{}{}", method.flags & STATIC, method.descriptor());
         if let Some(member) = self.pool.synthetic_body(key, &signature) {
             return member;
         }
-        method.name = self.lambda_name();
+        method.name = match serial {
+            Some(prefix) => self.pool.serial_lambda_name(prefix),
+            None => self.lambda_name(),
+        };
         let member = self.synthetic_member(method, code);
         self.pool.remember_synthetic_body(key, signature, member);
         member
@@ -1126,7 +1374,7 @@ impl<'a> Context<'a, '_> {
             self.pool
                 .method(&self.class.name, &method.name, &method.descriptor())
         };
-        self.pool.add_synthetic(method, code);
+        self.pool.add_lambda_method(method, code);
         member
     }
 
@@ -1140,6 +1388,7 @@ impl<'a> Context<'a, '_> {
         sam: &Method,
         expand: bool,
         bridge: Option<u16>,
+        serial: Option<String>,
     ) -> Result<u16> {
         let owner = &target.binary_owner().name;
         let constructor = target.name == "<init>";
@@ -1239,7 +1488,7 @@ impl<'a> Context<'a, '_> {
         }
         inner.emit_return()?;
         let code = inner.code;
-        Ok(self.shared_synthetic(key, adapter, code))
+        Ok(self.shared_synthetic(key, adapter, code, serial))
     }
 
     pub(super) fn reference_receiver(
@@ -1341,6 +1590,8 @@ impl<'a> Context<'a, '_> {
             return Ok(());
         }
         let key = std::ptr::from_ref(base) as usize;
+        let functional = self.functional_target(target)?;
+        let target = &functional.component;
         let (sam, params, result) = self.functional_signature(target)?;
         let (owner_type, qualified, super_target) =
             self.reference_receiver(base, (name == "<init>").then_some(&result))?;
@@ -1498,6 +1749,10 @@ impl<'a> Context<'a, '_> {
             && result != Type::Void
             && method.ret.reference()
             && method.ret.descriptor() != method.result.descriptor();
+        let sam_owner = self.functional_method(self.object(target.clone())?)?.0;
+        let serial = functional
+            .serializable()
+            .then(|| self.serial_lambda_prefix(sam_owner, &[]));
         let implementation = if name == "clone"
             && matches!(method.result, Type::Array(_))
             && method.owner.name == "java/lang/Object"
@@ -1510,7 +1765,7 @@ impl<'a> Context<'a, '_> {
             code.load(0, array)?;
             code.clone_array(array, self.pool);
             code.op(0xb0, -1);
-            (6, self.shared_synthetic(key, adapter, code))
+            (6, self.shared_synthetic(key, adapter, code, serial))
         } else if expand
             || (name == "<init>" && receiver.local_captures().next().is_some())
             || name == "<init>"
@@ -1527,7 +1782,9 @@ impl<'a> Context<'a, '_> {
             let inputs: Vec<_> = captures.iter().chain(&params).cloned().collect();
             (
                 6,
-                self.reference_adapter(key, &method, &inputs, &result, sam, expand, bridge)?,
+                self.reference_adapter(
+                    key, &method, &inputs, &result, sam, expand, bridge, serial,
+                )?,
             )
         } else if let Some(index) = bridge {
             (6, index)
@@ -1556,15 +1813,15 @@ impl<'a> Context<'a, '_> {
             };
             (kind, member)
         };
-        let index = self.pool.lambda_factory(
-            &sam.name,
-            &descriptor(&captures, target),
-            &sam.descriptor(),
+        // javac: en Object-metode arvet av et grensesnitt deserialiseres som Object-metode.
+        let object_method = implementation.0 == 9 && method.owner.name == "java/lang/Object";
+        self.functional_factory(
+            &functional,
+            sam,
+            &captures,
             implementation,
             &descriptor(&params, &result),
-        )?;
-        self.code
-            .invoke_dynamic(index, 1 - captures.iter().map(Type::width).sum::<i32>());
-        Ok(())
+            object_method,
+        )
     }
 }

@@ -1,0 +1,364 @@
+//! Serialiserbare lambdaer og metodereferanser som i javacs `LambdaToMethod`: mål fra
+//! krysningskast, `altMetafactory`, stabile metodenavn og `$deserializeLambda$`.
+
+use super::*;
+use crate::classfile::{AlternateFactory, DeserializeCase};
+
+const SERIALIZED_LAMBDA: &str = "java/lang/invoke/SerializedLambda";
+
+/// Funksjonelt grensesnitt for en lambda eller metodereferanse, og fabrikkvalg.
+pub(super) struct FunctionalTarget {
+    /// Komponenten lambdaen får som type (javacs `TargetChecker`).
+    pub component: Type,
+    /// Klassen fabrikken lager: komponenten, eller eieren av funksjonsmetoden for krysninger.
+    pub class: String,
+    pub alternate: Option<AlternateFactory>,
+}
+
+impl FunctionalTarget {
+    pub fn serializable(&self) -> bool {
+        self.alternate.as_ref().is_some_and(|a| a.serializable)
+    }
+}
+
+/// Javas `String.hashCode`.
+fn java_hash(text: &str) -> i32 {
+    text.encode_utf16()
+        .fold(0i32, |h, c| h.wrapping_mul(31).wrapping_add(i32::from(c)))
+}
+
+/// Metodetypen javac bruker i navnet: generisk signatur uten syntetiske parametre.
+fn method_type_signature(method: &Method) -> String {
+    method.binary_signature.clone().unwrap_or_else(|| {
+        let params: String = method
+            .params
+            .iter()
+            .filter(|(name, _)| !name.starts_with('<'))
+            .map(|(_, ty)| ty.signature())
+            .collect();
+        format!("({params}){}", method.ret.signature())
+    })
+}
+
+impl<'a> Context<'a, '_> {
+    pub(super) fn functional_target(&self, target: &Type) -> Result<FunctionalTarget> {
+        let Some(bounds) = target.intersection_bounds() else {
+            let mut serializable = false;
+            let mut bridges = vec![];
+            if let Some(name) = target.class_name() {
+                serializable = self.classes.is_subtype(&name, "java/io/Serializable")?;
+                let class = self.classes.get(&name)?;
+                if class.flags & INTERFACE != 0
+                    && let references::AbstractMethods::One(_, sam) =
+                        self.abstract_methods(class)?
+                {
+                    bridges = self.functional_bridges(&[class], sam)?;
+                }
+            }
+            let alternate = (serializable || !bridges.is_empty()).then(|| AlternateFactory {
+                serializable,
+                markers: vec![],
+                bridges,
+            });
+            return Ok(FunctionalTarget {
+                component: target.clone(),
+                class: target
+                    .class_name()
+                    .map(|n| n.into_owned())
+                    .unwrap_or_default(),
+                alternate,
+            });
+        };
+        let not_functional = || "intersection type is not a functional interface".to_string();
+        let mut serializable = false;
+        let mut interfaces = vec![];
+        for bound in bounds {
+            let Some(name) = bound.class_name() else {
+                continue;
+            };
+            serializable |= self.classes.is_subtype(&name, "java/io/Serializable")?;
+            let class = self.classes.get(&name)?;
+            if class.flags & INTERFACE != 0 {
+                interfaces.push(class);
+            } else if name != "java/lang/Object" {
+                return Err(not_functional());
+            }
+        }
+        let references::AbstractMethods::One(sam_owner, sam) =
+            self.joint_abstract_methods(&interfaces)?
+        else {
+            return Err(not_functional());
+        };
+        let class = sam_owner.name.clone();
+        // Typen lambdaen sjekkes mot: siste komponent som arver funksjonsmetoden.
+        let mut component = &bounds[0];
+        for bound in bounds {
+            if let Some(name) = bound.class_name()
+                && self.classes.is_subtype(&name, &class)?
+            {
+                component = bound;
+            }
+        }
+        let markers = bounds
+            .iter()
+            .filter_map(Type::class_name)
+            .filter(|name| {
+                *name != "java/io/Serializable" && *name != "java/lang/Object" && *name != class
+            })
+            .map(|name| name.into_owned())
+            .collect();
+        let bridges = self.functional_bridges(&interfaces, sam)?;
+        Ok(FunctionalTarget {
+            component: component.clone(),
+            class,
+            alternate: Some(AlternateFactory {
+                serializable,
+                markers,
+                bridges,
+            }),
+        })
+    }
+
+    /// Klassen som eier lambdaen i en feltinitialiserer i en (indirekte) lokal klasse: javacs
+    /// `owner()` hopper da over feltet.
+    fn local_field_owner(&self) -> Option<&'a Class> {
+        self.initializing_field?;
+        let mut class = self.class;
+        loop {
+            if class.local.is_some() || class.anonymous.is_some() {
+                return Some(self.class);
+            }
+            class = self.classes.get(class.enclosing.as_ref()?).ok()?;
+        }
+    }
+
+    /// Metodedelen av lambdanavnet (javacs `enclosingMethodName`).
+    pub(super) fn lambda_enclosing_name(&self) -> String {
+        if let Some(class) = self.local_field_owner() {
+            return match (&class.local, &class.member_name) {
+                (Some(local), _) => local.name.clone(),
+                (None, Some(member)) => member.clone(),
+                _ => String::new(),
+            };
+        }
+        match self.lexical_method.name.as_str() {
+            "<clinit>" => "static".into(),
+            "<init>" => "new".into(),
+            name => name.into(),
+        }
+    }
+
+    /// `lambda$<metode>$<hash>$` for serialiserbare lambdaer (javacs `serializedLambdaName`).
+    pub(super) fn serial_lambda_prefix(
+        &self,
+        sam_owner: &Class,
+        captured: &[(String, Type)],
+    ) -> String {
+        let enclosing = &self.lexical_method.name;
+        let in_initializer = self.initializing_field.is_some() || self.in_initializer_block;
+        // Initialisererne eies av «første» konstruktør i javacs scope, altså den siste.
+        let owner = if enclosing == "<init>" && in_initializer {
+            self.class
+                .methods
+                .iter()
+                .rev()
+                .find(|m| m.name == "<init>")
+                .unwrap_or(self.lexical_method)
+        } else {
+            self.lexical_method
+        };
+        let owner = match self.local_field_owner() {
+            Some(class) => format!("L{};", class.name),
+            None => method_type_signature(owner),
+        };
+        let mut text = format!("{owner}:{} ", sam_owner.name.replace('/', "."));
+        let in_lambda = matches!(self.capture_context, CaptureKind::Lambda);
+        let assigned = self.declaring.as_deref().or_else(|| {
+            self.initializing_field
+                .filter(|_| !in_lambda)
+                .map(|f| f.name.as_str())
+        });
+        if let Some(name) = assigned {
+            text.push_str(name);
+            text.push('=');
+        }
+        for (name, ty) in captured {
+            let ty = match ty {
+                Type::Intersection(_) => ty.erased(),
+                _ => ty.clone(),
+            };
+            text.push_str(&ty.signature());
+            text.push(' ');
+            text.push_str(name);
+            text.push(',');
+        }
+        format!(
+            "lambda${}${:x}$",
+            self.lambda_enclosing_name(),
+            java_hash(&text) as u32
+        )
+    }
+
+    /// Registrerer et tilfelle i `$deserializeLambda$` for en serialiserbar fabrikk.
+    pub(super) fn deserialization_case(
+        &mut self,
+        sam: &Method,
+        interface: String,
+        implementation: (u8, u16),
+        captured: &[Type],
+        factory: u16,
+        object_method: bool,
+    ) -> Result<()> {
+        let (class, name, descriptor) = self
+            .pool
+            .member_parts(implementation.1)
+            .ok_or("missing lambda implementation")?;
+        let implementation = if object_method {
+            (5, "java/lang/Object".into(), name, descriptor)
+        } else {
+            (implementation.0, class, name, descriptor)
+        };
+        let case = DeserializeCase {
+            implementation,
+            interface,
+            method: sam.name.clone(),
+            method_descriptor: sam.descriptor(),
+            captured: captured.iter().map(Type::erased).collect(),
+            factory,
+        };
+        if !self.pool.deserialize_cases.contains(&case) {
+            self.pool.deserialize_cases.push(case);
+        }
+        Ok(())
+    }
+}
+
+/// Rekkefølgen javacs `HashMap<String, …>` gir nøklene: bøtte etter spredt hash, så innsetting.
+fn hash_map_order(keys: &[&str]) -> Vec<usize> {
+    let mut capacity = 16;
+    while keys.len() * 4 > capacity * 3 {
+        capacity *= 2;
+    }
+    let mut order: Vec<usize> = (0..keys.len()).collect();
+    order.sort_by_key(|&i| {
+        let h = java_hash(keys[i]) as u32;
+        ((h ^ (h >> 16)) as usize) & (capacity - 1)
+    });
+    order
+}
+
+/// `$deserializeLambda$` for klassens serialiserbare lambdaer, eller `None` uten noen.
+pub(super) fn deserialize_method(pool: &mut Pool) -> Result<Option<(Method, Code)>> {
+    let cases = std::mem::take(&mut pool.deserialize_cases);
+    if cases.is_empty() {
+        return Ok(None);
+    }
+    let mut names: Vec<&str> = vec![];
+    for case in &cases {
+        if !names.contains(&case.implementation.2.as_str()) {
+            names.push(&case.implementation.2);
+        }
+    }
+    let lambda = Type::Object(SERIALIZED_LAMBDA.into());
+    let locals = || vec![Type::Object(SERIALIZED_LAMBDA.into())];
+    let mut code = Code::default();
+    code.max_locals = 1;
+    let getter = |pool: &mut Pool, name: &str, result: &str| {
+        pool.method(SERIALIZED_LAMBDA, name, &format!("(){result}"))
+    };
+    let string_equals = pool.method("java/lang/String", "equals", "(Ljava/lang/Object;)Z");
+    let object_equals = pool.method("java/lang/Object", "equals", "(Ljava/lang/Object;)Z");
+    let mut to_throw = vec![];
+    let mut other_name = None;
+    for index in hash_map_order(&names) {
+        let name = names[index];
+        if let Some(branch) = other_name.take() {
+            code.land(branch, locals())?;
+        }
+        code.load(0, &lambda)?;
+        code.indexed(
+            0xb6,
+            getter(pool, "getImplMethodName", "Ljava/lang/String;"),
+            0,
+        );
+        code.ldc(pool.string(name));
+        code.indexed(0xb6, string_equals, -1);
+        other_name = Some(code.jump(0x99, -1));
+        let mut next = vec![];
+        for case in cases.iter().filter(|c| c.implementation.2 == name) {
+            for branch in next.drain(..) {
+                code.land(branch, locals())?;
+            }
+            code.load(0, &lambda)?;
+            code.indexed(0xb6, getter(pool, "getImplMethodKind", "I"), 0);
+            code.integer(i32::from(case.implementation.0), pool);
+            next.push(code.jump(0xa0, -2));
+            for (getter_name, value) in [
+                ("getFunctionalInterfaceClass", &case.interface),
+                ("getFunctionalInterfaceMethodName", &case.method),
+                (
+                    "getFunctionalInterfaceMethodSignature",
+                    &case.method_descriptor,
+                ),
+                ("getImplClass", &case.implementation.1),
+                ("getImplMethodSignature", &case.implementation.3),
+            ] {
+                code.load(0, &lambda)?;
+                code.indexed(0xb6, getter(pool, getter_name, "Ljava/lang/String;"), 0);
+                code.ldc(pool.string(value));
+                code.indexed(0xb6, object_equals, -1);
+                next.push(code.jump(0x99, -1));
+            }
+            let captured_arg =
+                pool.method(SERIALIZED_LAMBDA, "getCapturedArg", "(I)Ljava/lang/Object;");
+            for (i, ty) in case.captured.iter().enumerate() {
+                code.load(0, &lambda)?;
+                code.integer(i as i32, pool);
+                code.indexed(0xb6, captured_arg, -1);
+                if let Some((wrapper, unbox)) = conversions::wrapper(ty) {
+                    code.indexed(0xc0, pool.class(wrapper), 0);
+                    let method = pool.method(wrapper, unbox, &format!("(){}", ty.descriptor()));
+                    code.indexed(0xb6, method, ty.width() - 1);
+                } else if let Some(name) = ty.class_name()
+                    && name != "java/lang/Object"
+                {
+                    code.indexed(0xc0, pool.class(&name), 0);
+                }
+            }
+            let width: i32 = case.captured.iter().map(Type::width).sum();
+            code.invoke_dynamic(case.factory, 1 - width);
+            code.op(0xb0, -1);
+        }
+        to_throw.append(&mut next);
+    }
+    for branch in to_throw.into_iter().chain(other_name) {
+        code.land(branch, locals())?;
+    }
+    let exception = "java/lang/IllegalArgumentException";
+    code.indexed(0xbb, pool.class(exception), 1);
+    code.op(0x59, 1);
+    code.ldc(pool.string("Invalid lambda deserialization"));
+    code.indexed(
+        0xb7,
+        pool.method(exception, "<init>", "(Ljava/lang/String;)V"),
+        -2,
+    );
+    code.op(0xbf, -1);
+    let method = Method {
+        deprecated: false,
+        binary_metadata: None,
+        source_span: None,
+        name: "$deserializeLambda$".into(),
+        flags: PRIVATE | STATIC | 0x1000,
+        params: vec![("lambda".into(), lambda)],
+        ret: Type::Object("java/lang/Object".into()),
+        annotations: vec![],
+        parameter_annotations: vec![],
+        final_params: HashSet::new(),
+        body: vec![],
+        override_site: None,
+        exceptions: vec![],
+        binary_signature: None,
+    };
+    Ok(Some((method, code)))
+}

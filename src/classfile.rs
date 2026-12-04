@@ -68,6 +68,26 @@ enum Constant {
     Dynamic(u16, u16),
 }
 
+/// `LambdaMetafactory.altMetafactory`: serialiserbar, markørgrensesnitt og broer med annen
+/// erasure enn den funksjonelle metoden.
+#[derive(Clone, Default)]
+pub struct AlternateFactory {
+    pub serializable: bool,
+    pub markers: Vec<String>,
+    pub bridges: Vec<String>,
+}
+
+/// Ett `if` i `$deserializeLambda$` (javacs `addDeserializationCase`).
+#[derive(PartialEq)]
+pub struct DeserializeCase {
+    pub implementation: (u8, String, String, String),
+    pub interface: String,
+    pub method: String,
+    pub method_descriptor: String,
+    pub captured: Vec<Type>,
+    pub factory: u16,
+}
+
 #[derive(Default)]
 pub struct Pool {
     pub emitting: bool,
@@ -75,8 +95,12 @@ pub struct Pool {
     lambda_count: usize,
     bridge_annotations: HashMap<(String, String), (u16, Vec<u8>)>,
     synthetic_methods: Vec<(crate::syntax::Method, Option<Code>)>,
+    access_methods: Vec<(crate::syntax::Method, Option<Code>)>,
+    lambda_methods: Vec<(crate::syntax::Method, Option<Code>)>,
     synthetic_bodies: HashMap<(usize, String), u16>,
     pub long_string_reported: bool,
+    serial_lambda_counts: HashMap<String, usize>,
+    pub deserialize_cases: Vec<DeserializeCase>,
     bootstraps: indexmap::IndexSet<(u16, Vec<u16>)>,
     indices: HashMap<Constant, u16>,
 }
@@ -102,6 +126,31 @@ impl Pool {
             }
         }
     }
+    /// `prefix` er `lambda$<metode>$<hash>$`; javac teller per prefiks fra 1.
+    pub fn serial_lambda_name(&mut self, prefix: String) -> String {
+        let count = self.serial_lambda_counts.entry(prefix.clone()).or_default();
+        *count += 1;
+        format!("{prefix}{count}")
+    }
+    /// Eier, navn og deskriptor for en metodereferanse i poolen.
+    pub fn member_parts(&self, index: u16) -> Option<(String, String, String)> {
+        let item = |i: u16| self.items.get(usize::from(i).checked_sub(1)?);
+        let utf = |i: u16| match item(i)? {
+            Constant::Utf8(s) => Some(s.clone()),
+            _ => None,
+        };
+        let (Constant::Method(class, nt) | Constant::InterfaceMethod(class, nt)) = item(index)?
+        else {
+            return None;
+        };
+        let Constant::Class(class) = item(*class)? else {
+            return None;
+        };
+        let Constant::NameType(name, descriptor) = item(*nt)? else {
+            return None;
+        };
+        Some((utf(*class)?, utf(*name)?, utf(*descriptor)?))
+    }
     pub fn synthetic_body(&mut self, key: usize, descriptor: &str) -> Option<u16> {
         self.synthetic_bodies
             .get(&(key, descriptor.to_owned()))
@@ -123,6 +172,21 @@ impl Pool {
     }
     pub fn add_synthetic(&mut self, method: crate::syntax::Method, code: Code) {
         self.synthetic_methods.push((method, Some(code)));
+    }
+    /// Aksessmetoder lages i javacs `Lower`, etter lambdaene.
+    pub fn add_access_method(&mut self, method: crate::syntax::Method, code: Code) {
+        self.access_methods.push((method, Some(code)));
+    }
+    pub fn add_lambda_method(&mut self, method: crate::syntax::Method, code: Code) {
+        self.lambda_methods.push((method, Some(code)));
+    }
+    /// Lambdametodene i javacs rekkefølge (`LambdaToMethod` legger dem først i listen), med
+    /// `$deserializeLambda$` foran.
+    pub fn finish_lambda_methods(&mut self, deserialize: Option<(crate::syntax::Method, Code)>) {
+        let lambdas = std::mem::take(&mut self.lambda_methods);
+        self.synthetic_methods
+            .extend(deserialize.map(|(method, code)| (method, Some(code))));
+        self.synthetic_methods.extend(lambdas.into_iter().rev());
     }
     fn add(&mut self, constant: Constant) -> u16 {
         let constant = match constant {
@@ -189,14 +253,35 @@ impl Pool {
         sam: &str,
         implementation: (u8, u16),
         instantiated: &str,
+        alternate: Option<&AlternateFactory>,
     ) -> Result<u16> {
-        let meta = self.method("java/lang/invoke/LambdaMetafactory", "metafactory", "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodHandle;Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/CallSite;");
+        let meta = match alternate {
+            None => self.method("java/lang/invoke/LambdaMetafactory", "metafactory", "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodHandle;Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/CallSite;"),
+            Some(_) => self.method("java/lang/invoke/LambdaMetafactory", "altMetafactory", "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;[Ljava/lang/Object;)Ljava/lang/invoke/CallSite;"),
+        };
         let handle = self.add(Constant::Handle(6, meta));
-        let args = vec![
+        let mut args = vec![
             self.method_type(sam),
             self.add(Constant::Handle(implementation.0, implementation.1)),
             self.method_type(instantiated),
         ];
+        if let Some(alternate) = alternate {
+            // javacs bromengde inneholder alltid selve metoden, så FLAG_BRIDGES er alltid satt.
+            let flags = i32::from(alternate.serializable)
+                | if alternate.markers.is_empty() { 0 } else { 2 }
+                | 4;
+            args.push(self.int(flags));
+            if !alternate.markers.is_empty() {
+                args.push(self.int(alternate.markers.len() as i32));
+                for marker in &alternate.markers {
+                    args.push(self.class(marker));
+                }
+            }
+            args.push(self.int(alternate.bridges.len() as i32));
+            for bridge in &alternate.bridges {
+                args.push(self.method_type(bridge));
+            }
+        }
         self.dynamic(name, factory, (handle, args))
     }
     pub fn string_concat(
@@ -904,7 +989,6 @@ pub fn encode(
         u2(&mut body, pool.utf(&format!("L{outer};")));
         u2(&mut body, 0);
     }
-    let synthetic = std::mem::take(&mut pool.synthetic_methods);
     let elide_clinit = class.methods.iter().zip(&methods).any(|(method, code)| {
         method.name == "<clinit>"
             && code.as_ref().is_some_and(|c| c.bytes == [0xb1])
@@ -913,17 +997,34 @@ pub fn encode(
                 .iter()
                 .all(|s| matches!(s.kind, crate::syntax::Stmt::InitStatic(..)))
     });
-    count(
-        &mut body,
-        methods.len() + synthetic.len() - usize::from(elide_clinit),
-    )?;
-    let (extra_methods, extra_code): (Vec<_>, Vec<_>) = synthetic.into_iter().unzip();
-    for (method, code) in class
-        .methods
-        .iter()
-        .chain(&extra_methods)
-        .zip(methods.into_iter().chain(extra_code))
-    {
+    // javacs rekkefølge: kildemetoder, broer og lambdaer, så `Lower` (`$values`, aksessmetoder)
+    // og til sist `<clinit>` fra `Gen`.
+    let late = |m: &crate::syntax::Method| {
+        m.name == "<clinit>" || (m.flags & 0x1000 != 0 && m.name.starts_with("$values"))
+    };
+    let mut ordered: Vec<(&crate::syntax::Method, Option<Code>)> = vec![];
+    let mut lowered = vec![];
+    let mut clinit = None;
+    for (method, code) in class.methods.iter().zip(methods) {
+        if method.name == "<clinit>" {
+            clinit = Some((method, code));
+        } else if late(method) {
+            lowered.push((method, code));
+        } else {
+            ordered.push((method, code));
+        }
+    }
+    let (synthetic, synthetic_code): (Vec<_>, Vec<_>) = std::mem::take(&mut pool.synthetic_methods)
+        .into_iter()
+        .unzip();
+    let (access, access_code): (Vec<_>, Vec<_>) =
+        std::mem::take(&mut pool.access_methods).into_iter().unzip();
+    ordered.extend(synthetic.iter().zip(synthetic_code));
+    ordered.extend(lowered);
+    ordered.extend(access.iter().zip(access_code));
+    ordered.extend(clinit);
+    count(&mut body, ordered.len() - usize::from(elide_clinit))?;
+    for (method, code) in ordered {
         if elide_clinit && method.name == "<clinit>" {
             continue;
         }

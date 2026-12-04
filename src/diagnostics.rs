@@ -951,11 +951,20 @@ impl<'a> TypePrinter<'a> {
                     self.print(&c.wildcard)
                 )
             }
-            Type::Intersection(bounds) => bounds
-                .iter()
-                .map(|t| self.print(t))
-                .collect::<Vec<_>>()
-                .join("&"),
+            Type::Intersection(bounds) => {
+                // javacs `makeIntersectionType` legger Object først når første del er et grensesnitt.
+                let interface = bounds
+                    .first()
+                    .and_then(Type::class_name)
+                    .and_then(|name| self.classes.find(&name).ok().flatten())
+                    .is_some_and(|class| class.flags & crate::syntax::INTERFACE != 0);
+                interface
+                    .then(|| "java.lang.Object".to_owned())
+                    .into_iter()
+                    .chain(bounds.iter().map(|t| self.print(t)))
+                    .collect::<Vec<_>>()
+                    .join("&")
+            }
             Type::Boolean => "boolean".into(),
             Type::Byte => "byte".into(),
             Type::Char => "char".into(),

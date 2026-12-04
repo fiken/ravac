@@ -103,14 +103,15 @@ fn type_location(position: &TypeUse, site: Site<'_>) -> Result<Vec<u8>> {
                 lo,
             ]
         }
-        TypeTarget::Invocation(_) | TypeTarget::Cast => {
+        TypeTarget::Invocation(_) | TypeTarget::Cast(_) => {
             let Site::Instruction(offset) = site else {
                 return Err("missing instruction offset".into());
             };
             let [hi, lo] = offset.to_be_bytes();
             match position.target {
                 TypeTarget::Invocation(index) => vec![0x49, hi, lo, index],
-                _ => vec![0x47, hi, lo, 0],
+                TypeTarget::Cast(index) => vec![0x47, hi, lo, index],
+                _ => unreachable!(),
             }
         }
         TypeTarget::Parameter { method, index } => vec![u8::from(method), index],

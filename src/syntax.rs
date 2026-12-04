@@ -1101,8 +1101,8 @@ pub struct Lambda {
     pub parameter_annotations: Vec<Vec<Annotation>>,
     pub explicit_types: Vec<Type>,
     pub params: Vec<String>,
-    pub names: HashSet<String>,
-    pub local_constructors: Vec<String>,
+    /// Navn brukt i kroppen i kildeorden; `<new>X` for `new X` og `<call>m` for ukvalifisert kall.
+    pub names: indexmap::IndexSet<String>,
     pub body: LambdaBody,
 }
 
@@ -1790,7 +1790,7 @@ struct Parser<'a> {
     /// Feltinitialiserere vi står i; javac attribuerer dem med kroppene.
     initializer_depth: usize,
     type_variables: HashMap<String, TypeVariable>,
-    lambda_names: Vec<(HashSet<String>, Vec<String>)>,
+    lambda_names: Vec<indexmap::IndexSet<String>>,
     local_initializers: Vec<(String, bool)>,
     catch_writes: Vec<(String, bool)>,
     lookup: &'a Lookup<'a>,
@@ -2331,6 +2331,51 @@ impl<'a> Parser<'a> {
             end += 2;
         }
         end
+    }
+    /// `(A & B) x`: krysningskast når typen følges av `&` og `)` følges av en operand.
+    fn intersection_cast(&self, end: usize) -> bool {
+        let after = self.type_arguments_end(end).unwrap_or(end);
+        if self.words.get(after).map(|t| t.1) != Some("&") {
+            return false;
+        }
+        let mut depth = 0;
+        for (i, &(_, token)) in self.words.iter().enumerate().skip(after) {
+            match token {
+                "(" => depth += 1,
+                ")" if depth > 0 => depth -= 1,
+                ")" => {
+                    return self.words.get(i + 1).is_some_and(|&(_, next)| {
+                        identifier(next)
+                            || matches!(
+                                next,
+                                "(" | "!"
+                                    | "~"
+                                    | "new"
+                                    | "this"
+                                    | "super"
+                                    | "switch"
+                                    | "null"
+                                    | "true"
+                                    | "false"
+                                    | "void"
+                                    | "boolean"
+                                    | "byte"
+                                    | "short"
+                                    | "char"
+                                    | "int"
+                                    | "long"
+                                    | "float"
+                                    | "double"
+                            )
+                            || next.starts_with(['"', char::from(39)])
+                            || numbers::is_literal(next)
+                    });
+                }
+                ";" | "{" | "}" => return false,
+                _ => {}
+            }
+        }
+        false
     }
     fn after_type_arguments(&self, start: usize) -> Option<&str> {
         self.words.get(self.type_arguments_end(start)?).map(|t| t.1)
@@ -5041,7 +5086,7 @@ impl<'a> Parser<'a> {
             }
             LambdaBody::Value(Box::new(value))
         };
-        let (names, local_constructors) = self.lambda_names.pop().unwrap();
+        let names = self.lambda_names.pop().unwrap();
         Ok(Expr::Lambda(Lambda {
             offset,
             statement_error,
@@ -5051,7 +5096,6 @@ impl<'a> Parser<'a> {
             explicit_types,
             params,
             names,
-            local_constructors,
             body,
         }))
     }
@@ -5064,20 +5108,17 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn note_local_constructor(&mut self, name: &str) {
-        if !self.lambda_names.is_empty()
-            && self.imports.local_types.iter().any(|t| t.binary == name)
-        {
-            for (_, types) in &mut self.lambda_names {
-                if !types.iter().any(|n| n == name) {
-                    types.push(name.into());
-                }
-            }
+    fn note_constructor(&mut self, name: &str) {
+        if self.imports.local_types.iter().any(|t| t.binary == name) {
+            self.variable_use("this");
+        }
+        for names in &mut self.lambda_names {
+            names.insert(format!("<new>{name}"));
         }
     }
     fn variable_use(&mut self, name: &str) {
         self.note_initializer_name(name);
-        for (names, _) in &mut self.lambda_names {
+        for names in &mut self.lambda_names {
             names.insert(name.into());
         }
     }
@@ -5208,6 +5249,7 @@ impl<'a> Parser<'a> {
             );
             let is_cast = primitive
                 || self.peek() == "@"
+                || identifier(self.peek()) && self.intersection_cast(end)
                 || identifier(self.peek())
                     && (matches!(self.after_type_arguments(end), Some(")" | "[" | "@" | "."))
                         || matches!(
@@ -5220,9 +5262,19 @@ impl<'a> Parser<'a> {
                         || next.starts_with(['"', char::from(39)]) || numbers::is_literal(next)));
             if is_cast {
                 let mut annotations = vec![];
-                let ty = self.locate_type_arguments(Some(TypeUseSite::At(start)), |p| {
-                    p.positioned_type(&mut annotations, TypeTarget::Cast, false)
+                let mut ty = self.locate_type_arguments(Some(TypeUseSite::At(start)), |p| {
+                    p.positioned_type(&mut annotations, TypeTarget::Cast(0), false)
                 })?;
+                if self.peek() == "&" {
+                    let mut bounds = vec![ty];
+                    while self.take("&") {
+                        let index = u8::try_from(bounds.len()).map_err(|_| "too many bounds")?;
+                        bounds.push(self.locate_type_arguments(None, |p| {
+                            p.positioned_type(&mut annotations, TypeTarget::Cast(index), false)
+                        })?);
+                    }
+                    ty = Type::Intersection(bounds);
+                }
                 self.need(")")?;
                 let mut operand_offset = self.words[self.pos].0;
                 let value = if ty.reference()
@@ -5288,7 +5340,6 @@ impl<'a> Parser<'a> {
         } else if self.take("null") {
             Expr::Null
         } else if self.take("new") {
-            self.variable_use("this");
             let mut annotations = self.type_annotations(TypeTarget::New)?;
             let leading = annotations.len();
             let type_start = self.pos;
@@ -5369,13 +5420,15 @@ impl<'a> Parser<'a> {
                 ) {
                     return Err("expected a class to instantiate".into());
                 }
-                if let Some(name) = ty.declared_name() {
-                    self.note_local_constructor(name);
+                match ty.declared_name() {
+                    Some(name) => self.note_constructor(name),
+                    None => self.variable_use("this"),
                 }
                 let mut args = self.args(start)?;
                 args.diamond = diamond_site;
                 args.type_arguments = (angle && !diamond).then_some(angle_offset);
                 if self.peek() == "{" {
+                    self.variable_use("this");
                     let nested =
                         self.anonymous_class(ty, diamond, false, class_offset, annotations)?;
                     Expr::Anonymous(nested, args)
@@ -5409,7 +5462,9 @@ impl<'a> Parser<'a> {
             let name = self.name()?;
             if self.peek() == "(" {
                 *offset = self.words[self.pos].0;
-                self.variable_use("this");
+                for names in &mut self.lambda_names {
+                    names.insert(format!("<call>{name}"));
+                }
                 let selector = self.words[self.pos - 1].0;
                 let args = self.args(*offset)?;
                 let site = CallSite {
@@ -5552,7 +5607,7 @@ impl<'a> Parser<'a> {
             let name = if self.take("new") {
                 self.variable_use("this");
                 if let Expr::LocalQualifier(_, binary, _) = &expr {
-                    self.note_local_constructor(binary);
+                    self.note_constructor(binary);
                 }
                 "<init>".into()
             } else {

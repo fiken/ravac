@@ -1,0 +1,198 @@
+//! Serialiserbare lambdaer og metodereferanser: `altMetafactory`, javacs metodenavn,
+//! `$deserializeLambda$`, krysningskast og funksjonelle grensesnitt med brometoder.
+mod common;
+
+use common::compare_program;
+
+/// Skriver ut sorterte metodenavn (javacs hash av eier, grensesnitt, variabel og fangster)
+/// og kjører lambdaene etter en serialiseringsrunde.
+#[test]
+fn serializable_lambdas_round_trip_with_javac_names() {
+    compare_program(
+        "lambda-serialization",
+        r#"package demo;
+import java.io.*;
+import java.util.*;
+import java.util.function.*;
+
+public class Main implements Serializable {
+    interface F extends Serializable { String apply(int i); }
+    interface S extends Supplier<String>, Serializable {}
+
+    S field = () -> "felt";
+    static S staticField = () -> "statisk";
+
+    static Object roundTrip(Object value) {
+        try {
+            var bytes = new ByteArrayOutputStream();
+            try (var out = new ObjectOutputStream(bytes)) { out.writeObject(value); }
+            try (var in = new ObjectInputStream(new ByteArrayInputStream(bytes.toByteArray()))) {
+                return in.readObject();
+            }
+        } catch (IOException | ClassNotFoundException e) {
+            throw new RuntimeException(e);
+        }
+    }
+
+    String name() { return "navn"; }
+
+    void run(int a, String s, long l) throws Exception {
+        class Local implements Serializable {
+            String text() { return s + a; }
+            F field = i -> "felt" + a + i;
+            F method() { return i -> "metode" + s + i; }
+        }
+        System.out.println(((F) roundTrip(new Local().field)).apply(3));
+        System.out.println(((F) roundTrip(new Local().method())).apply(4));
+        Object anonymous = new Object() { F field = i -> "anonym" + i; }.field;
+        System.out.println(((F) roundTrip(anonymous)).apply(5));
+        F f = i -> s + l + a + i;
+        F local = i -> new Local().text() + i;
+        S nested = () -> {
+            Supplier<String> inner = (Supplier<String> & Serializable) () -> s + "!";
+            return ((Supplier<String>) roundTrip(inner)).get();
+        };
+        S reference = this::name;
+        Function<String, Integer> length = (Function<String, Integer> & Serializable) String::length;
+        Supplier<Object> object = (Supplier<Object> & Serializable) Object::new;
+        IntFunction<int[]> array = (IntFunction<int[]> & Serializable) int[]::new;
+        Runnable plain = (Runnable & Serializable & Cloneable) () -> System.out.println("kjørt");
+        System.out.println(((F) roundTrip(f)).apply(1));
+        System.out.println(((F) roundTrip(local)).apply(2));
+        System.out.println(((S) roundTrip(nested)).get());
+        System.out.println(((S) roundTrip(reference)).get());
+        System.out.println(((Function<String, Integer>) roundTrip(length)).apply("abc"));
+        System.out.println(((Supplier<Object>) roundTrip(object)).get().getClass());
+        System.out.println(((IntFunction<int[]>) roundTrip(array)).apply(4).length);
+        Object copy = roundTrip(plain);
+        System.out.println(copy instanceof Cloneable);
+        ((Runnable) copy).run();
+        System.out.println(((S) roundTrip(field)).get() + ((S) roundTrip(staticField)).get());
+    }
+
+    public static void main(String[] args) throws Exception {
+        new Main().run(7, "x", 3L);
+        Arrays.stream(Main.class.getDeclaredMethods())
+            .map(m -> m.getName() + " " + java.lang.reflect.Modifier.toString(m.getModifiers()))
+            .sorted()
+            .forEach(System.out::println);
+    }
+}
+"#,
+    );
+}
+
+/// Krysningskast gir `checkcast` per komponent, og lambdaen får det siste funksjonelle.
+#[test]
+fn intersection_casts_choose_functional_component() {
+    let output = compare_program(
+        "intersection-cast",
+        r#"package demo;
+import java.io.Serializable;
+import java.util.function.Supplier;
+
+public class Main {
+    interface Marker {}
+    public static void main(String[] args) {
+        Object value = (Supplier<String> & Marker) () -> "verdi";
+        System.out.println(value instanceof Marker);
+        System.out.println(value instanceof Serializable);
+        System.out.println(((Supplier<?>) value).get());
+        Object text = "tekst";
+        try {
+            Object cast = (CharSequence & Serializable & Comparable<String>) text;
+            System.out.println(cast);
+            Object fail = (CharSequence & Runnable) text;
+            System.out.println(fail);
+        } catch (ClassCastException e) {
+            System.out.println("ClassCastException");
+        }
+    }
+}
+"#,
+    );
+    assert!(
+        String::from_utf8(output)
+            .unwrap()
+            .ends_with("ClassCastException\n")
+    );
+}
+
+/// Et grensesnitt som overstyrer en generisk metode med annen erasure har én abstrakt metode;
+/// uten egen brometode i grensesnittet bygger `altMetafactory` broen.
+#[test]
+fn functional_interface_overriding_generic_method() {
+    compare_program(
+        "generic-sam-override",
+        r#"package demo;
+public class Main {
+    interface A<X> { void m(X x); }
+    interface B extends A<String> { void m(String s); }
+    interface C<X> { X get(); }
+    interface D extends C<String> { String get(); }
+    interface X<T> { void m(T t); }
+    interface Y { void m(String s); }
+    interface Z extends X<String>, Y {}
+    interface Z2 extends Y, X<String> {}
+    static String name() { return "ref"; }
+    @SuppressWarnings("unchecked")
+    public static void main(String[] args) {
+        B b = s -> System.out.println("b " + s);
+        b.m("x");
+        ((A) b).m("y");
+        D d = () -> "d";
+        C<String> c = d;
+        System.out.println(c.get() + d.get());
+        D r = Main::name;
+        System.out.println(r.get());
+        Z z = s -> System.out.println("z " + s);
+        ((X<String>) z).m("x");
+        ((Y) z).m("y");
+        Z2 z2 = s -> System.out.println("z2 " + s);
+        ((X<String>) z2).m("x");
+        ((Y) z2).m("y");
+    }
+}
+"#,
+    );
+}
+
+/// Lambdaen er statisk når kroppen bare kaller statiske metoder eller oppretter klasser uten
+/// ytre instans, som hos javac.
+#[test]
+fn lambda_receiver_follows_javac() {
+    compare_program(
+        "lambda-receiver",
+        r#"package demo;
+import java.util.*;
+import java.util.function.*;
+
+public class Main {
+    class Inner {}
+    static class Nested {}
+    static String id(String s) { return s; }
+    String own(String s) { return s; }
+
+    void run(String s) {
+        List<Supplier<Object>> all = List.of(
+            () -> new ArrayList<>(),
+            () -> new Nested(),
+            () -> new Inner(),
+            () -> new Object() {},
+            () -> id(s),
+            () -> own(s),
+            () -> new int[1]);
+        all.forEach(x -> System.out.println(x.get().getClass().isArray()));
+    }
+
+    public static void main(String[] args) {
+        new Main().run("x");
+        Arrays.stream(Main.class.getDeclaredMethods())
+            .map(m -> m.getName() + " " + java.lang.reflect.Modifier.toString(m.getModifiers()))
+            .sorted()
+            .forEach(System.out::println);
+    }
+}
+"#,
+    );
+}
