@@ -22,7 +22,7 @@ use std::{
 };
 use syntax::{Class, Result};
 
-const USAGE: &str = "usage: ravac [-g|-g:none|-g:lines,vars,source] [-Werror] [-nowarn] [-Xlint|-Xlint:all|-Xlint:none|-Xlint:category,...] [-Xmaxerrs number] [-Xmaxwarns number] [-Xlint:unchecked] [-Xlint:rawtypes] [-Xlint:serial] [-Xlint:overrides] [-Xlint:cast] [-Xlint:dep-ann] [-deprecation|-Xlint:deprecation] [-Xlint:removal] [-Xlint:-strictfp] [-parameters] [-encoding charset] [-processor names] [--processor-path path] [-proc:none|only|full] [-s directory] [-XDrawDiagnostics] [-d directory] [-cp classpath] [--source-path path] [-implicit:none|class] [--add-modules modules] [--add-exports module/package=targets] [--enable-preview] [--release 8..21 | [-source 8..21] [-target 8..21] [--system jdk-home]] Class.java [Other.java ...]";
+const USAGE: &str = "usage: ravac [-g|-g:none|-g:lines,vars,source] [-Werror] [-nowarn] [-Xlint|-Xlint:all|-Xlint:none|-Xlint:category,...] [-Xmaxerrs number] [-Xmaxwarns number] [-Xlint:unchecked] [-Xlint:rawtypes] [-Xlint:serial] [-Xlint:overrides] [-Xlint:cast] [-Xlint:dep-ann] [-deprecation|-Xlint:deprecation] [-Xlint:removal] [-Xlint:-strictfp] [-parameters] [-encoding charset] [-processor names] [--processor-path path] [-proc:none|only|full] [-s directory] [-XDrawDiagnostics] [-d directory] [-cp classpath] [--source-path path] [-implicit:none|class] [--add-modules modules] [--add-exports module/package=targets] [--enable-preview] [--release 8..25 | [-source 8..25] [-target 8..25] [--system jdk-home]] Class.java [Other.java ...]";
 
 fn check_filename(path: &Path, class: &Class) -> Result<()> {
     if class.flags & syntax::PUBLIC != 0 || class.name.ends_with("/package-info") {
@@ -89,7 +89,9 @@ fn run() -> Result<ExitCode> {
     let mut emit_implicit = true;
     let mut prefer_source = false;
     let mut concat_mode = None;
-    let mut versions = versions::VersionOptions::default();
+    let mut versions = versions::VersionOptions::new(
+        env::var_os("JAVA_HOME").and_then(|home| classpath::platform_version(Path::new(&home))),
+    );
     let mut stop = phases::StopPolicy::default();
     let mut policy = None;
     let mut explicit_system = false;
@@ -380,6 +382,7 @@ fn run() -> Result<ExitCode> {
     let mut known_paths = None;
     loop {
         lint.preview = Default::default();
+        lint.preview.version = versions.latest;
         lint.error_count = 0;
         lint.warning_count = option_warnings;
         if malformed > 0 {
@@ -568,7 +571,7 @@ fn compile_sources(
                 Ok(group)
             });
         let vars = &mut source_checks[i].unnamed_variables;
-        if binary.finalized_unnamed_variables {
+        if binary.source_level >= 22 {
             vars.clear();
         }
         vars.sort_unstable();

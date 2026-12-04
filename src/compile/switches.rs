@@ -469,7 +469,7 @@ impl Context<'_, '_> {
                         invalid_labels = true;
                     }
                 }
-                if unconditional || self.classes.finalized_unnamed_variables {
+                if unconditional || self.classes.source_level >= 22 {
                     prior_patterns.push(pattern);
                 }
             }

@@ -1,3 +1,4 @@
+mod image;
 mod modules;
 mod releases;
 mod source_path;
@@ -10,6 +11,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, BufReader, ErrorKind, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use elsa::FrozenMap;
 use zip::ZipArchive;
@@ -128,6 +130,12 @@ enum EntryKind {
     Directory,
     Jar,
     Jmod,
+    /// One module of the runtime image `lib/modules`.
+    Image {
+        image: Rc<image::Image>,
+        module: String,
+        packages: HashSet<String>,
+    },
 }
 
 impl Entry {
@@ -148,7 +156,8 @@ impl Entry {
     }
 
     fn read(&mut self, class_file: &str, jmod_file: &str) -> Result<Option<Vec<u8>>> {
-        let member = match self.kind {
+        let member = match &self.kind {
+            EntryKind::Image { image, module, .. } => return image.read(module, class_file),
             EntryKind::Jar => class_file,
             EntryKind::Jmod => jmod_file,
             EntryKind::Directory => {
@@ -210,7 +219,15 @@ impl Entry {
     }
 
     fn contains_class(&mut self, class_file: &str, jmod_file: &str) -> Result<bool> {
-        let member = match self.kind {
+        let member = match &self.kind {
+            EntryKind::Image {
+                image,
+                module,
+                packages,
+            } => {
+                let package = class_file.rsplit_once('/').map_or("", |(p, _)| p);
+                return Ok(packages.contains(package) && image.contains(module, class_file)?);
+            }
             EntryKind::Directory => {
                 let (package, file) = class_file.rsplit_once('/').unwrap_or(("", class_file));
                 return Ok(self.directory(package)?.contains(file));
@@ -236,6 +253,12 @@ impl ArchiveIndex {
     fn new(entries: &[Entry]) -> Self {
         let mut index = Self::default();
         for (i, entry) in entries.iter().enumerate() {
+            if let EntryKind::Image { packages, .. } = &entry.kind {
+                for package in packages {
+                    index.packages.entry(package.as_str().into()).or_default().push(i);
+                }
+                continue;
+            }
             let Some(archive) = &entry.archive else {
                 index.directories.push(i);
                 continue;
@@ -367,7 +390,6 @@ pub struct Libraries {
     pub source_level: u8,
     pub target_level: u8,
     pub preview: bool,
-    pub finalized_unnamed_variables: bool,
     pub concat_mode: crate::compile::ConcatMode,
     modules: OnceCell<SystemModules>,
     system_count: usize,
@@ -403,18 +425,23 @@ impl Libraries {
     ) -> Result<Self> {
         let (home, versions) = platform;
         let platform_version = home.map(releases::version).transpose();
-        let finalized_unnamed_variables =
-            versions.implicit_levels && matches!(platform_version, Ok(Some(22..)));
-        let (system, signatures, descriptors) = match (home, versions.release) {
+        // Without explicit levels on a JDK newer than ravac supports, read the
+        // newest supported release from ct.sym, as `--release` would.
+        let release = versions.release.or_else(|| {
+            (versions.implicit_levels
+                && matches!(platform_version, Ok(Some(v)) if v > crate::versions::CURRENT))
+            .then_some(crate::versions::CURRENT)
+        });
+        let (system, signatures, descriptors) = match (home, release) {
             (Some(home), Some(r)) if platform_version? != Some(r) => {
                 let (symbols, descriptors) = Signatures::open(home, r)?;
                 (vec![], Some(symbols), Some(descriptors))
             }
-            (Some(home), _) => (platform_paths(home)?, None, None),
+            (Some(home), _) => (platform_entries(home)?, None, None),
             (None, Some(_)) => return Err("--release requires JAVA_HOME".into()),
             (None, None) => (vec![], None, None),
         };
-        let mut entries: Vec<_> = system.into_iter().map(Entry::new).collect();
+        let mut entries = system;
         let system_count = entries.len();
         let modules = if let Some(descriptors) = descriptors {
             OnceCell::from(SystemModules::from_descriptors(descriptors, options, raw)?)
@@ -437,7 +464,6 @@ impl Libraries {
             source_level: versions.source,
             target_level: versions.target,
             preview: versions.preview,
-            finalized_unnamed_variables,
             legacy_packages: Default::default(),
             missing: RefCell::new(HashSet::new()),
             loaded: FrozenMap::new(),
@@ -809,7 +835,7 @@ impl<'a> Classes<'a> {
         } = &mut *path;
         if index.is_none() {
             for entry in &mut entries[..*binary_count] {
-                if !matches!(entry.kind, EntryKind::Directory) {
+                if !matches!(entry.kind, EntryKind::Directory | EntryKind::Image { .. }) {
                     entry.archive()?;
                 }
             }
@@ -1563,7 +1589,36 @@ fn decode(bytes: &[u8], expected: &str) -> Result<Class> {
     Ok(class)
 }
 
-pub fn platform_paths(home: &Path) -> Result<Vec<PathBuf>> {
+/// Feature version of the JDK at `home`, from its `release` file.
+pub fn platform_version(home: &Path) -> Option<u8> {
+    releases::version(home).ok()
+}
+
+/// The system modules of the JDK at `home`: one entry per module of the
+/// runtime image `lib/modules`, or the `jmods` files when there is no image.
+fn platform_entries(home: &Path) -> Result<Vec<Entry>> {
+    let path = home.join("lib/modules");
+    if path.is_file() {
+        let image = Rc::new(image::Image::open(&path)?);
+        return Ok(image
+            .contents()?
+            .into_iter()
+            .map(|(module, packages)| Entry {
+                path: image.path().to_owned(),
+                kind: EntryKind::Image {
+                    image: image.clone(),
+                    module,
+                    packages,
+                },
+                archive: None,
+                directories: HashMap::new(),
+            })
+            .collect());
+    }
+    Ok(platform_paths(home)?.into_iter().map(Entry::new).collect())
+}
+
+fn platform_paths(home: &Path) -> Result<Vec<PathBuf>> {
     let directory = home.join("jmods");
     let entries = fs::read_dir(&directory).map_err(|e| format!("{}: {e}", directory.display()))?;
     let mut paths = vec![];

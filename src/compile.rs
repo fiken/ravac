@@ -941,6 +941,9 @@ impl<'a, 'p> Context<'a, 'p> {
                         .ok_or("missing capture parameter")?;
                     self.code.op(0x2a, 1);
                     self.code.load(slot, &ty)?;
+                    if matches!(c.local.as_str(), "this" | "<outer>") {
+                        self.null_check_outer_instance();
+                    }
                     let field = self
                         .pool
                         .field(&self.class.name, &c.field.name, &ty.descriptor());
@@ -979,6 +982,7 @@ impl<'a, 'p> Context<'a, 'p> {
             if !delegating && let Some(outer) = self.class.outer_instance() {
                 self.code.op(0x2a, 1);
                 self.code.op(0x2b, 1);
+                self.null_check_outer_instance();
                 let field = self.pool.field(
                     &self.class.name,
                     &self.class.outer_field(),
@@ -1379,6 +1383,21 @@ impl<'a, 'p> Context<'a, 'p> {
         self.code.max_locals = self.code.max_locals.max(slot + ty.width() as usize);
         Ok(slot)
     }
+    /// From target 25, javac null-checks the enclosing instance passed to an
+    /// inner class constructor (JDK-8164714) before storing it.
+    fn null_check_outer_instance(&mut self) {
+        if self.classes.target_level >= 25 {
+            self.code.op(0x59, 1);
+            let check = self.pool.method(
+                "java/util/Objects",
+                "requireNonNull",
+                "(Ljava/lang/Object;)Ljava/lang/Object;",
+            );
+            self.code.indexed(0xb8, check, 0);
+            self.code.op(0x57, -1);
+        }
+    }
+
     fn load_this(&mut self) -> Result<Type> {
         if self.before_super {
             return Err("cannot use this before calling the superclass constructor".into());

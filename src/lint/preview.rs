@@ -7,6 +7,8 @@ pub(crate) struct Diagnostics {
     reported: BTreeSet<PathBuf>,
     deferred: BTreeSet<PathBuf>,
     verbose: bool,
+    /// Java SE release whose preview features are enabled.
+    pub version: u8,
 }
 
 impl Diagnostics {
@@ -33,7 +35,11 @@ impl Diagnostics {
         let additional = self.verbose && (multiple || self.reported.contains(first));
         if raw {
             let suffix = if additional { ".additional" } else { "" };
-            let version = if additional { "21" } else { "DEFAULT" };
+            let version = if additional {
+                self.version.to_string()
+            } else {
+                "DEFAULT".into()
+            };
             if multiple {
                 eprintln!("- compiler.note.preview.plural{suffix}: {version}");
             } else {
@@ -54,7 +60,7 @@ impl Diagnostics {
                 (true, false) => "use",
                 (false, false) => "uses",
             };
-            eprintln!("Note: {subject} {verb} preview features of Java SE 21.");
+            eprintln!("Note: {subject} {verb} preview features of Java SE {}.", self.version);
         }
         if !self.verbose {
             eprintln!(

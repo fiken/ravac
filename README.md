@@ -1,6 +1,6 @@
 # ravac
 
-En Java-kompilator skrevet i Rust. Ravac registrerer typene og medlemssignaturene på tvers av kildefilene og skriver som standard JVM-bytekode for Java 21. En kildefil kan inneholde flere toppnivåtyper. Kompiler kilder sammen eller bruk `-cp` for ferdigbygde klasser i kataloger og JAR-er. Ravac finner kildeavhengigheter på `--source-path`, eller på classpath når kildesøkestien er utelatt. Med `-implicit:none` skriver ravac bare klassefiler for eksplisitte kildefiler. `JAVA_HOME` eller `--system` velger JDK for oppslag i JDK-modulene. Ved kompilering på classpath kan `--add-modules` legge til systemmoduler og `--add-exports modul/pakke=ALL-UNNAMED` gi tilgang til en intern pakke.
+En Java-kompilator skrevet i Rust. Ravac registrerer typene og medlemssignaturene på tvers av kildefilene og skriver som standard JVM-bytekode for samme Java-versjon som JDK-en i `JAVA_HOME`, slik javac gjør, opptil Java 25. En kildefil kan inneholde flere toppnivåtyper. Kompiler kilder sammen eller bruk `-cp` for ferdigbygde klasser i kataloger og JAR-er. Ravac finner kildeavhengigheter på `--source-path`, eller på classpath når kildesøkestien er utelatt. Med `-implicit:none` skriver ravac bare klassefiler for eksplisitte kildefiler. `JAVA_HOME` eller `--system` velger JDK for oppslag i JDK-modulene. Ved kompilering på classpath kan `--add-modules` legge til systemmoduler og `--add-exports modul/pakke=ALL-UNNAMED` gi tilgang til en intern pakke.
 
 ```sh
 cargo build --release
@@ -10,7 +10,7 @@ java -Xverify:all -cp out demo.Main
 
 Programmet skriver `18` og `5` på hver sin linje. `Main` oppretter en `Worker` og kaller `compute` med to argumentverdier. Den ene grenen kaller tilbake til `Main.twice`.
 
-Med `JAVA_HOME` satt velger `--release 8` til `--release 21` klassefilversjon og JDK-API. For eldre utgaver leser ravac API-signaturene fra JDK-ens `lib/ct.sym`.
+Med `JAVA_HOME` satt velger `--release 8` til `--release 25` klassefilversjon og JDK-API, opptil versjonen til JDK-en. For eldre utgaver enn JDK-en leser ravac API-signaturene fra JDK-ens `lib/ct.sym`. Klassene i JDK-en selv leses fra `lib/modules`, eller fra `jmods` når JDK-en ikke har `lib/modules`. Fra `--release 25` null-sjekker konstruktører i indre klasser den omsluttende instansen, slik javac 25 gjør.
 
 Kildekodingen er UTF-8 som standard. `-encoding navn` gjelder også kilder funnet på kildesøkestien og i JAR-er. Ravac støtter UTF-8, UTF-16, UTF-16BE, UTF-16LE, US-ASCII, ISO-8859-1 og Windows-1252.
 

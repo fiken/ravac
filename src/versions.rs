@@ -1,10 +1,12 @@
 use crate::{classpath::ModuleOptions, lint::Lint};
 use std::process::ExitCode;
 
-const CURRENT: u8 = 21;
+pub(crate) const CURRENT: u8 = 25;
 
-#[derive(Default)]
 pub(crate) struct VersionOptions<'a> {
+    /// Highest release the emulated javac accepts: the version of the JDK in
+    /// `JAVA_HOME`, capped at `CURRENT`, or `CURRENT` without a readable JDK.
+    latest: u8,
     source: Option<(u8, &'a str)>,
     target: Option<(u8, &'a str)>,
     release: Option<u8>,
@@ -18,6 +20,8 @@ pub(crate) struct Versions {
     pub target: u8,
     pub release: Option<u8>,
     pub preview: bool,
+    /// Release of the emulated javac; preview features belong to this release.
+    pub latest: u8,
 }
 
 fn name(version: u8) -> String {
@@ -29,10 +33,20 @@ fn name(version: u8) -> String {
 }
 
 impl<'a> VersionOptions<'a> {
+    pub fn new(platform: Option<u8>) -> Self {
+        Self {
+            latest: platform.map_or(CURRENT, |v| v.clamp(8, CURRENT)),
+            source: None,
+            target: None,
+            release: None,
+            preview: false,
+        }
+    }
+
     pub fn set(&mut self, option: &str, value: &'a str) -> Result<(), String> {
         let number = value.strip_prefix("1.").unwrap_or(value);
         let version = number.parse::<u8>().ok().filter(|v| {
-            (1..=CURRENT).contains(v)
+            (1..=self.latest).contains(v)
                 && v.to_string() == number
                 && (value == number && *v >= 5 || value != number && *v <= 10)
         });
@@ -90,8 +104,8 @@ impl<'a> VersionOptions<'a> {
                 return Err(invalid);
             }
         }
-        let source = self.source.map(|s| s.0).or(self.release).unwrap_or(CURRENT);
-        let target = self.target.map(|t| t.0).or(self.release).unwrap_or(CURRENT);
+        let source = self.source.map(|s| s.0).or(self.release).unwrap_or(self.latest);
+        let target = self.target.map(|t| t.0).or(self.release).unwrap_or(self.latest);
         let minimum = if source < 4 { 1 } else { source };
         if target < minimum {
             if !lint.quiet {
@@ -134,8 +148,9 @@ impl<'a> VersionOptions<'a> {
                 );
                 return Err(invalid);
             }
-            if source != CURRENT {
-                messages.push(if raw { format!("- compiler.err.preview.not.latest: {source}, {CURRENT}") } else { format!("error: invalid source release {source} with --enable-preview\n  (preview language features are only supported for release {CURRENT})") });
+            let latest = self.latest;
+            if source != latest {
+                messages.push(if raw { format!("- compiler.err.preview.not.latest: {source}, {latest}") } else { format!("error: invalid source release {source} with --enable-preview\n  (preview language features are only supported for release {latest})") });
                 return Err(invalid);
             }
         }
@@ -156,7 +171,7 @@ impl<'a> VersionOptions<'a> {
             }
             lint.warning_count += 1;
         };
-        if self.release.is_none() && source < CURRENT && (source <= 8 || !system) {
+        if self.release.is_none() && source < self.latest && (source <= 8 || !system) {
             let (key, path) = if source <= 8 {
                 ("source.no.bootclasspath", "bootstrap class path")
             } else {
@@ -242,6 +257,7 @@ impl<'a> VersionOptions<'a> {
             target,
             release: self.release,
             preview: self.preview,
+            latest: self.latest,
         })
     }
 }
