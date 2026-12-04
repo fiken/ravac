@@ -10,6 +10,7 @@ pub(crate) struct Processing<'a> {
     vm: Vec<&'a str>,
     mode: Option<&'a str>,
     requested: bool,
+    print: bool,
 }
 
 impl<'a> Processing<'a> {
@@ -28,6 +29,10 @@ impl<'a> Processing<'a> {
                 self.options.push(arg);
                 self.options.push(args.next().ok_or(crate::USAGE)?);
             }
+            "-Xprint" => {
+                self.print = true;
+                self.options.push(arg);
+            }
             "-XprintRounds"
             | "-XprintProcessorInfo"
             | "-XDaccessInternalAPI"
@@ -45,14 +50,18 @@ impl<'a> Processing<'a> {
     }
 
     pub fn enabled(&self) -> bool {
+        if self.print {
+            return true;
+        }
         match self.mode {
             Some(mode) => mode != "-proc:none",
             None => self.requested,
         }
     }
 
+    /// Som javac skriver -Xprint ut elementene i stedet for å lage klassefiler.
     pub fn only(&self) -> bool {
-        self.mode == Some("-proc:only")
+        self.print || self.mode == Some("-proc:only")
     }
 
     pub fn run(&self, inputs: &[PathBuf], dest: &Path, scratch: &Scratch) -> Result<ExitCode> {
