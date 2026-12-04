@@ -1,5 +1,6 @@
 tools/javac/4241573/T4241573.java
 tools/javac/4846262/CheckEBCDICLocaleTest.java
+tools/javac/4880220/T4880220.java
 tools/javac/4917091/Test255.java
 tools/javac/4917091/Test256a.java
 tools/javac/4917091/Test256b.java
@@ -98,6 +99,7 @@ tools/javac/8138840/T8138840.java
 tools/javac/8138840/T8139243.java
 tools/javac/8138840/T8139249.java
 tools/javac/8161985/T8161985a.java
+tools/javac/8167000/T8167000.java
 tools/javac/8169345/T8169345a.java
 tools/javac/8169345/T8169345b.java
 tools/javac/8169345/T8169345c.java
@@ -123,6 +125,7 @@ tools/javac/AnonStaticMember_2.java
 tools/javac/AnonStaticMember_3.java
 tools/javac/AnonymousClass/AnonymousClassFlags.java
 tools/javac/AnonymousClass/AnonymousCtorExceptionTest.java
+tools/javac/AnonymousClass/AnonymousInSuperCallTest.java
 tools/javac/AnonymousClass/CtorAccessBypassTest.java
 tools/javac/AnonymousConstructorExceptions.java
 tools/javac/AnonymousNull.java
@@ -260,6 +263,7 @@ tools/javac/Diagnostics/compressed/T8012003a.java
 tools/javac/Diagnostics/compressed/T8020286.java
 tools/javac/Digits.java
 tools/javac/DivByZero.java
+tools/javac/DuplicateClass.java
 tools/javac/DuplicateImport.java
 tools/javac/EarlyAssert.java
 tools/javac/EmptyArray.java
@@ -354,6 +358,7 @@ tools/javac/NameCollision.java
 tools/javac/NameCollision2.java
 tools/javac/NestedDuplicateLabels.java
 tools/javac/NestedFinallyReturn.java
+tools/javac/NestedInnerClassNames.java
 tools/javac/NewGeneric.java
 tools/javac/NoStringToLower.java
 tools/javac/NonAmbiguousField/Test.java
@@ -363,6 +368,7 @@ tools/javac/NonStaticFieldExpr3.java
 tools/javac/NonStaticFinalVar.java
 tools/javac/Null2DArray.java
 tools/javac/NullQualifiedNew.java
+tools/javac/NullQualifiedNew2.java
 tools/javac/NullQualifiedSuper1.java
 tools/javac/NullQualifiedSuper2.java
 tools/javac/NullStaticQualifier.java
@@ -411,6 +417,7 @@ tools/javac/QualifiedAccess/QualifiedAccess_3.java
 tools/javac/QualifiedAccess/QualifiedAccess_4.java
 tools/javac/QualifiedConstant.java
 tools/javac/QualifiedNew.java
+tools/javac/QualifiedNewScope.java
 tools/javac/QualifiedOuterThis.java
 tools/javac/QualifiedOuterThis2.java
 tools/javac/QualifiedThisAndSuper_1.java
@@ -478,6 +485,7 @@ tools/javac/T5105890.java
 tools/javac/T6180021/AbstractSub.java
 tools/javac/T6180021/Sub.java
 tools/javac/T6181889/EmptyFinallyTest.java
+tools/javac/T6214885.java
 tools/javac/T6224167.java
 tools/javac/T6227617.java
 tools/javac/T6230128.java
@@ -634,6 +642,7 @@ tools/javac/T8182649/AddCheckForPartiallyInferredTypesTest.java
 tools/javac/T8182747/BadAnnotationRegressionTest.java
 tools/javac/T8185451/MisleadingVarArgsErrorMsgTest.java
 tools/javac/T8185983/RejectTypeArgsOnSelectTest.java
+tools/javac/T8187487/CrashWithDuplicateClassNamesTest.java
 tools/javac/T8187805/BogusRTTAForUnusedVarTest.java
 tools/javac/T8187978/FilterOutCandidatesForDiagnosticsTest.java
 tools/javac/T8194998/BrokenErrorMessageTest.java
@@ -675,8 +684,10 @@ tools/javac/T8255968/T8255968_6.java
 tools/javac/T8255968/T8255968_7.java
 tools/javac/T8255968/T8255968_8.java
 tools/javac/T8255968/T8255968_9.java
+tools/javac/T8257037/T8257037.java
 tools/javac/T8257740/T8257740_1.java
 tools/javac/T8257740/T8257740_2.java
+tools/javac/T8268592/T8268592.java
 tools/javac/T8271079.java
 tools/javac/T8286057.java
 tools/javac/T8286797.java
@@ -947,6 +958,7 @@ tools/javac/annotations/typeAnnotations/classfile/TypeAnnotationPropagationTest.
 tools/javac/annotations/typeAnnotations/classfile/TypeCasts.java
 tools/javac/annotations/typeAnnotations/classfile/Wildcards.java
 tools/javac/annotations/typeAnnotations/failures/AnnotatedClassExpr.java
+tools/javac/annotations/typeAnnotations/failures/AnnotatedMethodSelectorTest.java
 tools/javac/annotations/typeAnnotations/failures/AnnotatedMethodSelectorTest2.java
 tools/javac/annotations/typeAnnotations/failures/AnnotatedMethodSelectorTest3.java
 tools/javac/annotations/typeAnnotations/failures/AnnotationVersion.java
@@ -1214,7 +1226,9 @@ tools/javac/cast/6558559/T6558559a.java
 tools/javac/cast/6558559/T6558559b.java
 tools/javac/cast/6569057/T6569057.java
 tools/javac/cast/6586091/T6586091.java
+tools/javac/cast/6665356/T6665356.java
 tools/javac/cast/6714835/T6714835.java
+tools/javac/cast/6795580/T6795580.java
 tools/javac/cast/6932571/T6932571neg.java
 tools/javac/cast/7005095/T7005095neg.java
 tools/javac/cast/7005095/T7005095pos.java
@@ -1251,6 +1265,7 @@ tools/javac/classfiles/attributes/Signature/ConstructorTest.java
 tools/javac/classfiles/attributes/Signature/EnumTest.java
 tools/javac/classfiles/attributes/Signature/ExceptionTest.java
 tools/javac/classfiles/attributes/Signature/FieldTest.java
+tools/javac/classfiles/attributes/Signature/InnerClassTest.java
 tools/javac/classfiles/attributes/Signature/MethodParameterTest.java
 tools/javac/classfiles/attributes/Signature/MethodTypeBoundTest.java
 tools/javac/classfiles/attributes/Signature/ReturnTypeTest.java
@@ -1659,6 +1674,7 @@ tools/javac/generics/7022054/T7022054pos1.java
 tools/javac/generics/7022054/T7022054pos2.java
 tools/javac/generics/7034019/T7034019a.java
 tools/javac/generics/7034019/T7034019b.java
+tools/javac/generics/7034511/T7034511a.java
 tools/javac/generics/7034511/T7034511b.java
 tools/javac/generics/7034511/T7041019.java
 tools/javac/generics/8004094/T8004094.java
@@ -1678,6 +1694,7 @@ tools/javac/generics/CheckNoDuplicateErrors.java
 tools/javac/generics/ClassBoundCheckingOverflow.java
 tools/javac/generics/Conditional.java
 tools/javac/generics/Covar2.java
+tools/javac/generics/Covar3.java
 tools/javac/generics/Covar4.java
 tools/javac/generics/Crash01.java
 tools/javac/generics/Crash02.java
@@ -1706,6 +1723,7 @@ tools/javac/generics/LoadOrder.java
 tools/javac/generics/LowerBoundBottomTypeTest.java
 tools/javac/generics/MissingBridge.java
 tools/javac/generics/MissingCast.java
+tools/javac/generics/MissingCast2.java
 tools/javac/generics/Multibound1.java
 tools/javac/generics/MultipleInheritance.java
 tools/javac/generics/NameOrder.java
@@ -1772,6 +1790,7 @@ tools/javac/generics/diamond/T8041713/DiamondPlusUnexistingMethodRefCrashTest.ja
 tools/javac/generics/diamond/neg/Neg08.java
 tools/javac/generics/diamond/neg/Neg09a.java
 tools/javac/generics/diamond/neg/Neg09b.java
+tools/javac/generics/diamond/neg/Neg09c.java
 tools/javac/generics/diamond/neg/Neg09d.java
 tools/javac/generics/diamond/neg/Neg10.java
 tools/javac/generics/diamond/neg/Neg11.java
@@ -1781,6 +1800,7 @@ tools/javac/generics/diamond/neg/Neg15.java
 tools/javac/generics/diamond/neg/Neg16.java
 tools/javac/generics/diamond/neg/Neg17.java
 tools/javac/generics/diamond/neg/Neg18.java
+tools/javac/generics/diamond/neg/Neg19.java
 tools/javac/generics/diamond/neg/Neg20.java
 tools/javac/generics/diamond/neg/T8078473.java
 tools/javac/generics/diamond/neg/T8078473_2.java
@@ -1791,6 +1811,7 @@ tools/javac/generics/diamond/pos/Pos04.java
 tools/javac/generics/diamond/pos/Pos05.java
 tools/javac/generics/diamond/pos/Pos06.java
 tools/javac/generics/diamond/pos/Pos07.java
+tools/javac/generics/diamond/pos/Pos08.java
 tools/javac/generics/forwardSeparateBound/ForwardSeparateBound2.java
 tools/javac/generics/genericAbstract/A.java
 tools/javac/generics/inference/4941882/T4941882.java
@@ -1992,6 +2013,7 @@ tools/javac/generics/typevars/T6880344.java
 tools/javac/generics/typevars/T7040883.java
 tools/javac/generics/typevars/T7148242.java
 tools/javac/generics/wildcards/6320612/T6320612.java
+tools/javac/generics/wildcards/6330931/T6330931.java
 tools/javac/generics/wildcards/6437894/T6437894.java
 tools/javac/generics/wildcards/6651719/T6651719a.java
 tools/javac/generics/wildcards/6762569/T6762569a.java
@@ -2145,6 +2167,7 @@ tools/javac/lambda/DoubleStaticImport.java
 tools/javac/lambda/EffectivelyFinal01.java
 tools/javac/lambda/EffectivelyFinalTest.java
 tools/javac/lambda/EffectivelyFinalThrows.java
+tools/javac/lambda/ErroneousArg.java
 tools/javac/lambda/ExceptionsInLambda.java
 tools/javac/lambda/FunctionalInterfaceAnno.java
 tools/javac/lambda/FunctionalInterfaceAnno02.java
@@ -2273,6 +2296,8 @@ tools/javac/lambda/MethodReference37.java
 tools/javac/lambda/MethodReference38.java
 tools/javac/lambda/MethodReference39.java
 tools/javac/lambda/MethodReference40.java
+tools/javac/lambda/MethodReference42.java
+tools/javac/lambda/MethodReference44.java
 tools/javac/lambda/MethodReference45.java
 tools/javac/lambda/MethodReference46.java
 tools/javac/lambda/MethodReference47.java
@@ -2728,6 +2753,7 @@ tools/javac/modules/UsesTest.java
 tools/javac/modules/WrongErrorMessageForNestedServiceProviderTest.java
 tools/javac/multicatch/7005371/T7005371.java
 tools/javac/multicatch/7030606/DisjunctiveTypeWellFormednessTest.java
+tools/javac/multicatch/7030606/T7030606.java
 tools/javac/multicatch/8071291/T8071291.java
 tools/javac/multicatch/Neg01.java
 tools/javac/multicatch/Neg01eff_final.java
@@ -3199,6 +3225,7 @@ tools/javac/serial/SerialWarnAnon.java
 tools/javac/sourcePath/SourcePath.java
 tools/javac/sourcePath2/SourcePath2.java
 tools/javac/stackmap/OrdinarySwitchStackMapTest.java
+tools/javac/stackmap/StackMapTest.java
 tools/javac/stackmap/UninitThis.java
 tools/javac/staticImport/6537020/T6537020.java
 tools/javac/staticImport/6665223/T6665223.java
@@ -3211,6 +3238,7 @@ tools/javac/staticImport/Shadow.java
 tools/javac/staticImport/StaticImport.java
 tools/javac/staticImport/StaticImport2.java
 tools/javac/staticQualifiedNew/StaticQualifiedNew.java
+tools/javac/static_error/ShouldStopOnStaticError.java
 tools/javac/switchexpr/BlockExpression.java
 tools/javac/switchexpr/BreakTest.java
 tools/javac/switchexpr/CRT.java
@@ -3315,6 +3343,7 @@ tools/javac/unicode/SupplementaryJavaID6.java
 tools/javac/unicode/TripleQuote.java
 tools/javac/unicode/UnicodeAtEOL.java
 tools/javac/unicode/UnicodeCommentDelimiter.java
+tools/javac/unicode/UnicodeNewline.java
 tools/javac/unicode/UnicodeUnicode.java
 tools/javac/unicode/Unmappable.java
 tools/javac/unit/T6198196.java
@@ -3347,6 +3376,8 @@ tools/javac/varargs/6730476/T6730476b.java
 tools/javac/varargs/6993978/T6993978neg.java
 tools/javac/varargs/7042566/T7042566.java
 tools/javac/varargs/7043922/T7043922.java
+tools/javac/varargs/7097436/T7097436.java
+tools/javac/varargs/8055514/T8055514.java
 tools/javac/varargs/Anon.java
 tools/javac/varargs/BadSyntax2.java
 tools/javac/varargs/ElementTypeMissingTest.java
