@@ -544,10 +544,15 @@ impl Pool {
     }
 }
 
+enum StackItem {
+    Integer,
+    Object(String),
+}
+
 struct Frame {
     locals: Vec<Type>,
     uninitialized: Vec<(usize, usize)>,
-    exception: Option<String>,
+    stack: Option<StackItem>,
 }
 
 struct Handler {
@@ -891,9 +896,32 @@ impl Code {
         }
         Ok(())
     }
+    pub fn push_condition(
+        &mut self,
+        jumps: Vec<usize>,
+        taken: bool,
+        locals: Vec<Type>,
+    ) -> Result<()> {
+        debug_assert_eq!(self.depth, 0);
+        self.op(if taken { 0x03 } else { 0x04 }, 1);
+        let end = self.jump(0xa7, 0);
+        self.depth = 0;
+        self.close_locals(locals.len());
+        let target = self.mark(locals.clone());
+        for jump in jumps {
+            self.patch_jump(jump, target)?;
+        }
+        self.op(if taken { 0x04 } else { 0x03 }, 1);
+        self.frame(locals).stack = Some(StackItem::Integer);
+        self.patch_jump(end, self.position())
+    }
     pub fn mark(&mut self, locals: Vec<Type>) -> usize {
         debug_assert_eq!(self.depth, 0);
-        let pos = self.bytes.len();
+        self.frame(locals);
+        self.position()
+    }
+    fn frame(&mut self, locals: Vec<Type>) -> &mut Frame {
+        let pos = self.position();
         self.frames
             .entry(pos)
             .and_modify(|frame| {
@@ -908,9 +936,8 @@ impl Code {
             .or_insert(Frame {
                 locals,
                 uninitialized: vec![],
-                exception: None,
-            });
-        pos
+                stack: None,
+            })
     }
     pub fn mark_uninitialized_local(&mut self, local: usize, allocation: usize) {
         for (_, frame) in self.frames.range_mut((allocation + 1)..) {
@@ -936,8 +963,9 @@ impl Code {
         common: &str,
         locals: Vec<Type>,
     ) {
-        let entry = self.mark(locals);
-        self.frames.get_mut(&entry).unwrap().exception = Some(common.to_owned());
+        debug_assert_eq!(self.depth, 0);
+        let entry = self.position();
+        self.frame(locals).stack = Some(StackItem::Object(common.to_owned()));
         self.handlers
             .extend(ranges.into_iter().map(|(start, end, exception)| Handler {
                 start,
@@ -984,7 +1012,7 @@ impl Code {
                 Frame {
                     locals,
                     uninitialized,
-                    exception,
+                    stack,
                 },
             ) in self.frames
             {
@@ -1035,10 +1063,14 @@ impl Code {
                         }
                     }
                 }
-                u2(&mut table, u16::from(exception.is_some()));
-                if let Some(name) = exception {
-                    table.push(7);
-                    u2(&mut table, pool.class(&name));
+                u2(&mut table, u16::from(stack.is_some()));
+                match stack {
+                    Some(StackItem::Integer) => table.push(1),
+                    Some(StackItem::Object(name)) => {
+                        table.push(7);
+                        u2(&mut table, pool.class(&name));
+                    }
+                    None => {}
                 }
             }
             attribute(&mut out, pool.utf("StackMapTable"), table)?;
