@@ -520,6 +520,7 @@ pub struct SupertypeSite {
 #[derive(Default)]
 pub struct HierarchySites {
     pub start: usize,
+    pub inner_depth: usize,
     pub unresolved_supertype: bool,
     pub implicit_enum_abstract: std::cell::Cell<bool>,
     pub parameterized: bool,
@@ -3599,8 +3600,15 @@ impl<'a> Parser<'a> {
         } else {
             class.enclosing.is_some() && class.flags & STATIC == 0
         };
-        let depth = self.inner_depths.last().copied().unwrap_or(0);
-        self.inner_depths.push(if inner { depth + 1 } else { 0 });
+        let depth = if inner {
+            1 + self.inner_depths.last().copied().unwrap_or(0)
+        } else {
+            0
+        };
+        self.inner_depths.push(depth);
+        if let Some(sites) = &mut class.hierarchy_sites {
+            sites.inner_depth = depth;
+        }
         let enclosing_boundary = self.static_boundary;
         self.generic_owners.push(declared);
         let parameterized = class
@@ -3926,6 +3934,7 @@ impl<'a> Parser<'a> {
                         return Err("interface fields must be public and initialized".into());
                     }
                     flags |= PUBLIC | STATIC | FINAL;
+                    self.static_boundary = self.generic_owners.len();
                     self.parameterized_context = false;
                 }
                 if !formals.is_empty() || ty == Type::Void || override_site.is_some() {

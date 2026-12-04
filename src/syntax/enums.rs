@@ -79,7 +79,10 @@ impl Parser<'_> {
             } else {
                 self.words[self.pos].0
             };
-            match self.args(site) {
+            let outer = std::mem::replace(&mut self.static_boundary, self.generic_owners.len());
+            let args = self.args(site);
+            self.static_boundary = outer;
+            match args {
                 Ok(args) => args,
                 Err(_)
                     if matches!(&self.syntax_error,
