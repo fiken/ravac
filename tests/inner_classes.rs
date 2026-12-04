@@ -285,3 +285,50 @@ public class Main {
         &[],
     );
 }
+
+#[test]
+fn subclasses_of_local_types_keep_their_enclosing_type_arguments() {
+    let w = Workspace::new("local-supertype-signatures");
+    let file = w.0.join("Main.java");
+    fs::write(
+        &file,
+        r#"package demo;
+        public class Main<T> {
+            void test() {
+                class Local {}
+                class Generic<U> {}
+                class Named extends Local implements java.io.Serializable {}
+                class Raw extends Generic {}
+                new Local() {};
+                new Generic() {};
+            }
+            static <U> void other() {
+                class StaticLocal {}
+                class Named extends StaticLocal {}
+            }
+            public static void main(String[] args) { new Main<String>().test(); other(); }
+        }"#,
+    )
+    .unwrap();
+    let signatures = |mut compiler: std::process::Command, out: &str| {
+        let out = w.0.join(out);
+        success(
+            compiler
+                .args(["--release", "21", "-d"])
+                .arg(&out)
+                .arg(&file),
+        );
+        execute(&out);
+        ["1", "2", "1Named", "2Named", "1Raw"].map(|suffix| {
+            javap(&out, &format!("demo.Main${suffix}"))
+                .lines()
+                .find_map(|line| line.strip_prefix("Signature: // ").map(str::to_owned))
+        })
+    };
+    let expected = signatures(jdk("javac"), "reference");
+    assert_eq!(
+        expected[2].as_deref(),
+        Some("Ldemo/Main$1Local;Ljava/io/Serializable;")
+    );
+    assert_eq!(signatures(ravac(), "ours"), expected);
+}

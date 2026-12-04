@@ -1221,8 +1221,11 @@ impl<'a> Classes<'a> {
         self.find(name)?
             .ok_or_else(|| format!("unknown class '{name}'"))
     }
+    pub fn source_class(&self, name: &str) -> Option<&Class> {
+        self.source.get(name).copied()
+    }
     pub fn find(&self, name: &str) -> Result<Option<&Class>> {
-        if let Some(class) = self.source.get(name) {
+        if let Some(class) = self.source_class(name) {
             return Ok(Some(class));
         }
         if let Some(class) = self.headers.get(name).and_then(|h| h.class.as_ref()) {

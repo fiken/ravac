@@ -1131,6 +1131,54 @@ fn signature(data: &mut Vec<u8>, pool: &mut Pool, sig: String, descriptor: &str)
     Ok(1)
 }
 
+fn supertype_signature<'a>(
+    class: &'a Class,
+    classes: &Classes<'_>,
+) -> Option<std::borrow::Cow<'a, str>> {
+    if let Some(sig) = &class.signature {
+        return Some(sig.as_str().into());
+    }
+    if let Some(parent) = class
+        .anonymous
+        .as_ref()
+        .and_then(|a| a.generic_parent.get())
+    {
+        return Some(
+            if class.interfaces.is_empty() {
+                parent.signature()
+            } else {
+                format!("Ljava/lang/Object;{}", parent.signature())
+            }
+            .into(),
+        );
+    }
+    let name = class.parent.as_deref()?;
+    if !name.contains('$') {
+        return None;
+    }
+    let parent = classes.source_class(name)?;
+    if parent.local.is_none()
+        || !parent
+            .hierarchy_sites
+            .as_ref()
+            .is_some_and(|s| s.parameterized)
+        || parent
+            .signature
+            .as_ref()
+            .is_some_and(|sig| sig.starts_with('<'))
+    {
+        return None;
+    }
+    // javac writes a local superclass with enclosing type arguments using its binary name.
+    let mut sig = format!("L{name};");
+    for interface in &class.interfaces {
+        sig.push('L');
+        sig.push_str(interface);
+        sig.push(';');
+    }
+    Some(sig.into())
+}
+
 pub fn encode(
     class: &Class,
     pool: &mut Pool,
@@ -1438,20 +1486,9 @@ pub fn encode(
         )?;
         n += 1;
     }
-    let anonymous_signature = class
-        .anonymous
-        .as_ref()
-        .and_then(|a| a.generic_parent.get())
-        .map(|parent| {
-            if class.interfaces.is_empty() {
-                parent.signature()
-            } else {
-                format!("Ljava/lang/Object;{}", parent.signature())
-            }
-        });
     let mut class_signature = vec![];
-    if let Some(sig) = class.signature.as_ref().or(anonymous_signature.as_ref()) {
-        let index = pool.descriptor(sig);
+    if let Some(sig) = supertype_signature(class, classes) {
+        let index = pool.descriptor(&sig);
         attribute(
             &mut class_signature,
             pool.utf("Signature"),
