@@ -12,6 +12,7 @@ tools/javac/5045412/Bar.java
 tools/javac/5045412/Foo.java
 tools/javac/6199662/Tree.java
 tools/javac/6302184/HiddenOptionsShouldUseGivenEncodingTest.java
+tools/javac/6304921/T6304921.java
 tools/javac/6304921/TestLog.java
 tools/javac/6330920/T6330920.java
 tools/javac/6330997/T6330997.java
@@ -104,6 +105,9 @@ tools/javac/8167000/T8167000b.java
 tools/javac/8169345/T8169345a.java
 tools/javac/8169345/T8169345b.java
 tools/javac/8169345/T8169345c.java
+tools/javac/8194932/T8194932.java
+tools/javac/8203436/T8203436a.java
+tools/javac/8203436/T8203436b.java
 tools/javac/8230827/T8230827.java
 tools/javac/8236697/T8236697.java
 tools/javac/8245153/T8245153.java
@@ -329,6 +333,7 @@ tools/javac/InstanceInitException_2.java
 tools/javac/InterfaceAssert.java
 tools/javac/InterfaceFieldParsing_1.java
 tools/javac/InterfaceInInner.java
+tools/javac/InterfaceMemberClassModifiers.java
 tools/javac/InterfaceObjectIncompatibility.java
 tools/javac/InterfaceObjectInheritance.java
 tools/javac/InterfaceOverrideCheck.java
@@ -677,6 +682,7 @@ tools/javac/T8222795/ConditionalAndPostfixOperator.java
 tools/javac/T8222949/TestConstantDynamic.java
 tools/javac/T8223942/ClientCodeWrappersShouldOverrideAllMethodsTest.java
 tools/javac/T8231622/T8231622.java
+tools/javac/T8254557/T8254557.java
 tools/javac/T8255968/T8255968_1.java
 tools/javac/T8255968/T8255968_10.java
 tools/javac/T8255968/T8255968_11.java
@@ -1243,6 +1249,8 @@ tools/javac/cast/6586091/T6586091.java
 tools/javac/cast/6665356/T6665356.java
 tools/javac/cast/6714835/T6714835.java
 tools/javac/cast/6795580/T6795580.java
+tools/javac/cast/6932571/T6932571a.java
+tools/javac/cast/6932571/T6932571b.java
 tools/javac/cast/6932571/T6932571neg.java
 tools/javac/cast/7005095/T7005095neg.java
 tools/javac/cast/7005095/T7005095pos.java
@@ -1289,6 +1297,7 @@ tools/javac/classfiles/attributes/SourceFile/LocalClassTest.java
 tools/javac/classfiles/attributes/SourceFile/MixTest.java
 tools/javac/classfiles/attributes/SourceFile/ModuleInfoTest.java
 tools/javac/classfiles/attributes/SourceFile/NoSourceFileAttribute.java
+tools/javac/classfiles/attributes/SourceFile/SyntheticClassTest.java
 tools/javac/classfiles/attributes/SourceFile/TopLevelClassesOneFileTest.java
 tools/javac/classfiles/attributes/Synthetic/AccessToPrivateInnerClassConstructorsTest.java
 tools/javac/classfiles/attributes/Synthetic/AccessToPrivateInnerClassMembersTest.java
@@ -1683,6 +1692,7 @@ tools/javac/generics/6987475/T6987475pos.java
 tools/javac/generics/7007615/T7007615.java
 tools/javac/generics/7007615/acc1/AccessibilityCheck01.java
 tools/javac/generics/7007615/acc2/AccessibilityCheck02.java
+tools/javac/generics/7015430/T7015430.java
 tools/javac/generics/7020657/T7020657neg.java
 tools/javac/generics/7020657/T7020657pos.java
 tools/javac/generics/7022054/T7022054neg1.java
@@ -1813,6 +1823,7 @@ tools/javac/generics/diamond/neg/Neg09c.java
 tools/javac/generics/diamond/neg/Neg09d.java
 tools/javac/generics/diamond/neg/Neg10.java
 tools/javac/generics/diamond/neg/Neg11.java
+tools/javac/generics/diamond/neg/Neg12.java
 tools/javac/generics/diamond/neg/Neg13.java
 tools/javac/generics/diamond/neg/Neg14.java
 tools/javac/generics/diamond/neg/Neg15.java
@@ -1821,6 +1832,8 @@ tools/javac/generics/diamond/neg/Neg17.java
 tools/javac/generics/diamond/neg/Neg18.java
 tools/javac/generics/diamond/neg/Neg19.java
 tools/javac/generics/diamond/neg/Neg20.java
+tools/javac/generics/diamond/neg/Neg21.java
+tools/javac/generics/diamond/neg/Neg22.java
 tools/javac/generics/diamond/neg/Neg23.java
 tools/javac/generics/diamond/neg/T8078473.java
 tools/javac/generics/diamond/neg/T8078473_2.java
@@ -2152,6 +2165,7 @@ tools/javac/lambda/8043179/LambdaMutateFinalVar.java
 tools/javac/lambda/8051958/T8051958.java
 tools/javac/lambda/8063054/T8063054a.java
 tools/javac/lambda/8063054/T8063054b.java
+tools/javac/lambda/8066974/T8066974.java
 tools/javac/lambda/8067792/T8067792.java
 tools/javac/lambda/8068399/T8068399.java
 tools/javac/lambda/8068430/T8068430.java
@@ -2407,6 +2421,7 @@ tools/javac/lambda/T8129740/AllowEnclosingVarCaptureTest.java
 tools/javac/lambda/T8129740/CaptureInCtorChainingTest.java
 tools/javac/lambda/T8129740/QualifiedThisAccessTest.java
 tools/javac/lambda/T8145051.java
+tools/javac/lambda/T8175317.java
 tools/javac/lambda/T8195598.java
 tools/javac/lambda/T8209407/VerifierErrorInnerPlusLambda.java
 tools/javac/lambda/T8213703/InvalidReceiverTypeTest.java
@@ -2437,6 +2452,7 @@ tools/javac/lambda/TargetType34.java
 tools/javac/lambda/TargetType35.java
 tools/javac/lambda/TargetType36.java
 tools/javac/lambda/TargetType37.java
+tools/javac/lambda/TargetType38.java
 tools/javac/lambda/TargetType40.java
 tools/javac/lambda/TargetType42.java
 tools/javac/lambda/TargetType44.java
@@ -2753,6 +2769,7 @@ tools/javac/modules/ModulesAndClassPathTest.java
 tools/javac/modules/ModulesAndModuleSourcePathTest.java
 tools/javac/modules/MultiModuleModeTest.java
 tools/javac/modules/NPECompilingModuleInfoTest.java
+tools/javac/modules/NPEEmptyFileTest.java
 tools/javac/modules/ObscureMessageForBadProvidesTest.java
 tools/javac/modules/OpenModulesTest.java
 tools/javac/modules/OutputDirTest.java
@@ -2821,8 +2838,10 @@ tools/javac/options/BCPOrSystemNotSpecified.java
 tools/javac/options/HelpOutputColumnWidthTest.java
 tools/javac/options/IsSupportedOptionTest.java
 tools/javac/options/T6900037.java
+tools/javac/options/T6949443.java
 tools/javac/options/T6986895.java
 tools/javac/options/T7022337.java
+tools/javac/options/XjcovUnionTypeTest.java
 tools/javac/options/modes/AtFilesTest.java
 tools/javac/options/modes/DocLintTest.java
 tools/javac/options/modes/FSInfoTest.java
@@ -3272,6 +3291,7 @@ tools/javac/staticImport/StaticImport2.java
 tools/javac/staticQualifiedNew/StaticQualifiedNew.java
 tools/javac/static_error/ShouldStopOnStaticError.java
 tools/javac/switchexpr/BlockExpression.java
+tools/javac/switchexpr/BooleanNumericNonNumeric.java
 tools/javac/switchexpr/BreakTest.java
 tools/javac/switchexpr/CRT.java
 tools/javac/switchexpr/DefiniteAssignment1.java
@@ -3303,6 +3323,8 @@ tools/javac/switchexpr/SwitchExpressionScopesIsolated.java
 tools/javac/switchexpr/SwitchExpressionSimpleVisitorTest.java
 tools/javac/switchexpr/TryCatch.java
 tools/javac/switchexpr/TryCatchFinally.java
+tools/javac/switchexpr/WarnWrongYieldTest.java
+tools/javac/switchexpr/WrongYieldTest.java
 tools/javac/switchextra/CaseTest.java
 tools/javac/switchextra/DefiniteAssignment1.java
 tools/javac/switchextra/DefiniteAssignment2.java

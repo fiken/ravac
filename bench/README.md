@@ -63,6 +63,8 @@ Adapteren sender jtregs kildefiler, søkestier og kompilatorflagg til ravac. Den
 
 Resultatmappen inneholder `report/html/report.html`, `report/text/summary.txt`, en `.jtr` per test i `work/`, adapterens kallogg `calls.jsonl` og `summary.json`. Feltet `with_ravac_call` teller tester med minst ett registrert ravac-kall per utfall. Jtreg returnerer en feilkode når testsuiten har avvik. Bruk `--run-ignored` for å kjøre tester merket `@ignore`.
 
+Med ravac `224348b` bestod 3 505 av 3 756 tester fra OpenJDK 21 GA, 22 flere enn med `5fb6b69`. Alle tidligere beståtte tester bestod igjen. 234 fikk `Failed` og 17 fikk `Error`, inkludert ni merket `@ignore`. Av 3 732 tester med registrert ravac-kall bestod 3 490. Flere tester for generisk typeinferens, konstruktørreferanser, modulbygg og klassefilattributter består. [Maskinlesbart resultat](openjdk-21-javac.json)
+
 Med ravac `c176f58` bestod 3 366 av 3 756 tester fra OpenJDK 21 GA, 24 flere enn sist. Alle tidligere beståtte tester bestod igjen. 362 fikk `Failed` og 28 fikk `Error`. Av 3 732 tester med registrert ravac-kall bestod 3 351. Ni tester merket `@ignore` inngår i `Error`. Ravac skriver `EnclosingMethod` og linjetabeller som javac, og melder referanser før superkonstruktøren og kvalifisert `new` som javac.
 
 Med ravac `ed85cfe` bestod 3 342 av 3 756 tester fra OpenJDK 21 GA, 32 flere enn sist. Alle tidligere beståtte tester bestod igjen. 385 fikk `Failed` og 29 fikk `Error`. Av 3 732 tester med registrert ravac-kall bestod 3 326. Ni tester merket `@ignore` inngår i `Error`. Unchecked-kall, anonym diamant og multicatch utledes som i javac, og metodereferanser kan ha annoterte og eksplisitte typeargumenter.
