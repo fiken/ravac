@@ -27,7 +27,15 @@ impl Drop for AnonymousParents<'_> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum ReturnMode {
     All,
+    Inference,
     Standalone,
+}
+
+#[derive(Clone)]
+pub(super) struct LambdaReturns {
+    pub mode: ReturnMode,
+    pub types: Vec<Type>,
+    pub diamonds: Vec<infer::ReturnedDiamond>,
 }
 
 #[derive(PartialEq, Eq)]
@@ -56,7 +64,7 @@ type Cache<T> = HashMap<usize, Vec<(ProbeInputs, T)>>;
 
 #[derive(Default)]
 pub(super) struct LambdaProbes {
-    pub(super) returns: Cache<Option<Vec<Type>>>,
+    pub(super) returns: Cache<Option<LambdaReturns>>,
     pub(super) accepts: Cache<bool>,
     pub(super) diamonds: HashMap<(usize, u64), Option<infer::Diamond>>,
     pub(super) evidence: HashMap<(usize, u64), Option<Type>>,

@@ -1143,7 +1143,7 @@ struct Context<'a, 'p> {
     unchecked_argument: bool,
     thrown: Option<Vec<Thrown>>,
     uncaught: Option<&'p mut Vec<BodyDiagnostic>>,
-    inferred_returns: Option<(probes::ReturnMode, Vec<Type>)>,
+    inferred_returns: Option<probes::LambdaReturns>,
     rethrow_types: HashMap<String, Vec<Type>>,
     protected_writes: Vec<FinalAssignments>,
     final_locals: HashMap<String, (usize, AssignmentError)>,

@@ -1689,12 +1689,14 @@ impl<'a> Context<'a, '_> {
         Some(lower)
     }
 
-    fn standalone_return(&self, expr: &Expr) -> Result<bool> {
+    pub(super) fn standalone_return(&self, expr: &Expr) -> Result<bool> {
         match expr {
             Expr::Lambda(_)
             | Expr::MethodReference(..)
             | Expr::ArrayConstructor(..)
             | Expr::New(_, _, true, _) => Ok(false),
+            Expr::Anonymous(_, args) if args.diamond.is_some() => Ok(false),
+            Expr::MemberNew(_, new) if new.args.diamond.is_some() => Ok(false),
             Expr::Call(receiver, name, args, None, _) => Ok(self
                 .argument_methods(receiver.as_deref(), name, args)?
                 .is_some_and(|methods| {
@@ -1711,9 +1713,21 @@ impl<'a> Context<'a, '_> {
     }
 
     pub(super) fn probe_return(&mut self, expr: &Expr) -> Result<Type> {
-        let (mode, returns) = self.inferred_returns.as_ref().unwrap();
-        let start = returns.len();
-        if *mode == probes::ReturnMode::Standalone && !self.standalone_return(expr)? {
+        let returns = self.inferred_returns.as_ref().unwrap();
+        let mode = returns.mode;
+        let start = returns.types.len();
+        if mode == probes::ReturnMode::Inference
+            && let Some(diamond) = infer::ReturnedDiamond::from_expr(self, expr)
+        {
+            self.inferred_returns
+                .as_mut()
+                .unwrap()
+                .diamonds
+                .push(diamond);
+            self.code.op(0x01, 1);
+            return Ok(Type::Null);
+        }
+        if mode == probes::ReturnMode::Standalone && !self.standalone_return(expr)? {
             self.code.op(0x01, 1);
             return Ok(Type::Null);
         }
@@ -1732,12 +1746,16 @@ impl<'a> Context<'a, '_> {
             if value.reference() && conversions::unboxed(&value).is_none() {
                 return Ok(value);
             }
-            self.inferred_returns.as_mut().unwrap().1.truncate(start);
+            self.inferred_returns
+                .as_mut()
+                .unwrap()
+                .types
+                .truncate(start);
         }
         if value != Type::Null {
             let boxed = conversions::wrapper(&value)
                 .map_or_else(|| value.clone(), |(n, _)| Type::Object(n.into()));
-            self.inferred_returns.as_mut().unwrap().1.push(boxed);
+            self.inferred_returns.as_mut().unwrap().types.push(boxed);
         }
         Ok(value)
     }
@@ -1748,7 +1766,7 @@ impl<'a> Context<'a, '_> {
         params: &[Type],
         sam: &Method,
         mode: probes::ReturnMode,
-    ) -> Option<Vec<Type>> {
+    ) -> Option<probes::LambdaReturns> {
         self.probe_lambda(
             lambda,
             probes::Query::Returns(params.to_vec(), sam.exceptions.clone(), mode),
@@ -1764,7 +1782,11 @@ impl<'a> Context<'a, '_> {
                 for (name, input) in lambda.params.iter().zip(params) {
                     probe.declare(name, input).ok()?;
                 }
-                probe.inferred_returns = Some((mode, vec![]));
+                probe.inferred_returns = Some(probes::LambdaReturns {
+                    mode,
+                    types: vec![],
+                    diamonds: vec![],
+                });
                 match &lambda.body {
                     LambdaBody::Value(body) => {
                         probe.probe_return(&body.expr).ok()?;
@@ -1783,7 +1805,7 @@ impl<'a> Context<'a, '_> {
                         }
                     }
                 }
-                probe.inferred_returns.map(|(_, returns)| returns)
+                probe.inferred_returns
             },
         )
     }
@@ -1803,7 +1825,9 @@ impl<'a> Context<'a, '_> {
         }
         let output = match arg {
             Expr::Lambda(lambda) => {
-                let returns = self.lambda_returns(lambda, &params, sam, probes::ReturnMode::All)?;
+                let returns = self
+                    .lambda_returns(lambda, &params, sam, probes::ReturnMode::All)?
+                    .types;
                 if returns.is_empty() {
                     return generics::callback_default(method, variable);
                 }
