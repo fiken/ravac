@@ -47,6 +47,58 @@ fn class_type_variables_in_static_contexts_match_javac() {
 }
 
 #[test]
+fn interface_fields_have_static_type_scope() {
+    compare_diagnostics(
+        "interface-field-type-scope",
+        &[(
+            "I.java",
+            r#"interface I<T> {
+    java.util.List<? extends T[]> list = null;
+    T[] array = null;
+    T get();
+    default T first(T x) { return x; }
+    <T> T id(T x);
+}
+"#,
+        )],
+        &[],
+    );
+    compare_diagnostics(
+        "interface-field-initializer-type-scope",
+        &[(
+            "I.java",
+            "interface I<String> { Object value = (String) null; Class<?> c = String.class; }",
+        )],
+        &[],
+    );
+    compare_diagnostics(
+        "interface-field-value-receivers",
+        &[(
+            "I.java",
+            r#"import java.util.function.*;
+interface I<T> {
+    String T = "";
+    IntSupplier method = T::length;
+    int length = T.length();
+    Function<String, IntSupplier> lambda = T -> T::length;
+}"#,
+        )],
+        &[],
+    );
+    compare_diagnostics(
+        "interface-field-type-receivers",
+        &[(
+            "I.java",
+            r#"interface I<String> {
+    java.util.function.Function<Object, java.lang.String> f = String::valueOf;
+    Object x = String.valueOf(1);
+}"#,
+        )],
+        &[],
+    );
+}
+
+#[test]
 fn supertypes_must_be_classes_or_interfaces() {
     compare_diagnostics(
         "supertype-kind",

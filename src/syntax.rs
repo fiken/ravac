@@ -875,6 +875,12 @@ struct TypeVariable {
     bounds_known: bool,
 }
 
+impl TypeVariable {
+    fn behind_static_boundary(&self, boundary: usize) -> bool {
+        self.class_parameter && self.owner_depth < boundary
+    }
+}
+
 #[derive(Default)]
 struct FileImports {
     singles: HashMap<String, imports::Single>,
@@ -1562,6 +1568,7 @@ pub enum Expr {
     EnumNew(InvocationArgs),
     ClassLiteral(Type),
     LocalQualifier(String, String, usize),
+    StaticTypeVariable(String, usize),
     TypeQualifier(Type, usize),
     ReferenceCast(Type, Box<Expr>, CastSite, Box<[Annotation]>),
     Boolean(bool),
@@ -1619,7 +1626,7 @@ impl Expr {
 
     fn qualified_name(&self) -> bool {
         match self {
-            Self::Name(..) | Self::LocalQualifier(..) => true,
+            Self::Name(..) | Self::LocalQualifier(..) | Self::StaticTypeVariable(..) => true,
             Self::Field(owner, ..) => owner.qualified_name(),
             _ => false,
         }
@@ -1634,7 +1641,9 @@ impl Expr {
 
     pub fn member_offset(&self) -> Option<usize> {
         match self {
-            Self::LocalQualifier(_, _, offset) | Self::TypeQualifier(_, offset) => Some(*offset),
+            Self::LocalQualifier(_, _, offset)
+            | Self::TypeQualifier(_, offset)
+            | Self::StaticTypeVariable(_, offset) => Some(*offset),
             Self::Name(_, offset) | Self::Field(_, _, offset) => *offset,
             _ => None,
         }
@@ -2953,6 +2962,17 @@ impl<'a> Parser<'a> {
         self.pos = i + 2;
         Ok(Some(Expr::ClassLiteral(ty)))
     }
+    fn lexical_type_variable(&self, name: &str) -> Result<Option<&TypeVariable>> {
+        let Some(variable) = self.type_variables.get(name) else {
+            return Ok(None);
+        };
+        Ok(self
+            .imports
+            .lexical_type(name, self.lookup, Some(variable))?
+            .is_none()
+            .then_some(variable))
+    }
+
     fn type_name(&mut self) -> Result<String> {
         let start = self.pos;
         let name = self.dotted_name()?;
@@ -3797,6 +3817,16 @@ impl<'a> Parser<'a> {
             }
             // javac melder bruk i deklarasjonens annotasjoner etter signaturen (`deferredLintHandler`).
             let modifiers = declaration_start..self.words[self.pos].0;
+            let interface_field = is_interface
+                && !class_variables.is_empty()
+                && self.skip_type(self.pos).is_some_and(|name| {
+                    self.words
+                        .get(name + 1)
+                        .is_some_and(|&(_, token)| matches!(token, "=" | "," | "[" | "@" | ";"))
+                });
+            if interface_field {
+                flags |= STATIC;
+            }
             self.static_boundary = if flags & STATIC != 0 {
                 self.generic_owners.len()
             } else {
@@ -3891,7 +3921,7 @@ impl<'a> Parser<'a> {
             if !matches!(sealing, Sealing::Open) {
                 return Err("sealed modifier requires a class or interface".into());
             }
-            if flags & STATIC != 0 {
+            if flags & STATIC != 0 && !interface_field {
                 self.type_variables.clear();
             }
             let formals_start = self.pos;
@@ -6385,17 +6415,17 @@ impl<'a> Parser<'a> {
                 Expr::Call(None, name, args.values, None, Some(site))
             } else {
                 self.variable_use(&name);
-                if self.peek() == "::"
-                    && let Some(variable) = self.type_variables.get(&name)
-                    && self
-                        .imports
-                        .lexical_type(&name, self.lookup, Some(variable))?
-                        .is_none()
+                if (self.peek() == "::" || self.peek() == "." && self.static_boundary != 0)
+                    && let Some(variable) = self.lexical_type_variable(&name)?
+                    && (self.peek() == "::"
+                        || variable.behind_static_boundary(self.static_boundary))
                 {
-                    Expr::TypeQualifier(
-                        Type::Variable(name, variable.bound.clone()),
-                        self.words[self.pos - 1].0,
-                    )
+                    let site = self.words[self.pos - 1].0;
+                    if variable.behind_static_boundary(self.static_boundary) {
+                        Expr::StaticTypeVariable(name, site)
+                    } else {
+                        Expr::TypeQualifier(Type::Variable(name, variable.bound.clone()), site)
+                    }
                 } else if matches!(self.peek(), "." | "::")
                     && let Some(local) = self
                         .imports

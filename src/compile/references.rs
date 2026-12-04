@@ -2466,6 +2466,13 @@ impl<'a> Context<'a, '_> {
         offset: usize,
         usage: FunctionalUse,
     ) -> Result<()> {
+        if let Expr::StaticTypeVariable(var, site) = base
+            && (name == "<init>" || !self.bound_name(var)?)
+        {
+            self.case_error(*site, BodyError::StaticTypeVariable(var.clone()))?;
+            self.code.op(0x01, 1);
+            return Ok(());
+        }
         let argument = usage == FunctionalUse::DirectArgument;
         if name == "<init>"
             && let Expr::TypeQualifier(ty, site) = base

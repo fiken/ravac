@@ -2397,11 +2397,20 @@ impl<'a, 'p> Context<'a, 'p> {
             components.push(name.as_str());
             root = parent;
         }
-        let (Expr::Name(first, _) | Expr::LocalQualifier(first, ..)) = root else {
+        let (Expr::Name(first, _)
+        | Expr::LocalQualifier(first, ..)
+        | Expr::StaticTypeVariable(first, _)) = root
+        else {
             return Ok(Qualifier::Value);
         };
         if mode != QualifierMode::Constructor && self.bound_name(first)? {
             return Ok(Qualifier::Value);
+        }
+        if let Expr::StaticTypeVariable(name, site) = root {
+            return Ok(Qualifier::Missing(
+                *site,
+                BodyError::StaticTypeVariable(name.clone()),
+            ));
         }
         // Selvreferansen i en `var`-initialisering rapporteres når navnet kompileres som verdi.
         if mode != QualifierMode::Constructor
@@ -4947,7 +4956,9 @@ impl<'a, 'p> Context<'a, 'p> {
                 }
                 Ok(Type::Object(name.clone()))
             }
-            Expr::Name(name, _) | Expr::LocalQualifier(name, ..) => {
+            Expr::Name(name, _)
+            | Expr::LocalQualifier(name, ..)
+            | Expr::StaticTypeVariable(name, _) => {
                 if self.slot(name).is_none() && self.inferring_reference(name)? {
                     self.failed_value_site = expr.member_offset();
                     self.code.op(0x01, 1);

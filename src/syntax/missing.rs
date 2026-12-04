@@ -438,15 +438,8 @@ impl EnterIssue {
                 return package_message(classes, package_of(binary), absent, raw);
             }
             Location::Package(package) => return package_message(classes, package, absent, raw),
-            Location::StaticVariable if raw => {
-                return Ok(format!(
-                    "compiler.err.non-static.cant.be.ref: kindname.type.variable, {absent}"
-                ));
-            }
             Location::StaticVariable => {
-                return Ok(format!(
-                    "non-static type variable {absent} cannot be referenced from a static context"
-                ));
+                return Ok(crate::diagnostics::static_type_variable(absent, raw));
             }
             Location::Record(name) => {
                 let owner = if let Some(class) = classes.find(name)? {
