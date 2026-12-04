@@ -63,7 +63,11 @@ Adapteren sender jtregs kildefiler, kildesøkestier og kompilatorflagg til ravac
 
 Resultatmappen inneholder `report/html/report.html`, `report/text/summary.txt`, en `.jtr` per test i `work/`, adapterens kallogg `calls.jsonl` og `summary.json`. Feltet `with_ravac_call` teller tester med minst ett registrert ravac-kall per utfall. Jtreg returnerer en feilkode når testsuiten har avvik. Bruk `--run-ignored` for å kjøre tester merket `@ignore`.
 
-Den 4. desember 2026 kjørte jtreg 3 756 tester fra OpenJDK 21 GA med ravac `bfef301`. 2 625 bestod, 883 fikk `Failed` og 248 fikk `Error`. Alle 2 619 som bestod med `531d289`, bestod igjen. Alle fem tester i `StringConcat/` bestod, sammen med `parser/8134007/T8134007`. Av 3 732 tester med registrert ravac-kall bestod 2 610. Av ni `@ignore`-tester kjørt separat bestod én, sju fikk `Failed` og én fikk `Error`. [Maskinlesbart resultat](openjdk-21-javac.json)
+Med ravac `a091887` kjørte jtreg 3 756 tester fra OpenJDK 21 GA. 2 630 bestod, 882 fikk `Failed` og 244 fikk `Error`. Alle 2 625 som bestod med `bfef301`, bestod igjen. Av 3 732 tester med registrert ravac-kall bestod 2 615. Av ni `@ignore`-tester kjørt separat bestod én, sju fikk `Failed` og én fikk `Error`. [Maskinlesbart resultat](openjdk-21-javac.json)
+
+Fem nye tester bestod. Fire dekker `-Xlint:dep-ann`, og `processing/model/util/deprecation/TestDeprecation.java` kontrollerer at en annotasjonsprosessor kan lese foreldede deklarasjoner. Med 315 varianter av kommentarer og seks kombinasjoner av kompilatorflagg ga ravac og javac 21 identisk diagnostikk og avslutningskode. Javac ga også samme fem varsler om foreldede API-er ved kompilering mot klassefilene fra begge.
+
+Den 4. desember 2026 kjørte jtreg 3 756 tester fra OpenJDK 21 GA med ravac `bfef301`. 2 625 bestod, 883 fikk `Failed` og 248 fikk `Error`. Alle 2 619 som bestod med `531d289`, bestod igjen. Alle fem tester i `StringConcat/` bestod, sammen med `parser/8134007/T8134007`. Av 3 732 tester med registrert ravac-kall bestod 2 610. Av ni `@ignore`-tester kjørt separat bestod én, sju fikk `Failed` og én fikk `Error`.
 
 Med `bfef301` bruker ravac `StringConcatFactory.makeConcatWithConstants` fra målversjon 9. Tekst og tallkonstanter kan ligge i oppskriften for kallet. Objekter med egen `toString()` konverteres før neste operand evalueres. Lange uttrykk deles opp for å holde hvert kall innenfor fabrikkens grense på 200 JVM-plasser. For målversjon 8 bruker ravac `StringBuilder`. Flaggene `-XDstringConcat=inline`, `indy` og `indyWithConstants` velger modus eksplisitt.
 
