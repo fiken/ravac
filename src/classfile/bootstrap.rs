@@ -102,21 +102,26 @@ impl Pool {
         )
     }
 
-    fn lambda_bootstrap(
+    fn lambda_handle(&mut self, alternate: bool) -> u16 {
+        let meta = if alternate {
+            self.method("java/lang/invoke/LambdaMetafactory", "altMetafactory", "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;[Ljava/lang/Object;)Ljava/lang/invoke/CallSite;")
+        } else {
+            self.method("java/lang/invoke/LambdaMetafactory", "metafactory", "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodHandle;Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/CallSite;")
+        };
+        self.add(Constant::Handle(6, meta))
+    }
+
+    fn lambda_arguments(
         &mut self,
         sam: &str,
         implementation: (u8, LambdaMember),
         instantiated: &str,
         alternate: Option<&AlternateFactory>,
-    ) -> (u16, Vec<u16>) {
-        let meta = match alternate {
-            None => self.method("java/lang/invoke/LambdaMetafactory", "metafactory", "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodHandle;Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/CallSite;"),
-            Some(_) => self.method("java/lang/invoke/LambdaMetafactory", "altMetafactory", "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;[Ljava/lang/Object;)Ljava/lang/invoke/CallSite;"),
-        };
-        let handle = self.add(Constant::Handle(6, meta));
+    ) -> Vec<u16> {
+        let sam = self.method_type(sam);
         let member = implementation.1.index(self);
         let mut args = vec![
-            self.method_type(sam),
+            sam,
             self.add(Constant::Handle(implementation.0, member)),
             self.method_type(instantiated),
         ];
@@ -137,7 +142,7 @@ impl Pool {
                 args.push(self.method_type(bridge));
             }
         }
-        (handle, args)
+        args
     }
 
     pub(super) fn write_bootstraps(&mut self) -> Result<Vec<u8>> {
@@ -147,7 +152,9 @@ impl Pool {
         }
         let name = self.utf("BootstrapMethods");
         let mut table = vec![];
+        let mut pending = Vec::new();
         count(&mut table, self.bootstraps.len())?;
+        self.bootstrap_phase = true;
         for bootstrap in std::mem::take(&mut self.bootstraps) {
             let (method, args) = match bootstrap {
                 Bootstrap::Indexed(method, args) => (method, args),
@@ -157,15 +164,16 @@ impl Pool {
                     instantiated,
                     alternate,
                 } => {
-                    self.bootstrap_phase = true;
-                    let result = self.lambda_bootstrap(
-                        &sam,
-                        implementation,
-                        &instantiated,
-                        alternate.as_ref(),
-                    );
-                    self.bootstrap_phase = false;
-                    result
+                    pending.push((table.len(), alternate.is_some()));
+                    (
+                        0,
+                        self.lambda_arguments(
+                            &sam,
+                            implementation,
+                            &instantiated,
+                            alternate.as_ref(),
+                        ),
+                    )
                 }
             };
             u2(&mut table, method);
@@ -174,6 +182,14 @@ impl Pool {
                 u2(&mut table, value);
             }
         }
+        // Javac tildeler alle bootstrapargumentene før fabrikkhåndtakene.
+        let mut handles = [None; 2];
+        for (offset, alternate) in pending {
+            let handle = handles[usize::from(alternate)]
+                .get_or_insert_with(|| self.lambda_handle(alternate));
+            table[offset..offset + 2].copy_from_slice(&handle.to_be_bytes());
+        }
+        self.bootstrap_phase = false;
         attribute(&mut data, name, table)?;
         Ok(data)
     }
