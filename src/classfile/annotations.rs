@@ -43,15 +43,17 @@ pub(super) enum Site<'a> {
     Parameter(u8, &'a Type, bool),
 }
 
-const DECLARATIONS: [&str; 2] = ["RuntimeInvisibleAnnotations", "RuntimeVisibleAnnotations"];
+const DECLARATIONS: [&str; 2] = ["RuntimeVisibleAnnotations", "RuntimeInvisibleAnnotations"];
 const TYPES: [&str; 2] = [
-    "RuntimeInvisibleTypeAnnotations",
     "RuntimeVisibleTypeAnnotations",
+    "RuntimeInvisibleTypeAnnotations",
 ];
 const PARAMETERS: [&str; 2] = [
-    "RuntimeInvisibleParameterAnnotations",
     "RuntimeVisibleParameterAnnotations",
+    "RuntimeInvisibleParameterAnnotations",
 ];
+
+pub(super) const METHOD_ATTRIBUTES: [[&str; 2]; 3] = [DECLARATIONS, TYPES, PARAMETERS];
 
 #[derive(Default)]
 struct Group {
@@ -211,7 +213,7 @@ fn collect(
         {
             continue;
         }
-        let visibility = usize::from(retention == Retention::Runtime);
+        let visibility = usize::from(retention == Retention::Class);
         let mut payload = |attribute: Option<&str>| -> Result<Vec<u8>> {
             let mut scratch;
             let output = if retention == Retention::Source {
@@ -248,9 +250,7 @@ fn collect(
             if retention != Retention::Source {
                 let mut encoded = type_location(position, site)?;
                 encoded.extend(bytes);
-                groups[usize::from(retention == Retention::Runtime)]
-                    .types
-                    .push(encoded);
+                groups[visibility].types.push(encoded);
             }
             continue;
         }
@@ -261,9 +261,7 @@ fn collect(
                     let mut entry = catch_location(index);
                     entry.push(0);
                     entry.extend(bytes);
-                    groups[usize::from(retention == Retention::Runtime)]
-                        .types
-                        .push(entry);
+                    groups[visibility].types.push(entry);
                 }
             } else if targets.is_some_and(|set| !set.contains("PARAMETER")) {
                 return Err(format!(
@@ -273,14 +271,11 @@ fn collect(
             }
             continue;
         }
-        let group = match retention {
-            Retention::Source => {
-                payload(None)?;
-                continue;
-            }
-            Retention::Class => &mut groups[0],
-            Retention::Runtime => &mut groups[1],
-        };
+        if retention == Retention::Source {
+            payload(None)?;
+            continue;
+        }
+        let group = &mut groups[visibility];
         let (declaration, ty, mut path) = match site {
             Site::Instruction(_) | Site::Catch(_) => {
                 return Err("missing type annotation target".into());
@@ -571,16 +566,12 @@ pub(super) fn encode(
     }
     let mut result = vec![];
     let mut n = 0;
-    let [invisible, visible] = groups;
-    let mut groups = [(0, invisible), (1, visible)];
-    if matches!(site, Site::Module) {
-        groups.reverse();
-    }
-    for (visibility, g) in groups {
-        for (entries, name) in [
-            (g.declarations, DECLARATIONS[visibility]),
-            (g.types, TYPES[visibility]),
-        ] {
+    let [visible, invisible] = groups;
+    for (names, groups) in [
+        (DECLARATIONS, [visible.declarations, invisible.declarations]),
+        (TYPES, [visible.types, invisible.types]),
+    ] {
+        for (name, entries) in names.into_iter().zip(groups) {
             if !entries.is_empty() {
                 let mut body = vec![];
                 list(&mut body, entries)?;
@@ -588,14 +579,18 @@ pub(super) fn encode(
                 n += 1;
             }
         }
-        if !g.parameters.is_empty() {
-            let mut items = g.parameters;
+    }
+    for (name, mut items) in PARAMETERS
+        .into_iter()
+        .zip([visible.parameters, invisible.parameters])
+    {
+        if !items.is_empty() {
             items.resize_with(parameter_count, Vec::new);
             let mut body = vec![parameter_count as u8];
             for entries in items {
                 list(&mut body, entries)?;
             }
-            attribute(&mut result, pool.utf(PARAMETERS[visibility]), body)?;
+            attribute(&mut result, pool.utf(name), body)?;
             n += 1;
         }
     }
