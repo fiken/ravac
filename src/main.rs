@@ -1092,6 +1092,12 @@ fn compile_sources(
             )?;
             let mut annotation_errors = diagnostics.len() - before;
             let start = diagnostics.len();
+            recoverable |= missing_types
+                && diagnostics.is_empty()
+                && errors.is_empty()
+                && !source_checks
+                    .iter()
+                    .any(|checks| checks.enter_issues.iter().any(|i| i.blocks_attribution()));
             phases(&mut diagnostics, Phase::Body)?;
             body_issues = start..diagnostics.len();
             let before = diagnostics.len();
@@ -1522,7 +1528,7 @@ fn compile_sources(
         lint.preview.flush_warnings();
         schedule.entered(
             diagnostics
-                .drain(..entered_issues.min(diagnostics.len()))
+                .drain(..before_attr.min(diagnostics.len()))
                 .collect(),
         );
         schedule.messages(diagnostics, &warnings, false, true);

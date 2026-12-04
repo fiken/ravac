@@ -4777,6 +4777,7 @@ impl<'a> Parser<'a> {
         let mut annotations = self.annotations()?;
         let explicit_final = self.take("final");
         self.extend_annotations(&mut annotations)?;
+        let first_issue = self.checks.enter_issues.len();
         let mut alternatives = vec![];
         loop {
             let mut site = SupertypeSite::default();
@@ -4799,6 +4800,11 @@ impl<'a> Parser<'a> {
                 break;
             }
             annotations = self.type_annotations(TypeTarget::Declared)?;
+        }
+        if alternatives.len() > 1 {
+            for issue in &mut self.checks.enter_issues[first_issue..] {
+                issue.recover_union_alternative();
+            }
         }
         let readonly = explicit_final || alternatives.len() > 1;
         let name_offset = self.words[self.pos].0;
