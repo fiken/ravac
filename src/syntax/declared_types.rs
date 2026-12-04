@@ -415,6 +415,7 @@ impl Parser<'_> {
             let name = self.type_identifier()?;
             let binary = (self.lookup.member)(&owner, &name)?
                 .ok_or_else(|| format!("unknown member type {owner}.{name}"))?;
+            self.warnings.use_type(&binary, dot);
             let application = (self.peek() == "<").then(|| self.words[self.pos].0);
             let argument_issues = self.declaration_errors.len();
             let member = if self.take("<") {
@@ -630,7 +631,13 @@ impl Parser<'_> {
                 site.map(|s| &mut s.qualifiers),
             )?;
             self.ambiguous_import(start, &name, &binary);
-            if !found {
+            if found {
+                let pos = dots
+                    .last()
+                    .copied()
+                    .unwrap_or_else(|| end.saturating_sub(2).max(start));
+                self.warnings.use_type(&binary, self.words[pos].0);
+            } else {
                 self.missing_type(start, &name, false, &dots)?;
             }
             Ok(format!("L{binary};"))

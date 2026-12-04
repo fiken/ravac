@@ -970,7 +970,7 @@ pub enum Expr {
     EnclosingThis(String),
     Index(Box<Expr>, Box<Expr>),
     MemberNew(Box<Expr>, String, usize, Option<Vec<Type>>, InvocationArgs),
-    MethodReference(Box<Expr>, String),
+    MethodReference(Box<Expr>, String, usize),
     ArrayConstructor(Type),
     Conditional(Box<Expr>, Box<Expr>, Box<Expr>, [usize; 3]),
     InstanceOf(Box<Expr>, Type, Option<String>, Box<[Annotation]>),
@@ -1086,7 +1086,7 @@ impl Expr {
             | Self::Neg(value)
             | Self::Plus(value)
             | Self::Increment(value, _, _)
-            | Self::MethodReference(value, _)
+            | Self::MethodReference(value, ..)
             | Self::InstanceOf(value, ..)
             | Self::Not(value) => value.branches(),
             Self::NewArray(_, lengths, _) => lengths.iter().any(|n| n.expr.branches()),
@@ -1788,16 +1788,24 @@ impl<'a> Parser<'a> {
             .resolve(self.package.trim_end_matches('/'), name, self.lookup)
     }
     fn compilation_unit(&mut self) -> Result<Vec<Class>> {
+        let mut result = vec![];
         if let Some(start) = self.import_declarations()? {
-            if !self.peek().is_empty() {
-                return Err("expected only an annotated package declaration and imports".into());
-            }
+            let after_imports = self.pos;
+            self.warnings
+                .deferred_type_uses
+                .push((0..self.words[start].0, self.words[after_imports].0));
             self.pos = 0;
             let annotations = self.annotations()?;
             if self.pos != start {
                 return Err("invalid package declaration".into());
             }
-            return Ok(vec![Class {
+            self.warnings.check_deprecated_annotation(
+                &annotations,
+                self.words[start + 1].0,
+                "package",
+            );
+            self.pos = after_imports;
+            result.push(Class {
                 source: None,
                 deprecated: false,
                 hierarchy_sites: None,
@@ -1820,10 +1828,9 @@ impl<'a> Parser<'a> {
                 imports: self.imports.clone(),
                 fields: vec![],
                 methods: vec![],
-            }]);
+            });
         }
         let imports = self.imports.clone();
-        let mut result = vec![];
         while !self.peek().is_empty() {
             if self.take(";") {
                 continue;
@@ -1865,11 +1872,15 @@ impl<'a> Parser<'a> {
         end: usize,
     ) -> bool {
         if annotations.iter().any(Annotation::is_deprecated) {
+            self.warnings
+                .deprecated_scope(start..self.words[self.pos].0);
             return true;
         }
         if self.deprecated_docs.binary_search(&start).is_err() {
             return false;
         }
+        self.warnings
+            .deprecated_scope(start..self.words[self.pos].0);
         self.warnings.events.push(crate::lint::Warning {
             offset,
             kind: crate::lint::WarningKind::MissingDeprecatedAnnotation(end),
@@ -1922,6 +1933,11 @@ impl<'a> Parser<'a> {
             .unwrap_or_else(|| class.name.rsplit('/').next().unwrap())
             .to_owned();
         let mut class = self.members(class, &simple)?;
+        if class.enclosing.is_none() {
+            self.warnings
+                .top_levels
+                .push((class.name.clone(), start..self.words[self.pos].0));
+        }
         class.deprecated = self.deprecated(
             start,
             &class.annotations,
@@ -2651,6 +2667,11 @@ impl<'a> Parser<'a> {
                     }
                     first_parameter.get_or_insert(param_site);
                     let name = self.name()?;
+                    self.warnings.check_deprecated_annotation(
+                        &modifiers,
+                        self.words[self.pos - 1].0,
+                        "variable",
+                    );
                     if is_final {
                         final_params.insert(name.clone());
                     }
@@ -2711,6 +2732,7 @@ impl<'a> Parser<'a> {
             let mut thrown_signature = String::new();
             let mut generic_throws = false;
             if self.take("throws") {
+                let before_throws = self.words[self.pos - 1].0;
                 loop {
                     let index = u16::try_from(exceptions.len())
                         .map_err(|_| "too many declared exceptions")?;
@@ -2742,6 +2764,9 @@ impl<'a> Parser<'a> {
                         break;
                     }
                 }
+                self.warnings
+                    .deferred_type_uses
+                    .push((name_offset..before_throws, self.words[self.pos].0));
             }
             if is_interface {
                 if flags & (PROTECTED | FINAL | NATIVE) != 0
@@ -3398,9 +3423,9 @@ impl<'a> Parser<'a> {
         } else {
             return Ok(None);
         };
+        let name = self.binding_name()?;
         self.warnings
             .scope(&annotations, type_start..self.words[self.pos].0);
-        let name = self.binding_name()?;
         self.variable_annotations(&annotations, &name, "LOCAL_VARIABLE", ty.is_some());
         Ok(Some(LocalDecl {
             name_in_initializer: false,
@@ -4028,7 +4053,7 @@ impl<'a> Parser<'a> {
             } else {
                 self.name()?
             };
-            expr = Expr::MethodReference(Box::new(expr), name);
+            expr = Expr::MethodReference(Box::new(expr), name, start);
         }
         if matches!(self.peek(), "++" | "--") {
             self.require_variable(&expr, *offset);

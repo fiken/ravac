@@ -106,7 +106,10 @@ impl Parser<'_> {
             qualifiers,
         )?;
         self.ambiguous_import(start, name, &binary);
-        if !found {
+        if found {
+            let site = self.pos.saturating_sub(2).max(start);
+            self.warnings.use_type(&binary, self.words[site].0);
+        } else {
             self.missing_type(start, name, false, &[])?;
         }
         Ok(binary)

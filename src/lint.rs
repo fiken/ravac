@@ -1,3 +1,4 @@
+pub(crate) mod deprecation;
 pub(crate) mod serial;
 
 use crate::annotation::{Annotation, Value};
@@ -14,6 +15,8 @@ pub(crate) struct Lint {
     pub warning_limit: crate::diagnostics::DiagnosticLimit,
     pub error_limit: crate::diagnostics::DiagnosticLimit,
     pub unchecked: bool,
+    pub deprecation: bool,
+    pub removal: Option<bool>,
     pub quiet: bool,
     pub overrides: bool,
     pub cast: bool,
@@ -36,6 +39,7 @@ pub(crate) struct Warning {
 impl Warning {
     fn order(&self) -> (usize, usize) {
         match &self.kind {
+            WarningKind::Deprecated(usage) => usage.order.unwrap_or((self.offset, self.offset)),
             WarningKind::MissingDeprecatedAnnotation(end) => (*end, self.offset),
             WarningKind::Serial(w) => (w.class_end, w.member),
             WarningKind::RedundantCast(_, end) => (*end, usize::MAX - self.offset),
@@ -51,6 +55,8 @@ impl Warning {
 }
 
 pub(crate) enum WarningKind {
+    Deprecated(deprecation::Use),
+    IneffectiveDeprecated(&'static str),
     InitializerReference(crate::diagnostics::InitializerReference, String),
     Serial(serial::Diagnostic),
     UnreachableCatch(Vec<Type>),
@@ -89,6 +95,9 @@ pub(crate) struct SourceWarnings {
     pub serial_fields: Vec<serial::FieldSite>,
     pub rawtypes: bool,
     pub events: Vec<Warning>,
+    used_types: std::collections::HashMap<String, Vec<usize>>,
+    pub top_levels: Vec<(String, Range<usize>)>,
+    pub deferred_type_uses: Vec<(Range<usize>, usize)>,
     suppressed: Vec<(Range<usize>, Category)>,
     pending: Vec<(Range<usize>, Value)>,
 }
@@ -129,8 +138,8 @@ impl SourceWarnings {
                 .filter(|(_, site)| (site.declaration..=site.end).contains(&span.start))
                 .max_by_key(|(_, site)| site.declaration);
             if let Some((class, _)) = scope
-                && let Some(key) = crate::classfile::AnnotationScope::new(class, 0)
-                    .string_constant(&value, classes)
+                && let Some(crate::constant::Constant::Text(key)) =
+                    crate::classfile::AnnotationScope::new(class, 0).constant(&value, classes)
             {
                 self.suppress(&Value::String(key), &span);
             }
@@ -142,6 +151,8 @@ impl SourceWarnings {
             Value::String(key) => {
                 let category = match key.as_str() {
                     "unchecked" => Category::Unchecked,
+                    "deprecation" => Category::Deprecation,
+                    "removal" => Category::Removal,
                     "overrides" => Category::Overrides,
                     "cast" => Category::Cast,
                     "strictfp" => Category::Strictfp,
@@ -167,6 +178,8 @@ impl SourceWarnings {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Category {
+    Deprecation,
+    Removal,
     InitializerReference,
     DepAnn,
     Cast,
@@ -184,6 +197,16 @@ impl WarningKind {
     fn message(&self, classes: &Classes<'_>, raw: bool) -> Option<String> {
         let mut printer = TypePrinter::new(classes);
         let (source, target, key, label) = match self {
+            Self::Deprecated(usage) => return Some(usage.message(raw)),
+            Self::IneffectiveDeprecated(kind) => {
+                return Some(if raw {
+                    format!("compiler.warn.deprecated.annotation.has.no.effect: kindname.{kind}")
+                } else {
+                    format!(
+                        "warning: [deprecation] @Deprecated annotation has no effect on this {kind} declaration"
+                    )
+                });
+            }
             Self::InitializerReference(kind, field) => {
                 return Some(if raw {
                     format!("compiler.warn.{}: {field}", kind.key())
@@ -398,6 +421,10 @@ impl Lint {
     }
 
     pub fn categories(&mut self, arg: &str) -> bool {
+        if arg == "-deprecation" {
+            self.deprecation = true;
+            return true;
+        }
         let Some(names) = arg.strip_prefix("-Xlint:") else {
             return false;
         };
@@ -414,6 +441,8 @@ impl Lint {
                 "strictfp" => self.strictfp = Some(self.strictfp.unwrap_or(false) || enabled),
                 "rawtypes" => self.rawtypes |= enabled,
                 "unchecked" => self.unchecked |= enabled,
+                "deprecation" => self.deprecation |= enabled,
+                "removal" => self.removal = Some(self.removal.unwrap_or(false) || enabled),
                 _ => return false,
             }
         }
@@ -429,13 +458,17 @@ impl Lint {
         raw: bool,
     ) -> Report {
         let mut result = Report::default();
-        let mut deferred = BTreeSet::new();
-        let mut reported = HashSet::new();
+        let mut deferred: [BTreeSet<usize>; 3] = Default::default();
+        let mut reported: [HashSet<usize>; 3] = Default::default();
         let mut seen = HashSet::new();
         for (i, source) in sources.iter_mut().enumerate() {
             source.events.sort_by_key(Warning::order);
             for event in &source.events {
-                let category = match event.kind {
+                let category = match &event.kind {
+                    WarningKind::Deprecated(usage) if usage.removal => Category::Removal,
+                    WarningKind::Deprecated(_) | WarningKind::IneffectiveDeprecated(_) => {
+                        Category::Deprecation
+                    }
                     WarningKind::InitializerReference(..) => Category::InitializerReference,
                     WarningKind::InexactVarargs(_) => Category::InexactVarargs,
                     WarningKind::UnreachableCatch(_) => Category::UnreachableCatch,
@@ -461,11 +494,24 @@ impl Lint {
                 {
                     continue;
                 }
-                if self.quiet && category != Category::Unchecked {
+                let mandatory = match category {
+                    Category::Deprecation
+                        if matches!(event.kind, WarningKind::IneffectiveDeprecated(_)) =>
+                    {
+                        None
+                    }
+                    Category::Deprecation => Some((0, self.deprecation)),
+                    Category::Removal => Some((1, self.removal.unwrap_or(!self.quiet))),
+                    Category::Unchecked => Some((2, self.unchecked)),
+                    _ => None,
+                };
+                if let Some((k, enabled)) = mandatory
+                    && !enabled
+                {
+                    deferred[k].insert(i);
                     continue;
                 }
-                if category == Category::Unchecked && !self.unchecked {
-                    deferred.insert(i);
+                if self.quiet && mandatory.is_none() {
                     continue;
                 }
                 if match category {
@@ -478,7 +524,8 @@ impl Lint {
                     Category::Cast => self.cast,
                     Category::Overrides => self.overrides,
                     Category::Rawtypes => self.rawtypes,
-                    Category::Unchecked => self.unchecked,
+                    Category::Deprecation => self.deprecation,
+                    Category::Removal | Category::Unchecked => true,
                     Category::Strictfp => self.strictfp.unwrap_or(true),
                 } {
                     let path = &paths[i];
@@ -492,12 +539,12 @@ impl Lint {
                     };
                     if seen.insert((i, event.offset, message.clone())) {
                         let visible = self.warning_count < self.warning_limit.0;
-                        if category == Category::Unchecked {
+                        if let Some((k, _)) = mandatory {
                             if !visible {
-                                deferred.insert(i);
+                                deferred[k].insert(i);
                                 continue;
                             }
-                            reported.insert(i);
+                            reported[k].insert(i);
                         }
                         self.warning_count += 1;
                         if !visible {
@@ -513,46 +560,72 @@ impl Lint {
                 }
             }
         }
-        if let Some(&first) = deferred.first() {
-            let multiple = deferred.len() > 1;
-            let additional = self.unchecked && (multiple || reported.contains(&first));
+        for (k, (key, label, option, enabled)) in [
+            (
+                "deprecated",
+                "a deprecated API",
+                "deprecation",
+                self.deprecation,
+            ),
+            (
+                "removal",
+                "a deprecated API that is marked for removal",
+                "removal",
+                self.removal.unwrap_or(!self.quiet),
+            ),
+            (
+                "unchecked",
+                "unchecked or unsafe operations",
+                "unchecked",
+                self.unchecked,
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let Some(&first) = deferred[k].first() else {
+                continue;
+            };
+            let multiple = deferred[k].len() > 1;
+            let additional = enabled && (multiple || reported[k].contains(&first));
             let note = if raw {
                 let suffix = if additional { ".additional" } else { "" };
                 if multiple {
-                    format!("- compiler.note.unchecked.plural{suffix}")
+                    format!("- compiler.note.{key}.plural{suffix}")
                 } else {
                     format!(
-                        "- compiler.note.unchecked.filename{suffix}: {}",
+                        "- compiler.note.{key}.filename{suffix}: {}",
                         paths[first]
                             .file_name()
                             .unwrap_or_default()
                             .to_string_lossy()
                     )
                 }
-            } else if multiple {
-                let verb = if additional {
-                    "additionally use"
-                } else {
-                    "use"
-                };
-                format!("Note: Some input files {verb} unchecked or unsafe operations.")
             } else {
-                let verb = if additional { "has additional" } else { "uses" };
-                format!(
-                    "Note: {} {verb} unchecked or unsafe operations.",
-                    paths[first].display()
-                )
+                let subject = if multiple {
+                    "Some input files".into()
+                } else {
+                    paths[first].display().to_string()
+                };
+                let verb = match (k, multiple, additional) {
+                    (2, false, true) => "has additional",
+                    (2, true, true) => "additionally use",
+                    (2, false, false) => "uses",
+                    (2, true, false) => "use",
+                    (_, false, false) => "uses or overrides",
+                    (_, true, false) => "use or override",
+                    (_, false, true) => "has additional uses or overrides of",
+                    (_, true, true) => "additionally use or override",
+                };
+                format!("Note: {subject} {verb} {label}.")
             };
             result.notes.push(note);
-            if !self.unchecked {
-                result.notes.push(
-                    if raw {
-                        "- compiler.note.unchecked.recompile"
-                    } else {
-                        "Note: Recompile with -Xlint:unchecked for details."
-                    }
-                    .into(),
-                );
+            if !enabled {
+                result.notes.push(if raw {
+                    format!("- compiler.note.{key}.recompile")
+                } else {
+                    format!("Note: Recompile with -Xlint:{option} for details.")
+                });
             }
         }
         result

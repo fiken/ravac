@@ -22,7 +22,7 @@ use std::{
 };
 use syntax::{Class, Result};
 
-const USAGE: &str = "usage: ravac [-g|-g:none|-g:lines,vars,source] [-Werror] [-nowarn|-Xlint:none] [-Xmaxerrs number] [-Xmaxwarns number] [-Xlint:unchecked] [-Xlint:rawtypes] [-Xlint:serial] [-Xlint:overrides] [-Xlint:cast] [-Xlint:dep-ann] [-Xlint:-strictfp] [-parameters] [-encoding charset] [-processor names] [--processor-path path] [-proc:none|only|full] [-s directory] [-XDrawDiagnostics] [-d directory] [-cp classpath] [--source-path path] [-implicit:none|class] [--add-modules modules] [--add-exports module/package=targets] [--release 8..21 | [-source 8..21] [-target 8..21] [--system jdk-home]] Class.java [Other.java ...]";
+const USAGE: &str = "usage: ravac [-g|-g:none|-g:lines,vars,source] [-Werror] [-nowarn|-Xlint:none] [-Xmaxerrs number] [-Xmaxwarns number] [-Xlint:unchecked] [-Xlint:rawtypes] [-Xlint:serial] [-Xlint:overrides] [-Xlint:cast] [-Xlint:dep-ann] [-deprecation|-Xlint:deprecation] [-Xlint:removal] [-Xlint:-strictfp] [-parameters] [-encoding charset] [-processor names] [--processor-path path] [-proc:none|only|full] [-s directory] [-XDrawDiagnostics] [-d directory] [-cp classpath] [--source-path path] [-implicit:none|class] [--add-modules modules] [--add-exports module/package=targets] [--release 8..21 | [-source 8..21] [-target 8..21] [--system jdk-home]] Class.java [Other.java ...]";
 
 fn check_filename(path: &Path, class: &Class) -> Result<()> {
     if class.flags & syntax::PUBLIC != 0 || class.name.ends_with("/package-info") {
@@ -647,12 +647,6 @@ fn compile_sources(
         }
     }
     drop(sites);
-    let inner_statics: Vec<_> = source_checks
-        .into_iter()
-        .enumerate()
-        .filter(|(_, c)| !c.inner_statics.is_empty())
-        .map(|(file, c)| (file, c.inner_statics))
-        .collect();
     if !binary.discovering() {
         annotation::check_containers(&units, &classes, draw_diagnostics, |unit, offset, msg| {
             report(origins[unit], offset, msg)
@@ -687,6 +681,15 @@ fn compile_sources(
     let has_bound_errors = !bound_errors.is_empty();
     diagnostics.append(&mut bound_errors);
     compile::resolve_constants(&units, &classes)?;
+    for (file, checks) in source_checks.iter().enumerate() {
+        warnings[file].annotation_members(&checks.annotations, &classes);
+    }
+    let inner_statics: Vec<_> = source_checks
+        .into_iter()
+        .enumerate()
+        .filter(|(_, c)| !c.inner_statics.is_empty())
+        .map(|(file, c)| (file, c.inner_statics))
+        .collect();
     let mut member_errors = std::collections::HashMap::<_, Vec<_>>::new();
     compile::check_inner_statics(
         inner_statics,
@@ -702,6 +705,7 @@ fn compile_sources(
         },
     )?;
     for (file, source) in warnings.iter_mut().enumerate() {
+        source.check_deprecated_types(&classes);
         source.resolve_suppressions(&units, &origins, file, &classes);
     }
     compile::resolve_enum_modifiers(&units, &classes)?;
@@ -809,15 +813,13 @@ fn compile_sources(
         && errors.is_empty()
         && let Some((file, pos, _)) = report.warnings.first()
     {
-        let end = units
+        let end = warnings[*file]
+            .top_levels
             .iter()
-            .zip(&origins)
-            .filter(|(c, f)| c.enclosing.is_none() && *f == file)
-            .filter_map(|(c, _)| c.hierarchy_sites.as_ref())
-            .filter(|site| site.end >= *pos)
-            .map(|site| site.end)
-            .min()
-            .unwrap_or(*pos);
+            .find(|(_, span)| span.contains(pos))
+            .and_then(|(name, _)| classes.find(name).ok().flatten())
+            .and_then(|c| c.hierarchy_sites.as_ref())
+            .map_or(*pos, |s| s.end);
         if !diagnostics.iter().any(|(f, p, _)| (*f, *p) <= (*file, end)) {
             diagnostics.push((
                 *file,

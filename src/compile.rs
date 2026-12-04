@@ -976,6 +976,19 @@ impl<'a, 'p> Context<'a, 'p> {
                         call.check_varargs_access(&mut self, access_site, None, &source_types)?;
                         let offset = constructor_site
                             .or_else(|| self.class.hierarchy_sites.as_ref().map(|s| s.declaration));
+                        if self.pool.emitting {
+                            crate::lint::deprecation::method(
+                                self.classes,
+                                self.class,
+                                owner,
+                                method,
+                                if last_arg.is_some() {
+                                    constructor_site
+                                } else {
+                                    access_site
+                                },
+                            );
+                        }
                         call.emit_arguments(&mut self, offset, last_arg)?;
                         self.constructor_call(owner, method)
                     };
@@ -1193,9 +1206,9 @@ impl<'a, 'p> Context<'a, 'p> {
             ),
             Expr::Lambda(lambda) => self.lambda(lambda, ty).map(|_| ty.clone()),
             Expr::ArrayConstructor(array) => self.array_constructor(array, ty).map(|_| ty.clone()),
-            Expr::MethodReference(base, name) => {
-                self.method_reference(base, name, ty).map(|_| ty.clone())
-            }
+            Expr::MethodReference(base, name, offset) => self
+                .method_reference(base, name, ty, *offset)
+                .map(|_| ty.clone()),
             Expr::Anonymous(name, args) => self.new_anonymous(name, args, Some(ty)),
             Expr::Call(receiver, name, args, types, offset) => self.target_call(
                 receiver.as_deref(),
@@ -1347,7 +1360,15 @@ impl<'a, 'p> Context<'a, 'p> {
             let binary = self.type_name(&components.join("/"))?;
             self.classes.find(&binary)?
         };
-        if owner.is_some() {
+        if let Some(class) = owner {
+            if self.pool.emitting && !self.probing_types {
+                crate::lint::deprecation::qualifier(
+                    self.classes,
+                    self.class,
+                    class,
+                    base.member_offset(),
+                );
+            }
             self.mark_qualifier(base);
         }
         Ok(owner)
@@ -1957,6 +1978,15 @@ impl<'a, 'p> Context<'a, 'p> {
             call.report_warnings(self.classes, offset);
         }
         let method = call.method;
+        if self.pool.emitting {
+            crate::lint::deprecation::method(
+                self.classes,
+                self.class,
+                method.owner,
+                method,
+                site.map(|s| s.selector),
+            );
+        }
         let owner = method.qualifier;
         let result = if method.name == "getClass"
             && method.owner.name == "java/lang/Object"
@@ -2097,6 +2127,15 @@ impl<'a, 'p> Context<'a, 'p> {
             Some(allocation_args.offset),
         )?;
         let method = call.method;
+        if self.pool.emitting {
+            crate::lint::deprecation::method(
+                self.classes,
+                self.class,
+                owner,
+                method,
+                Some(allocation_args.offset),
+            );
+        }
         call.check_varargs_access(
             self,
             Some(allocation_args.offset),

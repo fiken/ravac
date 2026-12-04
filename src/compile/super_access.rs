@@ -67,6 +67,9 @@ impl<'a> Context<'a, '_> {
             .ok_or_else(|| format!("unknown field '{}.{name}'", target.owner.name))?;
         self.classes
             .check_access(target.host, owner, field.flags, name)?;
+        if self.pool.emitting {
+            crate::lint::deprecation::field(self.classes, self.class, owner, field, offset);
+        }
         self.check_enum_reference(owner, field, offset)?;
         let reference = if target.host.name == self.class.name {
             FieldRef::Direct(

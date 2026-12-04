@@ -1,0 +1,266 @@
+use super::{Category, SourceWarnings, Warning, WarningKind};
+use crate::annotation::{Annotation, Value};
+use crate::classpath::Classes;
+use crate::syntax::{Class, Field, Method};
+use std::ops::Range;
+
+pub struct Use {
+    pub order: Option<(usize, usize)>,
+    symbol: String,
+    owner: String,
+    pub removal: bool,
+}
+
+impl Use {
+    fn new(
+        symbol: String,
+        owner: String,
+        annotations: &[Annotation],
+        context: &Class,
+        classes: &Classes<'_>,
+    ) -> Self {
+        let removal = annotations.iter().any(|a| {
+            a.is_deprecated()
+                && a.values.iter().any(|(k, v)| {
+                    k == "forRemoval"
+                        && match v {
+                            Value::Bool(flag) => *flag,
+                            _ => matches!(
+                                crate::classfile::AnnotationScope::new(context, 0)
+                                    .constant(v, classes),
+                                Some(crate::constant::Constant::Bool(true))
+                            ),
+                        }
+                })
+        });
+        Self {
+            order: None,
+            symbol,
+            owner,
+            removal,
+        }
+    }
+
+    pub fn message(&self, raw: bool) -> String {
+        let owner = if self.owner.is_empty() {
+            if raw {
+                "compiler.misc.unnamed.package"
+            } else {
+                "unnamed package"
+            }
+        } else {
+            &self.owner
+        };
+        if raw {
+            let suffix = if self.removal { ".for.removal" } else { "" };
+            format!(
+                "compiler.warn.has.been.deprecated{suffix}: {}, {owner}",
+                self.symbol
+            )
+        } else {
+            let (category, suffix) = if self.removal {
+                ("removal", " and marked for removal")
+            } else {
+                ("deprecation", "")
+            };
+            format!(
+                "warning: [{category}] {} in {owner} has been deprecated{suffix}",
+                self.symbol
+            )
+        }
+    }
+}
+
+impl SourceWarnings {
+    pub fn check_deprecated_annotation(
+        &mut self,
+        annotations: &[Annotation],
+        offset: usize,
+        kind: &'static str,
+    ) {
+        if annotations.iter().any(Annotation::is_deprecated) {
+            self.events.push(Warning {
+                offset,
+                kind: WarningKind::IneffectiveDeprecated(kind),
+            });
+        }
+    }
+
+    pub fn deprecated_scope(&mut self, span: Range<usize>) {
+        self.suppressed.push((span, Category::Deprecation));
+    }
+
+    pub fn use_type(&mut self, name: &str, offset: usize) {
+        if let Some(sites) = self.used_types.get_mut(name) {
+            sites.push(offset);
+        } else {
+            self.used_types.insert(name.to_owned(), vec![offset]);
+        }
+    }
+
+    pub fn annotation_members(
+        &mut self,
+        sites: &[crate::annotation::UseSite],
+        classes: &Classes<'_>,
+    ) {
+        for site in sites.iter().filter(|s| !s.arguments.is_empty()) {
+            let Ok(Some(owner)) = classes.find(&site.name) else {
+                continue;
+            };
+            for arg in &site.arguments {
+                let key = arg.name.as_deref().unwrap_or("value");
+                let Some(method) = owner.methods.iter().find(|m| m.deprecated && m.name == key)
+                else {
+                    continue;
+                };
+                let Some(caller) = self
+                    .top_levels
+                    .iter()
+                    .find(|(_, span)| span.contains(&site.offset))
+                    .and_then(|(name, _)| classes.find(name).ok().flatten())
+                else {
+                    continue;
+                };
+                if let Some(usage) = method_use(classes, caller, owner, method) {
+                    self.events.push(Warning {
+                        offset: arg.offset,
+                        kind: WarningKind::Deprecated(usage),
+                    });
+                }
+            }
+        }
+    }
+
+    pub fn check_deprecated_types(&mut self, classes: &Classes<'_>) {
+        for (name, offsets) in std::mem::take(&mut self.used_types) {
+            let Ok(Some(class)) = classes.find(&name) else {
+                continue;
+            };
+            if !class.deprecated {
+                continue;
+            }
+            let host = classes.nest_host(class).ok();
+            for offset in offsets {
+                if host.is_some_and(|c| {
+                    self.top_levels
+                        .iter()
+                        .any(|(name, span)| name == &c.name && span.contains(&offset))
+                }) {
+                    continue;
+                }
+                let mut usage = class_use(classes, class);
+                usage.order = self
+                    .deferred_type_uses
+                    .iter()
+                    .find(|(span, _)| span.contains(&offset))
+                    .map(|(_, anchor)| (*anchor, offset));
+                self.events.push(Warning {
+                    offset,
+                    kind: WarningKind::Deprecated(usage),
+                });
+            }
+        }
+    }
+}
+
+fn class_use(classes: &Classes<'_>, class: &Class) -> Use {
+    let name = &class.name;
+    let symbol = classes.qualified_name(name);
+    let owner = class
+        .enclosing
+        .as_ref()
+        .map(|n| classes.qualified_name(n))
+        .unwrap_or_else(|| {
+            name.rsplit_once('/')
+                .map_or(String::new(), |(p, _)| p.replace('/', "."))
+        });
+    Use::new(symbol, owner, &class.annotations, class, classes)
+}
+
+pub fn qualifier(classes: &Classes<'_>, caller: &Class, class: &Class, offset: Option<usize>) {
+    if class.deprecated
+        && let Some(offset) = offset
+        && !same_nest(classes, caller, class)
+    {
+        classes.warnings.borrow_mut().push(Warning {
+            offset,
+            kind: WarningKind::Deprecated(class_use(classes, class)),
+        });
+    }
+}
+
+pub fn field(
+    classes: &Classes<'_>,
+    caller: &Class,
+    owner: &Class,
+    field: &Field,
+    offset: Option<usize>,
+) {
+    if field.deprecated
+        && let Some(offset) = offset
+        && !same_nest(classes, caller, owner)
+    {
+        classes.warnings.borrow_mut().push(Warning {
+            offset,
+            kind: WarningKind::Deprecated(Use::new(
+                field.name.clone(),
+                classes.qualified_name(&owner.name),
+                &field.annotations,
+                owner,
+                classes,
+            )),
+        });
+    }
+}
+
+fn same_nest(classes: &Classes<'_>, caller: &Class, owner: &Class) -> bool {
+    caller.name == owner.name
+        || classes
+            .nest_host(caller)
+            .ok()
+            .zip(classes.nest_host(owner).ok())
+            .is_some_and(|(a, b)| a.name == b.name)
+}
+
+pub fn method(
+    classes: &Classes<'_>,
+    caller: &Class,
+    owner: &Class,
+    method: &Method,
+    offset: Option<usize>,
+) {
+    if method.deprecated
+        && let Some(offset) = offset
+        && let Some(usage) = method_use(classes, caller, owner, method)
+    {
+        classes.warnings.borrow_mut().push(Warning {
+            offset,
+            kind: WarningKind::Deprecated(usage),
+        });
+    }
+}
+
+pub fn method_use(
+    classes: &Classes<'_>,
+    caller: &Class,
+    owner: &Class,
+    method: &Method,
+) -> Option<Use> {
+    if !method.deprecated || same_nest(classes, caller, owner) {
+        return None;
+    }
+    let owner_name = classes.qualified_name(&owner.name);
+    let name = if method.name == "<init>" {
+        &owner_name
+    } else {
+        &method.name
+    };
+    let symbol = crate::diagnostics::method_symbol(classes, method, name);
+    Some(Use::new(
+        symbol,
+        owner_name,
+        &method.annotations,
+        owner,
+        classes,
+    ))
+}

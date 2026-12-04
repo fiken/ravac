@@ -163,6 +163,13 @@ impl Parser<'_> {
                 continue;
             };
             let last_dot = start + path.bytes().filter(|&b| b == b'/').count() * 2 - 1;
+            for (i, q) in qualifiers.iter().enumerate() {
+                let dot = last_dot - (qualifiers.len() - i) * 2;
+                self.warnings.use_type(q, self.words[dot].0);
+            }
+            if self.release < 9 || wildcard || is_static {
+                self.warnings.use_type(&binary, self.words[last_dot].0);
+            }
             let mut inaccessible = None;
             for (index, q) in qualifiers
                 .iter()

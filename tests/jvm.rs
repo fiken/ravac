@@ -11137,6 +11137,101 @@ class Main {
 }
 
 #[test]
+fn deprecated_api_uses_match_javac_from_source_and_bytecode() {
+    let w = Workspace::new("deprecated-uses");
+    fs::write(
+        w.0.join("Api.java"),
+        r#"package demo;
+public class Api {
+    @Deprecated public static <T> T identity(T value) { return value; }
+    static final boolean REMOVE = true;
+    @Deprecated(forRemoval=REMOVE) public static int old = 42;
+    @Deprecated public void run() {}
+    public int internal() { return old; }
+}"#,
+    )
+    .unwrap();
+    fs::write(
+        w.0.join("Main.java"),
+        r#"package demo;
+class Main extends Api {
+    public void run() {}
+    @SuppressWarnings({"removal","deprecation"})
+    static int quiet() { return Api.identity(Api.old); }
+    public static void main(String[] args) {
+        java.util.function.Function<String,String> f = Api::identity;
+        System.out.println(f.apply("ok"));
+        System.out.println(Api.old);
+    }
+}"#,
+    )
+    .unwrap();
+    let lib = w.0.join("lib");
+    fs::create_dir(&lib).unwrap();
+    success(
+        jdk("javac")
+            .current_dir(&w.0)
+            .arg("-d")
+            .arg(&lib)
+            .arg("Api.java"),
+    );
+    for binary in [false, true] {
+        for flags in [
+            &[][..],
+            &["-Xlint:deprecation"],
+            &["-deprecation", "-Werror"],
+            &["-nowarn"],
+            &["-Xlint:-removal", "-Xmaxwarns", "1"],
+        ] {
+            let mut reference = None;
+            for (dir, mut cc) in [
+                ("jdk", jdk("javac")),
+                ("rust", Command::new(env!("CARGO_BIN_EXE_ravac"))),
+            ] {
+                let out = w.0.join(format!("{dir}-{binary}"));
+                fs::create_dir_all(&out).unwrap();
+                cc.current_dir(&w.0)
+                    .args(["-XDrawDiagnostics", "-sourcepath", ""])
+                    .args(flags)
+                    .arg("-d")
+                    .arg(&out);
+                if binary {
+                    cc.arg("-cp").arg(&lib);
+                } else {
+                    cc.arg("Api.java");
+                }
+                let result = cc.arg("Main.java").output().unwrap();
+                assert_eq!(
+                    result.status.success(),
+                    !flags.contains(&"-Werror"),
+                    "{}",
+                    String::from_utf8_lossy(&result.stderr)
+                );
+                if flags.is_empty() {
+                    let cp = env::join_paths([&out, &lib]).unwrap();
+                    assert_eq!(
+                        success(
+                            jdk("java")
+                                .args(["-Xverify:all", "-cp"])
+                                .arg(cp)
+                                .arg("demo.Main")
+                        )
+                        .stdout,
+                        b"ok\n42\n"
+                    );
+                }
+                let diagnostics = String::from_utf8(result.stderr).unwrap();
+                if let Some(expected) = &reference {
+                    assert_eq!(&diagnostics, expected, "binary={binary} {flags:?}");
+                } else {
+                    reference = Some(diagnostics);
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn deprecated_doc_tags_match_javac_in_diagnostics_and_classfiles() {
     let w = Workspace::new("deprecated-doc");
     fs::write(

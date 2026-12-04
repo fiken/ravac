@@ -8,6 +8,8 @@ impl Parser<'_> {
         kind: &'static str,
         typed: bool,
     ) {
+        self.warnings
+            .check_deprecated_annotation(items, self.words[self.pos - 1].0, "variable");
         self.checks
             .variables
             .extend(
@@ -128,6 +130,12 @@ impl Parser<'_> {
         }
         if let Some((qualifier, member)) = crate::constant::member(&expr) {
             let qualifier = qualifier.map(|q| self.qualified(&q)).transpose()?;
+            if let Some(name) = &qualifier
+                && let Expr::Field(base, _, _) = &expr
+                && let Some(pos) = base.member_offset()
+            {
+                self.warnings.use_type(name, pos);
+            }
             return Ok(Value::Member(qualifier, member.into()));
         }
         match crate::constant::evaluate(&expr, &|_| Ok(None))? {

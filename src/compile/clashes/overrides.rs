@@ -2,22 +2,7 @@ use super::returns::{can_return, trivial_result};
 use super::*;
 
 pub(super) fn symbol(classes: &Classes<'_>, method: &Method) -> String {
-    let (prefix, params) = method
-        .binary_signature
-        .as_deref()
-        .and_then(crate::signature::warning_parameters)
-        .unwrap_or_else(|| {
-            (
-                String::new(),
-                method.params.iter().map(|(_, t)| t.clone()).collect(),
-            )
-        });
-    let mut params = print_types(classes, &params);
-    if method.flags & VARARGS != 0 && params.ends_with("[]") {
-        params.truncate(params.len() - 2);
-        params.push_str("...");
-    }
-    format!("{prefix}{}({params})", method.name)
+    crate::diagnostics::method_symbol(classes, method, &method.name)
 }
 
 pub(super) enum OverrideProblem {
@@ -299,6 +284,76 @@ pub(super) fn record_warnings(
                 diagnostic: warning.message(classes, receiver, m, p, true),
                 description: warning.message(classes, receiver, m, p, false),
             },
+        });
+    }
+}
+
+pub(super) fn deprecated_methods(
+    classes: &Classes<'_>,
+    class: &Class,
+    receiver: &Type,
+    group: &[Member<'_>],
+    declared: usize,
+) {
+    let Some(site) = &class.hierarchy_sites else {
+        return;
+    };
+    for prior in group[declared..].iter().filter(|p| p.method.deprecated) {
+        let interface = prior.owner.flags & INTERFACE != 0;
+        let direct = interface
+            && class
+                .interfaces
+                .iter()
+                .any(|i| classes.is_subtype(i, &prior.owner.name).unwrap_or(false));
+        let Some(base) = prior.signature(classes, receiver) else {
+            continue;
+        };
+        let mut implementations = group.iter().filter(|m| {
+            m.owner.name != prior.owner.name
+                && (m.method.flags ^ prior.method.flags) & STATIC == 0
+                && (m.owner.name == class.name || m.owner.flags & INTERFACE == 0)
+                && m.signature(classes, receiver)
+                    .is_some_and(|sig| sig.subsignature(base))
+        });
+        let Some(implementation) = implementations.next() else {
+            continue;
+        };
+        let own = implementation.owner.name == class.name;
+        if !direct
+            && (!own
+                || implementations.any(|m| {
+                    classes
+                        .is_subtype(&m.owner.name, &prior.owner.name)
+                        .unwrap_or(false)
+                }))
+        {
+            continue;
+        }
+        let Some(mut usage) =
+            crate::lint::deprecation::method_use(classes, class, prior.owner, prior.method)
+        else {
+            continue;
+        };
+        if !usage.removal && implementation.method.deprecated {
+            continue;
+        }
+        let offset = if own {
+            implementation.method.source_span.unwrap().name
+        } else {
+            site.declaration
+        };
+        if interface {
+            let index = prior
+                .owner
+                .methods
+                .iter()
+                .position(|m| std::ptr::eq(m, prior.method))
+                .unwrap();
+            usage.order = Some((site.declaration, usize::MAX - index));
+        }
+        classes.warnings.borrow_mut().push(crate::lint::Warning {
+            offset,
+            kind: crate::lint::WarningKind::Deprecated(usage),
         });
     }
 }

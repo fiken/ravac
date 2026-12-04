@@ -487,7 +487,7 @@ impl<'a> Context<'a, '_> {
                     .filter_map(|event| event.ty.class_name().map(|n| n.into_owned()))
                     .collect::<HashSet<_>>()
             }
-            Expr::MethodReference(base, name) => {
+            Expr::MethodReference(base, name, _) => {
                 let (owner, qualified, super_target) = probe.reference_receiver(base, None).ok()?;
                 let (m, _) = self
                     .referenced_method(base, &owner, name, &params, qualified, super_target)
@@ -621,7 +621,7 @@ impl<'a> Context<'a, '_> {
             {
                 array.clone()
             }
-            Expr::MethodReference(base, name) => {
+            Expr::MethodReference(base, name, _) => {
                 let mut pool = Pool::default();
                 let mut probe = self.type_probe(&mut pool);
                 let (owner, qualified, super_target) = probe.reference_receiver(base, None).ok()?;
@@ -927,6 +927,7 @@ impl<'a> Context<'a, '_> {
         base: &Expr,
         name: &str,
         target: &Type,
+        offset: usize,
     ) -> Result<()> {
         let (sam, params, result) = self.functional_signature(target)?;
         let (owner_type, qualified, super_target) =
@@ -934,6 +935,15 @@ impl<'a> Context<'a, '_> {
         let receiver = self.object(owner_type.clone())?;
         let (mut method, expand) =
             self.referenced_method(base, &owner_type, name, &params, qualified, super_target)?;
+        if self.pool.emitting {
+            crate::lint::deprecation::method(
+                self.classes,
+                self.class,
+                method.owner,
+                &method,
+                Some(offset),
+            );
+        }
         let unbound = qualified && method.flags & STATIC == 0 && name != "<init>";
         if self.pool.emitting
             && let Some(offset) = base.member_offset()

@@ -1031,6 +1031,38 @@ fn skip_element(r: &mut Reader<'_>) -> Result<()> {
     Ok(())
 }
 
+fn removal_annotation(
+    data: &[u8],
+    pool: &[Slot<'_>],
+) -> Result<Option<crate::annotation::Annotation>> {
+    let mut r = Reader(data);
+    for _ in 0..r.u2()? {
+        if text(pool, r.u2()?)? != "Ljava/lang/Deprecated;" {
+            skip_annotation_values(&mut r)?;
+            continue;
+        }
+        for _ in 0..r.u2()? {
+            if text(pool, r.u2()?)? != "forRemoval" {
+                skip_element(&mut r)?;
+                continue;
+            }
+            if r.u1()? != b'Z' {
+                return Err("invalid @Deprecated.forRemoval value".into());
+            }
+            if matches!(pool.get(usize::from(r.u2()?)), Some(Slot::Int(n)) if *n != 0) {
+                return Ok(Some(crate::annotation::Annotation {
+                    name: "java/lang/Deprecated".into(),
+                    offset: None,
+                    type_use: None,
+                    from_component: false,
+                    values: vec![("forRemoval".into(), crate::annotation::Value::Bool(true))],
+                }));
+            }
+        }
+    }
+    Ok(None)
+}
+
 fn annotation_definition(
     data: &[u8],
     pool: &[Slot<'_>],
@@ -1147,6 +1179,7 @@ fn decode(bytes: &[u8], expected: &str) -> Result<Class> {
             let descriptor = text(&pool, r.u2()?)?;
             let mut binary_signature = None;
             let mut deprecated = false;
+            let mut visible = None;
             let mut has_default = false;
             let mut annotations = vec![];
             let mut constant = None;
@@ -1158,6 +1191,9 @@ fn decode(bytes: &[u8], expected: &str) -> Result<Class> {
                 let attr = text(&pool, attribute)?;
                 if is_method && (attr.starts_with("Runtime") || attr == "MethodParameters") {
                     binary_metadata = std::num::NonZeroUsize::new(start);
+                }
+                if attr == "RuntimeVisibleAnnotations" {
+                    visible = Some(data);
                 }
                 if attr == "Deprecated" {
                     deprecated = true;
@@ -1201,6 +1237,12 @@ fn decode(bytes: &[u8], expected: &str) -> Result<Class> {
                         _ => None,
                     };
                 }
+            }
+            if deprecated
+                && let Some(data) = visible
+                && let Some(annotation) = removal_annotation(data, &pool)?
+            {
+                annotations.push(annotation);
             }
             if is_method {
                 if let Some(def) = &mut class.definition
@@ -1250,7 +1292,7 @@ fn decode(bytes: &[u8], expected: &str) -> Result<Class> {
                         offset: None,
                         binary_signature: None,
                         initializer: None,
-                        annotations: vec![],
+                        annotations,
                         name: name.into_owned(),
                         flags,
                         ty,
@@ -1261,6 +1303,7 @@ fn decode(bytes: &[u8], expected: &str) -> Result<Class> {
             }
         }
     }
+    let mut visible = None;
     for _ in 0..r.u2()? {
         let name = text(&pool, r.u2()?)?;
         let len = r.u4()? as usize;
@@ -1315,11 +1358,18 @@ fn decode(bytes: &[u8], expected: &str) -> Result<Class> {
                     class.nested.push(class_name(inner)?);
                 }
             }
-        } else if name == "RuntimeVisibleAnnotations"
-            && let Some(def) = &mut class.definition
-        {
-            annotation_definition(data, &pool, def)?;
+        } else if name == "RuntimeVisibleAnnotations" {
+            visible = Some(data);
+            if let Some(def) = &mut class.definition {
+                annotation_definition(data, &pool, def)?;
+            }
         }
+    }
+    if class.deprecated
+        && let Some(data) = visible
+        && let Some(a) = removal_annotation(data, &pool)?
+    {
+        class.annotations.push(a);
     }
     if let Some(outer) = class.outer_instance().map(str::to_owned) {
         let enclosing = Type::Object(outer);

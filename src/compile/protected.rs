@@ -43,6 +43,9 @@ impl<'a> Context<'a, '_> {
         field: &Field,
         offset: Option<usize>,
     ) -> Result<(FieldRef<'a>, &'a Class)> {
+        if self.pool.emitting {
+            crate::lint::deprecation::field(self.classes, self.class, owner, field, offset);
+        }
         self.check_enum_reference(owner, field, offset)?;
         if let Some(host) = self.protected_host(owner, field.flags, qualifier)? {
             let target = if field.flags & (STATIC | PRIVATE) == STATIC {

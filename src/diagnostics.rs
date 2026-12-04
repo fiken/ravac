@@ -500,6 +500,25 @@ impl BodyDiagnostic {
     }
 }
 
+pub fn method_symbol(classes: &Classes<'_>, method: &crate::syntax::Method, name: &str) -> String {
+    let (prefix, params) = method
+        .binary_signature
+        .as_deref()
+        .and_then(crate::signature::warning_parameters)
+        .unwrap_or_else(|| {
+            (
+                String::new(),
+                method.params.iter().map(|(_, t)| t.clone()).collect(),
+            )
+        });
+    let mut params = print_types(classes, &params);
+    if method.flags & crate::syntax::VARARGS != 0 && params.ends_with("[]") {
+        params.truncate(params.len() - 2);
+        params.push_str("...");
+    }
+    format!("{prefix}{name}({params})")
+}
+
 pub fn print_types(classes: &Classes<'_>, types: &[Type]) -> String {
     let mut printer = TypePrinter {
         classes,

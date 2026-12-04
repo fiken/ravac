@@ -1061,7 +1061,7 @@ pub(super) fn argument_context(
             Expr::Lambda(lambda) if !lambda.explicit_types.is_empty() => {
                 Some(lambda.explicit_types.clone())
             }
-            Expr::MethodReference(base, name)
+            Expr::MethodReference(base, name, _)
                 if params.iter().any(|t| t.signature().contains('#')) =>
             {
                 ctx.reference_inputs(base, name, params.len())
@@ -1580,7 +1580,7 @@ pub(super) fn from_target(
                 .callback_result(method, arg, &formal, marker)
                 .or_else(|| callback_exception_bound(ctx, inputs, args, &vars, marker))
             {
-                let output = if let Expr::MethodReference(_, member) = arg
+                let output = if let Expr::MethodReference(_, member, _) = arg
                     && member == "<init>"
                     && let Type::Object(class) = &output
                     && let Some(limit) = bounds.first().and_then(|s| ty(&mut &**s, &vars))

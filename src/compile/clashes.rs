@@ -656,6 +656,9 @@ pub(super) fn check(
             .iter()
             .take_while(|m| m.owner.name == class.name)
             .count();
+        if group[n..].iter().any(|p| p.method.deprecated) {
+            overrides::deprecated_methods(classes, class, &receiver, group, n);
+        }
         for m in &group[..n] {
             let site = m.method.source_span.unwrap().name;
             if let Some(message) = declared_clash(classes, &receiver, m, &group[n..], raw) {

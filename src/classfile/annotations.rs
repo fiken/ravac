@@ -567,19 +567,18 @@ fn expression_constant(
 }
 
 impl AnnotationScope<'_> {
-    pub(crate) fn string_constant(self, value: &Value, classes: &Classes<'_>) -> Option<String> {
-        let value = match value {
+    pub(crate) fn constant(
+        self,
+        value: &Value,
+        classes: &Classes<'_>,
+    ) -> Option<crate::constant::Constant> {
+        match value {
             Value::Member(q, n) => {
                 let (_, field) = annotation_field(self, classes, q.as_deref(), n).ok()?;
-                field_constant(field)?
+                field_constant(field)
             }
-            Value::Expression(e) => expression_constant(e, self, classes).ok()??,
-            _ => return None,
-        };
-        if let crate::constant::Constant::Text(key) = value {
-            Some(key)
-        } else {
-            None
+            Value::Expression(e) => expression_constant(e, self, classes).ok()?,
+            _ => None,
         }
     }
 }
