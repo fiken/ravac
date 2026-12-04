@@ -1003,7 +1003,7 @@ impl<'a> Context<'a, '_> {
         let constructor = name == "<init>";
         let captured;
         let receiver = if !constructor && capture {
-            captured = generics::capture_conversion(self.classes, receiver.clone(), base);
+            captured = generics::capture_receiver(self.classes, receiver.clone(), base);
             &captured
         } else {
             receiver

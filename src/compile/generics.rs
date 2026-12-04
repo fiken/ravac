@@ -15,9 +15,28 @@ pub(super) fn capture_conversion(classes: &Classes<'_>, actual: Type, expr: &Exp
     capture_at(classes, actual, std::ptr::from_ref(expr) as usize)
 }
 
+pub(super) fn capture_receiver(classes: &Classes<'_>, mut receiver: Type, expr: &Expr) -> Type {
+    let mut base = &mut receiver;
+    while let Type::Variable(_, bound) = base {
+        match &**bound {
+            Type::Variable(..) | Type::Member(..) => {}
+            Type::Parameterized(_, args) if has_wildcard(args) => {}
+            _ => return receiver,
+        }
+        base = bound;
+    }
+    capture_arguments(classes, base, std::ptr::from_ref(expr) as usize, None);
+    receiver
+}
+
 pub(super) fn capture_at(classes: &Classes<'_>, mut actual: Type, site: usize) -> Type {
     capture_arguments(classes, &mut actual, site, None);
     actual
+}
+
+fn has_wildcard(args: &[Type]) -> bool {
+    args.iter()
+        .any(|t| matches!(t, Type::Wildcard | Type::Extends(_) | Type::Super(_)))
 }
 
 fn capture_arguments(
@@ -28,9 +47,7 @@ fn capture_arguments(
 ) {
     if let Type::Capture(c) = actual
         && let Type::Parameterized(_, args) = &c.upper
-        && args
-            .iter()
-            .any(|t| matches!(t, Type::Wildcard | Type::Extends(_) | Type::Super(_)))
+        && has_wildcard(args)
     {
         capture_arguments(classes, &mut c.upper, site, None);
         return;
@@ -43,10 +60,7 @@ fn capture_arguments(
     let Type::Parameterized(name, args) = actual else {
         return;
     };
-    if !args
-        .iter()
-        .any(|t| matches!(t, Type::Wildcard | Type::Extends(_) | Type::Super(_)))
-    {
+    if !has_wildcard(args) {
         return;
     }
     let parameters = classes

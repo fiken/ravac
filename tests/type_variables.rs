@@ -133,3 +133,48 @@ class C {
         &[],
     );
 }
+
+#[test]
+fn wildcard_bounds_are_captured_for_member_access_on_type_variables() {
+    let program = r#"package demo;
+import java.util.function.Supplier;
+public class Main {
+    static class Foo { String value() { return "foo"; } }
+    static class Bar extends Foo { String value() { return "bar"; } }
+    static class Box<T extends Foo> {
+        T field;
+        T get() { return field; }
+    }
+    static class SubBox<T extends Foo> extends Box<T> { }
+    static <U extends SubBox<? super Bar>, V extends U> String use(V box) {
+        box.field = new Bar();
+        Foo f = box.get();
+        Supplier<Foo> s = box::get;
+        return box.field.value() + f.value() + s.get().value();
+    }
+    public static void main(String[] args) { System.out.println(use(new SubBox<Foo>())); }
+}
+"#;
+    assert_eq!(
+        common::compare_program("bounded-receiver-capture", program),
+        b"barbarbar\n"
+    );
+    compare_diagnostics(
+        "bounded-receiver-errors",
+        &[(
+            "Neg.java",
+            r#"class Foo {} class Bar extends Foo {} class Box<T extends Foo> { T value; T get() { return value; } void set(T t) {} }
+class Neg {
+  <T extends Box<? super Bar>> void f(T t) {
+    Bar b = t.get();
+    Bar c = t.value;
+    t.set(new Foo());
+    t.value = new Foo();
+    t.missing();
+  }
+}
+"#,
+        )],
+        &[],
+    );
+}
