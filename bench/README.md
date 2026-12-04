@@ -63,7 +63,13 @@ Adapteren sender jtregs kildefiler, kildesøkestier og kompilatorflagg til ravac
 
 Resultatmappen inneholder `report/html/report.html`, `report/text/summary.txt`, en `.jtr` per test i `work/`, adapterens kallogg `calls.jsonl` og `summary.json`. Feltet `with_ravac_call` teller tester med minst ett registrert ravac-kall per utfall. Jtreg returnerer en feilkode når testsuiten har avvik. Bruk `--run-ignored` for å kjøre tester merket `@ignore`.
 
-Med ravac `8dc99f6` kjørte jtreg 3 756 tester fra OpenJDK 21 GA. 2 690 bestod, 862 fikk `Failed` og 204 fikk `Error`. Alle 2 681 som bestod med `fe39c4c`, bestod igjen. Av 3 732 tester med registrert ravac-kall bestod 2 675. Ni `@ignore`-tester inngår i hovedkjøringens `Error`. Kjørt separat bestod én, sju fikk `Failed` og én fikk `Error`. [Maskinlesbart resultat](openjdk-21-javac.json)
+Med ravac `736f319` bestod 2 695 av 3 756 tester fra OpenJDK 21 GA. 857 fikk `Failed` og 204 fikk `Error`. Av 3 732 tester med registrert ravac-kall bestod 2 680. Ni `@ignore`-tester inngår i hovedkjøringens `Error`. Kjørt separat bestod én, sju fikk `Failed` og én fikk `Error`. [Maskinlesbart resultat](openjdk-21-javac.json)
+
+Alle tolv tester i `generics/rare` bestod. Fem av dem feilet med `8dc99f6`. Alle tidligere beståtte tester bestod igjen. Ravac sjekker nå typeargumentene til en indre klasse mot typen til den omsluttende instansen, også ved arv. I `generics/diamond/neg/Neg05` avviker diagnostikken fortsatt ved anonym klasse med kvalifisert konstruktørkall.
+
+Ravac og javac 21 ga identisk rådiagnostikk og avslutningskode i 341 sammenligninger. JVM-verifisering og refleksjon ga like typer for 104 felt og samme resultat for alle 35 gyldige konstruktøreksempler.
+
+Med ravac `8dc99f6` kjørte jtreg 3 756 tester fra OpenJDK 21 GA. 2 690 bestod, 862 fikk `Failed` og 204 fikk `Error`. Alle 2 681 som bestod med `fe39c4c`, bestod igjen. Av 3 732 tester med registrert ravac-kall bestod 2 675. Ni `@ignore`-tester inngår i hovedkjøringens `Error`. Kjørt separat bestod én, sju fikk `Failed` og én fikk `Error`.
 
 Ni flere tester bestod. Ravac avviser ugyldige feltreferanser i initialiseringsblokker og nøstede lambdaer, og kompilerer gyldige lokale tildelinger som `int j = (j = 4);`. `T6425594` får både forventet advarsel og feil. Ravac kompilerer også driveren til `JavacParserTest`. Driverens parserkall går gjennom JDKs kompilator-API.
 
