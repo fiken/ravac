@@ -283,6 +283,12 @@ impl Type {
             Self::Super(_) | Self::Wildcard => "Ljava/lang/Object;".into(),
         }
     }
+    pub fn runtime_class_type(&self) -> Self {
+        Self::Parameterized(
+            "java/lang/Class".into(),
+            vec![Self::Extends(Box::new(self.erased()))],
+        )
+    }
     pub fn erased(&self) -> Self {
         match self {
             Self::Array(element) => Self::Array(Box::new(element.erased())),
@@ -1952,6 +1958,9 @@ impl<'a> Parser<'a> {
         end
     }
     fn after_type_arguments(&self, start: usize) -> Option<&str> {
+        self.words.get(self.type_arguments_end(start)?).map(|t| t.1)
+    }
+    fn type_arguments_end(&self, start: usize) -> Option<usize> {
         if self.words.get(start)?.1 != "<" {
             return None;
         }
@@ -1973,7 +1982,7 @@ impl<'a> Parser<'a> {
                 ">" => {
                     depth -= 1;
                     if depth == 0 {
-                        return self.words.get(i + 1).map(|t| t.1);
+                        return Some(i + 1);
                     }
                 }
                 ":" | "->" | ")" | ";" | "{" | "}" => break,
@@ -1985,9 +1994,6 @@ impl<'a> Parser<'a> {
     fn type_expression(&mut self) -> Result<Option<Expr>> {
         let start = self.words[self.pos].0;
         let name_end = self.end_of_name();
-        if self.after_type_arguments(name_end) == Some("::") {
-            return Ok(Some(Expr::TypeQualifier(self.ty()?)));
-        }
         if matches!(
             self.words.get(name_end..name_end + 2),
             Some([(_, "."), (_, "super")])
@@ -1998,14 +2004,27 @@ impl<'a> Parser<'a> {
             self.variable_use("this");
             return Ok(Some(Expr::Super(Some(owner))));
         }
-        let mut end = name_end;
+        let mut type_end = name_end;
+        while let Some(after) = self.type_arguments_end(type_end) {
+            type_end = after;
+            while matches!(self.words.get(type_end..type_end+2), Some([(_, "."), (_, member)]) if identifier(member))
+            {
+                type_end += 2;
+            }
+        }
+        let mut end = type_end;
         while matches!(self.words.get(end..end + 2), Some([(_, "["), (_, "]")])) {
             end += 2;
         }
-        let array_constructor = end != name_end
-            && matches!(self.words.get(end..end + 2), Some([(_, "::"), (_, "new")]));
+        let reference = self.words.get(end).is_some_and(|t| t.1 == "::");
+        let array_constructor =
+            reference && end != type_end && self.words.get(end + 1).is_some_and(|t| t.1 == "new");
+        if reference && end != name_end && !array_constructor {
+            return Ok(Some(Expr::TypeQualifier(self.ty()?)));
+        }
         if !array_constructor
-            && !matches!(self.words.get(end..end + 2), Some([(_, "."), (_, "class")]))
+            && (type_end != name_end
+                || !matches!(self.words.get(end..end + 2), Some([(_, "."), (_, "class")])))
         {
             return Ok(None);
         }

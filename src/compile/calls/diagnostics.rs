@@ -44,7 +44,11 @@ impl Context<'_, '_> {
             .collect()
     }
 
-    fn conversion_reason(&self, from: &Type, to: &Type) -> Result<Option<String>> {
+    pub(in crate::compile) fn conversion_reason(
+        &self,
+        from: &Type,
+        to: &Type,
+    ) -> Result<Option<String>> {
         if self.convertible(from, to, true)? {
             return Ok(None);
         }

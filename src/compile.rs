@@ -2068,11 +2068,7 @@ impl<'a, 'p> Context<'a, 'p> {
                                 self.classes,
                             )?;
                         }
-                        let clone =
-                            self.pool
-                                .method(&ty.descriptor(), name, "()Ljava/lang/Object;");
-                        self.code.indexed(0xb6, clone, 0);
-                        self.checkcast(&ty)?;
+                        self.code.clone_array(&ty, self.pool);
                         return Ok(ty);
                     }
                     self.classes.get("java/lang/Object")?
@@ -2275,10 +2271,7 @@ impl<'a, 'p> Context<'a, 'p> {
             && method.owner.name == "java/lang/Object"
             && let Some(actual) = &receiver_type
         {
-            Type::Parameterized(
-                "java/lang/Class".into(),
-                vec![Type::Extends(Box::new(actual.erased()))],
-            )
+            actual.runtime_class_type()
         } else if call.unchecked_inference {
             method.ret.erased()
         } else {

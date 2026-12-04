@@ -326,6 +326,35 @@ impl<'a> Context<'a, '_> {
             .invoke_dynamic(index, 1 - captures.iter().map(Type::width).sum::<i32>());
         Ok(())
     }
+    fn reference_class(&self, ty: &Type) -> Result<&'a Class> {
+        if matches!(ty, Type::Array(_)) {
+            self.classes.get("java/lang/Object")
+        } else {
+            self.object(ty.clone())
+        }
+    }
+
+    fn array_reference_methods(
+        &self,
+        array: &Type,
+        name: &str,
+        arity: Option<usize>,
+    ) -> Result<Vec<calls::Candidate<'a>>> {
+        let object = self.classes.get("java/lang/Object")?;
+        let mut methods =
+            self.lookup_class_methods_from(Some(object), object, None, name, arity)?;
+        methods.retain(|m| m.name == "clone" || (m.name != "<init>" && m.flags & PUBLIC != 0));
+        for m in &mut methods {
+            m.access_from = self.class;
+            if name == "clone" {
+                m.result = array.clone();
+                m.inferred_exceptions = Some(Vec::new());
+                m.fixed_parameters = true;
+            }
+        }
+        Ok(methods)
+    }
+
     fn referenced_method(
         &self,
         base: &Expr,
@@ -335,7 +364,7 @@ impl<'a> Context<'a, '_> {
         qualified: bool,
         super_target: Option<SuperReceiver<'a>>,
     ) -> Result<(calls::Candidate<'a>, bool)> {
-        let owner = self.object(owner_type.clone())?;
+        let owner = self.reference_class(owner_type)?;
         let constructor = name == "<init>";
         if constructor && (!qualified || owner.flags & (ABSTRACT | ENUM | INTERFACE) != 0) {
             return Err(format!("invalid constructor reference to {}", owner.name));
@@ -360,7 +389,9 @@ impl<'a> Context<'a, '_> {
             } else {
                 receiver
             };
-            let methods = if let Some(target) = super_target {
+            let methods = if matches!(owner_type, Type::Array(_)) {
+                self.array_reference_methods(owner_type, name, Some(args.len()))?
+            } else if let Some(target) = super_target {
                 self.lookup_super_methods(target, Some(receiver), name, args.len())?
             } else if qualified {
                 self.lookup_class_methods(owner, Some(receiver), name, args.len())?
@@ -438,9 +469,13 @@ impl<'a> Context<'a, '_> {
                     return Err(format!("ambiguous method reference {name}"));
                 }
             }
-            let method = best
+            let mut method = best
                 .ok_or_else(|| format!("ambiguous method reference {name}"))?
                 .clone();
+            if method.name == "getClass" && method.owner.name == "java/lang/Object" {
+                method.result = owner_type.runtime_class_type();
+                method.fixed_parameters = true;
+            }
             if let Some(target) = super_target {
                 self.check_super_method(target, &method, params.len())?;
             }
@@ -672,7 +707,7 @@ impl<'a> Context<'a, '_> {
             .type_probe(&mut Pool::default())
             .reference_receiver(base, None)
             .ok()?;
-        let owner = self.object(ty.clone()).ok()?;
+        let owner = self.reference_class(&ty).ok()?;
         if name == "<init>"
             && matches!(ty, Type::Object(_))
             && owner
@@ -682,9 +717,18 @@ impl<'a> Context<'a, '_> {
         {
             return None;
         }
-        let methods = self
-            .lookup_class_methods_from(super_target.map(|s| s.host), owner, Some(&ty), name, None)
-            .ok()?;
+        let methods = if matches!(ty, Type::Array(_)) {
+            self.array_reference_methods(&ty, name, None)
+        } else {
+            self.lookup_class_methods_from(
+                super_target.map(|s| s.host),
+                owner,
+                Some(&ty),
+                name,
+                None,
+            )
+        }
+        .ok()?;
         let mut members = methods
             .iter()
             .filter(|m| qualified || m.flags & STATIC == 0);
@@ -700,6 +744,8 @@ impl<'a> Context<'a, '_> {
         }
         Some(if name == "<init>" {
             ty
+        } else if name == "getClass" && method.owner.name == "java/lang/Object" {
+            ty.runtime_class_type()
         } else {
             method.result.clone()
         })
@@ -715,7 +761,7 @@ impl<'a> Context<'a, '_> {
             .type_probe(&mut Pool::default())
             .reference_receiver(base, None)
             .ok()?;
-        let owner = self.object(ty.clone()).ok()?;
+        let owner = self.reference_class(&ty).ok()?;
         let mut found = None;
         for unbound in [false, true] {
             if unbound && (arity == 0 || !qualified || name == "<init>") {
@@ -728,6 +774,9 @@ impl<'a> Context<'a, '_> {
             }
             let methods = match super_target {
                 Some(target) => self.lookup_super_methods(target, Some(&ty), name, n),
+                None if matches!(ty, Type::Array(_)) => {
+                    self.array_reference_methods(&ty, name, Some(n))
+                }
                 None => self.lookup_candidates(owner, Some(&ty), name, n),
             }
             .ok()?;
@@ -1016,7 +1065,7 @@ impl<'a> Context<'a, '_> {
         let (sam, params, result) = self.functional_signature(target)?;
         let (owner_type, qualified, super_target) =
             self.reference_receiver(base, (name == "<init>").then_some(&result))?;
-        let receiver = self.object(owner_type.clone())?;
+        let receiver = self.reference_class(&owner_type)?;
         let (mut method, expand) =
             match self.referenced_method(base, &owner_type, name, &params, qualified, super_target)
             {
@@ -1078,6 +1127,18 @@ impl<'a> Context<'a, '_> {
         let actual = &params[usize::from(unbound)..];
         self.infer_reference_result(&mut method, &owner_type, actual, &result);
         if result != Type::Void && !self.convertible(&method.result, &result, true)? {
+            if !argument
+                && !self.probing_types
+                && self.diagnostics.is_some()
+                && let Some(reason) = self.conversion_reason(&method.result, &result)?
+            {
+                self.case_error(offset, BodyError::Invocation(format!("compiler.err.prob.found.req: (compiler.misc.incompatible.ret.type.in.mref: {reason})")))?;
+                if !qualified {
+                    self.code.op(0x57, -1);
+                }
+                self.code.op(0x01, 1);
+                return Ok(());
+            }
             return Err(format!(
                 "incompatible return type for method reference {name}"
             ));
@@ -1134,7 +1195,21 @@ impl<'a> Context<'a, '_> {
             && result != Type::Void
             && method.ret.reference()
             && method.ret.descriptor() != method.result.descriptor();
-        let implementation = if expand
+        let implementation = if name == "clone"
+            && matches!(method.result, Type::Array(_))
+            && method.owner.name == "java/lang/Object"
+        {
+            let array = &method.result;
+            let mut adapter =
+                lambda_method(self.pool.lambda_name(self.class), true, array.clone(), sam);
+            adapter.exceptions.clear();
+            adapter.params.push(("array".into(), array.clone()));
+            let mut code = Code::default();
+            code.load(0, array)?;
+            code.clone_array(array, self.pool);
+            code.op(0xb0, -1);
+            (6, self.synthetic_member(adapter, code))
+        } else if expand
             || (name == "<init>" && receiver.local_captures().next().is_some())
             || name == "<init>"
                 && self.classes.target_level < 11

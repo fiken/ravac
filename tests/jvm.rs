@@ -365,6 +365,52 @@ fn identity_infers_nested_wildcard_bounds_in_flat_map() {
 }
 
 #[test]
+fn array_method_references_preserve_receiver_and_array_type() {
+    let output = compare_program(
+        "array-method-references",
+        r#"package demo;
+import java.util.*;
+import java.util.function.*;
+class Main {
+    static int calls;
+    static String[][] source = {{"a"}, {"b"}};
+    static String[][] fetch() { calls++; return source; }
+    static <T> T[] copy(T[] a) {
+        UnaryOperator<T[]> f = T[]::clone;
+        return f.apply(a);
+    }
+    static int count(List<String>[] a) {
+        UnaryOperator<List<String>[]> f = List<String>[]::clone;
+        return f.apply(a).length;
+    }
+    public static void main(String[] args) {
+        Supplier<String[][]> bound = fetch()::clone;
+        String[][] first = bound.get(), second = bound.get();
+        System.out.println(calls + ":" + (first != second) + ":" + (first[0] == source[0]));
+        System.out.println(copy(source).getClass() == source.getClass());
+        System.out.println(count(nullList()));
+        Function<int[], Class<? extends int[]>> klass = int[]::getClass;
+        ToIntFunction<int[]> hash = int[]::hashCode;
+        int[] ints = {1};
+        IntSupplier boundHash = ints::hashCode;
+        System.out.println((klass.apply(ints) == int[].class) + ":" + (hash.applyAsInt(ints) == boundHash.getAsInt()));
+        try { int[] none = null; Runnable discarded = none::clone; throw new AssertionError(); }
+        catch (NullPointerException ok) { System.out.println("bound null"); }
+        Consumer<int[]> discard = int[]::clone;
+        discard.accept(ints);
+        try { discard.accept(null); throw new AssertionError(); }
+        catch (NullPointerException ok) { System.out.println("unbound null"); }
+    }
+    @SafeVarargs static List<String>[] nullList(List<String>... entries) { return entries; }
+}"#,
+    );
+    assert_eq!(
+        output,
+        b"1:true:true\ntrue\n0\ntrue:true\nbound null\nunbound null\n"
+    );
+}
+
+#[test]
 fn constructor_references_infer_owner_arguments_from_sam_parameters() {
     compare_program(
         "constructor-reference-owner",
