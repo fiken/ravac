@@ -375,6 +375,7 @@ pub struct Libraries {
     pub source_level: u8,
     pub target_level: u8,
     pub preview: bool,
+    pub fail_complete: Option<String>,
     pub concat_mode: crate::compile::ConcatMode,
     /// Null-check the enclosing instance in inner class constructors, as
     /// javac does from target 25 unless `-XDnullCheckOuterThis=false`.
@@ -391,6 +392,12 @@ pub struct Libraries {
 }
 
 impl Libraries {
+    pub fn set_fail_complete(&mut self, selected: Option<String>) {
+        self.path.get_mut().sources.fail_complete =
+            selected.as_ref().map(|name| name.replace('.', "/"));
+        self.fail_complete = selected;
+    }
+
     pub(crate) fn read_binary<T>(
         &self,
         name: &str,
@@ -483,6 +490,7 @@ impl Libraries {
             emit_parameters: output.0,
             debug: output.1,
             concat_mode: output.2,
+            fail_complete: None,
             source_level: versions.source,
             target_level: versions.target,
             preview: versions.preview,
@@ -882,6 +890,7 @@ impl<'a> Classes<'a> {
             package,
             name,
             &Lookup {
+                verify_builtins: self.fail_complete.is_some(),
                 bad_class: &|n| self.is_bad_class(n),
                 bad_sources: &self.bad_sources,
                 print_type: &|t| crate::diagnostics::TypePrinter::new(self).print(t),
@@ -1409,12 +1418,33 @@ impl<'a> Classes<'a> {
                             || "ct.sym".into(),
                             |entry| entry.classfile_path(&format!("{name}.class")),
                         );
-                        self.bad_classes
-                            .insert(name.to_owned(), Box::new(BadClassFile { member, path }));
+                        self.bad_classes.insert(
+                            name.to_owned(),
+                            Box::new(BadClassFile::Malformed { member, path }),
+                        );
                     }
                     Ok(class)
                 })?;
-        if let Some(class) = class {
+        if let Some(mut class) = class {
+            if let Some(selected) = &self.fail_complete {
+                let fullname = match (&class.enclosing, &class.member_name) {
+                    (Some(outer), Some(member)) => {
+                        format!("{}.{member}", self.qualified_name(outer))
+                    }
+                    _ => name.replace('/', "."),
+                };
+                if selected == &fullname {
+                    if let Some(fallback) = bad_class::synthesize(name) {
+                        class = fallback;
+                    } else if class.member_name.is_some() {
+                        self.bad_classes
+                            .insert(name.to_owned(), Box::new(BadClassFile::CompletionFailure));
+                    } else {
+                        self.missing.borrow_mut().insert(name.into());
+                        return Ok(None);
+                    }
+                }
+            }
             if self.source_level < 9 {
                 let mut parent = ArchiveIndex::package(name);
                 let mut seen = self.legacy_packages.borrow_mut();

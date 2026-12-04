@@ -389,7 +389,7 @@ impl Context<'_, '_> {
         let first = self.concat_operand(first, first_offset, &None)?;
         if self.classes.concat_mode == ConcatMode::Inline {
             self.start_string(&first)?;
-            return self.append_terms(terms, compound);
+            return self.append_terms(terms, first_offset, compound);
         }
         let mut call = ConcatCall::default();
         call.argument(&self.concat_type(&first));
@@ -447,10 +447,12 @@ impl Context<'_, '_> {
     fn append_terms<'e>(
         &mut self,
         terms: impl Iterator<Item = (&'e Expr, OperatorSite)>,
+        mut operator: usize,
         compound: &Option<(Type, usize)>,
     ) -> Result<Type> {
         let builder = Type::Object(BUILDER.into());
         for (expr, site) in terms {
+            operator = site.operator;
             let ty = if expr.branches() {
                 self.with_saved_operand(&builder, |ctx| {
                     ctx.string_operand(expr, site.right, compound)
@@ -459,6 +461,12 @@ impl Context<'_, '_> {
                 self.string_operand(expr, site.right, compound)?
             };
             self.append_string(&ty)?;
+        }
+        if let Some(selected) = &self.classes.fail_complete
+            && selected == "java.lang.StringBuilder"
+            && self.classes.find(BUILDER)?.is_none()
+        {
+            self.case_error(operator, BodyError::CompletionFailure(selected.clone()))?;
         }
         Ok(self.finish_string())
     }
@@ -513,7 +521,7 @@ impl Context<'_, '_> {
         }
         if concat {
             self.append_string(&rhs)?;
-            return self.append_terms(rest, &None);
+            return self.append_terms(rest, site.operator, &None);
         }
         let unboxed = self.unbox_operand(&rhs)?;
         if !(lhs.numeric() && unboxed.numeric()) {

@@ -819,7 +819,18 @@ pub fn static_type_variable(name: &str, raw: bool) -> String {
     }
 }
 
+pub fn completion_failure(name: &str, raw: bool) -> String {
+    if raw {
+        format!(
+            "compiler.err.cant.access: {name}, (compiler.misc.user.selected.completion.failure)"
+        )
+    } else {
+        format!("cannot access {name}\n  user-selected completion failure by class name")
+    }
+}
+
 pub enum BodyError {
+    CompletionFailure(String),
     ConstructorQualifier(&'static str),
     GenericArray,
     ExactTypeRequired(Type),
@@ -897,6 +908,9 @@ impl BodyError {
                 "unexpected type\n  required: class or interface without bounds\n  found:    {}",
                 TypePrinter::new(classes).qualified(false).print(ty)
             ),
+            Self::CompletionFailure(name) => {
+                completion_failure(name.rsplit('.').next().unwrap(), false)
+            }
             Self::BadClass(name) => classes.bad_class_message(name, false),
             Self::Operator(op, operands) => {
                 let mut printer = TypePrinter::new(classes);
@@ -978,6 +992,7 @@ impl BodyError {
                     TypePrinter::new(classes).print(ty)
                 );
             }
+            Self::CompletionFailure(name) => return completion_failure(name, true),
             Self::BadClass(name) => {
                 return classes.bad_class_message(name, true);
             }

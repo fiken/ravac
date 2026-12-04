@@ -19,7 +19,9 @@ pub(crate) use generics::{as_super, direct_parents};
 mod hierarchy;
 mod inner_statics;
 mod jumps;
-pub(crate) use hierarchy::{check_inheritance, check_interface_bounds, resolve_enum_modifiers};
+pub(crate) use hierarchy::{
+    check_inheritance, check_interface_bounds, object_completion_site, resolve_enum_modifiers,
+};
 pub(crate) use inner_statics::check_inner_statics;
 mod operators;
 mod patterns;

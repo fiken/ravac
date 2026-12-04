@@ -226,7 +226,8 @@ impl Context<'_, '_> {
                 && !self.probing_types
                 && matches!(
                     error.kind,
-                    BodyError::BadClass(_)
+                    BodyError::CompletionFailure(_)
+                        | BodyError::BadClass(_)
                         | BodyError::StaticTypeVariable(_)
                         | BodyError::ConstructorQualifier(_)
                         | BodyError::GenericArray
