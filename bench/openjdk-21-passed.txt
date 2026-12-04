@@ -1702,6 +1702,8 @@ tools/javac/generics/6910550/T6910550d.java
 tools/javac/generics/6910550/T6910550e.java
 tools/javac/generics/6946618/T6946618a.java
 tools/javac/generics/6946618/T6946618b.java
+tools/javac/generics/6946618/T6946618c.java
+tools/javac/generics/6956758/T6956758neg.java
 tools/javac/generics/6956758/T6956758pos.java
 tools/javac/generics/6985719/T6985719a.java
 tools/javac/generics/6985719/T6985719b.java
@@ -1799,6 +1801,7 @@ tools/javac/generics/T4695847.java
 tools/javac/generics/T4711570.java
 tools/javac/generics/T4711572.java
 tools/javac/generics/T4711694.java
+tools/javac/generics/T4738171.java
 tools/javac/generics/T4739399.java
 tools/javac/generics/T4757416.java
 tools/javac/generics/T4784207a.java
@@ -1889,6 +1892,7 @@ tools/javac/generics/inference/5044646/T5044646.java
 tools/javac/generics/inference/5049523/T5049523.java
 tools/javac/generics/inference/5070671/T5070671.java
 tools/javac/generics/inference/5073060/GenericsAndPackages.java
+tools/javac/generics/inference/5073060/Neg.java
 tools/javac/generics/inference/5073060/T5073060.java
 tools/javac/generics/inference/5073060/T5073060a.java
 tools/javac/generics/inference/5080917/T5080917.java
@@ -1914,6 +1918,7 @@ tools/javac/generics/inference/6569789/T6569789.java
 tools/javac/generics/inference/6611449/T6611449.java
 tools/javac/generics/inference/6638712/T6638712a.java
 tools/javac/generics/inference/6638712/T6638712b.java
+tools/javac/generics/inference/6638712/T6638712c.java
 tools/javac/generics/inference/6638712/T6638712d.java
 tools/javac/generics/inference/6638712/T6638712e.java
 tools/javac/generics/inference/6650759/T6650759a.java
@@ -3076,6 +3081,7 @@ tools/javac/processing/errors/TestSuppression.java
 tools/javac/processing/filer/TestFilerConstraints.java
 tools/javac/processing/filer/TestGetResource.java
 tools/javac/processing/filer/TestGetResource2.java
+tools/javac/processing/filer/TestInvalidRelativeNames.java
 tools/javac/processing/filer/TestLastRound.java
 tools/javac/processing/filer/TestOriginatingElements.java
 tools/javac/processing/filer/TestPackageInfo.java
