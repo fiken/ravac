@@ -88,3 +88,65 @@ fn lambdas_and_method_references_without_target_match_javac() {
         &[],
     );
 }
+
+#[test]
+fn generic_functional_overloads_compare_declared_signatures() {
+    let diagnostics = compare_diagnostics(
+        "functional-overload-declarations",
+        &[(
+            "Test.java",
+            r#"class Test {
+            enum Choice {
+                VALUE((Integer i) -> i);
+                <T> Choice(Unary<T> f) {}
+                Choice(Fixed f) {}
+            }
+            interface Unary<T> { T apply(T x); }
+            interface Fixed { Number apply(Integer x); }
+            <T> void choose(Unary<T> f) {}
+            void choose(Fixed f) {}
+            interface Generic<T> { <X> T get(Integer i); }
+            interface Wild { <X> Class<? super X> get(Integer i); }
+            <T> void map(Generic<T> g) {}
+            void map(Wild g) {}
+            Class<Object> value(Object arg) { return Object.class; }
+            void test() {
+                choose((Integer i) -> i);
+                map(this::value);
+            }
+        }"#,
+        )],
+        &[],
+    );
+    assert_eq!(diagnostics.matches("compiler.err.ref.ambiguous").count(), 3);
+}
+
+#[test]
+fn generic_functional_overloads_share_constraints_across_arguments() {
+    let output = compare_program(
+        "functional-overload-constraints",
+        r#"package demo;
+        public class Main {
+            interface General<T> { T apply(Integer x); }
+            interface Narrow { Integer apply(Integer x); }
+            static <T extends Number> String pick(General<T> f, T x) { return "generic"; }
+            static String pick(Narrow f, Integer x) { return "fixed"; }
+            interface View<T> { <X> T get(X input); }
+            interface Both { <X extends Object & Runnable & AutoCloseable, Y extends X> java.util.Collection<? extends Runnable> get(X x); }
+            interface Flipped { <X extends AutoCloseable & Runnable, Y extends X> java.util.List<Y> get(X x); }
+            static int bounds(Both f) { return 0; }
+            static int bounds(Flipped f) { return 1; }
+            static java.util.List list(Object o) { return null; }
+            static Integer id(Integer i) { return i; }
+            static String str(Object o) { return "ok"; }
+            static <T> T from(View<T> view) { return view.get(1); }
+            public static void main(String[] args) {
+                System.out.println(pick(Main::id, 1));
+                System.out.println(pick((Integer i) -> i, (Number)1));
+                System.out.println(from(Main::str).length());
+                System.out.println(bounds(Main::list));
+            }
+        }"#,
+    );
+    assert_eq!(output, b"fixed\ngeneric\n2\n1\n");
+}

@@ -41,7 +41,7 @@ fn visit(t: &Type, f: &mut impl FnMut(usize)) {
     }
 }
 
-fn proper(t: &Type) -> bool {
+pub(super) fn proper(t: &Type) -> bool {
     let mut found = false;
     visit(t, &mut |_| found = true);
     !found
@@ -92,7 +92,7 @@ struct Var {
 }
 
 #[derive(Clone)]
-struct Solver<'c, 'l, 'e> {
+pub(super) struct Solver<'c, 'l, 'e> {
     classes: &'c Classes<'l>,
     vars: Vec<Var>,
     steps: usize,
@@ -235,7 +235,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
     }
 
     /// ‹S <: T› (JLS 18.2.3).
-    fn subtype(&mut self, s: &Type, t: &Type) -> Outcome {
+    pub(super) fn subtype(&mut self, s: &Type, t: &Type) -> Outcome {
         self.step()?;
         if s == t {
             return Ok(());
@@ -382,7 +382,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
     }
 
     /// ‹S = T› (JLS 18.2.4).
-    fn equal(&mut self, s: &Type, t: &Type) -> Outcome {
+    pub(super) fn equal(&mut self, s: &Type, t: &Type) -> Outcome {
         self.step()?;
         if s == t {
             return Ok(());
@@ -972,34 +972,51 @@ impl<'e> Solver<'_, '_, 'e> {
 
 /// JLS 18.5.4 uses a fresh instantiation of the second method for each comparison.
 pub(super) fn more_specific(
-    classes: &Classes<'_>,
+    ctx: &Context<'_, '_>,
     receiver: Option<&Type>,
     left: &[Type],
     right: &calls::Candidate<'_>,
+    right_params: &[Type],
     expand: bool,
+    args: Option<&[Expr]>,
 ) -> Option<bool> {
-    let mut solver = Solver::new(classes);
-    let MethodType { params, .. } = solver.method_type(right.owner, receiver, right)?;
-    let left = left.get(generics::hidden_parameters(right.owner, right)..)?;
-    solver.parameters_more_specific(left, params, expand, |_, _, _| false)
-}
-
-impl Solver<'_, '_, '_> {
-    fn parameters_more_specific(
-        &mut self,
-        left: &[Type],
-        mut params: Vec<Type>,
-        expand: bool,
-        preference: impl Fn(usize, &Type, &Type) -> bool,
-    ) -> Option<bool> {
+    let mut solver = Solver::new(ctx.classes);
+    let hidden = generics::hidden_parameters(right.owner, right);
+    let left = left.get(hidden..)?;
+    let declared;
+    let params = if right.generic() && !right.raw_receiver {
+        let MethodType { mut params, .. } = solver.method_type(right.owner, receiver, right)?;
         if expand {
             calls::expand_varargs(&mut params, left.len())?;
         } else if left.len() != params.len() {
             return None;
         }
-        for (i, b) in params.iter().enumerate() {
+        declared = params;
+        &declared[..]
+    } else {
+        right_params.get(hidden..)?
+    };
+    solver.parameters_more_specific(ctx, left, params, args.and_then(|args| args.get(hidden..)))
+}
+
+impl Solver<'_, '_, '_> {
+    fn parameters_more_specific(
+        &mut self,
+        ctx: &Context<'_, '_>,
+        left: &[Type],
+        params: &[Type],
+        args: Option<&[Expr]>,
+    ) -> Option<bool> {
+        for i in 0..left.len().max(params.len()) {
+            let b = params.get(i).or_else(|| params.last())?;
             let a = left.get(i).or_else(|| left.last())?;
-            if !preference(i, a, b) && self.subtype(a, b).is_err() {
+            if let Some(arg) = args.and_then(|args| args.get(i))
+                && let Some(preferred) = ctx.functional_preference(self, a, b, arg)
+            {
+                if !preferred {
+                    return Some(false);
+                }
+            } else if self.subtype(a, b).is_err() {
                 return Some(false);
             }
         }
@@ -2112,8 +2129,9 @@ fn diamond_more_specific(
         Some(outer) => Type::Member(outer.clone().into(), owner.declaration_type().into()),
         None => owner.declaration_type(),
     };
-    let mut left = generics::member_parameters(classes, owner, &receiver, left)
+    let mut left = generics::member_signature(classes, owner, &receiver, left)
         .ok()?
+        .map(|(params, _)| params)
         .unwrap_or_else(|| {
             left.params
                 .iter()
@@ -2125,11 +2143,15 @@ fn diamond_more_specific(
         calls::expand_varargs(&mut left, args.len())?;
     }
     let mut solver = Solver::new(classes);
-    let signature = solver.constructor_type(owner, Some(right), enclosing)?;
-    solver.parameters_more_specific(&left, signature.params, expand, |i, a, b| {
-        args.get(i)
-            .is_some_and(|arg| ctx.functional_preference(a, b, arg))
-    })
+    let mut params = solver
+        .constructor_type(owner, Some(right), enclosing)?
+        .params;
+    if expand {
+        calls::expand_varargs(&mut params, left.len())?;
+    } else if left.len() != params.len() {
+        return None;
+    }
+    solver.parameters_more_specific(ctx, &left, &params, Some(args))
 }
 
 /// The constructors of `owner` that a diamond allocation with `arity` arguments

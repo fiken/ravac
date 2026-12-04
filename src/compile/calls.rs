@@ -74,7 +74,7 @@ enum AmbiguousCall {
 #[derive(Clone)]
 pub(super) struct Candidate<'a> {
     method: &'a Method,
-    raw_receiver: bool,
+    pub(super) raw_receiver: bool,
     abstract_arity: AbstractArity,
     imported: bool,
     pub(super) fixed_parameters: bool,
@@ -1214,6 +1214,7 @@ impl<'a> Context<'a, '_> {
                         &other.params,
                         None,
                         false,
+                        None,
                     )?
                     && self.at_least_as_specific(
                         other,
@@ -1222,6 +1223,7 @@ impl<'a> Context<'a, '_> {
                         &selected.params,
                         None,
                         false,
+                        None,
                     )?
                 {
                     self.ambiguous_call(
@@ -1276,7 +1278,12 @@ impl<'a> Context<'a, '_> {
                 .unwrap_or_else(|| {
                     (
                         String::new(),
-                        m.method.params.iter().map(|(_, t)| t.clone()).collect(),
+                        m.method
+                            .params
+                            .iter()
+                            .skip(generics::hidden_parameters(m.owner, m))
+                            .map(|(_, t)| t.clone())
+                            .collect(),
                     )
                 });
             let vars = if usage == AmbiguousCall::Diamond
@@ -1292,7 +1299,7 @@ impl<'a> Context<'a, '_> {
             } else {
                 vars
             };
-            let symbol = if usage == AmbiguousCall::Invocation {
+            let symbol = if usage == AmbiguousCall::Invocation && kind != "constructor" {
                 name
             } else {
                 &owner
@@ -1355,12 +1362,7 @@ impl<'a> Context<'a, '_> {
         };
         applicable.retain(|(_, _, _, phase)| *phase == first);
         let maximal = maximally_specific(&applicable, |a, b| {
-            if b.0.generic()
-                && self.at_least_as_specific(a.0, &a.2, b.0, &b.2, receiver, first == 2)?
-            {
-                return Ok(true);
-            }
-            self.more_specific_for_args(&a.2, &b.2, specificity::generic_parameters(b.0), args)
+            self.at_least_as_specific(a.0, &a.2, b.0, &b.2, receiver, first == 2, Some(args))
         })?;
         let mut targets = vec![];
         for i in &maximal {
@@ -1925,8 +1927,8 @@ impl<'a> Context<'a, '_> {
                 && method.generic()
                 && method.owner.hierarchy_sites.is_none()
                 && let Some(receiver) = receiver_type
-                && let Some(params) =
-                    generics::member_parameters(self.classes, method.owner, receiver, method)?
+                && let Some((params, _)) =
+                    generics::member_signature(self.classes, method.owner, receiver, method)?
             {
                 method.params = params;
             }
@@ -1989,7 +1991,7 @@ impl<'a> Context<'a, '_> {
                 0
             } else {
                 let maximal = maximally_specific(&applicable, |a, b| {
-                    self.at_least_as_specific(a.0, &a.1, b.0, &b.1, receiver_type, expand)
+                    self.at_least_as_specific(a.0, &a.1, b.0, &b.1, receiver_type, expand, None)
                 })?;
                 let maximal = self.override_equivalent_choice(&applicable, maximal)?;
                 if let [.., previous, last] = maximal.as_slice()
@@ -2145,12 +2147,13 @@ impl<'a> Context<'a, '_> {
         other_params: &[Type],
         receiver: Option<&Type>,
         expand: bool,
+        args: Option<&[Expr]>,
     ) -> Result<bool> {
         let arity = params.len().max(other_params.len());
         let mut declared;
         let params = if method.generic()
             && !method.raw_receiver
-            && let Some(formals) = generics::member_parameters(
+            && let Some((formals, _)) = generics::member_signature(
                 self.classes,
                 method.owner,
                 receiver.unwrap_or(&method.owner.declaration_type()),
@@ -2164,10 +2167,9 @@ impl<'a> Context<'a, '_> {
         } else {
             params
         };
-        if other.generic()
-            && !other.raw_receiver
+        if (args.is_some() || (other.generic() && !other.raw_receiver))
             && let Some(specific) =
-                infer::more_specific(self.classes, receiver, params, other, expand)
+                infer::more_specific(self, receiver, params, other, other_params, expand, args)
         {
             return Ok(specific);
         }

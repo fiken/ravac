@@ -3,6 +3,7 @@ use super::*;
 pub(super) struct Constant {
     deprecated: bool,
     name: String,
+    offset: usize,
     annotations: Vec<Annotation>,
     args: InvocationArgs,
     subclass: Option<String>,
@@ -73,7 +74,12 @@ impl Parser<'_> {
             return Err(format!("duplicate enum constant {name}"));
         }
         let args = if self.peek() == "(" {
-            match self.args(offset) {
+            let site = if self.words[self.pos + 1].1 == ")" {
+                offset
+            } else {
+                self.words[self.pos].0
+            };
+            match self.args(site) {
                 Ok(args) => args,
                 Err(_)
                     if matches!(&self.syntax_error,
@@ -113,6 +119,7 @@ impl Parser<'_> {
         self.warnings
             .scope(&annotations, start..self.words[self.pos].0);
         body.constants.push(Constant {
+            offset,
             deprecated: self.deprecated(start, &annotations, offset, offset),
             name,
             annotations,
@@ -226,14 +233,14 @@ pub(super) fn lower(
             offset: c.args.offset,
             end: c.args.end,
             last: c.args.last,
-            positions: [c.args.offset; 2]
+            positions: [c.offset; 2]
                 .into_iter()
                 .chain(c.args.positions.iter().copied())
                 .collect(),
             values: args,
         };
         fields.push(Field {
-            offset: Some(c.args.offset),
+            offset: Some(c.offset),
             binary_signature: None,
             name: c.name.clone(),
             flags: PUBLIC | STATIC | FINAL | ENUM,
@@ -248,7 +255,7 @@ pub(super) fn lower(
             None => Expr::EnumNew(args),
         };
         init.push(Statement {
-            offset: Some(c.args.offset),
+            offset: Some(c.offset),
             kind: Stmt::InitStatic(i, LocatedExpr::synthetic(value)),
         });
         names.push(c.name);
