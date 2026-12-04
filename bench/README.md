@@ -63,7 +63,11 @@ Adapteren sender jtregs kildefiler, søkestier og kompilatorflagg til ravac. Den
 
 Resultatmappen inneholder `report/html/report.html`, `report/text/summary.txt`, en `.jtr` per test i `work/`, adapterens kallogg `calls.jsonl` og `summary.json`. Feltet `with_ravac_call` teller tester med minst ett registrert ravac-kall per utfall. Jtreg returnerer en feilkode når testsuiten har avvik. Bruk `--run-ignored` for å kjøre tester merket `@ignore`.
 
-Med ravac `8e3ad20` bestod 2 894 av 3 756 tester fra OpenJDK 21 GA, 8 flere enn sist. Alle tidligere beståtte tester bestod igjen. 741 fikk `Failed` og 121 fikk `Error`. Av 3 732 tester med registrert ravac-kall bestod 2 879. De ni testene merket `@ignore` inngår i `Error`. Kjørt separat bestod én og åtte feilet. [Maskinlesbart resultat](openjdk-21-javac.json)
+Med ravac `5509b8e` bestod 2 899 av 3 756 tester fra OpenJDK 21 GA, 5 flere enn sist. Alle tidligere beståtte tester bestod igjen. 736 fikk `Failed` og 121 fikk `Error`. Av 3 731 tester med registrert ravac-kall bestod 2 883. Ni tester merket `@ignore` inngår i `Error`. Kjørt separat bestod én og åtte feilet. [Maskinlesbart resultat](openjdk-21-javac.json)
+
+Ravac kan pakke ut verdier fra typeparametre med en innpakningsklasse som øvre grense, blant annet i løkker, aritmetikk og metodekall. Referanselikhet følger reglene for lovlige typekonverteringer. `BoxedForeach` og `T6240565` ga samme utskrift som javac med full JVM-verifisering.
+
+Med ravac `8e3ad20` bestod 2 894 av 3 756 tester fra OpenJDK 21 GA, 8 flere enn sist. Alle tidligere beståtte tester bestod igjen. 741 fikk `Failed` og 121 fikk `Error`. Av 3 732 tester med registrert ravac-kall bestod 2 879. De ni testene merket `@ignore` inngår i `Error`. Kjørt separat bestod én og åtte feilet.
 
 Ravac støtter bundne og ubundne metodereferanser på arrayer. `clone` beholder arraytypen, og en bundet referanse sjekker mottakeren for null når den opprettes. Ved `T::metode` søker ravac i typeparameterens øvre grenser. OpenJDKs `MethodReferenceArrayClone` og `IntersectionTypeReceiverTest` bestod også med full JVM-verifisering.
 
