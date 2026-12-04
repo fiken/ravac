@@ -1601,7 +1601,7 @@ impl<'e> Solver<'_, '_, 'e> {
             if proper(&target) {
                 let mut pool = Pool::default();
                 let mut probe = ctx.type_probe(&mut pool);
-                probe.checked_argument(arg, &target).ok()?;
+                probe.checked_argument(arg, &target, None).ok()?;
                 self.unchecked |= probe.unchecked_argument;
                 return Some(None);
             }
