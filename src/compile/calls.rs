@@ -667,14 +667,18 @@ impl<'a> Context<'a, '_> {
         let mut owners = vec![owner];
         if name != "<init>" {
             let supers = self.classes.superclasses(&owner.name)?;
-            let interfaces = hierarchy::interfaces(owner, &supers, self.classes)?;
+            let mut interfaces = hierarchy::interfaces(owner, &supers, self.classes)?;
             owners.extend(supers);
-            owners.extend(interfaces);
             if owner.name != "java/lang/Object"
                 && let Some(object) = self.classes.find("java/lang/Object")?
             {
-                owners.push(object);
+                if owner.flags & INTERFACE == 0 {
+                    owners.push(object);
+                } else {
+                    interfaces.push(object);
+                }
             }
+            owners.extend(interfaces);
         }
         let mut methods: Vec<Candidate<'a>> = vec![];
         // Signatur → om en ikke-abstrakt metode er sett; abstrakte skjuler ikke default-metoder.

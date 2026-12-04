@@ -19,6 +19,13 @@ fn illegal_interface_super_and_static_calls_report_like_javac() {
          static class C extends A implements K { Runnable r() { return K.super::m; } }",
         "interface I { static void s() {} }
          void f(I i) { I.s(); i.s(); }",
+        "interface I { boolean equals(Object o); }
+         abstract static class A implements I { public abstract boolean equals(Object x); }
+         abstract static class B extends A {
+             boolean eq(Object x) { return super.equals(x); }
+             boolean bad() { return super.equals(missing()); }
+             java.util.function.Predicate<Object> ref() { return super::equals; }
+         }",
     ] {
         compare_diagnostics(
             "default-super",
@@ -61,4 +68,30 @@ fn conflicting_and_repeated_method_modifiers_match_javac() {
     ] {
         compare_diagnostics("interface-method-modifiers", &[("Test.java", source)], &[]);
     }
+}
+
+#[test]
+fn object_methods_implement_redeclared_interface_methods() {
+    compare_class_files(
+        "object-super-methods",
+        &[(
+            "demo/Main.java",
+            r#"package demo;
+interface Eq { boolean equals(Object o); default boolean equals(String s) { return true; } }
+abstract class Base implements Eq {}
+class Child extends Base {
+    boolean same(Object o) { return super.equals(o); }
+    boolean same(String s) { return super.equals(s); }
+}
+public class Main {
+    public static void main(String[] args) {
+        Child c = new Child();
+        System.out.println(c.same(c));
+        System.out.println(c.same(new Object()));
+        System.out.println(c.same("x"));
+    }
+}"#,
+        )],
+        &["demo.Child"],
+    );
 }

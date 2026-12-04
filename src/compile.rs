@@ -3110,6 +3110,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 }
             }
         }
+        let first_argument_error = self.diagnostic_count();
         let scope = self.locals.len();
         let saved;
         let mut source_types = Vec::new();
@@ -3253,10 +3254,23 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         call.emit_arguments(self, site.map(|s| s.arguments), site.map(|s| s.last))?;
         self.truncate_locals(scope);
-        if let Some(target) = super_target {
-            if let Some(message) = self.check_super_method(target, method, args.len())? {
-                let offset = site.ok_or_else(|| message.clone())?.arguments;
-                self.case_error(offset, BodyError::Invocation(message))?;
+        if let Some(target) = super_target
+            && let Some(message) = self.check_super_method(target, method, args.len())?
+        {
+            let site = site.ok_or_else(|| message.clone())?;
+            let kind = BodyError::Invocation(message);
+            if method.flags & ABSTRACT != 0
+                && let Some(errors) = &mut self.diagnostics
+            {
+                errors.insert(
+                    first_argument_error,
+                    BodyDiagnostic {
+                        offset: site.selector,
+                        kind,
+                    },
+                );
+            } else {
+                self.case_error(site.arguments, kind)?;
             }
         }
         let binary_owner = method.binary_owner();
