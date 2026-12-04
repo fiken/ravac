@@ -63,7 +63,13 @@ Adapteren sender jtregs kildefiler, kildesøkestier og kompilatorflagg til ravac
 
 Resultatmappen inneholder `report/html/report.html`, `report/text/summary.txt`, en `.jtr` per test i `work/`, adapterens kallogg `calls.jsonl` og `summary.json`. Feltet `with_ravac_call` teller tester med minst ett registrert ravac-kall per utfall. Jtreg returnerer en feilkode når testsuiten har avvik. Bruk `--run-ignored` for å kjøre tester merket `@ignore`.
 
-Med ravac `d613de2` kjørte jtreg 3 756 tester fra OpenJDK 21 GA. 2 647 bestod, 865 fikk `Failed` og 244 fikk `Error`. Alle 2 637 som bestod med `766b715`, bestod igjen. Av 3 732 tester med registrert ravac-kall bestod 2 632. De ni `@ignore`-testene er med i hovedkjøringens `Error`. Kjørt separat bestod én, sju fikk `Failed` og én fikk `Error`. [Maskinlesbart resultat](openjdk-21-javac.json)
+Med ravac `22060b8` kjørte jtreg 3 756 tester fra OpenJDK 21 GA. 2 669 bestod, 882 fikk `Failed` og 205 fikk `Error`. Alle 2 647 som bestod med `d613de2`, bestod igjen. Av 3 732 tester med registrert ravac-kall bestod 2 654. Av ni `@ignore`-tester kjørt separat bestod én, sju fikk `Failed` og én fikk `Error`. [Maskinlesbart resultat](openjdk-21-javac.json)
+
+22 flere tester bestod. Blant dem er 14 av 15 `FailOver`-tester og `ClassBlockExitsErrors`, som krever både typefeil og flytfeil for tre initialiseringsblokker. I `FailOver02` rapporterer ravac feil om et unntak fra implisitt `close()` på en klasse som mangler implementasjonen. 20 tester som før stoppet på kommandolinjen, kom videre og fikk `Failed`.
+
+Ni programmer med seks kombinasjoner av fasevalg ga samme diagnostikk som javac 21 i alle 54 kjøringer. Begge kompilatorene godkjente type- og flytanalysen av en metode med 20 000 tildelinger, og avviste den ved full kompilering fordi bytekoden ble for stor. En bredere prøve med 20 programmer viste tre avvik ved stopp etter typekontroll. Ravac sjekket tildeling til en `final`-parameter og to tilfeller av endring av en lokal variabel brukt i en lambda tidligere enn javac.
+
+Med ravac `d613de2` kjørte jtreg 3 756 tester fra OpenJDK 21 GA. 2 647 bestod, 865 fikk `Failed` og 244 fikk `Error`. Alle 2 637 som bestod med `766b715`, bestod igjen. Av 3 732 tester med registrert ravac-kall bestod 2 632. De ni `@ignore`-testene er med i hovedkjøringens `Error`. Kjørt separat bestod én, sju fikk `Failed` og én fikk `Error`.
 
 Ti flere tester bestod. Ravac avviser sju tidligere godtatte programmer med ugyldige importer. Tre tester med kolliderende typenavn får nå forventet diagnostikk. Importer kontrolleres også i filer uten klassedeklarasjoner.
 
