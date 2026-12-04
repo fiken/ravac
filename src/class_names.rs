@@ -1,8 +1,41 @@
-use crate::{classpath::Classes, diagnostics::method_symbol, syntax::Class};
+use crate::{
+    classpath::Classes,
+    diagnostics::method_symbol,
+    syntax::{self, Class},
+};
 use std::collections::HashMap;
 use std::ops::RangeInclusive;
+use std::path::{Path, PathBuf};
+
+pub(crate) fn public_filename_error(
+    path: &Path,
+    class: &Class,
+    raw: bool,
+) -> Option<(usize, String)> {
+    if class.enclosing.is_some() || class.flags & syntax::PUBLIC == 0 {
+        return None;
+    }
+    let name = class.name.rsplit('/').next().unwrap();
+    if path.file_stem() == Some(name.as_ref()) && path.extension() == Some("java".as_ref()) {
+        return None;
+    }
+    let kind = if class.flags & syntax::INTERFACE != 0 {
+        "interface"
+    } else if class.is_enum_declaration() {
+        "enum"
+    } else {
+        "class"
+    };
+    let message = if raw {
+        format!("compiler.err.class.public.should.be.in.file: kindname.{kind}, {name}")
+    } else {
+        format!("{kind} {name} is public, should be declared in a file named {name}.java")
+    };
+    Some((class.hierarchy_sites.as_ref()?.declaration, message))
+}
 
 pub(crate) enum Collision {
+    Filename(String),
     Duplicate(String),
     Binary(String, String),
     Defined(String),
@@ -27,7 +60,12 @@ pub(crate) struct Duplicate {
     pub issue: Collision,
 }
 
-pub(crate) fn duplicates(units: &[Class], origins: &[usize]) -> Vec<Duplicate> {
+pub(crate) fn duplicates(
+    units: &[Class],
+    origins: &[usize],
+    paths: &[PathBuf],
+    raw: bool,
+) -> Vec<Duplicate> {
     let mut order: Vec<_> = units
         .iter()
         .zip(origins)
@@ -50,7 +88,9 @@ pub(crate) fn duplicates(units: &[Class], origins: &[usize]) -> Vec<Duplicate> {
             }
             std::collections::hash_map::Entry::Occupied(entry) => *entry.get(),
         };
-        let issue = if class.enclosing.is_none() {
+        let issue = if let Some((_, message)) = public_filename_error(&paths[file], class, raw) {
+            Collision::Filename(message)
+        } else if class.enclosing.is_none() {
             Collision::Duplicate(previous.name.clone())
         } else if class.enclosing == previous.enclosing && simple(previous) == simple(class) {
             Collision::Defined(previous.name.clone())
@@ -101,6 +141,7 @@ pub(crate) fn message(
     raw: bool,
 ) -> crate::syntax::Result<String> {
     Ok(match issue {
+        Collision::Filename(message) => message.clone(),
         Collision::Duplicate(binary) => {
             let name = classes.qualified_name(binary);
             if raw {

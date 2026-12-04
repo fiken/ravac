@@ -45,6 +45,7 @@ impl Warning {
             WarningKind::Serial(w) => (w.class_end, w.member, 0),
             WarningKind::UnusedResource(_, site) => (site.body_end, self.offset, 0),
             WarningKind::RedundantCast(_, end) => (*end, usize::MAX - self.offset, 0),
+            WarningKind::Overload { class, .. } => (*class, *class, 0),
             WarningKind::EqualsWithoutHash { end, .. } => (*end, self.offset, 0),
             WarningKind::Override {
                 scope,
@@ -73,6 +74,10 @@ pub(crate) enum WarningKind {
     Serial(serial::Diagnostic),
     UnreachableCatch(Vec<Type>),
     InexactVarargs(Type),
+    Overload {
+        class: usize,
+        methods: [(String, String); 2],
+    },
     EqualsWithoutHash {
         owner: String,
         anonymous: bool,
@@ -196,6 +201,12 @@ impl SourceWarnings {
         }
     }
 
+    pub fn is_suppressed(&self, category: Category, offset: usize) -> bool {
+        self.suppressed
+            .iter()
+            .any(|(span, kind)| *kind == category && span.contains(&offset))
+    }
+
     fn suppress(&mut self, value: &Value, span: &Range<usize>) {
         match value {
             Value::String(key) => {
@@ -236,6 +247,7 @@ pub(crate) enum Category {
     DepAnn,
     Cast,
     Overrides,
+    Overloads,
     Serial,
     UnreachableCatch,
     InexactVarargs,
@@ -256,7 +268,6 @@ const UNIMPLEMENTED: &[&str] = &[
     "missing-explicit-ctor",
     "module",
     "opens",
-    "overloads",
     "processing",
     "requires-automatic",
     "requires-transitive-automatic",
@@ -273,6 +284,7 @@ impl Category {
             "removal" => Self::Removal,
             "dep-ann" => Self::DepAnn,
             "cast" => Self::Cast,
+            "overloads" => Self::Overloads,
             "overrides" => Self::Overrides,
             "preview" => Self::Preview,
             "options" => Self::Options,
@@ -489,6 +501,20 @@ impl WarningKind {
                 } else {
                     format!(
                         "warning: [rawtypes] found raw type: {name} (missing type arguments for {declaration})"
+                    )
+                });
+            }
+            Self::Overload {
+                methods: [(a, owner_a), (b, owner_b)],
+                ..
+            } => {
+                return Some(if raw {
+                    format!(
+                        "compiler.warn.potentially.ambiguous.overload: {a}, {owner_a}, {b}, {owner_b}"
+                    )
+                } else {
+                    format!(
+                        "warning: [overloads] {a} in {owner_a} is potentially ambiguous with {b} in {owner_b}"
                     )
                 });
             }
@@ -839,6 +865,7 @@ impl Lint {
                     WarningKind::RedundantCast(..) => Category::Cast,
                     WarningKind::EqualsWithoutHash { .. }
                     | WarningKind::Override { varargs: true, .. } => Category::Overrides,
+                    WarningKind::Overload { .. } => Category::Overloads,
                     WarningKind::RawType(_) => Category::Rawtypes,
                     WarningKind::UnsafeVarargsUse(_) | WarningKind::RedundantSafeVarargs(_) => {
                         Category::Varargs
@@ -856,11 +883,7 @@ impl Lint {
                     WarningKind::Override { scope, .. } => *scope,
                     _ => event.offset,
                 };
-                if source
-                    .suppressed
-                    .iter()
-                    .any(|(span, kind)| *kind == category && span.contains(&scope_offset))
-                {
+                if source.is_suppressed(category, scope_offset) {
                     continue;
                 }
                 let mandatory = match category {

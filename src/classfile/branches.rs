@@ -53,14 +53,18 @@ fn instructions(bytes: &[u8]) -> Option<Vec<Instruction>> {
             | 0xc0..=0xc1
             | 0xc6..=0xc7 => 3,
             0xc5 => 4,
-            0xb9..=0xba => 5,
+            0xb9..=0xba | 0xc8 => 5,
             0xc4 if bytes.get(pc + 1) == Some(&0x84) => 6,
             0xc4 => 4,
-            0xa8..=0xab | 0xc8..=0xff => return None,
+            0xa8..=0xab | 0xc9..=0xff => return None,
             _ => 1,
         };
         let end = pc + len;
-        let target = matches!(op, 0x99..=0xa7 | 0xc6..=0xc7).then(|| destination(bytes, pc));
+        let target = match op {
+            0x99..=0xa7 | 0xc6..=0xc7 => Some(destination(bytes, pc)),
+            0xc8 => Some(pc.wrapping_add_signed(word(bytes, pc + 1) as isize)),
+            _ => None,
+        };
         result.push(Instruction {
             pc,
             end,
@@ -74,7 +78,7 @@ fn instructions(bytes: &[u8]) -> Option<Vec<Instruction>> {
 
 impl Instruction {
     fn successors(self) -> impl Iterator<Item = usize> {
-        let falls = !matches!(self.op, 0xa7 | 0xac..=0xb1 | 0xbf);
+        let falls = !matches!(self.op, 0xa7 | 0xac..=0xb1 | 0xbf | 0xc8);
         self.target.into_iter().chain(falls.then_some(self.end))
     }
 }
@@ -102,7 +106,7 @@ fn trace(
             if !*seen
                 && ops[index[h.start]..index[h.end]]
                     .iter()
-                    .any(|op| live[op.pc] && op.op != 0xa7)
+                    .any(|op| live[op.pc] && !matches!(op.op, 0xa7 | 0xc8))
             {
                 *seen = true;
                 if !live[h.entry] {
@@ -229,7 +233,7 @@ impl Code {
                 if op.op == 0xa7 && op.target.is_some_and(|t| t > op.pc && offsets[t] == size) {
                     live[op.pc] = false;
                 } else {
-                    size += if op.target.is_some() {
+                    size += if op.target.is_some() && op.op != 0xc8 {
                         3
                     } else {
                         op.end - op.pc
@@ -247,10 +251,15 @@ impl Code {
         let mut bytes = Vec::with_capacity(size);
         for op in ops.iter().filter(|op| live[op.pc]) {
             if let Some(target) = op.target {
-                let delta = i16::try_from(offsets[target] as isize - bytes.len() as isize)
-                    .map_err(|_| "branch exceeds signed 16-bit offset")?;
+                let delta = offsets[target] as isize - bytes.len() as isize;
                 bytes.push(op.op);
-                bytes.extend(delta.to_be_bytes());
+                if op.op == 0xc8 {
+                    bytes.extend((delta as i32).to_be_bytes());
+                } else {
+                    let offset =
+                        i16::try_from(delta).map_err(|_| "branch exceeds signed 16-bit offset")?;
+                    bytes.extend(offset.to_be_bytes());
+                }
             } else {
                 bytes.extend(&self.bytes[op.pc..op.end]);
             }

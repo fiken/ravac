@@ -4,6 +4,7 @@ pub(super) struct Cleanup {
     pub(super) resource_name: Option<String>,
     value: Option<usize>,
     returns: Vec<usize>,
+    return_line: Option<u16>,
     missing_return_fields: Vec<(String, Option<usize>)>,
     branches: Vec<(BranchTarget, usize, FinalAssignments)>,
 }
@@ -123,10 +124,19 @@ impl Context<'_, '_> {
     }
 
     pub(super) fn emit_return(&mut self) -> Result<()> {
+        self.emit_return_at(None)
+    }
+
+    pub(super) fn emit_return_at(&mut self, line: Option<u16>) -> Result<()> {
         let ty = &self.method.ret;
         if let Some(resource) = self.resources.last_mut() {
             if let Some(slot) = resource.value {
                 self.code.store(slot, ty)?;
+            }
+            if resource.returns.is_empty() {
+                resource.return_line = line;
+            } else if resource.return_line != line {
+                resource.return_line = None;
             }
             resource.returns.push(self.code.jump(0xa7, 0));
         } else {
@@ -174,6 +184,7 @@ impl Context<'_, '_> {
             resource_name: name.map(str::to_owned),
             value,
             returns: vec![],
+            return_line: None,
             missing_return_fields: vec![],
             branches: vec![],
         });
@@ -213,7 +224,7 @@ impl Context<'_, '_> {
         self.code.op(0x59, 1);
         self.code.store(slot, &object)?;
         self.code.op(0xc2, -1);
-        let falls = self.try_finally(body, |ctx| {
+        let falls = self.try_finally(body, None, |ctx| {
             ctx.code.load(slot, &object)?;
             ctx.code.op(0xc3, -1);
             Ok(true)
@@ -225,6 +236,7 @@ impl Context<'_, '_> {
     pub(super) fn try_finally(
         &mut self,
         body: &[Statement],
+        cleanup_span: Option<(usize, usize)>,
         cleanup: impl FnOnce(&mut Self) -> Result<bool>,
     ) -> Result<bool> {
         let scope = self.locals.len();
@@ -265,14 +277,23 @@ impl Context<'_, '_> {
             self.code.store(action, &Type::Int)?;
             paths.push(self.code.jump(0xa7, 0));
         }
-        self.code.handler(
-            start,
-            end,
-            "java/lang/Throwable",
-            self.locals.iter().map(|(_, t)| t.clone()).collect(),
-        );
-        self.code.store(primary, &throwable)?;
-        self.land_all(paths)?;
+        let has_paths = !paths.is_empty();
+        let handler = |ctx: &mut Self| -> Result<()> {
+            ctx.source_line(cleanup_span.map(|(first, _)| first));
+            ctx.code.handler(
+                start,
+                end,
+                "java/lang/Throwable",
+                ctx.locals.iter().map(|(_, t)| t.clone()).collect(),
+            );
+            ctx.code.store(primary, &throwable)
+        };
+        if has_paths {
+            self.land_all(paths)?;
+        } else {
+            handler(self)?;
+        }
+        let entry = self.code.position();
         let normal_state = self.finals.clone();
         self.finals.merge(before);
         self.finals.possible.extend(writes.possible);
@@ -282,16 +303,14 @@ impl Context<'_, '_> {
         }
         let cleanup_entry = self.finals.clone();
         let falls = cleanup(self)?;
+        let mut rethrow = None;
         if falls {
             for event in body_exceptions {
                 self.escape(event)?;
             }
-            if normal || has_return || !protected.branches.is_empty() {
+            if has_paths {
                 self.code.load(primary, &throwable)?;
-                let success = self.code.jump(0xc6, -1);
-                self.code.load(primary, &throwable)?;
-                self.code.op(0xbf, -1);
-                self.land(success)?;
+                rethrow = Some(self.code.jump(0xc7, -1));
                 let branch_count = protected.branches.len();
                 for (i, (target, _, state)) in protected.branches.into_iter().enumerate() {
                     let next = if normal || has_return || i + 1 < branch_count {
@@ -320,18 +339,35 @@ impl Context<'_, '_> {
                     } else {
                         None
                     };
+                    self.code.mark_line(protected.return_line);
                     if let Some(slot) = value {
                         self.code.load(slot, &self.method.ret)?;
                     }
-                    self.emit_return()?;
+                    self.emit_return_at(protected.return_line)?;
                     if let Some(edge) = continuing {
                         self.land(edge)?;
                     }
                 }
-            } else {
-                self.code.load(primary, &throwable)?;
-                self.code.op(0xbf, -1);
             }
+        }
+        let continuing = (normal && falls).then(|| {
+            self.source_line(cleanup_span.map(|(_, end)| end));
+            self.code.jump(0xa7, 0)
+        });
+        if has_paths {
+            handler(self)?;
+            self.code.goto(entry)?;
+        }
+        if falls {
+            if let Some(edge) = rethrow {
+                self.land(edge)?;
+            }
+            self.source_line(cleanup_span.map(|(_, end)| end));
+            self.code.load(primary, &throwable)?;
+            self.code.op(0xbf, -1);
+        }
+        if let Some(edge) = continuing {
+            self.land(edge)?;
         }
         if normal {
             self.finals
@@ -485,7 +521,7 @@ impl Context<'_, '_> {
             if let Some(v) = value {
                 self.code.load(v, ret)?;
             }
-            self.emit_return()?;
+            self.emit_return_at(resource.return_line)?;
         }
 
         let throwable = "java/lang/Throwable";

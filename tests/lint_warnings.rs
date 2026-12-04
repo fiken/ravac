@@ -173,3 +173,80 @@ interface I { @SafeVarargs default void d(List<String>... ls) {} @SafeVarargs st
         &["-Xlint:varargs,unchecked"],
     );
 }
+
+#[test]
+fn overloads_account_for_arity_and_type_parameters() {
+    let source = r#"import java.util.function.*;
+interface I {}
+interface J {}
+interface Overloads {
+    <X extends I & J> void reordered(IntConsumer f, X x);
+    <Y extends J & I> void reordered(Consumer<Integer> f, Y y);
+    <X extends Object & I & J> void explicit(IntConsumer f, X[] x);
+    <Y extends J & I> void explicit(Consumer<Integer> f, Y[] y);
+    <T, U extends Number> void bounds(IntConsumer f, T x);
+    <T, U extends CharSequence> void bounds(Consumer<String> f, T x);
+    <T> void unequal(IntConsumer f, T x);
+    <T, U> void unequal(Consumer<String> f, T x);
+    <T> void equal(IntConsumer f, T x);
+    <U> void equal(Consumer<String> f, U x);
+    void args(IntConsumer... f);
+    void args(Consumer<String> f, Consumer<String> g);
+    void zero(Runnable f);
+    void zero(Supplier<String> f);
+    void arity(IntConsumer f);
+    void arity(BiConsumer<String, String> f);
+    String KEY = "overloads";
+    @SuppressWarnings(KEY) void suppressed(IntConsumer f);
+    void suppressed(Consumer<String> f);
+}"#;
+    let sources = [("Overloads.java", source)];
+    let warnings = compare_diagnostics("overloads", &sources, &["-Xlint:overloads", "-Werror"]);
+    assert!(warnings.contains("4 warnings"));
+    compare_diagnostics(
+        "overloads_off",
+        &sources,
+        &["-Xlint:all,-overloads", "-Werror"],
+    );
+}
+
+#[test]
+fn overloads_respect_package_private_inheritance() {
+    compare_diagnostics(
+        "overloads_packages",
+        &[
+            (
+                "p/A.java",
+                "package p; public class A { void f(java.util.function.Consumer<Integer> x) {} }",
+            ),
+            ("q/B.java", "package q; public class B extends p.A {}"),
+            (
+                "p/C.java",
+                "package p; public class C extends q.B { void f(java.util.function.IntConsumer x) {} }",
+            ),
+        ],
+        &["-Xlint:overloads", "-Werror"],
+    );
+}
+
+#[test]
+fn overloads_warn_once_for_hidden_static_methods_and_locate_anonymous_owners() {
+    let source = r#"import java.util.function.*;
+class Base {
+    static void f(IntConsumer x) {}
+    static void f(Consumer<Integer> x) {}
+}
+class Child extends Base {
+    static void f(Consumer<Integer> x) {}
+    Object x = new Object() {
+        void g(IntConsumer y) {}
+        void g(Consumer<Integer> y) {}
+    };
+}"#;
+    let diagnostics = compare_diagnostics(
+        "overloads_hidden",
+        &[("Child.java", source)],
+        &["-Xlint:overloads", "-Werror"],
+    );
+    assert!(diagnostics.contains("2 warnings"));
+}

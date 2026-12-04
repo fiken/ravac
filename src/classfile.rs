@@ -770,6 +770,19 @@ impl Code {
         self.indexed(opcode, 0, delta);
         pos
     }
+    pub fn goto(&mut self, target: usize) -> Result<()> {
+        let distance = target as i64 - self.position() as i64;
+        if i16::try_from(distance).is_ok() {
+            let edge = self.jump(0xa7, 0);
+            self.patch_jump(edge, target)
+        } else {
+            let offset =
+                i32::try_from(distance).map_err(|_| "method exceeds JVM code size limit")?;
+            self.op(0xc8, 0);
+            self.bytes.extend(offset.to_be_bytes());
+            Ok(())
+        }
+    }
     pub fn land(&mut self, branch: usize, locals: Vec<Type>) -> Result<()> {
         debug_assert_eq!(self.depth, 0);
         let pos = self.mark(locals);

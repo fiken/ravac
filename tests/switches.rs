@@ -318,3 +318,73 @@ fn switch_recovery_and_erroneous_selectors_match_javac() {
         FLOW,
     );
 }
+
+#[test]
+fn switch_arguments_use_the_inferred_parameter_type() {
+    let output = compare_program(
+        "switch-argument-target",
+        r#"package demo;
+        import java.util.function.ToIntFunction;
+        class Main {
+            static <T> int apply(ToIntFunction<T> fn, T value) {
+                return fn.applyAsInt(value);
+            }
+            static int length(int i) {
+                return apply(switch (i) {
+                    case 0 -> String::length;
+                    default -> {
+                        int extra = 2;
+                        yield s -> s.length() + extra;
+                    }
+                }, "abc");
+            }
+            static String pick(Runnable r) { r.run(); return "runnable"; }
+            static String pick(Object o) { return "object"; }
+            static void accept(Object o) {}
+            static String ownResult(int i) {
+                java.util.List raw = java.util.List.of(1);
+                java.util.List<String> strings = raw;
+                try {
+                    accept(switch (i) { default -> strings.get(0); });
+                    return "missing cast";
+                } catch (ClassCastException e) {
+                    return "checked";
+                }
+            }
+            static int count(Runnable... actions) { return actions.length; }
+            static Object boxed(int i) {
+                return java.util.Objects.requireNonNull(switch (i) {
+                    case 0 -> 3;
+                    default -> "text";
+                });
+            }
+            public static void main(String[] args) {
+                System.out.println(length(0) + length(1));
+                System.out.println(pick(switch (args.length) { default -> () -> {}; }));
+                System.out.println(count(switch (args.length) { default -> () -> {}; }));
+                System.out.println(ownResult(0));
+                System.out.println(boxed(0));
+                System.out.println(boxed(1));
+            }
+        }"#,
+    );
+    assert_eq!(output, b"8\nrunnable\n1\nchecked\n3\ntext\n");
+}
+
+#[test]
+fn switch_arguments_reject_assignment_only_conversions() {
+    compare_diagnostics(
+        "switch-argument-narrowing",
+        &[(
+            "Bad.java",
+            r#"class Bad {
+            static void take(byte x) {}
+            void test(int i) {
+                byte ok = switch (i) { default -> 1; };
+                take(switch (i) { default -> 1; });
+            }
+        }"#,
+        )],
+        &[],
+    );
+}

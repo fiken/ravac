@@ -5,7 +5,7 @@ mod local_classes;
 use crate::diagnostics::{CaptureKind, CaptureSites};
 mod calls;
 mod clashes;
-pub(crate) use clashes::{bound_conflict, duplicate as duplicate_method};
+pub(crate) use clashes::{bound_conflict, check_duplicate_methods, overloads};
 mod conversions;
 pub(crate) use conversions::{unboxed, wrapper};
 mod enums;
@@ -34,6 +34,8 @@ mod super_access;
 use super_access::SuperReceiver;
 mod switches;
 use switches::YieldContext;
+mod type_access;
+use type_access::TypeAccess;
 mod updates;
 use crate::annotation::Annotation;
 use crate::classpath::{Classes, FieldSearch};
@@ -1994,6 +1996,9 @@ impl<'a, 'p> Context<'a, 'p> {
     }
     fn conditional_arm(&mut self, expr: &Expr, context: ConditionalContext<'_>) -> Result<Type> {
         match (context, expr) {
+            (ConditionalContext::Argument(ty), Expr::Switch(switch)) => {
+                self.switch_value(switch, YieldContext::Argument(ty.clone()))
+            }
             (ConditionalContext::Argument(_), Expr::Conditional(condition, yes, no, offsets)) => {
                 self.conditional_value(condition, yes, no, Some(offsets), context)
             }
@@ -2667,6 +2672,31 @@ impl<'a, 'p> Context<'a, 'p> {
             )),
         )
     }
+    fn cast_intersection_receiver(
+        &mut self,
+        receiver: &Type,
+        owner: &Class,
+        offset: Option<usize>,
+    ) -> Result<Option<Type>> {
+        if receiver.intersection_bounds().is_none()
+            || receiver.class_name().as_deref() == Some(&owner.name)
+        {
+            return Ok(None);
+        }
+        if !self.type_accessible(owner)? {
+            let message = crate::syntax::imports::access_message(
+                self.classes,
+                &owner.name,
+                self.diagnostics.is_some(),
+            )?;
+            let pos = offset.ok_or_else(|| message.clone())?;
+            self.case_error(pos, BodyError::Invocation(message))?;
+        }
+        let ty = Type::Object(owner.name.clone());
+        self.checkcast(&ty)?;
+        Ok(Some(ty))
+    }
+
     fn type_accessible(&self, receiver: &Class) -> Result<bool> {
         self.classes.type_accessible(receiver, self.class)
     }
@@ -2724,7 +2754,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 params.len() < args.len()
                     || args.iter().zip(params).any(|(expr, ty)| {
                         self.type_probe(&mut Pool::default())
-                            .checked_expr(expr, ty)
+                            .checked_argument(expr, ty)
                             .is_err()
                     })
             });
@@ -2796,6 +2826,17 @@ impl<'a, 'p> Context<'a, 'p> {
             .ok_or_else(|| "inconsistent invocation arity".into())
     }
 
+    fn checked_argument(&mut self, arg: &Expr, ty: &Type) -> Result<Type> {
+        let actual = self.conditional_arm(arg, ConditionalContext::Argument(ty))?;
+        let actual = if ty.captures_from(arg) {
+            generics::capture_conversion(self.classes, actual, arg)
+        } else {
+            actual
+        };
+        self.convert(&actual, ty)?;
+        Ok(actual)
+    }
+
     fn save_call_arguments(
         &mut self,
         args: &[Expr],
@@ -2807,13 +2848,7 @@ impl<'a, 'p> Context<'a, 'p> {
         let mut saved = SavedCallArguments::default();
         for (arg, ty) in args.iter().zip(parameter_types) {
             let first_error = self.diagnostic_count();
-            let actual = self.target_expr(arg, ty)?;
-            let actual = if ty.captures_from(arg) {
-                generics::capture_conversion(self.classes, actual, arg)
-            } else {
-                actual
-            };
-            self.convert(&actual, ty)?;
+            let actual = self.checked_argument(arg, ty)?;
             if self.diagnostics.is_some() {
                 saved
                     .errors
@@ -3087,7 +3122,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 let methods =
                     self.lookup_candidates(owner, receiver_type.as_ref(), name, Some(args.len()))?;
                 if methods.is_empty() && self.diagnostics.is_some() {
-                    self.lookup_class_methods_from(None, owner, receiver_type.as_ref(), name, None)?
+                    self.lookup_candidates(owner, receiver_type.as_ref(), name, None)?
                 } else {
                     methods
                 }
@@ -3342,13 +3377,13 @@ impl<'a, 'p> Context<'a, 'p> {
                 }
                 self.code.op(0x57, -1)
             }
-            (Some(true), false)
-                if receiver_type.as_ref().is_some_and(|t| {
-                    t.intersection_bounds().is_some()
-                        && t.class_name().as_deref() != Some(&owner.name)
-                }) =>
-            {
-                self.checkcast(&Type::Object(owner.name.clone()))?;
+            (Some(true), false) => {
+                if let Some(ty) = &receiver_type {
+                    let offset = receiver
+                        .and_then(Expr::member_offset)
+                        .or(site.map(|s| s.selector));
+                    self.cast_intersection_receiver(ty, owner, offset)?;
+                }
             }
             _ => {}
         }
@@ -3663,12 +3698,25 @@ impl<'a, 'p> Context<'a, 'p> {
             base_site,
             member,
             name_site,
+            type_site,
             types,
             args,
             annotations,
         } = new;
         let (name_site, types) = (*name_site, types.as_deref());
         let receiver = self.expr(base)?;
+        let argument_error = if !self.probing_types
+            && matches!(receiver, Type::Parameterized(..) | Type::Member(..))
+        {
+            let captured = generics::capture_conversion(self.classes, receiver.clone(), base);
+            self.qualifier_argument_error(&captured)?
+        } else {
+            None
+        };
+        let invalid_arguments = argument_error.is_some();
+        if let Some(error) = argument_error {
+            self.case_error(*type_site, BodyError::Invocation(error))?;
+        }
         let error = match &receiver {
             Type::Null if matches!(base, Expr::Null) => Some((
                 *base_site,
@@ -3706,7 +3754,9 @@ impl<'a, 'p> Context<'a, 'p> {
         };
         let Some(binary) = found else {
             let (offset, message) = error.ok_or("unresolved qualified new")?;
-            self.case_error(offset, BodyError::Invocation(message))?;
+            if !invalid_arguments {
+                self.case_error(offset, BodyError::Invocation(message))?;
+            }
             self.code.op(0x57, -1);
             self.code.op(0x01, 1);
             return Ok(Type::Null);
@@ -3813,6 +3863,22 @@ impl<'a, 'p> Context<'a, 'p> {
             _ if diamond && !anonymous_diamond => target.cloned().unwrap_or(Type::Wildcard),
             _ => leaf,
         };
+        if invalid_arguments {
+            let mut diagnostics = vec![];
+            for arg in &args.values {
+                let mut pool = Pool::default();
+                let mut probe = self.type_probe(&mut pool);
+                probe.probing_types = false;
+                probe.diagnostics = Some(&mut diagnostics);
+                let _ = probe.expr(arg);
+            }
+            if let Some(errors) = &mut self.diagnostics {
+                errors.extend(diagnostics);
+            }
+            self.code.op(0x01, 1);
+            self.truncate_locals(scope);
+            return Ok(qualified);
+        }
         check_type(&qualified, self.classes)?;
         let expected = (!matches!(qualified, Type::Object(_))).then_some(&qualified);
         if let Some(types) = &args.constructor_types {
@@ -5975,7 +6041,11 @@ impl<'a, 'p> Context<'a, 'p> {
                 return self.finally_block(cleanup, *end);
             }
             Stmt::Finally(body, cleanup, end) => {
-                return self.try_finally(body, |ctx| ctx.finally_block(cleanup, *end));
+                self.source_line(body.first().and_then(|stmt| stmt.offset));
+                let first = cleanup.first().and_then(|stmt| stmt.offset).unwrap_or(*end);
+                return self.try_finally(body, Some((first, *end)), |ctx| {
+                    ctx.finally_block(cleanup, *end)
+                });
             }
             Stmt::Synchronized(monitor, body) => {
                 return self.synchronized_block(monitor, body, stmt.offset);
@@ -6239,7 +6309,14 @@ impl<'a, 'p> Context<'a, 'p> {
                         self.wrap_lambda_returns(first);
                     }
                 }
-                self.emit_return()?;
+                if self.resources.is_empty() {
+                    self.emit_return()?;
+                } else {
+                    let line = stmt
+                        .offset
+                        .and_then(|pos| self.class.source.as_ref()?.line(pos));
+                    self.emit_return_at(line)?;
+                }
                 return Ok(false);
             }
             Stmt::Block(body) => return self.scoped(self.locals.len(), |s| s.block(body)),

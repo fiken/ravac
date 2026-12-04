@@ -94,3 +94,31 @@ public class Main {
         &["demo.Main"],
     );
 }
+
+#[test]
+fn large_finally_preserves_exits_and_stack_trace_lines() {
+    let source = r#"package demo;
+public class Main {
+    static int calls;
+    static int method(int n) {
+        try {
+            return 12 / n;
+        } finally {
+            CLEANUP
+            if (n < 0) throw new IllegalArgumentException();
+        }
+    }
+    public static void main(String[] args) {
+        for (int n : new int[]{2, 0, -1}) {
+            try {
+                System.out.println(method(n));
+            } catch (RuntimeException e) {
+                System.out.println(e.getStackTrace()[0]);
+            }
+        }
+        System.out.println(calls);
+    }
+}"#
+    .replace("CLEANUP", &"{ int unused; calls++; }\n".repeat(3450));
+    common::compare_program("large-finally-lines", &source);
+}

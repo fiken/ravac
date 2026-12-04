@@ -1,3 +1,4 @@
+pub(crate) mod overloads;
 mod overrides;
 mod returns;
 use super::*;
@@ -18,8 +19,10 @@ struct Signature {
 
 impl Signature {
     fn same(&self, other: &Self) -> bool {
-        same_types(&self.params, &other.params)
-            && self.bounds.len() == other.bounds.len()
+        same_types(&self.params, &other.params) && self.same_bounds(other)
+    }
+    fn same_bounds(&self, other: &Self) -> bool {
+        self.bounds.len() == other.bounds.len()
             && self
                 .bounds
                 .iter()
@@ -40,19 +43,28 @@ impl Signature {
         self.types_text(classes, &self.params)
     }
     fn types_text(&self, classes: &Classes<'_>, types: &[Type]) -> String {
-        let mut text = print_types(classes, types);
+        self.restore_names(print_types(classes, types))
+    }
+    fn restore_names(&self, mut text: String) -> String {
         for (i, name) in self.names.iter().enumerate() {
             text = text.replace(&format!("#M{i}#"), name);
         }
         text
     }
     fn display(&self, member: &Member<'_>, classes: &Classes<'_>) -> String {
+        self.display_params(member, classes, self.params_text(classes))
+    }
+    fn display_params(
+        &self,
+        member: &Member<'_>,
+        classes: &Classes<'_>,
+        mut params: String,
+    ) -> String {
         let prefix = if self.names.is_empty() {
             String::new()
         } else {
             format!("<{}>", self.names.join(","))
         };
-        let mut params = self.params_text(classes);
         if member.method.flags & VARARGS != 0 && params.ends_with("[]") {
             params.truncate(params.len() - 2);
             params.push_str("...");
@@ -66,6 +78,17 @@ fn same_types(a: &[Type], b: &[Type]) -> bool {
 }
 
 fn same_bounds(a: &[Type], b: &[Type]) -> bool {
+    fn interface_bounds(bounds: &[Type]) -> &[Type] {
+        match bounds {
+            [Type::Object(name), rest @ ..] if name == "java/lang/Object" => rest,
+            _ => bounds,
+        }
+    }
+    let (a, b) = if a.len() > 1 && b.len() > 1 {
+        (interface_bounds(a), interface_bounds(b))
+    } else {
+        (a, b)
+    };
     a.len() == b.len() && a.iter().all(|t| b.iter().any(|u| same_type(t, u)))
 }
 
@@ -159,10 +182,19 @@ impl<'a> Member<'a> {
     }
     fn signature(&self, classes: &Classes<'_>, receiver: &Type) -> Option<&Signature> {
         self.signature
-            .get_or_init(|| self.adapt(classes, receiver))
+            .get_or_init(|| self.adapt(classes, receiver, "M"))
             .as_ref()
     }
-    fn adapt(&self, classes: &Classes<'_>, receiver: &Type) -> Option<Signature> {
+    fn adapt(
+        &self,
+        classes: &Classes<'_>,
+        receiver: &Type,
+        variable_prefix: &str,
+    ) -> Option<Signature> {
+        let declared_params = self
+            .method
+            .params
+            .get(generics::hidden_parameters(self.owner, self.method)..)?;
         let exceptions = || {
             self.method
                 .exceptions
@@ -178,9 +210,7 @@ impl<'a> Member<'a> {
             } else {
                 self.method.ret.clone()
             },
-            params: self
-                .method
-                .params
+            params: declared_params
                 .iter()
                 .map(|(_, t)| if erase { t.erased() } else { t.clone() })
                 .collect(),
@@ -218,7 +248,10 @@ impl<'a> Member<'a> {
             names.push((*name).into());
             vars.insert(
                 name,
-                Type::Variable(format!("#M{i}#"), declared.get(name)?.erased().into()),
+                Type::Variable(
+                    format!("#{variable_prefix}{i}#"),
+                    declared.get(name)?.erased().into(),
+                ),
             );
         }
         let mut bounds = vec![];
@@ -239,7 +272,7 @@ impl<'a> Member<'a> {
         while !rest.starts_with(')') {
             params.push(ty(&mut rest, &vars)?);
         }
-        if params.len() != self.method.params.len() {
+        if params.len() != declared_params.len() {
             return None;
         }
         let mut rest = &rest[1..];
@@ -343,22 +376,96 @@ fn clash(
     }
 }
 
-pub(crate) fn duplicate(
+pub(crate) fn check_duplicate_methods(
     classes: &Classes<'_>,
     owner: &Class,
-    first: usize,
-    second: usize,
-) -> Result<String> {
-    let receiver = generics::instance_type(classes, owner)?;
-    let member = |index: usize| Member {
-        owner,
-        method: &owner.methods[index],
-        signature: OnceCell::new(),
+    raw: bool,
+    mut report: impl FnMut(usize, String),
+) -> Result<()> {
+    let mut erased = HashMap::new();
+    let mut intersections: HashMap<_, Vec<(usize, Member<'_>)>> = HashMap::new();
+    let cache = OnceCell::new();
+    let receiver = || {
+        cache
+            .get_or_init(|| generics::instance_type(classes, owner))
+            .as_ref()
+            .map_err(Clone::clone)
     };
-    let prior = &member(first);
-    let m = &member(second);
-    let a = m.signature(classes, &receiver);
-    let b = prior.signature(classes, &receiver);
+    for (index, method) in owner.methods.iter().enumerate() {
+        let Some(span) = method.source_span else {
+            continue;
+        };
+        let member = Member::new(owner, method);
+        let parameters = method
+            .params
+            .iter()
+            .map(|(_, t)| t.descriptor())
+            .collect::<String>();
+        let erased_key = (method.name.as_str(), parameters);
+        let mut prior = erased.get(&erased_key).copied();
+        // Omordnede grensesnittgrenser kan gi samme Java-signatur med ulik JVM-erasure.
+        if method
+            .binary_signature
+            .as_deref()
+            .is_some_and(|s| s.starts_with('<'))
+            && method.params.iter().any(|(_, t)| {
+                let mut base = t;
+                while let Type::Array(element) = base {
+                    base = element;
+                }
+                base.intersection_bounds().is_some()
+            })
+        {
+            let candidates = intersections
+                .entry((method.name.as_str(), method.params.len()))
+                .or_default();
+            for (i, other) in candidates.iter().rev() {
+                if prior.is_some_and(|p| p >= *i) {
+                    break;
+                }
+                let receiver = receiver()?;
+                if let (Some(a), Some(b)) = (
+                    member.signature(classes, receiver),
+                    other.signature(classes, receiver),
+                ) && a.same(b)
+                {
+                    prior = Some(*i);
+                    break;
+                }
+            }
+            if prior.is_none() {
+                candidates.push((index, member));
+                erased.insert(erased_key, index);
+                continue;
+            }
+        }
+        if let Some(i) = prior {
+            let message = if raw {
+                duplicate(
+                    classes,
+                    receiver()?,
+                    &Member::new(owner, &owner.methods[i]),
+                    &member,
+                )?
+            } else {
+                format!("duplicate method '{}'", method.name)
+            };
+            report(span.name, message);
+        } else {
+            erased.insert(erased_key, index);
+        }
+    }
+    Ok(())
+}
+
+fn duplicate(
+    classes: &Classes<'_>,
+    receiver: &Type,
+    prior: &Member<'_>,
+    m: &Member<'_>,
+) -> Result<String> {
+    let a = m.signature(classes, receiver);
+    let b = prior.signature(classes, receiver);
     let (Some(a), Some(b)) = (a, b) else {
         return Err(format!("duplicate method '{}'", m.method.name));
     };
