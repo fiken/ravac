@@ -451,3 +451,56 @@ fn diamond_overloads_from_a_binary_enclosing_class() {
     };
     assert_eq!(compile(ravac(), "ours"), compile(jdk("javac"), "reference"));
 }
+
+#[test]
+fn anonymous_diamond_inherits_the_enclosing_callbacks_constraints() {
+    let output = compare_program(
+        "diamond-callback-constraints",
+        r#"package demo;
+import java.io.Serializable;
+import java.util.function.Supplier;
+public class Main<T> {
+    class Box<V> implements Serializable { Box(V... values) {} }
+    static <Z extends Serializable> Z from(Supplier<Z> body) { return body.get(); }
+    static void show(Object value) { System.out.println(value.getClass().getGenericSuperclass()); }
+    public static void main(String[] args) {
+        Main<String> outer = new Main<>();
+        Main<String>.Box<? super Long> lower = from(() -> outer.new Box<>() {});
+        Main<String>.Box<? extends Number> upper = from(() -> {
+            var local = outer;
+            if (args.length == 0) return local.new Box<>() {};
+            return local.new Box<>(1L) {};
+        });
+        show(lower);
+        show(upper);
+    }
+}"#,
+    );
+    assert_eq!(output, b"demo.Main<java.lang.String>$Box<java.lang.Long>\ndemo.Main<java.lang.String>$Box<java.lang.Number>\n");
+}
+
+#[test]
+fn callback_checks_anonymous_constructors_with_enclosing_bounds() {
+    let workspace = common::Workspace::new("diamond-callback-constructor-bound");
+    let file = workspace.0.join("Outer.java");
+    std::fs::write(
+        &file,
+        r#"import java.util.function.Supplier;
+class Outer<T> {
+    class Box<V> { <Z extends V> Box(Z... args) {} }
+    static <Z> Z from(Supplier<Z> body) { return body.get(); }
+    void test(Outer<String> outer) {
+        Outer<String>.Box<? extends Number> box = from(() -> outer.new Box<>() {});
+    }
+}"#,
+    )
+    .unwrap();
+    for mut compiler in [common::jdk("javac"), common::ravac()] {
+        let output = compiler
+            .args(["--release", "21"])
+            .arg(&file)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1));
+    }
+}

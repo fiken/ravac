@@ -1487,8 +1487,14 @@ impl<'e> Solver<'_, '_, 'e> {
                         }
                     }
                 }
-                match ctx.lambda_returns(lambda, &params, sam, probes::ReturnMode::All) {
-                    Some(returns) => returns,
+                match ctx.lambda_returns(lambda, &params, sam, probes::ReturnMode::Inference) {
+                    Some(returns) => {
+                        let mut types = returns.types;
+                        for diamond in returns.diamonds {
+                            types.push(diamond.lift(self)?);
+                        }
+                        types
+                    }
                     None => {
                         // Standalone returns may fix the target needed by another result expression.
                         if matches!(lambda.body, LambdaBody::Block(_))
@@ -1498,10 +1504,11 @@ impl<'e> Solver<'_, '_, 'e> {
                                 sam,
                                 probes::ReturnMode::Standalone,
                             )
-                            && !values.is_empty()
+                            && !values.types.is_empty()
                         {
                             let mut attempt = self.clone();
                             if values
+                                .types
                                 .iter()
                                 .all(|value| attempt.compatible(value, &result).is_ok())
                             {
@@ -1576,6 +1583,102 @@ impl<'e> Solver<'_, '_, 'e> {
             self.compatible(&output, &result).ok()?;
         }
         Some(())
+    }
+}
+
+/// Beholder konstruktørens typebegrensninger til det omsluttende kallet har fått alle argumentene.
+#[derive(Clone)]
+pub(super) struct ReturnedDiamond {
+    owner: String,
+    enclosing: Option<Type>,
+    constructor: Option<DiamondConstructor>,
+    arguments: Vec<Type>,
+}
+
+impl ReturnedDiamond {
+    pub(super) fn from_expr(ctx: &Context<'_, '_>, expr: &Expr) -> Option<Self> {
+        let (binary, args) = expr.anonymous_allocation()?;
+        args.diamond?;
+        let class = ctx.classes.get(binary).ok()?;
+        let (owner, enclosing) = match expr {
+            Expr::MemberNew(base, new) => {
+                let receiver = ctx.evidence(base)?;
+                let name = ctx
+                    .classes
+                    .member_type(&receiver.class_name()?, &new.member)
+                    .ok()??;
+                let owner = ctx.classes.get(&name).ok()?;
+                let outer =
+                    generics::as_super(ctx.classes, &receiver, owner.outer_instance()?).ok()??;
+                if !anonymous::denotable(&outer) {
+                    return None;
+                }
+                (owner, Some(outer))
+            }
+            _ => {
+                let owner = ctx.classes.get(class.anonymous_parent()).ok()?;
+                (
+                    owner,
+                    class.anonymous.as_ref()?.diamond_outer.as_deref().cloned(),
+                )
+            }
+        };
+        let mut arguments = Vec::with_capacity(args.values.len());
+        for arg in &args.values {
+            if !ctx.standalone_return(arg).ok()? {
+                return None;
+            }
+            let ty = ctx.evidence(arg)?;
+            arguments.push(generics::capture_conversion(ctx.classes, ty, arg));
+        }
+        let candidates = diamond_constructors(owner, args.values.len()).unwrap_or_default();
+        let constructor = lifted_constructor(
+            ctx,
+            owner,
+            enclosing.as_ref(),
+            &args.values,
+            true,
+            &candidates,
+        )?;
+        if let Some(signature) =
+            constructor.and_then(|c| owner.methods[c.index].binary_signature.as_deref())
+            && signature.starts_with('<')
+            && crate::signature::declaration_parameters(signature).is_none()
+        {
+            // Klasseavhengige konstruktørgrenser sjekkes i den anonyme klassens superkall.
+            return None;
+        }
+        Some(Self {
+            owner: owner.name.clone(),
+            constructor,
+            enclosing,
+            arguments,
+        })
+    }
+
+    fn lift(self, solver: &mut Solver<'_, '_, '_>) -> Option<Type> {
+        let owner = solver.classes.get(&self.owner).ok()?;
+        let mut signature = solver.constructor_type(
+            owner,
+            self.constructor.map(|c| &owner.methods[c.index]),
+            self.enclosing.as_ref(),
+        )?;
+        if self.constructor.is_some_and(|c| c.varargs) {
+            calls::expand_varargs(&mut signature.params, self.arguments.len())?;
+        }
+        if self.arguments.len() != signature.params.len() {
+            return None;
+        }
+        for (arg, param) in self.arguments.iter().zip(&signature.params) {
+            let arg = solver.lift(arg)?;
+            solver.compatible(&arg, param).ok()?;
+        }
+        Some(match self.enclosing {
+            Some(outer @ (Type::Parameterized(..) | Type::Member(..))) => {
+                Type::Member(Box::new(outer), Box::new(signature.result))
+            }
+            _ => signature.result,
+        })
     }
 }
 
@@ -1992,6 +2095,7 @@ pub(super) struct Diamond {
 #[derive(Clone, Copy)]
 pub(super) struct DiamondConstructor {
     pub index: usize,
+    varargs: bool,
     pub ambiguous: Option<(usize, usize)>,
 }
 
@@ -2127,7 +2231,11 @@ fn diamond_uncached(
         let values = contextual.or_else(|| solver.diamond_solution(ctx, args, &sig.params))?;
         return Some(Diamond {
             ty: Solver::apply(&sig.result, &values),
-            constructor: Some(DiamondConstructor { index, ambiguous }),
+            constructor: Some(DiamondConstructor {
+                index,
+                ambiguous,
+                varargs: expand,
+            }),
         });
     }
     None
@@ -2174,19 +2282,46 @@ fn diamond_more_specific(
 
 /// The constructors of `owner` that a diamond allocation with `arity` arguments
 /// can select, or `None` when a variable-arity constructor might apply.
-fn diamond_constructors(owner: &Class, arity: usize) -> Option<Vec<&Method>> {
+fn diamond_constructors(owner: &Class, arity: usize) -> Option<Vec<usize>> {
     let mut found = vec![];
-    for ctor in owner.methods.iter().filter(|m| m.name == "<init>") {
+    for (index, ctor) in owner
+        .methods
+        .iter()
+        .enumerate()
+        .filter(|(_, m)| m.name == "<init>")
+    {
         let declared = ctor.params.len() - generics::hidden_parameters(owner, ctor);
         if ctor.flags & VARARGS != 0 {
             if arity + 1 >= declared {
                 return None;
             }
         } else if declared == arity {
-            found.push(ctor);
+            found.push(index);
         }
     }
     Some(found)
+}
+
+fn lifted_constructor(
+    ctx: &Context<'_, '_>,
+    owner: &Class,
+    enclosing: Option<&Type>,
+    args: &[Expr],
+    anonymous: bool,
+    candidates: &[usize],
+) -> Option<Option<DiamondConstructor>> {
+    match candidates {
+        [index] => Some(Some(DiamondConstructor {
+            index: *index,
+            ambiguous: None,
+            varargs: false,
+        })),
+        [] if owner.flags & INTERFACE != 0 && args.is_empty() => Some(None),
+        _ => {
+            let selected = diamond(ctx, owner, enclosing, None, args, anonymous)?.constructor?;
+            selected.ambiguous.is_none().then_some(Some(selected))
+        }
+    }
 }
 
 impl<'e> Solver<'_, '_, 'e> {
@@ -2275,17 +2410,9 @@ impl<'e> Solver<'_, '_, 'e> {
         args: &'e [Expr],
         anonymous: bool,
     ) -> Option<Type> {
-        let ctor = match diamond_constructors(owner, args.len())?.as_slice() {
-            [ctor] => Some(*ctor),
-            [] if owner.flags & INTERFACE != 0 && args.is_empty() => None,
-            _ => {
-                let selected = diamond(ctx, owner, None, None, args, anonymous)?.constructor?;
-                if selected.ambiguous.is_some() {
-                    return None;
-                }
-                Some(&owner.methods[selected.index])
-            }
-        };
+        let candidates = diamond_constructors(owner, args.len())?;
+        let ctor = lifted_constructor(ctx, owner, None, args, anonymous, &candidates)?
+            .map(|c| &owner.methods[c.index]);
         let MethodType {
             params,
             result: class_type,
