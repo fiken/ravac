@@ -1338,6 +1338,9 @@ fn compile_sources(
         if file >= emit_count {
             continue;
         }
+        if lint.enabled(lint::Category::Overloads, false) {
+            compile::overloads::check(class, &classes, &mut warnings[file], draw_diagnostics);
+        }
         if lint.enabled(lint::Category::Serial, false) {
             lint::serial::check(class, &classes, &mut warnings[file])?;
         }

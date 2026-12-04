@@ -1,3 +1,4 @@
+pub(crate) mod overloads;
 mod overrides;
 mod returns;
 use super::*;
@@ -18,8 +19,10 @@ struct Signature {
 
 impl Signature {
     fn same(&self, other: &Self) -> bool {
-        same_types(&self.params, &other.params)
-            && self.bounds.len() == other.bounds.len()
+        same_types(&self.params, &other.params) && self.same_bounds(other)
+    }
+    fn same_bounds(&self, other: &Self) -> bool {
+        self.bounds.len() == other.bounds.len()
             && self
                 .bounds
                 .iter()
@@ -40,19 +43,28 @@ impl Signature {
         self.types_text(classes, &self.params)
     }
     fn types_text(&self, classes: &Classes<'_>, types: &[Type]) -> String {
-        let mut text = print_types(classes, types);
+        self.restore_names(print_types(classes, types))
+    }
+    fn restore_names(&self, mut text: String) -> String {
         for (i, name) in self.names.iter().enumerate() {
             text = text.replace(&format!("#M{i}#"), name);
         }
         text
     }
     fn display(&self, member: &Member<'_>, classes: &Classes<'_>) -> String {
+        self.display_params(member, classes, self.params_text(classes))
+    }
+    fn display_params(
+        &self,
+        member: &Member<'_>,
+        classes: &Classes<'_>,
+        mut params: String,
+    ) -> String {
         let prefix = if self.names.is_empty() {
             String::new()
         } else {
             format!("<{}>", self.names.join(","))
         };
-        let mut params = self.params_text(classes);
         if member.method.flags & VARARGS != 0 && params.ends_with("[]") {
             params.truncate(params.len() - 2);
             params.push_str("...");
@@ -159,10 +171,15 @@ impl<'a> Member<'a> {
     }
     fn signature(&self, classes: &Classes<'_>, receiver: &Type) -> Option<&Signature> {
         self.signature
-            .get_or_init(|| self.adapt(classes, receiver))
+            .get_or_init(|| self.adapt(classes, receiver, "M"))
             .as_ref()
     }
-    fn adapt(&self, classes: &Classes<'_>, receiver: &Type) -> Option<Signature> {
+    fn adapt(
+        &self,
+        classes: &Classes<'_>,
+        receiver: &Type,
+        variable_prefix: &str,
+    ) -> Option<Signature> {
         let exceptions = || {
             self.method
                 .exceptions
@@ -218,7 +235,10 @@ impl<'a> Member<'a> {
             names.push((*name).into());
             vars.insert(
                 name,
-                Type::Variable(format!("#M{i}#"), declared.get(name)?.erased().into()),
+                Type::Variable(
+                    format!("#{variable_prefix}{i}#"),
+                    declared.get(name)?.erased().into(),
+                ),
             );
         }
         let mut bounds = vec![];
