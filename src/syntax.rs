@@ -2138,7 +2138,7 @@ impl<'a> Source<'a> {
         checks: &mut SourceChecks,
         locate_bounds: bool,
         warnings: &mut crate::lint::SourceWarnings,
-        mut report: impl FnMut(usize, DeclarationError),
+        mut report: impl FnMut(usize, DeclarationError, bool),
     ) -> std::result::Result<Vec<Class>, ParseFailure> {
         let source = self.text;
         let mut parser = self.parser(lookup, index_local);
@@ -2162,12 +2162,25 @@ impl<'a> Source<'a> {
             .into_iter()
             .chain(parser.declaration_errors)
         {
-            report(offset, error);
+            let member_enter = matches!(
+                error,
+                DeclarationError::ConflictingModifiers(..)
+                    | DeclarationError::IllegalModifier(_)
+                    | DeclarationError::StaticReceiver
+            ) && result.as_ref().is_ok_and(|classes| {
+                !classes.iter().any(|c| {
+                    (c.local.is_some() || c.anonymous.is_some())
+                        && c.hierarchy_sites
+                            .as_ref()
+                            .is_some_and(|s| (s.declaration..=s.end).contains(&offset))
+                })
+            });
+            report(offset, error, member_enter);
         }
         result.map_err(|msg| {
             if let Some((offset, error)) = parser.syntax_error {
                 if parser.syntax_error_end.is_none_or(|end| offset > end) {
-                    report(offset, error);
+                    report(offset, error, false);
                 }
                 return ParseFailure::Reported;
             }

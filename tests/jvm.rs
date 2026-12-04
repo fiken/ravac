@@ -11775,6 +11775,18 @@ fn strictfp_diagnostics_match_javac() {
             false,
         ),
         (invalid, &[], false),
+        (invalid, &["-Xmaxerrs", "1"], false),
+        (
+            "strictfp class Example { void f() { bad(); } private abstract int g(); }",
+            &[],
+            false,
+        ),
+        ("strictfp class Example { void f(void x) {} }", &[], false),
+        (
+            "strictfp class Example { void f() { abstract class L { abstract strictfp void g(); } } }",
+            &[],
+            false,
+        ),
     ] {
         fs::write(w.0.join("Example.java"), source).unwrap();
         let run = |mut compiler: Command| {
