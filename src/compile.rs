@@ -2062,6 +2062,11 @@ impl<'a, 'p> Context<'a, 'p> {
                 .lambda(lambda, ty, usage != FunctionalUse::Assignment)
                 .map(|_| ty.clone()),
             Expr::ArrayConstructor(array, offset) => {
+                if !array.reifiable() {
+                    self.case_error(*offset, BodyError::GenericArray)?;
+                    self.code.op(0x01, 1);
+                    return Ok(ty.clone());
+                }
                 if usage != FunctionalUse::DirectArgument
                     && self.diagnostics.is_some()
                     && !self.probing_types

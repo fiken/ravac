@@ -810,6 +810,8 @@ impl InitializerReference {
 }
 
 pub enum BodyError {
+    ConstructorQualifier(&'static str),
+    GenericArray,
     ExactTypeRequired(Type),
     BadClass(String),
     BadSource(String),
@@ -876,6 +878,10 @@ impl BodyDiagnostic {
 impl BodyError {
     pub fn plain_message(&self, classes: &Classes<'_>) -> String {
         match self {
+            Self::ConstructorQualifier(kind) => {
+                format!("unexpected type\n  required: class\n  found:    {kind}")
+            }
+            Self::GenericArray => DeclarationError::GenericArray.message(false),
             Self::ExactTypeRequired(ty) => format!(
                 "unexpected type\n  required: class or interface without bounds\n  found:    {}",
                 TypePrinter::new(classes).qualified(false).print(ty)
@@ -950,6 +956,10 @@ impl BodyError {
             _ => {}
         });
         let (from, to) = match self {
+            Self::ConstructorQualifier(kind) => {
+                return format!("compiler.err.unexpected.type: kindname.class, kindname.{kind}");
+            }
+            Self::GenericArray => return DeclarationError::GenericArray.message(true),
             Self::ExactTypeRequired(ty) => {
                 return format!(
                     "compiler.err.type.found.req: {}, (compiler.misc.type.req.exact)",

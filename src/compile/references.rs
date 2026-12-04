@@ -1315,11 +1315,22 @@ impl<'a> Context<'a, '_> {
         Some((methods, owner_type, qualified))
     }
 
-    pub(super) fn reference_error_site(base: &Expr, name: &str, site: usize) -> usize {
-        match base {
-            Expr::TypeQualifier(_, qualifier_site) if name == "<init>" => *qualifier_site,
-            _ => site,
-        }
+    pub(super) fn reference_argument_error(&self, expr: &Expr) -> Option<BodyDiagnostic> {
+        let (offset, kind) = match expr {
+            Expr::ArrayConstructor(array, site) if !array.reifiable() => {
+                (*site, BodyError::GenericArray)
+            }
+            Expr::MethodReference(base, name, site, types) => {
+                let offset = match base.as_ref() {
+                    Expr::TypeQualifier(_, offset) if name == "<init>" => *offset,
+                    _ => *site,
+                };
+                let error = self.erroneous_reference(base, name, types.as_deref())?;
+                (offset, error)
+            }
+            _ => return None,
+        };
+        Some(BodyDiagnostic { offset, kind })
     }
 
     fn instantiation_error(&self, owner: &Class, owner_type: &Type) -> Option<String> {
@@ -1392,20 +1403,30 @@ impl<'a> Context<'a, '_> {
     /// javacs feil ved selve referansen, uavhengig av målet: en type som ikke kan konstrueres,
     /// eller et navn typen ikke har (uten argumenttyper, slik javac melder det når målet ikke
     /// kan velges).
-    pub(super) fn erroneous_reference(
+    fn erroneous_reference(
         &self,
         base: &Expr,
         name: &str,
         types: Option<&InvocationTypes>,
-    ) -> Option<String> {
+    ) -> Option<BodyError> {
         if let Expr::TypeQualifier(ty, _) = base
             && !ty.reference()
         {
-            return Some(self.primitive_reference_error(ty, name, types, &[]));
+            return Some(BodyError::Invocation(self.primitive_reference_error(
+                ty,
+                name,
+                types,
+                &[],
+            )));
         }
         let mut pool = Pool::default();
         let mut probe = self.type_probe(&mut pool);
         let (owner_type, qualified, super_target) = probe.reference_receiver(base, name).ok()?;
+        if name == "<init>"
+            && let Some(kind) = base.constructor_value_kind()
+        {
+            return Some(BodyError::ConstructorQualifier(kind));
+        }
         if !single_class_receiver(&owner_type) {
             return None;
         }
@@ -1416,13 +1437,14 @@ impl<'a> Context<'a, '_> {
                     self.instantiation_error(owner, &owner_type)
                         .or_else(|| self.missing_enclosing_instance(owner, &owner_type, &[]))
                 })
-                .flatten();
+                .flatten()
+                .map(BodyError::Invocation);
         }
         if self.reference_named(owner, &owner_type, name).ok()? {
             return None;
         }
         match self.referenced_method(base, &owner_type, name, None, &[], qualified, super_target) {
-            Err(ReferenceError::Diagnostic(message)) => Some(message),
+            Err(ReferenceError::Diagnostic(message)) => Some(BodyError::Invocation(message)),
             _ => None,
         }
     }
@@ -2484,6 +2506,18 @@ impl<'a> Context<'a, '_> {
             {
                 return self.reference_diagnostic(*site, true, message);
             }
+        }
+        if name == "<init>"
+            && let Some(kind) = base.constructor_value_kind()
+        {
+            let before = self.diagnostic_count();
+            let ty = self.materialized_expr(base)?;
+            self.discard(&ty);
+            if before == self.diagnostic_count() {
+                self.case_error(offset, BodyError::ConstructorQualifier(kind))?;
+            }
+            self.code.op(0x01, 1);
+            return Ok(());
         }
         if !argument && self.report_functional_target(target, offset)? {
             return Ok(());
