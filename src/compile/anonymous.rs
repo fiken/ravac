@@ -18,12 +18,16 @@ impl Anonymous {
     /// Ytre instans og fangster legges til som for andre indre klasser.
     pub(super) fn make_constructor(&self, flags: u16) -> Method {
         let super_init = self.super_constructor.get();
+        let mut params = super_init.map(|s| s.params.clone()).unwrap_or_default();
+        if let Some(ty) = super_init.and_then(|s| s.qualifier.as_ref()) {
+            params.insert(0, ("x0".into(), ty.clone()));
+        }
         Method {
             deprecated: false,
             binary_metadata: None,
             source_span: None,
             name: "<init>".into(),
-            params: super_init.map(|s| s.params.clone()).unwrap_or_default(),
+            params,
             ret: Type::Void,
             flags: flags
                 | if super_init.is_some_and(|s| s.varargs) {
@@ -127,6 +131,7 @@ impl<'a> Context<'a, '_> {
         binary: &str,
         args: &InvocationArgs,
         target: Option<&Type>,
+        qualifier: Option<(usize, &Type)>,
     ) -> Result<Type> {
         let entry_depth = self.code.stack_depth();
         let access_site = self.attribution_site.unwrap_or(args.offset);
@@ -160,7 +165,15 @@ impl<'a> Context<'a, '_> {
                 "compiler.err.cant.apply.diamond.1: {owner}, (compiler.misc.feature.not.supported.in.source: (compiler.misc.feature.diamond.and.anon.class), {}, 9)", self.classes.source_level)) });
         }
         let mut diamond_arguments = None;
-        let mut inferred = if anon.diamond {
+        let qualified_diamond = qualifier
+            .and(anon.generic_parent.get())
+            .filter(|_| anon.diamond);
+        let mut inferred = if let Some(ty) = qualified_diamond {
+            Some(match ty {
+                Type::Member(_, leaf) => (**leaf).clone(),
+                _ => ty.clone(),
+            })
+        } else if anon.diamond {
             let wildcards = |t: &Type| {
                 matches!(t, Type::Parameterized(_, ts)
                     if ts.iter().any(|t| matches!(t, Type::Wildcard | Type::Extends(_) | Type::Super(_))))
@@ -195,9 +208,10 @@ impl<'a> Context<'a, '_> {
                 self.load_this()?;
             }
         } else {
-            let receiver = inferred
-                .as_ref()
-                .filter(|t| matches!(t, Type::Parameterized(..)))
+            let receiver = qualified_diamond
+                .or(inferred
+                    .as_ref()
+                    .filter(|t| matches!(t, Type::Parameterized(..))))
                 .or_else(|| anon.generic_parent.get())
                 .or(anon.diamond.then_some(&Type::Wildcard));
             let mut lookup = Context::new(class, self.classes, self.method, self.pool);
@@ -214,10 +228,9 @@ impl<'a> Context<'a, '_> {
                 self.code.op(0x01, 1);
                 return Ok(Type::Object(binary.into()));
             };
-            let outer = if anon.has_outer.get() {
-                AllocationOuter::This
-            } else {
-                AllocationOuter::Absent
+            let outer = AllocationOuter::Anonymous {
+                enclosing: anon.has_outer.get(),
+                qualifier: qualifier.map(|(slot, _)| slot),
             };
             let Some((method, actual)) =
                 self.allocation_arguments(binary, parent, receiver, &mut candidates, args, outer)?
@@ -225,6 +238,7 @@ impl<'a> Context<'a, '_> {
                 return Ok(Type::Object(binary.into()));
             };
             let super_init = anon.super_constructor.get_or_init(|| SuperConstructor {
+                qualifier: qualifier.map(|(_, t)| t.clone()),
                 bridge: protected::constructor_bridge(
                     class,
                     parent,
@@ -235,7 +249,11 @@ impl<'a> Context<'a, '_> {
                 params: (**method)
                     .params
                     .iter()
-                    .zip(method.declared_params())
+                    .zip(if qualifier.is_some() {
+                        method.params.iter().map(Type::erased).collect()
+                    } else {
+                        method.declared_params()
+                    })
                     .enumerate()
                     .map(|(i, ((name, _), ty))| {
                         let name = if name.is_empty() {
@@ -370,6 +388,9 @@ impl<'a> Context<'a, '_> {
                         break;
                     }
                 }
+            }
+            if let Some(Type::Member(outer, _)) = qualified_diamond {
+                inferred = Type::Member(outer.clone(), Box::new(inferred));
             }
             if anon.generic_parent.get_or_init(|| inferred.clone()) != &inferred {
                 return Err("inconsistent target types for anonymous class".into());

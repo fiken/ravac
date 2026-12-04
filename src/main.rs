@@ -473,6 +473,7 @@ fn run() -> Result<ExitCode> {
         inputs.len()
     };
     let mut known_paths = None;
+    let mut qualified_parents = std::collections::HashMap::new();
     loop {
         lint.preview = Default::default();
         lint.preview.version = versions.latest;
@@ -483,6 +484,7 @@ fn run() -> Result<ExitCode> {
             lint.print_counts();
             return Ok(ExitCode::FAILURE);
         }
+        let resolved = qualified_parents.len();
         let result = compile_sources(
             &inputs,
             &texts,
@@ -491,7 +493,11 @@ fn run() -> Result<ExitCode> {
             emit_count,
             draw_diagnostics,
             &mut lint,
+            &mut qualified_parents,
         );
+        if qualified_parents.len() != resolved {
+            continue;
+        }
         let pending = libraries.take_sources();
         if pending.is_empty() {
             lint.preview.flush_warnings();
@@ -499,6 +505,7 @@ fn run() -> Result<ExitCode> {
             lint.print_counts();
             return result;
         }
+        qualified_parents.retain(|_, parent| parent.is_some());
         let identity = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_owned());
         let known = known_paths.get_or_insert_with(|| {
             inputs
@@ -545,6 +552,7 @@ fn compile_sources(
     emit_count: usize,
     draw_diagnostics: bool,
     lint: &mut lint::Lint,
+    qualified_parents: &mut std::collections::HashMap<String, Option<syntax::Type>>,
 ) -> Result<ExitCode> {
     let mut libraries = classpath::Classes::new(binary);
     libraries.lint_divzero = lint.enabled(lint::Category::DivZero, false);
@@ -693,6 +701,7 @@ fn compile_sources(
             .parse(
                 &lookup,
                 &index_local,
+                qualified_parents,
                 &mut source_checks[i],
                 draw_diagnostics,
                 &mut warnings[i],
@@ -875,6 +884,39 @@ fn compile_sources(
                 errors.push(format!("{}: {err}", path.display()))
             }
         }
+    }
+    // Medlemstypen i q.new I() {} bestemmes av q. Finn den før parseren binder navn i klassekroppen.
+    let unresolved: Vec<_> = units
+        .iter()
+        .filter(|c| {
+            c.anonymous.as_ref().is_some_and(|a| a.qualified)
+                && !qualified_parents.contains_key(&c.name)
+        })
+        .collect();
+    if !unresolved.is_empty() {
+        let mut probe = libraries.bind(&units)?;
+        probe.qualified_parents = Some(Default::default());
+        let mut hosts = std::collections::HashSet::new();
+        for class in &unresolved {
+            let mut host = *class;
+            while host.local.is_some() || host.anonymous.is_some() {
+                host = probe.get(host.enclosing.as_deref().ok_or("missing enclosing class")?)?;
+            }
+            if hosts.insert(&host.name) {
+                let _ = compile::compile(host, &probe, Some(&mut vec![]));
+            }
+        }
+        let mut found = probe.qualified_parents.take().unwrap().into_inner();
+        let prior = qualified_parents.len();
+        for class in &unresolved {
+            if let Some(ty) = found.remove(&class.name) {
+                qualified_parents.insert(class.name.clone(), Some(ty));
+            }
+        }
+        if prior == qualified_parents.len() {
+            qualified_parents.extend(unresolved.iter().map(|class| (class.name.clone(), None)));
+        }
+        return Ok(ExitCode::SUCCESS);
     }
     if has_lexical_errors {
         if binary.discovering() {

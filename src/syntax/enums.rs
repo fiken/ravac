@@ -99,7 +99,13 @@ impl Parser<'_> {
             }
         };
         let subclass = if self.peek() == "{" {
-            Some(self.anonymous_class(Type::Object(owner.into()), false, true, offset, vec![])?)
+            Some(self.anonymous_class(
+                Some(Type::Object(owner.into())),
+                false,
+                true,
+                offset,
+                vec![],
+            )?)
         } else {
             None
         };

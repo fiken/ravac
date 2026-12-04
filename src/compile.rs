@@ -1306,7 +1306,7 @@ impl<'a, 'p> Context<'a, 'p> {
             {
                 self.code.op(0x2a, 1);
                 let mut width = 1;
-                if super_init.outer.is_some() {
+                if super_init.outer.is_some() && super_init.qualifier.is_none() {
                     let parent = self.classes.superclasses(&self.class.name)?[0];
                     let before_super = std::mem::replace(&mut self.before_super, true);
                     self.load_enclosing_instance(parent)?;
@@ -1314,6 +1314,12 @@ impl<'a, 'p> Context<'a, 'p> {
                     width += 1;
                 }
                 let mut slot = 1 + usize::from(self.class.outer_instance().is_some());
+                if super_init.qualifier.is_some() {
+                    self.code.local(0x19, slot, 1)?;
+                    self.check_not_null(None);
+                    width += 1;
+                    slot += 1;
+                }
                 for (_, ty) in &super_init.params {
                     self.code.load(slot, ty)?;
                     slot += ty.width() as usize;
@@ -1957,7 +1963,7 @@ impl<'a, 'p> Context<'a, 'p> {
             Expr::MethodReference(base, name, offset, types) => self
                 .method_reference(base, name, types.as_deref(), ty, *offset, false)
                 .map(|_| ty.clone()),
-            Expr::Anonymous(name, args) => self.new_anonymous(name, args, Some(ty)),
+            Expr::Anonymous(name, args) => self.new_anonymous(name, args, Some(ty), None),
             Expr::Call(receiver, name, args, types, offset) => self.target_call(
                 receiver.as_deref(),
                 name,
@@ -3502,18 +3508,25 @@ impl<'a, 'p> Context<'a, 'p> {
         let pushed_outer = match outer {
             AllocationOuter::Slot(slot) => {
                 self.code.local(0x19, slot, 1)?;
-                true
+                1
             }
-            AllocationOuter::This => {
-                self.load_this()?;
-                true
+            AllocationOuter::Anonymous {
+                enclosing,
+                qualifier,
+            } => {
+                if enclosing {
+                    self.load_this()?;
+                }
+                if let Some(slot) = qualifier {
+                    self.code.local(0x19, slot, 1)?;
+                }
+                u8::from(enclosing) + u8::from(qualifier.is_some())
             }
             AllocationOuter::Enclosing if owner.outer_instance().is_some() => {
                 self.load_enclosing_instance(owner)?;
-                true
+                1
             }
-            AllocationOuter::Enclosing => false,
-            AllocationOuter::Absent => false,
+            AllocationOuter::Enclosing => 0,
         };
         let Some(call) = self.attribution_at(Some(allocation_args.offset), |ctx| {
             ctx.select(
@@ -3527,7 +3540,7 @@ impl<'a, 'p> Context<'a, 'p> {
         })?
         else {
             self.truncate_locals(scope);
-            if pushed_outer {
+            for _ in 0..pushed_outer {
                 self.code.op(0x57, -1);
             }
             self.code.op(0x58, -2);
@@ -3599,6 +3612,7 @@ impl<'a, 'p> Context<'a, 'p> {
         target: Option<&Type>,
     ) -> Result<Type> {
         let QualifiedNew {
+            anonymous,
             base_site,
             member,
             name_site,
@@ -3651,6 +3665,17 @@ impl<'a, 'p> Context<'a, 'p> {
             return Ok(Type::Null);
         };
         let inner = self.classes.get(&binary)?;
+        if !self.type_accessible(inner)? {
+            let msg = crate::syntax::imports::access_message(
+                self.classes,
+                &binary,
+                self.diagnostics.is_some(),
+            )?;
+            self.case_error(name_site, BodyError::Invocation(msg))?;
+            self.code.op(0x57, -1);
+            self.code.op(0x01, 1);
+            return Ok(Type::Object(binary));
+        }
         if inner.outer_instance().is_none() {
             self.case_error(*base_site, BodyError::QualifiedNewOfStatic(binary.clone()))?;
             self.code.op(0x57, -1);
@@ -3703,6 +3728,19 @@ impl<'a, 'p> Context<'a, 'p> {
                 return Err(error.message(false));
             }
         }
+        let anonymous_diamond = diamond && anonymous.is_some();
+        let leaf = if anonymous_diamond {
+            let target = match target {
+                Some(Type::Member(_, leaf)) => Some(leaf.as_ref()),
+                other => other,
+            };
+            infer::diamond(self, inner, target, &args.values)
+                .or_else(|| generics::diamond_context(self, inner, &Type::Wildcard, &args.values))
+                .or_else(|| generics::diamond_from_bounds(inner))
+                .unwrap_or(leaf)
+        } else {
+            leaf
+        };
         let qualified = match parent {
             _ if types.is_none()
                 && inner
@@ -3715,7 +3753,9 @@ impl<'a, 'p> Context<'a, 'p> {
             Some(t @ (Type::Parameterized(..) | Type::Member(..))) => {
                 let leaf = match target {
                     Some(Type::Member(_, inner))
-                        if diamond && inner.class_name().as_deref() == Some(&binary) =>
+                        if diamond
+                            && !anonymous_diamond
+                            && inner.class_name().as_deref() == Some(&binary) =>
                     {
                         (**inner).clone()
                     }
@@ -3723,7 +3763,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 };
                 Type::Member(Box::new(t), Box::new(leaf))
             }
-            _ if diamond => target.cloned().unwrap_or(Type::Wildcard),
+            _ if diamond && !anonymous_diamond => target.cloned().unwrap_or(Type::Wildcard),
             _ => leaf,
         };
         check_type(&qualified, self.classes)?;
@@ -3751,7 +3791,24 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.classes,
             )?;
         }
-        let result = self.construct(&binary, args, false, expected, Some(slot))?;
+        let result = if let Some(name) = anonymous {
+            let class = self.classes.get(name)?;
+            if class.parent.as_deref() != Some(&binary) {
+                if !self.probing_types
+                    && let Some(parents) = &self.classes.qualified_parents
+                {
+                    parents.borrow_mut().insert(name.clone(), qualified.clone());
+                } else if !self.probing_types {
+                    return Err(format!("cannot resolve anonymous superclass {binary}"));
+                }
+                self.code.op(0x01, 1);
+                self.truncate_locals(scope);
+                return Ok(qualified);
+            }
+            self.new_anonymous(name, args, target, Some((slot, &receiver)))?
+        } else {
+            self.construct(&binary, args, false, expected, Some(slot))?
+        };
         self.truncate_locals(scope);
         Ok(result)
     }
@@ -4024,7 +4081,7 @@ impl<'a, 'p> Context<'a, 'p> {
 
     fn expr(&mut self, expr: &Expr) -> Result<Type> {
         match expr {
-            Expr::Anonymous(name, args) => self.new_anonymous(name, args, None),
+            Expr::Anonymous(name, args) => self.new_anonymous(name, args, None, None),
             Expr::MemberNew(base, new) => self.member_new(base, new, None),
             Expr::Index(base, index) => {
                 let element = self.array_index(base, index)?;
@@ -6332,6 +6389,8 @@ pub(crate) enum AllocationOuter {
     /// Den omsluttende instansen klassen krever, om noen.
     Enclosing,
     Slot(usize),
-    This,
-    Absent,
+    Anonymous {
+        enclosing: bool,
+        qualifier: Option<usize>,
+    },
 }
