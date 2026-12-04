@@ -272,15 +272,26 @@ pub(super) fn adapted_return(
     owner: &Class,
     prior: &Method,
 ) -> bool {
-    let current = Member::new(class, method);
-    let inherited = Member::new(owner, prior);
-    match (
-        current.signature(classes, receiver),
-        inherited.signature(classes, receiver),
-    ) {
-        (Some(a), Some(b)) => a.subsignature(b) && returns::can_return(classes, a, b),
-        _ => false,
-    }
+    let holds = |site: &Type| {
+        let current = Member::new(class, method);
+        let inherited = Member::new(owner, prior);
+        match (
+            current.signature(classes, site),
+            inherited.signature(classes, site),
+        ) {
+            (Some(a), Some(b)) => a.subsignature(b) && returns::can_return(classes, a, b),
+            _ => false,
+        }
+    };
+    // JLS 8.4.8.1: overstyring avgjøres der metoden er deklarert og arves av subklassene.
+    // Først når den ikke holder der, kan en arvet metode implementere sett fra mottakeren.
+    let declaration = classes
+        .is_subtype(&class.name, &owner.name)
+        .unwrap_or(false)
+        .then(|| generics::instance_type(classes, class).ok())
+        .flatten()
+        .filter(|site| site != receiver);
+    declaration.is_some_and(|site| holds(&site)) || holds(receiver)
 }
 
 fn clash(
