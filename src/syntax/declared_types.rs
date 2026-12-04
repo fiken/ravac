@@ -880,10 +880,21 @@ impl Parser<'_> {
         }
         let start = self.pos;
         let end = self.end_of_name();
-        self.restricted_type_warning(end - 1);
-        let var_allowed = std::mem::take(&mut self.var_type_allowed);
-        // javac avviser også `yield`, `record`, `sealed` og `permits` her, men ravac godtar dem
-        // fortsatt som typenavn fra biblioteker.
+        let var_allowed = std::mem::take(&mut self.allow_restricted_type);
+        if self.words[end - 1].1 != "yield" {
+            self.restricted_type_warning(end - 1);
+        } else if end == start + 1 && self.words[end].1 != "<" && !var_allowed {
+            if self.release < 14 {
+                self.restricted_type_warning(start);
+            } else {
+                self.declaration_errors.push((
+                    self.words[start].0,
+                    DeclarationError::RestrictedType("yield".into(), RestrictedUse::Here),
+                ));
+                self.pos += 1;
+                return Ok("Ljava/lang/Object;".into());
+            }
+        }
         if end == start + 1
             && !var_allowed
             && self.words[end].1 != "<"
@@ -912,6 +923,9 @@ impl Parser<'_> {
                 .lexical_type(self.peek(), self.lookup, Some(variable))?
                 .is_none()
         {
+            if self.peek() == "yield" && self.release < 14 {
+                self.warn_yield_reference(self.words[start].0);
+            }
             return Ok(format!("T{};", self.name()?));
         }
         if matches!(self.words.get(end..end + 2), Some([(_, "."), (_, "@")]))

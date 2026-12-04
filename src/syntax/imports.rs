@@ -178,7 +178,6 @@ impl Parser<'_> {
                 }
                 None => None,
             };
-            let package = self.package.trim_end_matches('/');
             let Some(binary) = binary else {
                 if root.is_none() && wildcard && !is_static {
                     (self.lookup.check_package)(path)?;
@@ -197,6 +196,27 @@ impl Parser<'_> {
                 continue;
             };
             let last_dot = start + path.bytes().filter(|&b| b == b'/').count() * 2 - 1;
+            let mut invalid_qualifier = false;
+            for index in 0..=qualifiers.len() {
+                let dot = last_dot - (qualifiers.len() - index) * 2;
+                if self.words[dot + 1].1 == "yield" {
+                    let offset = self.words[dot].0;
+                    self.imported_yield(offset);
+                    invalid_qualifier |=
+                        self.release >= 14 && (index < qualifiers.len() || member.is_some());
+                    // Enkeltimporten attribuerer kvalifikatoren også når medlemstypen importeres.
+                    if self.release < 14 && !wildcard && !is_static && index < qualifiers.len() {
+                        self.warn_yield_reference(offset);
+                    }
+                }
+            }
+            if invalid_qualifier {
+                if member.is_some() {
+                    self.checks.imports.push((offset, Check::StaticOwner));
+                }
+                continue;
+            }
+            let package = self.package.trim_end_matches('/');
             for (i, q) in qualifiers.iter().enumerate() {
                 let dot = last_dot - (qualifiers.len() - i) * 2;
                 self.warnings.use_type(q, self.words[dot].0);

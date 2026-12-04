@@ -2253,6 +2253,26 @@ impl<'a, 'p> Context<'a, 'p> {
             std::borrow::Cow::Owned(components.join("/"))
         };
         if let Some(class) = self.classes.find(&self.type_name(&path)?)? {
+            if diagnose
+                && matches!(base, Expr::Name(name, _) | Expr::LocalQualifier(name, ..) | Expr::Field(_, name, _) if name == "yield")
+                && let Some(offset) = base.member_offset()
+            {
+                if self.classes.source_level >= 14 {
+                    return Ok(Qualifier::Missing(
+                        offset,
+                        "compiler.err.illegal.ref.to.restricted.type: yield".into(),
+                    ));
+                }
+                if self.pool.emitting && !self.probing_types {
+                    self.classes
+                        .warnings
+                        .borrow_mut()
+                        .push(crate::lint::Warning {
+                            offset,
+                            kind: crate::lint::WarningKind::YieldReference,
+                        });
+                }
+            }
             if self.pool.emitting && !self.probing_types {
                 crate::lint::deprecation::qualifier(
                     self.classes,
@@ -2424,7 +2444,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     if ty == Type::Null
                         && let Some(offset) = offset
                     {
-                        self.case_error(offset, BodyError::NullDereference)?;
+                        self.case_error(offset, BodyError::Dereference(Type::Null))?;
                         self.code.op(0x57, -1);
                         return Ok(Member::Missing);
                     }
@@ -3104,22 +3124,21 @@ impl<'a, 'p> Context<'a, 'p> {
                     if self.discard_failed_value(expr, &ty) {
                         return Ok(self.failed_call_value(context, &Type::Null, site, None));
                     }
-                    if ty == Type::Null
+                    if (ty == Type::Null || !ty.reference())
                         && let Some(site) = site
                     {
                         self.unresolved_call_receiver(
                             BodyDiagnostic {
                                 offset: site.selector,
-                                kind: BodyError::NullDereference,
+                                kind: BodyError::Dereference(ty.clone()),
                             },
                             args,
                         )?;
-                        return Ok(self.failed_call_value(
-                            context,
-                            &Type::Null,
-                            Some(site),
-                            Some(true),
-                        ));
+                        if ty.width() > 0 {
+                            self.code
+                                .op(if ty.width() == 2 { 0x58 } else { 0x57 }, -ty.width());
+                        }
+                        return Ok(self.failed_call_value(context, &Type::Null, Some(site), None));
                     }
                     let ty = generics::capture_receiver(self.classes, ty, expr);
                     let owner = if matches!(ty, Type::Array(_)) {
@@ -6056,11 +6075,18 @@ impl<'a, 'p> Context<'a, 'p> {
                 return self.resource(local.as_ref(), init, body, *offset);
             }
             Stmt::Switch(s) => return self.switch_statement(s),
-            Stmt::Yield(expr) => {
+            Stmt::Yield {
+                value: expr,
+                parenthesized,
+            } => {
                 if self.yields.is_empty() {
                     self.invalid_exit(
                         stmt.offset,
-                        "no.switch.expression",
+                        if *parenthesized {
+                            "no.switch.expression.qualify"
+                        } else {
+                            "no.switch.expression"
+                        },
                         "yield outside switch expression",
                     )?;
                     let ty = self.expr(&expr.expr)?;
@@ -6068,7 +6094,7 @@ impl<'a, 'p> Context<'a, 'p> {
                         self.code
                             .op(if ty.width() == 2 { 0x58 } else { 0x57 }, -ty.width());
                     }
-                    return Ok(false);
+                    return Ok(true);
                 }
                 self.emit_yield(expr)?;
                 return Ok(false);

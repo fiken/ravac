@@ -1028,6 +1028,56 @@ fn compile_sources(
         }
         return Ok(ExitCode::SUCCESS);
     }
+    let mut parse_werror = false;
+    let mut after_parse_werror = vec![];
+    if release < 14 {
+        let before_parse = lint.warning_count;
+        for (file, checks) in source_checks.iter_mut().enumerate() {
+            checks.yield_syntax.sort_by_key(|w| w.0);
+            checks.yield_syntax.dedup_by_key(|w| w.0);
+            for &(offset, warning) in &checks.yield_syntax {
+                lint.enter_warning(
+                    located(file, offset, warning.message(draw_diagnostics).into()).2,
+                );
+            }
+            if !checks
+                .enter_issues
+                .iter()
+                .any(|issue| issue.yield_warning())
+            {
+                continue;
+            }
+            for issue in
+                syntax::missing::in_order(&checks.enter_issues, syntax::missing::Phase::Declaration)
+            {
+                if issue.yield_warning() {
+                    enter_warnings.push(
+                        located(
+                            file,
+                            issue.offset,
+                            lint::YieldWarning::Reference
+                                .message(draw_diagnostics)
+                                .into(),
+                        )
+                        .2,
+                    );
+                }
+            }
+            checks.enter_issues.retain(|issue| {
+                if issue.yield_warning() && issue.phase == syntax::missing::Phase::Body {
+                    warnings[file].events.push(lint::Warning {
+                        offset: issue.offset,
+                        kind: lint::WarningKind::YieldReference,
+                    });
+                }
+                !issue.yield_warning()
+            });
+        }
+        parse_werror = lint.werror
+            && lint.warning_count > before_parse
+            && diagnostics.is_empty()
+            && errors.is_empty();
+    }
     if has_lexical_errors {
         if binary.discovering() {
             return Ok(ExitCode::SUCCESS);
@@ -1040,8 +1090,14 @@ fn compile_sources(
             diagnostics.remove(index);
         }
     } else {
-        for warning in enter_warnings {
-            lint.enter_warning(warning);
+        if !parse_werror || binary.stop.allows(Phase::Attr, true) {
+            let parse_count = lint.preview.warnings.len();
+            for warning in enter_warnings {
+                lint.enter_warning(warning);
+            }
+            if parse_werror {
+                after_parse_werror = lint.preview.warnings.split_off(parse_count);
+            }
         }
         semantic_errors = checked.len();
     }
@@ -1096,7 +1152,9 @@ fn compile_sources(
             0,
             lint.unpositioned(lint::warnings_error(draw_diagnostics), draw_diagnostics),
         ));
-        return Ok(print_diagnostics(&diagnostics, &[], &[], lint));
+        if !parse_werror || !binary.stop.allows(Phase::Attr, true) {
+            return Ok(print_diagnostics(&diagnostics, &[], &[], lint));
+        }
     }
     if let Some((preview, warning_count)) = initial_lint
         && !rejected.is_empty()
@@ -1678,13 +1736,20 @@ fn compile_sources(
             lint.unpositioned(lint::warnings_error(draw_diagnostics), draw_diagnostics),
         ));
     }
-    let report = lint.report(
+    let mut report = lint.report(
         &mut warnings,
         inputs,
         texts,
         &classes,
         draw_diagnostics,
         schedule.is_some(),
+    );
+    // Ved fortsatt attribuering etter -Werror kommer Enter-varslene før de posisjonerte kroppsvarslene.
+    report.warnings.splice(
+        ..0,
+        after_parse_werror
+            .into_iter()
+            .map(|message| (0, 0, message)),
     );
     let count = report.warnings.len();
     if schedule.is_none()

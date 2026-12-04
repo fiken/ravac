@@ -32,6 +32,30 @@ pub(crate) struct Lint {
     pub error_count: usize,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum YieldWarning {
+    TypeName,
+    Invocation,
+    Reference,
+}
+
+impl YieldWarning {
+    pub(crate) fn message(self, raw: bool) -> &'static str {
+        match (self, raw) {
+            (Self::TypeName, true) => "compiler.warn.restricted.type.not.allowed: yield, 14",
+            (Self::TypeName, false) => {
+                "warning: as of release 14, 'yield' is a restricted type name and cannot be used for type declarations or as the element type of an array"
+            }
+            (Self::Invocation, true) => "compiler.warn.invalid.yield",
+            (Self::Invocation, false) => {
+                "warning: 'yield' may become a restricted identifier in a future release\n  (to invoke a method called yield, qualify the yield with a receiver or type name)"
+            }
+            (Self::Reference, true) => "compiler.warn.illegal.ref.to.restricted.type: yield",
+            (Self::Reference, false) => "warning: illegal reference to restricted type 'yield'",
+        }
+    }
+}
+
 pub(crate) struct Warning {
     pub offset: usize,
     pub kind: WarningKind,
@@ -90,6 +114,7 @@ pub(crate) enum WarningKind {
         description: String,
     },
     RestrictedType(String),
+    YieldReference,
     ExtraneousSemicolon,
     Strictfp,
     MissingDeprecatedAnnotation(usize),
@@ -550,11 +575,11 @@ impl WarningKind {
                     )
                 });
             }
+            Self::YieldReference => return Some(YieldWarning::Reference.message(raw).into()),
             Self::RestrictedType(name) => {
                 return Some(if raw {
                     match name.as_str() {
                         "var" => "compiler.warn.restricted.type.not.allowed: var, 10".into(),
-                        "yield" => "compiler.warn.restricted.type.not.allowed: yield, 14".into(),
                         "record" => {
                             "compiler.warn.restricted.type.not.allowed.preview: record, 14".into()
                         }
@@ -889,7 +914,9 @@ impl Lint {
                     WarningKind::InitializerReference(..) => Category::InitializerReference,
                     WarningKind::InexactVarargs(_) => Category::InexactVarargs,
                     WarningKind::UnreachableCatch(_) => Category::UnreachableCatch,
-                    WarningKind::RestrictedType(_) => Category::RestrictedType,
+                    WarningKind::YieldReference | WarningKind::RestrictedType(_) => {
+                        Category::RestrictedType
+                    }
                     WarningKind::ExtraneousSemicolon => Category::Parser,
                     WarningKind::Strictfp => Category::Strictfp,
                     WarningKind::MissingDeprecatedAnnotation(_) => Category::DepAnn,

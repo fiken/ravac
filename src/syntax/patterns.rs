@@ -210,7 +210,7 @@ impl Parser<'_> {
             self.pos += 1;
             (!nested).then_some(Type::Null)
         } else {
-            self.var_type_allowed = nested && self.peek() == "var";
+            self.allow_restricted_type = nested && self.peek() == "var";
             Some(self.locate_type_arguments(None, |p| {
                 p.positioned_type(&mut annotations, TypeTarget::Declared, false)
             })?)

@@ -44,7 +44,7 @@ fn statement_exprs(stmt: &mut Statement, f: &mut dyn FnMut(&mut Expr)) {
                 each(b);
             }
         }
-        Stmt::Yield(v) => each(&mut v.expr),
+        Stmt::Yield { value: v, .. } => each(&mut v.expr),
         Stmt::Synchronized(e, _)
         | Stmt::Resource(_, e, ..)
         | Stmt::ForEach(_, e, _)

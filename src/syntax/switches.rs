@@ -4,6 +4,7 @@ impl Parser<'_> {
     pub(super) fn switch(&mut self, expression: bool) -> Result<Switch> {
         let offset = self.words[self.pos - 1].0;
         if expression {
+            self.allow_yield_statement = true;
             self.require_feature("switch.expressions", self.pos - 1, 14);
         }
         self.need("(")?;
@@ -81,7 +82,10 @@ impl Parser<'_> {
                     body.push(self.statement()?);
                 } else if expression {
                     let offset = self.words[self.pos].0;
-                    let stmt = Stmt::Yield(self.located_expr()?);
+                    let stmt = Stmt::Yield {
+                        value: self.located_expr()?,
+                        parenthesized: false,
+                    };
                     self.end_statement();
                     body.push(stmt.at(offset));
                 } else {

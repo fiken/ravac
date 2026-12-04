@@ -56,7 +56,11 @@ enum Problem {
     /// pakke også er en klasse.
     PackageClash(String),
     /// En klasse som heter et begrenset typenavn (`var`, `yield`); javac gir den feiltypen.
-    RestrictedReference(String),
+    RestrictedReference {
+        name: String,
+        missing_type: bool,
+    },
+    YieldWarning,
 }
 
 pub(super) enum Receiver {
@@ -228,6 +232,9 @@ impl EnterIssue {
         }
     }
 
+    pub fn yield_warning(&self) -> bool {
+        matches!(self.problem, Problem::YieldWarning)
+    }
     pub fn blocks_attribution(&self) -> bool {
         self.unresolved() && !self.recoverable
     }
@@ -242,7 +249,10 @@ impl EnterIssue {
         matches!(
             self.problem,
             Problem::Missing { .. }
-                | Problem::RestrictedReference(_)
+                | Problem::RestrictedReference {
+                    missing_type: true,
+                    ..
+                }
                 | Problem::Inaccessible {
                     unresolved: true,
                     ..
@@ -275,12 +285,15 @@ impl EnterIssue {
         let (absent, location) = match &self.problem {
             Problem::Missing { name, location, .. } => (name, location),
             Problem::Receiver(receiver) => return Ok(receiver.message(classes, raw)),
-            Problem::RestrictedReference(name) if raw => {
+            Problem::YieldWarning => {
+                return Ok(crate::lint::YieldWarning::Reference.message(raw).into());
+            }
+            Problem::RestrictedReference { name, .. } if raw => {
                 return Ok(format!(
                     "compiler.err.illegal.ref.to.restricted.type: {name}"
                 ));
             }
-            Problem::RestrictedReference(name) => {
+            Problem::RestrictedReference { name, .. } => {
                 return Ok(format!("illegal reference to restricted type '{name}'"));
             }
             Problem::Inaccessible { class, .. } => {
@@ -405,7 +418,10 @@ impl Parser<'_> {
                 None => Some(format!("{package}/{segment}")),
             };
             let flags = match &binary {
-                Some(binary) => (self.lookup.flags)(binary)?,
+                Some(binary) => (self.lookup.flags)(binary)?.or_else(|| {
+                    (i == 0 && self.imports.local_types.iter().any(|t| t.binary == *binary))
+                        .then_some(0)
+                }),
                 None => None,
             };
             let (Some(binary), Some(flags)) = (binary, flags) else {
@@ -425,6 +441,9 @@ impl Parser<'_> {
             if i > 0 && flags & PUBLIC == 0 {
                 candidates.push((self.words[site].0, binary.clone()));
             }
+            if segment == "yield" && self.release < 14 {
+                self.record_enter_issue(self.words[site].0, Problem::YieldWarning);
+            }
             if restricted.is_none() && super::restricted_reference(segment, self.release) {
                 restricted = Some((self.words[site].0, segment.to_owned()));
             }
@@ -432,7 +451,13 @@ impl Parser<'_> {
         }
         self.record_access(self.words[start].0, candidates);
         if let Some((offset, name)) = restricted {
-            self.record_enter_issue(offset, Problem::RestrictedReference(name));
+            self.record_enter_issue(
+                offset,
+                Problem::RestrictedReference {
+                    name,
+                    missing_type: true,
+                },
+            );
         }
         Ok(())
     }
@@ -531,6 +556,24 @@ impl Parser<'_> {
                 context,
             },
         );
+    }
+
+    pub(super) fn imported_yield(&mut self, offset: usize) {
+        if self.release < 14 {
+            self.warn_yield_reference(offset);
+        } else {
+            self.record_enter_issue(
+                offset,
+                Problem::RestrictedReference {
+                    name: "yield".into(),
+                    missing_type: false,
+                },
+            );
+        }
+    }
+
+    pub(super) fn warn_yield_reference(&mut self, offset: usize) {
+        self.record_enter_issue(offset, Problem::YieldWarning);
     }
 
     pub(super) fn package_issue(&mut self, offset: usize, package: String) {
