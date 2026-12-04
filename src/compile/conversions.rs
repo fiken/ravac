@@ -227,6 +227,25 @@ impl Context<'_, '_> {
         self.convert_at(from, to, None)
     }
 
+    /// Pakker typeavvik i lambda-returverdier inn slik javac gjør
+    /// (`compiler.misc.incompatible.ret.type.in.lambda`).
+    pub(super) fn wrap_lambda_returns(&mut self, first: usize) {
+        if !self.method.name.starts_with("lambda$") {
+            return;
+        }
+        if let Some(errors) = self.diagnostics.as_deref_mut() {
+            for error in errors.iter_mut().skip(first) {
+                if let BodyError::TypeMismatch(from, to) = &error.kind {
+                    error.kind = BodyError::LambdaReturn(from.clone(), to.clone());
+                }
+            }
+        }
+    }
+
+    pub(super) fn diagnostic_count(&self) -> usize {
+        self.diagnostics.as_ref().map_or(0, |d| d.len())
+    }
+
     pub(super) fn report_mismatch(
         &mut self,
         from: &Type,

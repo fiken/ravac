@@ -2265,8 +2265,17 @@ impl<'a> Parser<'a> {
             }
             flags |= FINAL;
         } else if is_enum {
-            if flags & !(PUBLIC | PRIVATE | PROTECTED | STATIC) != 0 {
+            let invalid = flags & !(PUBLIC | PRIVATE | PROTECTED | STATIC);
+            if invalid & !(ABSTRACT | FINAL) != 0 {
                 return Err("invalid enum modifiers".into());
+            }
+            if invalid != 0 {
+                let modifier = if invalid & ABSTRACT != 0 { "abstract" } else { "final" };
+                self.declaration_errors.push((
+                    self.words[self.pos - 1].0,
+                    DeclarationError::IllegalModifier(modifier.into()),
+                ));
+                flags &= !invalid;
             }
             flags |= ENUM | FINAL;
         } else if is_interface {
@@ -3230,6 +3239,17 @@ impl<'a> Parser<'a> {
             });
         }
         if is_enum {
+            for m in class.methods.iter_mut().filter(|m| m.name == "<init>") {
+                let visible = m.flags & (PUBLIC | PROTECTED);
+                if visible != 0
+                    && let Some(span) = &m.source_span
+                {
+                    let modifier = if visible & PUBLIC != 0 { "public" } else { "protected" };
+                    self.declaration_errors
+                        .push((span.name, DeclarationError::IllegalModifier(modifier.into())));
+                    m.flags &= !visible;
+                }
+            }
             enums::lower(&mut class, constants, &mut static_init)?;
         }
         if std::mem::replace(&mut self.has_assertion, enclosing_assertion) {

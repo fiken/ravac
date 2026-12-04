@@ -61,6 +61,51 @@ impl<'a> Context<'a, '_> {
         }
     }
 
+    /// Rå javac-diagnostikk når `target` ikke er et funksjonelt grensesnitt.
+    pub(super) fn functional_target_error(&self, target: &Type) -> Result<Option<String>> {
+        let printed = |ty: &Type| crate::diagnostics::TypePrinter::new(self.classes).print(ty);
+        let not_functional = |ty: &Type| {
+            Ok(Some(format!(
+                "compiler.err.prob.found.req: (compiler.misc.not.a.functional.intf: {})",
+                printed(ty)
+            )))
+        };
+        let Some(name) = target.class_name().filter(|_| !matches!(target, Type::Array(_))) else {
+            return if target.intersection_bounds().is_some() {
+                Ok(None)
+            } else {
+                not_functional(target)
+            };
+        };
+        let interface = self.classes.get(&name)?;
+        if interface.flags & INTERFACE == 0 {
+            return not_functional(target);
+        }
+        let reason = match self.abstract_methods(interface)? {
+            AbstractMethods::One(..) => return Ok(None),
+            AbstractMethods::None => "no.abstracts",
+            AbstractMethods::Multiple => "incompatible.abstracts",
+        };
+        let symbol = printed(&Type::Object(name.into_owned()));
+        Ok(Some(format!(
+            "compiler.err.prob.found.req: (compiler.misc.not.a.functional.intf.1: {symbol}, (compiler.misc.{reason}: kindname.interface, {symbol}))"
+        )))
+    }
+
+    /// Rapporterer et ugyldig funksjonelt mål som posisjonert diagnostikk og
+    /// legger `null` på stakken. Gir `false` når feilen må gå som vanlig `Err`.
+    pub(super) fn report_functional_target(&mut self, target: &Type, offset: usize) -> Result<bool> {
+        if self.diagnostics.is_none() || self.probing_types {
+            return Ok(false);
+        }
+        let Some(message) = self.functional_target_error(target)? else {
+            return Ok(false);
+        };
+        self.case_error(offset, BodyError::Invocation(message))?;
+        self.code.op(0x01, 1);
+        Ok(true)
+    }
+
     pub(super) fn abstract_methods(&self, interface: &'a Class) -> Result<AbstractMethods<'a>> {
         let parents = hierarchy::interfaces(interface, &[], self.classes)?;
         let mut seen = HashSet::new();
@@ -157,11 +202,25 @@ impl<'a> Context<'a, '_> {
     pub(super) fn lambda(&mut self, lambda: &Lambda, target: &Type) -> Result<()> {
         let ground = generics::explicit_lambda_target(self, target, &lambda.explicit_types);
         let target = ground.as_ref().unwrap_or(target);
+        if self.report_functional_target(target, lambda.offset)? {
+            return Ok(());
+        }
         let (sam, params, result) = self.functional_signature(target)?;
         if lambda.params.len() != params.len() {
             return Err("lambda parameter count mismatch".into());
         }
         if !lambda.explicit_types.is_empty() && lambda.explicit_types != params {
+            if self.diagnostics.is_some() && !self.probing_types {
+                self.case_error(
+                    lambda.offset,
+                    BodyError::Invocation(
+                        "compiler.err.prob.found.req: (compiler.misc.incompatible.arg.types.in.lambda)"
+                            .into(),
+                    ),
+                )?;
+                self.code.op(0x01, 1);
+                return Ok(());
+            }
             return Err(
                 "declared lambda parameter types differ from the functional interface".into(),
             );
@@ -301,7 +360,9 @@ impl<'a> Context<'a, '_> {
                         }
                     }
                 } else {
+                    let first = inner.diagnostic_count();
                     inner.checked_assignment(expr, &result)?;
+                    inner.wrap_lambda_returns(first);
                 }
                 inner.emit_return()?;
             }
@@ -1156,6 +1217,9 @@ impl<'a> Context<'a, '_> {
         offset: usize,
         argument: bool,
     ) -> Result<()> {
+        if !argument && self.report_functional_target(target, offset)? {
+            return Ok(());
+        }
         let (sam, params, result) = self.functional_signature(target)?;
         let (owner_type, qualified, super_target) =
             self.reference_receiver(base, (name == "<init>").then_some(&result))?;

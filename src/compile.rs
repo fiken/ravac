@@ -1813,6 +1813,21 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.code.op(0x57, -1);
             }
         } else if qualified {
+            if let Some(offset) = offset
+                && self.diagnostics.is_some()
+                && !self.probing_types
+            {
+                self.case_error(
+                    offset,
+                    BodyError::Invocation(format!(
+                        "compiler.err.non-static.cant.be.ref: kindname.variable, {name}"
+                    )),
+                )?;
+                if loaded {
+                    self.code.op(0x57, -1);
+                }
+                return Ok(Member::Missing);
+            }
             return Err(format!("field '{name}' needs an instance"));
         } else if !loaded {
             self.load_this()?;
@@ -2864,6 +2879,17 @@ impl<'a, 'p> Context<'a, 'p> {
     ) -> Result<Type> {
         let owner = self.named_class(name)?;
         if owner.flags & 0x0600 != 0 || (owner.flags & ENUM != 0 && !enum_constant) {
+            if owner.flags & 0x0600 != 0 && self.diagnostics.is_some() && !self.probing_types {
+                let name = self.classes.qualified_name(&owner.name);
+                self.case_error(
+                    args.offset,
+                    BodyError::Invocation(format!(
+                        "compiler.err.abstract.cant.be.instantiated: {name}"
+                    )),
+                )?;
+                self.code.op(0x01, 1);
+                return Ok(Type::Object(owner.name.clone()));
+            }
             return Err(format!("cannot instantiate {}", owner.name));
         }
         let inferred = target
@@ -4437,7 +4463,11 @@ impl<'a, 'p> Context<'a, 'p> {
             }
             Stmt::Labeled(name, loop_label, body) => {
                 if self.labels.iter().any(|label| &label.name == name) {
-                    return Err(format!("duplicate statement label {name}"));
+                    self.invalid_exit(
+                        stmt.offset,
+                        &format!("label.already.in.use: {name}"),
+                        &format!("duplicate statement label {name}"),
+                    )?;
                 }
                 self.labels.push(Label {
                     name: name.clone(),
@@ -4457,12 +4487,16 @@ impl<'a, 'p> Context<'a, 'p> {
                     );
                 }
                 let target = match label {
-                    Some(name) => BranchTarget::Label(
-                        self.labels
-                            .iter()
-                            .rposition(|l| &l.name == name)
-                            .ok_or_else(|| format!("unknown break label {name}"))?,
-                    ),
+                    Some(name) => match self.labels.iter().rposition(|l| &l.name == name) {
+                        Some(index) => BranchTarget::Label(index),
+                        None => {
+                            return self.invalid_exit(
+                                stmt.offset,
+                                &format!("undef.label: {name}"),
+                                &format!("unknown break label {name}"),
+                            );
+                        }
+                    },
                     None => BranchTarget::Break(
                         self.breaks
                             .len()
@@ -4616,7 +4650,9 @@ impl<'a, 'p> Context<'a, 'p> {
                         self.convert(&actual, ty)?;
                     }
                     (_, Some(expr)) => {
+                        let first = self.diagnostic_count();
                         self.located_assignment(expr, ty)?;
+                        self.wrap_lambda_returns(first);
                     }
                 }
                 self.emit_return()?;

@@ -463,6 +463,7 @@ pub enum BodyError {
     Invocation(String),
     Assignment(AssignmentError, String),
     TypeMismatch(Type, Type),
+    LambdaReturn(Type, Type),
     Incomparable(Type, Type),
     EnumStaticReference,
     InitializerReference(InitializerReference),
@@ -512,7 +513,7 @@ impl BodyDiagnostic {
                     printer.print(right)
                 );
             }
-            BodyError::TypeMismatch(from, to) => (from, to),
+            BodyError::TypeMismatch(from, to) | BodyError::LambdaReturn(from, to) => (from, to),
         };
         let key = if from.numeric() && to.numeric() {
             "possible.loss.of.precision"
@@ -523,11 +524,16 @@ impl BodyDiagnostic {
             classes,
             captures: Vec::new(),
         };
-        format!(
-            "compiler.err.prob.found.req: (compiler.misc.{key}: {}, {})",
+        let mismatch = format!(
+            "(compiler.misc.{key}: {}, {})",
             printer.print(from),
             printer.print(to)
-        )
+        );
+        if matches!(self.kind, BodyError::LambdaReturn(..)) {
+            format!("compiler.err.prob.found.req: (compiler.misc.incompatible.ret.type.in.lambda: {mismatch})")
+        } else {
+            format!("compiler.err.prob.found.req: {mismatch}")
+        }
     }
 }
 
