@@ -1662,7 +1662,7 @@ pub struct SourceChecks {
     pub unnamed_variables: Vec<usize>,
     pub imports: Vec<(usize, imports::Check)>,
     pub inner_statics: Vec<InnerStaticSite>,
-    pub missing_types: Vec<missing::MissingType>,
+    pub enter_issues: Vec<missing::EnterIssue>,
     pub name_parens: std::collections::BTreeMap<usize, unicode::NameParens>,
     pub duplicate_methods: Vec<(String, usize, usize)>,
     pub intersections: Vec<(usize, Vec<Type>, String)>,
@@ -1720,11 +1720,16 @@ struct Parser<'a> {
     static_boundary: usize,
     /// Antall omsluttende klasser med instans for hver klasse i `generic_owners`.
     pub(super) inner_depths: Vec<usize>,
+    /// Klassene i preorden, slik javac fullfører medlemmene deres.
+    class_order: Vec<usize>,
+    classes_entered: usize,
     has_assertion: bool,
     generated: Vec<Class>,
     enclosing_method: Option<(String, String)>,
     /// Antall omsluttende blokker; lokale variabler kan da være synlige.
     block_depth: usize,
+    /// Feltinitialiserere vi står i; javac attribuerer dem med kroppene.
+    initializer_depth: usize,
     type_variables: HashMap<String, TypeVariable>,
     lambda_names: Vec<(HashSet<String>, Vec<String>)>,
     local_initializers: Vec<(String, bool)>,
@@ -1897,10 +1902,13 @@ impl<'a> Source<'a> {
             generic_owners: vec![],
             static_boundary: 0,
             inner_depths: vec![],
+            class_order: vec![],
+            classes_entered: 0,
             has_assertion: false,
             generated: vec![],
             enclosing_method: None,
             block_depth: 0,
+            initializer_depth: 0,
             type_variables: HashMap::new(),
             lambda_names: vec![],
             local_initializers: vec![],
@@ -2612,6 +2620,8 @@ impl<'a> Parser<'a> {
         mut flags: u16,
         mut annotations: Vec<Annotation>,
     ) -> Result<Class> {
+        // Klassen er med i javacs rekkefølge fra og med headeren; `members` avslutter den.
+        self.enter_class_order();
         let mut sites = HierarchySites {
             strict_context: self.strict_context || (self.release < 17 && flags & STRICTFP != 0),
             declaration: self.words[self.pos].0,
@@ -2696,16 +2706,39 @@ impl<'a> Parser<'a> {
                 .push((offset, DeclarationError::EnumGeneric));
         }
         let header_start = self.header_errors.len();
-        let missing_start = self.checks.missing_types.len();
+        let missing_start = self.checks.enter_issues.len();
+        // javac slår opp klassens egne annotasjoner etter supertypene og før grensene.
+        let modifiers = annotations.iter().filter_map(|a| a.offset).min();
+        let mut annotation_start = missing_start;
+        while let Some(first) = modifiers
+            && annotation_start > 0
+            && (first..sites.declaration)
+                .contains(&self.checks.enter_issues[annotation_start - 1].offset)
+        {
+            annotation_start -= 1;
+            let class = self.class_order.last().copied().unwrap_or(0);
+            self.checks.enter_issues[annotation_start].enter_header(class);
+        }
+        if let Some(first) = modifiers {
+            let class = self.class_order.last().copied().unwrap_or(0);
+            for site in self.checks.annotations.iter_mut().rev() {
+                if site.offset < first {
+                    break;
+                }
+                if site.offset < sites.declaration {
+                    site.class = class;
+                }
+            }
+        }
         let class_formals = self.type_parameters(false, &mut annotations)?;
         let bound_errors = self.header_errors.len() - header_start;
         sites.parameterized =
             !class_formals.is_empty() || (flags & STATIC == 0 && self.parameterized_context);
         let components = if is_record {
             self.imports.lexical_owners.push(name.clone());
-            let component_start = self.checks.missing_types.len();
+            let component_start = self.checks.enter_issues.len();
             let components = self.record_components()?;
-            for issue in &mut self.checks.missing_types[component_start..] {
+            for issue in &mut self.checks.enter_issues[component_start..] {
                 issue.record_owner(&name);
             }
             self.imports.lexical_owners.pop();
@@ -2713,7 +2746,7 @@ impl<'a> Parser<'a> {
         } else {
             None
         };
-        let missing_bounds = self.checks.missing_types.len() - missing_start;
+        let missing_bounds = self.checks.enter_issues.len() - missing_start;
         let parent_type = if is_record {
             Type::Object("java/lang/Record".into())
         } else if is_enum {
@@ -2773,7 +2806,8 @@ impl<'a> Parser<'a> {
             }
         }
         self.header_errors[header_start..].rotate_left(bound_errors);
-        self.checks.missing_types[missing_start..].rotate_left(missing_bounds);
+        self.checks.enter_issues[annotation_start..]
+            .rotate_left(missing_start - annotation_start + missing_bounds);
         self.imports.lexical_owners.push(name.clone());
         Ok(Class {
             source: None,
@@ -2859,6 +2893,14 @@ impl<'a> Parser<'a> {
             Type::Parameterized(..) | Type::Member(..) => ty.into(),
             _ => Default::default(),
         };
+        // javac validerer supertypens annotasjoner når den anonyme klassen entres.
+        let body = self.words[self.pos].0;
+        let header: HashSet<_> = annotations.iter().filter_map(|a| a.offset).collect();
+        for site in &mut self.checks.annotations {
+            if site.type_position && site.validated.is_none() && header.contains(&site.offset) {
+                site.validated = Some(body);
+            }
+        }
         let enclosing_method = self.enclosing_method.take();
         let variables = self.type_variables.clone();
         let imports = self.imports.clone();
@@ -2917,6 +2959,7 @@ impl<'a> Parser<'a> {
             fields: vec![],
             methods: vec![],
         };
+        self.enter_class_order();
         let class = self.members(class, "<anonymous>")?;
         self.imports = imports;
         self.type_variables = variables;
@@ -2925,7 +2968,35 @@ impl<'a> Parser<'a> {
         Ok(nested)
     }
 
+    /// Typeannotasjoner javac validerer under Attr: i signaturene til en lokal eller anonym klasse
+    /// når klassen entres, i kropper når klassen er ferdig attribuert.
+    fn validate_type_annotations(
+        &mut self,
+        first: usize,
+        class_depth: usize,
+        start: usize,
+        end: usize,
+    ) {
+        for site in &mut self.checks.annotations[first..] {
+            if site.depth > 0 && site.type_position && site.validated.is_none() {
+                site.validated = Some(if site.depth > class_depth { end } else { start });
+            }
+        }
+    }
+
+    /// Kropper og feltinitialiserere vi står i; javac attribuerer det som står der i Attr.
+    pub(super) fn attribution_depth(&self) -> usize {
+        self.block_depth + self.initializer_depth
+    }
+
+    fn enter_class_order(&mut self) {
+        self.class_order.push(self.classes_entered);
+        self.classes_entered += 1;
+    }
+
     fn members(&mut self, mut class: Class, simple: &str) -> Result<Class> {
+        let first_use = self.checks.annotations.len();
+        let class_depth = self.attribution_depth();
         let legacy_inner =
             self.release < 16 && class.enclosing.is_some() && class.flags & STATIC == 0;
         let class_start = class
@@ -3052,7 +3123,7 @@ impl<'a> Parser<'a> {
                 && override_site.is_none()
                 && matches!(sealing, Sealing::Open)
             {
-                let missing_start = self.checks.missing_types.len();
+                let missing_start = self.checks.enter_issues.len();
                 if flags == STATIC {
                     if legacy_inner {
                         self.checks.inner_statics.push((
@@ -3071,7 +3142,7 @@ impl<'a> Parser<'a> {
                         body: self.block()?,
                     });
                 }
-                for issue in &mut self.checks.missing_types[missing_start..] {
+                for issue in &mut self.checks.enter_issues[missing_start..] {
                     issue.phase = missing::Phase::Body;
                 }
                 continue;
@@ -3155,7 +3226,7 @@ impl<'a> Parser<'a> {
                 compact || (self.peek() == simple && self.words[self.pos + 1].1 == "(");
             let mut return_offset = self.words[self.pos].0;
             let return_annotations_start = annotations.len();
-            let return_missing_start = self.checks.missing_types.len();
+            let return_missing_start = self.checks.enter_issues.len();
             let (ty, name) = if constructor {
                 self.pos += 1;
                 if is_interface || flags & (STATIC | FINAL | ABSTRACT | 0x20) != 0 {
@@ -3273,9 +3344,12 @@ impl<'a> Parser<'a> {
                     let mut initializer = None;
                     if self.take("=") {
                         let first = self.peek();
-                        let missing_start = self.checks.missing_types.len();
-                        let expr = self.located_initializer(&field_type)?;
-                        for issue in &mut self.checks.missing_types[missing_start..] {
+                        let missing_start = self.checks.enter_issues.len();
+                        self.initializer_depth += 1;
+                        let expr = self.located_initializer(&field_type);
+                        self.initializer_depth -= 1;
+                        let expr = expr?;
+                        for issue in &mut self.checks.enter_issues[missing_start..] {
                             issue.phase = missing::Phase::Body;
                         }
                         if self.warnings.serial
@@ -3352,7 +3426,7 @@ impl<'a> Parser<'a> {
             if flags & (TRANSIENT | VOLATILE) != 0 {
                 return Err("field modifier on method".into());
             }
-            let return_missing = self.checks.missing_types.len() - return_missing_start;
+            let return_missing = self.checks.enter_issues.len() - return_missing_start;
             let mut vararg_site = None;
             let mut params = if compact {
                 let components = class.components.as_ref().unwrap();
@@ -3390,6 +3464,7 @@ impl<'a> Parser<'a> {
                     self.extend_annotations(&mut modifiers)?;
                     let mut positioned = vec![];
                     let type_start = self.pos;
+                    let issues_before = self.checks.enter_issues.len();
                     let parameter =
                         if self.peek() == "void" && identifier(self.words[self.pos + 1].1) {
                             self.declaration_errors
@@ -3438,7 +3513,17 @@ impl<'a> Parser<'a> {
                             self.declaration_errors
                                 .push((param_site, DeclarationError::StaticReceiver));
                         }
-                        self.check_receiver(&class, constructor, qualified, &parameter, &formals)?;
+                        let resolved = !self.checks.enter_issues[issues_before..]
+                            .iter()
+                            .any(|i| i.erroneous_type());
+                        self.check_receiver(
+                            &class,
+                            constructor,
+                            &parameter,
+                            &formals,
+                            type_start,
+                            resolved,
+                        )?;
                         if !modifiers.is_empty() {
                             let first = self.words[type_start].1;
                             let binary = self.qualified(first)?;
@@ -3530,7 +3615,7 @@ impl<'a> Parser<'a> {
                     }
                 }
             }
-            self.checks.missing_types[return_missing_start..].rotate_left(return_missing);
+            self.checks.enter_issues[return_missing_start..].rotate_left(return_missing);
             if let Some(site) = annotation_param_site {
                 self.declaration_errors
                     .push((site, DeclarationError::AnnotationParameters));
@@ -3860,10 +3945,13 @@ impl<'a> Parser<'a> {
         if let Some(sites) = &mut class.hierarchy_sites {
             sites.end = self.words[self.pos - 1].0;
         }
+        let end = self.words[self.pos - 1].0;
+        self.validate_type_annotations(first_use, class_depth, class_start, end);
         self.warnings
             .scope(&class.annotations, class_start..self.words[self.pos].0);
         self.generic_owners.pop();
         self.inner_depths.pop();
+        self.class_order.pop();
         self.static_boundary = enclosing_boundary;
         Ok(class)
     }

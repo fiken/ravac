@@ -177,7 +177,9 @@ pub(super) fn check_groups(
             if !group.iter().any(|s| s.repeated && s.name == first.name) {
                 continue;
             }
-            let repeated = classes.get(&first.name)?;
+            let Some(repeated) = classes.find(&first.name)? else {
+                continue;
+            };
             let Some(def) = &repeated.definition else {
                 continue;
             };
@@ -210,7 +212,9 @@ pub(super) fn check_groups(
                 }
                 continue;
             };
-            let container = classes.get(container_name)?;
+            let Some(container) = classes.find(container_name)? else {
+                continue;
+            };
             if let Some(error) = value_error(classes, repeated, container, raw) {
                 for s in occurrences() {
                     report(s.offset, error.clone())

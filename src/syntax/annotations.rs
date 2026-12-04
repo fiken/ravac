@@ -44,11 +44,16 @@ impl Parser<'_> {
             name.push_str(&self.name()?);
         }
         let type_variable = self.pos == start + 1 && self.type_variables.contains_key(&name);
+        let issues = self.checks.enter_issues.len();
         let name = if type_variable {
             name
         } else {
             self.named_type(start, &name, None)?
         };
+        // javac slår opp typeannotasjoner i signaturer med typen, deklarasjonsannotasjoner i `Annotate`.
+        for issue in &mut self.checks.enter_issues[issues..] {
+            issue.mark_annotation(target.is_none());
+        }
         let mut values = vec![];
         let mut arguments = vec![];
         if self.take("(") && !self.take(")") {
@@ -103,6 +108,9 @@ impl Parser<'_> {
             scope: self.lexical_class(),
             in_body: self.block_depth > 0,
             type_variable,
+            depth: self.attribution_depth(),
+            class: self.class_order.last().copied().unwrap_or(0),
+            validated: None,
             repeated: preceding.iter().any(|a| a.name == name),
             name: name.clone(),
             arguments,
@@ -340,6 +348,7 @@ impl Parser<'_> {
             let (value, site) = self.annotation_value_at(&mut 0, false)?;
             self.checks.annotation_defaults.push(DefaultSite {
                 scope: self.lexical_class(),
+                class: self.class_order.last().copied().unwrap_or(0),
                 ty: ty.clone(),
                 value: site,
             });

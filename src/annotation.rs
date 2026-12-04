@@ -33,6 +33,12 @@ pub struct UseSite {
     pub in_body: bool,
     /// Navnet viser til en typevariabel, ikke en annotasjonstype.
     pub type_variable: bool,
+    /// Kropper og initialiserere annotasjonen står i; 0 for det javacs Enter validerer.
+    pub depth: usize,
+    /// Klassen som køer annotasjonen i javacs `Annotate`, i fullføringsrekkefølge.
+    pub class: usize,
+    /// For typeannotasjoner i kropper: der javac er ferdig med å attribuere klassen deres.
+    pub validated: Option<usize>,
     pub name: String,
     pub repeated: bool,
     pub arguments: Vec<ArgumentSite>,
@@ -45,6 +51,15 @@ pub struct ArgumentSite {
 }
 
 impl UseSite {
+    /// Enter validerer signaturer klasse for klasse før Attr validerer kroppene.
+    fn validation_order(&self) -> (bool, usize, usize) {
+        match self.validated {
+            Some(at) if self.depth > 0 => (true, 0, at),
+            _ if self.depth > 0 => (true, 0, self.offset),
+            _ => (false, self.class, self.offset),
+        }
+    }
+
     fn key<'a>(&self, arg: &'a ArgumentSite) -> Option<&'a str> {
         arg.name
             .as_deref()
@@ -54,51 +69,109 @@ impl UseSite {
 
 /// Attribuerer annotasjoner og standardverdier i alle filer, slik javac gjør før `Attr`.
 /// Returnerer posisjonene som fikk en feil per fil.
+/// Attribuerer deklarasjonsannotasjonene i alle filer (javacs `Annotate`), eller med `body`
+/// annotasjonene i kropper (javacs Attr). `reported` holder posisjonene som har fått en feil.
+#[allow(clippy::too_many_arguments)]
 pub fn attribute(
     checks: &[crate::syntax::SourceChecks],
     units: &[crate::syntax::Class],
     origins: &[usize],
     classes: &crate::classpath::Classes<'_>,
     raw: bool,
+    body: bool,
+    reported: &mut [HashSet<usize>],
     mut report: impl FnMut(usize, usize, String),
-) -> crate::syntax::Result<Vec<HashSet<usize>>> {
+) -> crate::syntax::Result<()> {
     let mut hosts = vec![None; checks.len()];
     for (unit, &origin) in units.iter().zip(origins).rev() {
         hosts[origin] = Some(unit);
     }
-    let mut reported = vec![HashSet::new(); checks.len()];
-    // Som javac: deklarasjonsannotasjoner i alle filer før annotasjoner i kropper.
-    for body in [false, true] {
-        for (file, checks) in checks.iter().enumerate() {
-            let seen = &mut reported[file];
-            let mut emit = |offset, message| {
-                if seen.insert(offset) {
-                    report(file, offset, message);
-                }
-            };
-            let uses = &checks.annotations;
-            let mut attribution =
-                values::Attribution::new(uses, classes, hosts[file], raw, &mut emit);
-            let mut defaults = checks.annotation_defaults.iter().peekable();
-            for (index, site) in uses.iter().enumerate() {
-                if site.nested || site.in_body != body {
-                    continue;
-                }
-                while let Some(default) =
-                    defaults.next_if(|d| !body && d.offset(uses) < site.offset)
-                {
-                    attribution.default(default)?;
-                }
-                attribution.annotation(index, None)?;
+    for (file, checks) in checks.iter().enumerate() {
+        let seen = &mut reported[file];
+        let mut emit = |offset, message| {
+            if seen.insert(offset) {
+                report(file, offset, message);
             }
-            if !body {
-                for default in defaults {
-                    attribution.default(default)?;
+        };
+        let uses = &checks.annotations;
+        let mut attribution = values::Attribution::new(
+            uses,
+            &checks.enter_issues,
+            classes,
+            hosts[file],
+            raw,
+            &mut emit,
+        );
+        if body {
+            for (index, site) in uses.iter().enumerate() {
+                if !site.nested && site.in_body {
+                    attribution.annotation(index, None)?;
                 }
+            }
+            continue;
+        }
+        // Annotate-køen fylles klasse for klasse, i rekkefølgen javac fullfører dem.
+        let mut queue: Vec<_> = uses
+            .iter()
+            .enumerate()
+            .filter(|(_, site)| !site.nested && !site.in_body)
+            .map(|(index, site)| ((site.class, site.offset), Ok(index)))
+            .chain(
+                checks
+                    .annotation_defaults
+                    .iter()
+                    .map(|d| ((d.class, d.offset(uses)), Err(d))),
+            )
+            .collect();
+        queue.sort_by_key(|(key, _)| *key);
+        for (_, item) in queue {
+            match item {
+                Ok(index) => attribution.annotation(index, None)?,
+                Err(default) => attribution.default(default)?,
             }
         }
     }
-    Ok(reported)
+    Ok(())
+}
+
+/// Attribuerer annotasjonene i kropper (og deklarasjonene om de ikke er attribuert) og validerer alle.
+#[allow(clippy::too_many_arguments)]
+pub fn attribute_and_check(
+    checks: &[crate::syntax::SourceChecks],
+    units: &[crate::syntax::Class],
+    origins: &[usize],
+    classes: &crate::classpath::Classes<'_>,
+    raw: bool,
+    declarations_done: bool,
+    reported: &mut [HashSet<usize>],
+    mut report: impl FnMut(usize, usize, String),
+) -> crate::syntax::Result<()> {
+    for body in [false, true] {
+        if body || !declarations_done {
+            attribute(
+                checks,
+                units,
+                origins,
+                classes,
+                raw,
+                body,
+                reported,
+                &mut report,
+            )?;
+        }
+    }
+    let sites = declaration_sites(units, origins, checks);
+    for (file, checks) in checks.iter().enumerate() {
+        check_uses(
+            &checks.annotations,
+            &sites[file],
+            classes,
+            raw,
+            &mut reported[file],
+            |offset, msg| report(file, offset, msg),
+        )?;
+    }
+    Ok(())
 }
 
 pub fn check_uses(
@@ -130,6 +203,7 @@ pub fn check_uses(
             {
                 let name = name();
                 validation.push((
+                    site.validation_order(),
                     arg.offset,
                     if raw {
                         format!("compiler.err.duplicate.annotation.member.value: {key}, {name}")
@@ -139,10 +213,11 @@ pub fn check_uses(
                 ));
             }
         }
+        let validated = site.validation_order();
         if let Some(placement) = targets::placement(site, sites)
             && let Some(error) = placement.check(def, &site.name, false, raw, classes)
         {
-            validation.push((site.offset, error));
+            validation.push((validated, site.offset, error));
         }
         let missing: Vec<_> = class
             .methods
@@ -160,6 +235,7 @@ pub fn check_uses(
             let keys = missing.join(",");
             let name = name();
             validation.push((
+                validated,
                 site.offset,
                 if raw {
                     format!("compiler.err.annotation.missing.default.value{suffix}: {name}, {keys}")
@@ -170,7 +246,8 @@ pub fn check_uses(
         }
     }
     repeatable::check_groups(uses, sites, classes, raw, &mut emit)?;
-    for (offset, message) in validation {
+    validation.sort_by_key(|(validated, ..)| *validated);
+    for (_, offset, message) in validation {
         emit(offset, message);
     }
     Ok(())

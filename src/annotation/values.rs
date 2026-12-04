@@ -1,6 +1,7 @@
 use super::UseSite;
 use crate::classpath::Classes;
 use crate::constant::Constant;
+use crate::syntax::missing::{EnterIssue, Phase};
 use crate::syntax::{Class, ENUM, Expr, Field, PUBLIC, Result, Type};
 use std::rc::Rc;
 
@@ -34,6 +35,8 @@ impl ValueSite {
 
 pub struct DefaultSite {
     pub scope: Option<String>,
+    /// Klassen som køer verdien i javacs `Annotate`, i fullføringsrekkefølge.
+    pub class: usize,
     pub ty: Type,
     pub value: ValueSite,
 }
@@ -159,6 +162,7 @@ struct Operand {
 /// Attribuerer annotasjonsverdier som javacs `Annotate` før kroppene typesjekkes.
 pub(super) struct Attribution<'u, 'c, 'e> {
     uses: &'u [UseSite],
+    issues: &'u [EnterIssue],
     classes: &'c Classes<'c>,
     host: Option<&'c Class>,
     raw: bool,
@@ -170,6 +174,7 @@ pub(super) struct Attribution<'u, 'c, 'e> {
 impl<'u, 'c, 'e> Attribution<'u, 'c, 'e> {
     pub(super) fn new(
         uses: &'u [UseSite],
+        issues: &'u [EnterIssue],
         classes: &'c Classes<'c>,
         host: Option<&'c Class>,
         raw: bool,
@@ -177,6 +182,7 @@ impl<'u, 'c, 'e> Attribution<'u, 'c, 'e> {
     ) -> Self {
         Self {
             uses,
+            issues,
             classes,
             host,
             raw,
@@ -203,6 +209,13 @@ impl<'u, 'c, 'e> Attribution<'u, 'c, 'e> {
         let site = &uses[index];
         if expected.is_none() {
             self.body = site.in_body;
+        }
+        // Navneoppslaget feiler ved navnets første del eller ved et punktum i det.
+        let name = site.offset..=site.name_offset;
+        for issue in self.issues {
+            if issue.phase == Phase::Annotation && name.contains(&issue.offset) {
+                (self.emit)(issue.offset, issue.message(self.classes, self.raw)?);
+            }
         }
         let class = match expected {
             Some(None) => None,

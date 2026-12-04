@@ -778,8 +778,12 @@ fn compile_sources(
     recoverable |= semantic_errors > 0
         && semantic_errors == diagnostics.len()
         && binary.stop.attributes_after_error();
-    let missing_types = (diagnostics.is_empty() || recoverable)
-        && source_checks.iter().any(|c| !c.missing_types.is_empty());
+    let enter_issues = (diagnostics.is_empty() || recoverable)
+        && source_checks.iter().any(|c| !c.enter_issues.is_empty());
+    let missing_types = enter_issues
+        && source_checks
+            .iter()
+            .any(|c| c.enter_issues.iter().any(|i| i.unresolved()));
     // Som javac stopper før Enter etter syntaksfeil, med mindre stoppolicyen sier noe annet.
     if (!errors.is_empty() || syntax_failed || syntax_errors && !recoverable) && !missing_types {
         if !diagnostics.is_empty() && !binary.discovering() {
@@ -842,65 +846,86 @@ fn compile_sources(
     syntax::imports::check(&source_checks, &classes, draw_diagnostics, |f, p, m| {
         import_errors.push(located(f, p, m))
     })?;
-    if missing_types {
+    // javac melder Enter- og MemberEnter-feil, så Annotate (med manglende annotasjonsnavn), så Attr.
+    let mut annotated = vec![std::collections::HashSet::new(); source_checks.len()];
+    let mut annotations_checked = false;
+    if enter_issues {
         let entered = diagnostics.is_empty() || recoverable;
         if entered {
             use syntax::missing::Phase;
-            for phase in [Phase::Declaration, Phase::TypeAnnotation, Phase::Body] {
+            let phases = |diagnostics: &mut Vec<_>, phase| -> Result<()> {
                 for (file, checks) in source_checks.iter().enumerate() {
-                    for issue in checks.missing_types.iter().filter(|m| m.phase == phase) {
-                        diagnostics.push(located(
-                            file,
-                            issue.offset,
-                            issue.message(&classes, draw_diagnostics)?,
-                        ));
+                    for issue in syntax::missing::in_order(&checks.enter_issues, phase) {
+                        let message = issue.message(&classes, draw_diagnostics)?;
+                        diagnostics.push(located(file, issue.offset, message));
                     }
                 }
+                Ok(())
+            };
+            phases(&mut diagnostics, Phase::Declaration)?;
+            // Feil mottakertype stopper ikke attribueringen, som andre semantiske feil.
+            if !missing_types {
+                recoverable |= binary.stop.attributes_after_error();
             }
+            compile::resolve_constants(&units, &classes)?;
+            let before = diagnostics.len();
+            annotation::attribute(
+                &source_checks,
+                &units,
+                &origins,
+                &classes,
+                draw_diagnostics,
+                false,
+                &mut annotated,
+                |file, offset, msg| diagnostics.push(located(file, offset, msg)),
+            )?;
+            let annotation_errors = diagnostics.len() - before;
+            phases(&mut diagnostics, Phase::Body)?;
+            let before = diagnostics.len();
+            annotation::attribute_and_check(
+                &source_checks,
+                &units,
+                &origins,
+                &classes,
+                draw_diagnostics,
+                true,
+                &mut annotated,
+                |file, offset, msg| diagnostics.push(located(file, offset, msg)),
+            )?;
+            annotations_checked = true;
+            // Som når annotasjonene attribueres etter Enter: feil i dem stopper før kroppene.
+            recoverable &= annotation_errors == 0 && diagnostics.len() == before;
         }
-        if !recoverable && !binary.policy.is_some_and(|p| p.attributes_after_error()) {
-            if entered {
-                compile::resolve_constants(&units, &classes)?;
-                annotation::attribute(
-                    &source_checks,
-                    &units,
-                    &origins,
-                    &classes,
-                    draw_diagnostics,
-                    |file, offset, msg| diagnostics.push(located(file, offset, msg)),
-                )?;
+        if missing_types {
+            if !recoverable && !binary.policy.is_some_and(|p| p.attributes_after_error()) {
+                diagnostics.append(&mut import_errors);
+                return Ok(print_diagnostics(&diagnostics, &[], &[], lint));
             }
-            diagnostics.append(&mut import_errors);
-            return Ok(print_diagnostics(&diagnostics, &[], &[], lint));
+            if binary.policy.is_some_and(|p| p.attributes_after_error()) {
+                recoverable = true;
+            }
+            classes.recover_missing = true;
         }
-        if binary.policy.is_some_and(|p| p.attributes_after_error()) {
-            recoverable = true;
-        }
-        classes.recover_missing = true;
     }
     diagnostics.append(&mut import_errors);
     let entered_issues = diagnostics.len();
+    if !annotations_checked {
+        compile::resolve_constants(&units, &classes)?;
+        annotation::attribute_and_check(
+            &source_checks,
+            &units,
+            &origins,
+            &classes,
+            draw_diagnostics,
+            false,
+            &mut annotated,
+            |file, offset, msg| diagnostics.push(located(file, offset, msg)),
+        )?;
+    }
     let mut report = |file, offset, msg| diagnostics.push(located(file, offset, msg));
     let mut bound_errors = vec![];
     let sites = annotation::declaration_sites(&units, &origins, &source_checks);
-    compile::resolve_constants(&units, &classes)?;
-    let mut annotated = annotation::attribute(
-        &source_checks,
-        &units,
-        &origins,
-        &classes,
-        draw_diagnostics,
-        &mut report,
-    )?;
     for (file, checks) in source_checks.iter().enumerate() {
-        annotation::check_uses(
-            &checks.annotations,
-            &sites[file],
-            &classes,
-            draw_diagnostics,
-            &mut annotated[file],
-            |offset, msg| report(file, offset, msg),
-        )?;
         for (offset, bounds, package) in &checks.intersections {
             if let Some(msg) =
                 compile::bound_conflict(*offset, &classes, bounds, package, draw_diagnostics)?

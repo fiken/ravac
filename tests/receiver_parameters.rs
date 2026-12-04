@@ -48,3 +48,55 @@ fn malformed_receivers_are_reported_like_javac() {
         compare_diagnostics("malformed-receivers", &[(name, source)], &[]);
     }
 }
+
+#[test]
+fn mismatched_receivers_are_reported_like_javac() {
+    compare_diagnostics(
+        "mismatched-receivers",
+        &[(
+            "A.java",
+            r#"class A<T> {
+                @interface X {}
+                void m1(A.B this) {}
+                void m2(java.util.List<String> this) {}
+                void m3(A<String> this) {}
+                void m4(@X A.B this) {}
+                void m5(A this) {}
+                <T> void m6(A<T> this) {}
+                class B {
+                    void n2(B A.this) {}
+                    B(A<T> B.this) {}
+                    B(A<T> A.this, int x) {}
+                    B(B A.this, long x) {}
+                }
+                static class S { S(A A.this) {} }
+                A(A A.this) {}
+            }"#,
+        )],
+        &[],
+    );
+}
+
+#[test]
+fn local_records_have_no_enclosing_receiver() {
+    compare_diagnostics(
+        "local-record-receiver",
+        &[(
+            "L.java",
+            "class L { void m() { record R(int x) { R(L L.this, int x) { this.x = x; } } } }",
+        )],
+        &[],
+    );
+}
+
+#[test]
+fn unresolved_receiver_types_are_not_compared() {
+    compare_diagnostics(
+        "missing-receiver",
+        &[(
+            "M.java",
+            "class M { void m(Missing this) {} void n(Object this) {} }",
+        )],
+        &[],
+    );
+}

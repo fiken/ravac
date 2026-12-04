@@ -1,0 +1,99 @@
+mod common;
+
+use common::compare_diagnostics;
+
+#[test]
+fn members_are_entered_before_nested_classes() {
+    compare_diagnostics(
+        "enter-order-nested",
+        &[(
+            "M.java",
+            r#"class M extends Q0 {
+                class B extends Q1 implements Q2 { A1 x;
+                    class C { A2 x; }
+                    A3 y; <T extends Q3> void f() {} }
+                class D { A4 x; }
+                A5 y;
+                @interface I { Q4 v(); }
+            }
+            class N { A6 z; class E { A7 q; } }"#,
+        )],
+        &[],
+    );
+}
+
+#[test]
+fn type_annotations_are_resolved_after_declaration_annotations() {
+    compare_diagnostics(
+        "enter-order-type-annotations",
+        &[(
+            "S.java",
+            r#"import java.util.List;
+            @U class S<@U1 T extends @U2 Object> extends @U0 Object {
+                @V List<@U3 String> f;
+                <@U5 X extends @U6 Object> List<@U4 String> m(List<@U7 String> p) { return null; }
+                class In<@U8 Z extends @U9 Object> { List<@V1 String> g; }
+            }"#,
+        )],
+        &[],
+    );
+}
+
+#[test]
+fn annotation_names_are_resolved_with_their_values() {
+    compare_diagnostics(
+        "enter-order-annotation-values",
+        &[(
+            "E.java",
+            r#"class E {
+                @Undefined private int f1;
+                @String private int f2;
+                @Annot(@Undefined) private int f3;
+                @Primitive(@Undefined) private int f5;
+                @interface Annot { Undefined value(); }
+                @interface Primitive { int value(); }
+            }"#,
+        )],
+        &[],
+    );
+}
+
+#[test]
+fn body_type_annotations_are_validated_after_their_class() {
+    compare_diagnostics(
+        "enter-order-validation",
+        &[(
+            "D.java",
+            r#"import java.lang.annotation.*;
+            class D {
+                Object e1 = new @DA int[5];
+                Object e2 = new @DA Object() { };
+                @DA int[] f;
+                class B<@DA X> { <@DA Y> void f() { Object o = new @DA String[1]; } }
+                void m() { new @DA Object(); }
+            }
+            @interface DA { }
+            @Target(ElementType.METHOD) @interface MA { }"#,
+        )],
+        &[],
+    );
+}
+
+#[test]
+fn annotations_are_validated_despite_missing_types() {
+    compare_diagnostics(
+        "enter-order-missing-validation",
+        &[(
+            "B.java",
+            r#"class B {
+                @interface X { }
+                @Target(ElementType.METHOD) @interface Y { }
+                void m(@X B this) {}
+                void n(Missing x) {}
+                @Missing @Missing int f;
+                @Y int g;
+            }"#,
+        )],
+        &[],
+    );
+}

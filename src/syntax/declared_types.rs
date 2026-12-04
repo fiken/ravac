@@ -106,11 +106,11 @@ impl Parser<'_> {
         let mut problems = Vec::new();
         loop {
             let index = u8::try_from(names.len()).map_err(|_| "too many type parameters")?;
-            let missing_start = self.checks.missing_types.len();
+            let missing_start = self.checks.enter_issues.len();
             annotations.extend(self.type_annotations(TypeTarget::Parameter { method, index })?);
-            for issue in &mut self.checks.missing_types[missing_start..] {
-                if issue.phase == missing::Phase::Declaration {
-                    issue.phase = missing::Phase::TypeAnnotation;
+            for issue in &mut self.checks.enter_issues[missing_start..] {
+                if issue.phase != missing::Phase::Body {
+                    issue.phase = missing::Phase::Annotation;
                 }
             }
             let offset = self.words[self.pos].0;
@@ -275,46 +275,109 @@ impl Parser<'_> {
         Ok(items)
     }
 
+    /// Mottakerparameteren sjekkes som i javacs `MemberEnter.checkReceiver`.
     pub(super) fn check_receiver(
         &mut self,
         class: &Class,
         constructor: bool,
-        qualified: bool,
         ty: &Type,
         formals: &str,
+        type_start: usize,
+        resolved: bool,
     ) -> Result<()> {
-        let expected = if constructor {
-            let local_outer = (class.local.is_some()
-                && self.inner_depths.last().is_some_and(|depth| *depth > 0))
-            .then_some(class.enclosing.as_deref())
-            .flatten();
-            let outer = class
-                .outer_instance()
-                .or(local_outer)
-                .ok_or("constructor has no enclosing receiver")?;
-            if !qualified || self.qualified(self.peek())? != outer {
-                return Err("expected enclosing instance receiver".into());
-            }
-            self.pos += 2;
-            self.generic_owners
+        let type_site = self.type_position(type_start, self.pos);
+        let qualified = self.peek() != "this";
+        let current = self.generic_owners.len() - 1;
+        let name_start = self.words[self.pos].0;
+        let (named, name_site) = if qualified {
+            let outer = self.qualified(self.peek())?;
+            let index = self
+                .generic_owners
                 .iter()
-                .rev()
-                .find(|t| t.class_name().as_deref() == Some(outer))
+                .rposition(|t| t.class_name().as_deref() == Some(outer.as_str()))
+                .ok_or("receiver qualifier is not an enclosing class")?;
+            let site = self.words[self.pos + 1].0;
+            self.pos += 2;
+            (index, site)
         } else {
-            if qualified {
-                return Err("method receiver must be named this".into());
-            }
-            self.generic_owners.last()
+            (current, name_start)
         };
-        if expected != Some(ty)
-            || crate::signature::formals(formals).is_some_and(|(vars, _)| {
-                vars.iter()
-                    .any(|(name, _)| receiver_uses_parameter(ty, name))
-            })
-        {
-            return Err("receiver type does not match enclosing declaration".into());
+        self.need("this")?;
+        let static_outer = self.inner_depths[current] < current - named;
+        if static_outer {
+            self.receiver_issue(name_site, missing::Receiver::StaticOuter);
         }
-        self.need("this")
+        let expected = if !constructor {
+            current
+        } else if class.enclosing.is_some() {
+            current - 1
+        } else {
+            self.receiver_issue(name_start, missing::Receiver::TopLevelConstructor);
+            return Ok(());
+        };
+        let expected_type = self.generic_owners[expected].clone();
+        let shadowed = crate::signature::formals(formals).is_some_and(|(vars, _)| {
+            vars.iter()
+                .any(|(name, _)| receiver_uses_parameter(ty, name))
+        });
+        if resolved && (expected_type != *ty || shadowed) {
+            let issue = missing::Receiver::Type {
+                constructor,
+                expected: expected_type.clone(),
+                found: ty.clone(),
+            };
+            self.receiver_issue(type_site, issue);
+        }
+        if !static_outer && named != expected {
+            let issue = missing::Receiver::Name {
+                constructor,
+                expected: expected_type,
+                found: self.generic_owners[named].clone(),
+            };
+            self.receiver_issue(name_site, issue);
+        }
+        Ok(())
+    }
+
+    /// Posisjonen javac melder for et typetre: siste `.` eller `<` på øverste nivå, ellers navnet.
+    fn type_position(&self, start: usize, end: usize) -> usize {
+        let mut site = None;
+        let mut depth = 0usize;
+        let mut i = start;
+        while i < end {
+            let word = self.words[i].1;
+            if word == "@" && depth == 0 {
+                i += 2;
+                while self.words[i].1 == "." && identifier(self.words[i + 1].1) {
+                    i += 2;
+                }
+                if self.words[i].1 == "(" {
+                    let mut parens = 0usize;
+                    loop {
+                        match self.words[i].1 {
+                            "(" => parens += 1,
+                            ")" => parens -= 1,
+                            _ => {}
+                        }
+                        i += 1;
+                        if parens == 0 {
+                            break;
+                        }
+                    }
+                }
+                continue;
+            }
+            if depth == 0 && (site.is_none() || matches!(word, "." | "<")) {
+                site = Some(i);
+            }
+            if word == "<" {
+                depth += 1;
+            } else if word.starts_with('>') {
+                depth = depth.saturating_sub(word.len());
+            }
+            i += 1;
+        }
+        self.words[site.unwrap_or(start)].0
     }
 
     pub(super) fn declared_type(

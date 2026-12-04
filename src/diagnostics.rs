@@ -228,7 +228,10 @@ impl DeclarationError {
 
     /// Feil javac gir i `Check` og ikke i parseren; de stopper ikke attribueringen.
     pub fn semantic(&self) -> bool {
-        matches!(self, Self::IllegalModifier(_) | Self::VoidParameter)
+        matches!(
+            self,
+            Self::IllegalModifier(_) | Self::VoidParameter | Self::StaticReceiver
+        )
     }
 
     pub fn message(&self, raw: bool) -> String {

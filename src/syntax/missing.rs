@@ -12,15 +12,40 @@ pub(super) enum Location {
 #[derive(Clone, Copy, PartialEq)]
 pub enum Phase {
     Declaration,
-    TypeAnnotation,
+    /// Navnet på en annotasjon i javacs `Annotate`-kø (medlemmer og typeparametre);
+    /// meldes når annotasjonen attribueres.
+    Annotation,
     Body,
 }
 
-pub struct MissingType {
+/// Feil javac melder i Enter og MemberEnter, i den rekkefølgen den møter dem.
+pub struct EnterIssue {
     pub offset: usize,
     pub phase: Phase,
-    name: String,
-    location: Location,
+    class: usize,
+    /// Navnet på en annotasjon, ikke en type i deklarasjonen.
+    annotation: bool,
+    problem: Problem,
+}
+
+enum Problem {
+    Missing { name: String, location: Location },
+    Receiver(Receiver),
+}
+
+pub(super) enum Receiver {
+    Type {
+        constructor: bool,
+        expected: Type,
+        found: Type,
+    },
+    Name {
+        constructor: bool,
+        expected: Type,
+        found: Type,
+    },
+    StaticOuter,
+    TopLevelConstructor,
 }
 
 pub(crate) fn package_message(
@@ -40,16 +65,56 @@ pub(crate) fn package_message(
     })
 }
 
-impl MissingType {
+/// Feilene i `phase` i den rekkefølgen javac melder dem: en klasses medlemmer før nøstede klassers.
+pub fn in_order(issues: &[EnterIssue], phase: Phase) -> Vec<&EnterIssue> {
+    let mut ordered: Vec<_> = issues.iter().filter(|i| i.phase == phase).collect();
+    if phase == Phase::Declaration {
+        ordered.sort_by_key(|i| i.class);
+    }
+    ordered
+}
+
+impl EnterIssue {
     pub(super) fn record_owner(&mut self, name: &str) {
-        if matches!(self.location, Location::Enclosing(_)) {
-            self.location = Location::Record(name.to_owned());
+        if let Problem::Missing { location, .. } = &mut self.problem
+            && matches!(location, Location::Enclosing(_))
+        {
+            *location = Location::Record(name.to_owned());
         }
     }
 
+    /// Typen finnes ikke; javac kan ikke attribuere videre.
+    pub fn unresolved(&self) -> bool {
+        matches!(self.problem, Problem::Missing { .. })
+    }
+
+    /// En type i deklarasjonen mangler, ikke bare en annotasjon på den.
+    pub(super) fn erroneous_type(&self) -> bool {
+        self.unresolved() && !self.annotation
+    }
+
+    /// javac slår opp deklarasjonsannotasjoner i `Annotate`, typeannotasjoner i signaturer med typen.
+    pub(super) fn mark_annotation(&mut self, declaration: bool) {
+        self.annotation = true;
+        if declaration && self.phase == Phase::Declaration {
+            self.phase = Phase::Annotation;
+        }
+    }
+
+    /// Klassens egne annotasjoner slås opp i klassens header.
+    pub(super) fn enter_header(&mut self, class: usize) {
+        if self.phase == Phase::Annotation {
+            self.phase = Phase::Declaration;
+        }
+        self.class = class;
+    }
+
     pub fn message(&self, classes: &Classes, raw: bool) -> Result<String> {
-        let absent = &self.name;
-        let (kind, owner) = match &self.location {
+        let (absent, location) = match &self.problem {
+            Problem::Missing { name, location } => (name, location),
+            Problem::Receiver(receiver) => return Ok(receiver.message(classes, raw)),
+        };
+        let (kind, owner) = match location {
             Location::Package(package) => return package_message(classes, package, absent, raw),
             Location::Record(name) => {
                 let owner = if let Some(class) = classes.find(name)? {
@@ -167,15 +232,114 @@ impl Parser<'_> {
     }
 
     fn record_missing_type(&mut self, offset: usize, simple: &str, location: Location) {
-        self.checks.missing_types.push(MissingType {
+        let name = simple.into();
+        self.record_enter_issue(offset, Problem::Missing { name, location });
+    }
+
+    pub(super) fn receiver_issue(&mut self, offset: usize, receiver: Receiver) {
+        self.record_enter_issue(offset, Problem::Receiver(receiver));
+    }
+
+    fn record_enter_issue(&mut self, offset: usize, problem: Problem) {
+        let phase = if self.enclosing_method.is_some() || self.attribution_depth() > 0 {
+            Phase::Body
+        } else {
+            Phase::Declaration
+        };
+        let class = self.class_order.last().copied().unwrap_or(0);
+        self.checks.enter_issues.push(EnterIssue {
             offset,
-            phase: if self.enclosing_method.is_some() {
-                Phase::Body
-            } else {
-                Phase::Declaration
-            },
-            name: simple.into(),
-            location,
+            phase,
+            class,
+            annotation: false,
+            problem,
         });
+    }
+}
+
+impl Receiver {
+    fn message(&self, classes: &Classes, raw: bool) -> String {
+        let print = |ty: &Type| {
+            let class = match ty {
+                Type::Object(name) => classes.find(name).ok().flatten(),
+                _ => None,
+            };
+            match class {
+                Some(class) if class.anonymous.is_some() => {
+                    let parent = classes.qualified_name(class.anonymous_parent());
+                    if raw {
+                        format!("compiler.misc.anonymous.class: {parent}")
+                    } else {
+                        format!("<anonymous {parent}>")
+                    }
+                }
+                Some(class) if class.local.is_some() => class.local.as_ref().unwrap().name.clone(),
+                _ => TypePrinter::new(classes).print(ty),
+            }
+        };
+        match (self, raw) {
+            (
+                Self::Type {
+                    constructor,
+                    expected,
+                    found,
+                }
+                | Self::Name {
+                    constructor,
+                    expected,
+                    found,
+                },
+                true,
+            ) => {
+                let key = match (self, constructor) {
+                    (Self::Type { .. }, false) => "incorrect.receiver.type",
+                    (Self::Type { .. }, true) => "incorrect.constructor.receiver.type",
+                    (_, false) => "incorrect.receiver.name",
+                    (_, true) => "incorrect.constructor.receiver.name",
+                };
+                format!("compiler.err.{key}: {}, {}", print(expected), print(found))
+            }
+            (
+                Self::Type {
+                    constructor,
+                    expected,
+                    found,
+                }
+                | Self::Name {
+                    constructor,
+                    expected,
+                    found,
+                },
+                false,
+            ) => {
+                let what = if matches!(self, Self::Type { .. }) {
+                    "type"
+                } else {
+                    "name"
+                };
+                let class = if *constructor {
+                    "enclosing outer class"
+                } else {
+                    "enclosing class"
+                };
+                format!(
+                    "the receiver {what} does not match the {class} type (required {}, found {})",
+                    print(expected),
+                    print(found)
+                )
+            }
+            (Self::StaticOuter, true) => {
+                "compiler.err.non-static.cant.be.ref: kindname.variable, this".into()
+            }
+            (Self::StaticOuter, false) => {
+                "non-static variable this cannot be referenced from a static context".into()
+            }
+            (Self::TopLevelConstructor, true) => {
+                "compiler.err.receiver.parameter.not.applicable.constructor.toplevel.class".into()
+            }
+            (Self::TopLevelConstructor, false) => {
+                "receiver parameters not applicable for constructors of top-level classes".into()
+            }
+        }
     }
 }
