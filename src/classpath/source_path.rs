@@ -17,7 +17,12 @@ pub(super) struct SourcePath {
 }
 
 impl SourcePath {
-    pub fn new(entries: &mut Vec<Entry>, paths: &[PathBuf], prefer_source: bool) -> Self {
+    pub fn new(
+        entries: &mut Vec<Entry>,
+        paths: &[PathBuf],
+        prefer_source: bool,
+        target: u8,
+    ) -> Self {
         let mut roots = Vec::new();
         for path in paths {
             if !path.exists() {
@@ -27,7 +32,7 @@ impl SourcePath {
                 .iter()
                 .position(|e| e.path == *path)
                 .unwrap_or_else(|| {
-                    entries.push(Entry::new(path.to_owned()));
+                    entries.push(Entry::new(path.to_owned(), target));
                     entries.len() - 1
                 });
             if !roots.contains(&index) {
@@ -48,8 +53,8 @@ impl SourcePath {
     fn index_archives(&mut self, entries: &mut [Entry]) -> Result<()> {
         if !self.archives_indexed {
             for (order, &i) in self.roots.iter().enumerate() {
-                if matches!(entries[i].kind, EntryKind::Jar) {
-                    for member in entries[i].archive()?.file_names() {
+                if matches!(entries[i].kind, EntryKind::Jar(_)) {
+                    for member in entries[i].archive()?.names() {
                         if let Some(binary) = member.strip_suffix(".java") {
                             self.files.entry(binary.to_owned()).or_insert(order);
                         }
@@ -146,10 +151,11 @@ fn modified(entry: &mut Entry, member: &str) -> Result<i64> {
             .map_err(|e| format!("{}: {e}", path.display()))?;
         return Ok(DateTime::<Utc>::from(stamp).timestamp_millis());
     }
-    let file = entry
-        .archive()?
-        .by_name(member)
-        .map_err(|e| e.to_string())?;
+    let archive = entry.archive()?;
+    let index = archive
+        .index(member)
+        .ok_or_else(|| format!("missing {member}"))?;
+    let file = archive.zip.by_index(index).map_err(|e| e.to_string())?;
     for field in file.extra_data_fields() {
         if let zip::ExtraField::ExtendedTimestamp(stamp) = field
             && let Some(seconds) = stamp.mod_time()

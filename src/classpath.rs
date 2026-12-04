@@ -1,21 +1,21 @@
+mod archive;
 mod image;
 mod modules;
 mod releases;
 mod source_path;
+use archive::Archive;
 pub(crate) use modules::{ModuleOptions, SystemModules};
 use releases::Signatures;
 use source_path::SourcePath;
 use std::borrow::Cow;
 use std::cell::{OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
-use std::fs::{self, File};
-use std::io::{self, BufReader, ErrorKind, Read, Seek, SeekFrom};
+use std::fs;
+use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use elsa::FrozenMap;
-use zip::ZipArchive;
-use zip::result::ZipError;
 
 use crate::annotation::{Definition, Element, ElementDefault, Retention};
 use crate::syntax::{
@@ -68,7 +68,7 @@ pub(crate) fn check_search_path(
             archives.extend(canonical);
             return true;
         }
-        let valid = Entry::new(path.clone()).archive().is_ok();
+        let valid = Entry::new(path.clone(), 0).archive().is_ok();
         if warn {
             if valid {
                 archives.extend(canonical);
@@ -90,45 +90,13 @@ pub(crate) fn check_search_path(
 struct Entry {
     path: PathBuf,
     kind: EntryKind,
-    archive: Option<ZipArchive<ArchiveReader>>,
+    archive: Option<Archive>,
     directories: HashMap<String, HashSet<String>>,
-}
-
-// The ZIP reader seeks to its current position for each central directory entry.
-struct ArchiveReader {
-    file: BufReader<File>,
-    position: u64,
-}
-
-impl Read for ArchiveReader {
-    fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
-        let n = self.file.read(bytes)?;
-        self.position += n as u64;
-        Ok(n)
-    }
-}
-
-impl Seek for ArchiveReader {
-    fn seek(&mut self, target: SeekFrom) -> io::Result<u64> {
-        if let SeekFrom::Start(target) = target
-            && let Ok(delta) = i64::try_from(i128::from(target) - i128::from(self.position))
-        {
-            self.file.seek_relative(delta)?;
-            self.position = target;
-        } else {
-            self.position = self.file.seek(target)?;
-        }
-        Ok(self.position)
-    }
-
-    fn stream_position(&mut self) -> io::Result<u64> {
-        Ok(self.position)
-    }
 }
 
 enum EntryKind {
     Directory,
-    Jar,
+    Jar(u8),
     Jmod,
     /// One module of the runtime image `lib/modules`.
     Image {
@@ -139,13 +107,13 @@ enum EntryKind {
 }
 
 impl Entry {
-    fn new(path: PathBuf) -> Self {
+    fn new(path: PathBuf, target: u8) -> Self {
         let kind = if path.is_dir() {
             EntryKind::Directory
         } else if path.extension().is_some_and(|s| s == "jmod") {
             EntryKind::Jmod
         } else {
-            EntryKind::Jar
+            EntryKind::Jar(target)
         };
         Self {
             path,
@@ -158,7 +126,7 @@ impl Entry {
     fn read(&mut self, class_file: &str, jmod_file: &str) -> Result<Option<Vec<u8>>> {
         let member = match &self.kind {
             EntryKind::Image { image, module, .. } => return image.read(module, class_file),
-            EntryKind::Jar => class_file,
+            EntryKind::Jar(_) => class_file,
             EntryKind::Jmod => jmod_file,
             EntryKind::Directory => {
                 return match fs::read(self.path.join(class_file)) {
@@ -169,25 +137,26 @@ impl Entry {
             }
         };
         let archive = self.archive()?;
-        match archive.by_name(member) {
-            Ok(mut file) => {
-                let mut bytes = vec![];
-                file.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
-                Ok(Some(bytes))
-            }
-            Err(ZipError::FileNotFound) => Ok(None),
-            Err(e) => Err(e.to_string()),
-        }
+        let Some(index) = archive.index(member) else {
+            return Ok(None);
+        };
+        let mut bytes = vec![];
+        archive
+            .zip
+            .by_index(index)
+            .map_err(|e| e.to_string())?
+            .read_to_end(&mut bytes)
+            .map_err(|e| e.to_string())?;
+        Ok(Some(bytes))
     }
 
-    fn archive(&mut self) -> Result<&mut ZipArchive<ArchiveReader>> {
+    fn archive(&mut self) -> Result<&mut Archive> {
         if self.archive.is_none() {
-            let file = File::open(&self.path).map_err(|e| e.to_string())?;
-            let reader = ArchiveReader {
-                file: BufReader::new(file),
-                position: 0,
+            let target = match self.kind {
+                EntryKind::Jar(target) => target,
+                _ => 0,
             };
-            self.archive = Some(ZipArchive::new(reader).map_err(|e| e.to_string())?);
+            self.archive = Some(Archive::open(&self.path, target)?);
         }
         Ok(self.archive.as_mut().unwrap())
     }
@@ -233,9 +202,9 @@ impl Entry {
                 return Ok(self.directory(package)?.contains(file));
             }
             EntryKind::Jmod => jmod_file,
-            EntryKind::Jar => class_file,
+            EntryKind::Jar(_) => class_file,
         };
-        Ok(self.archive()?.index_for_name(member).is_some())
+        Ok(self.archive()?.index(member).is_some())
     }
 }
 
@@ -268,7 +237,7 @@ impl ArchiveIndex {
                 continue;
             };
             let packages: HashSet<_> = archive
-                .file_names()
+                .names()
                 .filter_map(|member| {
                     let name = match entry.kind {
                         EntryKind::Jmod => member.strip_prefix("classes/")?,
@@ -466,9 +435,9 @@ impl Libraries {
         } else {
             OnceCell::new()
         };
-        entries.extend(paths.into_iter().map(Entry::new));
+        entries.extend(paths.into_iter().map(|p| Entry::new(p, versions.target)));
         let binary_count = entries.len();
-        let sources = SourcePath::new(&mut entries, source_roots, prefer_source);
+        let sources = SourcePath::new(&mut entries, source_roots, prefer_source, versions.target);
         Ok(Self {
             stop: Default::default(),
             null_check_outer_this: false,
@@ -1862,7 +1831,10 @@ fn platform_entries(home: &Path) -> Result<Vec<Entry>> {
             })
             .collect());
     }
-    Ok(platform_paths(home)?.into_iter().map(Entry::new).collect())
+    Ok(platform_paths(home)?
+        .into_iter()
+        .map(|p| Entry::new(p, 0))
+        .collect())
 }
 
 fn platform_paths(home: &Path) -> Result<Vec<PathBuf>> {
