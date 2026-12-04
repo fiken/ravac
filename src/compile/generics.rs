@@ -11,39 +11,40 @@ fn bind_formals<'a>(vars: &mut Bindings<'a>, parameters: &[(&'a str, Vec<&str>)]
     );
 }
 
-pub(super) fn order_intersection(classes: &Classes<'_>, bounds: &mut [Type]) {
-    fn rank<'a>(
-        classes: &'a Classes<'_>,
-        name: &'a str,
-        ranks: &mut HashMap<&'a str, usize>,
-    ) -> usize {
-        if let Some(&rank) = ranks.get(name) {
-            return rank;
-        }
-        ranks.insert(name, 0);
-        let rank = classes
-            .get(name)
-            .ok()
-            .filter(|c| c.name != "java/lang/Object")
-            .map_or(0, |c| {
-                c.parent
-                    .iter()
-                    .chain(&c.interfaces)
-                    .map(|n| rank(classes, n, ranks))
-                    .max()
-                    .unwrap_or(0)
-                    + 1
-            });
-        ranks.insert(name, rank);
-        rank
+pub(super) fn hierarchy_rank<'a>(
+    classes: &'a Classes<'_>,
+    name: &'a str,
+    ranks: &mut HashMap<&'a str, usize>,
+) -> usize {
+    if let Some(&rank) = ranks.get(name) {
+        return rank;
     }
+    ranks.insert(name, 0);
+    let rank = classes
+        .get(name)
+        .ok()
+        .filter(|c| c.name != "java/lang/Object")
+        .map_or(0, |c| {
+            c.parent
+                .iter()
+                .chain(&c.interfaces)
+                .map(|n| hierarchy_rank(classes, n, ranks))
+                .max()
+                .unwrap_or(0)
+                + 1
+        });
+    ranks.insert(name, rank);
+    rank
+}
+
+pub(super) fn order_intersection(classes: &Classes<'_>, bounds: &mut [Type]) {
     let mut ranks = HashMap::new();
     bounds.sort_by_cached_key(|ty| {
         let class = ty.declared_name().and_then(|n| classes.get(n).ok());
         class.map(|c| {
             (
                 c.flags & INTERFACE != 0,
-                std::cmp::Reverse(rank(classes, &c.name, &mut ranks)),
+                std::cmp::Reverse(hierarchy_rank(classes, &c.name, &mut ranks)),
                 classes.qualified_name(&c.name),
             )
         })

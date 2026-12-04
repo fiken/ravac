@@ -562,7 +562,8 @@ pub fn compile(
             declaration_error(&mut diagnostics, offset, &error)?;
         }
     }
-    let mut issues = clashes::check(class, &inherited, classes, raw)?;
+    let header_start = diagnostics.as_deref().map_or(0, |errors| errors.len());
+    let (mut issues, mut recoverable) = clashes::check(class, &inherited, classes, raw)?;
     for method in &class.methods {
         if let Some(span) = method.source_span
             && span.body == span.end
@@ -570,6 +571,7 @@ pub fn compile(
             && method.flags & (NATIVE | ABSTRACT) == 0
             && !issues.iter().any(|(pos, _)| *pos == span.name)
         {
+            recoverable = false;
             issues.push((
                 span.name,
                 if raw {
@@ -596,27 +598,29 @@ pub fn compile(
     if issues.is_empty() && classes.overrides {
         lint_equals(class, &supers, classes);
     }
-    if !issues.is_empty() {
-        if let Some(errors) = diagnostics {
-            // Klassen som oppretter en anonym klasse, skal fortsatt attribueres.
-            if let Some(anonymous) = &class.anonymous
-                && let Some(init) = class.methods.iter().find(|m| m.name == "<init>")
-            {
-                anonymous
-                    .constructor
-                    .get_or_init(|| anonymous.make_constructor(init.flags));
-            }
-            errors.extend(issues.into_iter().map(|(offset, message)| BodyDiagnostic {
-                offset,
-                kind: BodyError::MethodDeclaration(message),
-            }));
-            return Ok(None);
+    let invalid_declaration = !issues.is_empty();
+    if invalid_declaration {
+        let Some(errors) = diagnostics.as_deref_mut() else {
+            return Err(format!(
+                "{}: {}",
+                classes.qualified_name(&class.name),
+                issues[0].1
+            ));
+        };
+        errors.extend(issues.into_iter().map(|(offset, message)| BodyDiagnostic {
+            offset,
+            kind: BodyError::MethodDeclaration(message),
+        }));
+    }
+    if invalid_declaration && !recoverable {
+        if let Some(anonymous) = &class.anonymous
+            && let Some(init) = class.methods.iter().find(|m| m.name == "<init>")
+        {
+            anonymous
+                .constructor
+                .get_or_init(|| anonymous.make_constructor(init.flags));
         }
-        return Err(format!(
-            "{}: {}",
-            classes.qualified_name(&class.name),
-            issues[0].1
-        ));
+        return Ok(None);
     }
     let mut bridges = HashSet::new();
     let mut pool = Pool::emitting();
@@ -819,13 +823,19 @@ pub fn compile(
         raw,
     )? {
         if let (Some(sites), Some(errors)) = (&class.hierarchy_sites, diagnostics) {
-            errors.push(BodyDiagnostic {
-                offset: sites.declaration,
-                kind: BodyError::MethodDeclaration(message),
-            });
+            errors.insert(
+                header_start,
+                BodyDiagnostic {
+                    offset: sites.declaration,
+                    kind: BodyError::MethodDeclaration(message),
+                },
+            );
             return Ok(None);
         }
         return Err(message);
+    }
+    if invalid_declaration {
+        return Ok(None);
     }
     for start in delegates.keys() {
         let mut seen = HashSet::new();
@@ -2255,7 +2265,7 @@ impl<'a, 'p> Context<'a, 'p> {
         let key = format!("kindname.variable, {name}, , ");
         if matches!(
             receiver,
-            Some(Expr::This(_) | Expr::Super(_) | Expr::EnclosingThis(..))
+            Some(Expr::This(_) | Expr::Super(..) | Expr::EnclosingThis(..))
         ) || receiver.is_none() && owner.anonymous.is_some()
         {
             return if raw {
@@ -2443,8 +2453,8 @@ impl<'a, 'p> Context<'a, 'p> {
         offset: Option<usize>,
         write: bool,
     ) -> Result<Member<'a>> {
-        if let Some(Expr::Super(qualifier)) = receiver {
-            let target = self.super_receiver(qualifier.as_ref())?;
+        if let Some(Expr::Super(qualifier, site)) = receiver {
+            let target = self.super_receiver(qualifier.as_deref(), *site, &[])?;
             return self.super_field(target, name, offset);
         }
         let mut denied = None;
@@ -2787,7 +2797,8 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         if let Some(value) = field.constant.get() {
             if field.flags & STATIC == 0 {
-                if receiver.is_some() && !matches!(receiver, Some(Expr::This(_) | Expr::Super(_))) {
+                if receiver.is_some() && !matches!(receiver, Some(Expr::This(_) | Expr::Super(..)))
+                {
                     let check = self.pool.method(
                         "java/util/Objects",
                         "requireNonNull",
@@ -3204,9 +3215,16 @@ impl<'a, 'p> Context<'a, 'p> {
             return Ok(Type::Void);
         }
         let super_target = match receiver {
-            Some(Expr::Super(qualifier)) => Some(self.super_receiver(qualifier.as_ref())?),
+            Some(Expr::Super(qualifier, offset)) => {
+                Some(self.super_receiver(qualifier.as_deref(), *offset, args)?)
+            }
             _ => None,
         };
+        if super_target.is_some_and(|target| {
+            target.erroneous && target.owner.flags & INTERFACE != 0 && target.site.is_none()
+        }) {
+            return Ok(self.failed_call_value(context, &Type::Null, site, None));
+        }
         let super_call = super_target.is_some();
         let mut receiver_type = None;
         let mut imported = None;
@@ -3324,6 +3342,16 @@ impl<'a, 'p> Context<'a, 'p> {
                 return Ok(self.failed_call_value(context, &Type::Null, Some(site), has_instance));
             }
         }
+        let missing_access = candidates.is_empty()
+            && self.diagnostics.is_some()
+            && !super_call
+            && receiver_type
+                .as_ref()
+                .and_then(Type::intersection_bounds)
+                .is_none();
+        if missing_access {
+            candidates = self.inaccessible_call_candidates(owner, receiver_type.as_ref(), name)?;
+        }
         if candidates.is_empty() {
             if let Some(site) = site
                 && self.diagnostics.is_some()
@@ -3358,6 +3386,25 @@ impl<'a, 'p> Context<'a, 'p> {
                 }
             }
             return self.polymorphic_call(method, args, site, types, context);
+        }
+        let selection_receiver = match receiver {
+            None | Some(Expr::This(_) | Expr::Super(..) | Expr::EnclosingThis(..)) => {
+                calls::ReceiverType::Lexical(receiver_type.as_ref())
+            }
+            _ => calls::ReceiverType::Explicit(receiver_type.as_ref()),
+        };
+        if missing_access
+            && candidates.len() > 1
+            && self.report_inapplicable(
+                owner,
+                selection_receiver,
+                calls::RejectedCandidates::Inaccessible(&candidates),
+                args,
+                None,
+                site.map(|s| s.selector),
+            )?
+        {
+            return Ok(self.failed_call_value(context, &Type::Null, site, has_instance));
         }
         self.prune_overloads(&mut candidates, args);
         if let Some(types) = types {
@@ -3416,12 +3463,6 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         let first_argument_error = self.diagnostic_count();
         let scope = self.locals.len();
-        let selection_receiver = match receiver {
-            None | Some(Expr::This(_) | Expr::Super(_) | Expr::EnclosingThis(..)) => {
-                calls::ReceiverType::Lexical(receiver_type.as_ref())
-            }
-            _ => calls::ReceiverType::Explicit(receiver_type.as_ref()),
-        };
         let mut saved = SavedCallArguments::default();
         let args = if args.iter().any(Expr::branches) {
             let Some(parameter_types) = self.branch_parameters(
@@ -3472,6 +3513,14 @@ impl<'a, 'p> Context<'a, 'p> {
             self.truncate_locals(scope);
             return Ok(self.failed_call_value(context, &candidates[0].result, site, has_instance));
         };
+        if missing_access && let Some(site) = site {
+            let method = &call.method;
+            let symbol = crate::diagnostics::method_symbol(self.classes, method, name);
+            let declaring = self.classes.qualified_name(&method.owner.name);
+            let message =
+                crate::diagnostics::member_access_message(&symbol, &declaring, method.flags, true);
+            self.case_error(site.selector, BodyError::Invocation(message))?;
+        }
         if inaccessible {
             // javacs `AccessError`: metoden passer, men mottakertypen er ikke tilgjengelig herfra.
             let overloads =
@@ -3566,9 +3615,15 @@ impl<'a, 'p> Context<'a, 'p> {
             }
             (Some(true), true) => {
                 if owner.flags & INTERFACE != 0 {
+                    let selected = receiver_type
+                        .as_ref()
+                        .map(|ty| generics::as_super(self.classes, ty, &owner.name))
+                        .transpose()?
+                        .flatten()
+                        .unwrap_or_else(|| Type::Object(owner.name.clone()));
                     let message = format!(
                         "compiler.err.illegal.static.intf.meth.call: {}",
-                        self.classes.qualified_name(&owner.name)
+                        crate::diagnostics::TypePrinter::new(self.classes).print(&selected)
                     );
                     match site {
                         Some(site) => {
@@ -4671,7 +4726,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.code.ldc(constant);
                 Ok(Type::Object("java/lang/String".into()))
             }
-            Expr::Super(_) => Err("super requires member access".into()),
+            Expr::Super(..) => Err("super requires member access".into()),
             Expr::SuperConstructor(..) => {
                 Err("super constructor invocation requires a constructor statement".into())
             }

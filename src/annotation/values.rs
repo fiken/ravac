@@ -573,7 +573,7 @@ impl<'u, 'c, 'e> Attribution<'u, 'c, 'e> {
             Expr::Field(base, _, _)
                 if matches!(
                     base.as_ref(),
-                    Expr::This(_) | Expr::Super(_) | Expr::EnclosingThis(..)
+                    Expr::This(_) | Expr::Super(..) | Expr::EnclosingThis(..)
                 ) =>
             {
                 Ok(Member::Value)
@@ -710,7 +710,7 @@ fn allowable(expr: &Expr) -> bool {
         | Expr::Boolean(_)
         | Expr::Null
         | Expr::This(_)
-        | Expr::Super(_)
+        | Expr::Super(..)
         | Expr::EnclosingThis(..)
         | Expr::ClassLiteral(_)
         | Expr::Name(..)

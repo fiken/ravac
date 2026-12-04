@@ -2317,9 +2317,9 @@ impl<'a> Context<'a, '_> {
         base: &Expr,
         name: &str,
     ) -> Result<(Type, bool, Option<SuperReceiver<'a>>)> {
-        if let Expr::Super(qualifier) = base {
+        if let Expr::Super(qualifier, offset) = base {
             // javac gjør `super::m` om til en instans-lambda som henter mottakeren selv.
-            let target = self.super_receiver(qualifier.as_ref())?;
+            let target = self.super_receiver(qualifier.as_deref(), *offset, &[])?;
             self.load_this()?;
             return Ok((self.super_receiver_type(target)?, false, Some(target)));
         }
@@ -2538,6 +2538,11 @@ impl<'a> Context<'a, '_> {
         };
         if let Some(name) = method.bad_signature(self.classes)? {
             self.case_error(offset, BodyError::BadClass(name))?;
+        }
+        if super_target.is_some_and(|target| target.erroneous) {
+            self.code.op(0x57, -1);
+            self.code.op(0x01, 1);
+            return Ok(());
         }
         if self.pool.emitting {
             crate::lint::deprecation::method(
