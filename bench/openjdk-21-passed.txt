@@ -34,6 +34,8 @@ tools/javac/6508981/TestInferBinaryName.java
 tools/javac/6520152/T6520152.java
 tools/javac/6521805/T6521805b.java
 tools/javac/6521805/T6521805c.java
+tools/javac/6521805/T6521805d.java
+tools/javac/6521805/T6521805e.java
 tools/javac/6547131/T.java
 tools/javac/6558548/T6558548.java
 tools/javac/6563143/EqualsHashCodeWarningTest.java
@@ -101,6 +103,7 @@ tools/javac/8169345/T8169345c.java
 tools/javac/8236697/T8236697.java
 tools/javac/8245153/T8245153.java
 tools/javac/8264258/MisleadingNonExistentPathError.java
+tools/javac/8278078/InvalidThisAndSuperInConstructorArgTest.java
 tools/javac/8278078/ValidThisAndSuperInConstructorArgTest.java
 tools/javac/AbstractOverride.java
 tools/javac/AccessMethods/AccessMethodsLHS.java
@@ -150,6 +153,8 @@ tools/javac/CheckNoClassCastException.java
 tools/javac/ClassCycle/ClassCycle1a.java
 tools/javac/ClassCycle/ClassCycle2a.java
 tools/javac/ClassCycle/ClassCycle3a.java
+tools/javac/ClassFileModifiers/ClassModifiers.java
+tools/javac/ClassFileModifiers/MemberModifiers.java
 tools/javac/ClassIsAbstract.java
 tools/javac/ClassLit.java
 tools/javac/ClassLiterals/ClassLiteralHelperContext.java
@@ -236,6 +241,7 @@ tools/javac/DefiniteAssignment/T4721062a.java
 tools/javac/DefiniteAssignment/T4721062b.java
 tools/javac/DefiniteAssignment/T4721076.java
 tools/javac/DefiniteAssignment/T4721998.java
+tools/javac/DefiniteAssignment/T4725725.java
 tools/javac/DefiniteAssignment/T7181578.java
 tools/javac/DefiniteAssignment/T8039026.java
 tools/javac/DefiniteAssignment/T8204610.java
@@ -282,6 +288,7 @@ tools/javac/ForwardReference/UseBeforeDeclaration.java
 tools/javac/GoodCovar.java
 tools/javac/HexFloatLiterals.java
 tools/javac/HexThree.java
+tools/javac/HiddenAbstractMethod/Test.java
 tools/javac/IllDefinedOrderOfInit.java
 tools/javac/IllegalAnnotation.java
 tools/javac/IllegallyOptimizedException.java
@@ -332,6 +339,7 @@ tools/javac/MethodParameters/InstanceMethods.java
 tools/javac/MethodParameters/LambdaTest.java
 tools/javac/MethodParameters/LegacyOutputTest/LegacyOutputTest.java
 tools/javac/MethodParameters/LocalClassTest.java
+tools/javac/MethodParameters/MemberClassTest.java
 tools/javac/MethodParameters/StaticMethods.java
 tools/javac/MethodParameters/UncommonParamNames.java
 tools/javac/MethodParametersTest.java
@@ -339,6 +347,7 @@ tools/javac/MissingInclude/MissingIncludeTest.java
 tools/javac/NameClash/NameClashTest.java
 tools/javac/NameClash/One.java
 tools/javac/NameCollision.java
+tools/javac/NameCollision2.java
 tools/javac/NestedDuplicateLabels.java
 tools/javac/NestedFinallyReturn.java
 tools/javac/NewGeneric.java
@@ -374,6 +383,7 @@ tools/javac/OverrideChecks/T6399361.java
 tools/javac/OverrideChecks/T8139255.java
 tools/javac/OverrideChecks/ThrowsConflict.java
 tools/javac/OverridePosition.java
+tools/javac/PackageClassAmbiguity/Bad.java
 tools/javac/Parens1.java
 tools/javac/Parens2.java
 tools/javac/Parens3.java
@@ -395,6 +405,7 @@ tools/javac/QualifiedAccess/QualifiedAccess_2.java
 tools/javac/QualifiedAccess/QualifiedAccess_3.java
 tools/javac/QualifiedAccess/QualifiedAccess_4.java
 tools/javac/QualifiedConstant.java
+tools/javac/QualifiedNew.java
 tools/javac/QualifiedOuterThis.java
 tools/javac/QualifiedOuterThis2.java
 tools/javac/QualifiedThisAndSuper_1.java
@@ -580,6 +591,7 @@ tools/javac/T8048543/InferenceVariableInstantiatedUnexpectedlyTest.java
 tools/javac/T8050386/WrongStackframeGenerationTest1.java
 tools/javac/T8050386/WrongStackframeGenerationTest2.java
 tools/javac/T8058244/MissingErrorInDefaultSuperCallTest.java
+tools/javac/T8059921/ForbidAccessToFieldUsingSuperTest.java
 tools/javac/T8068460/PrettyPrintingForLoopsTest.java
 tools/javac/T8071847/T8071847.java
 tools/javac/T8132562/ClassPathWithDoubleQuotesTest.java
@@ -1154,6 +1166,7 @@ tools/javac/boxing/T6348760.java
 tools/javac/boxing/T6369051.java
 tools/javac/boxing/T6614974.java
 tools/javac/boxing/T6816548.java
+tools/javac/cantReferenceBeforeCtor/CantReferenceBeforeConstructorTest.java
 tools/javac/capture/Capture1.java
 tools/javac/capture/Capture2.java
 tools/javac/capture/Capture3.java
@@ -1209,11 +1222,14 @@ tools/javac/classfiles/InnerClasses/SyntheticClasses.java
 tools/javac/classfiles/InnerClasses/T8068517.java
 tools/javac/classfiles/T8255757/T8255757.java
 tools/javac/classfiles/attributes/AnnotationDefault/AnnotationDefaultTest.java
+tools/javac/classfiles/attributes/EnclosingMethod/EnclosingMethodTest.java
 tools/javac/classfiles/attributes/LineNumberTable/LineNumberTest.java
 tools/javac/classfiles/attributes/LineNumberTable/MultipleRecordPatterns.java
 tools/javac/classfiles/attributes/LineNumberTable/RuleSwitchBreaks.java
 tools/javac/classfiles/attributes/LineNumberTable/StringSwitchBreaks.java
 tools/javac/classfiles/attributes/LineNumberTable/T8050993.java
+tools/javac/classfiles/attributes/LocalVariableTable/LocalVariableTableTest.java
+tools/javac/classfiles/attributes/LocalVariableTable/LocalVariableTypeTableTest.java
 tools/javac/classfiles/attributes/LocalVariableTable/T8136453/T8136453.java
 tools/javac/classfiles/attributes/Module/ModuleFlagTest.java
 tools/javac/classfiles/attributes/Module/ModuleTest.java
@@ -1236,8 +1252,10 @@ tools/javac/classfiles/attributes/Synthetic/AccessToPrivateInnerClassMembersTest
 tools/javac/classfiles/attributes/Synthetic/AccessToPrivateSiblingsTest.java
 tools/javac/classfiles/attributes/Synthetic/AssertFieldTest.java
 tools/javac/classfiles/attributes/Synthetic/BridgeMethodForGenericMethodTest.java
+tools/javac/classfiles/attributes/Synthetic/BridgeMethodsForLambdaTargetRelease14Test.java
 tools/javac/classfiles/attributes/Synthetic/BridgeMethodsForLambdaTest.java
 tools/javac/classfiles/attributes/Synthetic/EnumTest.java
+tools/javac/classfiles/attributes/Synthetic/PackageInfoTest.java
 tools/javac/classfiles/attributes/Synthetic/ThisFieldTest.java
 tools/javac/classfiles/attributes/annotations/RuntimeAnnotationsForGenericMethodTest.java
 tools/javac/classfiles/attributes/annotations/RuntimeAnnotationsForInnerAnnotationTest.java
@@ -1975,6 +1993,8 @@ tools/javac/generics/wildcards/pos/UncheckedCast1.java
 tools/javac/implicitCompile/SkipAttrFlowGenForImplicits.java
 tools/javac/implicitThis/6541876/T6541876a.java
 tools/javac/implicitThis/6541876/T6541876b.java
+tools/javac/implicitThis/NewBeforeOuterConstructed.java
+tools/javac/implicitThis/NewBeforeOuterConstructed2.java
 tools/javac/implicitThis/NewBeforeOuterConstructed3.java
 tools/javac/implicitThis/WhichImplicitThis1.java
 tools/javac/implicitThis/WhichImplicitThis10.java
@@ -2005,6 +2025,7 @@ tools/javac/importscope/ImportResolvedTooSoon.java
 tools/javac/importscope/NegativeCyclicDependencyTest.java
 tools/javac/importscope/T7101822A.java
 tools/javac/importscope/T8075274/Outer.java
+tools/javac/importscope/T8133235/A.java
 tools/javac/importscope/T8148131/A.java
 tools/javac/importscope/T8193717.java
 tools/javac/importscope/TestDeepFinishClassStack.java
@@ -2023,6 +2044,7 @@ tools/javac/innerClassFile/InnerClassFileTest.java
 tools/javac/javazip/JavaZipTest.java
 tools/javac/jvm/6397652/T6397652.java
 tools/javac/jvm/ClassRefDupInConstantPoolTest.java
+tools/javac/jvm/T7024096.java
 tools/javac/jvm/T8020689.java
 tools/javac/jvm/VerboseClassPathTest.java
 tools/javac/jvm/VerboseOutTest.java
@@ -2542,6 +2564,7 @@ tools/javac/limits/TopLevelClassMethodArgs.java
 tools/javac/limits/TopLevelClassStaticMethodArgs.java
 tools/javac/linenumbers/ConditionalLineNumberTest.java
 tools/javac/linenumbers/NestedLineNumberTest.java
+tools/javac/linenumbers/NullCheckLineNumberTest.java
 tools/javac/links/LinksTest.java
 tools/javac/lint/Deprecation.java
 tools/javac/lint/DeprecationTest.java
@@ -3135,6 +3158,7 @@ tools/javac/staticImport/PrivateStaticImport.java
 tools/javac/staticImport/Shadow.java
 tools/javac/staticImport/StaticImport.java
 tools/javac/staticImport/StaticImport2.java
+tools/javac/staticQualifiedNew/StaticQualifiedNew.java
 tools/javac/switchexpr/BlockExpression.java
 tools/javac/switchexpr/BreakTest.java
 tools/javac/switchexpr/CRT.java
