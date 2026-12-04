@@ -213,3 +213,50 @@ fn raw_constructor_warning_precedes_assignment_conversion() {
         &["-Xlint:rawtypes,unchecked", "-Werror"],
     );
 }
+
+#[test]
+fn functional_results_report_unchecked_conversions_in_context() {
+    let source = r#"import java.util.*;
+        import java.util.function.*;
+        class Test {
+            List raw() { return null; }
+            List<String> typed() { return null; }
+            static void use(Supplier<List<String>> f) {}
+            static void nested(Supplier<Supplier<List<String>>> f) {}
+            static <T> List<T> pick(Supplier<List<String>> f, T t) { return null; }
+            void test(boolean b, int i, List raw) {
+                use(this::raw);
+                use(() -> raw);
+                use(() -> { List<String> local = raw; return local; });
+                use(() -> { if (b) return raw; return typed(); });
+                use(() -> switch (i) { case 0 -> raw(); default -> typed(); });
+                use(b ? this::raw : this::typed);
+                nested(() -> this::raw);
+                Supplier<List<String>> assigned = () -> b ? raw : raw();
+                Function<List, Iterator<String>> unbound = List::iterator;
+                IntFunction<List<String>[]> array = List[]::new;
+                Supplier<List<? extends Object>> unbounded = () -> raw;
+                use((Supplier<List<String>>) this::raw);
+                List<String> erased = pick(this::raw, "");
+            }
+            @SuppressWarnings("unchecked") void quiet() { use(this::raw); }
+        }"#;
+    compare_diagnostics(
+        "unchecked-functional-results",
+        &[("Test.java", source)],
+        &["-Xlint:unchecked", "-Werror"],
+    );
+    compare_diagnostics(
+        "unchecked-functional-result-erasure",
+        &[(
+            "Test.java",
+            r#"import java.util.*;
+            import java.util.function.*;
+            class Test {
+                static <T> List<T> make(Supplier<List<String>> f, T t) { return null; }
+                String read(List raw) { return make(() -> raw, "").get(0); }
+            }"#,
+        )],
+        &["-Xlint:unchecked"],
+    );
+}

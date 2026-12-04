@@ -295,7 +295,8 @@ impl Context<'_, '_> {
             ));
         }
         let why = match &lambda.body {
-            LambdaBody::Value(expr) if result != Type::Void => {
+            LambdaBody::Value(value) if result != Type::Void => {
+                let expr = &value.expr;
                 let mut pool = Pool::default();
                 let mut probe = self.type_probe(&mut pool);
                 for (n, t) in lambda.params.iter().zip(&params) {

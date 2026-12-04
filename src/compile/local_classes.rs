@@ -376,7 +376,7 @@ impl FreeNames<'_, '_> {
                 let n = self.hidden.len();
                 self.hidden.extend(l.params.iter().cloned());
                 match &l.body {
-                    LambdaBody::Value(v) => self.expr(v)?,
+                    LambdaBody::Value(v) => self.expr(&v.expr)?,
                     LambdaBody::Block(b) => self.block(b)?,
                 };
                 self.hidden.truncate(n);
