@@ -537,7 +537,7 @@ pub struct SupertypeSite {
     pub declared_type: Option<Box<Type>>,
     application: Option<usize>,
     pub offset: usize,
-    pub qualifiers: Vec<String>,
+    pub qualifiers: Vec<(String, usize)>,
 }
 
 #[derive(Default)]

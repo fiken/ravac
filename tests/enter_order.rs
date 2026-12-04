@@ -254,6 +254,46 @@ fn intersecting_member_supertype_cycles_report_one_error() {
 }
 
 #[test]
+fn qualified_supertypes_see_only_completed_bases() {
+    for (left, right) in [
+        (
+            "interface A extends B.M { interface K {} }",
+            "interface B extends A.K, A.N { interface M { interface N {} } }",
+        ),
+        (
+            "class A extends B.M { interface K {} }",
+            "class B implements A.K, A.N { static class M { interface N {} } }",
+        ),
+        (
+            "class A extends Base implements B.M { interface K {} }",
+            "class B implements A.K, A.N { interface M {} }",
+        ),
+        (
+            "class A extends B.M { interface K {} }",
+            "class B implements A.K, A.N.Sub { static class M { interface N { interface Sub {} } } }",
+        ),
+    ] {
+        let source = format!("class Base {{ interface N {{}} }} {left} {right}");
+        compare_diagnostics("partial-header-member", &[("T.java", &source)], &[]);
+    }
+}
+
+#[test]
+fn distinct_cycles_finish_in_qualified_lookup_order() {
+    let mut source = String::from("class T { static class Root implements C1.B1, C2.B2 {}");
+    for i in [1, 2] {
+        source.push_str(&format!(
+            "static class A{i} {{ interface B{i} {{ interface D{i} {{}} }} }}
+             static class C{i} extends A{i} implements Z{i}.Y{i}, Z{i}.D{i} {{}}
+             static class X{i} {{ interface Y{i} {{ interface W{i} {{}} }} }}
+             static class Z{i} extends X{i} implements C{i}.B{i}, C{i}.W{i} {{}}"
+        ));
+    }
+    source.push('}');
+    compare_diagnostics("disjoint-header-cycles", &[("T.java", &source)], &[]);
+}
+
+#[test]
 fn duplicate_classes_do_not_enter_members() {
     compare_diagnostics(
         "duplicate-class-members",

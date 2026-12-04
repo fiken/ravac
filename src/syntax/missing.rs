@@ -245,6 +245,21 @@ pub fn in_order(issues: &[EnterIssue], phase: Phase) -> Vec<&EnterIssue> {
     ordered
 }
 
+pub(crate) fn member_type_message(
+    classes: &Classes,
+    owner: &str,
+    simple: &str,
+    raw: bool,
+) -> Result<String> {
+    EnterIssue::missing_message(
+        simple,
+        &Location::Class(owner.to_owned()),
+        &[],
+        classes,
+        raw,
+    )
+}
+
 impl EnterIssue {
     pub(super) fn record_owner(&mut self, name: &str) {
         if let Problem::Missing { location, .. } = &mut self.problem
