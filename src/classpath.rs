@@ -560,6 +560,7 @@ pub struct Classes<'a> {
     pub local_groups: HashMap<&'a str, Vec<&'a Class>>,
     pub local_hosts: HashMap<&'a str, &'a str>,
     pub local_outputs: RefCell<HashMap<String, crate::compile::ClassOutput>>,
+    pub plain_failure: RefCell<Option<(usize, String)>>,
     pub plain_flow: RefCell<Vec<(usize, String)>>,
     pub rawtypes: bool,
     pub overrides: bool,
@@ -600,6 +601,7 @@ impl<'a> Classes<'a> {
             entered_with_errors: false,
             reported_pattern_features: Default::default(),
             generate_failed: Default::default(),
+            plain_failure: Default::default(),
             plain_flow: Default::default(),
             local_groups: Default::default(),
             local_hosts: Default::default(),
@@ -918,6 +920,10 @@ impl<'a> Classes<'a> {
     }
 
     pub fn qualified_name(&self, binary: &str) -> String {
+        self.display_name(binary, true)
+    }
+
+    pub fn display_name(&self, binary: &str, qualified: bool) -> String {
         let mut name = binary;
         let mut members = Vec::new();
         let mut local = None;
@@ -931,7 +937,13 @@ impl<'a> Classes<'a> {
                 break;
             }
         }
-        let mut qualified = local.unwrap_or_else(|| name.replace('/', "."));
+        let mut qualified = local.unwrap_or_else(|| {
+            if qualified {
+                name.replace('/', ".")
+            } else {
+                name.rsplit('/').next().unwrap().into()
+            }
+        });
         for member in members.into_iter().rev() {
             qualified.push('.');
             qualified.push_str(member);

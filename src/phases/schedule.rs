@@ -69,7 +69,7 @@ pub(crate) struct Schedule<'a> {
     limit: usize,
     warnings: usize,
     warning_limit: usize,
-    werror: Option<&'static str>,
+    werror: Option<String>,
 }
 
 impl<'a> Schedule<'a> {
@@ -148,7 +148,9 @@ impl<'a> Schedule<'a> {
             limit: lint.error_limit.0,
             warnings: 0,
             warning_limit: lint.warning_limit.0,
-            werror: lint.werror.then(|| crate::lint::warnings_error(raw)),
+            werror: lint
+                .werror
+                .then(|| lint.unpositioned(crate::lint::warnings_error(raw), raw)),
         }
     }
 
@@ -225,7 +227,7 @@ impl<'a> Schedule<'a> {
         }
         if self.errors == 0
             && self.warnings != 0
-            && let Some(text) = self.werror
+            && let Some(text) = self.werror.as_deref()
         {
             self.report(Message {
                 text: text.into(),

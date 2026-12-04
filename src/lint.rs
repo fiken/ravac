@@ -14,6 +14,7 @@ use std::path::PathBuf;
 
 #[derive(Default)]
 pub(crate) struct Lint {
+    pub layout: Option<crate::diagnostics::layout::Layout>,
     pub warning_limit: crate::diagnostics::DiagnosticLimit,
     pub error_limit: crate::diagnostics::DiagnosticLimit,
     enabled: u32,
@@ -694,6 +695,14 @@ pub(crate) struct Report {
 }
 
 impl Lint {
+    pub fn unpositioned(&self, text: &str, raw: bool) -> String {
+        if let Some(layout) = self.layout.as_ref().filter(|_| !raw) {
+            layout.format(None, text)
+        } else {
+            text.into()
+        }
+    }
+
     /// Advarsel fra javacs Enter (ikke lint). Den skrives før feilene, som preview-advarslene.
     pub fn enter_warning(&mut self, message: String) {
         if !self.quiet && self.warning_count < self.warning_limit.0 {
@@ -920,7 +929,11 @@ impl Lint {
                         warnings.push((
                             i,
                             pos,
-                            format!("{}:{line}:{col}: {message}", name.to_string_lossy()),
+                            if let Some(layout) = self.layout.as_ref().filter(|_| !raw) {
+                                layout.format(Some((path, &texts[i], event.offset)), &message)
+                            } else {
+                                format!("{}:{line}:{col}: {message}", name.to_string_lossy())
+                            },
                         ));
                     }
                 }

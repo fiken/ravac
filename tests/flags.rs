@@ -196,3 +196,55 @@ fn compiler_options_from_environment_and_files_match_javac() {
         assert_eq!(run(common::ravac()), run(jdk("javac")));
     }
 }
+
+#[test]
+fn diagnostic_layout_uses_original_source_positions_and_javac_messages() {
+    let w = Workspace::new("diagnostic-layout");
+    for (source, options, ok) in [
+        (
+            "package p;\r\nclass T { class N {\r\n\tvoid f() { /* 😀 */ unknown = 1; }\r\n} }",
+            vec!["--diags=layout=%f:%l:%c:%o%_%t%m|%p%m"],
+            false,
+        ),
+        (
+            r#"class T { // \u000a \u000a
+            Unknown x;
+        }"#,
+            vec!["--diags", "layout=%b:%l:%_%m"],
+            false,
+        ),
+        (
+            "strictfp class T {}",
+            vec!["--diags=layout=%b:%l:%p%L%m|no position: %p%m", "-Werror"],
+            false,
+        ),
+        (
+            "class T { int f() { return 1; } }",
+            vec!["--diags=layout=%m"],
+            true,
+        ),
+        (
+            "class T { int f(T t) { return t.missing++; } }",
+            vec!["--diags=layout=%m"],
+            false,
+        ),
+        (
+            "class T { int f() { return missing; } }",
+            vec!["--diags=layout=%m", "-XDrawDiagnostics"],
+            false,
+        ),
+    ] {
+        fs::write(w.0.join("T.java"), source).unwrap();
+        let invoke = |mut cmd: Command| {
+            let output = cmd
+                .current_dir(&w.0)
+                .args(&options)
+                .arg("T.java")
+                .output()
+                .unwrap();
+            assert_eq!(ok, output.status.success());
+            String::from_utf8(output.stderr).unwrap()
+        };
+        assert_eq!(invoke(common::ravac()), invoke(jdk("javac")), "{source}");
+    }
+}

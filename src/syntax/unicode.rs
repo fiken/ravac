@@ -61,7 +61,7 @@ impl Translated {
         starts
     }
 
-    pub fn position(&self, byte: usize) -> (usize, usize) {
+    pub fn original_position(&self, byte: usize) -> (&str, usize) {
         let mut end = self.text[..byte].encode_utf16().count();
         let raw = if let Some((original, escapes)) = &self.original {
             let count = escapes.partition_point(|&(decoded, _)| decoded <= end);
@@ -72,6 +72,11 @@ impl Translated {
         } else {
             &self.text
         };
+        (raw, end)
+    }
+
+    pub fn position(&self, byte: usize) -> (usize, usize) {
+        let (raw, end) = self.original_position(byte);
         let (mut line, mut column) = (1, 1);
         let mut cr = false;
         for ch in raw.encode_utf16().take(end) {
