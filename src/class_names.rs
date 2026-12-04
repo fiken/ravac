@@ -1,0 +1,204 @@
+use crate::{classpath::Classes, diagnostics::method_symbol, syntax::Class};
+use std::collections::HashMap;
+use std::ops::RangeInclusive;
+
+pub(crate) enum Collision {
+    Duplicate(String),
+    Binary(String, String),
+    Defined(String),
+}
+
+fn simple(class: &Class) -> Option<&str> {
+    if let Some(member) = &class.member_name {
+        Some(member)
+    } else if let Some(local) = &class.local {
+        Some(&local.name)
+    } else if class.enclosing.is_none() {
+        class.name.rsplit('/').next()
+    } else {
+        None
+    }
+}
+
+pub(crate) struct Duplicate {
+    pub file: usize,
+    pub offset: usize,
+    pub span: RangeInclusive<usize>,
+    pub issue: Collision,
+}
+
+pub(crate) fn duplicates(units: &[Class], origins: &[usize]) -> Vec<Duplicate> {
+    let mut order: Vec<_> = units
+        .iter()
+        .zip(origins)
+        .filter_map(|(class, &file)| Some((file, class.hierarchy_sites.as_ref()?, class)))
+        .collect();
+    order.sort_by_key(|(file, site, _)| (*file, site.declaration));
+    let mut seen = HashMap::new();
+    let mut duplicates: Vec<Duplicate> = Vec::new();
+    for (file, site, class) in order {
+        if duplicates
+            .last()
+            .is_some_and(|d| d.file == file && d.span.contains(&site.declaration))
+        {
+            continue;
+        }
+        let previous = match seen.entry(class.name.as_str()) {
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                entry.insert(class);
+                continue;
+            }
+            std::collections::hash_map::Entry::Occupied(entry) => *entry.get(),
+        };
+        let issue = if class.enclosing.is_none() {
+            Collision::Duplicate(previous.name.clone())
+        } else if class.enclosing == previous.enclosing && simple(previous) == simple(class) {
+            Collision::Defined(previous.name.clone())
+        } else {
+            Collision::Binary(
+                simple(previous).unwrap_or_default().into(),
+                simple(class).unwrap_or_default().into(),
+            )
+        };
+        duplicates.push(Duplicate {
+            file,
+            offset: site.declaration,
+            span: site.start..=site.end,
+            issue,
+        });
+    }
+    duplicates
+}
+
+pub(crate) fn enclosing_conflict<'a>(
+    class: &Class,
+    classes: &'a Classes<'_>,
+) -> Option<(&'a Class, bool)> {
+    let name = simple(class)?;
+    let mut parent = class.enclosing.as_deref()?;
+    if !parent.contains(name) {
+        return None;
+    }
+    let mut local = class.local.is_some();
+    let mut conflict = None;
+    loop {
+        let enclosing = classes.find(parent).ok()??;
+        local |= enclosing.local.is_some() || enclosing.anonymous.is_some();
+        if conflict.is_none() && simple(enclosing) == Some(name) {
+            conflict = Some(enclosing);
+        }
+        let Some(next) = enclosing.enclosing.as_deref() else {
+            break;
+        };
+        parent = next;
+    }
+    conflict.map(|c| (c, local))
+}
+
+pub(crate) fn message(
+    issue: &Collision,
+    classes: &Classes<'_>,
+    raw: bool,
+) -> crate::syntax::Result<String> {
+    Ok(match issue {
+        Collision::Duplicate(binary) => {
+            let name = classes.qualified_name(binary);
+            if raw {
+                format!("compiler.err.duplicate.class: {name}")
+            } else {
+                format!("duplicate class: {name}")
+            }
+        }
+        Collision::Binary(first, second) => {
+            if raw {
+                format!("compiler.err.same.binary.name: {first}, {second}")
+            } else {
+                format!("classes: {first} and {second} have the same binary name")
+            }
+        }
+        Collision::Defined(name) => defined(classes.get(name)?, classes, raw)?,
+    })
+}
+
+pub(crate) fn defined(
+    class: &Class,
+    classes: &Classes<'_>,
+    raw: bool,
+) -> crate::syntax::Result<String> {
+    let name = if raw {
+        classes.qualified_name(&class.name)
+    } else {
+        simple(class).unwrap_or_default().into()
+    };
+    let kind_of = |class: &Class| {
+        if class.definition.is_some() {
+            "class"
+        } else {
+            class.diagnostic_kind()
+        }
+    };
+    let kind = kind_of(class);
+    let (owner_kind, owner) = if let Some(parent) = &class.enclosing {
+        let parent = classes.get(parent)?;
+        let parent_name = classes.qualified_name(&parent.name);
+        if let Some(local) = &class.local {
+            if let Some((method_name, desc)) = class.declaring_method()
+                && let Some(method) = parent
+                    .methods
+                    .iter()
+                    .find(|m| &m.name == method_name && m.descriptor() == *desc)
+            {
+                let constructor = method_name == "<init>";
+                (
+                    if constructor { "constructor" } else { "method" },
+                    method_symbol(
+                        classes,
+                        method,
+                        if constructor {
+                            simple(parent).unwrap_or("")
+                        } else {
+                            method_name
+                        },
+                    ),
+                )
+            } else {
+                let is_static = local.static_initializer;
+                let init = if is_static { "static" } else { "instance" };
+                return Ok(if raw {
+                    format!(
+                        "compiler.err.already.defined.in.clinit: kindname.{kind}, {name}, kindname.{init}.init, kindname.{}, {parent_name}",
+                        kind_of(parent)
+                    )
+                } else {
+                    format!(
+                        "{kind} {name} is already defined in {init} initializer of {} {parent_name}",
+                        kind_of(parent)
+                    )
+                });
+            }
+        } else {
+            (kind_of(parent), parent_name)
+        }
+    } else {
+        let package = class
+            .name
+            .rsplit_once('/')
+            .map(|(p, _)| p.replace('/', "."))
+            .unwrap_or_else(|| {
+                if raw {
+                    "compiler.misc.unnamed.package"
+                } else {
+                    "unnamed package"
+                }
+                .to_owned()
+            });
+        ("package", package)
+    };
+    Ok(if raw {
+        format!(
+            "compiler.err.already.defined: kindname.{kind}, {name}, kindname.{owner_kind}, {owner}"
+        )
+    } else {
+        format!("{kind} {name} is already defined in {owner_kind} {owner}")
+    })
+}

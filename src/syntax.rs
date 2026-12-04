@@ -449,6 +449,7 @@ pub struct Capture {
 }
 
 pub struct LocalClass {
+    pub static_initializer: bool,
     pub bindings: std::cell::OnceCell<Vec<Capture>>,
     pub has_outer: std::cell::Cell<bool>,
     pub name: String,
@@ -473,6 +474,7 @@ pub struct SupertypeSite {
 
 #[derive(Default)]
 pub struct HierarchySites {
+    pub start: usize,
     pub implicit_enum_abstract: std::cell::Cell<bool>,
     pub parameterized: bool,
     strict_context: bool,
@@ -1952,6 +1954,11 @@ impl<'a> Source<'a> {
         offset
     }
 
+    pub fn omit_types(&mut self, spans: &[&std::ops::RangeInclusive<usize>]) {
+        self.words
+            .retain(|(offset, _)| !spans.iter().any(|r| r.contains(offset)));
+    }
+
     fn scan_declarations(&self, start_item: impl FnMut(usize)) -> Vec<Declaration> {
         Self::scan_types(&self.words, self.release, None, start_item)
     }
@@ -2908,6 +2915,7 @@ impl<'a> Parser<'a> {
             .unwrap_or_else(|| class.name.rsplit('/').next().unwrap())
             .to_owned();
         let mut class = self.members(class, &simple)?;
+        class.hierarchy_sites.as_mut().unwrap().start = start;
         if class.enclosing.is_none() {
             self.warnings
                 .top_levels
@@ -3004,6 +3012,7 @@ impl<'a> Parser<'a> {
         let mut sites = HierarchySites {
             strict_context: self.strict_context || (self.release < 17 && flags & STRICTFP != 0),
             declaration: self.words[self.pos].0,
+            start: self.words[self.pos].0,
             ..Default::default()
         };
         if flags & STRICTFP != 0 {
@@ -3308,6 +3317,7 @@ impl<'a> Parser<'a> {
             strict_context: self.strict_context,
             parameterized: self.parameterized_context,
             // javac posisjonerer en konstantkropp ved konstantnavnet.
+            start: class_offset,
             declaration: if enum_constant {
                 class_offset
             } else {
@@ -4702,6 +4712,7 @@ impl<'a> Parser<'a> {
         let mut class = self.type_header(Some(&host), Some(binary), flags, annotations)?;
         class.member_name = None;
         class.local = Some(LocalClass {
+            static_initializer: initializer_lambda.is_some_and(|(is_static, _)| is_static),
             bindings: Default::default(),
             has_outer: Default::default(),
             name: simple.clone(),
