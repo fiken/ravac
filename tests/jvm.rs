@@ -411,6 +411,33 @@ class Main {
 }
 
 #[test]
+fn type_variable_references_use_all_bounds_and_respect_shadowing() {
+    let output = compare_program(
+        "type-variable-references",
+        r#"package demo;
+import java.util.function.*;
+class Main {
+    interface A { int a(); }
+    interface B { String b(); }
+    static class Pair implements A,B { public int a(){return 5;} public String b(){return "ok";} }
+    static <T extends A & B> String both(T t) {
+        Function<T,String> b = T::b;
+        ToIntFunction<T> a = T::a;
+        return b.apply(t) + a.applyAsInt(t);
+    }
+    static <T> String shadow() {
+        String T = "shadow";
+        Supplier<String> f = T::trim;
+        class Local { String test(){Supplier<String> g = T::trim; return g.get();} }
+        return f.get() + new Local().test();
+    }
+    public static void main(String[] args){System.out.println(both(new Pair()) + ":" + shadow());}
+}"#,
+    );
+    assert_eq!(output, b"ok5:shadowshadow\n");
+}
+
+#[test]
 fn constructor_references_infer_owner_arguments_from_sam_parameters() {
     compare_program(
         "constructor-reference-owner",

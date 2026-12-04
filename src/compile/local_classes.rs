@@ -318,7 +318,9 @@ impl FreeNames<'_, '_> {
     }
     fn expr(&mut self, e: &Expr) -> Result<()> {
         match e {
-            Expr::Name(n, _) | Expr::LocalQualifier(n, ..) => self.name(n),
+            Expr::Name(n, _)
+            | Expr::LocalQualifier(n, ..)
+            | Expr::TypeQualifier(Type::Variable(n, _), _) => self.name(n),
             Expr::Anonymous(n, args) => {
                 self.exprs(&args.values)?;
                 self.class(self.classes.get(n)?)?;

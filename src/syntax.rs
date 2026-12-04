@@ -1148,7 +1148,7 @@ pub enum Expr {
     EnumNew(InvocationArgs),
     ClassLiteral(Type),
     LocalQualifier(String, String, usize),
-    TypeQualifier(Type),
+    TypeQualifier(Type, usize),
     ReferenceCast(Type, Box<Expr>, CastSite, Box<[Annotation]>),
     Boolean(bool),
     Int(i32),
@@ -1202,7 +1202,7 @@ impl Expr {
 
     pub fn member_offset(&self) -> Option<usize> {
         match self {
-            Self::LocalQualifier(_, _, offset) => Some(*offset),
+            Self::LocalQualifier(_, _, offset) | Self::TypeQualifier(_, offset) => Some(*offset),
             Self::Name(_, offset) | Self::Field(_, _, offset) => *offset,
             _ => None,
         }
@@ -2020,7 +2020,7 @@ impl<'a> Parser<'a> {
         let array_constructor =
             reference && end != type_end && self.words.get(end + 1).is_some_and(|t| t.1 == "new");
         if reference && end != name_end && !array_constructor {
-            return Ok(Some(Expr::TypeQualifier(self.ty()?)));
+            return Ok(Some(Expr::TypeQualifier(self.ty()?, start)));
         }
         if !array_constructor
             && (type_end != name_end
@@ -4306,7 +4306,18 @@ impl<'a> Parser<'a> {
                 Expr::Call(None, name, args.values, None, Some(site))
             } else {
                 self.variable_use(&name);
-                if matches!(self.peek(), "." | "::")
+                if self.peek() == "::"
+                    && let Some(variable) = self.type_variables.get(&name)
+                    && self
+                        .imports
+                        .lexical_type(&name, self.lookup, Some(variable))?
+                        .is_none()
+                {
+                    Expr::TypeQualifier(
+                        Type::Variable(name, variable.bound.clone()),
+                        self.words[self.pos - 1].0,
+                    )
+                } else if matches!(self.peek(), "." | "::")
                     && let Some(local) = self
                         .imports
                         .local_types

@@ -118,7 +118,7 @@ impl<'a> Context<'a, '_> {
                 continue;
             }
             for other in
-                self.lookup_candidates(self.classes.get(parent)?, Some(&this), name, arity)?
+                self.lookup_candidates(self.classes.get(parent)?, Some(&this), name, Some(arity))?
             {
                 if other.owner.name != method.owner.name
                     && other.flags & (STATIC | PRIVATE) == 0

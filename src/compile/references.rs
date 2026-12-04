@@ -27,6 +27,17 @@ fn lambda_method(name: String, is_static: bool, ret: Type, sam: &Method) -> Meth
     }
 }
 
+pub(super) enum ReferenceError {
+    Invalid(String),
+    Other(String),
+}
+
+impl From<String> for ReferenceError {
+    fn from(message: String) -> Self {
+        Self::Other(message)
+    }
+}
+
 pub(super) enum AbstractMethods<'a> {
     None,
     One(&'a Class, &'a Method),
@@ -363,11 +374,15 @@ impl<'a> Context<'a, '_> {
         params: &[Type],
         qualified: bool,
         super_target: Option<SuperReceiver<'a>>,
-    ) -> Result<(calls::Candidate<'a>, bool)> {
+    ) -> std::result::Result<(calls::Candidate<'a>, bool), ReferenceError> {
         let owner = self.reference_class(owner_type)?;
         let constructor = name == "<init>";
-        if constructor && (!qualified || owner.flags & (ABSTRACT | ENUM | INTERFACE) != 0) {
-            return Err(format!("invalid constructor reference to {}", owner.name));
+        if constructor
+            && (!qualified
+                || matches!(owner_type, Type::Variable(..))
+                || owner.flags & (ABSTRACT | ENUM | INTERFACE) != 0)
+        {
+            return Err(format!("invalid constructor reference to {}", owner.name).into());
         }
         let mut possibilities = vec![(qualified && !constructor, owner_type, params)];
         if qualified
@@ -393,10 +408,12 @@ impl<'a> Context<'a, '_> {
                 self.array_reference_methods(owner_type, name, Some(args.len()))?
             } else if let Some(target) = super_target {
                 self.lookup_super_methods(target, Some(receiver), name, args.len())?
+            } else if owner_type.intersection_bounds().is_some() {
+                self.lookup_candidates(owner, Some(owner_type), name, Some(args.len()))?
             } else if qualified {
                 self.lookup_class_methods(owner, Some(receiver), name, args.len())?
             } else {
-                self.lookup_candidates(owner, Some(receiver), name, args.len())?
+                self.lookup_candidates(owner, Some(receiver), name, Some(args.len()))?
             };
             for mut method in methods {
                 if (method.flags & STATIC != 0) == is_static {
@@ -442,13 +459,27 @@ impl<'a> Context<'a, '_> {
                 }
             }
         }
+        let mut hidden = None;
         for (loose, expand) in [(false, false), (true, false), (true, true)] {
             let mut applicable = vec![];
             for (method, args) in &candidates {
                 if let Some(params) = method.parameters_for(args.len(), expand)?
                     && self.compatible(args, &params, loose)?
                 {
-                    applicable.push((method, params));
+                    if super_target.is_none()
+                        && !constructor
+                        && !matches!(owner_type, Type::Array(_))
+                        && method.flags & (PROTECTED | STATIC) == PROTECTED
+                        && method.owner.name.rsplit_once('/').map(|p| p.0)
+                            != method.access_from.name.rsplit_once('/').map(|p| p.0)
+                        && !self
+                            .classes
+                            .is_subtype(&owner.name, &method.access_from.name)?
+                    {
+                        hidden = Some(method);
+                    } else {
+                        applicable.push((method, params));
+                    }
                 }
             }
             if applicable.is_empty() {
@@ -466,7 +497,7 @@ impl<'a> Context<'a, '_> {
                     }
                 }
                 if specific && best.replace(*method).is_some() {
-                    return Err(format!("ambiguous method reference {name}"));
+                    return Err(format!("ambiguous method reference {name}").into());
                 }
             }
             let mut method = best
@@ -481,7 +512,14 @@ impl<'a> Context<'a, '_> {
             }
             return Ok((method, expand));
         }
-        Err(format!("no compatible method reference {name}"))
+        if let Some(method) = hidden {
+            let symbol = crate::diagnostics::method_symbol(self.classes, method, name);
+            let owner = self.classes.qualified_name(&method.owner.name);
+            return Err(ReferenceError::Invalid(format!(
+                "(compiler.misc.invalid.mref: kindname.method, (compiler.misc.report.access: {symbol}, protected, {owner}))"
+            )));
+        }
+        Err(format!("no compatible method reference {name}").into())
     }
 
     fn functional_throws(&self, target: &Type, sam: &Method) -> Option<Vec<Type>> {
@@ -719,14 +757,10 @@ impl<'a> Context<'a, '_> {
         }
         let methods = if matches!(ty, Type::Array(_)) {
             self.array_reference_methods(&ty, name, None)
+        } else if let Some(target) = super_target {
+            self.lookup_class_methods_from(Some(target.host), owner, Some(&ty), name, None)
         } else {
-            self.lookup_class_methods_from(
-                super_target.map(|s| s.host),
-                owner,
-                Some(&ty),
-                name,
-                None,
-            )
+            self.lookup_candidates(owner, Some(&ty), name, None)
         }
         .ok()?;
         let mut members = methods
@@ -777,7 +811,7 @@ impl<'a> Context<'a, '_> {
                 None if matches!(ty, Type::Array(_)) => {
                     self.array_reference_methods(&ty, name, Some(n))
                 }
-                None => self.lookup_candidates(owner, Some(&ty), name, n),
+                None => self.lookup_candidates(owner, Some(&ty), name, Some(n)),
             }
             .ok()?;
             for m in methods {
@@ -995,7 +1029,14 @@ impl<'a> Context<'a, '_> {
             let target = self.super_receiver(qualifier.as_deref())?;
             return Ok((self.load_super_receiver(target)?, false, Some(target)));
         }
-        if let Expr::TypeQualifier(ty) = base {
+        if let Expr::TypeQualifier(ty, offset) = base {
+            if let Type::Variable(name, _) = ty
+                && constructor_target.is_none()
+                && self.bound_name(name)?
+            {
+                let value = self.expr(&Expr::Name(name.clone(), Some(*offset)))?;
+                return Ok((value, false, None));
+            }
             check_type(ty, self.classes)?;
             return Ok((ty.clone(), true, None));
         }
@@ -1040,18 +1081,30 @@ impl<'a> Context<'a, '_> {
         name: &str,
         params: &[Type],
         result: &Type,
-    ) -> Option<Type> {
+    ) -> std::result::Result<Type, ReferenceError> {
         let mut pool = Pool::default();
         let mut probe = self.type_probe(&mut pool);
-        let (owner, qualified, super_target) = probe
-            .reference_receiver(base, (name == "<init>").then_some(result))
-            .ok()?;
-        let (mut method, _) = self
-            .referenced_method(base, &owner, name, params, qualified, super_target)
-            .ok()?;
+        let (owner, qualified, super_target) =
+            probe.reference_receiver(base, (name == "<init>").then_some(result))?;
+        let (mut method, _) =
+            self.referenced_method(base, &owner, name, params, qualified, super_target)?;
         let unbound = qualified && method.flags & STATIC == 0 && name != "<init>";
         self.infer_reference_result(&mut method, &owner, &params[usize::from(unbound)..], result);
-        Some(method.result)
+        Ok(method.result)
+    }
+
+    fn reference_diagnostic(
+        &mut self,
+        offset: usize,
+        qualified: bool,
+        message: String,
+    ) -> Result<()> {
+        self.case_error(offset, BodyError::Invocation(message))?;
+        if !qualified {
+            self.code.op(0x57, -1);
+        }
+        self.code.op(0x01, 1);
+        Ok(())
     }
 
     pub(super) fn method_reference(
@@ -1065,33 +1118,45 @@ impl<'a> Context<'a, '_> {
         let (sam, params, result) = self.functional_signature(target)?;
         let (owner_type, qualified, super_target) =
             self.reference_receiver(base, (name == "<init>").then_some(&result))?;
+        if name == "<init>"
+            && qualified
+            && let Type::Variable(var, _) = &owner_type
+        {
+            return self.reference_diagnostic(offset, true, format!("compiler.err.type.found.req: (compiler.misc.type.parameter: {var}), (compiler.misc.type.req.class.array)"));
+        }
         let receiver = self.reference_class(&owner_type)?;
         let (mut method, expand) =
             match self.referenced_method(base, &owner_type, name, &params, qualified, super_target)
             {
                 Ok(found) => found,
-                Err(_)
-                    if !argument
-                        && name == "<init>"
-                        && qualified
-                        && receiver.flags & (ABSTRACT | ENUM | INTERFACE) == 0
-                        && self.diagnostics.is_some()
-                        && !self.probing_types
-                        && let Some(reason) = self.constructor_reference_error(
-                            receiver,
-                            &owner_type,
-                            &params,
-                            base,
-                        )? =>
-                {
-                    self.case_error(
+                Err(error) => {
+                    let recover = !argument && self.diagnostics.is_some() && !self.probing_types;
+                    let reason = match error {
+                        ReferenceError::Invalid(reason) if recover => reason,
+                        ReferenceError::Other(_)
+                            if recover
+                                && qualified
+                                && name == "<init>"
+                                && receiver.flags & (ABSTRACT | ENUM | INTERFACE) == 0
+                                && let Some(reason) = self.constructor_reference_error(
+                                    receiver,
+                                    &owner_type,
+                                    &params,
+                                    base,
+                                )? =>
+                        {
+                            reason
+                        }
+                        ReferenceError::Other(message) | ReferenceError::Invalid(message) => {
+                            return Err(message);
+                        }
+                    };
+                    return self.reference_diagnostic(
                         offset,
-                        BodyError::Invocation(format!("compiler.err.prob.found.req: {reason}")),
-                    )?;
-                    self.code.op(0x01, 1);
-                    return Ok(());
+                        qualified,
+                        format!("compiler.err.prob.found.req: {reason}"),
+                    );
                 }
-                Err(err) => return Err(err),
             };
         if self.pool.emitting {
             crate::lint::deprecation::method(
@@ -1132,12 +1197,7 @@ impl<'a> Context<'a, '_> {
                 && self.diagnostics.is_some()
                 && let Some(reason) = self.conversion_reason(&method.result, &result)?
             {
-                self.case_error(offset, BodyError::Invocation(format!("compiler.err.prob.found.req: (compiler.misc.incompatible.ret.type.in.mref: {reason})")))?;
-                if !qualified {
-                    self.code.op(0x57, -1);
-                }
-                self.code.op(0x01, 1);
-                return Ok(());
+                return self.reference_diagnostic(offset, qualified, format!("compiler.err.prob.found.req: (compiler.misc.incompatible.ret.type.in.mref: {reason})"));
             }
             return Err(format!(
                 "incompatible return type for method reference {name}"

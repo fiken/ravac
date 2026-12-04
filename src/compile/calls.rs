@@ -432,7 +432,7 @@ impl<'a> Context<'a, '_> {
         owner: &'a Class,
         receiver: Option<&Type>,
         name: &str,
-        arity: usize,
+        arity: Option<usize>,
     ) -> Result<Vec<Candidate<'a>>> {
         if name != "<init>"
             && let Some(bounds) = receiver.and_then(Type::intersection_bounds)
@@ -441,7 +441,9 @@ impl<'a> Context<'a, '_> {
             let mut group: Vec<Candidate<'a>> = vec![];
             for bound in bounds {
                 let class = self.object(bound.clone())?;
-                for candidate in self.lookup_class_methods(class, receiver, name, arity)? {
+                for candidate in
+                    self.lookup_class_methods_from(None, class, receiver, name, arity)?
+                {
                     if let Some(prior) = group.iter_mut().find(|m| m.params == candidate.params) {
                         if prior.result != candidate.result
                             && assignable(self.classes, &candidate.result, &prior.result)?
@@ -455,7 +457,7 @@ impl<'a> Context<'a, '_> {
             }
             return Ok(group);
         }
-        self.lookup_class_methods(owner, receiver, name, arity)
+        self.lookup_class_methods_from(None, owner, receiver, name, arity)
     }
     pub(super) fn lookup_class_methods(
         &self,
@@ -710,11 +712,11 @@ impl<'a> Context<'a, '_> {
         let mut methods = match receiver {
             Some(base) => {
                 if let Some(owner) = self.class_qualifier(base)? {
-                    self.lookup_candidates(owner, None, name, args.len())?
+                    self.lookup_candidates(owner, None, name, Some(args.len()))?
                 } else if let Some(ty) = self.known_expression_type(base)?
                     && let Ok(owner) = self.object(ty.clone())
                 {
-                    self.lookup_candidates(owner, Some(&ty), name, args.len())?
+                    self.lookup_candidates(owner, Some(&ty), name, Some(args.len()))?
                 } else {
                     return Ok(None);
                 }
@@ -722,7 +724,7 @@ impl<'a> Context<'a, '_> {
             None => match self.lexical_method_owner(name)? {
                 Some(owner) => {
                     let ty = generics::instance_type(self.classes, owner)?;
-                    self.lookup_candidates(owner, Some(&ty), name, args.len())?
+                    self.lookup_candidates(owner, Some(&ty), name, Some(args.len()))?
                 }
                 None => self.imported_methods(name, Some(args.len()))?,
             },

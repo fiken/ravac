@@ -102,23 +102,27 @@ impl Context<'_, '_> {
         {
             return Ok(Some(reason));
         }
-        if result != Type::Void {
-            let from = match arg.expr {
-                Some(Expr::MethodReference(base, name, _)) => {
-                    self.reference_return_type(base, name, &params, &result)
+        let from = match arg.expr {
+            Some(Expr::MethodReference(base, name, _)) => {
+                match self.reference_return_type(base, name, &params, &result) {
+                    Ok(ty) => Some(ty),
+                    Err(references::ReferenceError::Invalid(reason)) => return Ok(Some(reason)),
+                    Err(_) => None,
                 }
-                Some(Expr::ArrayConstructor(array, _))
-                    if params.len() == 1 && self.convertible(&params[0], &Type::Int, true)? =>
-                {
-                    Some(array.clone())
-                }
-                _ => None,
-            };
-            if let Some(from) = from {
-                return Ok(self
-                    .conversion_reason(&from, &result)?
-                    .map(|why| format!("(compiler.misc.incompatible.ret.type.in.mref: {why})")));
             }
+            Some(Expr::ArrayConstructor(array, _))
+                if params.len() == 1 && self.convertible(&params[0], &Type::Int, true)? =>
+            {
+                Some(array.clone())
+            }
+            _ => None,
+        };
+        if result != Type::Void
+            && let Some(from) = from
+        {
+            return Ok(self
+                .conversion_reason(&from, &result)?
+                .map(|why| format!("(compiler.misc.incompatible.ret.type.in.mref: {why})")));
         }
         let Some(Expr::Lambda(lambda)) = arg.expr else {
             return Ok(None);
@@ -328,7 +332,7 @@ impl<'a> Context<'a, '_> {
         params: &[Type],
         base: &Expr,
     ) -> Result<Option<String>> {
-        let diamond = !matches!(base, Expr::TypeQualifier(_));
+        let diamond = !matches!(base, Expr::TypeQualifier(..));
         let arguments = params
             .iter()
             .map(|ty| Argument {

@@ -2101,7 +2101,7 @@ impl<'a, 'p> Context<'a, 'p> {
             }
             None => {
                 let methods =
-                    self.lookup_candidates(owner, receiver_type.as_ref(), name, args.len())?;
+                    self.lookup_candidates(owner, receiver_type.as_ref(), name, Some(args.len()))?;
                 if methods.is_empty() && self.diagnostics.is_some() {
                     self.lookup_class_methods_from(None, owner, receiver_type.as_ref(), name, None)?
                 } else {
@@ -2953,7 +2953,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 }
                 self.read_field(None, name, expr.member_offset())
             }
-            Expr::TypeQualifier(_) => Err("type qualifier requires a method reference".into()),
+            Expr::TypeQualifier(..) => Err("type qualifier requires a method reference".into()),
             Expr::Field(base, name, _) => self.read_field(Some(base), name, expr.member_offset()),
             Expr::Null => {
                 self.code.op(0x01, 1);
