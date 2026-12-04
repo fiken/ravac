@@ -194,7 +194,7 @@ fn validate_type(
 }
 
 pub(crate) fn assignable(classes: &Classes<'_>, actual: &Type, wanted: &Type) -> Result<bool> {
-    subtype_check(classes, actual, wanted, None)
+    subtype_check(classes, actual, wanted, None, true)
 }
 
 struct BoundCheck<'a> {
@@ -217,8 +217,9 @@ fn subtype_check(
     actual: &Type,
     wanted: &Type,
     active: Option<&BoundCheck<'_>>,
+    allow_raw: bool,
 ) -> Result<bool> {
-    let subtype = |from: &Type, to: &Type| subtype_check(classes, from, to, active);
+    let subtype = |from: &Type, to: &Type| subtype_check(classes, from, to, active, allow_raw);
     if same_type_reference(actual, wanted) {
         return Ok(true);
     }
@@ -277,6 +278,7 @@ fn subtype_check(
                 &generics::upper_bound(&bound.resolved(), actual),
                 wanted,
                 Some(&check),
+                allow_raw,
             )
         }
         (_, Type::Member(outer, inner)) => {
@@ -285,7 +287,7 @@ fn subtype_check(
                 Some(Type::Member(owner, member)) => {
                     subtype(&owner, outer)? && subtype(&member, inner)?
                 }
-                Some(Type::Object(_)) => wanted.reifiable(),
+                Some(Type::Object(_)) => allow_raw && wanted.reifiable(),
                 _ => false,
             })
         }
@@ -297,6 +299,9 @@ fn subtype_check(
                 if got.len() != args.len() {
                     return Ok(false);
                 }
+                // Type argument containment requires subtyping without unchecked conversion.
+                let subtype =
+                    |from: &Type, to: &Type| subtype_check(classes, from, to, active, false);
                 for (i, (arg, bound)) in got.iter().zip(args).enumerate() {
                     let compatible = match bound {
                         Type::Wildcard => true,
@@ -326,7 +331,7 @@ fn subtype_check(
                 }
                 true
             }
-            Some(Type::Object(_)) => args.iter().all(|t| *t == Type::Wildcard),
+            Some(Type::Object(_)) => allow_raw && args.iter().all(|t| *t == Type::Wildcard),
             _ => false,
         }),
         (Type::Object(source) | Type::Parameterized(source, _), Type::Object(target)) => {

@@ -3,6 +3,31 @@ mod common;
 use common::{compare_diagnostics, compare_program};
 
 #[test]
+fn unchecked_raw_conversion_does_not_apply_inside_wildcard_bounds() {
+    compare_diagnostics(
+        "raw-wildcard-bounds",
+        &[(
+            "Test.java",
+            r#"import java.util.*;
+class Test {
+    static <T> void sort(T[] values, Comparator<? super T> comparator) {}
+    static void read(List<? extends List<?>> values) {}
+    static void write(List<? super List[]> values) {}
+    void check(List raw, List[] array, Comparator<List<?>> cmp,
+               List<List> lists, List<List<?>[]> arrays) {
+        List<?> direct = raw;
+        List<?>[] directArray = array;
+        sort(array, cmp);
+        read(lists);
+        write(arrays);
+    }
+}"#,
+        )],
+        &[],
+    );
+}
+
+#[test]
 fn callback_throws_preserves_the_callers_type_variable() {
     compare_diagnostics(
         "callback-throws-variable",

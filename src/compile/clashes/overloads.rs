@@ -214,8 +214,8 @@ fn ambiguous(classes: &Classes<'_>, receiver: &Type, a: &Member<'_>, b: &Member<
             return false;
         };
         if same_type(x, y)
-            || subtype_check(classes, x, y, None) == Ok(true)
-            || subtype_check(classes, y, x, None) == Ok(true)
+            || assignable(classes, x, y) == Ok(true)
+            || assignable(classes, y, x) == Ok(true)
         {
             continue;
         }
