@@ -297,6 +297,24 @@ impl<'a> Member<'a> {
     }
 }
 
+pub(super) fn inherited_override_problem(
+    classes: &Classes<'_>,
+    receiver: &Type,
+    site: Option<usize>,
+    implementation: (&Class, &Method),
+    target: (&Class, &Method),
+    raw: bool,
+) -> Option<String> {
+    let m = Member::new(implementation.0, implementation.1);
+    let p = Member::new(target.0, target.1);
+    let mut warnings = vec![];
+    let problem = overrides::override_problem(classes, receiver, &m, &p, &mut warnings);
+    if let Some(site) = site {
+        overrides::record_warnings(classes, receiver, &m, &p, site, site, warnings);
+    }
+    problem.map(|issue| issue.message(classes, receiver, &m, &p, raw))
+}
+
 pub(super) fn adapted_return(
     classes: &Classes<'_>,
     receiver: &Type,
@@ -831,7 +849,8 @@ pub(super) fn check(
             && let Some(sites) = &class.hierarchy_sites
             && compare_inherited
             && let Some(message) = inheritance
-                .returns(group, n)
+                .concrete_conflict(group, n)
+                .or_else(|| inheritance.returns(group, n))
                 .or_else(|| {
                     multiple_parents
                         .then(|| inherited_clash(classes, &receiver, class, group, n, raw))

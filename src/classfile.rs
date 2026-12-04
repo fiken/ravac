@@ -1519,7 +1519,10 @@ pub fn encode(
                 && !method.name.starts_with("lambda$");
         // javac skriver flaggene uten navn når ytre instans eller enumparametre er syntetiske/mandated.
         let flagged = classes.target_level >= 8
-            && (outer_param || value_of || method.params.iter().any(|(n, _)| n == "<name>"));
+            && (bridge
+                || outer_param
+                || value_of
+                || method.params.iter().any(|(n, _)| n == "<name>"));
         let total = method.params.len() + usize::from(outer_param) + capture_params;
         if (names || flagged) && total != 0 {
             let name_index = |pool: &mut Pool, n: &str| if names { pool.utf(n) } else { 0 };

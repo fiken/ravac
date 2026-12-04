@@ -68,6 +68,86 @@ impl Inheritance<'_> {
                 .is_some_and(|(a, b)| a.subsignature(b))
         })
     }
+    pub(super) fn concrete_conflict(&self, group: &[Member<'_>], n: usize) -> Option<String> {
+        let parent = self.class?.parent.as_deref()?;
+        if !self
+            .classes
+            .find(parent)
+            .ok()??
+            .signature
+            .as_deref()
+            .is_some_and(|s| s.starts_with('<'))
+        {
+            return None;
+        }
+        let projected = |m: &Member<'_>| {
+            generics::as_super(self.classes, self.receiver, &m.owner.name)
+                .ok()
+                .flatten()
+        };
+        let concrete = |m: &Member<'_>| {
+            m.owner.flags & INTERFACE == 0 && m.method.flags & (STATIC | ABSTRACT) == 0
+        };
+        let overridden = |m: &Member<'_>| {
+            group.iter().any(|other| {
+                other.owner.name != m.owner.name
+                    && other.method.flags & (STATIC | PRIVATE) == 0
+                    && self.classes.is_subtype(&other.owner.name, &m.owner.name) == Ok(true)
+                    && adapted_return(
+                        self.classes,
+                        &other.owner.declaration_type(),
+                        other.owner,
+                        other.method,
+                        m.owner,
+                        m.method,
+                    )
+            })
+        };
+        for a in group[n..]
+            .iter()
+            .rev()
+            .filter(|m| concrete(m) && m.method.binary_signature.is_some())
+        {
+            let site = a.signature(self.classes, self.receiver)?;
+            let declared = a.adapt(self.classes, &a.owner.declaration_type(), "M")?;
+            if site.same(&declared) {
+                continue;
+            }
+            for b in group[n..].iter().rev().filter(|m| concrete(m)) {
+                if std::ptr::eq(a, b) || a.erased_matches(b) {
+                    continue;
+                }
+                let other = b.signature(self.classes, self.receiver)?;
+                if !(site.subsignature(other) || other.subsignature(site))
+                    || overridden(a)
+                    || overridden(b)
+                {
+                    continue;
+                }
+                let owners = [
+                    projected(a)?,
+                    projected(b)?,
+                    generics::as_super(self.classes, self.receiver, parent).ok()??,
+                ];
+                let mut names = crate::diagnostics::TypePrinter::new(self.classes);
+                let [left, right, owner] = owners.each_ref().map(|t| names.print(t));
+                let (first, second) = (
+                    symbol(self.classes, a.method),
+                    symbol(self.classes, b.method),
+                );
+                return Some(if self.raw {
+                    format!(
+                        "compiler.err.concrete.inheritance.conflict: {first}, {left}, {second}, {right}, {owner}"
+                    )
+                } else {
+                    format!(
+                        "{owner} inherits {first} from {left} and {second} from {right} with the same signature"
+                    )
+                });
+            }
+        }
+        None
+    }
     pub(super) fn returns(&self, group: &[Member<'_>], n: usize) -> Option<String> {
         let classes = self.classes;
         let receiver = self.receiver;
