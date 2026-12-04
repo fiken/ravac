@@ -1,3 +1,4 @@
+use crate::syntax::ResourceSite;
 pub(crate) mod deprecation;
 pub(crate) mod preview;
 pub(crate) mod serial;
@@ -37,6 +38,7 @@ impl Warning {
             WarningKind::Deprecated(usage) => usage.order.unwrap_or((self.offset, self.offset)),
             WarningKind::MissingDeprecatedAnnotation(end) => (*end, self.offset),
             WarningKind::Serial(w) => (w.class_end, w.member),
+            WarningKind::UnusedResource(_, site) => (site.body_end, self.offset),
             WarningKind::RedundantCast(_, end) => (*end, usize::MAX - self.offset),
             WarningKind::EqualsWithoutHash { end, .. } => (*end, self.offset),
             WarningKind::Override {
@@ -50,6 +52,9 @@ impl Warning {
 }
 
 pub(crate) enum WarningKind {
+    UnusedResource(String, ResourceSite),
+    ExplicitClose,
+    InterruptedClose(Type, usize),
     EmptyIf,
     Fallthrough,
     AbruptFinally,
@@ -173,6 +178,7 @@ pub(crate) enum Category {
     Path,
     Empty,
     Fallthrough,
+    Try,
     Finally,
     DivZero,
     Deprecation,
@@ -207,6 +213,7 @@ impl Category {
             "strictfp" => Self::Strictfp,
             "empty" => Self::Empty,
             "fallthrough" => Self::Fallthrough,
+            "try" => Self::Try,
             "finally" => Self::Finally,
             "divzero" => Self::DivZero,
             _ => return None,
@@ -225,6 +232,32 @@ impl WarningKind {
         };
         let mut printer = TypePrinter::new(classes);
         let (source, target, key, label) = match self {
+            Self::ExplicitClose => {
+                return basic(
+                    "try",
+                    "try.explicit.close.call",
+                    "explicit call to close() on an auto-closeable resource",
+                );
+            }
+            Self::UnusedResource(name, _) => {
+                return Some(if raw {
+                    format!("compiler.warn.try.resource.not.referenced: {name}")
+                } else {
+                    format!(
+                        "warning: [try] auto-closeable resource {name} is never referenced in body of corresponding try statement"
+                    )
+                });
+            }
+            Self::InterruptedClose(ty, _) => {
+                let name = printer.print(ty);
+                return Some(if raw {
+                    format!("compiler.warn.try.resource.throws.interrupted.exc: {name}")
+                } else {
+                    format!(
+                        "warning: [try] auto-closeable resource {name} has a member method close() that could throw InterruptedException"
+                    )
+                });
+            }
             Self::EmptyIf => return basic("empty", "empty.if", "empty statement after if"),
             Self::Fallthrough => {
                 return basic(
@@ -518,7 +551,9 @@ impl Lint {
             let order = |event: &Warning| {
                 let flow = matches!(
                     event.kind,
-                    WarningKind::Fallthrough | WarningKind::AbruptFinally
+                    WarningKind::Fallthrough
+                        | WarningKind::AbruptFinally
+                        | WarningKind::UnusedResource(..)
                 );
                 if flow
                     && let Some((name, span)) = source
@@ -532,10 +567,10 @@ impl Lint {
                         .flatten()
                         .and_then(|c| c.hierarchy_sites.as_ref())
                         .map_or(span.end - 1, |s| s.end);
-                    (end, flow, event.offset)
+                    (end, flow, event.order())
                 } else {
                     let (pos, tie) = event.order();
-                    (pos, flow, tie)
+                    (pos, flow, (pos, tie))
                 }
             };
             source.events.sort_by_cached_key(&order);
@@ -550,6 +585,9 @@ impl Lint {
                     continue;
                 }
                 let category = match &event.kind {
+                    WarningKind::UnusedResource(..)
+                    | WarningKind::ExplicitClose
+                    | WarningKind::InterruptedClose(..) => Category::Try,
                     WarningKind::EmptyIf => Category::Empty,
                     WarningKind::Fallthrough => Category::Fallthrough,
                     WarningKind::AbruptFinally => Category::Finally,
@@ -572,6 +610,8 @@ impl Lint {
                     _ => Category::Unchecked,
                 };
                 let scope_offset = match &event.kind {
+                    WarningKind::UnusedResource(_, site) => site.statement,
+                    WarningKind::InterruptedClose(_, scope) => *scope,
                     WarningKind::Serial(w) => w.member,
                     WarningKind::Override { scope, .. } => *scope,
                     _ => event.offset,

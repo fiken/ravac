@@ -383,6 +383,7 @@ pub struct SuperConstructor {
 }
 
 pub struct Capture {
+    pub resource_use: Option<Rc<std::cell::Cell<bool>>>,
     pub initially_unassigned: bool,
     pub readonly: bool,
     pub reads: std::cell::RefCell<crate::diagnostics::CaptureSites>,
@@ -943,6 +944,13 @@ pub struct LocalDecl {
     pub readonly: bool,
 }
 
+#[derive(Clone, Copy)]
+pub struct ResourceSite {
+    pub variable: usize,
+    pub statement: usize,
+    pub body_end: usize,
+}
+
 pub struct LocatedExpr {
     pub expr: Expr,
     pub offset: Option<usize>,
@@ -982,7 +990,7 @@ pub enum Stmt {
     Yield(Expr),
     Try(Vec<Statement>, Vec<Catch>),
     Finally(Vec<Statement>, Vec<Statement>, usize),
-    Resource(Option<LocalDecl>, Expr, Vec<Statement>, usize),
+    Resource(Option<LocalDecl>, Expr, Vec<Statement>, ResourceSite),
     Super(Option<Expr>, InvocationArgs),
     This(InvocationArgs),
     EnumArray(Vec<String>),
@@ -3508,8 +3516,11 @@ impl<'a> Parser<'a> {
                         if local.is_some() {
                             self.need("=")?;
                         }
+                        let init_start = self.words[self.pos].0;
                         let (init, offset) = self.operand(0, ExpressionMode::Assignment)?;
                         if let Some(decl) = local {
+                            self.warnings
+                                .scope(&decl.annotations, init_start..self.words[self.pos].0);
                             let offset = decl.name_offset;
                             resources.push((Some(decl), init, offset));
                         } else if matches!(init, Expr::Name(..) | Expr::Field(..))
@@ -3530,7 +3541,12 @@ impl<'a> Parser<'a> {
             }
             let mut body = self.block()?;
             for (local, init, offset) in resources.into_iter().rev() {
-                body = vec![Stmt::Resource(local, init, body, offset).into()];
+                let site = ResourceSite {
+                    variable: offset,
+                    statement: try_offset,
+                    body_end: self.words[self.pos - 1].0,
+                };
+                body = vec![Stmt::Resource(local, init, body, site).into()];
             }
             let mut catches = vec![];
             while self.take("catch") {

@@ -8,7 +8,66 @@ pub(super) struct Cleanup {
     branches: Vec<(BranchTarget, usize, FinalAssignments)>,
 }
 
+pub(super) fn warn_interrupted_close(
+    classes: &Classes<'_>,
+    ty: &Type,
+    offset: usize,
+    scope: usize,
+) -> Result<()> {
+    if matches!(ty, Type::Object(n) if n == "java/lang/AutoCloseable") {
+        return Ok(());
+    }
+    let interrupted = Type::Object("java/lang/InterruptedException".into());
+    for bound in ty.intersection_bounds().unwrap_or(std::slice::from_ref(ty)) {
+        let Some(name) = bound.class_name() else {
+            return Ok(());
+        };
+        let owner = classes.get(&name)?;
+        let supers = classes.superclasses(&name)?;
+        let interfaces = hierarchy::interfaces(owner, &supers, classes)?;
+        for class in std::iter::once(owner).chain(supers).chain(interfaces) {
+            for method in class.methods.iter().filter(|m| {
+                m.name == "close"
+                    && m.params.is_empty()
+                    && m.flags & (PUBLIC | STATIC | 0x0040) == PUBLIC
+            }) {
+                let throws = generics::receiver_throws(classes, class, Some(ty), method)
+                    .unwrap_or_else(|| {
+                        method
+                            .exceptions
+                            .iter()
+                            .cloned()
+                            .map(Type::Object)
+                            .collect()
+                    });
+                let mut possible = false;
+                for exception in &throws {
+                    possible |= assignable(classes, &interrupted, exception)?;
+                }
+                if !possible {
+                    return Ok(());
+                }
+            }
+        }
+    }
+    classes.warnings.borrow_mut().push(crate::lint::Warning {
+        offset,
+        kind: crate::lint::WarningKind::InterruptedClose(ty.clone(), scope),
+    });
+    Ok(())
+}
+
 impl Context<'_, '_> {
+    pub(super) fn is_resource_variable(&self, name: &str) -> Result<bool> {
+        if self.slot(name).is_some() {
+            return Ok(self.resource_uses.contains_key(name));
+        }
+        Ok(self
+            .lexical_field(name)?
+            .and_then(|f| f.capture)
+            .is_some_and(|c| c.resource_use.is_some()))
+    }
+
     pub(super) fn branch_to(
         &mut self,
         destination: BranchTarget,
@@ -289,8 +348,9 @@ impl Context<'_, '_> {
         local: Option<&LocalDecl>,
         init: &Expr,
         body: &[Statement],
-        offset: usize,
+        site: ResourceSite,
     ) -> Result<bool> {
+        let offset = site.variable;
         let scope = self.locals.len();
         let temporary = format!("<resource:{scope}>");
         let name = local.map_or(temporary.as_str(), |decl| decl.name.as_str());
@@ -334,12 +394,30 @@ impl Context<'_, '_> {
         if self.classes.debug.vars && local.is_some() {
             self.code.start_local(self.locals.len(), slot, name, &ty);
         }
+        let lint_resource = self.classes.lint_try && self.pool.emitting && local.is_some();
+        if lint_resource {
+            warn_interrupted_close(self.classes, &ty, offset, site.statement)?;
+            self.resource_uses.insert(name.into(), Default::default());
+        }
         let value = self.begin_cleanup(Some(name))?;
         let ret = &self.method.ret;
         let start = self.code.position();
         let outer = self.thrown.replace(vec![]);
         let normal = self.block(body)?;
         let body_exceptions = std::mem::replace(&mut self.thrown, outer).unwrap();
+        if lint_resource
+            && let Some(used) = self.resource_uses.remove(name)
+            && !used.get()
+            && !name.starts_with("<unnamed:")
+        {
+            self.classes
+                .warnings
+                .borrow_mut()
+                .push(crate::lint::Warning {
+                    offset,
+                    kind: crate::lint::WarningKind::UnusedResource(name.into(), site),
+                });
+        }
         let resource = self.resources.pop().unwrap();
         if self.code.position() == start {
             self.code.op(0x00, 0);

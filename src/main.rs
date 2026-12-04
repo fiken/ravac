@@ -454,6 +454,7 @@ fn compile_sources(
     libraries.lint_divzero = lint.enabled(lint::Category::DivZero, false);
     libraries.rawtypes = lint.enabled(lint::Category::Rawtypes, false);
     libraries.overrides = lint.enabled(lint::Category::Overrides, false);
+    libraries.lint_try = lint.enabled(lint::Category::Try, false);
     libraries.lint_cast = lint.enabled(lint::Category::Cast, false);
     libraries.warn_forward_reference = lint.warn_forward_reference;
     let release = binary.source_level;

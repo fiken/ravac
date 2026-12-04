@@ -54,6 +54,7 @@ impl Anonymous {
 impl<'a> Context<'a, '_> {
     pub(super) fn capture_binding(&self, local: &str, ty: &Type, field_name: String) -> Capture {
         Capture {
+            resource_use: self.resource_uses.get(local).cloned(),
             initially_unassigned: self.finals.unassigned.contains(local)
                 || self.initializing.as_deref() == Some(local),
             readonly: self.final_locals.contains_key(local)
@@ -280,6 +281,9 @@ impl<'a> Context<'a, '_> {
         let Some(offset) = offset else { return };
         if self.probing_types {
             return;
+        }
+        if read && let Some(used) = &capture.resource_use {
+            used.set(true);
         }
         if read
             && !(write && capture.readonly)

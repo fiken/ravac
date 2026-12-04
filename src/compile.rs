@@ -460,6 +460,19 @@ pub fn compile(
             ));
         }
     }
+    if classes.lint_try
+        && interfaces
+            .iter()
+            .any(|i| i.name == "java/lang/AutoCloseable")
+        && let Some(sites) = &class.hierarchy_sites
+    {
+        resources::warn_interrupted_close(
+            classes,
+            &class.declaration_type(),
+            sites.declaration,
+            sites.declaration,
+        )?;
+    }
     if issues.is_empty() && classes.overrides {
         lint_equals(class, &supers, classes);
     }
@@ -784,6 +797,7 @@ struct Context<'a, 'p> {
     before_super: bool,
     failed_call_site: Option<usize>,
     resources: Vec<resources::Cleanup>,
+    resource_uses: HashMap<String, std::rc::Rc<std::cell::Cell<bool>>>,
     loops: Vec<JumpTarget>,
     yields: Vec<switches::YieldTarget>,
     breaks: Vec<JumpTarget>,
@@ -833,6 +847,7 @@ impl<'a, 'p> Context<'a, 'p> {
             before_super: false,
             failed_call_site: None,
             resources: vec![],
+            resource_uses: HashMap::new(),
             loops: vec![],
             yields: vec![],
             breaks: vec![],
@@ -2299,6 +2314,22 @@ impl<'a, 'p> Context<'a, 'p> {
             call.report_warnings(self.classes, offset);
         }
         let method = call.method;
+        if self.classes.lint_try
+            && self.pool.emitting
+            && method.name == "close"
+            && method.params.is_empty()
+            && let Some(site) = site
+            && let Some(Expr::Name(name, _) | Expr::LocalQualifier(name, ..)) = receiver
+            && self.is_resource_variable(name)?
+        {
+            self.classes
+                .warnings
+                .borrow_mut()
+                .push(crate::lint::Warning {
+                    offset: site.selector,
+                    kind: crate::lint::WarningKind::ExplicitClose,
+                });
+        }
         if self.pool.emitting {
             crate::lint::deprecation::method(
                 self.classes,
@@ -2973,6 +3004,12 @@ impl<'a, 'p> Context<'a, 'p> {
                     return Err(format!("local '{name}' used in its initializer"));
                 }
                 if let Some((slot, ty)) = self.slot(name) {
+                    if self.classes.lint_try
+                        && expr.member_offset().is_some()
+                        && let Some(used) = self.resource_uses.get(name)
+                    {
+                        used.set(true);
+                    }
                     if self.finals.unassigned.remove(name) {
                         self.assignment_error(
                             AssignmentError::Uninitialized,

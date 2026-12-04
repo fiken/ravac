@@ -12777,6 +12777,58 @@ fn lint_groups_order_and_suppress_flow_diagnostics_like_javac() {
 }
 
 #[test]
+fn resource_lint_matches_javac() {
+    let w = Workspace::new("lint-try");
+    fs::write(
+        w.0.join("Cases.java"),
+        r#"interface Generic<E extends Exception> extends AutoCloseable { void close() throws E; }
+interface Broad extends Generic<Exception> {}
+interface Narrow extends Generic<java.io.IOException> {}
+class Cases implements AutoCloseable {
+    public void close() {}
+    void close(int n) {}
+    void test(Broad broad, Narrow narrow) throws Exception {
+        try (broad) { broad.close(); }
+        try (Broad a = broad; Narrow b = narrow; Cases c = this; Cases d = this) {
+            try (@SuppressWarnings("try") Cases unused = this) {}
+            Runnable r = () -> c.close();
+            class Local { void use() { d.close(1); } }
+            Runnable s = d::close;
+        }
+    }
+    @SuppressWarnings("try") void quiet() {
+        try (Cases a = this; Cases b = this) { a.close(); }
+    }
+}
+"#,
+    )
+    .unwrap();
+    for flags in [
+        &["-Xlint:try"][..],
+        &["-Xlint:try", "-Werror"],
+        &["-Xlint:all,-try"],
+    ] {
+        let compile = |mut cmd: Command| {
+            let result = cmd
+                .current_dir(&w.0)
+                .args(flags)
+                .args(["--release", "21", "-XDrawDiagnostics", "Cases.java"])
+                .output()
+                .unwrap();
+            (
+                result.status.code(),
+                String::from_utf8(result.stderr).unwrap(),
+            )
+        };
+        assert_eq!(
+            compile(Command::new(env!("CARGO_BIN_EXE_ravac"))),
+            compile(jdk("javac")),
+            "{flags:?}"
+        );
+    }
+}
+
+#[test]
 fn lint_path_keeps_usable_archives_and_reports_search_paths_in_option_order() {
     let w = Workspace::new("lint-path");
     fs::write(w.0.join("D.java"), "package lib; public class D {}").unwrap();

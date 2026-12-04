@@ -223,6 +223,13 @@ impl<'a> Context<'a, '_> {
             return Err("too many lambda parameters".into());
         }
         let mut inner = Context::new(self.class, self.classes, &method, self.pool);
+        if self.classes.lint_try {
+            for (name, _) in &method.params[..capture_count] {
+                if let Some(used) = self.resource_uses.get(name) {
+                    inner.resource_uses.insert(name.clone(), used.clone());
+                }
+            }
+        }
         inner.lexical_method = self.lexical_method;
         inner.probes = self.probes.clone();
         inner.diagnostics = self.diagnostics.as_deref_mut();
