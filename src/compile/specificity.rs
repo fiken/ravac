@@ -1,5 +1,7 @@
 use super::*;
 use crate::signature::{formals, ty};
+use crate::syntax::map_variables;
+use std::collections::HashMap;
 
 struct Descriptor {
     bounds: Vec<Vec<Type>>,
@@ -53,26 +55,91 @@ impl Context<'_, '_> {
         })
     }
 
+    /// Whether `left` is more specific than `right` for `args` (JLS 15.12.2.5). When the method
+    /// of `right` is generic, its type parameters are inferred from the comparison (JLS 18.5.4).
     pub(super) fn more_specific_for_args(
         &self,
         left: &[Type],
         right: &[Type],
+        generic: Option<(Vec<String>, Vec<Type>)>,
         args: &[Expr],
     ) -> Result<bool> {
+        let mut inferred = HashMap::new();
+        let mut instantiated = vec![];
         for i in 0..left.len().max(right.len()) {
             let (Some(a), Some(b)) = (left.get(i).or(left.last()), right.get(i).or(right.last()))
             else {
                 return Ok(false);
             };
-            if !assignable(self.classes, a, b)?
-                && !args
-                    .get(i)
-                    .is_some_and(|arg| self.functional_preference(a, b, arg))
-            {
+            if assignable(self.classes, a, b)? {
+                continue;
+            }
+            let Some(arg) = args.get(i) else {
                 return Ok(false);
+            };
+            if self.functional_preference(a, b, arg) {
+                continue;
+            }
+            let declared = generic
+                .as_ref()
+                .and_then(|(vars, params)| Some((vars, params.get(i)?)));
+            let Some((vars, declared)) = declared else {
+                return Ok(false);
+            };
+            let Some(right) = self.infer_functional(a, declared, vars, &mut inferred) else {
+                return Ok(false);
+            };
+            if !self.functional_preference(a, &right, arg) {
+                return Ok(false);
+            }
+            instantiated.push(i);
+        }
+        // The other parameters were compared without this instantiation.
+        if let Some((vars, params)) = &generic
+            && !instantiated.is_empty()
+        {
+            for (i, param) in params.iter().enumerate() {
+                let mentions = std::cell::Cell::new(false);
+                map_variables(param, &|name, _| {
+                    mentions.set(mentions.get() || vars.iter().any(|v| v == name));
+                    None
+                });
+                if !instantiated.contains(&i) && mentions.get() {
+                    return Ok(false);
+                }
             }
         }
         Ok(true)
+    }
+
+    /// Instantiates the method type parameters `vars` in `declared` so that its function
+    /// descriptor has the type parameters and parameter types of `left`'s.
+    fn infer_functional(
+        &self,
+        left: &Type,
+        declared: &Type,
+        vars: &[String],
+        inferred: &mut HashMap<String, Type>,
+    ) -> Option<Type> {
+        let l = self.comparison_descriptor(left)?;
+        let r = self.comparison_descriptor(declared)?;
+        if l.bounds.len() != r.bounds.len() || l.params.len() != r.params.len() {
+            return None;
+        }
+        for (a, b) in l.bounds.iter().zip(&r.bounds) {
+            if a.len() != b.len() {
+                return None;
+            }
+            for (a, b) in a.iter().zip(b) {
+                unify(b, a, vars, inferred)?;
+            }
+        }
+        for (a, b) in l.params.iter().zip(&r.params) {
+            unify(b, a, vars, inferred)?;
+        }
+        Some(map_variables(declared, &|name, _| {
+            inferred.get(name).cloned()
+        }))
     }
 
     fn functional_preference(&self, left: &Type, right: &Type, arg: &Expr) -> bool {
@@ -207,4 +274,65 @@ pub(super) fn return_expressions<'a>(statements: &'a [Statement], out: &mut Vec<
             _ => {}
         }
     }
+}
+
+/// The unbounded type parameter names and declared parameter types of a generic method.
+/// Bounded type parameters are left alone, as their bounds are not checked.
+pub(super) fn generic_parameters(
+    method: &calls::Candidate<'_>,
+) -> Option<(Vec<String>, Vec<Type>)> {
+    let signature = method.binary_signature.as_deref()?;
+    let (vars, _) = formals(signature)?;
+    let (_, params) = crate::signature::warning_parameters(signature)?;
+    let vars = vars
+        .iter()
+        .filter(|(_, bounds)| bounds.iter().all(|b| *b == "Ljava/lang/Object;"))
+        .map(|(n, _)| (*n).to_owned())
+        .collect();
+    Some((vars, params))
+}
+
+/// Matches `pattern` against `actual`, binding the variables named in `vars`.
+fn unify(
+    pattern: &Type,
+    actual: &Type,
+    vars: &[String],
+    inferred: &mut HashMap<String, Type>,
+) -> Option<()> {
+    match (pattern, actual) {
+        (Type::Variable(name, _), _) if vars.contains(name) => match inferred.get(name) {
+            Some(known) => (known == actual).then_some(()),
+            // The descriptor's own type parameters are out of scope for the method's.
+            None if mentions_sam_parameter(actual) => None,
+            None => {
+                inferred.insert(name.clone(), actual.clone());
+                Some(())
+            }
+        },
+        (Type::Parameterized(a, xs), Type::Parameterized(b, ys))
+            if a == b && xs.len() == ys.len() =>
+        {
+            xs.iter()
+                .zip(ys)
+                .try_for_each(|(x, y)| unify(x, y, vars, inferred))
+        }
+        (Type::Array(x), Type::Array(y))
+        | (Type::Extends(x), Type::Extends(y))
+        | (Type::Super(x), Type::Super(y)) => unify(x, y, vars, inferred),
+        (Type::Intersection(xs), Type::Intersection(ys)) if xs.len() == ys.len() => xs
+            .iter()
+            .zip(ys)
+            .try_for_each(|(x, y)| unify(x, y, vars, inferred)),
+        (Type::Variable(a, _), Type::Variable(b, _)) => (a == b).then_some(()),
+        _ => (pattern == actual).then_some(()),
+    }
+}
+
+fn mentions_sam_parameter(t: &Type) -> bool {
+    let found = std::cell::Cell::new(false);
+    map_variables(t, &|name, _| {
+        found.set(found.get() || name.starts_with("#sam"));
+        None
+    });
+    found.get()
 }

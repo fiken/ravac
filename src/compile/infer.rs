@@ -82,6 +82,7 @@ fn boxed(t: &Type) -> Option<Type> {
 
 #[derive(Clone, Default)]
 struct Var {
+    name: String,
     eq: Vec<Type>,
     upper: Vec<Type>,
     lower: Vec<Type>,
@@ -100,6 +101,15 @@ struct Solver<'c, 'l, 'e> {
     /// Functional arguments of lifted invocations, reduced only once the enclosing
     /// invocation has contributed its own constraints (JLS 18.5.2.2).
     deferred: Vec<(&'e Expr, Type)>,
+    /// The variable and bound kinds of the first bound check that failed.
+    failure: Option<(usize, Bound, Bound)>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Bound {
+    Eq,
+    Upper,
+    Lower,
 }
 
 type Outcome = std::result::Result<(), ()>;
@@ -112,6 +122,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             steps: 0,
             unchecked: false,
             deferred: vec![],
+            failure: None,
         }
     }
 
@@ -129,7 +140,10 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                 name,
                 Type::Variable(format!("{INFERENCE}{}", first + i), object().into()),
             );
-            self.vars.push(Var::default());
+            self.vars.push(Var {
+                name: (*name).to_owned(),
+                ..Var::default()
+            });
         }
         for (i, (_, bounds)) in formals.iter().enumerate() {
             let var = vars[formals[i].0].clone();
@@ -498,14 +512,17 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         let var = self.vars[a].clone();
         for e in &var.eq {
             if *e != t {
-                self.equal(e, &t)?;
+                self.equal(e, &t)
+                    .or_else(|()| self.bound_error(a, Bound::Eq, Bound::Eq))?;
             }
         }
         for u in &var.upper {
-            self.subtype(&t, u)?;
+            self.subtype(&t, u)
+                .or_else(|()| self.bound_error(a, Bound::Eq, Bound::Upper))?;
         }
         for l in &var.lower {
-            self.subtype(l, &t)?;
+            self.subtype(l, &t)
+                .or_else(|()| self.bound_error(a, Bound::Eq, Bound::Lower))?;
         }
         if let Some(b) = ivar(&t) {
             self.add_eq(
@@ -526,10 +543,12 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         self.vars[a].upper.push(t.clone());
         let var = self.vars[a].clone();
         for e in &var.eq {
-            self.subtype(e, &t)?;
+            self.subtype(e, &t)
+                .or_else(|()| self.bound_error(a, Bound::Eq, Bound::Upper))?;
         }
         for l in &var.lower {
-            self.subtype(l, &t)?;
+            self.subtype(l, &t)
+                .or_else(|()| self.bound_error(a, Bound::Upper, Bound::Lower))?;
         }
         // α <: S and α <: T with supertypes G<S..> and G<T..> imply Si = Ti for
         // non-wildcard arguments.
@@ -549,7 +568,9 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                     {
                         for (x, y) in other.iter().zip(&args) {
                             if !wildcard(x) && !wildcard(y) {
-                                self.equal(x, y)?;
+                                self.equal(x, y).or_else(|()| {
+                                    self.bound_error(a, Bound::Upper, Bound::Upper)
+                                })?;
                             }
                         }
                     }
@@ -572,10 +593,12 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         self.vars[a].lower.push(t.clone());
         let var = self.vars[a].clone();
         for e in &var.eq {
-            self.subtype(&t, e)?;
+            self.subtype(&t, e)
+                .or_else(|()| self.bound_error(a, Bound::Eq, Bound::Lower))?;
         }
         for u in &var.upper {
-            self.subtype(&t, u)?;
+            self.subtype(&t, u)
+                .or_else(|()| self.bound_error(a, Bound::Upper, Bound::Lower))?;
         }
         if let Some(b) = ivar(&t) {
             let me = Type::Variable(format!("{INFERENCE}{a}"), object().into());
@@ -584,6 +607,67 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             }
         }
         Ok(())
+    }
+
+    /// Records that bounds of kinds `first` and `second` of `a` conflict. A failure found
+    /// while checking a bound derived from them is kept: javac reports that one.
+    fn bound_error(&mut self, a: usize, first: Bound, second: Bound) -> Outcome {
+        self.failure.get_or_insert((a, first, second));
+        Err(())
+    }
+
+    /// The recorded bound failure as javac reports it (`Infer.reportBoundError`).
+    fn failure_message(&self) -> Option<String> {
+        let (a, first, second) = self.failure?;
+        let var = &self.vars[a];
+        let list = |kind: Bound| {
+            let bounds = match kind {
+                Bound::Eq => &var.eq,
+                Bound::Upper => &var.upper,
+                Bound::Lower => &var.lower,
+            };
+            // javac prepends new bounds.
+            bounds
+                .iter()
+                .rev()
+                .map(|b| self.show(b))
+                .collect::<Vec<_>>()
+                .join(",")
+        };
+        let key = |kind: Bound| match kind {
+            Bound::Eq => "eq",
+            Bound::Upper => "upper",
+            Bound::Lower => "lower",
+        };
+        Some(if first == second {
+            format!(
+                "(compiler.misc.incompatible.{}.bounds: {}, {})",
+                key(first),
+                var.name,
+                list(first)
+            )
+        } else {
+            format!(
+                "(compiler.misc.incompatible.bounds: {}, (compiler.misc.{}.bounds: {}), (compiler.misc.{}.bounds: {}))",
+                var.name,
+                key(first),
+                list(first),
+                key(second),
+                list(second)
+            )
+        })
+    }
+
+    /// `t` as javac prints it, with inference variables named after their type parameters.
+    fn show(&self, t: &Type) -> String {
+        let named = crate::syntax::map_variables(t, &|name, _| {
+            let i: usize = name.strip_prefix(INFERENCE)?.parse().ok()?;
+            Some(Type::Variable(
+                self.vars.get(i)?.name.clone(),
+                object().into(),
+            ))
+        });
+        crate::diagnostics::TypePrinter::new(self.classes).print(&named)
     }
 
     // Resolution (JLS 18.4).
@@ -939,6 +1023,7 @@ fn invocation(
     }
     let mut solver = applicable?;
     let unchecked = solver.unchecked;
+    let mut target_error = None;
     // javac injects no return constraints after an unchecked conversion.
     if let Some(target) = target
         && !unchecked
@@ -946,8 +1031,23 @@ fn invocation(
         && result_type != Type::Void
     {
         let mut attempt = solver.clone();
+        attempt.failure = None;
         if attempt.return_compatible(&result_type, target).is_ok() {
             solver = attempt;
+        } else {
+            target_error = Some(attempt.failure_message().unwrap_or_else(|| {
+                let vars = solver
+                    .vars
+                    .iter()
+                    .map(|v| v.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(",");
+                format!(
+                    "(compiler.misc.infer.no.conforming.instance.exists: {vars}, {}, {})",
+                    solver.show(&result_type),
+                    crate::diagnostics::TypePrinter::new(classes).print(target)
+                )
+            }));
         }
     }
     let values = solver.solve()?;
@@ -967,6 +1067,7 @@ fn invocation(
                     .collect::<Vec<_>>(),
             )
             .filter(|_| !thrown.is_empty()),
+            target_error: None,
         });
     }
     let mut inferred: Vec<Type> = method.params[..hidden]
@@ -979,7 +1080,64 @@ fn invocation(
         params: inferred,
         result: Solver::apply(&result_type, &values),
         exceptions: generics::exception_names(&thrown).filter(|_| !thrown.is_empty()),
+        target_error,
     })
+}
+
+/// javac's incorporation error when `method` is not applicable to arguments of types
+/// `actual` by loose invocation, or by variable arity invocation if it has variable arity
+/// (JLS 18.5.1).
+pub(super) fn applicability_error(
+    classes: &Classes<'_>,
+    owner: &Class,
+    receiver: Option<&Type>,
+    method: &Method,
+    actual: &[Type],
+) -> Option<String> {
+    let mut solver = Solver::new(classes);
+    let MethodType { mut params, .. } = solver.method_type(owner, receiver, method)?;
+    let hidden = generics::hidden_parameters(owner, method);
+    let actual = match actual.len().checked_sub(params.len()) {
+        Some(0) => actual,
+        Some(n) if n == hidden => &actual[hidden..],
+        _ if method.flags & VARARGS == 0 => return None,
+        _ => actual,
+    };
+    if method.flags & VARARGS != 0 {
+        let Some(Type::Array(component)) = params.pop() else {
+            return None;
+        };
+        if actual.len() < params.len() {
+            return None;
+        }
+        params.resize(actual.len(), *component);
+    }
+    if actual.len() != params.len() {
+        return None;
+    }
+    if actual
+        .iter()
+        .zip(&params)
+        .any(|(a, p)| proper(p) && solver.clone().compatible(a, p).is_err())
+    {
+        return None;
+    }
+    let mut failed = false;
+    for (a, p) in actual.iter().zip(&params) {
+        // javac incorporates once every argument has contributed its bounds, but reports an
+        // argument that does not fit by itself at once.
+        if solver.compatible(a, p).is_err() {
+            if solver.failure.is_none() {
+                return None;
+            }
+            failed = true;
+        }
+    }
+    if failed {
+        solver.failure_message()
+    } else {
+        None
+    }
 }
 
 /// Inference for a call whose argument types are known. Falls back to the legacy
@@ -1083,8 +1241,11 @@ impl<'e> Solver<'_, '_, 'e> {
             return Some(t.clone());
         }
         let first = self.vars.len();
-        for _ in &found {
-            self.vars.push(Var::default());
+        for (name, _) in &found {
+            self.vars.push(Var {
+                name: name.trim_start_matches('#').to_owned(),
+                ..Var::default()
+            });
         }
         let replace = |t: &Type| {
             map_variables(t, &|name, _| {

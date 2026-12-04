@@ -1774,6 +1774,7 @@ pub(super) fn from_target(
         params,
         result: ty(&mut &*result, &vars)?,
         exceptions: throws_types(result, &vars).and_then(|ts| exception_names(&ts)),
+        target_error: None,
     })
 }
 
@@ -2150,6 +2151,9 @@ pub(super) struct InferredCall {
     pub params: Vec<Type>,
     pub result: Type,
     pub exceptions: Option<Vec<String>>,
+    /// Why the return type is incompatible with the target type, when inference gave up on
+    /// it (javac reports it at the invocation).
+    pub target_error: Option<String>,
 }
 
 pub(super) fn from_arguments(
@@ -2286,6 +2290,7 @@ pub(super) fn from_arguments(
         params,
         result: ty(&mut &*result, &vars)?,
         exceptions: throws_types(result, &vars).and_then(|ts| exception_names(&ts)),
+        target_error: None,
     })
 }
 

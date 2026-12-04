@@ -1067,6 +1067,8 @@ struct Context<'a, 'p> {
     argument_positions: Vec<std::rc::Rc<[usize]>>,
     /// `(` i kallet som løses, der javac melder feil som først oppdages ved sjekken etter valget.
     call_parens: Vec<Option<usize>>,
+    /// Inference errors by invocation `(`, reported if the result does not fit the target.
+    target_errors: HashMap<usize, String>,
     missing_return_fields: Vec<(String, Option<usize>)>,
     next_loop: usize,
     final_write_sites: Vec<FinalWriteSite>,
@@ -1139,6 +1141,7 @@ impl<'a, 'p> Context<'a, 'p> {
             probing_types: false,
             argument_positions: vec![],
             call_parens: vec![],
+            target_errors: HashMap::new(),
             missing_return_fields: vec![],
             next_loop: 0,
             final_write_sites: vec![],

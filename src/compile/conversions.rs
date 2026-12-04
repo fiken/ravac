@@ -276,8 +276,16 @@ impl Context<'_, '_> {
         }
         if let Some(errors) = self.diagnostics.as_deref_mut() {
             for error in errors.iter_mut().skip(first) {
-                if let BodyError::TypeMismatch(from, to) = &error.kind {
-                    error.kind = BodyError::LambdaReturn(from.clone(), to.clone());
+                match &error.kind {
+                    BodyError::TypeMismatch(from, to) => {
+                        error.kind = BodyError::LambdaReturn(from.clone(), to.clone());
+                    }
+                    BodyError::Inference(reason) => {
+                        error.kind = BodyError::Inference(format!(
+                            "(compiler.misc.incompatible.ret.type.in.lambda: {reason})"
+                        ));
+                    }
+                    _ => {}
                 }
             }
         }
@@ -292,10 +300,19 @@ impl Context<'_, '_> {
     ) {
         if let Some(errors) = self.diagnostics.as_deref_mut() {
             for error in errors.iter_mut().skip(first) {
-                if let BodyError::TypeMismatch(from, to) = &error.kind
-                    && Some(error.offset) == offset
-                {
-                    error.kind = BodyError::ArmMismatch(kind, from.clone(), to.clone());
+                if Some(error.offset) != offset {
+                    continue;
+                }
+                match &error.kind {
+                    BodyError::TypeMismatch(from, to) => {
+                        error.kind = BodyError::ArmMismatch(kind, from.clone(), to.clone());
+                    }
+                    BodyError::Inference(reason) => {
+                        error.kind = BodyError::Inference(format!(
+                            "(compiler.misc.incompatible.type.in.{kind}: {reason})"
+                        ));
+                    }
+                    _ => {}
                 }
             }
         }
@@ -314,7 +331,10 @@ impl Context<'_, '_> {
         if let (Some(errors), Some(offset)) = (&mut self.diagnostics, offset) {
             errors.push(BodyDiagnostic {
                 offset,
-                kind: BodyError::TypeMismatch(from.clone(), to.clone()),
+                kind: match self.target_errors.get(&offset) {
+                    Some(reason) => BodyError::Inference(reason.clone()),
+                    None => BodyError::TypeMismatch(from.clone(), to.clone()),
+                },
             });
             match from.width() {
                 1 => self.code.op(0x57, -1),

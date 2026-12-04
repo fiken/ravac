@@ -26,6 +26,8 @@ pub(super) struct Candidate<'a> {
     pub(super) result: Type,
     pub(super) boxed_target: Option<generics::InferredCall>,
     pub(super) inference_target: Option<Type>,
+    /// Why inference could not include the target type (see `InferredCall::target_error`).
+    pub(super) target_error: Option<String>,
 }
 
 pub(super) struct SelectedCall<'m, 'a> {
@@ -725,6 +727,7 @@ impl<'a> Context<'a, '_> {
                         imported: false,
                         boxed_target: None,
                         inference_target: None,
+                        target_error: None,
                         inferred_exceptions: generics::receiver_throws(
                             self.classes,
                             declaring,
@@ -1085,7 +1088,7 @@ impl<'a> Context<'a, '_> {
         };
         applicable.retain(|(_, _, _, phase)| *phase == first);
         let maximal = maximally_specific(&applicable, |a, b| {
-            self.more_specific_for_args(&a.2, &b.2, args)
+            self.more_specific_for_args(&a.2, &b.2, specificity::generic_parameters(b.0), args)
         })?;
         let mut targets = vec![];
         for i in &maximal {
@@ -1632,10 +1635,16 @@ impl<'a> Context<'a, '_> {
                         &call.result,
                         method.inference_target.as_ref().unwrap_or(&method.result),
                         false,
-                    )? && self.compatible(&actual, &call.params, true)?)
+                    )? && self.compatible(&actual, &call.params, true)?
+                    // Applicability does not depend on the target type (JLS 15.12.2.2).
+                    || call.target_error.is_some()
+                        && actual.len() == method.params.len()
+                        && !self.compatible(&actual, &method.params, true)?
+                        && self.compatible(&actual, &call.params, true)?)
             {
                 method.params = call.params;
                 method.result = call.result;
+                method.target_error = call.target_error;
                 if call.exceptions.is_some() {
                     method.inferred_exceptions = call.exceptions;
                 }
@@ -1729,6 +1738,12 @@ impl<'a> Context<'a, '_> {
                     code[i] = std::mem::replace(&mut self.code, outer);
                     actual[i] = param.clone();
                 }
+            }
+            if let Some(&Some(paren)) = self.call_parens.last() {
+                match &selected.target_error {
+                    Some(reason) => self.target_errors.insert(paren, reason.clone()),
+                    None => self.target_errors.remove(&paren),
+                };
             }
             return Ok(Some(SelectedCall {
                 method: selected,
