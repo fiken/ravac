@@ -1112,7 +1112,14 @@ impl<'a> Context<'a, '_> {
                 let mut specific = true;
                 for (candidate, other) in &applicable {
                     if types.len() != other.len()
-                        || !self.at_least_as_specific(method, types, candidate, other, expand)?
+                        || !self.at_least_as_specific(
+                            method,
+                            types,
+                            candidate,
+                            other,
+                            Some(receiver),
+                            expand,
+                        )?
                     {
                         specific = false;
                         break;

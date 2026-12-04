@@ -980,6 +980,31 @@ impl<'e> Solver<'_, '_, 'e> {
     }
 }
 
+/// JLS 18.5.4 uses a fresh instantiation of the second method for each comparison.
+pub(super) fn more_specific(
+    classes: &Classes<'_>,
+    receiver: Option<&Type>,
+    left: &[Type],
+    right: &calls::Candidate<'_>,
+    expand: bool,
+) -> Option<bool> {
+    let mut solver = Solver::new(classes);
+    let MethodType { mut params, .. } = solver.method_type(right.owner, receiver, right)?;
+    let left = left.get(generics::hidden_parameters(right.owner, right)..)?;
+    if expand {
+        calls::expand_varargs(&mut params, left.len())?;
+    } else if left.len() != params.len() {
+        return None;
+    }
+    for (i, b) in params.iter().enumerate() {
+        let a = left.get(i).or_else(|| left.last())?;
+        if solver.subtype(a, b).is_err() {
+            return Some(false);
+        }
+    }
+    Some(!solver.unchecked && solver.solve().is_some())
+}
+
 /// Invocation type inference for a generic method whose arguments all have
 /// standalone types (JLS 18.5.1 and 18.5.2). `target` is the assignment or
 /// invocation context's target type, when there is one.
