@@ -1,6 +1,8 @@
 mod branches;
+pub(crate) use branches::SwitchEdge;
 mod bridge;
 mod debug;
+pub(crate) mod enum_map;
 pub(crate) use debug::DebugOptions;
 mod annotations;
 mod module;
@@ -96,6 +98,7 @@ pub struct DeserializeCase {
 #[derive(Default)]
 pub struct Pool {
     pub emitting: bool,
+    pub enum_map: Option<String>,
     items: Vec<Constant>,
     lambda_count: usize,
     bridge_annotations: HashMap<(String, String), (u16, Vec<u8>)>,
@@ -558,6 +561,7 @@ struct Handler {
 pub struct Code {
     debug: debug::DebugTables,
     folded: Vec<(usize, usize, bool)>,
+    enum_reads: Vec<(usize, enum_map::Site, String)>,
     labeled_goto: bool,
     distant_jumps: Vec<(usize, usize)>,
     blanks: branches::BlankLocals,
@@ -600,6 +604,12 @@ impl Code {
         self.depth += expression.depth;
         self.max_locals = self.max_locals.max(expression.max_locals);
         self.blanks.append(expression.blanks, base);
+        self.enum_reads.extend(
+            expression
+                .enum_reads
+                .into_iter()
+                .map(|(pc, offset, name)| (base + pc, offset, name)),
+        );
         self.distant_jumps.extend(
             expression
                 .distant_jumps
@@ -1060,6 +1070,27 @@ fn attribute(out: &mut Vec<u8>, name: u16, data: Vec<u8>) -> Result<()> {
 /// `synthetic`, annotasjon og enum.
 const INNER_CLASS_FLAGS: u16 = 0x761F;
 
+fn inner_class_entry(entries: &mut Vec<u8>, pool: &mut Pool, inner: &Class) {
+    u2(entries, pool.class(&inner.name));
+    let flags = if inner.source.is_some() {
+        inner.classfile_flags()
+    } else {
+        inner.flags & INNER_CLASS_FLAGS
+    };
+    if let Some(simple) = &inner.member_name {
+        u2(entries, pool.class(inner.enclosing.as_ref().unwrap()));
+        u2(entries, pool.utf(simple));
+        u2(entries, flags);
+    } else if let Some(local) = &inner.local {
+        u2(entries, 0);
+        u2(entries, pool.utf(&local.name));
+        u2(entries, flags);
+    } else {
+        entries.extend([0; 4]);
+        u2(entries, inner.flags);
+    }
+}
+
 /// Nestede klasser i InnerClasses, i javacs rekkefølge (`PoolWriter.enterInner`, ytre
 /// først): det koden nevner, medlemsklasser og lokale klasser baklengs, resten av poolen
 /// og til slutt det bare bootstrap-metodene nevner.
@@ -1119,31 +1150,21 @@ fn write_inner_classes(
     inner_classes: &mut Vec<u8>,
     pool: &mut Pool,
     nested: Vec<&Class>,
+    enum_map_class: Option<&str>,
 ) -> Result<u16> {
-    if nested.is_empty() {
+    if nested.is_empty() && enum_map_class.is_none() {
         return Ok(0);
     }
     let mut entries = vec![];
-    count(&mut entries, nested.len())?;
+    count(
+        &mut entries,
+        nested.len() + usize::from(enum_map_class.is_some()),
+    )?;
+    if let Some(name) = enum_map_class {
+        enum_map::inner_entry(&mut entries, pool.class(name));
+    }
     for inner in nested {
-        u2(&mut entries, pool.class(&inner.name));
-        let flags = if inner.source.is_some() {
-            inner.classfile_flags()
-        } else {
-            inner.flags & INNER_CLASS_FLAGS
-        };
-        if let Some(simple) = &inner.member_name {
-            u2(&mut entries, pool.class(inner.enclosing.as_ref().unwrap()));
-            u2(&mut entries, pool.utf(simple));
-            u2(&mut entries, flags);
-        } else if let Some(local) = &inner.local {
-            u2(&mut entries, 0);
-            u2(&mut entries, pool.utf(&local.name));
-            u2(&mut entries, flags);
-        } else {
-            entries.extend([0; 4]);
-            u2(&mut entries, inner.flags);
-        }
+        inner_class_entry(&mut entries, pool, inner);
     }
     attribute(inner_classes, pool.utf("InnerClasses"), entries)?;
     Ok(1)
@@ -1675,7 +1696,9 @@ pub fn encode(
         n += 1;
     }
     let (mut enclosing_method, mut nest) = (vec![], vec![]);
-    if class.enclosing.is_some() || !class.nested.is_empty() {
+    let maps = classes.enum_maps.borrow();
+    let host_map = maps.get(&class.name).filter(|map| map.used());
+    if class.enclosing.is_some() || !class.nested.is_empty() || host_map.is_some() {
         let host = classes.nest_host(class)?;
         if let Some(owner) = &class.enclosing {
             if classes.target_level >= 11 {
@@ -1735,7 +1758,10 @@ pub fn encode(
             let mut seen = HashSet::new();
             listed.retain(|c| seen.insert(&c.name));
             let mut members = vec![];
-            count(&mut members, listed.len())?;
+            count(&mut members, listed.len() + usize::from(host_map.is_some()))?;
+            if let Some(map) = host_map {
+                u2(&mut members, pool.class(&map.name));
+            }
             for nested in listed {
                 u2(&mut members, pool.class(&nested.name));
             }
@@ -1759,7 +1785,10 @@ pub fn encode(
     }
     let mut inner_classes = vec![];
     let nested = inner_class_list(class, pool, classes, header_end)?;
-    n += write_inner_classes(&mut inner_classes, pool, nested)?;
+    let helper = host_map
+        .map(|map| map.name.clone())
+        .or_else(|| pool.enum_map.clone());
+    n += write_inner_classes(&mut inner_classes, pool, nested, helper.as_deref())?;
     let data = [
         class_signature,
         source_file,

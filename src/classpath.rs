@@ -582,6 +582,7 @@ pub struct Classes<'a> {
     pub reported_pattern_features: std::cell::Cell<u8>,
     /// Som `nerrs` i javacs `Gen`: etter første grensefeil meldes ikke strenggrensen igjen.
     pub generate_failed: std::cell::Cell<bool>,
+    pub enum_maps: RefCell<HashMap<String, crate::classfile::enum_map::EnumMap>>,
     pub local_groups: HashMap<&'a str, Vec<&'a Class>>,
     pub local_hosts: HashMap<&'a str, &'a str>,
     pub local_outputs: RefCell<HashMap<String, crate::compile::ClassOutput>>,
@@ -631,6 +632,7 @@ impl<'a> Classes<'a> {
             plain_failure: Default::default(),
             erasure_errors: Default::default(),
             plain_flow: Default::default(),
+            enum_maps: Default::default(),
             local_groups: Default::default(),
             local_hosts: Default::default(),
             local_outputs: Default::default(),

@@ -134,7 +134,7 @@ pub(crate) fn encode_module(
     for name in referenced {
         super::enter_inner(&name, classes, &mut seen, &mut nested);
     }
-    attribute_count += super::write_inner_classes(&mut attributes, &mut pool, nested)?;
+    attribute_count += super::write_inner_classes(&mut attributes, &mut pool, nested, None)?;
 
     let mut result = vec![0xca, 0xfe, 0xba, 0xbe, 0, 0, 0, output.target + 44];
     pool.write(&mut result)?;

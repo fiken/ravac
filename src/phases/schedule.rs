@@ -363,6 +363,11 @@ impl<'a> Schedule<'a> {
                             eprintln!("[generate code {}]", display_name(class, classes)?);
                         }
                         files.push((dest.join(format!("{}.class", class.name)), bytes));
+                        if let Some(file) =
+                            crate::classfile::enum_map::output(class, classes, dest)?
+                        {
+                            files.push(file);
+                        }
                     }
                     crate::output::write_classes(&files)?;
                 }
