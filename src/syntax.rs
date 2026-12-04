@@ -1840,7 +1840,6 @@ pub struct SourceChecks {
     pub name_parens: std::collections::BTreeMap<usize, unicode::NameParens>,
     /// javacs posisjon for hvert argument i metodekall, etter posisjonen til `(`.
     pub call_arguments: std::collections::HashMap<usize, std::rc::Rc<[usize]>>,
-    pub duplicate_methods: Vec<(String, usize, usize)>,
     pub intersections: Vec<(usize, Vec<Type>, String)>,
     pub annotations: Vec<crate::annotation::UseSite>,
     pub annotation_defaults: Vec<crate::annotation::DefaultSite>,
@@ -2283,16 +2282,6 @@ fn finish_type(
 }
 
 impl<'a> Parser<'a> {
-    /// Forskyver metodeindekser registrert under parsing når syntetiske metoder settes inn først.
-    fn shift_method_indices(&mut self, class: &str, by: usize) {
-        for (owner, first, second) in &mut self.checks.duplicate_methods {
-            if owner == class {
-                *first += by;
-                *second += by;
-            }
-        }
-    }
-
     fn require_feature(&mut self, feature: &'static str, pos: usize, since: u8) {
         if self.release < since
             && !self.declaration_errors.iter().any(
@@ -3481,7 +3470,6 @@ impl<'a> Parser<'a> {
         let is_interface = class.flags & INTERFACE != 0;
         let is_enum = class.is_enum_declaration();
         let class_variables = self.type_variables.clone();
-        let mut methods = HashMap::new();
         let mut fields = HashSet::new();
         let mut static_init = vec![];
         self.need("{")?;
@@ -4272,17 +4260,6 @@ impl<'a> Parser<'a> {
                     kind: crate::lint::WarningKind::Varargs((**element).clone()),
                 });
             }
-            let erased = params
-                .iter()
-                .map(|(_, t)| t.descriptor())
-                .collect::<String>();
-            let index = class.methods.len();
-            let previous = *methods.entry((name.clone(), erased)).or_insert(index);
-            if previous != index {
-                self.checks
-                    .duplicate_methods
-                    .push((class.name.clone(), previous, index));
-            }
             class.methods.push(Method {
                 deprecated: self.deprecated(
                     declaration_start,
@@ -4315,7 +4292,6 @@ impl<'a> Parser<'a> {
         if class.components.is_some() {
             records::lower(&mut class)?;
         } else if !is_interface && !class.methods.iter().any(|m| m.name == "<init>") {
-            self.shift_method_indices(&class.name, 1);
             class.methods.insert(
                 0,
                 Method {
@@ -4359,7 +4335,6 @@ impl<'a> Parser<'a> {
                 }
             }
             enums::lower(&mut class, enum_body.constants, &mut static_init)?;
-            self.shift_method_indices(&class.name, 2);
         }
         if std::mem::replace(&mut self.has_assertion, enclosing_assertion) {
             let top = self
