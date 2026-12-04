@@ -166,6 +166,9 @@ impl<'a> VersionOptions<'a> {
             if lint.quiet || !lint.enabled(crate::lint::Category::Options, true) {
                 return;
             }
+            if lint.expected.active() {
+                lint.expected.report(Some(&format!("compiler.warn.{key}")));
+            }
             if lint.warning_count < lint.warning_limit.0 {
                 if raw {
                     if value.is_empty() {

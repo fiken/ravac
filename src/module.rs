@@ -215,6 +215,7 @@ impl Issue {
 pub(crate) struct Report {
     pub errors: Vec<String>,
     pub warnings: Vec<String>,
+    keys: Vec<Box<str>>,
     /// Set when `-Werror` turns the warnings into a failure.
     warnings_error: Option<&'static str>,
 }
@@ -231,8 +232,15 @@ impl Report {
         self.errors.len() + usize::from(self.warnings_error.is_some())
     }
 
+    pub fn report_keys(&self, expected: &crate::diagnostics::keys::ExpectedKeys) {
+        for key in &self.keys {
+            expected.report(Some(key));
+        }
+    }
+
     /// Prints the diagnostics and adds them to the counts of `lint`.
     pub fn print(&self, lint: &mut crate::lint::Lint) -> ExitCode {
+        self.report_keys(&lint.expected);
         for message in self
             .errors
             .iter()
@@ -246,6 +254,8 @@ impl Report {
             diagnosticln!("{message}");
         }
         if let Some(message) = self.warnings_error {
+            lint.expected
+                .report(Some("compiler.err.warnings.and.werror"));
             diagnosticln!("{message}");
         }
         lint.error_count += self.error_count();
@@ -265,7 +275,7 @@ pub(crate) struct Compilation<'a> {
     /// `--module-version`.
     pub version: Option<&'a str>,
     pub source_roots: &'a [PathBuf],
-    pub graph_warnings: &'a [String],
+    pub graph: &'a Report,
 }
 
 /// A module declaration checked against the classes of the module.
@@ -363,10 +373,11 @@ impl<'a> Compilation<'a> {
         if self.unit.declaration.annotated && !suppressions.is_suppressed(Category::Module, 0) {
             report
                 .warnings
-                .splice(0..0, self.graph_warnings.iter().cloned());
+                .splice(0..0, self.graph.warnings.iter().cloned());
+            report.keys.extend(self.graph.keys.iter().cloned());
         }
         let warned = !report.warnings.is_empty()
-            || !self.unit.declaration.annotated && !self.graph_warnings.is_empty();
+            || !self.unit.declaration.annotated && !self.graph.warnings.is_empty();
         if lint.werror && report.errors.is_empty() && warned {
             report.warnings_error = Some(crate::lint::warnings_error(raw));
         }
@@ -442,10 +453,23 @@ impl<'a> Findings<'a> {
         }
     }
 
-    fn report(mut self) -> Report {
+    fn report(mut self, track_keys: bool, graph: bool) -> Report {
         self.errors.sort_by_key(|e| e.0);
         self.warnings.sort_by_key(|w| w.0);
+        let mut keys = vec![];
+        if track_keys {
+            let errors = self.errors.iter().map(|(_, i)| i.message(true));
+            let warnings = self
+                .warnings
+                .iter()
+                .filter(|_| !graph || self.errors.is_empty())
+                .map(|(_, category, issue)| issue.warning(category, true));
+            keys.extend(errors.chain(warnings).filter_map(|raw| {
+                crate::diagnostics::keys::Message::raw_key(&raw).map(Into::into)
+            }));
+        }
         Report {
+            keys,
             errors: self
                 .errors
                 .iter()
@@ -656,7 +680,7 @@ impl ModuleUnit {
                 }
             }
         }
-        let mut report = findings.report();
+        let mut report = findings.report(lint.expected.active(), true);
         // javac holder varslene tilbake når modulgrafen har feil.
         if !report.errors.is_empty() {
             report.warnings.clear();
@@ -817,7 +841,7 @@ impl ModuleUnit {
                 services.provides.push((service, implementations));
             }
         }
-        let mut report = findings.report();
+        let mut report = findings.report(lint.expected.active(), false);
         report.warnings.extend(service_warnings);
         for (offset, issue) in misplaced {
             report

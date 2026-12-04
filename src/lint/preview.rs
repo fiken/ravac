@@ -91,14 +91,18 @@ impl Diagnostics {
         }
     }
 
-    pub fn print_notes(&self, raw: bool) {
+    pub fn print_notes(&self, raw: bool, expected: &crate::diagnostics::keys::ExpectedKeys) {
         let Some(first) = self.deferred.first() else {
             return;
         };
         let multiple = self.deferred.len() > 1;
         let additional = self.verbose && (multiple || self.reported.contains(first));
+        let suffix = if additional { ".additional" } else { "" };
+        if expected.active() {
+            let subject = if multiple { "plural" } else { "filename" };
+            expected.report(Some(&format!("compiler.note.preview.{subject}{suffix}")));
+        }
         if raw {
-            let suffix = if additional { ".additional" } else { "" };
             let version = if additional || self.historical {
                 self.version.to_string()
             } else {
@@ -130,6 +134,7 @@ impl Diagnostics {
             );
         }
         if !self.verbose {
+            expected.report(Some("compiler.note.preview.recompile"));
             diagnosticln!(
                 "{}",
                 if raw {
@@ -223,7 +228,11 @@ impl super::Lint {
                 } else {
                     format!("{label} are a preview feature and are disabled by default.")
                 };
-                errors.push(locate(pos, message));
+                let mut entry = locate(pos, message);
+                if self.expected.active() {
+                    entry.2.key = Some("compiler.err.preview.feature.disabled.plural".into());
+                }
+                errors.push(entry);
                 continue;
             }
             let visible = verbose && self.warning_count < self.warning_limit.0;
@@ -237,7 +246,9 @@ impl super::Lint {
                         "warning: [preview] {label} are a preview feature and may be removed in a future release."
                     )
                 };
-                self.preview.warnings.push(locate(pos, message).2);
+                self.expected
+                    .report(Some("compiler.warn.preview.feature.use.plural"));
+                self.preview.warnings.push(locate(pos, message).2.text);
                 self.warning_count += 1;
             }
             self.preview.record(path, visible, verbose);

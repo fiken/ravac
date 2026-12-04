@@ -31,6 +31,7 @@ pub(crate) fn check_search_path(
     paths: &mut Vec<PathBuf>,
     warn: bool,
     raw: bool,
+    expected: &crate::diagnostics::keys::ExpectedKeys,
     warnings: &mut Vec<String>,
 ) {
     let mut missing = HashSet::new();
@@ -40,6 +41,9 @@ pub(crate) fn check_search_path(
             return false;
         }
         let mut report = |key: &str, message: String| {
+            if expected.active() {
+                expected.report(Some(&format!("compiler.warn.{key}")));
+            }
             warnings.push(if raw {
                 format!("- compiler.warn.{key}: {}", path.display())
             } else {
@@ -623,7 +627,8 @@ pub struct Classes<'a> {
     pub local_groups: HashMap<&'a str, Vec<&'a Class>>,
     pub local_hosts: HashMap<&'a str, &'a str>,
     pub local_outputs: RefCell<HashMap<String, crate::compile::ClassOutput>>,
-    pub plain_failure: RefCell<Option<(usize, String)>>,
+    pub track_keys: bool,
+    pub plain_failure: RefCell<Option<(usize, crate::diagnostics::keys::Message)>>,
     pub preview_errors: RefCell<Vec<(usize, String)>>,
     pub plain_attr: RefCell<Vec<(usize, String)>>,
     pub erasure_errors: RefCell<Vec<(usize, String)>>,
@@ -669,6 +674,16 @@ impl<'a> Classes<'a> {
             .get(&(owner.name.as_str(), method.source_span?.name))
             .copied()
     }
+
+    pub fn plain_error(&self, offset: usize, text: String, raw: impl FnOnce() -> String) -> String {
+        let mut message = crate::diagnostics::keys::Message::from(text.clone());
+        if self.track_keys {
+            message = message.with_raw(&raw());
+        }
+        self.plain_failure.replace(Some((offset, message)));
+        text
+    }
+
     pub fn new(libraries: &'a Libraries) -> Self {
         Self {
             libraries,
@@ -683,6 +698,7 @@ impl<'a> Classes<'a> {
             entered_with_errors: false,
             reported_pattern_features: Default::default(),
             generate_failed: Default::default(),
+            track_keys: false,
             plain_failure: Default::default(),
             preview_errors: Default::default(),
             plain_attr: Default::default(),

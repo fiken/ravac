@@ -577,10 +577,9 @@ pub fn compile(
     {
         if !raw {
             let message = "only enum declarations can extend java.lang.Enum".to_owned();
-            classes
-                .plain_failure
-                .replace(Some((sites.declaration, message.clone())));
-            return Err(message);
+            return Err(classes.plain_error(sites.declaration, message, || {
+                "compiler.err.enum.no.subclassing".into()
+            }));
         }
         recoverable = false;
         issues.insert(
@@ -2769,10 +2768,9 @@ impl<'a, 'p> Context<'a, 'p> {
             let raw = self.diagnostics.is_some() || !self.pool.emitting || self.probing_types;
             let message = self.missing_variable(name, owner, receiver, receiver_type.as_ref(), raw);
             if !raw {
-                self.classes
-                    .plain_failure
-                    .replace(Some((offset, message.clone())));
-                return Err(message);
+                return Err(self.classes.plain_error(offset, message, || {
+                    self.missing_variable(name, owner, receiver, receiver_type.as_ref(), true)
+                }));
             }
             self.case_error(offset, BodyError::Invocation(message))?;
             if loaded {

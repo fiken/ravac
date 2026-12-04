@@ -759,9 +759,14 @@ impl<'a> Context<'a, '_> {
             self.classes.compressed_diagnostics.set(true);
         }
         self.note_compressed_reference(&message.text);
+        let text = format!("compiler.err.{}", message.text);
         self.case_error(
             pos,
-            BodyError::Invocation(format!("compiler.err.{}", message.text)),
+            if message.compressed {
+                BodyError::RewrittenInvocation(text)
+            } else {
+                BodyError::Invocation(text)
+            },
         )?;
         Ok(true)
     }

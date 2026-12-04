@@ -322,6 +322,39 @@ impl EnterIssue {
     }
 
     pub fn diagnostic(&self, classes: &Classes, raw: bool) -> Result<Option<String>> {
+        self.render(classes, raw, self.report_bad_source(classes))
+    }
+
+    fn report_bad_source(&self, classes: &Classes) -> bool {
+        matches!(&self.problem, Problem::Missing { location: Location::BadSource { binary, .. }, .. } if classes.bad_sources[binary].report())
+    }
+
+    pub fn keyed_diagnostic(
+        &self,
+        classes: &Classes,
+        raw: bool,
+        track: bool,
+    ) -> Result<Option<crate::diagnostics::keys::Message>> {
+        let bad_source = self.report_bad_source(classes);
+        let Some(text) = self.render(classes, raw, bad_source)? else {
+            return Ok(None);
+        };
+        let mut message = crate::diagnostics::keys::Message::from(text);
+        if track {
+            let raw_message = if raw {
+                None
+            } else {
+                self.render(classes, true, bad_source)?
+            };
+            message.key = crate::diagnostics::keys::Message::raw_key(
+                raw_message.as_deref().unwrap_or(&message.text),
+            )
+            .map(Into::into);
+        }
+        Ok(Some(message))
+    }
+
+    fn render(&self, classes: &Classes, raw: bool, bad_source: bool) -> Result<Option<String>> {
         let (absent, location, context) = match &self.problem {
             Problem::Missing {
                 name,
@@ -329,7 +362,7 @@ impl EnterIssue {
                 context,
             } => {
                 let file = &classes.bad_sources[binary];
-                if file.report() {
+                if bad_source {
                     return Ok(Some(file.message(binary, raw)));
                 }
                 let Some(location) = repeat else {

@@ -489,3 +489,114 @@ fn selected_class_completion_matches_javac() {
         );
     }
 }
+
+#[test]
+fn expected_diagnostic_keys_match_javac() {
+    let w = Workspace::new("expected-diagnostics");
+    let missing = "class T { Missing field; }";
+    let errors = "class T { Missing field; pkg.Unknown other; }";
+    let unchecked = "class T { void f(java.util.List l){l.add(\"x\");} }";
+    let mismatch = "class T { void m(int i) {} void f(){m(\"x\");} }";
+    let preview =
+        "class T { void f(Object o) { switch(o) { case String _ -> {} default -> {} } } }";
+    let check = |filename: &str, source: &[u8], options: &[&str], keys: &str, raw: bool| {
+        fs::write(w.0.join(filename), source).unwrap();
+        let run = |mut cmd: Command, out| {
+            cmd.current_dir(&w.0).args(["-d", out]).args(options);
+            if raw {
+                cmd.arg("-XDrawDiagnostics");
+            }
+            cmd.arg(format!("-XDexpectKeys={keys}"))
+                .arg(filename)
+                .output()
+                .unwrap()
+        };
+        let reference = run(jdk("javac"), "reference");
+        let ours = run(common::ravac(), "ours");
+        let summary = |out: std::process::Output| {
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            (
+                out.status.code(),
+                stderr.lines().last().unwrap_or_default().to_owned(),
+            )
+        };
+        assert_eq!(
+            summary(ours),
+            summary(reference),
+            "{source:?} {options:?} {keys} raw={raw}"
+        );
+    };
+    for raw in [false, true] {
+        for (source, options, keys) in [
+            (missing, &[][..], "compiler.err.cant.resolve.location"),
+            (missing, &[], "compiler.misc.location"),
+            (
+                "class T {}",
+                &["-Xlint:path", "-classpath", "missing"],
+                "compiler.warn.path.element.not.found",
+            ),
+            (missing, &[], "compiler.err.cant.resolve"),
+            ("class T {}", &[], "compiler.err.cant.resolve.location"),
+            (
+                errors,
+                &["-Xmaxerrs", "1"],
+                "compiler.err.cant.resolve.location, compiler.err.doesnt.exist",
+            ),
+            (
+                unchecked,
+                &[],
+                "compiler.note.unchecked.filename,compiler.note.unchecked.recompile",
+            ),
+            (
+                unchecked,
+                &["-Xlint:rawtypes,unchecked", "-Xmaxwarns", "1"],
+                "compiler.warn.unchecked.call.mbr.of.raw.type",
+            ),
+            (
+                preview,
+                &["--enable-preview", "--release", "21"],
+                "compiler.note.preview.filename,compiler.note.preview.recompile",
+            ),
+            (
+                preview,
+                &["--enable-preview", "--release", "21", "-Xlint:preview"],
+                "compiler.warn.preview.feature.use.plural",
+            ),
+            (
+                "class T {}",
+                &["-source", "8", "-target", "8"],
+                "compiler.warn.source.no.bootclasspath",
+            ),
+        ] {
+            check("T.java", source.as_bytes(), options, keys, raw);
+        }
+        check(
+            "module-info.java",
+            b"module test { requires not.found; }",
+            &[],
+            "compiler.err.module.not.found",
+            raw,
+        );
+        fs::remove_file(w.0.join("module-info.java")).unwrap();
+        check(
+            "T.java",
+            b"class T {} // \xff",
+            &["-encoding", "UTF-8"],
+            "compiler.err.illegal.char.for.encoding",
+            raw,
+        );
+    }
+    for key in [
+        "compiler.err.cant.apply.symbol",
+        "compiler.err.prob.found.req",
+        "compiler.note.compressed.diags",
+    ] {
+        check(
+            "T.java",
+            mismatch.as_bytes(),
+            &["-Xdiags:compact"],
+            key,
+            true,
+        );
+    }
+}
