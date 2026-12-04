@@ -5972,7 +5972,11 @@ impl<'a, 'p> Context<'a, 'p> {
                 return self.finally_block(cleanup, *end);
             }
             Stmt::Finally(body, cleanup, end) => {
-                return self.try_finally(body, |ctx| ctx.finally_block(cleanup, *end));
+                self.source_line(body.first().and_then(|stmt| stmt.offset));
+                let first = cleanup.first().and_then(|stmt| stmt.offset).unwrap_or(*end);
+                return self.try_finally(body, Some((first, *end)), |ctx| {
+                    ctx.finally_block(cleanup, *end)
+                });
             }
             Stmt::Synchronized(monitor, body) => {
                 return self.synchronized_block(monitor, body, stmt.offset);
@@ -6236,7 +6240,14 @@ impl<'a, 'p> Context<'a, 'p> {
                         self.wrap_lambda_returns(first);
                     }
                 }
-                self.emit_return()?;
+                if self.resources.is_empty() {
+                    self.emit_return()?;
+                } else {
+                    let line = stmt
+                        .offset
+                        .and_then(|pos| self.class.source.as_ref()?.line(pos));
+                    self.emit_return_at(line)?;
+                }
                 return Ok(false);
             }
             Stmt::Block(body) => return self.scoped(self.locals.len(), |s| s.block(body)),
