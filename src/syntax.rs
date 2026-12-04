@@ -1227,7 +1227,7 @@ pub enum Stmt {
 
 #[derive(Clone)]
 pub enum LambdaBody {
-    Value(Box<Expr>),
+    Value(Box<LocatedExpr>),
     Block(Vec<Statement>),
 }
 
@@ -5774,7 +5774,10 @@ impl<'a> Parser<'a> {
             if !value.statement_expression() || self.last_group == Some((body_offset, self.pos)) {
                 statement_error = Some(offset);
             }
-            LambdaBody::Value(Box::new(value))
+            LambdaBody::Value(Box::new(LocatedExpr {
+                expr: value,
+                offset: Some(offset),
+            }))
         };
         let names = self.lambda_names.pop().unwrap();
         Ok(Expr::Lambda(Lambda {

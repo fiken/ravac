@@ -949,6 +949,13 @@ impl FinalAssignments {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FunctionalUse {
+    Assignment,
+    DirectArgument,
+    NestedArgument,
+}
+
 #[derive(Clone, Copy)]
 enum ConditionalContext<'a> {
     Standalone,
@@ -1108,6 +1115,8 @@ struct Context<'a, 'p> {
     labels: Vec<Label>,
     catches: Vec<String>,
     lambda_throws: Option<&'p [Type]>,
+    lambda_argument: bool,
+    unchecked_argument: bool,
     thrown: Option<Vec<Thrown>>,
     uncaught: Option<&'p mut Vec<BodyDiagnostic>>,
     inferred_returns: Option<(probes::ReturnMode, Vec<Type>)>,
@@ -1189,6 +1198,8 @@ impl<'a, 'p> Context<'a, 'p> {
             labels: vec![],
             catches: vec![],
             lambda_throws: None,
+            lambda_argument: false,
+            unchecked_argument: false,
             thrown: None,
             uncaught: None,
             inferred_returns: None,
@@ -1552,6 +1563,7 @@ impl<'a, 'p> Context<'a, 'p> {
                                     args,
                                     CallContext::Infer,
                                     constructor_site.or(access_site),
+                                    saved.unchecked,
                                 )
                             })?
                         else {
@@ -1926,6 +1938,16 @@ impl<'a, 'p> Context<'a, 'p> {
         self.coerce_erased_read(expr, ty)?;
         self.convert_assignment(&actual, ty, expr)
     }
+    fn return_value(&mut self, value: &LocatedExpr, ty: &Type) -> Result<()> {
+        if !self.lambda_argument {
+            return self.located_assignment(value, ty);
+        }
+        let actual = self.conditional_arm(&value.expr, ConditionalContext::Argument(ty))?;
+        self.coerce_erased_read(&value.expr, ty)?;
+        let actual = generics::capture_conversion(self.classes, actual, &value.expr);
+        self.record_unchecked(&actual, ty, value.offset, true)?;
+        self.convert_assignment(&actual, ty, &value.expr)
+    }
     fn located_assignment(&mut self, value: &LocatedExpr, ty: &Type) -> Result<()> {
         self.field_assignment_value(value, ty, ty)
     }
@@ -1963,11 +1985,11 @@ impl<'a, 'p> Context<'a, 'p> {
                 }
                 return cached;
             }
-            let result = self.target_expr_uncached(expr, ty);
+            let result = self.target_expr_uncached(expr, ty, FunctionalUse::Assignment);
             probes.borrow_mut().typed.insert(key, result.clone());
             return result;
         }
-        self.target_expr_uncached(expr, ty)
+        self.target_expr_uncached(expr, ty, FunctionalUse::Assignment)
     }
 
     fn probe_key(&self, site: usize, ty: &Type) -> (usize, u64) {
@@ -1982,7 +2004,12 @@ impl<'a, 'p> Context<'a, 'p> {
         (site, hasher.finish())
     }
 
-    fn target_expr_uncached(&mut self, expr: &Expr, ty: &Type) -> Result<Type> {
+    fn target_expr_uncached(
+        &mut self,
+        expr: &Expr,
+        ty: &Type,
+        usage: FunctionalUse,
+    ) -> Result<Type> {
         match expr {
             Expr::Switch(s) => self.switch_value(s, YieldContext::Assignment(ty.clone())),
             Expr::Conditional(condition, yes, no, offsets) => self.conditional_value(
@@ -1992,9 +2019,12 @@ impl<'a, 'p> Context<'a, 'p> {
                 Some(offsets),
                 ConditionalContext::Assignment(ty),
             ),
-            Expr::Lambda(lambda) => self.lambda(lambda, ty).map(|_| ty.clone()),
+            Expr::Lambda(lambda) => self
+                .lambda(lambda, ty, usage != FunctionalUse::Assignment)
+                .map(|_| ty.clone()),
             Expr::ArrayConstructor(array, offset) => {
-                if self.diagnostics.is_some()
+                if usage != FunctionalUse::DirectArgument
+                    && self.diagnostics.is_some()
                     && !self.probing_types
                     && let Ok((_, params, result)) = self.functional_signature(ty)
                 {
@@ -2018,11 +2048,11 @@ impl<'a, 'p> Context<'a, 'p> {
                         return Ok(ty.clone());
                     }
                 }
-                self.array_constructor(array, ty, *offset)
+                self.array_constructor(array, ty, *offset, usage != FunctionalUse::Assignment)
                     .map(|_| ty.clone())
             }
             Expr::MethodReference(base, name, offset, types) => self
-                .method_reference(base, name, types.as_deref(), ty, *offset, false)
+                .method_reference(base, name, types.as_deref(), ty, *offset, usage)
                 .map(|_| ty.clone()),
             Expr::Anonymous(name, args) => self.new_anonymous(name, args, Some(ty), None),
             Expr::Call(receiver, name, args, types, offset) => self.target_call(
@@ -2056,6 +2086,10 @@ impl<'a, 'p> Context<'a, 'p> {
             (ConditionalContext::Argument(_), Expr::Conditional(condition, yes, no, offsets)) => {
                 self.conditional_value(condition, yes, no, Some(offsets), context)
             }
+            (
+                ConditionalContext::Argument(target),
+                Expr::Lambda(_) | Expr::MethodReference(..) | Expr::ArrayConstructor(..),
+            ) => self.target_expr_uncached(expr, target, FunctionalUse::NestedArgument),
             (ConditionalContext::Argument(target) | ConditionalContext::Assignment(target), _) => {
                 self.target_expr(expr, target)
             }
@@ -2125,6 +2159,24 @@ impl<'a, 'p> Context<'a, 'p> {
             self.conditional_binding_clashes(condition, yes, no, offsets[3])?;
         }
         let ty = self.conditional_type(&left, yes, &right, no, context)?;
+        if matches!(
+            context,
+            ConditionalContext::Argument(_) | ConditionalContext::Assignment(_)
+        ) {
+            let argument = matches!(context, ConditionalContext::Argument(_));
+            self.record_unchecked(
+                &left,
+                &ty,
+                offsets.map(|o| o[if reverse { 5 } else { 4 }]),
+                argument,
+            )?;
+            self.record_unchecked(
+                &right,
+                &ty,
+                offsets.map(|o| o[if reverse { 4 } else { 5 }]),
+                argument,
+            )?;
+        }
         self.coerce_erased_read(no, &ty)?;
         self.convert_assignment(&right, &ty, no)?;
         self.finals.merge(yes_state);
@@ -2894,6 +2946,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 args,
                 CallContext::Infer,
                 offset,
+                false,
             )?
             .ok_or("inapplicable invocation")?;
         if self.pool.emitting
@@ -2921,6 +2974,15 @@ impl<'a, 'p> Context<'a, 'p> {
         Ok(actual)
     }
 
+    fn track_unchecked<T>(&mut self, check: impl FnOnce(&mut Self) -> T) -> (T, bool) {
+        let outer = std::mem::take(&mut self.unchecked_argument);
+        let checked = check(self);
+        (
+            checked,
+            std::mem::replace(&mut self.unchecked_argument, outer),
+        )
+    }
+
     fn save_call_arguments(
         &mut self,
         args: &[Expr],
@@ -2932,7 +2994,9 @@ impl<'a, 'p> Context<'a, 'p> {
         let mut saved = SavedCallArguments::default();
         for (arg, ty) in args.iter().zip(parameter_types) {
             let first_error = self.diagnostic_count();
-            let actual = self.checked_argument(arg, ty)?;
+            let (actual, unchecked) = self.track_unchecked(|ctx| ctx.checked_argument(arg, ty));
+            let actual = actual?;
+            saved.unchecked |= unchecked;
             self.coerce_erased_read(arg, ty)?;
             if self.diagnostics.is_some() {
                 saved
@@ -3359,6 +3423,7 @@ impl<'a, 'p> Context<'a, 'p> {
             args,
             context,
             site.map(|s| s.selector),
+            saved.unchecked,
         )?
         else {
             self.truncate_locals(scope);
@@ -3703,6 +3768,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 args,
                 CallContext::Infer,
                 Some(allocation_args.offset),
+                saved.unchecked,
             )
         })?
         else {
@@ -6481,7 +6547,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     }
                     (_, Some(expr)) => {
                         let first = self.diagnostic_count();
-                        self.located_assignment(expr, ty)?;
+                        self.return_value(expr, ty)?;
                         self.wrap_lambda_returns(first);
                     }
                 }
@@ -6688,6 +6754,7 @@ pub(crate) fn location_name(classes: &Classes, owner: &Class, qualified: bool) -
 
 #[derive(Default)]
 struct SavedCallArguments {
+    unchecked: bool,
     names: Vec<Expr>,
     types: Vec<Type>,
     errors: calls::ArgumentErrors,

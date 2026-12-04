@@ -210,6 +210,38 @@ impl Context<'_, '_> {
             .ok_or_else(|| "cannot determine common type of conditional operands".into())
     }
 
+    pub(super) fn record_unchecked(
+        &mut self,
+        from: &Type,
+        to: &Type,
+        offset: Option<usize>,
+        argument: bool,
+    ) -> Result<()> {
+        if argument {
+            self.unchecked_argument |= unchecked_warning(self.classes, from, to)?;
+        } else if let Some(offset) = offset {
+            self.warn_assignment(from, to, offset, offset)?;
+        }
+        Ok(())
+    }
+
+    fn warn_assignment(&self, from: &Type, to: &Type, offset: usize, order: usize) -> Result<()> {
+        if self.pool.emitting
+            && !to.reifiable()
+            && unchecked_warning(self.classes, from, to)?
+            && !assignable(self.classes, from, to)?
+        {
+            self.classes
+                .warnings
+                .borrow_mut()
+                .push(crate::lint::Warning {
+                    offset,
+                    kind: crate::lint::WarningKind::Assignment(from.clone(), to.clone(), order),
+                });
+        }
+        Ok(())
+    }
+
     pub(super) fn convert_assignment(&mut self, from: &Type, to: &Type, expr: &Expr) -> Result<()> {
         self.convert_assignment_at(from, to, expr, None)
     }
@@ -228,27 +260,13 @@ impl Context<'_, '_> {
                 return self.convert(narrow, to);
             }
         }
-        if self.pool.emitting
-            && let Some(offset) = offset
-            && !to.reifiable()
-            && unchecked_conversion(self.classes, from, to)?
-            && !assignable(self.classes, from, to)?
-        {
-            self.classes
-                .warnings
-                .borrow_mut()
-                .push(crate::lint::Warning {
-                    offset,
-                    kind: crate::lint::WarningKind::Assignment(
-                        from.clone(),
-                        to.clone(),
-                        match expr {
-                            Expr::New(_, args, ..) => args.end,
-                            Expr::MemberNew(_, new) => new.args.end,
-                            _ => offset,
-                        },
-                    ),
-                });
+        if let Some(offset) = offset {
+            let order = match expr {
+                Expr::New(_, args, ..) => args.end,
+                Expr::MemberNew(_, new) => new.args.end,
+                _ => offset,
+            };
+            self.warn_assignment(from, to, offset, order)?;
         }
         self.convert_at(from, to, offset)
     }

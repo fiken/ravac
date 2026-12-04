@@ -521,7 +521,7 @@ impl<'a> Context<'a, '_> {
             }))
     }
 
-    pub(super) fn lambda(&mut self, lambda: &Lambda, target: &Type) -> Result<()> {
+    pub(super) fn lambda(&mut self, lambda: &Lambda, target: &Type, argument: bool) -> Result<()> {
         if self.report_functional_target(target, lambda.offset)? {
             return Ok(());
         }
@@ -665,6 +665,7 @@ impl<'a> Context<'a, '_> {
         let mut inner = Context::new(self.class, self.classes, &method, self.pool);
         inner.uncaught = Some(&mut uncaught);
         inner.lambda_throws = lambda_throws.as_deref();
+        inner.lambda_argument = argument;
         if self.classes.lint_try {
             for (name, _) in &method.params[..capture_count] {
                 if let Some(used) = self.resource_uses.get(name) {
@@ -732,7 +733,8 @@ impl<'a> Context<'a, '_> {
             .extend(self.forbidden_locals.iter().cloned());
         inner.source_line(Some(lambda.body_offset));
         match &lambda.body {
-            LambdaBody::Value(expr) => {
+            LambdaBody::Value(value) => {
+                let expr = &value.expr;
                 if result == Type::Void {
                     if let Some(offset) = lambda.statement_error {
                         if let Some(errors) = &mut inner.diagnostics {
@@ -752,7 +754,7 @@ impl<'a> Context<'a, '_> {
                     }
                 } else {
                     let first = inner.diagnostic_count();
-                    inner.checked_assignment(expr, &result)?;
+                    inner.return_value(value, &result)?;
                     inner.wrap_lambda_returns(first);
                 }
                 inner.emit_return()?;
@@ -770,6 +772,7 @@ impl<'a> Context<'a, '_> {
         if let (Some(errors), Some(uncaught)) = (&mut inner.diagnostics, inner.uncaught.take()) {
             errors.append(uncaught);
         }
+        self.unchecked_argument |= inner.unchecked_argument;
         let code = inner.code;
         let writes = inner.reassigned;
         let write_sites = inner.lambda_input_writes;
@@ -1625,13 +1628,15 @@ impl<'a> Context<'a, '_> {
                     probe.declare(name, ty).ok()?;
                 }
                 match &lambda.body {
-                    LambdaBody::Value(expr) if result == Type::Void => {
+                    LambdaBody::Value(value) if result == Type::Void => {
                         if lambda.statement_error.is_some() {
                             return None;
                         }
-                        probe.expr(expr).ok()?;
+                        probe.expr(&value.expr).ok()?;
                     }
-                    LambdaBody::Value(expr) => probe.checked_assignment(expr, &result).ok()?,
+                    LambdaBody::Value(value) => {
+                        probe.checked_assignment(&value.expr, &result).ok()?
+                    }
                     LambdaBody::Block(body) => {
                         probe.block(body).ok()?;
                     }
@@ -1763,7 +1768,7 @@ impl<'a> Context<'a, '_> {
                 probe.inferred_returns = Some((mode, vec![]));
                 match &lambda.body {
                     LambdaBody::Value(body) => {
-                        probe.probe_return(body).ok()?;
+                        probe.probe_return(&body.expr).ok()?;
                     }
                     LambdaBody::Block(statements) => {
                         block_method = lambda_method(
@@ -2001,6 +2006,7 @@ impl<'a> Context<'a, '_> {
         array: &Type,
         target: &Type,
         offset: usize,
+        argument: bool,
     ) -> Result<()> {
         let key = std::ptr::from_ref(array) as usize;
         let functional = self.functional_target(target)?;
@@ -2012,6 +2018,7 @@ impl<'a> Context<'a, '_> {
         {
             return Err("incompatible array constructor reference".into());
         }
+        self.record_unchecked(array, &result, Some(offset), argument)?;
         check_type(array, self.classes)?;
         let method = Method {
             deprecated: false,
@@ -2420,8 +2427,9 @@ impl<'a> Context<'a, '_> {
         types: Option<&InvocationTypes>,
         target: &Type,
         offset: usize,
-        argument: bool,
+        usage: FunctionalUse,
     ) -> Result<()> {
+        let argument = usage == FunctionalUse::DirectArgument;
         if name == "<init>"
             && let Expr::TypeQualifier(ty, _) = base
             && !ty.reference()
@@ -2580,6 +2588,12 @@ impl<'a> Context<'a, '_> {
                 "incompatible return type for method reference {name}"
             ));
         }
+        self.record_unchecked(
+            &method.result,
+            &result,
+            Some(offset),
+            usage != FunctionalUse::Assignment,
+        )?;
         let allowed_names = self
             .functional_throws(target, sam)
             .and_then(|ts| generics::exception_names(&ts));

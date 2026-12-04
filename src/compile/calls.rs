@@ -1339,6 +1339,7 @@ impl<'a> Context<'a, '_> {
                 args,
                 context,
                 None,
+                false,
             ) && let Some(params) = call.method.parameters_for(args.len(), call.expand)?
             {
                 let phase = if call.expand {
@@ -1486,7 +1487,7 @@ impl<'a> Context<'a, '_> {
                     && let Expr::Lambda(lambda) = arg
                     && lambda.params.is_empty()
                     && let LambdaBody::Value(body) = &lambda.body
-                    && let Some(output) = self.known_expression_type(body)?
+                    && let Some(output) = self.known_expression_type(&body.expr)?
                     && output.reference()
                 {
                     targets.retain(|target| {
@@ -1596,14 +1597,7 @@ impl<'a> Context<'a, '_> {
                     [] => return Err("no applicable functional parameter".into()),
                     _ => return Err("ambiguous functional argument".into()),
                 };
-                if let Expr::MethodReference(base, name, site, types) = arg {
-                    self.method_reference(base, name, types.as_deref(), param, *site, true)?;
-                } else if let Expr::ArrayConstructor(array, site) = arg {
-                    self.array_constructor(array, param, *site)?;
-                } else {
-                    self.checked_expr(arg, param)?;
-                }
-                param.clone()
+                self.target_expr_uncached(arg, param, FunctionalUse::DirectArgument)?
             } else if let Some((name, arguments)) = arg.anonymous_allocation()
                 && let class = self.classes.get(name)?
                 && (class.anonymous.as_ref().is_some_and(|a| a.diamond)
@@ -1875,9 +1869,12 @@ impl<'a> Context<'a, '_> {
         args: &[Expr],
         context: CallContext,
         offset: Option<usize>,
+        saved_unchecked: bool,
     ) -> Result<Option<SelectedCall<'m, 'a>>> {
         let outer = std::mem::take(&mut self.code);
-        let evaluated = self.argument_code(owner, receiver_type, methods, args, context, offset);
+        let (evaluated, functional_unchecked) = self.track_unchecked(|ctx| {
+            ctx.argument_code(owner, receiver_type, methods, args, context, offset)
+        });
         self.code = outer;
         let (actual, code, errors) = match evaluated {
             Ok(values) => values,
@@ -2011,7 +2008,7 @@ impl<'a> Context<'a, '_> {
                 maximal[0]
             };
             let (selected, params) = &applicable[selected_index];
-            let mut unchecked = false;
+            let mut unchecked = saved_unchecked || functional_unchecked;
             if !selected.raw_receiver {
                 for (from, to) in actual.iter().zip(params) {
                     if conversions::unchecked_warning(self.classes, from, to)? {

@@ -221,7 +221,7 @@ impl Context<'_, '_> {
         } else if let Expr::Lambda(lambda) = arg {
             let mut returns = vec![];
             match &lambda.body {
-                LambdaBody::Value(value) => returns.push(value.as_ref()),
+                LambdaBody::Value(value) => returns.push(&value.expr),
                 LambdaBody::Block(stmts) => return_expressions(stmts, &mut returns),
             }
             if !returns.is_empty()

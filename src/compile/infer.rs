@@ -1421,7 +1421,7 @@ impl<'e> Solver<'_, '_, 'e> {
         let outputs = match arg {
             Expr::Lambda(lambda) => {
                 let single = match &lambda.body {
-                    LambdaBody::Value(body) => Some(&**body),
+                    LambdaBody::Value(body) => Some(&body.expr),
                     LambdaBody::Block(statements) => match statements.as_slice() {
                         [only] => {
                             let mut out = vec![];
