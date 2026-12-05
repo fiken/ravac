@@ -956,6 +956,7 @@ impl<'a> Context<'a, '_> {
                 CallContext::ResourceClose,
                 Some(site),
                 ArgumentCheck::Invocation {
+                    originals: None,
                     unchecked: false,
                     explicit: None,
                 },
