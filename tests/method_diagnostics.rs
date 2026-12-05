@@ -654,3 +654,27 @@ class Test {
     let errors = compare_diagnostics("standalone-argument-display", &[("Test.java", source)], &[]);
     assert!(errors.contains("java.util.ArrayList<java.lang.Object>"));
 }
+
+#[test]
+fn resource_close_lookup_reports_missing_implementations_during_flow() {
+    let source = r#"class Resource implements AutoCloseable {
+    static class Wrong implements AutoCloseable { public long close() { return 0; } }
+    static class Over implements AutoCloseable { public void close(int x) {} }
+    static class Parent { public void close(Integer... xs) throws java.io.IOException {} }
+    static class Both extends Parent implements AutoCloseable { public void close(String... xs) {} }
+    void run(Resource r, Wrong w, Over o, Both b) {
+        r.close();
+        try (Resource first = r; Resource second = r) {}
+        try (w) {}
+        try (o) {}
+        try (b) {}
+    }
+}"#;
+    for flags in [&[][..], &["--should-stop=at=FLOW"][..]] {
+        compare_diagnostics(
+            "missing-resource-close",
+            &[("Resource.java", source)],
+            flags,
+        );
+    }
+}

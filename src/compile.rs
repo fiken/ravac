@@ -1058,6 +1058,7 @@ enum CallContext<'a> {
     Discard,
     Standalone,
     LocalInitializer,
+    ResourceClose,
     ReferenceResult(&'a Type),
     Evidence,
     Infer,

@@ -583,6 +583,33 @@ pub(super) fn interfaces<'a>(
     supers: &[&'a Class],
     classes: &'a Classes<'_>,
 ) -> crate::classpath::HierarchyResult<Vec<&'a Class>> {
+    Ok(interface_closure(class, supers, classes)?.0)
+}
+
+pub(super) fn method_interfaces<'a>(
+    class: &'a Class,
+    supers: &[&'a Class],
+    classes: &'a Classes<'_>,
+) -> crate::classpath::HierarchyResult<Vec<&'a Class>> {
+    let (mut interfaces, default_only) = interface_closure(class, supers, classes)?;
+    // Javac søker bare i grensesnitt med egne default-metoder etter første konkrete klasse.
+    if let Some(start) = default_only {
+        interfaces
+            .extract_if(start.., |i| {
+                !i.methods
+                    .iter()
+                    .any(|m| m.flags & (ABSTRACT | PRIVATE | STATIC) == 0)
+            })
+            .for_each(drop);
+    }
+    Ok(interfaces)
+}
+
+fn interface_closure<'a>(
+    class: &'a Class,
+    supers: &[&'a Class],
+    classes: &'a Classes<'_>,
+) -> crate::classpath::HierarchyResult<(Vec<&'a Class>, Option<usize>)> {
     fn visit<'a>(
         owner: &Class,
         name: &str,
@@ -611,12 +638,16 @@ pub(super) fn interfaces<'a>(
 
     let mut result = vec![];
     let mut active = HashSet::new();
+    let mut default_only = None;
     for owner in std::iter::once(class).chain(supers.iter().copied()) {
+        if owner.flags & (ABSTRACT | INTERFACE | ENUM) == 0 {
+            default_only.get_or_insert(result.len());
+        }
         for name in &owner.interfaces {
             visit(owner, name, classes, &mut active, &mut result)?;
         }
     }
-    Ok(result)
+    Ok((result, default_only))
 }
 
 pub(crate) fn resolve_enum_modifiers(units: &[Class], classes: &Classes<'_>) -> Result<()> {

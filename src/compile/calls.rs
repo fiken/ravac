@@ -1060,7 +1060,7 @@ impl<'a> Context<'a, '_> {
         let mut owners = vec![owner];
         if name != "<init>" {
             let supers = self.classes.superclasses(&owner.name)?;
-            let mut interfaces = hierarchy::interfaces(owner, &supers, self.classes)?;
+            let mut interfaces = hierarchy::method_interfaces(owner, &supers, self.classes)?;
             owners.extend(supers);
             if owner.name != "java/lang/Object"
                 && let Some(object) = self.classes.find("java/lang/Object")?
@@ -2647,8 +2647,18 @@ impl<'a> Context<'a, '_> {
                         applicable[*last].0,
                         AmbiguousCall::Invocation,
                     )?;
+                    if matches!(context, CallContext::ResourceClose) {
+                        if applicable[*previous].0.owner.name == applicable[*last].0.owner.name {
+                            *previous
+                        } else {
+                            *last
+                        }
+                    } else {
+                        maximal[0]
+                    }
+                } else {
+                    maximal[0]
                 }
-                maximal[0]
             };
             let (selected, params) = &applicable[selected_index];
             let mut unchecked = matches!(

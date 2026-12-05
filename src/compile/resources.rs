@@ -1,5 +1,11 @@
 use super::*;
 
+pub(super) struct CloseError {
+    pub(super) raw: String,
+    pub(super) plain: String,
+    pub(super) thrown: Vec<Thrown>,
+}
+
 pub(super) struct Cleanup {
     pub(super) resource_name: Option<String>,
     value: Option<usize>,
@@ -153,11 +159,14 @@ impl Context<'_, '_> {
         Ok(())
     }
 
-    fn close_resource(&mut self, slot: usize, name: &str) -> Result<Vec<Thrown>> {
+    fn close_resource(&mut self, slot: usize, name: Option<&str>) -> Result<Vec<Thrown>> {
         self.code.local(0x19, slot, 1)?;
         let skip = self.code.jump(0xc6, -1);
         let outer = self.thrown.replace(vec![]);
-        self.call(Some(&Expr::Name(name.into(), None)), "close", &[])?;
+        if let Some(name) = name {
+            let result = self.call(Some(&Expr::Name(name.into(), None)), "close", &[])?;
+            self.discard(&result);
+        }
         let exceptions = std::mem::replace(&mut self.thrown, outer).unwrap();
         self.land(skip)?;
         Ok(exceptions)
@@ -470,13 +479,33 @@ impl Context<'_, '_> {
             self.truncate_locals(scope);
             return Ok(normal);
         }
+        let (close, recovered_throws) = if let Some(CloseError { raw, plain, thrown }) =
+            self.resource_close_error(&ty, site.statement)?
+        {
+            if let Some(errors) = &mut self.diagnostics {
+                errors.push(BodyDiagnostic {
+                    offset: site.statement,
+                    kind: BodyError::FlowException(raw),
+                });
+            } else if !self.probing_types {
+                self.classes
+                    .plain_flow
+                    .borrow_mut()
+                    .push((site.statement, plain));
+            }
+            (None, thrown)
+        } else {
+            (Some(name), vec![])
+        };
         let scope_start = self.code.position();
         if self.classes.debug.vars && local.is_some() {
             self.code.start_local(self.locals.len(), slot, name, &ty);
         }
         let lint_resource = self.classes.lint_try && self.pool.emitting && local.is_some();
         if lint_resource {
-            warn_interrupted_close(self.classes, &ty, offset, site.statement)?;
+            if close.is_some() {
+                warn_interrupted_close(self.classes, &ty, offset, site.statement)?;
+            }
             self.resource_uses.insert(name.into(), Default::default());
         }
         let value = self.begin_cleanup(Some(name))?;
@@ -504,7 +533,7 @@ impl Context<'_, '_> {
         }
         let end = self.code.position();
         let normal_exit = if normal {
-            self.close_resource(slot, name)?;
+            self.close_resource(slot, close)?;
             Some(self.code.jump(0xa7, 0))
         } else {
             None
@@ -512,7 +541,7 @@ impl Context<'_, '_> {
 
         for (destination, edge, state) in resource.branches {
             self.land(edge)?;
-            self.close_resource(slot, name)?;
+            self.close_resource(slot, close)?;
             self.branch_to(destination, state)?;
         }
 
@@ -521,7 +550,7 @@ impl Context<'_, '_> {
                 self.missing_return_field(&name, offset);
             }
             self.land_all(resource.returns)?;
-            self.close_resource(slot, name)?;
+            self.close_resource(slot, close)?;
             if let Some(v) = value {
                 self.code.load(v, ret)?;
             }
@@ -541,7 +570,11 @@ impl Context<'_, '_> {
         )?;
         self.code.local(0x3a, primary, -1)?;
         let close_start = self.code.position();
-        for event in self.close_resource(slot, name)? {
+        for event in self
+            .close_resource(slot, close)?
+            .into_iter()
+            .chain(recovered_throws)
+        {
             self.escape(event.at_close(local.map(|decl| decl.name.as_str()), offset))?;
         }
         for event in body_exceptions {
