@@ -965,7 +965,7 @@ impl<'a> Context<'a, '_> {
             for (i, arg) in args.iter().enumerate() {
                 let nested = if i == index {
                     Some(reason.clone())
-                } else if Self::has_nested_lambda(arg) {
+                } else if Self::has_nested_callback(arg) {
                     method
                         .params
                         .get(i)

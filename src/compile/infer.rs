@@ -1379,9 +1379,8 @@ fn invocation(
     })
 }
 
-/// Invocation applicability uses the nested call's bounds before deferred lambdas
-/// contribute their invocation-type constraints (JLS 18.5.2.2).
-pub(super) fn nested_lambda_applicability(
+/// Use the nested call's bounds before deferred callbacks contribute their constraints (JLS 18.5.2.2).
+pub(super) fn nested_callback_applicability(
     ctx: &Context<'_, '_>,
     call: &Expr,
     target: &Type,
@@ -1393,8 +1392,11 @@ pub(super) fn nested_lambda_applicability(
     };
     let deferred = std::mem::take(&mut solver.deferred);
     if proper(&result)
-        || !deferred.iter().any(|d| {
-            matches!(d.expr, Expr::Switch(_)) || matches!(d.expr, Expr::Lambda(lambda) if ivar(&d.formal).is_some() || ctx.deferred_lambda(lambda))
+        || !deferred.iter().any(|d| match d.expr {
+            Expr::MethodReference(base, name, _, _) => ctx.inexact_reference(base, name),
+            Expr::Switch(_) => true,
+            Expr::Lambda(lambda) => ivar(&d.formal).is_some() || ctx.deferred_lambda(lambda),
+            _ => false,
         })
     {
         return Ok(None);
@@ -1410,10 +1412,15 @@ pub(super) fn nested_lambda_applicability(
                 return Err("incompatible nested lambda shape".into());
             }
         }
+        if let Expr::MethodReference(base, name, _, _) = arg
+            && !ctx.potentially_compatible(base, name, formal)
+        {
+            return Err("incompatible nested method reference".into());
+        }
         if !ctx.deferred_result(arg) {
             solver
                 .functional(ctx, arg, formal)
-                .ok_or("incompatible nested lambda")?;
+                .ok_or("incompatible nested callback")?;
         }
     }
     solver
@@ -2196,7 +2203,7 @@ impl<'e> Solver<'_, '_, 'e> {
             return self.functional(ctx, arg, f).map(|()| None);
         }
         if matches!(arg, Expr::Switch(_)) {
-            if self.applicability_only && Context::has_nested_lambda(arg) {
+            if self.applicability_only && Context::has_nested_callback(arg) {
                 // Each yield must see the pattern bindings and locals of its own arm.
                 self.defer(arg, f);
                 return Some(None);

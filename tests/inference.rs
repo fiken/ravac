@@ -1117,3 +1117,52 @@ fn conditional_function_arguments_keep_their_own_constraints() {
         }
     }
 }
+
+#[test]
+fn nested_method_reference_uses_the_enclosing_overload_target() {
+    let output = compare_program(
+        "nested-reference-overload",
+        r#"package demo;
+class Main {
+    interface F<T> { T run(T value); }
+    static class B {}
+    static B mixed(B value) { return value; }
+    static Object mixed(Object value) { return value; }
+    @SafeVarargs static <T> T apply(F<T>... fs) { return null; }
+    static String pick(B value) { return "B"; }
+    static String pick(Object value) { return "Object"; }
+    static <T> T value(java.util.function.Supplier<T> s) { return s.get(); }
+    static <T> T none() { return null; }
+    static Integer number() { return 1; }
+    static String boxed(Object x) { return "Object"; }
+    static String boxed(int x) { return "int"; }
+    public static void main(String[] args) {
+        System.out.println(pick(apply(Main::mixed)));
+        System.out.println(boxed(args.length > 0 ? value(Main::none) : value(Main::number)));
+        System.out.println(boxed(switch (args.length) {
+            case 0 -> value(Main::number);
+            default -> value(Main::none);
+        }));
+    }
+}"#,
+    );
+    assert_eq!(output, b"B\nObject\nObject\n");
+}
+
+#[test]
+fn nested_inexact_reference_defers_overload_choice() {
+    let source = r#"class Test {
+    interface F<T> { T run(T value); }
+    static class B {}
+    static class C {}
+    static B mixed(B value) { return value; }
+    static Object mixed(Object value) { return value; }
+    static <T> T apply(F<T> f) { return null; }
+    static void pick(B value) {}
+    static void pick(C value) {}
+    void run() { pick(apply(Test::mixed)); }
+}"#;
+    let diagnostics =
+        compare_diagnostics("nested-reference-ambiguous", &[("Test.java", source)], &[]);
+    assert!(diagnostics.contains("compiler.err.ref.ambiguous"));
+}

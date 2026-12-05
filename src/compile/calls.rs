@@ -1375,23 +1375,24 @@ impl<'a> Context<'a, '_> {
             })
     }
 
-    pub(super) fn has_nested_lambda(arg: &Expr) -> bool {
+    pub(super) fn has_nested_callback(arg: &Expr) -> bool {
         match arg {
             Expr::Call(_, _, args, None, _) => args
                 .iter()
-                .any(|arg| matches!(arg, Expr::Lambda(_)) || Self::has_nested_lambda(arg)),
+                .any(|arg| matches!(arg, Expr::Lambda(_)) || Self::has_nested_callback(arg)),
             Expr::Conditional(_, yes, no, _) => {
-                Self::has_nested_lambda(yes) || Self::has_nested_lambda(no)
+                Self::has_nested_callback(yes) || Self::has_nested_callback(no)
             }
+            Expr::MethodReference(..) => true,
             Expr::Switch(switch) => specificity::switch_results(switch)
                 .into_iter()
-                .any(Self::has_nested_lambda),
+                .any(Self::has_nested_callback),
             _ => false,
         }
     }
 
     pub(super) fn applicability_argument(&mut self, arg: &Expr, target: &Type) -> Result<Type> {
-        match arg {
+        let actual = match arg {
             Expr::Conditional(condition, yes, no, site)
                 if !infer::standalone_conditional(self, yes, no) =>
             {
@@ -1407,15 +1408,18 @@ impl<'a> Context<'a, '_> {
                 self.switch_value(switch, YieldContext::Applicability(target.clone()))
             }
             Expr::Call(_, _, _, None, _)
-                if Self::has_nested_lambda(arg)
+                if Self::has_nested_callback(arg)
                     && let Some(result) =
-                        infer::nested_lambda_applicability(self, arg, target)? =>
+                        infer::nested_callback_applicability(self, arg, target)? =>
             {
                 self.code.default_value(&result);
                 Ok(result)
             }
             _ => self.conditional_arm(arg, ConditionalContext::Argument(target)),
-        }
+        }?;
+        // A conditional or switch can hide a boxing conversion in one of its arms.
+        self.loose_applicability |= actual.reference() != target.reference();
+        Ok(actual)
     }
 
     fn needs_overload_target(&self, arg: &Expr) -> bool {
@@ -1619,7 +1623,10 @@ impl<'a> Context<'a, '_> {
                 let phase = if call.expand {
                     2
                 } else {
-                    u8::from(!self.compatible(&call.actual, &params, false)?)
+                    u8::from(
+                        probe.loose_applicability
+                            || !self.compatible(&call.actual, &params, false)?,
+                    )
                 };
                 applicable.push((method, target, params, phase));
             }
@@ -2033,7 +2040,7 @@ impl<'a> Context<'a, '_> {
                 arg,
                 Expr::New(_, _, true, _) | Expr::Call(..) | Expr::Conditional(..) | Expr::Switch(_)
             ) {
-                let nested_lambda = std::cell::LazyCell::new(|| Self::has_nested_lambda(arg));
+                let nested_callback = std::cell::LazyCell::new(|| Self::has_nested_callback(arg));
                 let mut argument_target = |m: &Candidate<'a>| {
                     if let Some((array @ Type::Array(element), fixed)) = m.params.split_last()
                         && m.flags & VARARGS != 0
@@ -2113,7 +2120,7 @@ impl<'a> Context<'a, '_> {
                     first
                 } else if self.standalone_call(arg)? {
                     None
-                } else if *nested_lambda || self.needs_overload_target(arg) {
+                } else if *nested_callback || self.needs_overload_target(arg) {
                     let candidates: Vec<_> =
                         methods.iter().map(|m| (m, argument_target(m))).collect();
                     match self.most_specific_target(
@@ -2128,7 +2135,7 @@ impl<'a> Context<'a, '_> {
                             selected = Some(method);
                             target
                         }
-                        None if *nested_lambda => None,
+                        None if *nested_callback => None,
                         None => {
                             return Err(format!(
                                 "no applicable overload of '{}.{}'",
@@ -2169,7 +2176,7 @@ impl<'a> Context<'a, '_> {
                     }
                 };
                 if matches!(check, ArgumentCheck::Applicability)
-                    && *nested_lambda
+                    && *nested_callback
                     && let Some(target) = expected.as_ref().or_else(|| methods[0].params.get(index))
                 {
                     self.applicability_argument(arg, target)?
@@ -2183,7 +2190,7 @@ impl<'a> Context<'a, '_> {
                     self.own_result = false;
                     if self.diagnostics.is_some()
                         && (typed.is_err() || self.diagnostic_count() > before)
-                        && *nested_lambda
+                        && *nested_callback
                         && let Some(method) = selected
                         && self.report_nested_lambda_error(
                             owner, receiver, method, args, index, target, before,
