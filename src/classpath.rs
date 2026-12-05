@@ -10,6 +10,7 @@ mod module_path;
 mod modules;
 mod releases;
 mod source_path;
+mod unknown_targets;
 use archive::Archive;
 pub(crate) use modules::{ModuleOptions, SystemModules};
 use releases::Signatures;
@@ -1726,64 +1727,6 @@ impl<'a> Classes<'a> {
             class = self.get(outer)?;
         }
     }
-    pub fn report_unknown_targets(
-        &self,
-        start: usize,
-        checks: &[crate::syntax::SourceChecks],
-        raw: bool,
-        lint: &mut crate::lint::Lint,
-    ) -> Result<usize> {
-        let count = self.unknown_target_classes.borrow().len();
-        if start == count || lint.quiet && !lint.expected.active() {
-            return Ok(count);
-        }
-        let enum_name = "java/lang/annotation/ElementType";
-        let element_type = self.get(enum_name)?;
-        let enum_file = if let Some(signatures) = &mut self.path.borrow_mut().signatures
-            && let Some(file) = signatures.file_name(enum_name)?
-        {
-            format!("/{file}")
-        } else {
-            "ElementType.class".into()
-        };
-        for name in &self.unknown_target_classes.borrow()[start..count] {
-            if self.source_class(name).is_some() {
-                continue;
-            }
-            let def = self.loaded.get(name).unwrap().definition.as_ref().unwrap();
-            let used = checks
-                .iter()
-                .any(|file| file.annotations.iter().any(|site| site.name == *name));
-            let annotation = format!("{}.class", name.rsplit('/').next().unwrap());
-            for file in std::iter::once(&enum_file).chain(used.then_some(&annotation)) {
-                for target in &def.binary_target_checks {
-                    if element_type
-                        .fields
-                        .iter()
-                        .any(|field| field.name == *target)
-                    {
-                        continue;
-                    }
-                    let key = "compiler.warn.unknown.enum.constant";
-                    lint.expected.report(Some(key));
-                    if lint.quiet {
-                        continue;
-                    }
-                    if lint.warning_count < lint.warning_limit.0 {
-                        let message = if raw {
-                            format!("- {key}: {file}, java.lang.annotation.ElementType, {target}")
-                        } else {
-                            format!("warning: unknown enum constant ElementType.{target}")
-                        };
-                        lint.preview.warnings.push(lint.unpositioned(&message, raw));
-                    }
-                    lint.warning_count += 1;
-                }
-            }
-        }
-        Ok(count)
-    }
-
     pub fn get(&self, name: &str) -> Result<&Class> {
         self.find(name)?
             .or_else(|| self.recovered_supers.get(name))

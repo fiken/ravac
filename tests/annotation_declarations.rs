@@ -258,6 +258,24 @@ fn unknown_binary_annotation_targets_are_checked_at_declarations() {
         &[("C.java", "class C { A value; }")],
         &["-cp", cp, "-Werror"],
     );
+    compare_diagnostics(
+        "unknown-target-missing",
+        &[(
+            "C.java",
+            "class C { @A @interface D {} class N { DoesNotExist f; } }",
+        )],
+        &["-cp", cp, "-Xmaxerrs", "1"],
+    );
+    for (name, source) in [
+        ("unknown-target-bound", "class C<T extends A> {}"),
+        ("unknown-target-member", "class C { @A int value; }"),
+        (
+            "unknown-target-completion",
+            "class C { @A @interface D {} record R(int value) {} }",
+        ),
+    ] {
+        compare_diagnostics(name, &[("C.java", source)], &["-cp", cp]);
+    }
 }
 
 #[test]

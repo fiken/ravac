@@ -193,6 +193,36 @@ impl FileImports {
 }
 
 impl Imports {
+    pub(crate) fn imported_types<'a>(&'a self, checks: Option<&'a SourceChecks>) -> Vec<&'a str> {
+        let mut singles: Vec<_> = self
+            .file
+            .singles
+            .values()
+            .flatten()
+            .map(|s| (s.offset, s.binary.as_str()))
+            .collect();
+        if let Some(checks) = checks {
+            singles.extend(
+                checks
+                    .imports
+                    .iter()
+                    .filter_map(|(offset, check)| match check {
+                        Check::Static { owner, .. } => Some((*offset, owner.as_str())),
+                        _ => None,
+                    }),
+            );
+        }
+        singles.sort_by_key(|s| s.0);
+        singles
+            .into_iter()
+            .map(|s| s.1)
+            .chain(self.file.on_demand.iter().filter_map(|i| match i {
+                OnDemand::Type(n) | OnDemand::Static(n) => Some(n.as_str()),
+                OnDemand::Package(_) => None,
+            }))
+            .collect()
+    }
+
     pub(crate) fn named_type_import(&self, simple: &str, binary: &str) -> bool {
         self.file
             .singles
