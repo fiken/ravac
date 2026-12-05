@@ -345,6 +345,7 @@ impl<'a> Context<'a, '_> {
                 return Ok(Type::Null);
             }
             let outer = AllocationOuter::Anonymous {
+                body_end: class.hierarchy_sites.as_ref().map_or(args.end, |s| s.end),
                 enclosing: anon.has_outer.get(),
                 qualifier: qualifier.map(|q| q.slot),
             };
@@ -390,6 +391,11 @@ impl<'a> Context<'a, '_> {
                 }
             }
             if self.pool.emitting {
+                if unchecked_params.is_none()
+                    && let Some(site) = class.hierarchy_sites.as_ref().map(|s| s.declaration)
+                {
+                    method.report_raw_call(self.classes, site);
+                }
                 // Den syntetiserte konstruktøren kaller superkonstruktøren fra klassekroppen.
                 crate::lint::api::method(
                     self.classes,

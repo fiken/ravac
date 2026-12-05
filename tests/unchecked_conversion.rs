@@ -194,6 +194,33 @@ class Legacy { @Deprecated static <T> List<T> m(List<T> x) { return x; } }"#,
 }
 
 #[test]
+fn unchecked_warnings_follow_each_calls_argument_types() {
+    compare_diagnostics(
+        "unchecked-erroneous-calls",
+        &[(
+            "Calls.java",
+            r#"import java.util.List;
+class Calls<X> {
+    Calls(List<X> values, Object arg) {}
+    @SafeVarargs Calls(X... values) {}
+    void accept(List<X> values, Object arg) {}
+    static <T> void take(List<T> values, Object arg) {}
+    static void test(Calls raw, List values) {
+        raw.accept(values, missing);
+        new Calls<>(values, missing);
+        new Calls(values, missing) {};
+        take(values, missing);
+        take(values, (Object) missing);
+        new Calls(values, null);
+        new Calls(new String[0]) {};
+    }
+}"#,
+        )],
+        &["-Xlint:unchecked"],
+    );
+}
+
+#[test]
 fn captured_and_variable_types_convert_like_javac() {
     let output = compare_program(
         "unchecked-captures",

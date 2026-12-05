@@ -1601,7 +1601,7 @@ impl<'a, 'p> Context<'a, 'p> {
                             parent,
                             qualifier.as_ref(),
                             args.values.as_slice(),
-                            Some(args.last),
+                            Some(args.last.into()),
                             Some(args.positions.clone()),
                         )
                     }
@@ -1617,7 +1617,7 @@ impl<'a, 'p> Context<'a, 'p> {
                             self.class.name.as_str(),
                             None,
                             args.values.as_slice(),
-                            Some(args.last),
+                            Some(args.last.into()),
                             Some(args.positions.clone()),
                         )
                     }
@@ -3719,7 +3719,7 @@ impl<'a, 'p> Context<'a, 'p> {
         receiver_type: calls::ReceiverType,
         candidates: &mut [calls::Candidate<'a>],
         args: &[Expr],
-        (offset, last): (Option<usize>, Option<usize>),
+        (offset, last): (Option<usize>, Option<calls::VarargsSite>),
         explicit: Option<&[Type]>,
     ) -> Result<Option<BranchParameters>> {
         let check = calls::ArgumentCheck::Invocation {
@@ -3778,7 +3778,7 @@ impl<'a, 'p> Context<'a, 'p> {
         receiver_type: calls::ReceiverType,
         candidates: &mut [calls::Candidate<'a>],
         args: &[Expr],
-        (offset, last): (Option<usize>, Option<usize>),
+        (offset, last): (Option<usize>, Option<calls::VarargsSite>),
         check: calls::ArgumentCheck,
     ) -> Result<BranchParameters> {
         if candidates.iter().all(|m| {
@@ -4415,7 +4415,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 selection_receiver,
                 &mut candidates,
                 args,
-                (site.map(|s| s.selector), site.map(|s| s.last)),
+                (site.map(|s| s.selector), site.map(|s| s.last.into())),
                 types.map(|t| t.args.as_slice()),
             )?
             else {
@@ -4486,7 +4486,9 @@ impl<'a, 'p> Context<'a, 'p> {
             let result = method.result.clone();
             return Ok(self.failed_call_value(context, &result, Some(site), has_instance));
         }
+        let invalid_arguments = call.errors.invalid_value() || saved.errors.invalid_value();
         if call.check_varargs_access(self, site.map(|s| s.arguments), None, &saved.types)?
+            && !invalid_arguments
             && self.pool.emitting
             && let Some(site) = site
         {
@@ -4617,7 +4619,6 @@ impl<'a, 'p> Context<'a, 'p> {
             }
             _ => {}
         }
-        let invalid_arguments = call.errors.invalid_value() || saved.errors.invalid_value();
         if let Some(target) = super_target
             && (method.flags & ABSTRACT != 0 || !invalid_arguments)
             && let Some(message) = self.check_super_method(target, method, args.len())?
@@ -4634,7 +4635,7 @@ impl<'a, 'p> Context<'a, 'p> {
             self.truncate_locals(scope);
             return Ok(self.failed_call_value(context, &Type::Null, site, Some(!is_static)));
         }
-        call.emit_arguments(self, site.map(|s| s.arguments), site.map(|s| s.last))?;
+        call.emit_arguments(self, site.map(|s| s.arguments), site.map(|s| s.last.into()))?;
         self.truncate_locals(scope);
         let binary_owner = method.binary_owner();
         let interface = binary_owner.flags & INTERFACE != 0;
@@ -4786,6 +4787,13 @@ impl<'a, 'p> Context<'a, 'p> {
         outer: AllocationOuter,
     ) -> Result<Option<(&'m calls::Candidate<'a>, Vec<Type>)>> {
         let args = allocation_args.values.as_slice();
+        let last = calls::VarargsSite {
+            offset: allocation_args.last,
+            order: match outer {
+                AllocationOuter::Anonymous { body_end, .. } => body_end,
+                _ => allocation_args.last,
+            },
+        };
         let scope = self.locals.len();
         let allocation = self.code.position();
         self.code.indexed(0xbb, self.pool.class(binary), 1);
@@ -4796,7 +4804,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 calls::ReceiverType::Explicit(receiver),
                 candidates,
                 args,
-                (Some(allocation_args.offset), Some(allocation_args.last)),
+                (Some(allocation_args.offset), Some(last)),
                 None,
             )?
             else {
@@ -4823,6 +4831,7 @@ impl<'a, 'p> Context<'a, 'p> {
             AllocationOuter::Anonymous {
                 enclosing,
                 qualifier,
+                ..
             } => {
                 if enclosing {
                     self.load_this()?;
@@ -4883,7 +4892,13 @@ impl<'a, 'p> Context<'a, 'p> {
         // javac reports anonymous classes and raw enclosing instances differently.
         let raw_outer = matches!(receiver, Some(Type::Member(outer, _))
             if matches!(**outer, Type::Object(_)) && self.classes.get(&outer.class_name().unwrap_or_default()).is_ok_and(|c| c.signature.as_deref().is_some_and(|s| s.starts_with('<'))));
-        if self.pool.emitting && binary == owner.name && !raw_outer {
+        if self.pool.emitting
+            && binary == owner.name
+            && !raw_outer
+            && !call.errors.invalid_value()
+            && !saved.errors.invalid_value()
+        {
+            method.report_raw_call(self.classes, allocation_args.offset);
             // A diamond checks its arguments against the uninstantiated formals.
             let positions = match allocation_args.diamond {
                 Some(_) => &[][..],
@@ -4897,11 +4912,7 @@ impl<'a, 'p> Context<'a, 'p> {
             );
         }
         call.warn_unsafe_varargs(self, args, &allocation_args.positions);
-        let actual = call.emit_arguments(
-            self,
-            Some(allocation_args.offset),
-            Some(allocation_args.last),
-        )?;
+        let actual = call.emit_arguments(self, Some(allocation_args.offset), Some(last))?;
         self.truncate_locals(scope);
         Ok(Some((method, actual)))
     }
@@ -8439,6 +8450,7 @@ pub(crate) enum AllocationOuter {
     Enclosing,
     Slot(usize),
     Anonymous {
+        body_end: usize,
         enclosing: bool,
         qualifier: Option<usize>,
     },
