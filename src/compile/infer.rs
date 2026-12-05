@@ -4022,7 +4022,7 @@ impl Context<'_, '_> {
     /// The standalone type of an argument expression, with `#name` placeholders for
     /// the type parameters of a generic call that its arguments leave open. Cached
     /// per expression and scope so that nested calls are not re-typed exponentially.
-    fn evidence(&self, arg: &Expr) -> Option<Type> {
+    pub(super) fn evidence(&self, arg: &Expr) -> Option<Type> {
         self.memo(std::ptr::from_ref(arg) as usize, "evidence", &[], || {
             let mut pool = Pool::default();
             self.type_probe(&mut pool)
