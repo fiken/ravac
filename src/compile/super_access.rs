@@ -20,6 +20,7 @@ impl<'a> Context<'a, '_> {
         args: &[Expr],
     ) -> Result<SuperReceiver<'a>> {
         let mut host = self.class;
+        let mut static_only = self.lexical_method.flags & STATIC != 0;
         let site = qualifier.map(|_| offset);
         let receiver = |host, owner, invalid, erroneous| SuperReceiver {
             host,
@@ -31,11 +32,15 @@ impl<'a> Context<'a, '_> {
         if let Some(name) = qualifier {
             let owner = self.classes.get(name)?;
             if owner.flags & INTERFACE != 0 {
+                if static_only {
+                    self.attribution_error(offset, BodyError::NotEnclosingClass(name.into()));
+                    return Ok(receiver(host, owner, true, true));
+                }
                 if !host.interfaces.contains(&owner.name) {
                     return Err(format!("{name} is not a direct superinterface"));
                 }
                 if self.before_super {
-                    self.case_error(offset, BodyError::BeforeConstructor("super".into()))?;
+                    self.attribution_error(offset, BodyError::BeforeConstructor("super".into()));
                     return Ok(receiver(host, owner, true, true));
                 }
                 let mut redundant = None;
@@ -59,19 +64,20 @@ impl<'a> Context<'a, '_> {
                 return Ok(receiver(host, owner, invalid, false));
             }
             while host.name != name {
+                static_only |= host.flags & STATIC != 0;
                 let Some(enclosing) = host.enclosing.as_deref() else {
                     self.case_error(offset, BodyError::NotEnclosingClass(name.into()))?;
                     return Ok(receiver(self.class, owner, true, true));
                 };
                 host = self.classes.get(enclosing)?;
             }
-            if host.name == self.class.name && self.before_super {
-                self.case_error(offset, BodyError::BeforeConstructor("super".into()))?;
-                let parent = self
-                    .classes
-                    .get(host.parent.as_deref().ok_or("no superclass")?)?;
-                return Ok(receiver(host, parent, true, true));
-            }
+        }
+        if host.name == self.class.name && self.before_super {
+            self.attribution_error(offset, BodyError::BeforeConstructor("super".into()));
+            let parent = self
+                .classes
+                .get(host.parent.as_deref().ok_or("no superclass")?)?;
+            return Ok(receiver(host, parent, true, true));
         }
         if host.flags & INTERFACE != 0 {
             while host.flags & INTERFACE != 0 {
@@ -102,7 +108,10 @@ impl<'a> Context<'a, '_> {
         let owner = self
             .classes
             .get(host.parent.as_deref().ok_or("no superclass")?)?;
-        Ok(receiver(host, owner, false, false))
+        if static_only {
+            self.non_static_variable("super", Some(offset))?;
+        }
+        Ok(receiver(host, owner, static_only, static_only))
     }
 
     pub(super) fn load_super_receiver(&mut self, target: SuperReceiver<'a>) -> Result<Type> {

@@ -455,6 +455,7 @@ pub struct Anonymous {
     /// Opprettet i en ikke-statisk kontekst utenfor `this(...)`/`super(...)`; da tar
     /// konstruktøren den ytre instansen som første parameter, som for indre klasser.
     pub has_outer: std::cell::Cell<bool>,
+    pub created_before_super: std::cell::Cell<bool>,
     pub constructor: std::cell::OnceCell<Method>,
     /// Finale felt i klassen som oppretter den anonyme klassen, som ennå ikke er tilordnet der;
     /// javac melder lesing av dem i den anonyme klassens initialiserere.

@@ -345,3 +345,89 @@ fn qualified_new_checks_the_captured_qualifiers_type_arguments() {
         .contains("12 errors")
     );
 }
+
+#[test]
+fn constructor_arguments_reject_uninitialized_lexical_receivers() {
+    compare_diagnostics(
+        "early-lexical-receivers",
+        &[(
+            "Outer.java",
+            r#"
+import java.util.function.Supplier;
+class Outer {
+    int early;
+    interface Face { default String name() { return ""; } }
+    class Child implements Face {
+        Child(Object value) {}
+        Child(Supplier<String> supplier) {}
+        Child() { this(Face.super::name); }
+        Child(int i) { this(super::toString); }
+        Child(long l) { this(new Object() { int get() { return field; } }); }
+        Child(char c) { this(new Object() { int get() { return lookup(); } }); }
+        int field;
+        int lookup() { return field; }
+    }
+    static class Nested {
+        class Deeper {
+            Deeper() { this(Outer.super::toString); }
+            Deeper(Supplier<String> supplier) {}
+            String bad() { return Outer.super.toString(); }
+        }
+    }
+}
+"#,
+        )],
+        &[],
+    );
+}
+
+#[test]
+fn implicit_super_checks_the_enclosing_instance_at_its_compiler_phase() {
+    let source = "class O { class B { B(int i) {} } static class S extends B { S(){super(0);} } }";
+    for flags in [
+        vec![],
+        vec!["-XDshould-stop.ifNoError=FLOW"],
+        vec!["-XDcompilePolicy=byfile"],
+    ] {
+        compare_diagnostics("static-super-owner", &[("O.java", source)], &flags);
+    }
+    compare_diagnostics(
+        "missing-super-argument",
+        &[("O.java", &source.replace("super(0)", "super()"))],
+        &[],
+    );
+    compare_diagnostics(
+        "super-across-static",
+        &[(
+            "O.java",
+            "class O { class B {} static class T { class S extends B { S(){super();} } } }",
+        )],
+        &[],
+    );
+}
+
+#[test]
+fn outer_super_method_reference_captures_the_initialized_receiver() {
+    let workspace = common::Workspace::new("early-outer-super-reference");
+    let file = workspace.0.join("Main.java");
+    std::fs::write(
+        &file,
+        r#"package demo;
+import java.util.function.Supplier;
+class Parent { String label() { return "parent"; } }
+public class Main extends Parent {
+    String label() { return "child"; }
+    class Inner {
+        final Supplier<String> supplier;
+        Inner() { this(Main.super::label); }
+        Inner(Supplier<String> supplier) { this.supplier = supplier; }
+    }
+    public static void main(String[] args) {
+        System.out.println(new Main().new Inner().supplier.get());
+    }
+}"#,
+    )
+    .unwrap();
+    common::success(common::ravac().arg("-d").arg(&workspace.0).arg(file));
+    assert_eq!(common::execute(&workspace.0).stdout, b"parent\n");
+}

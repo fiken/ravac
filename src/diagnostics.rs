@@ -920,6 +920,7 @@ pub enum BodyError {
     Dereference(Type),
     /// Superklassen er en indre klasse uten omsluttende instans (javacs `encl.class.required`).
     EnclosingInstanceRequired(String),
+    NoEnclosingInstance(String),
     /// `this`, `super` eller et medlem brukt før superkonstruktøren er kalt (`cant.ref.before.ctor.called`).
     BeforeConstructor(String),
     /// `C.this` eller `C.super` der `C` ikke er en omsluttende klasse (binært navn).
@@ -1022,6 +1023,10 @@ impl BodyError {
                 TypePrinter::new(classes).plain().print(ty)
             ),
             Self::QualifiedNewOfStatic(_) => "qualified new of static class".into(),
+            Self::NoEnclosingInstance(class) => format!(
+                "no enclosing instance of type {} is in scope",
+                classes.qualified_name(class)
+            ),
             Self::EnclosingInstanceRequired(class) => format!(
                 "an enclosing instance that contains {} is required",
                 classes.qualified_name(class)
@@ -1136,6 +1141,7 @@ impl BodyError {
                     classes.qualified_name(class)
                 );
             }
+            BodyError::NoEnclosingInstance(class) => return format!("compiler.err.no.encl.instance.of.type.in.scope: {}", classes.qualified_name(class)),
             BodyError::EnclosingInstanceRequired(class) => {
                 return format!(
                     "compiler.err.encl.class.required: {}",

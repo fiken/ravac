@@ -2463,7 +2463,9 @@ impl<'a> Context<'a, '_> {
                 inner.code.load(0, &inputs[0])?;
             }
         } else if let Some(receiver) = super_target {
-            if bridge.is_some() {
+            if !from_this {
+                inner.code.load(0, &inputs[0])?;
+            } else if bridge.is_some() {
                 inner.load_lexical_this(receiver.host)?;
             } else {
                 inner.load_this()?;
@@ -2472,7 +2474,7 @@ impl<'a> Context<'a, '_> {
             inner.code.load(0, &inputs[0])?;
             inner.coerce(&inputs[0], &Type::Object(owner.clone()))?;
         }
-        let start = usize::from(instance && super_target.is_none() || outer && !from_this);
+        let start = usize::from((instance || outer) && !from_this);
         let hidden = if constructor {
             target.owner.local_captures().count()
         } else {
@@ -2645,7 +2647,13 @@ impl<'a> Context<'a, '_> {
         if let Expr::Super(qualifier, offset) = base {
             // javac gjør `super::m` om til en instans-lambda som henter mottakeren selv.
             let target = self.super_receiver(qualifier.as_deref(), *offset, &[])?;
-            self.load_this()?;
+            if target.erroneous {
+                self.code.op(0x01, 1);
+            } else if self.before_super {
+                self.load_lexical_this(target.host)?;
+            } else {
+                self.load_this()?;
+            }
             return Ok((self.super_receiver_type(target)?, false, Some(target)));
         }
         if let Expr::TypeQualifier(ty, offset) = base {
@@ -3045,9 +3053,10 @@ impl<'a> Context<'a, '_> {
             && receiver.outer_instance().is_some()
             && !self.before_super
             && self.method.flags & STATIC == 0;
-        let from_this = outer_from_this || super_target.is_some();
-        if super_target.is_some() {
-            captures.push(Type::Object(self.class.name.clone()));
+        let from_this = outer_from_this || super_target.is_some() && !self.before_super;
+        if let Some(receiver) = super_target {
+            let capture = if from_this { self.class } else { receiver.host };
+            captures.push(Type::Object(capture.name.clone()));
         } else if !qualified {
             let capture = self
                 .cast_intersection_receiver(

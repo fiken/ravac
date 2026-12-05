@@ -497,6 +497,7 @@ impl<'a> Context<'a, '_> {
             return Ok(Type::Object(binary.into()));
         }
         if anon.bytecode.get().is_none() {
+            anon.created_before_super.set(self.before_super);
             if !self.before_super {
                 let unassigned: HashSet<String> = self
                     .class
@@ -783,6 +784,29 @@ impl<'a> Context<'a, '_> {
         Ok(Some(value))
     }
 
+    pub(super) fn uninitialized_receiver(&self, owner: &Class) -> Result<bool> {
+        if self.lexical_method.flags & STATIC != 0 {
+            return Ok(false);
+        }
+        let mut scope = self.class;
+        if scope.name == owner.name {
+            return Ok(self.before_super);
+        }
+        while let Some(enclosing) = &scope.enclosing {
+            if let Some(anon) = &scope.anonymous
+                && anon.created_before_super.get()
+                && *enclosing == owner.name
+            {
+                return Ok(true);
+            }
+            if scope.outer_instance().is_none() {
+                break;
+            }
+            scope = self.classes.get(enclosing)?;
+        }
+        Ok(false)
+    }
+
     pub(super) fn load_lexical_this(&mut self, owner: &Class) -> Result<()> {
         if self.try_load_lexical_this(owner)? {
             Ok(())
@@ -810,7 +834,7 @@ impl<'a> Context<'a, '_> {
             scope = self
                 .classes
                 .get(ty.declared_name().ok_or("invalid enclosing instance")?)?;
-        } else if self.method.flags & STATIC != 0 {
+        } else if self.method.flags & STATIC != 0 || self.before_super {
             return Ok(false);
         } else {
             self.load_this()?;
@@ -865,7 +889,9 @@ impl<'a> Context<'a, '_> {
     /// Den leksikalt omsluttende klassen som gir `class` sin ytre instans, som javacs
     /// `resolveSelfContaining`.
     pub(super) fn enclosing_instance(&self, class: &Class) -> Result<Option<&'a Class>> {
-        self.enclosing_instance_from(class, self.before_super)
+        Ok(self
+            .enclosing_instance_from(class, self.before_super)?
+            .map(|(provider, _)| provider))
     }
 
     /// Med `skip_self` søker javac fra klassen utenfor, som for den implisitte ytre instansen
@@ -874,11 +900,12 @@ impl<'a> Context<'a, '_> {
         &self,
         class: &Class,
         skip_self: bool,
-    ) -> Result<Option<&'a Class>> {
+    ) -> Result<Option<(&'a Class, bool)>> {
         let outer = class
             .outer_instance()
             .ok_or_else(|| format!("{} has no enclosing instance", class.name))?;
         let precise = self.classes.is_lexically_local(class)?;
+        let mut static_only = false;
         let mut scope = self.class;
         loop {
             if (!skip_self || scope.name != self.class.name)
@@ -888,7 +915,7 @@ impl<'a> Context<'a, '_> {
                     self.classes.is_subtype(&scope.name, outer)?
                 }
             {
-                return Ok(Some(scope));
+                return Ok(Some((scope, static_only)));
             }
             // En anonym klasse uten ytre instans (i this()/super()-argumenter) når bare
             // konstruktørens ytre instans, via `val$this$N`.
@@ -898,6 +925,12 @@ impl<'a> Context<'a, '_> {
                 .filter(|_| scope.outer_instance().is_none())
                 .and_then(|a| a.binding("<outer>"))
                 .and_then(|b| b.field.ty.declared_name());
+            if (!skip_self || scope.name != self.class.name)
+                && captured.is_none()
+                && scope.outer_instance().is_none()
+            {
+                static_only = true;
+            }
             let Some(name) = captured.or(scope.enclosing.as_deref()) else {
                 return Ok(None);
             };

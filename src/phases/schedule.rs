@@ -57,6 +57,7 @@ struct Unit<'a> {
     attr: Vec<Message>,
     flow: Vec<Message>,
     erasure: Vec<Message>,
+    lower_errors: Vec<Message>,
     phase: Phase,
     lowered: Vec<(&'a Class, Vec<u8>)>,
 }
@@ -105,6 +106,7 @@ impl<'a> Schedule<'a> {
                 attr: Vec::new(),
                 flow: Vec::new(),
                 erasure: Vec::new(),
+                lower_errors: Vec::new(),
                 phase: Phase::Init,
                 lowered: Vec::new(),
             });
@@ -179,6 +181,7 @@ impl<'a> Schedule<'a> {
                     Phase::Attr => unit.attr.push(message),
                     Phase::Flow => unit.flow.push(message),
                     Phase::TransTypes => unit.erasure.push(message),
+                    Phase::Lower => unit.lower_errors.push(message),
                     _ => unreachable!(),
                 }
             } else {
@@ -279,6 +282,10 @@ impl<'a> Schedule<'a> {
         if !self.stop.allows(Phase::Lower, self.errors != 0) {
             return Ok(());
         }
+        for message in std::mem::take(&mut unit.lower_errors) {
+            self.report(message);
+        }
+        let unit = &mut self.units[i];
         unit.phase = Phase::Lower;
         for class in unit.members {
             let output = if let Some(anon) = &class.anonymous {

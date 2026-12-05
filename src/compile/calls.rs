@@ -76,7 +76,11 @@ impl ArgumentErrors {
         error: BodyError,
     ) -> Result<()> {
         let Some(errors) = ctx.diagnostics.as_deref_mut() else {
-            return ctx.report_body_error(offset, error);
+            if ctx.probing_types {
+                return Err(error.plain_message(ctx.classes));
+            }
+            ctx.attribution_error(offset, error);
+            return Ok(());
         };
         // javac kontrollerer utsatte argumenter etter metodeoppslaget.
         let mut deferred = Vec::new();
