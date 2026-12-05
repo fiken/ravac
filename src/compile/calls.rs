@@ -2499,6 +2499,11 @@ impl<'a> Context<'a, '_> {
             } else {
                 self.expr(arg)?
             };
+            if matches!(context, CallContext::Evidence) && arg.branches() {
+                // Typeprøven trenger bare en verdi av grenens type på stakken.
+                self.code = Code::default();
+                self.code.default_value(&ty);
+            }
             if self.diagnostic_count() > first_error {
                 argument_diagnostics.push(index);
             }
