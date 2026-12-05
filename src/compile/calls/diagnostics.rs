@@ -4,7 +4,7 @@ use crate::diagnostics::{TypePrinter, print_types};
 
 #[derive(Default)]
 struct Argument<'e> {
-    nested_error: Option<String>,
+    nested_error: Option<Inapplicable>,
     inference: Option<Box<crate::diagnostics::where_clauses::InferredArgument>>,
     expr: Option<&'e Expr>,
     ty: Option<Type>,
@@ -29,6 +29,7 @@ fn argument_types<'a>(printer: &mut TypePrinter<'a>, arguments: &'a [Argument]) 
 }
 
 /// Hvorfor en kandidat ikke passer, slik javacs `MethodCheckDiag` skiller dem.
+#[derive(Clone)]
 struct Inapplicable {
     reason: String,
     arity: bool,
@@ -37,6 +38,17 @@ struct Inapplicable {
     /// Argumentet og årsaken når javacs `-Xdiags:compact` kan skrive feilen om til
     /// `prob.found.req` ved argumentet.
     mismatch: Option<(MismatchSite, String)>,
+}
+
+impl Inapplicable {
+    fn deferred_argument(reason: String) -> Self {
+        Self {
+            reason: format!("(compiler.misc.no.conforming.assignment.exists: {reason})"),
+            deferred: true,
+            arity: false,
+            mismatch: None,
+        }
+    }
 }
 
 impl From<String> for Inapplicable {
@@ -684,15 +696,10 @@ impl Context<'_, '_> {
         if let Some(reason) = args.iter().find_map(|arg| {
             arg.inference
                 .as_ref()
-                .map(|error| error.reason(self.classes, clauses))
+                .map(|error| Inapplicable::deferred_argument(error.reason(self.classes, clauses)))
                 .or_else(|| arg.nested_error.clone())
         }) {
-            return Ok(Some(Inapplicable {
-                reason: format!("(compiler.misc.no.conforming.assignment.exists: {reason})"),
-                arity: false,
-                deferred: true,
-                mismatch: None,
-            }));
+            return Ok(Some(reason));
         }
         let class = method
             .owner
@@ -1317,6 +1324,58 @@ impl<'a> Context<'a, '_> {
         Ok(false)
     }
 
+    pub(super) fn report_poly_applicability(
+        &mut self,
+        owner: &'a Class,
+        receiver: ReceiverType,
+        method: &Candidate<'a>,
+        args: &[Expr],
+        index: usize,
+        position: usize,
+        diagnostic: std::ops::RangeInclusive<usize>,
+    ) -> Result<()> {
+        let Some(reason) =
+            infer::nested_applicability_failure(self, method, receiver.ty(), &args[index], index)
+        else {
+            return Ok(());
+        };
+        let Some(mut arguments) = self.diagnostic_arguments(args, None) else {
+            return Ok(());
+        };
+        arguments[index].nested_error = Some(if method.generic() && !method.fixed_parameters {
+            Inapplicable::from(reason)
+        } else {
+            Inapplicable {
+                reason: format!("(compiler.misc.no.conforming.assignment.exists: {reason})"),
+                deferred: false,
+                arity: false,
+                mismatch: Some((MismatchSite::Call, reason)),
+            }
+        });
+        let Some(message) = self.inapplicable_message(
+            owner,
+            receiver,
+            RejectedCandidates::Selected(method),
+            &arguments,
+            self.classes.compact_method_diagnostics,
+            None,
+            true,
+        )?
+        else {
+            return Ok(());
+        };
+        let diagnostics = &mut self.diagnostics.as_deref_mut().unwrap()[diagnostic];
+        diagnostics.rotate_right(1);
+        diagnostics[0] = BodyDiagnostic {
+            offset: position,
+            kind: BodyError::Invocation(format!("compiler.err.{}", message.text)),
+        };
+        if message.compressed {
+            self.classes.compressed_diagnostics.set(true);
+        }
+        Ok(())
+    }
+
     pub(super) fn report_nested_argument_error(
         &mut self,
         owner: &'a Class,
@@ -1402,7 +1461,7 @@ impl<'a> Context<'a, '_> {
                         expr: Some(arg),
                         display: ty.is_none().then(|| ArgumentDisplay::Text("<any>".into())),
                         ty,
-                        nested_error: nested,
+                        nested_error: nested.map(Inapplicable::deferred_argument),
                         inference: if i == index { inference.clone() } else { None },
                     });
                     if let Expr::Call(_, _, _, _, Some(site)) = arg

@@ -114,14 +114,19 @@ impl Var {
         }
     }
 
-    fn diagnostic_bounds(&self, kind: Bound) -> impl Iterator<Item = &Type> {
+    fn diagnostic_bounds(&self, kind: Bound, declared_first: bool) -> impl Iterator<Item = &Type> {
         let initial = if kind == Bound::Upper {
             self.declared_upper_count
         } else {
             0
         };
         let (declared, inferred) = self.bounds(kind).split_at(initial);
-        inferred.iter().rev().chain(declared)
+        let (before, after) = if declared_first {
+            (declared, &[][..])
+        } else {
+            (&[][..], declared)
+        };
+        before.iter().chain(inferred.iter().rev()).chain(after)
     }
 }
 
@@ -780,6 +785,10 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
 
     /// The recorded bound failure as javac reports it (`Infer.reportBoundError`).
     fn failure_message(&self) -> Option<String> {
+        self.format_failure(false)
+    }
+
+    fn format_failure(&self, declared_first: bool) -> Option<String> {
         let (a, first, second) = self.failure?;
         let var = &self.vars[a];
         let _names = crate::diagnostics::names::NameScope::enter(self.classes, |names| {
@@ -789,7 +798,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         });
         let list = |kind: Bound| {
             let mut shown = Vec::new();
-            for bound in var.diagnostic_bounds(kind) {
+            for bound in var.diagnostic_bounds(kind, declared_first) {
                 if let Some(i) = ivar(bound)
                     && self.vars[i].capture.is_some()
                     && self.vars[i]
@@ -856,7 +865,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             collect(failed);
             let var = &self.vars[failed];
             for kind in [first, second] {
-                for ty in var.diagnostic_bounds(kind) {
+                for ty in var.diagnostic_bounds(kind, false) {
                     visit(ty, &mut collect);
                 }
             }
@@ -1613,6 +1622,31 @@ fn argument_inference_error(variables: &[Var], varargs: bool, reason: String) ->
     };
     let names = variable_names(variables);
     format!("(compiler.misc.infer.{key}: {names}, {reason})")
+}
+
+pub(super) fn nested_applicability_failure(
+    ctx: &Context<'_, '_>,
+    method: &calls::Candidate<'_>,
+    receiver: Option<&Type>,
+    arg: &Expr,
+    index: usize,
+) -> Option<String> {
+    let mut solver = Solver::new(ctx.classes);
+    let generic = method.generic() && !method.fixed_parameters;
+    let formal = if generic {
+        solver
+            .method_type(method.owner, receiver, method)?
+            .params
+            .into_iter()
+            .nth(index)?
+    } else {
+        method.params.get(index)?.clone()
+    };
+    let result = solver.lift_call(ctx, arg)?;
+    if solver.return_compatible(&result, &formal).is_ok() && solver.solve().is_some() {
+        return None;
+    }
+    solver.format_failure(generic)
 }
 
 pub(super) fn inferred_argument_error(

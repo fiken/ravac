@@ -2440,6 +2440,30 @@ impl<'a> Context<'a, '_> {
                     let before = self.diagnostic_count();
                     let typed = self.conditional_arm(arg, ConditionalContext::Argument(target));
                     self.own_result = false;
+                    if let (Some(method), Some(pos)) = (selected, offset)
+                        && let Expr::Call(_, _, _, None, Some(site)) = arg
+                        && let Some(error) = self.diagnostics.as_deref().and_then(|ds| {
+                            ds[before..].iter().position(|d| {
+                                d.offset == site.arguments
+                                    && matches!(
+                                        d.kind,
+                                        BodyError::Inference(..)
+                                            | BodyError::Invocation(_)
+                                            | BodyError::RewrittenInvocation(_)
+                                    )
+                            })
+                        })
+                    {
+                        self.report_poly_applicability(
+                            owner,
+                            receiver,
+                            method,
+                            args,
+                            index,
+                            pos,
+                            before..=before + error,
+                        )?;
+                    }
                     if let Some(method) = selected
                         && let Expr::Call(_, _, _, None, Some(site)) = arg
                         && let Some(diagnostics) = self.diagnostics.as_deref_mut()
