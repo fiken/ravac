@@ -101,6 +101,42 @@ fn diamond_target_bounds_follow_the_instantiated_supertype() {
 }
 
 #[test]
+fn member_diamond_uses_the_enclosing_instantiation() {
+    compare_diagnostics(
+        "diamond-enclosing-target",
+        &[(
+            "D.java",
+            r#"class D<T> {
+    class Box<U> { Box(U u) {} <V> Box(U u, V v) {} }
+    void test(D raw, D<?> any, D<Integer> numbers) {
+        D<?>.Box<String> a = new D.Box<>("");
+        D<?>.Box<String> b = raw.new Box<>("");
+        D<?>.Box<?> c = raw.new Box<>("", 1) {};
+        D<String>.Box<Integer> d = numbers.new Box<>(1);
+        D<String>.Box<Integer> e = any.new Box<>(1);
+    }
+}"#,
+        )],
+        &[],
+    );
+    compare_program(
+        "diamond-inherited-enclosing",
+        r#"package demo;
+        public class Main<A> {
+            class Box<B> { Box(A a, B b) {} }
+            static class Strings extends Main<String> {}
+            static <X, Y> Y value(Main<X>.Box<Y> box, Y y) { return y; }
+            public static void main(String[] args) {
+                Strings s = new Strings();
+                Main<? extends CharSequence>.Box<Integer> b = s.new Box<>("", 1);
+                System.out.println(value(s.new Box<>("", 1), 2));
+                System.out.println(b != null);
+            }
+        }"#,
+    );
+}
+
+#[test]
 fn diamond_errors_inside_constructor_arguments_match_javac() {
     compare_diagnostics(
         "diamond-erroneous-constructor-argument",

@@ -285,7 +285,21 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                     _ => Err(()),
                 }
             }
-            Type::Member(_, inner) => self.subtype(s, inner),
+            Type::Member(outer, inner) => {
+                let name = inner.class_name().ok_or(())?;
+                let projected = generics::as_super(self.classes, s, &name).map_err(|_| ())?;
+                match projected {
+                    Some(Type::Member(parent, member)) => {
+                        self.subtype(&parent, outer)?;
+                        self.subtype(&member, inner)
+                    }
+                    Some(Type::Object(_)) => {
+                        self.unchecked = true;
+                        Ok(())
+                    }
+                    _ => Err(()),
+                }
+            }
             Type::Array(te) => {
                 let se = match s {
                     Type::Array(se) => se.as_ref().clone(),
@@ -1599,32 +1613,18 @@ pub(super) struct ReturnedDiamond {
 
 impl ReturnedDiamond {
     pub(super) fn from_expr(ctx: &Context<'_, '_>, expr: &Expr) -> Option<Self> {
-        let (binary, args) = expr.anonymous_allocation()?;
-        args.diamond?;
-        let class = ctx.classes.get(binary).ok()?;
-        let (owner, enclosing) = match expr {
-            Expr::MemberNew(base, new) => {
-                let receiver = ctx.evidence(base)?;
-                let name = ctx
-                    .classes
-                    .member_type(&receiver.class_name()?, &new.member)
-                    .ok()??;
-                let owner = ctx.classes.get(&name).ok()?;
-                let outer =
-                    generics::as_super(ctx.classes, &receiver, owner.outer_instance()?).ok()??;
-                if !anonymous::denotable(&outer) {
-                    return None;
-                }
-                (owner, Some(outer))
-            }
-            _ => {
-                let owner = ctx.classes.get(class.anonymous_parent()).ok()?;
-                (
-                    owner,
-                    class.anonymous.as_ref()?.diamond_outer.as_deref().cloned(),
-                )
-            }
-        };
+        expr.anonymous_allocation()?;
+        let DiamondAllocation {
+            owner,
+            inputs: args,
+            enclosing,
+            ..
+        } = ctx.diamond_allocation(expr)?;
+        if matches!(expr, Expr::MemberNew(..))
+            && !enclosing.as_ref().is_some_and(anonymous::denotable)
+        {
+            return None;
+        }
         let mut arguments = Vec::with_capacity(args.values.len());
         for arg in &args.values {
             if !ctx.standalone_return(arg).ok()? {
@@ -1686,12 +1686,7 @@ impl ReturnedDiamond {
         if raw {
             return Some(signature.result.erased());
         }
-        Some(match self.enclosing {
-            Some(outer @ (Type::Parameterized(..) | Type::Member(..))) => {
-                Type::Member(Box::new(outer), Box::new(signature.result))
-            }
-            _ => signature.result,
-        })
+        Some(qualify_diamond(self.enclosing.as_ref(), signature.result))
     }
 }
 
@@ -1754,15 +1749,15 @@ impl<'e> Solver<'_, '_, 'e> {
                 return Some(None);
             }
         }
-        if let Some((owner, inputs, anonymous)) = ctx.diamond_allocation(arg) {
+        if let Some(allocation) = ctx.diamond_allocation(arg) {
             // Typing an anonymous diamond standalone would fix its superclass.
             let mut attempt = self.clone();
-            if let Some(result) = attempt.lift_diamond(ctx, owner, &inputs.values, anonymous) {
+            if let Some(result) = attempt.lift_diamond(ctx, &allocation) {
                 *self = attempt;
                 self.compatible(&result, f).ok()?;
-                return Some((!anonymous).then_some(result));
+                return Some((!allocation.anonymous).then_some(result));
             }
-            if anonymous {
+            if allocation.anonymous {
                 return None;
             }
         }
@@ -2120,6 +2115,15 @@ pub(super) struct DiamondConstructor {
     pub unchecked_params: Option<std::rc::Rc<[Type]>>,
 }
 
+fn qualify_diamond(enclosing: Option<&Type>, result: Type) -> Type {
+    match enclosing {
+        Some(outer @ (Type::Parameterized(..) | Type::Member(..))) => {
+            Type::Member(Box::new(outer.clone()), Box::new(result))
+        }
+        _ => result,
+    }
+}
+
 pub(super) fn diamond(
     ctx: &Context<'_, '_>,
     owner: &Class,
@@ -2289,7 +2293,14 @@ fn diamond_uncached(
         let raw = anonymous && solver.unchecked;
         let contextual = target.filter(|_| !raw).and_then(|target| {
             let mut attempt = solver.clone();
-            attempt.compatible(&sig.result, target).ok()?;
+            let qualified;
+            let result = if matches!(target, Type::Member(..)) && enclosing.is_some() {
+                qualified = qualify_diamond(enclosing, sig.result.clone());
+                &qualified
+            } else {
+                &sig.result
+            };
+            attempt.compatible(result, target).ok()?;
             attempt.diamond_solution(ctx, args, &sig.params)
         });
         let Some(values) = contextual.or_else(|| solver.diamond_solution(ctx, args, &sig.params))
@@ -2505,39 +2516,84 @@ impl<'e> Solver<'_, '_, 'e> {
     fn lift_diamond(
         &mut self,
         ctx: &Context<'_, '_>,
-        owner: &Class,
-        args: &'e [Expr],
-        anonymous: bool,
+        allocation: &DiamondAllocation<'_, 'e>,
     ) -> Option<Type> {
+        let owner = allocation.owner;
+        let args = &allocation.inputs.values;
+        let enclosing = allocation.enclosing.as_ref();
         let candidates = diamond_constructors(owner, args.len())?;
-        let ctor = lifted_constructor(ctx, owner, None, args, anonymous, &candidates)?
-            .map(|c| &owner.methods[c.index]);
+        let ctor = lifted_constructor(
+            ctx,
+            owner,
+            enclosing,
+            args,
+            allocation.anonymous,
+            &candidates,
+        )?
+        .map(|c| &owner.methods[c.index]);
         let MethodType {
             params,
             result: class_type,
             ..
-        } = self.constructor_type(owner, ctor, None)?;
+        } = self.constructor_type(owner, ctor, enclosing)?;
         self.lift_arguments(ctx, args, &params)?;
-        Some(class_type)
+        Some(qualify_diamond(enclosing, class_type))
     }
+}
+
+pub(super) struct DiamondAllocation<'c, 'a> {
+    pub owner: &'c Class,
+    inputs: &'a InvocationArgs,
+    anonymous: bool,
+    enclosing: Option<Type>,
 }
 
 impl Context<'_, '_> {
     pub(super) fn diamond_allocation<'a>(
         &self,
-        arg: &'a Expr,
-    ) -> Option<(&Class, &'a InvocationArgs, bool)> {
-        if let Expr::New(ty, inputs, true, _) = arg {
-            return Some((self.classes.get(&ty.class_name()?).ok()?, inputs, false));
-        }
-        let (name, inputs) = arg.anonymous_allocation()?;
-        let class = self.classes.get(name).ok()?;
-        class.anonymous.as_ref().filter(|a| a.diamond)?;
-        Some((
-            self.classes.get(class.anonymous_parent()).ok()?,
+        expr: &'a Expr,
+    ) -> Option<DiamondAllocation<'_, 'a>> {
+        let (owner, inputs, anonymous, enclosing) = match expr {
+            Expr::New(ty, args, true, _) => {
+                let owner = self.classes.get(&ty.class_name()?).ok()?;
+                let enclosing = match ty {
+                    Type::Member(outer, _) => Some((**outer).clone()),
+                    _ => None,
+                };
+                (owner, args, false, enclosing)
+            }
+            Expr::MemberNew(base, new) => {
+                new.args.diamond?;
+                let receiver =
+                    generics::capture_conversion(self.classes, self.evidence(base)?, base);
+                let name = self
+                    .classes
+                    .member_type(&receiver.class_name()?, &new.member)
+                    .ok()??;
+                let owner = self.classes.get(&name).ok()?;
+                let outer =
+                    generics::as_super(self.classes, &receiver, owner.outer_instance()?).ok()??;
+                (owner, &new.args, new.anonymous.is_some(), Some(outer))
+            }
+            Expr::Anonymous(name, args) => {
+                args.diamond?;
+                let class = self.classes.get(name).ok()?;
+                let enclosing = class.anonymous.as_ref()?.diamond_outer.as_deref().cloned();
+                (
+                    self.classes.get(class.anonymous_parent()).ok()?,
+                    args,
+                    true,
+                    enclosing,
+                )
+            }
+            _ => return None,
+        };
+        Some(DiamondAllocation {
+            owner,
             inputs,
-            true,
-        ))
+            anonymous,
+            enclosing,
+        })
     }
 
     pub(super) fn diamond_conversion_reason(
@@ -2545,14 +2601,15 @@ impl Context<'_, '_> {
         arg: &Expr,
         target: &Type,
     ) -> Option<(usize, String)> {
-        let (owner, inputs, anonymous) = self.diamond_allocation(arg)?;
+        let allocation = self.diamond_allocation(arg)?;
         let mut solver = Solver::new(self.classes);
-        let result = solver.lift_diamond(self, owner, &inputs.values, anonymous)?;
+        let result = solver.lift_diamond(self, &allocation)?;
         solver.return_compatible(&result, target).err()?;
         let reason = solver.result_mismatch(&result, target);
-        let name = crate::diagnostics::TypePrinter::new(self.classes).class_name(&owner.name);
+        let name =
+            crate::diagnostics::TypePrinter::new(self.classes).class_name(&allocation.owner.name);
         Some((
-            inputs.diamond?,
+            allocation.inputs.diamond?,
             format!(
                 "(compiler.misc.cant.apply.diamond.1: (compiler.misc.diamond: {name}), {reason})"
             ),

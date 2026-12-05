@@ -1330,14 +1330,13 @@ impl<'a> Context<'a, '_> {
             }
             Expr::Switch(_) => self.probe_value_type(arg).is_none(),
             Expr::Lambda(_) | Expr::MethodReference(..) | Expr::ArrayConstructor(..) => true,
-            Expr::New(_, _, true, _) => {
-                self.diamond_allocation(arg).is_some_and(|(owner, _, _)| {
-                    owner
-                        .signature
-                        .as_deref()
-                        .is_some_and(|s| s.starts_with('<'))
-                })
-            }
+            Expr::New(_, _, true, _) => self.diamond_allocation(arg).is_some_and(|allocation| {
+                allocation
+                    .owner
+                    .signature
+                    .as_deref()
+                    .is_some_and(|s| s.starts_with('<'))
+            }),
             _ => false,
         }
     }
