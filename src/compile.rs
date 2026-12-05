@@ -5414,7 +5414,22 @@ impl<'a, 'p> Context<'a, 'p> {
                 _ => None,
             };
             let target = target.filter(|t| **t != Type::Wildcard && t.reference());
-            match infer::diamond(self, class, enclosing, target, &args.values, false) {
+            let inference_target = match (enclosing, target) {
+                (Some(outer), Some(Type::Member(expected, leaf)))
+                    if !assignable(self.classes, outer, expected)? =>
+                {
+                    Some(leaf.as_ref())
+                }
+                _ => target,
+            };
+            match infer::diamond(
+                self,
+                class,
+                enclosing,
+                inference_target,
+                &args.values,
+                false,
+            ) {
                 Ok(inferred) => inferred,
                 Err(message) => return self.rejected_diamond(class, target, args, message),
             }

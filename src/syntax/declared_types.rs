@@ -1129,7 +1129,16 @@ impl Parser<'_> {
             {
                 Type::Object(outer.to_string())
             } else {
-                owner.clone()
+                map_variable_bounds(owner, &|name, bound| {
+                    let owner = bound.lexical_owner()?;
+                    let visible = self.type_variables.get(name)?;
+                    if Some(owner) == visible.bound.lexical_owner() {
+                        return None;
+                    }
+                    let mut bound = bound.clone();
+                    Rc::make_mut(bound.declaration.as_mut().unwrap()).hidden = true;
+                    Some(Type::Variable(name.into(), bound))
+                })
             };
             return self.member_of(&qualifier, value, None, application);
         }

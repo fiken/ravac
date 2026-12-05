@@ -54,7 +54,7 @@ pub enum Type {
 
 pub(crate) const FRESH_VARIABLE: &str = "#fresh.";
 
-#[derive(Default, Debug)]
+#[derive(Clone, Default, Debug)]
 pub(crate) struct VariableDeclaration {
     resolved: std::cell::OnceCell<std::rc::Weak<Type>>,
     owner: Option<Rc<str>>,
@@ -120,15 +120,16 @@ impl VariableBound {
         )
     }
 
+    pub(crate) fn hidden_owner(&self) -> Option<&str> {
+        self.declaration
+            .as_ref()
+            .filter(|d| d.hidden)?
+            .owner
+            .as_deref()
+    }
+
     pub(crate) fn same_scope(&self, other: &Self) -> bool {
-        fn hidden_owner(bound: &VariableBound) -> Option<&str> {
-            let declaration = bound.declaration.as_ref()?;
-            declaration
-                .hidden
-                .then(|| declaration.owner.as_deref())
-                .flatten()
-        }
-        hidden_owner(self) == hidden_owner(other)
+        self.hidden_owner() == other.hidden_owner()
     }
 
     pub fn resolved(&self) -> Rc<Type> {
@@ -799,8 +800,30 @@ impl Class {
         )
     }
 
-    pub fn declaration_type_in(&self, enclosing: Option<&Type>) -> Type {
-        let declared = self.declaration_type();
+    fn declaration_type_in(
+        &self,
+        enclosing: Option<&Type>,
+        variables: &HashMap<String, TypeVariable>,
+    ) -> Type {
+        let declared = self
+            .signature
+            .as_deref()
+            .and_then(crate::signature::formals)
+            .and_then(|(formals, _)| {
+                formals
+                    .into_iter()
+                    .map(|(name, _)| {
+                        Some(Type::Variable(
+                            name.into(),
+                            variables.get(name)?.bound.clone(),
+                        ))
+                    })
+                    .collect::<Option<Vec<_>>>()
+            })
+            .map_or_else(
+                || self.declaration_type(),
+                |args| Type::Parameterized(self.name.clone(), args),
+            );
         if let Some(parent @ (Type::Parameterized(..) | Type::Member(..))) = enclosing
             && self
                 .outer_instance()
@@ -2772,7 +2795,7 @@ impl<'a> Source<'a> {
             {
                 let ty = header.as_ref().map_or_else(
                     || Type::Object(decl.name.clone()),
-                    |c| c.declaration_type_in(parser.generic_owners.last()),
+                    |c| c.declaration_type_in(parser.generic_owners.last(), &parser.type_variables),
                 );
                 parser.generic_owners.push(ty);
                 parser.imports.lexical_owners.push(decl.name.clone());
@@ -2881,22 +2904,34 @@ pub(crate) fn primitive_keyword(word: &str) -> bool {
 }
 
 pub(crate) fn map_variables(t: &Type, replace: &impl Fn(&str, &Type) -> Option<Type>) -> Type {
+    map_variable_bounds(t, &|name, bound| replace(name, bound))
+}
+
+pub(crate) fn map_variable_bounds(
+    t: &Type,
+    replace: &impl Fn(&str, &VariableBound) -> Option<Type>,
+) -> Type {
     match t {
         Type::Variable(n, bound) => replace(n, bound).unwrap_or_else(|| t.clone()),
         Type::Parameterized(n, args) => Type::Parameterized(
             n.clone(),
-            args.iter().map(|t| map_variables(t, replace)).collect(),
+            args.iter()
+                .map(|t| map_variable_bounds(t, replace))
+                .collect(),
         ),
-        Type::Intersection(bounds) => {
-            Type::Intersection(bounds.iter().map(|t| map_variables(t, replace)).collect())
-        }
+        Type::Intersection(bounds) => Type::Intersection(
+            bounds
+                .iter()
+                .map(|t| map_variable_bounds(t, replace))
+                .collect(),
+        ),
         Type::Member(outer, inner) => Type::Member(
-            Box::new(map_variables(outer, replace)),
-            Box::new(map_variables(inner, replace)),
+            Box::new(map_variable_bounds(outer, replace)),
+            Box::new(map_variable_bounds(inner, replace)),
         ),
-        Type::Array(t) => map_variables(t, replace).array_of(1),
-        Type::Extends(t) => Type::Extends(Box::new(map_variables(t, replace))),
-        Type::Super(t) => Type::Super(Box::new(map_variables(t, replace))),
+        Type::Array(t) => map_variable_bounds(t, replace).array_of(1),
+        Type::Extends(t) => Type::Extends(Box::new(map_variable_bounds(t, replace))),
+        Type::Super(t) => Type::Super(Box::new(map_variable_bounds(t, replace))),
         _ => t.clone(),
     }
 }
@@ -4261,7 +4296,7 @@ impl<'a> Parser<'a> {
             );
             (self.index_local)(&class, members)?;
         }
-        let declared = class.declaration_type_in(self.generic_owners.last());
+        let declared = class.declaration_type_in(self.generic_owners.last(), &self.type_variables);
         let inner = if class.local.is_some() || class.anonymous.is_some() {
             class.flags & (ENUM | INTERFACE) == 0
                 && class.components.is_none()
