@@ -625,3 +625,49 @@ class Use {
         &[],
     );
 }
+
+#[test]
+fn raw_sam_erases_method_type_variables_only_at_the_declaring_interface() {
+    let output = compare_program(
+        "erased-generic-sam",
+        r#"package demo;
+class Main {
+    interface Box<T> { <X extends T> X get(X value); }
+    interface Raw extends Box {}
+    interface Named { <X> X get(X value); }
+    static <X> X id(X value) { return value; }
+    public static void main(String[] args) {
+        Raw lambda = x -> x;
+        Named generic = Main::id;
+        Box<String> typed = Main::id;
+        System.out.println(lambda.get(7) + ":" + generic.get("ok") + ":" + typed.get("typed"));
+    }
+}"#,
+    );
+    assert_eq!(output, b"7:ok:typed\n");
+}
+
+#[test]
+fn inherited_generic_lambda_diagnostics_preserve_descriptor_variables() {
+    let errors = compare_diagnostics(
+        "inherited-generic-lambda",
+        &[(
+            "Test.java",
+            r#"class Test {
+    interface A { <T> T run(T x); }
+    interface B { <U> U run(U x); }
+    interface C extends A, B {}
+    interface Raw<T> extends A {}
+    interface Box<E> { <X extends E> E get(X x); }
+    static void take(C c) {}
+    @SafeVarargs static <T> void spread(Box<T>... boxes) {}
+    C value = x -> x;
+    Raw raw = x -> x;
+    C branch(boolean flag) { return flag ? x -> x : null; }
+    void test() { take(x -> x); spread(x -> x); }
+}"#,
+        )],
+        &[],
+    );
+    assert!(errors.contains("invalid.generic.lambda.target: <U>(U)U"));
+}

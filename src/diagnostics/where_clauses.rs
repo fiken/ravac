@@ -205,6 +205,64 @@ impl<'a> WhereClauses<'a> {
         })
     }
 
+    pub(crate) fn plain_descriptor(
+        classes: &'a Classes<'_>,
+        owner: &'a Class,
+        method: &'a Method,
+        formals: &[(&str, Type)],
+    ) -> String {
+        let scope = Declaration(owner, Some(method));
+        let mut clauses = Self::default();
+        for (name, ty) in formals {
+            if let Type::Variable(_, bound) = ty {
+                clauses
+                    .variables
+                    .push(((*name).into(), (**bound).clone(), scope));
+            }
+        }
+        if let Some((_, params)) = method
+            .binary_signature
+            .as_deref()
+            .and_then(crate::signature::warning_parameters)
+        {
+            for param in params {
+                clauses.visit(classes, &param, scope);
+            }
+        }
+        let names = clauses
+            .variables
+            .iter()
+            .map(|(name, _, _)| name.as_str())
+            .collect::<Vec<_>>()
+            .join(",");
+        let label = if clauses.variables.len() == 1 {
+            "is a type-variable"
+        } else {
+            "are type-variables"
+        };
+        let mut text = format!("\n  where {names} {label}:");
+        let mut printer = TypePrinter::new(classes).plain();
+        for (name, bound, Declaration(owner, method)) in &clauses.variables {
+            let bounds = match bound {
+                Type::Intersection(types) => printer.print_types(types),
+                ty => printer.print(ty),
+            };
+            let (kind, location) = match method {
+                Some(method) => (
+                    "method",
+                    super::display_method_symbol(classes, method, &method.name, false),
+                ),
+                None => (owner.diagnostic_kind(), printer.class_name(&owner.name)),
+            };
+            write!(
+                text,
+                "\n    {name} extends {bounds} declared in {kind} {location}"
+            )
+            .unwrap();
+        }
+        text
+    }
+
     pub fn render(&self, classes: &Classes<'_>) -> String {
         let mut text = String::new();
         let mut printer = TypePrinter::new(classes);

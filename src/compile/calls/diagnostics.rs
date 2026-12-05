@@ -51,6 +51,9 @@ enum MismatchSite {
     Argument(usize),
     Branch(usize),
     LambdaResult(usize),
+    GenericLambda {
+        wrong_arity: bool,
+    },
     Call,
     /// `(` i kallet.
     Parens,
@@ -398,6 +401,12 @@ impl Context<'_, '_> {
         let Some(Expr::Lambda(lambda)) = arg.expr else {
             return Ok(None);
         };
+        if let Some(reason) = self.generic_lambda_reason(to, sam, &params, &result)? {
+            *site = MismatchSite::GenericLambda {
+                wrong_arity: params.len() != lambda.params.len(),
+            };
+            return Ok(Some(reason));
+        }
         if lambda.params.len() != params.len()
             || (!lambda.explicit_types.is_empty() && lambda.explicit_types != params)
         {
@@ -455,6 +464,34 @@ impl Context<'_, '_> {
         Ok(why.map(|w| format!("(compiler.misc.incompatible.ret.type.in.lambda: {w})")))
     }
 
+    fn declared_generic_lambda_reason(
+        &self,
+        method: &Candidate,
+        receiver: Option<&Type>,
+        arity: usize,
+        index: usize,
+    ) -> Result<Option<String>> {
+        let Some((mut params, _)) = generics::member_signature(
+            self.classes,
+            method.owner,
+            receiver.unwrap_or(&method.owner.declaration_type()),
+            method,
+        )?
+        else {
+            return Ok(None);
+        };
+        if method.flags & VARARGS != 0 && expand_varargs(&mut params, arity).is_none() {
+            return Ok(None);
+        }
+        let Some(formal) = params.get(index) else {
+            return Ok(None);
+        };
+        let Ok((sam, inputs, result)) = self.functional_signature(formal) else {
+            return Ok(None);
+        };
+        self.generic_lambda_reason(formal, sam, &inputs, &result)
+    }
+
     fn applicability_reason(
         &self,
         method: &Candidate,
@@ -462,6 +499,7 @@ impl Context<'_, '_> {
         args: &[Argument],
         clauses: &WhereClauses,
         raw_constructor: bool,
+        overloaded: bool,
         compact: bool,
         with_where: bool,
     ) -> Result<Option<Inapplicable>> {
@@ -537,7 +575,29 @@ impl Context<'_, '_> {
             _ => false,
         });
         for (i, (arg, to)) in parameters {
-            if let Some((site, why)) = self.argument_mismatch(i, arg, &to)? {
+            if let Some((mut site, mut why)) = self.argument_mismatch(i, arg, &to)? {
+                if let MismatchSite::GenericLambda { wrong_arity } = site
+                    && let Some(Expr::Lambda(lambda)) = arg.expr
+                {
+                    if overloaded && wrong_arity && self.deferred_lambda(lambda) {
+                        site = MismatchSite::Branch(lambda.offset);
+                        why = "(compiler.misc.incompatible.arg.types.in.lambda)".into();
+                    } else {
+                        if !vars.is_empty()
+                            && let Some(reason) = self.declared_generic_lambda_reason(
+                                method,
+                                receiver,
+                                args.len(),
+                                i,
+                            )?
+                        {
+                            why = reason;
+                        }
+                        if !self.deferred_lambda(lambda) {
+                            site = MismatchSite::Call;
+                        }
+                    }
+                }
                 let (why, deferred) = match arg.expr {
                     Some(Expr::MethodReference(base, name, _, _))
                         if self.inexact_reference(base, name) =>
@@ -548,8 +608,10 @@ impl Context<'_, '_> {
                         }
                     }
                     Some(Expr::Lambda(lambda))
-                        if matches!(site, MismatchSite::LambdaResult(_))
-                            && self.deferred_lambda(lambda) =>
+                        if matches!(
+                            site,
+                            MismatchSite::LambdaResult(_) | MismatchSite::GenericLambda { .. }
+                        ) && self.deferred_lambda(lambda) =>
                     {
                         (why, true)
                     }
@@ -626,7 +688,8 @@ impl Context<'_, '_> {
                 };
                 let mismatch = if deferred
                     && !vars.is_empty()
-                    && matches!(arg.expr, Some(Expr::MethodReference(..)))
+                    && (matches!(arg.expr, Some(Expr::MethodReference(..)))
+                        || matches!(site, MismatchSite::GenericLambda { .. }))
                 {
                     Some((MismatchSite::Parens, reason.clone()))
                 } else {
@@ -1114,7 +1177,9 @@ impl<'a> Context<'a, '_> {
                 .and_then(|positions| positions.get(index).copied())
                 .unwrap_or(pos),
             Some(MismatchSite::Branch(offset) | MismatchSite::LambdaResult(offset)) => offset,
-            Some(MismatchSite::Parens) => self.call_parens.last().copied().flatten().unwrap_or(pos),
+            Some(MismatchSite::Parens | MismatchSite::GenericLambda { .. }) => {
+                self.call_parens.last().copied().flatten().unwrap_or(pos)
+            }
             Some(MismatchSite::Call) | None => pos,
         };
         if message.compressed {
@@ -1507,6 +1572,7 @@ impl<'a> Context<'a, '_> {
                     arguments,
                     &clauses,
                     raw_constructor,
+                    alternatives.len() > 1,
                     compact,
                     with_where,
                 )?
