@@ -831,8 +831,10 @@ impl AssignmentError {
                 Self::DefaultConstructor => {
                     format!("variable {name} not initialized in the default constructor")
                 }
-                Self::AssignedInLoop => format!("cannot reassign final local {name} in loop"),
-                Self::AlreadyAssigned => format!("variable {name} may already be assigned"),
+                Self::AssignedInLoop => format!("variable {name} might be assigned in loop"),
+                Self::AlreadyAssigned => {
+                    format!("variable {name} might already have been assigned")
+                }
                 Self::FinalStatic => {
                     format!("cannot assign a value to static final variable {name}")
                 }
@@ -1404,6 +1406,15 @@ impl BodyError {
             Self::InaccessibleMember(name, owner, flags) => {
                 member_access_message(name, owner, *flags, false)
             }
+            Self::TypeMismatch(from, to) => {
+                let mut printer = TypePrinter::new(classes).plain();
+                let (found, required) = (printer.print(from), printer.print(to));
+                if from.numeric() && to.numeric() {
+                    format!("incompatible types: possible lossy conversion from {found} to {required}")
+                } else {
+                    format!("incompatible types: {found} cannot be converted to {required}")
+                }
+            }
             Self::AmbiguousField(name, [first, second]) => format!(
                 "reference to {name} is ambiguous: both variable {name} in {} and variable {name} in {} match",
                 classes.qualified_name(first),
@@ -1943,6 +1954,7 @@ impl<'a> TypePrinter<'a> {
             Type::Float => "float".into(),
             Type::Double => "double".into(),
             Type::Void => "void".into(),
+            Type::Null if self.plain => "<null>".into(),
             Type::Null => "compiler.misc.type.null".into(),
         }
     }

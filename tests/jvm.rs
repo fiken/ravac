@@ -129,7 +129,7 @@ fn large_source_batches_report_the_first_bad_file_in_argument_order() {
     assert!(!result.status.success());
     assert_eq!(
         String::from_utf8(result.stderr).unwrap(),
-        format!("ravac: {}: unterminated comment\n", first.display())
+        format!("error: ravac: {}: unterminated comment\n", first.display())
     );
 }
 

@@ -510,7 +510,19 @@ impl Context<'_, '_> {
             if self.report_mismatch(from, to, offset) {
                 return Ok(());
             }
-            return expect(self.classes, from, to);
+            let result = expect(self.classes, from, to);
+            if result.is_err()
+                && !self.probing_types
+                && !crate::console::raw()
+                && let Some(offset) = offset.filter(|o| !self.target_errors.contains_key(o))
+            {
+                let kind = BodyError::TypeMismatch(from.clone(), to.clone());
+                let text = kind.plain_message(self.classes);
+                return Err(self
+                    .classes
+                    .plain_error(offset, text, || kind.raw_message(self.classes)));
+            }
+            return result;
         }
         if from.intersection_bounds().is_some()
             && to.reference()

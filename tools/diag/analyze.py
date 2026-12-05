@@ -26,7 +26,7 @@ for t in fails:
     # classify first diff
     i = next((i for i,(a,b) in enumerate(zip(exp,act)) if a!=b), min(len(exp),len(act)))
     e = exp[i] if i < len(exp) else "<EOF>"; a = act[i] if i < len(act) else "<EOF>"
-    if a.startswith("ravac:") : kind = "ravac-format"
+    if a.removeprefix("error: ").startswith("ravac:") : kind = "ravac-format"
     elif ce == ca: kind = "same-keys(pos/args/order/count-line)"
     elif not ak: kind = "no-diagnostics"
     else: kind = "key-mismatch"

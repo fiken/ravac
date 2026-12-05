@@ -3,11 +3,30 @@ use std::{
     ffi::OsString,
     fmt,
     sync::OnceLock,
-    sync::atomic::{AtomicUsize, Ordering},
+    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
 static LINE_SEPARATOR: OnceLock<String> = OnceLock::new();
 static PRINTED: AtomicUsize = AtomicUsize::new(0);
+static RAW: AtomicBool = AtomicBool::new(false);
+
+pub fn set_raw() {
+    RAW.store(true, Ordering::Relaxed);
+}
+
+pub fn raw() -> bool {
+    RAW.load(Ordering::Relaxed)
+}
+
+/// En feil fra ravac uten kildeposisjon. Uten rå diagnostikk starter den med javacs
+/// `error: `, så byggeverktøy som Maven tar den med.
+pub fn ravac_error(message: &str) -> String {
+    if raw() {
+        format!("ravac: {message}")
+    } else {
+        format!("error: ravac: {message}")
+    }
+}
 
 /// Antall diagnoser skrevet så langt; fork-barn regner utskrift som støy.
 pub fn printed() -> usize {

@@ -39,7 +39,7 @@ const USAGE: &str = "usage: ravac [-g|-g:none|-g:lines,vars,source]
              [-cp classpath] [--source-path path | --module-source-path path]
              [-implicit:none|class] [-p|--module-path path] [--module-version version]
              [--add-modules modules] [--add-exports module/package=targets] [--add-reads module=modules]
-             [--enable-preview] [--release 8..25 | [-source 8..25] [-target 8..25] [--system jdk-home]]
+             [-version] [--enable-preview] [--release 8..25 | [-source 8..25] [-target 8..25] [--system jdk-home]]
              Class.java [Other.java ...]";
 
 /// Navnerundene svarer ikke på projeksjoner i headere, men noterer hvilke typer som ble spurt.
@@ -140,6 +140,9 @@ fn run() -> Result<ExitCode> {
     };
     let mut release_options = vec![];
     let mut class_operands = vec![];
+    if arguments.iter().any(|a| a == "-XDrawDiagnostics") {
+        console::set_raw();
+    }
     let mut args = arguments.iter();
     let mut processing = processing::Processing::new(&vm);
     let mut encoding_name = "UTF-8";
@@ -149,6 +152,7 @@ fn run() -> Result<ExitCode> {
     let mut inputs = vec![];
     let mut draw_diagnostics = false;
     let mut lint = lint::Lint::default();
+    lint.layout = Some(diagnostics::layout::Layout::javac());
     let mut emit_parameters = false;
     let mut package_info_always = false;
     let mut dump_modifiers = None;
@@ -413,6 +417,15 @@ fn run() -> Result<ExitCode> {
             platform = Some(PathBuf::from(args.next().ok_or(USAGE)?));
         } else if arg == "--help" || arg == "-h" {
             console::usage();
+            return Ok(ExitCode::SUCCESS);
+        } else if arg == "-version" || arg == "--version" {
+            // Byggeverktøy som Maven leser javac-versjonen fra første ord etter `javac`.
+            let full = platform
+                .as_deref()
+                .and_then(classpath::platform_full_version)
+                .filter(|v| v.split('.').next() == Some(&versions.latest.to_string()));
+            let version = full.unwrap_or_else(|| versions.latest.to_string());
+            println!("javac {version} (ravac {})", env!("CARGO_PKG_VERSION"));
             return Ok(ExitCode::SUCCESS);
         } else if arg == "--disable-line-doc-comments" && versions.latest >= 23 {
             lint.disable_line_doc_comments = true;
@@ -1061,10 +1074,17 @@ fn print_diagnostics(
     for message in diagnostics
         .iter()
         .map(|(_, _, msg)| &msg.text)
-        .chain(errors)
         .take(lint.error_limit.0)
     {
         diagnosticln!("{message}");
+    }
+    let shown = diagnostics.len().min(lint.error_limit.0);
+    for message in errors.iter().take(lint.error_limit.0 - shown) {
+        if console::raw() {
+            diagnosticln!("{message}");
+        } else {
+            diagnosticln!("{}", console::ravac_error(message));
+        }
     }
     for (_, _, message) in warnings {
         diagnosticln!("{message}");
@@ -2009,6 +2029,12 @@ fn compile_sources(
         if errors.len() > lint.error_limit.0 {
             return Ok(print_diagnostics(&[], &errors, &[], lint));
         }
+        if !console::raw() {
+            for message in &errors[..errors.len().saturating_sub(1)] {
+                diagnosticln!("{}", console::ravac_error(message));
+            }
+            return Err(errors.last().cloned().unwrap_or_default());
+        }
         return Err(errors.join("\n"));
     }
     let annotations = module
@@ -2930,7 +2956,7 @@ fn compile_sources(
                 diagnostics.push((
                     file,
                     offset,
-                    format!("ravac: {}: {err}", path.display()).into(),
+                    console::ravac_error(&format!("{}: {err}", path.display())).into(),
                 ));
             }
             Err(err) => errors.push(format!("{}: {err}", path.display())),
@@ -3411,7 +3437,7 @@ fn compile_sources(
         lint.warning_count += warnings_seen;
         for message in errors {
             if lint.error_count < lint.error_limit.0 {
-                diagnosticln!("ravac: {message}");
+                diagnosticln!("{}", console::ravac_error(&message));
             }
             lint.error_count += 1;
         }
@@ -3471,12 +3497,16 @@ fn compile_sources(
     if let Some(report) = module_report.filter(|_| module_position == diagnostics.len()) {
         report.print(lint);
     }
-    if has_located_errors {
+    if draw_diagnostics && has_located_errors {
         for message in &errors {
             diagnosticln!("{message}");
         }
-    } else if !errors.is_empty() {
+    } else if draw_diagnostics && !errors.is_empty() {
         diagnosticln!("ravac: {}", errors.join("\n"));
+    } else {
+        for message in &errors {
+            diagnosticln!("{}", console::ravac_error(message));
+        }
     }
     for note in report.notes {
         diagnosticln!("{}", lint.unpositioned(&note, draw_diagnostics));
@@ -3820,7 +3850,7 @@ fn main() -> ExitCode {
     let code = match run() {
         Ok(code) => code,
         Err(error) => {
-            diagnosticln!("ravac: {error}");
+            diagnosticln!("{}", console::ravac_error(&error));
             ExitCode::FAILURE
         }
     };

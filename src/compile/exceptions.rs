@@ -101,7 +101,7 @@ impl Context<'_, '_> {
         }
         let display =
             crate::diagnostics::print_types(self.classes, std::slice::from_ref(&event.ty));
-        let message = match event.resource {
+        let message = match &event.resource {
             Some(local) => {
                 format!("compiler.err.unreported.exception.implicit.close: {display}, {local}")
             }
@@ -116,8 +116,14 @@ impl Context<'_, '_> {
             uncaught.push(BodyDiagnostic { offset, kind });
             return Ok(());
         }
-        self.flow_issue(event.offset, kind, || {
-            format!("unhandled checked exception {name}")
+        let plain = crate::diagnostics::TypePrinter::new(self.classes)
+            .plain()
+            .print(&event.ty);
+        self.flow_issue(event.offset, kind, || match &event.resource {
+            Some(local) => format!(
+                "unreported exception {plain}; must be caught or declared to be thrown\n  exception thrown from implicit call to close() on resource variable '{local}'"
+            ),
+            None => format!("unreported exception {plain}; must be caught or declared to be thrown"),
         })
     }
     fn anonymous_initializer_escape(&self, name: &str, event: &Thrown) -> Result<Option<bool>> {

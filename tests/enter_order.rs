@@ -453,7 +453,7 @@ class Hidden { private static void empty() {} }"#;
         );
         if count == 6 {
             assert!(
-                plain.contains("C.java:6:21: variable u might not have been initialized"),
+                plain.contains("C.java:6: error: variable u might not have been initialized"),
                 "{plain}"
             );
         }

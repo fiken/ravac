@@ -30,6 +30,18 @@ Med `-Xlint:unchecked` viser ravac kildeposisjoner for blant annet ukontrollerte
 
 Bruk `-parameters` når rammeverk leser parameternavn via refleksjon.
 
+## Maven
+
+maven-compiler-plugin kan kjøre ravac som ekstern kompilator. Det krever ingen egen plugin:
+
+```sh
+mvn compile -Dmaven.compiler.fork=true -Dmaven.compiler.executable=/sti/til/ravac
+```
+
+Valgene kan også settes som `<fork>` og `<executable>` i pom-en. Pluginen spør først etter versjonen med `-version`, og ravac svarer `javac <JDK-versjon> (ravac <versjon>)`. Feil og advarsler skrives i javacs format, `fil:linje: error: melding` med kildelinje og markør, så Maven viser dem med fil og posisjon. Feil uten kildeposisjon starter med `error: ravac:`. `-XDrawDiagnostics` og `--diags=layout=…` virker som før.
+
+Uten `-XDrawDiagnostics` stopper ravac fortsatt kompileringen av en klasse ved første typefeil i en metodekropp, så javac kan vise flere feil enn ravac.
+
 ## Annotasjonsprosessorer
 
 `-processor navn` velger prosessorer. Med `--processor-path katalog-eller-jar` eller `-proc:full` kan ravac også finne dem via `META-INF/services/javax.annotation.processing.Processor`. Uten egen prosessorsti brukes classpath. `-Akey=value` sender valg til prosessoren. `-s katalog` velger hvor genererte Java-kilder skrives.

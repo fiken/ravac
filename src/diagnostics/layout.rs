@@ -8,6 +8,14 @@ pub(crate) struct Layout {
 }
 
 impl Layout {
+    /// javacs standardformat: `fil:linje: error: melding`, kildelinjen og en markør.
+    pub fn javac() -> Self {
+        Self {
+            positioned: "%f:%l:%_%p%L%m".into(),
+            unpositioned: "%p%L%m".into(),
+        }
+    }
+
     pub fn parse(value: &str) -> Result<Self, String> {
         let mut formats = value.split('|');
         let pos = formats.next().unwrap_or_default();

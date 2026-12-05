@@ -3125,6 +3125,10 @@ pub fn platform_version(home: &Path) -> Option<u8> {
     releases::version(home).ok()
 }
 
+pub fn platform_full_version(home: &Path) -> Option<String> {
+    releases::full_version(home)
+}
+
 pub(crate) enum CompiledModuleError {
     Diagnostic(String),
     Read(String),

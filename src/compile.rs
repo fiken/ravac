@@ -1996,7 +1996,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.flow_issue(
                     method.source_span.as_deref().map(|s| s.end),
                     BodyError::MissingReturn,
-                    || "missing return value on some paths".into(),
+                    || "missing return statement".into(),
                 )?;
                 self.close_scoped_locals(parameter_scope)?;
                 return Ok(None);
@@ -2063,7 +2063,9 @@ impl<'a, 'p> Context<'a, 'p> {
                 errors.push(BodyDiagnostic { offset, kind });
                 return Ok(());
             }
-            if self.classes.entered_with_errors
+            // Rå diagnostikk uten innsamler (som i metodereferanseadaptere) feiler som før.
+            if !crate::console::raw()
+                || self.classes.entered_with_errors
                 || !self.erroneous_locals.is_empty()
                 || self.classes.stop.defer_flow()
             {

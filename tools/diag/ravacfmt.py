@@ -10,7 +10,7 @@ for t in fails:
     sec = next(s for s in jtr.split("#section:") if "Output does not match" in s and s.startswith("compile"))
     ref = re.search(r"ref=(\S+)", sec).group(1)
     exp = [l for l in ((root/t).parent/ref).read_text(errors="replace").splitlines() if l.strip()]
-    m = re.search(r"^ravac: \S+?: (.*)$", sec, re.M)
+    m = re.search(r"^(?:error: )?ravac: \S+?: (.*)$", sec, re.M)
     if not m: continue
     msg = m.group(1)
     norm = re.sub(r"'[^']*'", "'X'", msg); norm = re.sub(r"\b[A-Z]\w*\b", "N", norm); norm = re.sub(r"\d+", "#", norm)[:90]

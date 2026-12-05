@@ -492,13 +492,15 @@ impl<'a> Findings<'a> {
 }
 
 fn located(path: &Path, text: &Translated, offset: usize, message: &str, raw: bool) -> String {
+    if !raw {
+        return crate::diagnostics::layout::Layout::javac()
+            .format(Some((path, text, offset)), message);
+    }
     let (line, column) = text.position(offset);
-    let path = if raw {
-        Path::new(path.file_name().unwrap_or_default())
-    } else {
-        path
-    };
-    format!("{}:{line}:{column}: {message}", path.display())
+    format!(
+        "{}:{line}:{column}: {message}",
+        Path::new(path.file_name().unwrap_or_default()).display()
+    )
 }
 
 impl ModuleUnit {

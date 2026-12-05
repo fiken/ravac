@@ -37,8 +37,9 @@ def compiler(home, ravac, log, arguments):
     sys.stderr.buffer.write(result.stderr)
     diagnostic = result.stderr.decode(errors="replace")
     status = result.returncode
-    if status == 1 and (diagnostic.startswith("ravac: unsupported option") or
-                        diagnostic.startswith("ravac: usage:")):
+    own = diagnostic.removeprefix("error: ")
+    if status == 1 and (own.startswith("ravac: unsupported option") or
+                        own.startswith("ravac: usage:")):
         status = 2
     elif status not in (0, 1, 2, 3, 4):
         status = 4
