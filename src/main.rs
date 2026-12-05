@@ -1323,6 +1323,7 @@ fn compile_sources(
                     || !source_checks[i].type_applications.is_empty()
                     || !source_checks[i].name_parens.is_empty()
                     || !source_checks[i].call_arguments.is_empty()
+                    || !source_checks[i].grouped_arguments.is_empty()
                     || source_checks[i]
                         .annotations
                         .iter()
@@ -1338,6 +1339,7 @@ fn compile_sources(
                         type_applications: std::mem::take(&mut source_checks[i].type_applications),
                         name_parens: std::mem::take(&mut source_checks[i].name_parens),
                         call_arguments: std::mem::take(&mut source_checks[i].call_arguments),
+                        grouped_arguments: std::mem::take(&mut source_checks[i].grouped_arguments),
                         file: binary.debug.source.then(|| {
                             path.file_name()
                                 .unwrap_or_default()

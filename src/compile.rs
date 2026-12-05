@@ -2854,7 +2854,7 @@ impl<'a, 'p> Context<'a, 'p> {
         Ok(Qualifier::Value(ty))
     }
 
-    fn discard_failed_value(&mut self, expr: &Expr, ty: &Type) -> bool {
+    fn failed_value(&self, expr: &Expr) -> bool {
         let offset = match expr {
             Expr::Call(_, _, _, _, Some(site)) => Some(site.selector),
             Expr::Binary(.., site) | Expr::Compound(.., site) => Some(site.operator),
@@ -2867,7 +2867,11 @@ impl<'a, 'p> Context<'a, 'p> {
             }
             _ => expr.member_offset(),
         };
-        if offset.is_some() && offset == self.failed_value_site {
+        offset.is_some() && offset == self.failed_value_site
+    }
+
+    fn discard_failed_value(&mut self, expr: &Expr, ty: &Type) -> bool {
+        if self.failed_value(expr) {
             if ty.width() > 0 {
                 self.code
                     .op(if ty.width() == 2 { 0x58 } else { 0x57 }, -ty.width());
@@ -3607,7 +3611,7 @@ impl<'a, 'p> Context<'a, 'p> {
             return Err("inconsistent invocation arity".into());
         }
         let mut saved = SavedCallArguments::default();
-        for (arg, ty) in args.iter().zip(parameter_types) {
+        for (index, (arg, ty)) in args.iter().zip(parameter_types).enumerate() {
             let first_error = self.diagnostic_count();
             let (actual, unchecked) =
                 self.track_unchecked(|ctx| ctx.checked_argument(arg, ty, None));
@@ -3615,9 +3619,7 @@ impl<'a, 'p> Context<'a, 'p> {
             saved.unchecked |= unchecked;
             self.coerce_erased_read(arg, ty)?;
             if self.diagnostics.is_some() {
-                saved
-                    .errors
-                    .record(arg, &actual, first_error, self.diagnostic_count());
+                saved.errors.record(self, index, arg, &actual, first_error);
                 saved.types.push(actual);
             }
             let name = format!("<call-arg:{}>", self.locals.len());

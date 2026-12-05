@@ -430,3 +430,37 @@ fn explicit_method_arguments_explain_plain_diagnostics() {
         "{message}"
     );
 }
+
+#[test]
+fn rejected_invocations_report_deferred_arguments_after_overload_resolution() {
+    let source = r#"class Hidden {
+    private static Object value() { return null; }
+    private static void empty() {}
+}
+class Calls {
+    static void pair(String a, String b) {}
+    static void accept(Object a, Object b) {}
+    static <T> String convert(java.util.List<T> list) { return ""; }
+    static void one(String a) {}
+    void test() {
+        pair(Hidden.value(), Hidden.value());
+        pair(Hidden.value(), Hidden.<String>value());
+        pair(Hidden.<String>value(), Hidden.value());
+        pair(1, Hidden.empty());
+        pair(convert(1), 2);
+        pair(1, convert(2));
+        pair(Calls.<String>convert(1), Hidden.<String>empty());
+        pair((Object)convert(1), "");
+        accept(Hidden.value(), Hidden.value());
+        one((Hidden.<String>value()));
+        one((Object)Hidden.value());
+    }
+}"#;
+    for flags in [&[][..], &["-Xdiags:compact"]] {
+        compare_diagnostics(
+            "deferred-inapplicable-call",
+            &[("Calls.java", source)],
+            flags,
+        );
+    }
+}

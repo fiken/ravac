@@ -2203,6 +2203,7 @@ pub struct SourceChecks {
     pub name_parens: std::collections::BTreeMap<usize, unicode::NameParens>,
     /// javacs posisjon for hvert argument i metodekall, etter posisjonen til `(`.
     pub call_arguments: std::collections::HashMap<usize, std::rc::Rc<[usize]>>,
+    pub grouped_arguments: std::collections::BTreeSet<usize>,
     pub intersections: Vec<(usize, Vec<Type>, String)>,
     pub annotations: Vec<crate::annotation::UseSite>,
     pub annotation_defaults: Vec<crate::annotation::DefaultSite>,
@@ -6221,6 +6222,7 @@ impl<'a> Parser<'a> {
                 args.push(self.expr_at(0, &mut last)?);
                 positions.push(last);
                 if self.last_group == Some((start, self.pos)) {
+                    self.checks.grouped_arguments.insert(last);
                     last = start;
                 }
                 first.get_or_insert(last);
