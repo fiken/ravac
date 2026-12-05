@@ -1556,7 +1556,7 @@ impl<'a, 'p> Context<'a, 'p> {
                         // En utilgjengelig superklasse er meldt i Enter og er feilaktig hos
                         // javac, så konstruktøren slås ikke opp.
                         if !self.type_accessible(owner)? {
-                            if self.diagnostics.is_none() {
+                            if self.diagnostics.is_none() && !self.classes.entered_with_errors {
                                 return Err(format!("inaccessible superclass '{owner_name}'"));
                             }
                             return Ok(None);
@@ -2949,7 +2949,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     if !self.type_accessible(member)? {
                         self.attribution_error(
                             offset.unwrap_or(site),
-                            BodyError::InaccessibleField(
+                            BodyError::InaccessibleMember(
                                 self.classes.qualified_name(first),
                                 self.classes.qualified_name(
                                     member.enclosing.as_deref().unwrap_or(&owner.name),
@@ -3060,12 +3060,28 @@ impl<'a, 'p> Context<'a, 'p> {
     ) -> Result<Member<'a>> {
         let name = &field.name;
         let offset = offset.ok_or_else(|| format!("'{}.{name}' is inaccessible", owner.name))?;
-        let owner = self.classes.qualified_name(&owner.name);
-        self.case_error(
-            offset,
-            BodyError::InaccessibleField(name.clone(), owner, field.flags),
-        )?;
+        self.member_access_error(offset, name.clone(), &owner.name, field.flags)?;
         Ok(Member::Missing)
+    }
+
+    fn member_access_error(
+        &mut self,
+        offset: usize,
+        name: String,
+        owner: &str,
+        flags: u16,
+    ) -> Result<()> {
+        let qualified = self.diagnostics.is_some() || self.classes.simple_names.is_some();
+        let owner = crate::diagnostics::TypePrinter::new(self.classes)
+            .qualified(qualified)
+            .class_name(owner);
+        let kind = BodyError::InaccessibleMember(name, owner, flags);
+        if self.pool.emitting && !self.probing_types {
+            self.attribution_error(offset, kind);
+            Ok(())
+        } else {
+            self.case_error(offset, kind)
+        }
     }
 
     /// javacs `static.not.qualified.by.type` ved punktumet foran medlemmet.
@@ -3812,7 +3828,10 @@ impl<'a, 'p> Context<'a, 'p> {
                 return Ok(self.failed_call_value(context, &Type::Null, Some(site), has_instance));
             }
         }
-        let missing_access = candidates.is_empty() && self.diagnostics.is_some() && !super_call;
+        let missing_access = candidates.is_empty()
+            && !super_call
+            && (self.diagnostics.is_some()
+                || site.is_some() && self.pool.emitting && !self.probing_types);
         if missing_access {
             candidates = self.inaccessible_call_candidates(owner, receiver_type.as_ref(), name)?;
         }
@@ -4001,11 +4020,10 @@ impl<'a, 'p> Context<'a, 'p> {
             && let Some(site) = site
         {
             let method = &call.method;
-            let symbol = crate::diagnostics::method_symbol(self.classes, method, name);
-            let declaring = self.classes.qualified_name(&method.owner.name);
-            let message =
-                crate::diagnostics::member_access_message(&symbol, &declaring, method.flags, true);
-            self.case_error(site.selector, BodyError::Invocation(message))?;
+            let qualified = self.diagnostics.is_some() || self.classes.simple_names.is_some();
+            let symbol =
+                crate::diagnostics::display_method_symbol(self.classes, method, name, qualified);
+            self.member_access_error(site.selector, symbol, &method.owner.name, method.flags)?;
         }
         if inaccessible {
             // javacs `AccessError`: metoden passer, men mottakertypen er ikke tilgjengelig herfra.
