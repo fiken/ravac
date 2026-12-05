@@ -75,6 +75,38 @@ fn exact_reference_inputs_constrain_neighboring_arguments() {
 }
 
 #[test]
+fn exact_primitive_reference_inputs_constrain_inferred_types() {
+    compare_diagnostics(
+        "inference-reference-boxing",
+        &[(
+            "T.java",
+            r#"class T {
+            interface F<X> { void call(X value); }
+            interface Pair<X> { void call(Integer fixed, X value); }
+            static void take(long value) {}
+            static void takeInt(int value) {}
+            static void pair(long fixed, String value) {}
+            static <X> X result(F<X> ref) { return null; }
+            @SafeVarargs static <X,Y> void array(Class<X> type, Pair<Y> ref, X... values) {}
+            static <X> void first(F<X> ref, X value) {}
+            static <X> void last(X value, F<X> ref) {}
+            void test() {
+                F<Integer> fixed = T::take;
+                T.<Integer>last(1, T::take);
+                array(String.class, T::pair, new String[0]);
+                Long wrongTarget = result(T::takeInt);
+                first(T::take, 1L);
+                last(1L, T::take);
+                first(T::take, 1);
+                last(1, T::take);
+            }
+        }"#,
+        )],
+        &[],
+    );
+}
+
+#[test]
 fn dependent_result_bounds_preserve_array_subtyping() {
     compare_diagnostics(
         "inference-array-targets",

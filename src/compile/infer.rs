@@ -1421,13 +1421,14 @@ pub(super) fn functional_bound_error<'e>(
     ctx: &Context<'_, '_>,
     method: &calls::Candidate<'_>,
     receiver: Option<&Type>,
+    expanded: bool,
     args: impl ExactSizeIterator<Item = (Option<&'e Expr>, Option<&'e Type>)>,
 ) -> Option<(bool, String)> {
     let mut solver = Solver::new(ctx.classes);
     let MethodType {
         mut params, result, ..
     } = solver.method_type(method.owner, receiver, method)?;
-    if method.flags & VARARGS != 0 {
+    if expanded {
         calls::expand_varargs(&mut params, args.len())?;
     }
     if args.len() != params.len() {
@@ -1789,7 +1790,15 @@ impl<'e> Solver<'_, '_, 'e> {
             for (p, d) in params.iter().zip(&declared) {
                 if known(d) {
                     let mut attempt = self.clone();
-                    if attempt.compatible(p, d).is_ok() {
+                    let constraint = if exact
+                        && ivar(p).is_some()
+                        && let Some(wrapper) = boxed(d)
+                    {
+                        attempt.subtype(p, &wrapper)
+                    } else {
+                        attempt.compatible(p, d)
+                    };
+                    if constraint.is_ok() {
                         *self = attempt;
                     } else if exact {
                         *self = attempt;

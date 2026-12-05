@@ -72,6 +72,8 @@ enum ArgumentOrder {
 
 #[derive(Default)]
 pub(super) struct ArgumentErrors {
+    // Candidates with an exact reference typed without a jointly inferred target.
+    reference_bound_checks: Vec<usize>,
     deferred: Vec<std::ops::Range<usize>>,
     pub(super) erroneous: bool,
     failed_value: bool,
@@ -1721,7 +1723,7 @@ impl<'a> Context<'a, '_> {
                 arg,
                 Expr::MethodReference(..) | Expr::ArrayConstructor(..) | Expr::Lambda(_)
             ) {
-                for method in methods.iter_mut() {
+                for (candidate, method) in methods.iter_mut().enumerate() {
                     let param_index = index.min(method.params.len().saturating_sub(1));
                     let declared = method
                         .params
@@ -1751,6 +1753,12 @@ impl<'a> Context<'a, '_> {
                             }
                         })
                         .or_else(|| {
+                            if let Expr::MethodReference(base, name, _, _) = arg
+                                && method.inferred_parameter(index)
+                                && self.exact_reference(base, name)
+                            {
+                                errors.reference_bound_checks.push(candidate);
+                            }
                             if guessed {
                                 return None;
                             }
@@ -2168,8 +2176,14 @@ impl<'a> Context<'a, '_> {
                         .map(|(expr, ty)| (Some(expr), Some(ty)));
                     method.generic()
                         && !method.fixed_parameters
-                        && infer::functional_bound_error(self, method, receiver_type, inputs)
-                            .is_some()
+                        && infer::functional_bound_error(
+                            self,
+                            method,
+                            receiver_type,
+                            method.flags & VARARGS != 0,
+                            inputs,
+                        )
+                        .is_some()
                 })
             };
             let mut lambda_bounds = None;
@@ -2301,7 +2315,7 @@ impl<'a> Context<'a, '_> {
             .collect();
         for (loose, expand) in [(false, false), (true, false), (true, true)] {
             let mut applicable = vec![];
-            for method in methods.iter() {
+            for (candidate, method) in methods.iter().enumerate() {
                 let Some(params) = method.parameters_for(actual.len(), expand)? else {
                     continue;
                 };
@@ -2311,9 +2325,21 @@ impl<'a> Context<'a, '_> {
                     .zip(&erroneous)
                     .map(|((ty, param), &erroneous)| if erroneous { param } else { ty }.clone())
                     .collect();
-                if self.compatible(&checked, &params, loose)? {
-                    applicable.push((method, params));
+                if !self.compatible(&checked, &params, loose)? {
+                    continue;
                 }
+                if errors.reference_bound_checks.contains(&candidate) {
+                    let inputs = args
+                        .iter()
+                        .zip(&actual)
+                        .map(|(expr, ty)| (Some(expr), Some(ty)));
+                    if infer::functional_bound_error(self, method, receiver_type, expand, inputs)
+                        .is_some_and(|(deferred, _)| !deferred)
+                    {
+                        continue;
+                    }
+                }
+                applicable.push((method, params));
             }
             if applicable.is_empty() {
                 continue;
