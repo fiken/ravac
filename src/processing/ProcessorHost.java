@@ -1,9 +1,14 @@
+package ravac.host;
+
 import java.io.*;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.util.*;
 import javax.tools.*;
 import com.sun.source.util.Plugin;
+import com.sun.tools.javac.api.BasicJavacTask;
+import com.sun.tools.javac.platform.PlatformDescription;
+import com.sun.tools.javac.platform.PlatformDescription.PluginInfo;
 import javax.annotation.processing.Processor;
 
 // The JDK supplies the JSR 269 language model. Only ravac emits compiled source classes.
@@ -75,16 +80,25 @@ class ProcessorHost {
         }
     }
 
-    public static void main(String[] args) throws IOException {
+    public static void main(String[] args) throws Exception {
         Path scratch = Path.of(args[0]);
         boolean only = args[1].equals("only");
         int end = 3 + Integer.parseInt(args[2]);
         List<String> options = new ArrayList<>(Arrays.asList(args).subList(3, end));
+        if (args[1].equals("platform")) {
+            System.exit(PlatformHost.run(scratch, options, Arrays.asList(args).subList(end, args.length)));
+        }
         if (args[1].equals("plugins")) {
             checkPlugins(scratch, options, Boolean.parseBoolean(args[end]),
                     Arrays.asList(args).subList(end + 1, args.length));
             return;
         }
+        int status = process(scratch, options, Arrays.asList(args).subList(end, args.length), only, null, null, true);
+        if (status != 0) System.exit(status);
+    }
+
+    static int process(Path scratch, List<String> options, List<String> inputs, boolean only,
+                       PlatformDescription platform, String release, boolean process) throws IOException {
         if (Runtime.version().feature() != 21 && options.stream().noneMatch(
                 s -> s.equals("--release") || s.startsWith("--release="))) {
             boolean source = options.stream().anyMatch(s ->
@@ -95,12 +109,10 @@ class ProcessorHost {
             if (!target) options.addAll(List.of("-target", "21"));
         }
         if (!only) options.add("-Xlint:-options");
-        options.add("-proc:only");
+        options.add(process ? "-proc:only" : "-proc:none");
         List<String> classes = new ArrayList<>();
         List<String> sources = new ArrayList<>();
-        for (int i = end; i < args.length; i++) {
-            (args[i].endsWith(".java") ? sources : classes).add(args[i]);
-        }
+        for (String arg : inputs) (arg.endsWith(".java") ? sources : classes).add(arg);
         JavaCompiler compiler = ToolProvider.getSystemJavaCompiler();
         try (StandardJavaFileManager files = compiler.getStandardFileManager(null, null, null)) {
             List<Output> generated = new ArrayList<>();
@@ -132,21 +144,39 @@ class ProcessorHost {
             }
             var task = compiler.getTask(null, only ? files : new TrackingFiles(), null, options, classes,
                     files.getJavaFileObjectsFromStrings(sources));
+            if (platform != null) {
+                var javac = (BasicJavacTask) task;
+                com.sun.tools.javac.util.Options.instance(javac.getContext())
+                        .put(com.sun.tools.javac.main.Option.RELEASE, release);
+                for (var plugin : platform.getPlugins())
+                    plugin.getPlugin().init(javac, plugin.getOptions().entrySet().stream()
+                            .map(e -> e.getKey() + "=" + e.getValue()).toArray(String[]::new));
+                if (!only && !javac.getTaskListeners().isEmpty())
+                    throw new IllegalArgumentException("ravac: platform plug-in requires javac compilation events");
+            }
             boolean run = only || options.contains("-processor") || !classes.isEmpty();
-            if (!run) {
+            if (process && !run) {
                 try {
                     run = files.getServiceLoader(processorPath(files), Processor.class).stream().findFirst().isPresent();
                 } catch (ServiceConfigurationError e) {
                     run = true;
                 }
             }
-            if (run) {
+            if (platform != null && process) {
+                var processors = platform.getAnnotationProcessors();
+                if (!processors.isEmpty()) {
+                    var javac = (BasicJavacTask) task;
+                    javac.getContext().put(PlatformDescription.class, new ProcessorPlatform(platform, processors));
+                    run = true;
+                }
+            }
+            if (process && run) {
                 try {
-                    if (!task.call()) System.exit(1);
+                    if (!task.call()) return 1;
                 } catch (RuntimeException e) {
                     Throwable cause = e.getCause() == null ? e : e.getCause();
                     cause.printStackTrace(System.err);
-                    System.exit(3);
+                    return 3;
                 }
             }
             try (var manifest = Files.newOutputStream(scratch.resolve("sources"))) {
@@ -165,7 +195,20 @@ class ProcessorHost {
             }
         } catch (IllegalArgumentException e) {
             System.err.println(e.getMessage());
-            System.exit(2);
+            return 2;
         }
+        return 0;
+    }
+
+    // The outer host owns the description until native code generation has finished.
+    record ProcessorPlatform(PlatformDescription delegate, List<PluginInfo<Processor>> processors)
+            implements PlatformDescription {
+        public String getSourceVersion() { return delegate.getSourceVersion(); }
+        public String getTargetVersion() { return delegate.getTargetVersion(); }
+        public JavaFileManager getFileManager() { return delegate.getFileManager(); }
+        public List<PluginInfo<Processor>> getAnnotationProcessors() { return processors; }
+        public List<PluginInfo<Plugin>> getPlugins() { return List.of(); }
+        public List<String> getAdditionalOptions() { return List.of(); }
+        public void close() {}
     }
 }

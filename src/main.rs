@@ -77,6 +77,8 @@ fn run() -> Result<ExitCode> {
         Ok(args) => args,
         Err(code) => return Ok(code),
     };
+    let mut release_options = vec![];
+    let mut class_operands = vec![];
     let mut args = arguments.iter();
     let mut processing = processing::Processing::new(&vm);
     let mut encoding_name = "UTF-8";
@@ -111,7 +113,11 @@ fn run() -> Result<ExitCode> {
     let mut explicit_system = false;
     let mut null_check_outer_this = true;
     let mut optimize_outer_this = false;
-    let mut platform = env::var_os("JAVA_HOME").map(PathBuf::from);
+    let provider_system = env::var_os("RAVAC_PLATFORM_SYSTEM");
+    let from_provider = provider_system.is_some();
+    let mut platform = provider_system
+        .or_else(|| env::var_os("JAVA_HOME"))
+        .map(PathBuf::from);
     let mut analyzers = compile::Analyzers::default();
     let mut module_version = None;
     while let Some(arg) = args.next() {
@@ -305,6 +311,10 @@ fn run() -> Result<ExitCode> {
                 Some(v) => v,
                 None => args.next().ok_or(USAGE)?.to_str().ok_or(USAGE)?,
             };
+            if option == "--release" {
+                release_options.push((start..arguments.len() - args.len(), value));
+                continue;
+            }
             if let Err(error) = versions.set(option, value) {
                 diagnosticln!("error: {error}");
                 return Ok(ExitCode::from(2));
@@ -401,12 +411,34 @@ fn run() -> Result<ExitCode> {
                 arg.to_string_lossy()
             ));
         } else {
+            if !arg.as_encoded_bytes().ends_with(b".java") {
+                class_operands.push(start);
+            }
             inputs.push(PathBuf::from(arg));
             continue;
         }
         processing
             .options
             .extend(&arguments[start..arguments.len() - args.len()]);
+    }
+    if let Some((range, value)) = release_options.last() {
+        let name = value.split_once(':').map_or(*value, |(name, _)| name);
+        if versions.set("--release", name).is_err() {
+            if !processing::provider_path_available(&vm) {
+                diagnosticln!("error: release version {value} not supported");
+                return Ok(ExitCode::from(2));
+            }
+            if let Some(code) = versions.release_conflicts(explicit_system) {
+                return Ok(code);
+            }
+            let native = arguments.iter().enumerate().filter_map(|(i, arg)| {
+                (!release_options.iter().any(|(range, _)| range.contains(&i))
+                    && class_operands.binary_search(&i).is_err())
+                .then_some(arg)
+            });
+            return processing.platform(value, native, &inputs, &dest);
+        }
+        processing.options.extend(&arguments[range.clone()]);
     }
     if inputs.is_empty() {
         let message = match (draw_diagnostics, processing.accepts_class_names()) {
@@ -437,6 +469,7 @@ fn run() -> Result<ExitCode> {
     let mut messages = Vec::new();
     let resolved = versions.resolve(
         explicit_system,
+        from_provider,
         &module_options,
         draw_diagnostics,
         &mut lint,
