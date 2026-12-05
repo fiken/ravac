@@ -7488,17 +7488,7 @@ impl<'a, 'p> Context<'a, 'p> {
         if let Some(source) = self.type_test_operand(value, ty, Some(local), site.positions())? {
             let slot = self.scratch_slot();
             self.code.store(slot, &source)?;
-            let mut misses = vec![];
-            self.primitive_test_misses(slot, &source, ty, &mut misses)?;
-            if misses.is_empty() {
-                self.code.op(0x04, 1);
-                misses.push(self.code.jump(0x99, -1));
-            }
-            if local.name != "_" {
-                self.primitive_binding_value(slot, &source, ty)?;
-                self.store_binding(local, ty)?;
-            }
-            return Ok(misses);
+            return self.primitive_binding_jumps(slot, &source, ty, local);
         }
         let class = ty.class_name().ok_or("pattern requires a reference type")?;
         if local.name == "_" {

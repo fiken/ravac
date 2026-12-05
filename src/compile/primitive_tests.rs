@@ -1,11 +1,28 @@
 use super::*;
 
+pub(super) fn unconditionally_exact(classes: &Classes<'_>, from: &Type, to: &Type) -> Result<bool> {
+    if to.reference()
+        && let Some((wrapper, _)) = conversions::wrapper(from)
+    {
+        return assignable(classes, &Type::Object(wrapper.into()), to);
+    }
+    Ok(assignable(classes, from, to)?
+        && !matches!(
+            (from, to),
+            (Type::Int, Type::Float) | (Type::Long, Type::Float | Type::Double)
+        ))
+}
+
 impl Context<'_, '_> {
     pub(super) fn primitive_tests_enabled(&self) -> bool {
         self.classes.preview && self.classes.source_level >= 23
     }
 
     pub(super) fn primitive_pattern_site(&self, site: usize, order: usize) {
+        self.record_primitive_pattern(site, order, false);
+    }
+
+    fn record_primitive_pattern(&self, site: usize, order: usize, conversion: bool) {
         if self.pool.emitting {
             let mut classes = self.classes.primitive_pattern_classes.borrow_mut();
             if !classes.contains(&self.class.name) {
@@ -16,9 +33,37 @@ impl Context<'_, '_> {
                 .borrow_mut()
                 .push(crate::lint::Warning {
                     offset: site,
-                    kind: crate::lint::WarningKind::PrimitivePattern(order),
+                    kind: crate::lint::WarningKind::PrimitivePattern { order, conversion },
                 });
         }
+    }
+
+    pub(super) fn check_primitive_pattern_feature(&mut self, pos: usize, conversion: bool) {
+        if self.primitive_tests_enabled() {
+            self.record_primitive_pattern(pos, pos, conversion);
+        } else {
+            self.attribution_error(pos, BodyError::PrimitivePatternsDisabled);
+        }
+    }
+
+    pub(super) fn primitive_binding_jumps(
+        &mut self,
+        slot: usize,
+        from: &Type,
+        to: &Type,
+        local: &LocalDecl,
+    ) -> Result<Vec<usize>> {
+        let mut misses = Vec::new();
+        self.primitive_test_misses(slot, from, to, &mut misses)?;
+        if misses.is_empty() {
+            self.code.op(0x04, 1);
+            misses.push(self.code.jump(0x99, -1));
+        }
+        if local.name != "_" {
+            self.primitive_binding_value(slot, from, to)?;
+            self.store_binding(local, to)?;
+        }
+        Ok(misses)
     }
 
     pub(super) fn primitive_test_value(&mut self, from: &Type, to: &Type) -> Result<Type> {
@@ -61,12 +106,7 @@ impl Context<'_, '_> {
             }
             misses.push(self.code.jump(0xc6, -1));
         }
-        if assignable(self.classes, primitive, to)?
-            && !matches!(
-                (primitive, to),
-                (Type::Int, Type::Float) | (Type::Long, Type::Float | Type::Double)
-            )
-        {
+        if unconditionally_exact(self.classes, primitive, to)? {
             return Ok(());
         }
         self.code.load(slot, from)?;

@@ -3,6 +3,75 @@ mod common;
 use common::*;
 
 #[test]
+fn primitive_switch_constants_patterns_and_preview_match_jdk25() {
+    if !success(jdk("javac").arg("-version"))
+        .stdout
+        .starts_with(b"javac 25")
+    {
+        return;
+    }
+    let work = Workspace::new("primitive-switch");
+    let source = r#"class Main {
+    static int calls;
+    static long next() { calls++; return 16777217L; }
+    static int floating(double d) {
+        return switch (d) { case Double.NaN -> 0; case -0.0 -> 1; case 0.0 -> 2; default -> 3; };
+    }
+    static int integral() {
+        return switch (next()) { case float f -> -2; case long n -> (int)n; };
+    }
+    static int boxed(Boolean b) {
+        return switch (b) { case null -> -1; case false -> 0; case true -> 1; };
+    }
+    static int widened(Integer n) { return switch (n) { case double d -> (int)d; }; }
+    public static void main(String[] args) {
+        System.out.println(floating(Double.NaN) + ":" + floating(-0.0) + ":" + floating(0.0));
+        System.out.println(integral() + ":" + calls + ":" + widened(42));
+        System.out.println(boxed(null) + ":" + boxed(false) + ":" + boxed(true));
+    }
+}"#;
+    std::fs::write(work.0.join("Main.java"), source).unwrap();
+    let options = ["--enable-preview", "--release", "25"];
+    for (mut compiler, out) in [(jdk("javac"), "javac"), (ravac(), "ravac")] {
+        success(
+            compiler
+                .current_dir(&work.0)
+                .args(options)
+                .args(["-d", out, "Main.java"]),
+        );
+        let class = std::fs::read(work.0.join(out).join("Main.class")).unwrap();
+        assert_eq!(&class[4..8], &[255, 255, 0, 69]);
+        assert_eq!(
+            success(jdk("java").current_dir(&work.0).args([
+                "--enable-preview",
+                "-Xverify:all",
+                "-cp",
+                out,
+                "Main"
+            ]))
+            .stdout,
+            b"0:1:2\n16777217:1:42\n-1:0:1\n"
+        );
+    }
+    let sources = [(
+        "Check.java",
+        "class Check { int f(Integer n) { return switch(n) { case double v -> 1; }; } }",
+    )];
+    compare_diagnostics(
+        "switch-preview-warnings",
+        &sources,
+        &[
+            "--enable-preview",
+            "--release",
+            "25",
+            "-Xlint:preview",
+            "-Werror",
+        ],
+    );
+    compare_diagnostics("switch-preview-disabled", &sources, &["--release", "21"]);
+}
+
+#[test]
 fn jumps_out_of_switch_expressions_report_like_javac() {
     compare_diagnostics(
         "switch-jumps",

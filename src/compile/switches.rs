@@ -117,6 +117,10 @@ fn switch_result(classes: &Classes<'_>, exits: &[YieldExit]) -> Result<Type> {
 enum Key {
     Null,
     Integer(i32),
+    Boolean(bool),
+    Long(i64),
+    Float(u32),
+    Double(u64),
     Text(String),
     Enum(String, String),
 }
@@ -265,9 +269,9 @@ impl Context<'_, '_> {
         expr: &Expr,
         known: Option<Constant>,
         offset: usize,
-    ) -> Result<Option<Key>> {
+    ) -> Result<Option<(Key, Type)>> {
         if matches!(expr, Expr::Null) && selector.reference() {
-            return Ok(Some(Key::Null));
+            return Ok(Some((Key::Null, Type::Null)));
         }
         let enum_selector = if let Type::Object(n) = selector {
             self.classes.get(n)?.flags & ENUM != 0
@@ -299,7 +303,7 @@ impl Context<'_, '_> {
                 return Ok(None);
             }
             if assignable(self.classes, &ty, selector)? {
-                return Ok(Some(Key::Enum(owner.name.clone(), name.clone())));
+                return Ok(Some((Key::Enum(owner.name.clone(), name.clone()), ty)));
             }
             self.case_error(offset, BodyError::TypeMismatch(ty, selector.clone()))?;
             return Ok(None);
@@ -312,9 +316,35 @@ impl Context<'_, '_> {
         let target = primitive.as_ref().unwrap_or(selector);
         let text = matches!(selector, Type::Object(n) if n == "java/lang/String");
         if text && let Some(Constant::Text(s)) = constant {
-            return Ok(Some(Key::Text(s)));
+            return Ok(Some((Key::Text(s), selector.clone())));
         }
-        if let Some(n) = constant.as_ref().and_then(Constant::as_int) {
+        if let Some(value) = &constant
+            && self.classes.compiler_level >= 23
+            && matches!(
+                value,
+                Constant::Bool(_) | Constant::Long(_) | Constant::Float(_) | Constant::Double(_)
+            )
+            && self.convertible(&value.ty(), selector, true)?
+        {
+            self.check_primitive_pattern_feature(offset, false);
+            if target == &value.ty() {
+                let key = match value {
+                    Constant::Bool(n) => Key::Boolean(*n),
+                    Constant::Long(n) => Key::Long(*n),
+                    Constant::Float(n) => {
+                        Key::Float(if n.is_nan() { f32::NAN } else { *n }.to_bits())
+                    }
+                    Constant::Double(n) => {
+                        Key::Double(if n.is_nan() { f64::NAN } else { *n }.to_bits())
+                    }
+                    _ => unreachable!(),
+                };
+                return Ok(Some((key, value.ty())));
+            }
+        }
+        if let Some(value) = &constant
+            && let Some(n) = value.as_int()
+        {
             let fits = match target {
                 Type::Int => primitive.is_none() || matches!(constant, Some(Constant::Int(_))),
                 Type::Short => i16::try_from(n).is_ok(),
@@ -323,7 +353,7 @@ impl Context<'_, '_> {
                 _ => false,
             };
             if fits {
-                return Ok(Some(Key::Integer(n)));
+                return Ok(Some((Key::Integer(n), value.ty())));
             }
         }
         let actual = match constant.as_ref() {
@@ -374,6 +404,30 @@ impl Context<'_, '_> {
         self.code.load(slot, ty)?;
         Ok(match key {
             Key::Null => self.code.jump(0xc6, -1),
+            Key::Boolean(value) => {
+                self.convert(ty, &Type::Boolean)?;
+                self.code.jump(if *value { 0x9a } else { 0x99 }, -1)
+            }
+            Key::Long(value) => {
+                self.convert(ty, &Type::Long)?;
+                self.code.long(*value, self.pool);
+                self.code.op(0x94, -3);
+                self.code.jump(0x99, -1)
+            }
+            Key::Float(bits) => {
+                self.convert(ty, &Type::Float)?;
+                self.code.float(f32::from_bits(*bits), self.pool);
+                let compare = self.pool.method("java/lang/Float", "compare", "(FF)I");
+                self.code.indexed(0xb8, compare, -1);
+                self.code.jump(0x99, -1)
+            }
+            Key::Double(bits) => {
+                self.convert(ty, &Type::Double)?;
+                self.code.double(f64::from_bits(*bits), self.pool);
+                let compare = self.pool.method("java/lang/Double", "compare", "(DD)I");
+                self.code.indexed(0xb8, compare, -3);
+                self.code.jump(0x99, -1)
+            }
             Key::Integer(n) => {
                 self.convert(ty, &Type::Int)?;
                 self.code.integer(*n, self.pool);
@@ -625,10 +679,8 @@ impl Context<'_, '_> {
         let mut reported_default_dominance = false;
         let mut dominated_labels = vec![];
         let mut covered = false;
-        // javac sjekker en primitiv selektor mot den boksede typen.
-        let boxed = match conversions::wrapper(ty) {
-            Some((class, _)) => Type::Object(class.into()),
-            None => ty.clone(),
+        let both_booleans = |keys: &HashSet<Key>| {
+            keys.contains(&Key::Boolean(true)) && keys.contains(&Key::Boolean(false))
         };
         let handles_null = switch.groups.iter().flat_map(|g| &g.labels).any(|l| {
             matches!(
@@ -689,6 +741,8 @@ impl Context<'_, '_> {
                         Some("compiler.err.duplicate.default.label")
                     } else if total_pattern {
                         Some("compiler.err.unconditional.pattern.and.default")
+                    } else if both_booleans(&seen) {
+                        Some("compiler.err.default.and.both.boolean.values")
                     } else {
                         None
                     };
@@ -708,9 +762,15 @@ impl Context<'_, '_> {
                             let target = local.ty.as_ref().ok_or("expected a type pattern")?;
                             // javacs `checkCastablePattern`; den ukontrollerte testen meldes
                             // som for instanceof.
-                            let error = match target.reference() {
-                                true => self.pattern_cast_error(ty, target, false)?,
-                                false => None,
+                            let primitive = self.classes.compiler_level >= 23
+                                && (!target.reference() || !ty.reference());
+                            if primitive && !target.reference() {
+                                self.check_primitive_pattern_feature(*pos, false);
+                            }
+                            let error = if target.reference() || primitive {
+                                self.pattern_cast_error(ty, target, false)?
+                            } else {
+                                None
                             };
                             let misses = if let Some(error) = error {
                                 self.pattern_error(*pos, error)?;
@@ -721,12 +781,21 @@ impl Context<'_, '_> {
                                 }
                                 self.code.op(0x03, 1);
                                 vec![self.code.jump(0x99, -1)]
+                            } else if primitive
+                                && !local.erroneous_type
+                                && self.classes.resolved_type(target)?
+                            {
+                                if ty != target {
+                                    self.check_primitive_pattern_feature(*pos, true);
+                                }
+                                self.check_binding(local)?;
+                                self.primitive_binding_jumps(slot, ty, target, local)?
                             } else {
                                 self.pattern_jump(selector, local, PatternSite::Case(*pos))?
                             };
                             // Som javacs feiltype dekker et feilaktig typemønster alt.
                             let shape = if !local.erroneous_type
-                                && target.reference()
+                                && (target.reference() || primitive)
                                 && self.classes.resolved_type(target)?
                             {
                                 TypedPattern::binding(target)
@@ -778,11 +847,13 @@ impl Context<'_, '_> {
                         && matches!(pattern, Pattern::Bind(..))
                         && unconditional
                         // javacs feiltype er en undertype av alle typer.
-                        && (unresolved || assignable(self.classes, &boxed.erased(), &shape.ty)?);
+                        && (unresolved || primitive_tests::unconditionally_exact(self.classes, &ty.erased(), &shape.ty)?);
                     let conflict = if total && total_pattern {
                         Some("compiler.err.duplicate.unconditional.pattern")
                     } else if total && default.is_some() {
                         Some("compiler.err.unconditional.pattern.and.default")
+                    } else if total && both_booleans(&seen) {
+                        Some("compiler.err.unconditional.pattern.and.both.boolean.values")
                     } else {
                         None
                     };
@@ -847,7 +918,9 @@ impl Context<'_, '_> {
                     known = Some((constant, name));
                 }
                 let uninitialized = known.as_ref().map(|(_, name)| *name);
-                let Some(key) = self.case_key(ty, expr, known.map(|(c, _)| c), *offset)? else {
+                let Some((key, constant_type)) =
+                    self.case_key(ty, expr, known.map(|(c, _)| c), *offset)?
+                else {
                     continue;
                 };
                 if let Some(name) = uninitialized {
@@ -871,12 +944,12 @@ impl Context<'_, '_> {
                     reported_default_dominance = true;
                 }
                 if !dominated && key != Key::Null && !prior_patterns.is_empty() {
-                    let constant_type = match &key {
-                        Key::Enum(owner, _) => &Type::Object(owner.clone()),
-                        _ => ty,
-                    };
                     for prior in &prior_patterns {
-                        if assignable(self.classes, constant_type, &prior.ty)? {
+                        if primitive_tests::unconditionally_exact(
+                            self.classes,
+                            &constant_type,
+                            &prior.ty,
+                        )? {
                             dominated = true;
                             break;
                         }
@@ -944,7 +1017,8 @@ impl Context<'_, '_> {
         let exhaustive = default.is_some()
             || total_pattern
             || covered
-            || TypedPattern::exhaustive(self.classes, &boxed, &prior_patterns)?
+            || both_booleans(&seen)
+            || TypedPattern::exhaustive(self.classes, ty, &prior_patterns)?
             || matches!(ty, Type::Object(owner) if { let class = self.classes.get(owner)?; class.flags & ENUM != 0 && class.fields.iter().all(|f| f.flags & ENUM == 0) });
         let unmatched = if let Some(index) = default {
             groups[index].jumps.push(self.code.jump(0xa7, 0));
@@ -1314,6 +1388,11 @@ impl Context<'_, '_> {
         let unresolved = !self.classes.resolved_type(&ty)?;
         if unresolved {
             ty = Type::Object("java/lang/Object".into());
+        }
+        if self.classes.compiler_level >= 23
+            && matches!(ty, Type::Long | Type::Float | Type::Double | Type::Boolean)
+        {
+            self.check_primitive_pattern_feature(switch.selector_offset, false);
         }
         if ty == Type::Void
             || self.classes.source_level < 21
