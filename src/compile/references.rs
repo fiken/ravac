@@ -2276,7 +2276,7 @@ impl<'a> Context<'a, '_> {
         {
             return Err("incompatible array constructor reference".into());
         }
-        self.record_unchecked(array, &result, Some(offset), argument)?;
+        self.record_unchecked(array, &result, Some(offset), None, argument)?;
         check_type(array, self.classes)?;
         let method = Method {
             deprecated: false,
@@ -2866,6 +2866,7 @@ impl<'a> Context<'a, '_> {
                 method.owner,
                 &method,
                 Some(offset),
+                None,
             );
         }
         let unbound = qualified && method.flags & STATIC == 0 && name != "<init>";
@@ -2934,6 +2935,7 @@ impl<'a> Context<'a, '_> {
             &method.result,
             &result,
             Some(offset),
+            None,
             usage != FunctionalUse::Assignment,
         )?;
         let allowed = self

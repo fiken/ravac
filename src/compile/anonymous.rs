@@ -361,6 +361,7 @@ impl<'a> Context<'a, '_> {
                     parent,
                     method,
                     class.hierarchy_sites.as_ref().map(|s| s.declaration),
+                    None,
                 );
             }
             if anon.diamond

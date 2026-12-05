@@ -139,15 +139,16 @@ impl SelectedCall<'_, '_> {
         &self,
         classes: &Classes<'_>,
         offset: usize,
+        end: usize,
         positions: &[usize],
     ) {
         self.method.report_raw_call(classes, offset);
-        self.report_unchecked(classes, offset, positions);
+        self.report_unchecked(classes, offset, end, positions);
         let method = self.method;
         if self.expand
             && let Some(Type::Array(element)) = method.params.last()
         {
-            method.warn_varargs_array(classes, offset, offset, element);
+            method.warn_varargs_array(classes, offset, end, element);
         }
     }
 
@@ -188,12 +189,13 @@ impl SelectedCall<'_, '_> {
         &self,
         classes: &Classes<'_>,
         offset: usize,
+        end: usize,
         positions: &[usize],
     ) {
         let method = self.method;
         if self.unchecked.is_some() && !(method.name == "<init>" && method.owner.flags & ENUM != 0)
         {
-            method.warn_unchecked_arguments(classes, &self.actual, offset, positions, |i| {
+            method.warn_unchecked_arguments(classes, &self.actual, offset, end, positions, |i| {
                 let params = &method.params;
                 if self.expand && i + 1 >= params.len() {
                     if let Some(Type::Array(element)) = params.last() {
@@ -417,6 +419,7 @@ impl<'a> Candidate<'a> {
         classes: &Classes<'_>,
         actual: &[Type],
         offset: usize,
+        end: usize,
         positions: &[usize],
         parameter: impl Fn(usize) -> Option<(&'p Type, bool)>,
     ) {
@@ -440,6 +443,7 @@ impl<'a> Candidate<'a> {
         warnings.push(Warning {
             offset,
             kind: WarningKind::UncheckedCall {
+                end,
                 name: method.name.clone(),
                 formals: declared.clone(),
                 actuals: actual.iter().map(shown_argument).collect(),
@@ -467,7 +471,7 @@ impl<'a> Candidate<'a> {
             if conversions::unchecked_warning(classes, actual, param).unwrap_or(false) {
                 warnings.push(Warning {
                     offset: position,
-                    kind: WarningKind::Assignment(shown_argument(actual), formal.clone(), position),
+                    kind: WarningKind::Assignment(shown_argument(actual), formal.clone(), end),
                 });
             }
         }

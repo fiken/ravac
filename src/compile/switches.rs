@@ -1017,7 +1017,7 @@ impl Context<'_, '_> {
                 self.own_result = matches!(expr, Expr::Call(..));
                 let checked = self.checked_argument(expr, &expected, value.offset);
                 self.own_result = false;
-                self.record_unchecked(&checked?, &expected, value.offset, true)?;
+                self.record_unchecked(&checked?, &expected, value.offset, None, true)?;
                 expected
             }
             YieldContext::ReturnEvidence => self.probe_return(expr)?,

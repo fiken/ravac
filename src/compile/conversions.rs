@@ -208,22 +208,35 @@ impl Context<'_, '_> {
         from: &Type,
         to: &Type,
         offset: Option<usize>,
+        expr: Option<&Expr>,
         argument: bool,
     ) -> Result<()> {
         if argument {
             self.unchecked_argument |= unchecked_warning(self.classes, from, to)?;
         } else if let Some(offset) = offset {
-            self.warn_assignment(from, to, offset, offset)?;
+            self.warn_assignment(from, to, offset, expr)?;
         }
         Ok(())
     }
 
-    fn warn_assignment(&self, from: &Type, to: &Type, offset: usize, order: usize) -> Result<()> {
+    fn warn_assignment(
+        &self,
+        from: &Type,
+        to: &Type,
+        offset: usize,
+        expr: Option<&Expr>,
+    ) -> Result<()> {
         if self.pool.emitting
             && !to.reifiable()
             && unchecked_warning(self.classes, from, to)?
             && !assignable(self.classes, from, to)?
         {
+            let order = match expr {
+                Some(Expr::Call(_, _, _, _, Some(site))) => site.end,
+                Some(Expr::New(_, args, ..) | Expr::Anonymous(_, args)) => args.end,
+                Some(Expr::MemberNew(_, new)) => new.args.end,
+                _ => offset,
+            };
             self.classes
                 .warnings
                 .borrow_mut()
@@ -254,12 +267,7 @@ impl Context<'_, '_> {
             }
         }
         if let Some(offset) = offset {
-            let order = match expr {
-                Expr::New(_, args, ..) => args.end,
-                Expr::MemberNew(_, new) => new.args.end,
-                _ => offset,
-            };
-            self.warn_assignment(from, to, offset, order)?;
+            self.warn_assignment(from, to, offset, Some(expr))?;
         }
         self.convert_at(from, to, offset)
     }
