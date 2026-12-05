@@ -85,6 +85,7 @@ struct Var {
     name: String,
     eq: Vec<Type>,
     upper: Vec<Type>,
+    declared_upper_count: usize,
     lower: Vec<Type>,
     throws: bool,
     /// The capture variable this variable stands for (JLS 18.5.2.1).
@@ -150,7 +151,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             let mut any = false;
             for bound in bounds {
                 let bound = ty(&mut &**bound, &vars)?;
-                if is_object(&bound) {
+                if is_object(&bound) && bounds.len() == 1 {
                     continue;
                 }
                 any = true;
@@ -159,6 +160,8 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             if !any {
                 self.subtype(&var, &object()).ok()?;
             }
+            let var = &mut self.vars[first + i];
+            var.declared_upper_count = bounds.len().min(var.upper.len());
         }
         Some(vars)
     }
@@ -653,9 +656,14 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         });
         let list = |kind: Bound| {
             let bounds = bounds(kind);
-            // javac prepends new bounds.
+            let initial = if kind == Bound::Upper {
+                var.declared_upper_count
+            } else {
+                0
+            };
+            let (declared, inferred) = bounds.split_at(initial);
             let mut shown = Vec::new();
-            for bound in bounds.iter().rev() {
+            for bound in inferred.iter().rev().chain(declared) {
                 let bound = ivar(bound)
                     .and_then(|i| self.vars[i].eq.iter().find(|t| proper(t)))
                     .unwrap_or(bound);
