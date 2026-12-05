@@ -1127,3 +1127,57 @@ fn exported_package_shadows_a_type_in_a_concealed_package() {
         &["-p", "mods", "src/module-info.java", "src/test/T.java"],
     );
 }
+
+#[test]
+fn malformed_output_descriptor_reports_the_first_classfile_error() {
+    let w = Workspace::new("bad-output-module");
+    write(&w.0, "src/module-info.java", "module sample {}");
+    write(&w.0, "p/X.java", "package p; class X {}");
+    success(jdk("javac").current_dir(&w.0).args([
+        "--release",
+        "9",
+        "-g:none",
+        "-d",
+        "out",
+        "src/module-info.java",
+    ]));
+    let path = w.0.join("out/module-info.class");
+    let descriptor = fs::read(&path).unwrap();
+    let header = descriptor
+        .windows(14)
+        .position(|s| s[..2] == [0x80, 0] && s[4..] == [0, 0, 0, 0, 0, 0, 0, 0, 0, 1])
+        .unwrap();
+    let module_name = header + 20;
+    for (field, value, key) in [
+        (header + 4, 1u16, "module.name.mismatch"),
+        (module_name, 0, "bad.const.pool.index"),
+        (header + 14, 0, "bad.const.pool.index"),
+        (6, 52, "anachronistic.module.info"),
+    ] {
+        let mut bytes = descriptor.clone();
+        bytes[header + 4..header + 6].copy_from_slice(&1u16.to_be_bytes());
+        bytes[field..field + 2].copy_from_slice(&value.to_be_bytes());
+        fs::write(&path, bytes).unwrap();
+        for options in [&["-XDrawDiagnostics"][..], &[]] {
+            let run = |mut cmd: Command| {
+                cmd.current_dir(&w.0)
+                    .args(options)
+                    .args(["-d", "out", "p/X.java"])
+                    .output()
+                    .unwrap()
+            };
+            let expected = run(jdk("javac"));
+            let actual = run(ravac());
+            assert_eq!(actual.status.code(), Some(1));
+            assert_eq!(actual.status.code(), expected.status.code());
+            assert_eq!(
+                String::from_utf8_lossy(&actual.stderr),
+                String::from_utf8_lossy(&expected.stderr)
+            );
+            if !options.is_empty() {
+                assert!(String::from_utf8_lossy(&actual.stderr).contains(key));
+            }
+            assert!(!w.0.join("out/p/X.class").exists());
+        }
+    }
+}
