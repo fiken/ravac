@@ -1098,11 +1098,75 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         out
     }
 
+    // Resolve proper equality and lower bounds together before instantiating dependent captures.
+    fn proper_lowers(&self) -> Vec<Option<Type>> {
+        let mut values = vec![None; self.vars.len()];
+        for (i, v) in self.vars.iter().enumerate() {
+            if v.capture.is_none() && v.eq.iter().chain(&v.lower).any(proper) {
+                values[i] = self.candidate(i, &values);
+            }
+        }
+        values
+    }
+
+    fn cyclic_capture_mismatch(
+        &self,
+        ctx: &Context<'_, '_>,
+        params: &[Type],
+        exprs: &[Expr],
+        hidden: usize,
+    ) -> Option<(usize, Type, Type)> {
+        let values = self.proper_lowers();
+        for (i, v) in self.vars.iter().enumerate() {
+            let Some(c) = &v.capture else { continue };
+            let upper = substitute(&c.upper, &values);
+            let wildcard = substitute(&c.wildcard, &values);
+            if !proper(&wildcard) || !proper(&upper) {
+                continue;
+            }
+            let mut capture = c.clone();
+            capture.upper = upper;
+            capture.wildcard = wildcard;
+            let capture = Type::Capture(capture);
+            let mismatch = self
+                .vars
+                .iter()
+                .zip(&values)
+                .enumerate()
+                .any(|(j, (v, t))| {
+                    t.as_ref().is_some_and(|t| {
+                        v.lower.iter().any(|l| ivar(l) == Some(i))
+                            && self.depends_on(i, j)
+                            && !self.assignable(&capture, t)
+                    })
+                });
+            if mismatch {
+                for (index, (expr, p)) in exprs.iter().zip(params).enumerate() {
+                    if input_variables(std::slice::from_ref(p))
+                        .into_iter()
+                        .any(|v| self.depends_on(v, i) && self.depends_on(i, v))
+                        && !matches!(expr, Expr::Conditional(..) | Expr::Switch(_))
+                        && let Some(a) = ctx.evidence(expr)
+                        && proper(&a)
+                        && a != Type::Null
+                    {
+                        return Some((index + hidden, a, p.clone()));
+                    }
+                }
+            }
+        }
+        None
+    }
+
     fn cyclic(&self, variable: usize) -> bool {
+        self.depends_on(variable, variable)
+    }
+
+    fn depends_on(&self, variable: usize, target: usize) -> bool {
         let mut pending = self.depends(variable);
         let mut seen = vec![false; self.vars.len()];
         while let Some(next) = pending.pop() {
-            if next == variable {
+            if next == target {
                 return true;
             }
             if !seen[next] {
@@ -1150,7 +1214,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                 return None;
             }
             let captured = Type::Capture(Box::new(CapturedType {
-                speculative: c.speculative,
+                pass: c.pass,
                 upper: upper.clone(),
                 wildcard,
                 owner: c.owner.clone(),
@@ -3110,6 +3174,11 @@ impl<'e> Solver<'_, '_, 'e> {
         call: &'e Expr,
         projected: &mut Vec<usize>,
     ) -> Option<(Type, Type)> {
+        if matches!(call, Expr::Call(_, _, _, Some(_), _)) {
+            return self
+                .lift_wildcard_result(ctx, call)
+                .map(|(declared, lifted, _)| (declared, lifted));
+        }
         let first = self.captured_calls.as_ref()?.len();
         let nested = matches!(call, Expr::Call(_, _, args, None, _) if args.iter().any(has_implicit_call_result));
         let declared =
@@ -3195,6 +3264,26 @@ impl<'e> Solver<'_, '_, 'e> {
             self.incorporate_declared(first..end)?;
         }
         (result != Type::Void).then_some(result)
+    }
+
+    fn lift_wildcard_result(
+        &mut self,
+        ctx: &Context<'_, '_>,
+        expr: &'e Expr,
+    ) -> Option<(Type, Type, std::ops::Range<usize>)> {
+        let Expr::Call(_, _, _, explicit, _) = expr else {
+            return None;
+        };
+        let mut attempt = self.clone();
+        let declared = if explicit.is_some() {
+            ctx.evidence(expr).filter(wildcarded)?
+        } else {
+            attempt.lift_call_result(ctx, expr, |ty| wildcarded(ty) && !proper(ty))?
+        };
+        let first = attempt.vars.len();
+        let captured = attempt.capture(ctx, declared.clone(), expr)?;
+        *self = attempt;
+        Some((declared, captured, first..self.vars.len()))
     }
 
     /// Captures a wildcard-parameterized return type, with fresh inference variables
@@ -3298,6 +3387,18 @@ impl BranchScopes {
         Some(scopes)
     }
 
+    fn extend(&mut self, other: Self) {
+        if let Self::Arms(scopes) = other {
+            if let Self::Arms(all) = self {
+                std::rc::Rc::make_mut(all)
+                    .get_mut()
+                    .extend(scopes.borrow().iter().map(|(&site, s)| (site, s.clone())));
+            } else {
+                *self = Self::Arms(scopes);
+            }
+        }
+    }
+
     fn inherit(&self, expr: &Expr, deferred: &[Deferred<'_>]) {
         let Self::Arms(scopes) = self else { return };
         if deferred.is_empty() {
@@ -3359,6 +3460,133 @@ fn scoped_branch(expr: &Expr) -> bool {
         }),
         _ => false,
     }
+}
+
+#[derive(Clone)]
+pub(super) struct CaptureMismatch {
+    pub index: usize,
+    pub variables: Vec<Type>,
+    pub actual: Type,
+    pub formal: Type,
+}
+
+pub(super) fn cyclic_argument_mismatch(
+    ctx: &Context<'_, '_>,
+    method: &calls::Candidate<'_>,
+    receiver: Option<&Type>,
+    args: &[Expr],
+) -> Option<CaptureMismatch> {
+    let varargs = method.flags & VARARGS != 0;
+    let fixed = !varargs || fixed_array_argument(ctx, method, args.last()?, args.len());
+    // An applicable fixed-arity invocation takes precedence over expanding the last argument.
+    if fixed {
+        let failure = capture_mismatch_at_arity(ctx, method, receiver, args, false)?;
+        if !varargs {
+            return Some(failure);
+        }
+    }
+    capture_mismatch_at_arity(ctx, method, receiver, args, true)
+}
+
+fn fixed_array_argument(
+    ctx: &Context<'_, '_>,
+    method: &calls::Candidate<'_>,
+    last: &Expr,
+    arity: usize,
+) -> bool {
+    method.params.len() == arity
+        && !functional_result(last)
+        && method.params.last().is_some_and(|formal| {
+            ctx.evidence(last).is_none_or(|actual| {
+                ctx.convertible(&actual, &formal.erased(), true)
+                    .unwrap_or(true)
+            })
+        })
+}
+
+fn capture_mismatch_at_arity(
+    ctx: &Context<'_, '_>,
+    method: &calls::Candidate<'_>,
+    receiver: Option<&Type>,
+    args: &[Expr],
+    expand: bool,
+) -> Option<CaptureMismatch> {
+    let mut solver = Solver::new(ctx.classes);
+    solver.infer_captures = true;
+    let MethodType { mut params, .. } = solver.method_type(method.owner, receiver, method)?;
+    let outer = 0..solver.vars.len();
+    let mut variables = outer.clone().collect::<Vec<_>>();
+    let hidden = generics::hidden_parameters(method.owner, method);
+    let args = args.get(hidden..)?;
+    if expand {
+        calls::expand_varargs(&mut params, args.len())?;
+    }
+    if args.len() != params.len() {
+        return None;
+    }
+    let mut captured = false;
+    let mut branches = BranchScopes::default();
+    for (expr, param) in args.iter().zip(&params) {
+        let start = solver.vars.len();
+        if !matches!(expr, Expr::Conditional(..) | Expr::Switch(_))
+            || proper(param)
+            || ctx.deferred_result(expr)
+        {
+            solver.operand(ctx, expr, param)?;
+            variables.extend(start..solver.vars.len());
+            continue;
+        }
+        let scopes = BranchScopes::collect(ctx, expr)?;
+        let complete = specificity::all_results(expr, &mut |arm| {
+            let start = solver.vars.len();
+            let first = solver.deferred.len();
+            let result = scopes.with_scope(ctx, arm, |ctx| {
+                if let Some((_, lifted, caps)) = solver.lift_wildcard_result(ctx, arm) {
+                    solver.return_compatible(&lifted, param).ok()?;
+                    if matches!(arm, Expr::Call(_, _, _, None, _)) {
+                        variables.extend(caps.clone());
+                    }
+                    variables.extend(start..caps.start);
+                    captured = true;
+                    return Some(());
+                }
+                solver.operand(ctx, arm, param)?;
+                variables.extend(start..solver.vars.len());
+                Some(())
+            });
+            scopes.inherit(arm, &solver.deferred[first..]);
+            result.is_some()
+        });
+        if !complete {
+            return None;
+        }
+        branches.extend(scopes);
+    }
+    if !captured {
+        return None;
+    }
+    solver.incorporate_declared(outer)?;
+    let start = solver.vars.len();
+    solver.reduce_deferred_in(ctx, &branches);
+    variables.extend(start..solver.vars.len());
+    let (index, actual, formal) = solver.cyclic_capture_mismatch(ctx, &params, args, hidden)?;
+    let pass =
+        crate::syntax::CapturePass::Applicability(std::ptr::from_ref::<Method>(method) as usize);
+    for v in &mut solver.vars {
+        if let Some(c) = &mut v.capture {
+            c.pass = pass;
+        }
+    }
+    let variables = variables
+        .into_iter()
+        .map(|i| solver.named(&Type::Variable(format!("{INFERENCE}{i}"), object().into())))
+        .collect::<Vec<_>>();
+    Some(CaptureMismatch {
+        index,
+        variables,
+        actual: solver.named(&actual),
+        formal: solver.named(&formal),
+    })
 }
 
 /// Infer all result expressions against the same invocation parameter, retaining each capture for attribution.
@@ -3458,8 +3686,21 @@ pub(super) fn captured_call_argument<'e>(
         solver.incorporate_declared(outer.clone())?;
         let deferred = solver.deferred.clone();
         solver.reduce_deferred_in(ctx, &scopes);
-        if branch && (0..first).any(|i| solver.vars[i].capture.is_some() && solver.cyclic(i)) {
-            return None;
+        if branch {
+            let cyclic = (0..first)
+                .filter(|&i| solver.vars[i].capture.is_some() && solver.cyclic(i))
+                .collect::<Vec<_>>();
+            if !cyclic.is_empty() {
+                for (i, value) in solver.proper_lowers().into_iter().enumerate() {
+                    if let Some(value) = value
+                        && cyclic
+                            .iter()
+                            .any(|&c| solver.depends_on(c, i) && solver.depends_on(i, c))
+                    {
+                        solver.add_eq(i, value).ok()?;
+                    }
+                }
+            }
         }
         let values = if let Some(target) = target
             .or(method.inference_target.as_ref())

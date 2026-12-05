@@ -204,6 +204,34 @@ class Main {
 }
 
 #[test]
+fn simultaneous_lower_bounds_reject_a_cyclic_branch_capture() {
+    let source = r#"import java.util.function.Function;
+interface C {
+    interface Pair<A,B> {}
+    <I> Function<I,? super I> lower();
+    <I> Function<I,I> id();
+    <A,B> Pair<A,B> with(A seed, Function<? super A,? extends B> f);
+    <X,Y,U,V> Pair<X,U> pair(X x, U u, Function<? super X,? extends Y> f, Function<? super U,? extends V> g);
+    default void independent(Double d, boolean b) {
+        pair(1, d, b ? lower() : id(), b ? this.<Number>lower() : id());
+    }
+    default Pair<String,Object> conditional(String s, boolean b) {
+        return with(s, b ? lower() : id());
+    }
+    default void statement(String s, int n) {
+        with(s, switch (n) { case 0 -> id(); default -> lower(); });
+    }
+    default Pair<String,Object> fixed(String s, boolean b) {
+        return this.<String,Object>with(s, b ? lower() : id());
+    }
+}"#;
+    for flags in [vec![], vec!["-Xdiags:verbose"]] {
+        let errors = compare_diagnostics("cyclic-branch-capture", &[("C.java", source)], &flags);
+        assert!(errors.contains("3 errors"), "{errors}");
+    }
+}
+
+#[test]
 fn branch_capture_diagnostics_number_distinct_wildcards() {
     let source = r#"import java.util.function.Function;
 interface T {

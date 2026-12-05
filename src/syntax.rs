@@ -174,9 +174,16 @@ impl std::ops::DerefMut for VariableBound {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum CapturePass {
+    Checked,
+    Speculative,
+    Applicability(usize),
+}
+
 #[derive(Clone, Debug, Eq)]
 pub struct CapturedType {
-    pub speculative: bool,
+    pub pass: CapturePass,
     pub owner: String,
     pub site: usize,
     pub index: usize,
@@ -190,7 +197,7 @@ impl std::hash::Hash for Type {
         match self {
             Self::Array(t) | Self::Extends(t) | Self::Super(t) => t.hash(state),
             Self::Object(name) | Self::Variable(name, _) => name.hash(state),
-            Self::Capture(c) => (&c.owner, c.site, c.index, c.speculative).hash(state),
+            Self::Capture(c) => (&c.owner, c.site, c.index, c.pass).hash(state),
             Self::Intersection(ts) => ts.hash(state),
             Self::Parameterized(name, args) => (name, args).hash(state),
             Self::Member(outer, inner) => (outer, inner).hash(state),
@@ -201,7 +208,7 @@ impl std::hash::Hash for Type {
 
 impl PartialEq for CapturedType {
     fn eq(&self, other: &Self) -> bool {
-        self.speculative == other.speculative
+        self.pass == other.pass
             && self.site == other.site
             && self.index == other.index
             && self.owner == other.owner
