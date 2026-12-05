@@ -1830,6 +1830,10 @@ impl<'a> Context<'a, '_> {
     ) -> Result<Option<(Vec<Type>, Vec<ArgumentCode>, ArgumentErrors)>> {
         let receiver_type = receiver.ty();
         let mut errors = ArgumentErrors::default();
+        let first = self.diagnostic_count();
+        let mut pending_inference = None;
+        let mut pending_callback = false;
+        let mut argument_diagnostics = vec![];
         let mut actual = vec![];
         let mut code = vec![];
         let capture = methods.iter().any(|m| {
@@ -2298,23 +2302,42 @@ impl<'a> Context<'a, '_> {
                     let before = self.diagnostic_count();
                     let typed = self.conditional_arm(arg, ConditionalContext::Argument(target));
                     self.own_result = false;
-                    if self.diagnostics.is_some()
-                        && (typed.is_err() || self.diagnostic_count() > before)
-                        && *nested_callback
-                        && let Some(method) = selected
-                        && self.report_nested_lambda_error(
-                            owner, receiver, method, args, index, target, before,
-                        )?
+                    if let Some(method) = selected
+                        && let Expr::Call(_, _, _, None, Some(site)) = arg
+                        && let Some(diagnostics) = self.diagnostics.as_deref_mut()
+                        && matches!(diagnostics.get(before..), Some([error]) if error.offset == site.arguments && matches!(error.kind, BodyError::InferredArgument(..)))
                     {
-                        return Ok(None);
+                        let error = diagnostics.pop().unwrap();
+                        let callback = method.generic()
+                            && !method.fixed_parameters
+                            && matches!(&error.kind, BodyError::InferredArgument(mismatch) if mismatch.deferred);
+                        if pending_inference.is_none() || callback && !pending_callback {
+                            pending_inference =
+                                Some((index, method.clone(), target.clone(), error));
+                            pending_callback = callback;
+                        }
+                        target.clone()
+                    } else {
+                        if self.diagnostics.is_some()
+                            && (typed.is_err() || self.diagnostic_count() > before)
+                            && let Some(method) = selected
+                            && self.report_nested_argument_error(
+                                owner, receiver, method, args, index, target, before,
+                            )?
+                        {
+                            return Ok(None);
+                        }
+                        typed?
                     }
-                    typed?
                 } else {
                     self.invocation_expr(arg, CallContext::Infer)?
                 }
             } else {
                 self.expr(arg)?
             };
+            if self.diagnostic_count() > first_error {
+                argument_diagnostics.push(index);
+            }
             errors.record(self, index, arg, &ty, first_error);
             actual.push(
                 if (capture
@@ -2333,6 +2356,24 @@ impl<'a> Context<'a, '_> {
                 code: std::mem::take(&mut self.code),
                 erased_read: self.take_erased_read(arg),
             });
+        }
+        if let Some((index, method, target, error)) = pending_inference {
+            if argument_diagnostics.iter().all(|&sibling| {
+                method.functional_parameter(sibling).is_some_and(|formal| {
+                    matches!(
+                        infer::nested_callback_applicability(self, &args[sibling], formal),
+                        Ok(Some(_))
+                    )
+                })
+            }) {
+                let diagnostics = self.diagnostics.as_deref_mut().unwrap();
+                diagnostics.truncate(first);
+                diagnostics.push(error);
+                self.report_nested_argument_error(
+                    owner, receiver, &method, args, index, &target, first,
+                )?;
+            }
+            return Ok(None);
         }
         Ok(Some((actual, code, errors)))
     }
@@ -2624,6 +2665,15 @@ impl<'a> Context<'a, '_> {
             if let Some(&Some(paren)) = self.call_parens.last() {
                 match &selected.target_error {
                     Some(reason) => {
+                        if self.report_inferred_argument_error(
+                            selected,
+                            receiver_type,
+                            args,
+                            context,
+                            first,
+                        )? {
+                            return Ok(None);
+                        }
                         let joint = match context {
                             CallContext::Target(target)
                                 if !self.probing_types && self.diagnostics.is_some() =>
@@ -2684,6 +2734,11 @@ impl<'a> Context<'a, '_> {
             if let Some(diagnostics) = self.diagnostics.as_deref_mut() {
                 errors.finish(diagnostics, ArgumentOrder::Source);
             }
+            return Ok(None);
+        }
+        if let [method] = &*methods
+            && self.report_inferred_argument_error(method, receiver_type, args, context, first)?
+        {
             return Ok(None);
         }
         if errors.erroneous
