@@ -638,7 +638,31 @@ impl Context<'_, '_> {
             Some(Expr::MethodReference(base, name, _, _)) => self.inexact_reference(base, name),
             _ => false,
         });
-        for (i, (arg, to)) in parameters {
+        for (i, (arg, mut to)) in parameters {
+            // Arity is checked before the invocation target constrains the method variables.
+            if let Some(Expr::MethodReference(base, name, _, _)) = arg.expr
+                && !method.fixed_parameters
+                && method.inferred_parameter(i)
+                && self.reference_shape(base, name, &to) == references::ReferenceShape::WrongArity
+            {
+                let owner = method.owner.declaration_type();
+                if let Some((mut declared, _)) = generics::member_signature(
+                    self.classes,
+                    method.owner,
+                    receiver.unwrap_or(&owner),
+                    method,
+                )? {
+                    if method.flags & VARARGS != 0 {
+                        expand_varargs(&mut declared, args.len())
+                            .ok_or("invalid varargs descriptor")?;
+                    }
+                    if let Some(param) = declared.into_iter().nth(i)
+                        && self.functional_signature(&param).is_ok()
+                    {
+                        to = param;
+                    }
+                }
+            }
             if let Some((site, why)) = self.argument_mismatch(i, arg, &to)? {
                 let (why, deferred) = match arg.expr {
                     Some(Expr::MethodReference(base, name, _, _))

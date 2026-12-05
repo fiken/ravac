@@ -674,6 +674,10 @@ impl<'a> Candidate<'a> {
         )
     }
 
+    pub(super) fn accepts_arity(&self, arity: usize) -> bool {
+        self.params.len() == arity || self.flags & VARARGS != 0 && self.params.len() <= arity + 1
+    }
+
     fn functional_parameter(&self, index: usize) -> Option<&Type> {
         if let Some((Type::Array(element), fixed)) = self.params.split_last()
             && self.flags & VARARGS != 0

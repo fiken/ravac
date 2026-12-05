@@ -562,3 +562,22 @@ fn blank_final_writes_inside_constructor_lambdas() {
         &[],
     );
 }
+
+#[test]
+fn inapplicable_reference_arity_keeps_the_declared_sam_inputs() {
+    let source = r#"class C {
+    interface One<X> { void call(X x); }
+    interface Two<X> { void call(X x, String s); }
+    static <T> T pick(One<T> f) { return null; }
+    static <T> T pick(Two<T> f) { return null; }
+    static <T> T target(T f) { return null; }
+    void two(C other, String name) {}
+    static <N extends Number> void generic(N first, String second, boolean third) {}
+    void test() {
+        C rejected = pick(C::two);
+        C explicit = C.<C>pick(C::two);
+        Runnable inferred = target(C::<Integer>generic);
+    }
+}"#;
+    compare_diagnostics("reference-arity-before-target", &[("C.java", source)], &[]);
+}

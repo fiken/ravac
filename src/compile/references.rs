@@ -103,6 +103,13 @@ pub(super) enum ReferenceSearch<'a> {
     Failed(Vec<calls::Candidate<'a>>),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ReferenceShape {
+    Compatible,
+    WrongArity,
+    Incompatible,
+}
+
 struct ReferenceCandidates<'a> {
     methods: Vec<calls::Candidate<'a>>,
     receiver: Type,
@@ -2073,36 +2080,47 @@ impl<'a> Context<'a, '_> {
     /// Om referansen kan passe funksjonstypen etter antall parametre og statiskhet
     /// (JLS 15.12.2.1).
     pub(super) fn potentially_compatible(&self, base: &Expr, name: &str, target: &Type) -> bool {
+        self.reference_shape(base, name, target) == ReferenceShape::Compatible
+    }
+
+    pub(super) fn reference_shape(&self, base: &Expr, name: &str, target: &Type) -> ReferenceShape {
         let Ok((_, params, _)) = self.functional_signature(target) else {
-            return false;
+            return ReferenceShape::Incompatible;
         };
         let arity = params.len();
         let Some(ReferenceCandidates {
             methods,
-            receiver: owner_type,
+            receiver,
             qualified,
             ..
         }) = self.reference_candidates(base, name)
         else {
-            return true;
+            return ReferenceShape::Compatible;
         };
-        if matches!(owner_type, Type::Array(_)) && name == "<init>" {
-            return arity == 1;
+        if matches!(receiver, Type::Array(_)) && name == "<init>" {
+            return if arity == 1 {
+                ReferenceShape::Compatible
+            } else {
+                ReferenceShape::WrongArity
+            };
         }
-        let fits = |m: &calls::Candidate, n: usize| {
-            m.params.len() == n || (m.flags & VARARGS != 0 && m.params.len() <= n + 1)
-        };
-        let is_static = |m: &calls::Candidate| m.flags & STATIC != 0;
-        if name == "<init>" {
-            methods.iter().any(|m| fits(m, arity))
-        } else if qualified {
-            methods.iter().any(|m| is_static(m) && fits(m, arity))
-                || arity
+        let mut shape = ReferenceShape::WrongArity;
+        for method in methods {
+            let bound = method.accepts_arity(arity);
+            let unbound = qualified
+                && name != "<init>"
+                && arity
                     .checked_sub(1)
-                    .is_some_and(|n| methods.iter().any(|m| !is_static(m) && fits(m, n)))
-        } else {
-            methods.iter().any(|m| !is_static(m) && fits(m, arity))
+                    .is_some_and(|n| method.accepts_arity(n));
+            let is_static = method.flags & STATIC != 0;
+            if bound && (name == "<init>" || qualified == is_static) || unbound && !is_static {
+                return ReferenceShape::Compatible;
+            }
+            if bound || unbound {
+                shape = ReferenceShape::Incompatible;
+            }
         }
+        shape
     }
 
     /// javacs strukturelle sjekk av en ueksakt referanse mot funksjonstypen (JLS 15.12.2.1):
@@ -2126,9 +2144,7 @@ impl<'a> Context<'a, '_> {
         let with_arity = |n: usize| {
             methods
                 .iter()
-                .filter(|m| {
-                    m.params.len() == n || (m.flags & VARARGS != 0 && m.params.len() <= n + 1)
-                })
+                .filter(|m| m.accepts_arity(n))
                 .collect::<Vec<_>>()
         };
         let is_static = |m: &&calls::Candidate| m.flags & STATIC != 0;
