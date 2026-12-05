@@ -2261,8 +2261,15 @@ pub struct AnnotatedVariable {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ExpressionMode {
     Assignment,
+    ArrayDimension,
     Conditional,
     SwitchLabel,
+}
+
+impl ExpressionMode {
+    fn allows_assignment(self) -> bool {
+        matches!(self, Self::Assignment | Self::ArrayDimension)
+    }
 }
 
 struct Parser<'a> {
@@ -6586,8 +6593,13 @@ impl<'a> Parser<'a> {
         })
     }
 
-    fn require_variable(&mut self, expr: &Expr, offset: usize) {
-        if !expr.variable() && !matches!(expr, Expr::Erroneous(_)) {
+    fn require_variable(&mut self, expr: &Expr, offset: usize, start: usize) {
+        if !expr.variable()
+            && !matches!(expr, Expr::Erroneous(_))
+            && !self
+                .syntax_error_end
+                .is_some_and(|error| (start..=self.words[self.pos].0).contains(&error))
+        {
             self.declaration_errors
                 .push((offset, DeclarationError::ExpectedVariable));
         }
@@ -6598,8 +6610,12 @@ impl<'a> Parser<'a> {
     }
 
     fn located_expr(&mut self) -> Result<LocatedExpr> {
+        self.located_expr_in(ExpressionMode::Assignment)
+    }
+
+    fn located_expr_in(&mut self, mode: ExpressionMode) -> Result<LocatedExpr> {
         let mut offset = 0;
-        let expr = self.expr_at(0, &mut offset)?;
+        let expr = self.expression(0, &mut offset, mode)?;
         Ok(LocatedExpr {
             expr,
             offset: Some(offset),
@@ -6653,7 +6669,7 @@ impl<'a> Parser<'a> {
             }
             let mut operand_site = 0;
             let operand = self.expression(11, &mut operand_site, mode)?;
-            self.require_variable(&operand, operand_site);
+            self.require_variable(&operand, operand_site, start);
             Expr::Increment(Box::new(operand), up, true, start)
         } else if let Some(op) = self.unary_operator() {
             let (operand, site) = self.operand(11, mode)?;
@@ -6975,10 +6991,16 @@ impl<'a> Parser<'a> {
             Expr::This(self.words[self.pos - 1].0)
         } else if numbers::is_literal(self.peek()) {
             self.number(false)
-        } else {
-            if !identifier(self.peek()) {
+        } else if !identifier(self.peek()) {
+            // Et postfixledd trenger en primær å fortsette fra.
+            if mode != ExpressionMode::ArrayDimension
+                || matches!(self.peek(), "" | "[" | "." | "::")
+            {
                 return Err(self.illegal_start(true));
             }
+            self.report_syntax_error(start, DeclarationError::MissingExpression);
+            Expr::Erroneous(start)
+        } else {
             let name = self.name()?;
             if self.peek() == "(" {
                 *offset = self.words[self.pos].0;
@@ -7299,7 +7321,7 @@ impl<'a> Parser<'a> {
             }
         }
         if matches!(self.peek(), "++" | "--") {
-            self.require_variable(&expr, *offset);
+            self.require_variable(&expr, *offset, start);
             *offset = self.words[self.pos].0;
             let operator = *offset;
             let up = self.take("++");
@@ -7406,13 +7428,13 @@ impl<'a> Parser<'a> {
             );
         }
         if min == 0
-            && mode == ExpressionMode::Assignment
+            && mode.allows_assignment()
             && let Some(op) = self
                 .peek()
                 .strip_suffix('=')
                 .and_then(BinaryOp::from_symbol)
         {
-            self.require_variable(&expr, *offset);
+            self.require_variable(&expr, *offset, start);
             let left = *offset;
             *offset = self.words[self.pos].0;
             self.pos += 1;
@@ -7424,8 +7446,8 @@ impl<'a> Parser<'a> {
             };
             return Ok(Expr::Compound(Box::new(expr), op, Box::new(rhs), site));
         }
-        if min == 0 && mode == ExpressionMode::Assignment && self.take("=") {
-            self.require_variable(&expr, *offset);
+        if min == 0 && mode.allows_assignment() && self.take("=") {
+            self.require_variable(&expr, *offset, start);
             *offset = self.words[self.pos - 1].0;
             if let Expr::Name(name, _) = &expr
                 && let Some((_, written)) =
@@ -7433,7 +7455,11 @@ impl<'a> Parser<'a> {
             {
                 *written = true;
             }
-            expr = Expr::Assign(Box::new(expr), Box::new(self.located_expr()?), *offset);
+            expr = Expr::Assign(
+                Box::new(expr),
+                Box::new(self.located_expr_in(mode)?),
+                *offset,
+            );
         }
         Ok(expr)
     }

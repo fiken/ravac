@@ -1294,7 +1294,7 @@ impl Parser<'_> {
                     );
                     invalid_dimension = true;
                 }
-                lengths.push(self.located_expr()?);
+                lengths.push(self.located_expr_in(ExpressionMode::ArrayDimension)?);
                 self.need("]")?;
             }
             dimensions += 1;
