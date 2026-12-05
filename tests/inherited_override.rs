@@ -656,3 +656,24 @@ class Main {
         );
     }
 }
+
+#[test]
+fn forbidden_override_preserves_the_declared_return_type_during_attribution() {
+    compare_diagnostics(
+        "final-override-body",
+        &[(
+            "Child.java",
+            r#"class Grandparent { Number value() { return null; } }
+class Parent extends Grandparent { final Integer value() { return null; } }
+class Child extends Parent {
+    void before() { value().unknown(); }
+    @Override String value() { return null; }
+    void after() { value().unknown(); }
+}
+class Private extends Parent {
+    @Override private Integer value() { return null; }
+}"#,
+        )],
+        &[],
+    );
+}

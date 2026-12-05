@@ -673,7 +673,15 @@ pub(crate) fn resolve_enum_modifiers(units: &[Class], classes: &Classes<'_>) -> 
         let mut pool = Pool::default();
         let mut bridges = Bridges::default();
         for method in &class.methods {
-            overrides(class, method, &inherited, classes, &mut pool, &mut bridges)?;
+            overrides(
+                class,
+                method,
+                &inherited,
+                classes,
+                &mut pool,
+                &mut bridges,
+                &[],
+            )?;
         }
         let outcome = check_implementations(
             class,
@@ -1043,8 +1051,16 @@ pub(super) fn overrides<'a>(
     classes: &Classes<'_>,
     pool: &mut Pool,
     bridges: &mut Bridges<'a>,
+    forbidden_overrides: &[usize],
 ) -> Result<bool> {
-    if method.flags & (PRIVATE | STATIC) != 0 || method.name.starts_with('<') {
+    let forbidden = !forbidden_overrides.is_empty()
+        && method
+            .source_span
+            .is_some_and(|span| forbidden_overrides.contains(&span.name));
+    if method.flags & STATIC != 0
+        || method.flags & PRIVATE != 0 && !forbidden
+        || method.name.starts_with('<')
+    {
         return Ok(false);
     }
     let mut found = false;
@@ -1081,10 +1097,15 @@ pub(super) fn overrides<'a>(
             {
                 continue;
             }
+            let compatible = return_substitutable(classes, &method.ret, &ret)? || adapted();
+            if forbidden {
+                found |= compatible;
+                continue;
+            }
             if prior.flags & FINAL != 0 {
                 return Err(format!("cannot override final method {}", prior.name));
             }
-            if !return_substitutable(classes, &method.ret, &ret)? && !adapted() {
+            if !compatible {
                 return Err(format!(
                     "incompatible override return type for {}",
                     method.name
