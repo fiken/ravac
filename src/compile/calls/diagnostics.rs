@@ -2020,8 +2020,14 @@ impl<'a> Context<'a, '_> {
                     names.add(self.classes, param);
                 }
             }
-            for arg in arguments.iter().filter_map(|arg| arg.ty.as_ref()) {
-                names.add(self.classes, arg);
+            for arg in arguments {
+                let shown = match &arg.display {
+                    Some(ArgumentDisplay::Standalone(ty)) => Some(ty),
+                    _ => arg.ty.as_ref(),
+                };
+                if let Some(ty) = shown {
+                    names.add(self.classes, ty);
+                }
             }
             let visible = |m: &Candidate<'_>| {
                 m.generic() && !m.fixed_parameters

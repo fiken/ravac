@@ -24,6 +24,25 @@ class T<A extends Number & List<List<Missing>>> {
 }
 
 #[test]
+fn resolved_return_variables_report_instantiated_upper_bounds() {
+    let source = r#"import java.util.List;
+class T {
+    static <X extends Number & Comparable<X>, Y extends X> Y pick(X x, Y y) { return y; }
+    static <X> X head(List<X> l) { return l.get(0); }
+    static <V> void same(List<V> a, List<V> b) {}
+    static void text(List<String> x) {}
+    void check(List<List<?>> values) {
+        int ok = pick(1, 2);
+        byte narrow = pick(1, 2);
+        text(head(values));
+        same(head(values), head(values));
+    }
+}
+"#;
+    compare_diagnostics("eager-return-variable-bounds", &[("T.java", source)], &[]);
+}
+
+#[test]
 fn missing_intersection_bounds_recover_per_type_parameter() {
     let source = r#"class Pair<A extends Number & Missing, B extends Runnable> {}
 class T {
