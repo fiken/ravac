@@ -3,6 +3,24 @@ mod common;
 use common::{compare_diagnostics, compare_program};
 
 #[test]
+fn diamond_in_lambda_uses_both_constructor_and_wildcard_bounds() {
+    let output = compare_program(
+        "inference-lambda-diamond-wildcard",
+        r#"package demo;
+public class Main {
+    record Box<X>(X value) {}
+    interface Make<X> { X make(Integer i); }
+    static <T> Box<T> build(Make<Box<T>> f) { return f.make(1); }
+    public static void main(String[] args) {
+        Box<? super Integer> box = build(i -> new Box<>("text"));
+        System.out.println(box.value());
+    }
+}"#,
+    );
+    assert_eq!(output, b"text\n");
+}
+
+#[test]
 fn block_lambda_returns_share_the_inferred_function_result() {
     let output = compare_program(
         "block-lambda-return-target",

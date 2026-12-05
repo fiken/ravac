@@ -551,7 +551,14 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         if ivar(&t) == Some(a) || self.vars[a].upper.contains(&t) {
             return Ok(());
         }
-        if is_object(&t) && !self.vars[a].upper.is_empty() {
+        if is_object(&t)
+            && !self.vars[a].upper.is_empty()
+            && !self.vars[a]
+                .eq
+                .iter()
+                .filter_map(ivar)
+                .any(|i| self.vars[i].upper.contains(&t))
+        {
             return Ok(());
         }
         self.vars[a].upper.push(t.clone());
@@ -647,9 +654,17 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         let list = |kind: Bound| {
             let bounds = bounds(kind);
             // javac prepends new bounds.
-            bounds
+            let mut shown = Vec::new();
+            for bound in bounds.iter().rev() {
+                let bound = ivar(bound)
+                    .and_then(|i| self.vars[i].eq.iter().find(|t| proper(t)))
+                    .unwrap_or(bound);
+                if !shown.contains(&bound) {
+                    shown.push(bound);
+                }
+            }
+            shown
                 .iter()
-                .rev()
                 .map(|b| self.show(b))
                 .collect::<Vec<_>>()
                 .join(",")
@@ -1185,7 +1200,8 @@ pub(super) fn lambda_bound_error<'e>(
     let mut arguments = Vec::with_capacity(params.len());
     for ((arg, actual), param) in args.zip(params) {
         let arg = arg?;
-        if let Some(actual) = actual
+        if !poly(arg)
+            && let Some(actual) = actual
             && proper(&param)
             && !ctx.convertible(actual, &param, true).ok()?
         {
@@ -1212,7 +1228,6 @@ pub(super) fn lambda_bound_error<'e>(
                 if solver.return_compatible(&result, target).is_err() {
                     return Some((true, solver.failure_message()?));
                 }
-                ordered.return_compatible(&result, target).ok()?;
             }
             for (arg, param, _) in arguments.iter().filter(|(_, _, later)| *later == phase) {
                 if solver.argument(ctx, arg, param).is_none() {
@@ -1220,10 +1235,18 @@ pub(super) fn lambda_bound_error<'e>(
                         return None;
                     }
                     let reason = solver.failure_message()?;
+                    let lifted = solver.vars.len() > ordered.vars.len();
+                    let target = target.filter(|_| phase);
+                    if !lifted && let Some(target) = target {
+                        ordered.return_compatible(&result, target).ok()?;
+                    }
                     // javac inkorporerer grensene samlet, i argumentenes kilderekkefølge.
                     for (arg, param, _) in arguments.iter().filter(|(_, _, later)| phase || !*later)
                     {
                         let _ = ordered.argument(ctx, arg, param);
+                    }
+                    if lifted && let Some(target) = target {
+                        let _ = ordered.return_compatible(&result, target);
                     }
                     return Some((phase, ordered.failure_message().unwrap_or(reason)));
                 }
@@ -1682,14 +1705,14 @@ pub(super) struct ReturnedDiamond {
 
 impl ReturnedDiamond {
     pub(super) fn from_expr(ctx: &Context<'_, '_>, expr: &Expr) -> Option<Self> {
-        expr.anonymous_allocation()?;
         let DiamondAllocation {
             owner,
             inputs: args,
             enclosing,
-            ..
+            anonymous,
         } = ctx.diamond_allocation(expr)?;
-        if matches!(expr, Expr::MemberNew(..))
+        if anonymous
+            && matches!(expr, Expr::MemberNew(..))
             && !enclosing.as_ref().is_some_and(anonymous::denotable)
         {
             return None;
@@ -1708,12 +1731,13 @@ impl ReturnedDiamond {
             owner,
             enclosing.as_ref(),
             &args.values,
-            true,
+            anonymous,
             &candidates,
         )?;
-        if let Some(signature) = constructor
-            .as_ref()
-            .and_then(|c| owner.methods[c.index].binary_signature.as_deref())
+        if anonymous
+            && let Some(signature) = constructor
+                .as_ref()
+                .and_then(|c| owner.methods[c.index].binary_signature.as_deref())
             && signature.starts_with('<')
             && crate::signature::declaration_parameters(signature).is_none()
         {
