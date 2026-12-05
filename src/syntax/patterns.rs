@@ -308,7 +308,7 @@ impl Parser<'_> {
             }));
         }
         if let Some(ty) = &ty {
-            self.raw_type_use(type_start, ty);
+            self.raw_type_use(type_start, ty, &[])?;
         }
         let name_offset = self.words[self.pos].0;
         let name = if self.take_unnamed() {

@@ -4931,6 +4931,23 @@ impl<'a, 'p> Context<'a, 'p> {
             }
             _ => leaf,
         };
+        if self.pool.emitting
+            && self.classes.rawtypes
+            && types.is_none()
+            && (matches!(qualified, Type::Object(_)) || matches!(receiver, Type::Variable(..)))
+        {
+            self.classes
+                .warnings
+                .borrow_mut()
+                .push(crate::lint::Warning {
+                    offset: if *type_site == name_site {
+                        name_site
+                    } else {
+                        args.offset
+                    },
+                    kind: crate::lint::WarningKind::RawType(binary.clone(), Vec::new()),
+                });
+        }
         if invalid_arguments {
             self.diagnose_constructor_arguments(args, false);
             self.code.op(0x01, 1);

@@ -284,3 +284,40 @@ class T {
         &["-XDwarnOnAccessToMembers", "-Werror"],
     );
 }
+
+#[test]
+fn raw_member_types_follow_validation_order_and_keep_type_annotations() {
+    let source = r#"
+import java.lang.annotation.*;
+@Target(ElementType.TYPE_USE) @interface A { String value() default ""; }
+@Target(ElementType.TYPE_USE) @interface B {
+    byte b(); char c(); double d(); float f(); long l(); Class<?>[] cl();
+    ElementType kind(); int[] values(); A nested();
+}
+class Test<T> {
+    static final int N = 3;
+    class Inner<I> { class Bare {} }
+    static class G<X> {}
+    @Deprecated @A("type") G @A [] field = new @A G @A [0];
+    @B(b=0xff-256, c='x', d=1, f=Float.POSITIVE_INFINITY, l=2, cl={String[].class, void.class},
+       kind=ElementType.FIELD, values=N, nested=@A(value="x" + "y")) G literals;
+    @A("out") G method(@A("in") G input, Inner<G>.Bare other) { return input; }
+    <S extends Inner<String>> void use(S owner) { owner.new Bare(); }
+    void create(Inner raw, Inner<String> typed) {
+        raw.new Bare();
+        raw.new @A("new") Bare() {};
+        typed.new Bare();
+        class Local<L> {}
+        Local local = new Local();
+        @SuppressWarnings("rawtypes") G quiet;
+    }
+}
+"#;
+    for flags in [
+        &["-Xlint:rawtypes", "-Werror"][..],
+        &["-Xlint:rawtypes"],
+        &["-Xlint:-rawtypes"],
+    ] {
+        compare_diagnostics("raw-member-validation", &[("Test.java", source)], flags);
+    }
+}

@@ -576,6 +576,7 @@ impl Parser<'_> {
         let end = self.end_of_name();
         let leading = annotations.len();
         let issues = self.declaration_errors.len();
+        let validations = self.raw_validations.len();
         let mut annotated_names = vec![];
         let before_base = self.checks.enter_issues.len();
         let base =
@@ -633,22 +634,115 @@ impl Parser<'_> {
         }
         let value = self.named_member(start, end, &annotated_names, value, application)?;
         self.record_application(&value, positions);
-        let ty = self.member_type_suffix(value, annotations, site, None, issues)?;
+        let ty = self.member_type_suffix(value, annotations, site, None, issues, validations)?;
         if check_raw {
-            self.raw_type_use(start, &ty);
+            self.raw_type_use(start, &ty, annotations)?;
+            self.annotate_raw_type(start, &ty, annotations, false)?;
+        }
+        if self.raw_argument_depth == 0 {
+            self.order_raw_validations(validations);
         }
         Ok(ty)
     }
 
-    pub(super) fn raw_type_use(&mut self, start: usize, ty: &Type) {
-        if !self.warnings.rawtypes {
-            return;
+    pub(super) fn order_raw_validations(&mut self, start: usize) {
+        let visits = &self.raw_validations[start..];
+        if !visits.is_sorted() {
+            let mut slots = visits.to_vec();
+            slots.sort_unstable();
+            for (&site, anchor) in visits.iter().zip(slots) {
+                if site == anchor {
+                    self.warnings.raw_order.remove(&site);
+                } else {
+                    self.warnings.raw_order.insert(site, anchor);
+                }
+            }
+        }
+    }
+
+    pub(super) fn annotate_raw_type(
+        &mut self,
+        start: usize,
+        ty: &Type,
+        items: &[Annotation],
+        modifiers: bool,
+    ) -> Result<()> {
+        use crate::lint::{RawAnnotation, WarningKind};
+        if !self.warnings.rawtypes || items.is_empty() {
+            return Ok(());
         }
         let mut leaf = ty;
         while let Type::Array(t) = leaf {
             leaf = t;
         }
-        let Type::Object(name) = leaf else { return };
+        let Type::Object(name) = leaf else {
+            return Ok(());
+        };
+        let depth = if modifiers {
+            self.qualified(self.words[start].1)
+                .ok()
+                .map(|n| self.inner_type_depth(&n))
+                .transpose()?
+                .unwrap_or(0)
+        } else {
+            0
+        };
+        let Some(event) = self.warnings.events.last_mut() else {
+            return Ok(());
+        };
+        let WarningKind::RawType(binary, annotations) = &mut event.kind else {
+            return Ok(());
+        };
+        if binary != name
+            || event.offset < self.words[start].0
+                && !items.iter().any(|a| a.offset == Some(event.offset))
+        {
+            return Ok(());
+        }
+        for item in items {
+            let depth = if modifiers {
+                if item.type_use.is_some() {
+                    continue;
+                }
+                depth
+            } else {
+                let Some(path) = item.type_use.as_ref().map(|use_| &use_.path) else {
+                    continue;
+                };
+                if !path.iter().all(|s| *s == [1, 0]) {
+                    continue;
+                }
+                path.len()
+            };
+            annotations.push(RawAnnotation {
+                depth,
+                annotation: item.clone(),
+                scope: self.imports.lexical_owners.last().cloned(),
+            });
+        }
+        annotations.sort_by_key(|a| a.annotation.offset);
+        Ok(())
+    }
+
+    pub(super) fn raw_type_use(
+        &mut self,
+        start: usize,
+        ty: &Type,
+        annotations: &[Annotation],
+    ) -> Result<()> {
+        if !self.warnings.rawtypes {
+            return Ok(());
+        }
+        let mut leaf = ty;
+        while let Type::Array(t) = leaf {
+            leaf = t;
+        }
+        let Type::Object(name) = leaf else {
+            return Ok(());
+        };
+        if !name.contains('$') && (self.lookup.parameters)(name)? == ClassParameters::None {
+            return Ok(());
+        }
         let mut end = self.pos;
         while end > start && matches!(self.words[end - 1].1, "[" | "]") {
             end -= 1;
@@ -658,10 +752,23 @@ impl Parser<'_> {
         } else {
             start
         };
+        let mut first = end.saturating_sub(1);
+        for annotation in annotations.iter().rev() {
+            if let Some(i) = annotation
+                .offset
+                .and_then(|pos| self.words.binary_search_by_key(&pos, |t| t.0).ok())
+                && annotations::after_annotation(self.words, i) == Some(first)
+            {
+                first = i;
+            }
+        }
+        let offset = self.words[if first + 1 < end { first } else { site }].0;
+        self.raw_validations.push(offset);
         self.warnings.events.push(crate::lint::Warning {
-            offset: self.words[site].0,
-            kind: crate::lint::WarningKind::RawType(name.clone()),
+            offset,
+            kind: crate::lint::WarningKind::RawType(name.clone(), Vec::new()),
         });
+        Ok(())
     }
 
     pub(super) fn inner_type_depth(&self, mut name: &str) -> Result<usize> {
@@ -683,6 +790,7 @@ impl Parser<'_> {
         mut site: Option<&mut SupertypeSite>,
         mut creation: Option<&mut CreationSite>,
         issues: usize,
+        validations: usize,
     ) -> Result<Type> {
         while self.peek() == "."
             && self
@@ -738,6 +846,7 @@ impl Parser<'_> {
                 c.arguments = application;
             }
             let argument_issues = self.declaration_errors.len();
+            let argument_validations = self.raw_validations.len();
             let mut positions = vec![];
             let member = if self.take("<") {
                 if let Some(site) = site.as_deref_mut() {
@@ -774,6 +883,9 @@ impl Parser<'_> {
             if application.is_some() {
                 let count = self.declaration_errors.len() - argument_issues;
                 self.declaration_errors[issues..].rotate_right(count);
+                // Check.Validator visits the member arguments before the enclosing type.
+                let count = self.raw_validations.len() - argument_validations;
+                self.raw_validations[validations..].rotate_right(count);
             }
         }
         Ok(value)
@@ -928,6 +1040,9 @@ impl Parser<'_> {
             if matches!(enclosing, Some(Type::Object(_)))
                 && (self.lookup.parameters)(owner)? != ClassParameters::None
             {
+                if self.warnings.rawtypes {
+                    self.raw_validations.push(offset);
+                }
                 self.declaration_errors
                     .push((offset, DeclarationError::RawEnclosingType));
             }
@@ -937,6 +1052,9 @@ impl Parser<'_> {
             if let Some(offset) = selection
                 && matches!(qualifier, Type::Parameterized(..) | Type::Member(..))
             {
+                if self.warnings.rawtypes {
+                    self.raw_validations.push(offset);
+                }
                 self.declaration_errors
                     .push((offset, DeclarationError::MissingMemberArguments));
             }

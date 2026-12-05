@@ -3304,7 +3304,7 @@ impl<'a> Context<'a, '_> {
                     .borrow_mut()
                     .push(crate::lint::Warning {
                         offset,
-                        kind: crate::lint::WarningKind::RawType(receiver.name.clone()),
+                        kind: crate::lint::WarningKind::RawType(receiver.name.clone(), Vec::new()),
                     });
             }
         }

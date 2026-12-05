@@ -1164,7 +1164,7 @@ fn compile_sources(
                 &mut source_checks[i],
                 draw_diagnostics,
                 &mut warnings[i],
-                |offset, issue, member_enter| {
+                |offset, anchor, issue, member_enter| {
                     // Som javacs `Log.shouldReport`: én feil per posisjon.
                     if lexical.contains(&offset) || !reported.insert(offset) {
                         return;
@@ -1175,14 +1175,14 @@ fn compile_sources(
                     if issue.semantic() {
                         checked.push(diagnostics.len());
                         if !member_enter {
-                            attr_checks.insert((i, offset));
+                            attr_checks.insert((i, anchor));
                         }
                     }
                     let (_, _, mut message) = located(i, offset, issue.message(draw_diagnostics));
                     if track_keys && !draw_diagnostics {
                         message = message.with_raw(&issue.message(true));
                     }
-                    diagnostics.push((i, source.diagnostic_anchor(offset, &issue), message));
+                    diagnostics.push((i, anchor, message));
                 },
             )
             .map(|mut group| {

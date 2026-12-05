@@ -339,6 +339,8 @@ impl DeclarationError {
         matches!(
             self,
             Self::GenericArray
+                | Self::RawEnclosingType
+                | Self::MissingMemberArguments
                 | Self::IllegalModifier(_)
                 | Self::ConflictingModifiers(..)
                 | Self::VoidParameter
