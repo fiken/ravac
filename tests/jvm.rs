@@ -2227,6 +2227,23 @@ fn typed_handlers_match_javac_on_normal_throw_and_rethrow_paths() {
 }
 
 #[test]
+fn blank_final_field_can_be_initialized_in_a_returning_catch() {
+    let source = r#"package demo; public class Main {
+        final int value;
+        Main(String name) {
+            try { Class.forName(name); }
+            catch (ClassNotFoundException e) { value = 7; return; }
+            value = 11;
+        }
+        public static void main(String[] args) {
+            System.out.println(new Main("java.lang.String").value);
+            System.out.println(new Main("demo.Missing").value);
+        }
+    }"#;
+    assert_eq!(compare_program("blank-final-catch", source), b"11\n7\n");
+}
+
+#[test]
 fn blank_static_finals_are_assigned_on_every_path() {
     let s = r#"package demo; public class Main {
         static final int result;
@@ -2243,6 +2260,7 @@ fn blank_static_finals_are_assigned_on_every_path() {
         "",
         "if (cond()) f = 1;",
         "if (cond()) f = 1; f = 2;",
+        "try { f = 1; } catch (RuntimeException e) { f = 2; }",
         "f = f;",
         "return;",
     ] {
