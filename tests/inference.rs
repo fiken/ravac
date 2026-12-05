@@ -970,6 +970,53 @@ fn poly_switch_results_select_the_overload_in_their_scope() {
 }
 
 #[test]
+fn wildcard_capture_keeps_an_applicable_fixed_arity_array() {
+    let source = r#"class Test {
+    interface P<T> {}
+    static <X> P<X> box(X x) { return null; }
+    static <X> P<? super X> pen(X x) { return null; }
+    @SafeVarargs static <X> void take(P<P<X>> p, X... rest) {}
+    static void run(Integer[] ints) {
+        take(box(pen(1)), ints);
+        take(box(pen(1)), (Number[]) null);
+        take(box(pen(1L)), ints);
+    }
+}"#;
+    let diagnostics = compare_diagnostics(
+        "nested-capture-fixed-arity",
+        &[("Test.java", source)],
+        &["-Werror"],
+    );
+    assert_eq!(
+        diagnostics
+            .matches("compiler.warn.inexact.non-varargs.call")
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn nested_calls_preserve_wildcard_results_for_sibling_arguments() {
+    compare_program(
+        "inference-nested-wildcard-results",
+        r#"package demo;
+        class Main {
+            record Box<T>(T value) {}
+            static <T> Box<T> box(T value) { return new Box<>(value); }
+            static <T> Box<? extends T> cage(T value) { return box(value); }
+            static <T> T deep(Box<Box<T>> a, Box<T> b, T value) { return a.value().value(); }
+            static <T> T triple(Box<Box<Box<T>>> a, Box<T> b, T value) {
+                return a.value().value().value();
+            }
+            public static void main(String[] args) {
+                System.out.println(deep(box(cage(1)), cage(2), 3).intValue());
+                System.out.println(triple(box(box(cage("ab"))), cage("c"), "d").length());
+            }
+        }"#,
+    );
+}
+
+#[test]
 fn lambda_parameter_type_selects_the_overload_in_its_body() {
     let output = compare_program(
         "inference-lambda-parameter-overload",
