@@ -397,6 +397,24 @@ impl Context<'_, '_> {
                 mismatch: None,
             }));
         };
+        if !vars.is_empty()
+            && args
+                .iter()
+                .any(|arg| matches!(arg.expr, Some(Expr::Lambda(_))))
+            && let Some((deferred, reason)) = infer::lambda_bound_error(
+                self,
+                method,
+                receiver,
+                args.iter().map(|a| (a.expr, a.ty.as_ref())),
+            )
+        {
+            return Ok(Some(Inapplicable {
+                arity: false,
+                deferred,
+                mismatch: deferred.then(|| (MismatchSite::Parens, reason.clone())),
+                reason,
+            }));
+        }
         let mut parameters: Vec<_> = args.iter().zip(params).enumerate().collect();
         parameters.sort_by_key(|(_, (arg, _))| match arg.expr {
             Some(Expr::Lambda(lambda)) => self.deferred_lambda(lambda),
@@ -937,6 +955,11 @@ impl<'a> Context<'a, '_> {
     }
 
     fn selected(text: String, reason: &Inapplicable, compact: bool) -> InapplicableMessage {
+        if let Some((MismatchSite::Parens, why)) = &reason.mismatch {
+            let mut message = InapplicableMessage::verbose(format!("prob.found.req: {why}"));
+            message.argument = Some(MismatchSite::Parens);
+            return message;
+        }
         let mut message = InapplicableMessage::single(text, reason, compact);
         if reason.deferred && !message.compressed {
             message.argument = Some(MismatchSite::Parens);

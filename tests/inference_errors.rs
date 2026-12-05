@@ -3,6 +3,31 @@ mod common;
 use common::{compare_diagnostics, compare_program};
 
 #[test]
+fn lambda_results_constrain_inference_after_overload_resolution() {
+    compare_diagnostics(
+        "inference-errors-lambda-results",
+        &[(
+            "T.java",
+            r#"class T {
+    interface F<V> { V apply(Integer value); }
+    interface G<V> { V apply(Integer value); }
+    static <V extends CharSequence> void one(F<V> f, V value) {}
+    static <V extends Number> void two(F<V> f, int value) {}
+    static <V extends Number> V choose(F<V> f) { return null; }
+    static <V extends CharSequence> V choose(G<V> f) { return null; }
+    void test() {
+        one(i -> { if (i == 0) return i; return ""; }, "ok");
+        one((Integer i) -> i, "ok");
+        two(i -> "text", null);
+        choose(i -> { return choose(j -> j); });
+    }
+}"#,
+        )],
+        &[],
+    );
+}
+
+#[test]
 fn target_type_that_conflicts_with_inferred_bounds_is_reported_at_the_call() {
     compare_diagnostics(
         "inference-errors-target",
