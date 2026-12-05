@@ -861,6 +861,7 @@ tools/javac/annotations/TestAnnotationPackageInfo.java
 tools/javac/annotations/TestParameterAnnotationOnReceiverType.java
 tools/javac/annotations/clinit/AnnoWithClinit1.java
 tools/javac/annotations/clinit/AnnoWithClinitFail.java
+tools/javac/annotations/crashOnUnknownAttr/CrashOnUnknownTargetTypeTest.java
 tools/javac/annotations/default/A.java
 tools/javac/annotations/neg/8022765/ErroneousAnnotations.java
 tools/javac/annotations/neg/8022765/T8022765.java
@@ -1896,6 +1897,7 @@ tools/javac/generics/diamond/7030687/ParserTest.java
 tools/javac/generics/diamond/7030687/T7030687.java
 tools/javac/generics/diamond/7046778/DiamondAndInnerClassTest.java
 tools/javac/generics/diamond/7057297/T7057297.java
+tools/javac/generics/diamond/7188968/T7188968.java
 tools/javac/generics/diamond/8065986/T8065986a.java
 tools/javac/generics/diamond/8065986/T8065986b.java
 tools/javac/generics/diamond/MultipleInferenceHooksTest.java
@@ -2069,6 +2071,7 @@ tools/javac/generics/inference/CaptureLowerBoundNeg.java
 tools/javac/generics/inference/CaptureUpperBoundDeref.java
 tools/javac/generics/inference/CheckNoTimeoutException.java
 tools/javac/generics/inference/EagerReturnTypeResolution/EagerReturnTypeResolutionTesta.java
+tools/javac/generics/inference/EagerReturnTypeResolution/EagerReturnTypeResolutionTestb.java
 tools/javac/generics/inference/EagerReturnTypeResolution/PrimitiveTypeBoxingTest.java
 tools/javac/generics/inference/IntersectThrownTypesTest.java
 tools/javac/generics/inference/LowerBoundGLB.java
@@ -2080,7 +2083,9 @@ tools/javac/generics/inference/T8028503/PrimitiveTypeInBoundForMethodRefTest.jav
 tools/javac/generics/inference/T8044546/CrashImplicitLambdaTest.java
 tools/javac/generics/inference/T8044546/NestedInvocationsTest.java
 tools/javac/generics/neg/OrderedIntersections.java
+tools/javac/generics/odersky/BadTest.java
 tools/javac/generics/odersky/BadTest2.java
+tools/javac/generics/odersky/BadTest3.java
 tools/javac/generics/odersky/BadTest4.java
 tools/javac/generics/odersky/Test.java
 tools/javac/generics/odersky/Test2.java
@@ -2186,6 +2191,7 @@ tools/javac/generics/wildcards/neg/CastFail.java
 tools/javac/generics/wildcards/neg/CastTest.java
 tools/javac/generics/wildcards/neg/CastWarn.java
 tools/javac/generics/wildcards/neg/ParamCast.java
+tools/javac/generics/wildcards/neg/Readonly.java
 tools/javac/generics/wildcards/neg/Unbounded.java
 tools/javac/generics/wildcards/pos/AmbiguousCast2.java
 tools/javac/generics/wildcards/pos/BoundsCollision.java
@@ -2256,6 +2262,7 @@ tools/javac/jvm/VerboseClassPathTest.java
 tools/javac/jvm/VerboseOutTest.java
 tools/javac/lambda/8012557/PrivateLambdas.java
 tools/javac/lambda/8016081/T8016081.java
+tools/javac/lambda/8016177/T8016177a.java
 tools/javac/lambda/8016177/T8016177b.java
 tools/javac/lambda/8016177/T8016177c.java
 tools/javac/lambda/8016177/T8016177d.java
@@ -2286,6 +2293,7 @@ tools/javac/lambda/8068399/T8068399.java
 tools/javac/lambda/8068430/T8068430.java
 tools/javac/lambda/8073842/T8073842.java
 tools/javac/lambda/8074381/T8074381a.java
+tools/javac/lambda/8131742/T8131742.java
 tools/javac/lambda/8134329/T8134329.java
 tools/javac/lambda/8142876/T8142876.java
 tools/javac/lambda/8148128/T8148128.java
@@ -2593,6 +2601,7 @@ tools/javac/lambda/TargetType17.java
 tools/javac/lambda/TargetType18.java
 tools/javac/lambda/TargetType19.java
 tools/javac/lambda/TargetType20.java
+tools/javac/lambda/TargetType21.java
 tools/javac/lambda/TargetType22.java
 tools/javac/lambda/TargetType23.java
 tools/javac/lambda/TargetType24.java
@@ -3180,6 +3189,7 @@ tools/javac/policy/test2/Test.java#id1
 tools/javac/policy/test2/Test.java#id2
 tools/javac/policy/test2/Test.java#id3
 tools/javac/policy/test3/Test.java
+tools/javac/positions/T6264029.java
 tools/javac/positions/T6402077.java
 tools/javac/positions/T6404194.java
 tools/javac/positions/T8184739.java
@@ -3459,6 +3469,7 @@ tools/javac/resolve/PackagePrivateSupertypeAtMultiCatch.java
 tools/javac/resolve/ResolveHarness.java
 tools/javac/scope/6225935/Estatico4.java
 tools/javac/scope/6225935/StaticImportAccess.java
+tools/javac/scope/6225935/T6214959.java
 tools/javac/scope/6225935/T6225935.java
 tools/javac/scope/6225935/T6381787.java
 tools/javac/scope/6225935/Test.java
