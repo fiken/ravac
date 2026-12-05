@@ -1027,6 +1027,18 @@ class Api<X extends Throwable> {
             "try { RuntimeException v = Api.overloaded(() -> null, java.io.IOException.class); } catch (Throwable e) {}",
             false,
         ),
+        (
+            "try { java.io.IOException v = Api.overloaded(() -> null, java.io.IOException.class); } catch (java.io.IOException e) {}",
+            true,
+        ),
+        (
+            "try { RuntimeException v = Api.overloaded(Api::nothing, Throwable.class); } catch (Throwable e) {}",
+            false,
+        ),
+        (
+            "RuntimeException v = Api.overloaded((Object) null, Throwable.class)",
+            true,
+        ),
     ] {
         std::fs::write(
             &client,
