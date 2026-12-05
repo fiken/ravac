@@ -78,6 +78,12 @@ pub(super) fn unchecked_warning(classes: &Classes<'_>, from: &Type, to: &Type) -
     unchecked_conversion(classes, from, to)
 }
 
+pub(super) fn unchecked_bound(classes: &Classes<'_>, from: &Type, to: &Type) -> Option<bool> {
+    unchecked_conversion(classes, from, to)
+        .ok()?
+        .then(|| unchecked_warning(classes, from, to).unwrap_or(true))
+}
+
 pub(super) fn unchecked_cast(classes: &Classes<'_>, from: &Type, to: &Type) -> Result<bool> {
     if to.reifiable() || assignable(classes, from, to)? {
         return Ok(false);

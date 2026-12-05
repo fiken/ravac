@@ -2051,6 +2051,7 @@ pub(super) fn from_target(
         params.push(ty(&mut inputs, &vars)?);
     }
     Some(InferredCall {
+        unchecked: false,
         expanded: false,
         params,
         result: ty(&mut &*result, &vars)?,
@@ -2092,7 +2093,7 @@ fn check_bounds(
     allow_pending: bool,
 ) -> Option<()> {
     for (name, bounds) in parameters {
-        check_argument_bounds(classes, vars.get(name)?, bounds, vars, allow_pending)?;
+        check_argument_bounds(classes, vars.get(name)?, bounds, vars, allow_pending, None)?;
     }
     Some(())
 }
@@ -2103,6 +2104,7 @@ fn check_argument_bounds(
     bounds: &[&str],
     vars: &Bindings<'_>,
     allow_pending: bool,
+    mut unchecked: Option<&mut bool>,
 ) -> Option<()> {
     if *actual == Type::Wildcard || allow_pending && actual.signature().contains("T#") {
         return Some(());
@@ -2113,7 +2115,7 @@ fn check_argument_bounds(
             continue;
         }
         if !assignable(classes, actual, &limit).ok()? {
-            return None;
+            *unchecked.as_deref_mut()? |= conversions::unchecked_bound(classes, actual, &limit)?;
         }
     }
     Some(())
@@ -2148,8 +2150,10 @@ pub(super) fn explicit_arguments(
     let mut vars = receiver_bindings(classes, method.owner, receiver)
         .ok_or(ExplicitArgumentError::Signature)?;
     bind_formals(&mut vars, &formals, args);
+    let mut unchecked = false;
     for (i, ((_, bounds), arg)) in formals.iter().zip(args).enumerate() {
-        if check_argument_bounds(classes, arg, bounds, &vars, false).is_none() {
+        if check_argument_bounds(classes, arg, bounds, &vars, false, Some(&mut unchecked)).is_none()
+        {
             return Err(ExplicitArgumentError::Bounds(i));
         }
     }
@@ -2174,6 +2178,7 @@ pub(super) fn explicit_arguments(
     }
     method.params = params;
     method.result = ret;
+    method.unchecked_inference = unchecked;
     method.fixed_parameters = true;
     Ok(())
 }
@@ -2629,6 +2634,7 @@ fn common_type(
 
 #[derive(Clone)]
 pub(super) struct InferredCall {
+    pub unchecked: bool,
     pub expanded: bool,
     pub params: Vec<Type>,
     pub result: Type,
@@ -2801,6 +2807,7 @@ pub(super) fn from_arguments(
         result = result.upward_projection().unwrap_or(result);
     }
     Some(InferredCall {
+        unchecked: false,
         expanded,
         params,
         result,

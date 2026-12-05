@@ -179,6 +179,7 @@ enum AmbiguousCall {
 pub(super) struct Candidate<'a> {
     method: &'a Method,
     pub(super) raw_receiver: bool,
+    pub(super) unchecked_inference: bool,
     abstract_arity: AbstractArity,
     imported: bool,
     pub(super) fixed_parameters: bool,
@@ -1099,6 +1100,7 @@ impl<'a> Context<'a, '_> {
                     }
                     let mut candidate = Candidate {
                         raw_receiver: false,
+                        unchecked_inference: false,
                         abstract_arity: AbstractArity::Both,
                         imported: false,
                         boxed_target: None,
@@ -2463,6 +2465,7 @@ impl<'a> Context<'a, '_> {
                 method.params = call.params;
                 method.result = call.result;
                 method.target_error = call.target_error;
+                method.unchecked_inference = call.unchecked;
                 if call.exceptions.is_some() {
                     method.inferred_exceptions = call.exceptions;
                 }
@@ -2544,7 +2547,8 @@ impl<'a> Context<'a, '_> {
                     unchecked: true,
                     ..
                 }
-            ) || functional_unchecked;
+            ) || functional_unchecked
+                || selected.unchecked_inference;
             if !selected.raw_receiver {
                 for (from, to) in actual.iter().zip(params) {
                     if conversions::unchecked_warning(self.classes, from, to)? {
