@@ -58,6 +58,8 @@ tools/javac/6835430/T6835430.java
 tools/javac/6840059/T6840059.java
 tools/javac/6863465/T6863465a.java
 tools/javac/6863465/T6863465b.java
+tools/javac/6863465/T6863465c.java
+tools/javac/6863465/T6863465d.java
 tools/javac/6863465/TestCircularClassfile.java
 tools/javac/6889255/T6889255.java
 tools/javac/6902720/Test.java
@@ -279,6 +281,7 @@ tools/javac/Diagnostics/7116676/T7116676.java
 tools/javac/Diagnostics/8010387/T8010387.java
 tools/javac/Diagnostics/8295024/T8295024.java
 tools/javac/Diagnostics/compressed/T8012003a.java
+tools/javac/Diagnostics/compressed/T8012003b.java
 tools/javac/Diagnostics/compressed/T8012003c.java
 tools/javac/Diagnostics/compressed/T8020286.java
 tools/javac/Digits.java
@@ -367,6 +370,7 @@ tools/javac/MemberTypeInheritance.java
 tools/javac/MethodParameters/AnnotationTest.java
 tools/javac/MethodParameters/AnonymousClass.java
 tools/javac/MethodParameters/CaptureTest.java
+tools/javac/MethodParameters/ClassReaderTest/ClassReaderTest.java
 tools/javac/MethodParameters/Constructors.java
 tools/javac/MethodParameters/DefaultParamNames.java
 tools/javac/MethodParameters/EnumTest.java
@@ -576,6 +580,7 @@ tools/javac/T6668802.java
 tools/javac/T6695379/AnnotationsAreNotCopiedToBridgeMethodsTest.java
 tools/javac/T6725036.java
 tools/javac/T6759996.java
+tools/javac/T6794959.java
 tools/javac/T6855236.java
 tools/javac/T6873849.java
 tools/javac/T6881645.java
@@ -634,6 +639,7 @@ tools/javac/T8029179/CompileErrorForValidBooleanExpTest.java
 tools/javac/T8029569/VarargsAmbiguityCrashTest.java
 tools/javac/T8030816/CrashLambdaExpressionWithNonAccessibleIdTest.java
 tools/javac/T8034044.java
+tools/javac/T8036019.java
 tools/javac/T8037947/CCEForFunctionalInterExtedingRawSuperInterTest.java
 tools/javac/T8038975/AccessTest.java
 tools/javac/T8047338/FilterNonMembersToObtainFunctionDescriptorTest.java
@@ -986,6 +992,7 @@ tools/javac/annotations/typeAnnotations/classfile/InstanceInitializer.java
 tools/javac/annotations/typeAnnotations/classfile/NestedLambdasCastedTest.java
 tools/javac/annotations/typeAnnotations/classfile/NewTypeArguments.java
 tools/javac/annotations/typeAnnotations/classfile/NoTargetAnnotations.java
+tools/javac/annotations/typeAnnotations/classfile/Patterns.java
 tools/javac/annotations/typeAnnotations/classfile/Scopes.java
 tools/javac/annotations/typeAnnotations/classfile/StaticInitializer.java
 tools/javac/annotations/typeAnnotations/classfile/SyntheticParameters.java
@@ -1966,8 +1973,10 @@ tools/javac/generics/inference/7154127/T7154127.java
 tools/javac/generics/inference/7177306/T7177306b.java
 tools/javac/generics/inference/7177306/T7177306c.java
 tools/javac/generics/inference/7177306/T7177306d.java
+tools/javac/generics/inference/7177306/T7177306e.java
 tools/javac/generics/inference/8006692/T8006692.java
 tools/javac/generics/inference/8015505/T8015505.java
+tools/javac/generics/inference/8019824/T8019824.java
 tools/javac/generics/inference/8020149/T8020149.java
 tools/javac/generics/inference/8043725/T8043725.java
 tools/javac/generics/inference/8043893/T8043893.java
@@ -2242,12 +2251,14 @@ tools/javac/lambda/BadAccess02.java
 tools/javac/lambda/BadAccess03.java
 tools/javac/lambda/BadBreakContinue.java
 tools/javac/lambda/BadConv03.java
+tools/javac/lambda/BadExpressionLambda.java
 tools/javac/lambda/BadLambdaExpr.java
 tools/javac/lambda/BadLambdaPos.java
 tools/javac/lambda/BadMethodCall2.java
 tools/javac/lambda/BadReturn.java
 tools/javac/lambda/BadStatementInLambda.java
 tools/javac/lambda/BadStatementInLambda02.java
+tools/javac/lambda/BadSwitchExpressionLambda.java
 tools/javac/lambda/BadTargetType.java
 tools/javac/lambda/ByteCodeTest.java
 tools/javac/lambda/CantFindSymbolImplicitLambdaAndDiamondTest.java
@@ -2403,6 +2414,7 @@ tools/javac/lambda/MethodReference52.java
 tools/javac/lambda/MethodReference53.java
 tools/javac/lambda/MethodReference54.java
 tools/javac/lambda/MethodReference55.java
+tools/javac/lambda/MethodReference56.java
 tools/javac/lambda/MethodReference57.java
 tools/javac/lambda/MethodReference58.java
 tools/javac/lambda/MethodReference59.java
@@ -2937,6 +2949,7 @@ tools/javac/overload/T5090220.java
 tools/javac/overload/T6776289.java
 tools/javac/overload/T8176265.java
 tools/javac/overrridecrash/B.java
+tools/javac/parser/7157165/T7157165.java
 tools/javac/parser/8014643/T8014643.java
 tools/javac/parser/8081769/T8081769.java
 tools/javac/parser/8134007/T8134007.java
@@ -2947,6 +2960,7 @@ tools/javac/parser/ExtraSemiTest.java
 tools/javac/parser/JavacParserTest.java
 tools/javac/parser/MissingClosingBrace.java
 tools/javac/parser/SingleCommaAnnotationValue.java
+tools/javac/parser/SingleCommaAnnotationValueFail.java
 tools/javac/parser/StringFoldingPosTest.java
 tools/javac/parser/StringFoldingTest.java
 tools/javac/parser/T4910483.java
