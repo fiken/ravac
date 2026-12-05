@@ -850,6 +850,7 @@ pub fn completion_failure(name: &str, raw: bool) -> String {
 
 #[derive(Clone, Copy)]
 pub enum VoidTargetError {
+    Functional,
     Statement,
     Conditional,
     Switch,
@@ -860,6 +861,7 @@ impl VoidTargetError {
     pub fn reason(self, lambda: bool) -> String {
         let key = match self {
             Self::Statement => return "(compiler.misc.stat.expr.expected)".into(),
+            Self::Functional => "not.a.functional.intf: void",
             Self::Conditional => "conditional.target.cant.be.void",
             Self::Switch => "switch.expression.target.cant.be.void",
             Self::Return => "unexpected.ret.val",
@@ -875,6 +877,7 @@ impl VoidTargetError {
     fn plain(self, lambda: bool) -> String {
         let detail = match self {
             Self::Statement => return "incompatible types: lambda body is not compatible with a void functional interface\n    (consider using a block lambda body, or use a statement expression instead)".into(),
+            Self::Functional => "void is not a functional interface",
             Self::Conditional => "target-type for conditional expression cannot be void",
             Self::Switch => "target-type for switch expression cannot be void",
             Self::Return => "unexpected return value",
@@ -1035,6 +1038,8 @@ pub enum BodyError {
     Inference(String, String),
     LambdaReturn(Type, Type),
     MissingLambdaReturn(Type, Option<usize>),
+    FunctionalTarget(String),
+    IncompatibleLambdaParameters(usize),
     IncompatibleLambdaBlock,
     /// Typeavvik i en gren av et poly-uttrykk: `conditional` eller `switch.expression`.
     ArmMismatch(&'static str, Type, Type),
@@ -1102,6 +1107,9 @@ impl BodyError {
             Self::Assignment(kind, name) => kind.message(name, false),
             Self::MemberTypeQualifier(kind) => {
                 format!("unexpected type\n  required: class,package\n  found:    {kind}")
+            }
+            Self::IncompatibleLambdaParameters(_) => {
+                "incompatible types: incompatible parameter types in lambda expression".into()
             }
             Self::IncompatibleLambdaBlock => {
                 "lambda body is neither value nor void compatible".into()
@@ -1259,6 +1267,7 @@ impl BodyError {
             BodyError::InitializerCompletion => {
                 return "compiler.err.initializer.must.be.able.to.complete.normally".into();
             }
+            BodyError::IncompatibleLambdaParameters(_) => return "compiler.err.prob.found.req: (compiler.misc.incompatible.arg.types.in.lambda)".into(),
             BodyError::IncompatibleLambdaBlock => return "compiler.err.lambda.body.neither.value.nor.void.compatible".into(),
             BodyError::MissingLambdaReturn(result, _) => return format!("compiler.err.prob.found.req: {}", missing_lambda_return(classes, result)),
             BodyError::MissingReturn => return "compiler.err.missing.ret.stmt".into(),
@@ -1344,6 +1353,7 @@ impl BodyError {
             BodyError::InitializerReference(kind) => {
                 return format!("compiler.err.illegal.{}", kind.key());
             }
+            BodyError::FunctionalTarget(reason) => return format!("compiler.err.prob.found.req: {reason}"),
             BodyError::Inference(reason, clauses) => {
                 return format!("compiler.err.prob.found.req: {reason}{clauses}");
             }

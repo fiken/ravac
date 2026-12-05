@@ -2061,8 +2061,8 @@ fn compile_sources(
         let output = compile::compile(class, &classes, draw_diagnostics.then_some(&mut mismatches));
         let failure = classes.plain_failure.take();
         let mut attr = classes.plain_attr.take();
-        attr.sort_by_key(|(offset, _)| *offset);
-        for (offset, message) in attr {
+        attr.sort_by_key(|(order, _, _)| *order);
+        for (_, offset, message) in attr {
             if reported_positions.insert((file, offset)) {
                 let mut entry = located(file, offset, message.text);
                 entry.2.key = message.key;
