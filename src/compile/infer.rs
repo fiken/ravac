@@ -1282,9 +1282,14 @@ pub(super) fn applicability_error(
     method: &Method,
     actual: &[Type],
     variables: &str,
+    raw_constructor: bool,
 ) -> Option<String> {
     let mut solver = Solver::new(classes);
-    let MethodType { mut params, .. } = solver.method_type(owner, receiver, method)?;
+    let MethodType { mut params, .. } = if raw_constructor {
+        solver.constructor_type(owner, Some(method), None)?
+    } else {
+        solver.method_type(owner, receiver, method)?
+    };
     let hidden = generics::hidden_parameters(owner, method);
     let actual = match actual.len().checked_sub(params.len()) {
         Some(0) => actual,
