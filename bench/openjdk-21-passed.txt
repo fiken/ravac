@@ -2542,6 +2542,7 @@ tools/javac/lambda/SE5AnnotationsOnLambdaParameters.java
 tools/javac/lambda/SerializableObjectMethods.java
 tools/javac/lambda/SerializedLambdaInInit.java
 tools/javac/lambda/SingleLocalTest.java
+tools/javac/lambda/StaticMethodNegTest.java
 tools/javac/lambda/T8024947/PotentiallyAmbiguousWarningTest.java
 tools/javac/lambda/T8025290/ExplicitVSImplicitLambdaTest.java
 tools/javac/lambda/T8025816/CrashMethodReferenceWithSiteTypeVarTest.java
@@ -2889,6 +2890,7 @@ tools/javac/meth/VarargsWarn.java
 tools/javac/meth/XlintWarn.java
 tools/javac/miranda/4686148/Test.java
 tools/javac/miranda/4686811/Tryit.java
+tools/javac/miranda/4711056/T1.java
 tools/javac/miranda/T4279316a.java
 tools/javac/miranda/T4279316b.java
 tools/javac/miranda/T4279316c.java
