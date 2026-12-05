@@ -5724,6 +5724,10 @@ impl<'a, 'p> Context<'a, 'p> {
                 }
                 let (actual, erased) = self.cast_operand(value, ty, *site, annotations)?;
                 if ty.numeric() || *ty == Type::Boolean {
+                    if self.discard_failed_value(value, &actual) {
+                        self.code.default_value(ty);
+                        return Ok(ty.clone());
+                    }
                     if actual.numeric() && ty.numeric() {
                         self.convert_numeric(&actual, ty);
                         self.narrow_integer(ty);
