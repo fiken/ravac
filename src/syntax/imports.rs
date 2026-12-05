@@ -98,14 +98,16 @@ impl FileImports {
         offset: usize,
         is_static: bool,
     ) {
-        self.singles
-            .entry(simple.into())
-            .or_default()
-            .extend(types.into_iter().map(|binary| Single {
-                binary,
-                offset,
-                is_static,
-            }));
+        let types = types.into_iter();
+        let singles = self.singles.entry(simple.into()).or_default();
+        if singles.capacity() == 0 {
+            singles.reserve_exact(types.size_hint().0);
+        }
+        singles.extend(types.map(|binary| Single {
+            binary,
+            offset,
+            is_static,
+        }));
     }
 
     pub(super) fn check_singles(&self, classes: &[Class], checks: &mut Vec<(usize, Check)>) {

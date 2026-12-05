@@ -2456,7 +2456,22 @@ pub fn value_type(desc: &mut &str) -> Option<Type> {
 
 fn method_types(desc: &str) -> Option<(Vec<(String, Type)>, Type)> {
     let mut rest = desc.strip_prefix('(')?;
-    let mut params = vec![];
+    // Antall parametre: ett `L…;` eller én primitiv bokstav hver, `[` hører til neste.
+    let (mut arity, mut in_class) = (0, false);
+    for b in rest.bytes() {
+        match b {
+            b')' if !in_class => break,
+            b';' => in_class = false,
+            b'L' if !in_class => {
+                in_class = true;
+                arity += 1;
+            }
+            b'[' => {}
+            _ if !in_class => arity += 1,
+            _ => {}
+        }
+    }
+    let mut params = Vec::with_capacity(arity);
     while !rest.starts_with(')') {
         params.push((String::new(), value_type(&mut rest)?));
     }
@@ -2679,7 +2694,13 @@ fn decode(
     let mut bad = None;
     let mut field_signatures = Vec::new();
     for is_method in [false, true] {
-        for _ in 0..r.u2()? {
+        let count = usize::from(r.u2()?);
+        if is_method {
+            class.methods.reserve_exact(count);
+        } else {
+            class.fields.reserve_exact(count);
+        }
+        for _ in 0..count {
             let start = bytes.len() - r.0.len();
             let mut binary_metadata = None;
             let mut parameter_annotations = Vec::new();

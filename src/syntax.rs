@@ -3229,7 +3229,15 @@ impl<'a> Source<'a> {
         }
         parser.pending_docs = &self.doc_comments;
         parser.warnings = std::mem::take(warnings);
-        let result = parser.compilation_unit();
+        let mut result = parser.compilation_unit();
+        for class in result.iter_mut().flatten() {
+            if class.methods.capacity() > class.methods.len() {
+                class.methods = exact(&mut class.methods);
+            }
+            if class.fields.capacity() > class.fields.len() {
+                class.fields = exact(&mut class.fields);
+            }
+        }
         *checks = parser.checks;
         *warnings = parser.warnings;
         for (offset, error) in parser

@@ -562,6 +562,9 @@ impl Parser<'_> {
     ) -> Result<()> {
         while self.peek() == "@" && !self.annotation_declaration() {
             self.pos += 1;
+            if annotations.capacity() == 0 {
+                annotations.reserve_exact(1);
+            }
             annotations.push(self.annotation(annotations, target, false)?);
         }
         Ok(())
