@@ -2682,6 +2682,22 @@ fn compile_sources(
             },
         );
     }
+    if !classes.primitive_pattern_classes.borrow().is_empty() {
+        if let Some(schedule) = &schedule {
+            schedule.mark_preview_classes(&classes);
+        } else {
+            phases::Schedule::new(
+                Default::default(),
+                binary.stop,
+                &units,
+                &origins,
+                emit_count,
+                lint,
+                draw_diagnostics,
+            )
+            .mark_preview_classes(&classes);
+        }
+    }
     let before_parens = diagnostics.len();
     for (file, source) in grouped_names {
         if file >= emit_count {

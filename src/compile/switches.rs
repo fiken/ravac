@@ -712,7 +712,7 @@ impl Context<'_, '_> {
                                 true => self.pattern_cast_error(ty, target, false)?,
                                 false => None,
                             };
-                            let miss = if let Some(error) = error {
+                            let misses = if let Some(error) = error {
                                 self.pattern_error(*pos, error)?;
                                 if local.name != "_" {
                                     self.check_binding(local)?;
@@ -720,7 +720,7 @@ impl Context<'_, '_> {
                                     self.store_binding(local, target)?;
                                 }
                                 self.code.op(0x03, 1);
-                                self.code.jump(0x99, -1)
+                                vec![self.code.jump(0x99, -1)]
                             } else {
                                 self.pattern_jump(selector, local, PatternSite::Case(*pos))?
                             };
@@ -733,7 +733,7 @@ impl Context<'_, '_> {
                             } else {
                                 TypedPattern::binding(&Type::Null)
                             };
-                            (shape, vec![miss])
+                            (shape, misses)
                         }
                         Pattern::Record(record) => {
                             let source = self.expr(selector)?;

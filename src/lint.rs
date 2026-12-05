@@ -130,6 +130,7 @@ impl Warning {
     fn order(&self) -> (usize, usize, usize) {
         match &self.kind {
             WarningKind::Deprecated(usage) => usage.order.unwrap_or((self.offset, self.offset, 0)),
+            WarningKind::PrimitivePattern(order) => (*order, self.offset, 0),
             WarningKind::MissingDeprecatedAnnotation(end) => (*end, self.offset, 0),
             WarningKind::Serial(w) => (w.class_end, w.member, 0),
             WarningKind::ThisEscape { order, .. } => (usize::MAX, *order, 0),
@@ -167,6 +168,7 @@ pub(crate) enum WarningKind {
     AuxiliaryClass(String, String),
     Deprecated(api::Deprecation),
     ReflectivePreview(String),
+    PrimitivePattern(usize),
     IneffectiveDeprecated(&'static str),
     InitializerReference(crate::diagnostics::InitializerReference, String),
     Serial(serial::Diagnostic),
@@ -476,6 +478,13 @@ impl WarningKind {
         let mut printer = TypePrinter::new(classes);
         let (source, target, key, label) = match self {
             Self::ProcessorMessage(_, message) => return Some(message.text.clone()),
+            Self::PrimitivePattern(_) => {
+                return Some(if raw {
+                    "compiler.warn.preview.feature.use.plural: (compiler.misc.feature.primitive.patterns)".into()
+                } else {
+                    "warning: [preview] primitive patterns are a preview feature and may be removed in a future release.".into()
+                });
+            }
             Self::ReflectivePreview(symbol) => {
                 return Some(preview::reflective_message(symbol, raw));
             }
@@ -1043,7 +1052,9 @@ impl Lint {
                     WarningKind::Synchronization => Category::Synchronization,
                     WarningKind::LossyConversion(..) => Category::LossyConversions,
                     WarningKind::AuxiliaryClass(..) => Category::AuxiliaryClass,
-                    WarningKind::ReflectivePreview(_) => Category::Preview,
+                    WarningKind::ReflectivePreview(_) | WarningKind::PrimitivePattern(_) => {
+                        Category::Preview
+                    }
                     WarningKind::Deprecated(usage) if usage.removal => Category::Removal,
                     WarningKind::Deprecated(_) | WarningKind::IneffectiveDeprecated(_) => {
                         Category::Deprecation
@@ -1084,11 +1095,22 @@ impl Lint {
                     WarningKind::Override { scope, .. } => *scope,
                     _ => event.offset,
                 };
-                if category != Category::ThisEscape && source.is_suppressed(category, scope_offset)
+                if category != Category::ThisEscape
+                    && !matches!(event.kind, WarningKind::PrimitivePattern(_))
+                    && source.is_suppressed(category, scope_offset)
                 {
                     continue;
                 }
-                if category == Category::Preview
+                if matches!(event.kind, WarningKind::PrimitivePattern(_)) {
+                    let verbose = self.enabled(Category::Preview, false);
+                    let visible =
+                        verbose && (scheduled || self.warning_count < self.warning_limit.0);
+                    self.preview.record(&paths[i], visible, verbose);
+                    if !visible {
+                        continue;
+                    }
+                }
+                if matches!(event.kind, WarningKind::ReflectivePreview(_))
                     && !self.report_reflective_preview(
                         &paths[i],
                         classes.source_level,
@@ -1196,8 +1218,13 @@ impl Lint {
                             crate::diagnostics::keys::Message {
                                 key,
                                 source_feature: None,
-                                attribution_order: (sequence != usize::MAX)
-                                    .then_some((sequence, pos)),
+                                attribution_order: if sequence != usize::MAX {
+                                    Some((sequence, pos))
+                                } else if matches!(event.kind, WarningKind::PrimitivePattern(_)) {
+                                    Some((usize::MAX - 1, event.offset))
+                                } else {
+                                    None
+                                },
                                 text: if let Some(layout) = self.layout.as_ref().filter(|_| !raw) {
                                     layout.format(Some((path, &texts[i], event.offset)), &message)
                                 } else {

@@ -270,6 +270,7 @@ impl Helper {
         inner_entry(&mut inner, this);
         attribute(&mut body, pool.utf("InnerClasses"), inner)?;
         let mut bytes = vec![0xca, 0xfe, 0xba, 0xbe, 0, 0, 0, classes.target_level + 44];
+        super::mark_preview(host, classes, &mut bytes);
         pool.write(&mut bytes)?;
         bytes.extend(body);
         Ok(bytes)

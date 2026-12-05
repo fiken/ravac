@@ -25,6 +25,7 @@ pub(crate) use hierarchy::{
 pub(crate) use inner_statics::check_inner_statics;
 mod operators;
 mod patterns;
+mod primitive_tests;
 use patterns::PatternSite;
 mod probes;
 mod protected;
@@ -552,8 +553,8 @@ pub enum ClassOutput {
 
 impl ClassOutput {
     pub fn finish(self, class: &Class, classes: &Classes<'_>) -> Result<Vec<u8>> {
-        match self {
-            Self::Encoded(bytes) => Ok(bytes),
+        let mut bytes = match self {
+            Self::Encoded(bytes) => bytes,
             Self::Deferred(mut pool, mut methods) => {
                 if !classes.emits_outer_this(class)? {
                     for code in methods.iter_mut().flatten() {
@@ -561,10 +562,11 @@ impl ClassOutput {
                     }
                 }
                 protected::emit(class, classes, &mut pool)?;
-                encode(class, *pool, methods, classes, None)?
-                    .ok_or_else(|| "class file limit exceeded".into())
+                encode(class, *pool, methods, classes, None)?.ok_or("class file limit exceeded")?
             }
-        }
+        };
+        classfile::mark_preview(class, classes, &mut bytes);
+        Ok(bytes)
     }
 }
 
@@ -6256,7 +6258,9 @@ impl<'a, 'p> Context<'a, 'p> {
             }
             Expr::Assign(lhs, rhs, site) => self.assignment(lhs, rhs, Some(*site)),
             Expr::InstanceOf(value, ty, annotations, site) => {
-                self.type_test_operand(value, ty, None, *site)?;
+                if let Some(source) = self.type_test_operand(value, ty, None, *site)? {
+                    return self.primitive_test_value(&source, ty);
+                }
                 if !ty.reference() {
                     self.code.op(0x57, -1);
                     self.code.op(0x03, 1);
@@ -6273,7 +6277,9 @@ impl<'a, 'p> Context<'a, 'p> {
                     self.code.op(0x03, 1);
                     return Ok(Type::Boolean);
                 }
-                self.type_test_operand(value, ty, Some(local), *site)?;
+                if let Some(source) = self.type_test_operand(value, ty, Some(local), *site)? {
+                    return self.primitive_test_value(&source, ty);
+                }
                 let class = ty.class_name().ok_or("pattern requires a reference type")?;
                 self.code.indexed(0xc1, self.pool.class(&class), 0);
                 Ok(Type::Boolean)
@@ -7292,10 +7298,9 @@ impl<'a, 'p> Context<'a, 'p> {
             || matches!(error, BodyError::TypeTestOperand(Type::Void))
         {
             error
-        } else if self.classes.preview {
-            return Err(
-                "primitive instanceof patterns with preview enabled are unsupported".into(),
-            );
+        } else if self.primitive_tests_enabled() {
+            self.primitive_pattern_site(site, site);
+            return Ok(());
         } else {
             BodyError::PrimitivePatternsDisabled
         };
@@ -7309,6 +7314,9 @@ impl<'a, 'p> Context<'a, 'p> {
             return Ok(Some(source));
         }
         self.primitive_pattern_error(site, BodyError::TypeTestOperand(source.clone()))?;
+        if self.primitive_tests_enabled() && source != Type::Void {
+            return Ok(Some(source));
+        }
         self.discard(&source);
         self.code.default_value(&Type::Null);
         Ok(None)
@@ -7340,24 +7348,39 @@ impl<'a, 'p> Context<'a, 'p> {
         ty: &Type,
         binding: Option<&LocalDecl>,
         site: TypeTestSite,
-    ) -> Result<()> {
+    ) -> Result<Option<Type>> {
         let source = self
             .type_test_value(value, site.value)?
             .map(|source| generics::capture_conversion(self.classes, source, value));
         if self.classes.erroneous_type(ty)? {
-            return Ok(());
+            return Ok(None);
         }
         let check = binding.map_or(site.operator, |local| local.name_offset);
         self.check_declared_type(ty, Some(TypeUseSite::At(check)))?;
         if let Some(local) = binding {
             self.check_binding(local)?;
         }
+        if self.primitive_tests_enabled()
+            && let Some(from) = &source
+            && (!from.reference() || !ty.reference())
+        {
+            if !ty.reference() {
+                self.primitive_pattern_site(site.target, site.value);
+            }
+            if let Some(error) = self.pattern_cast_error(from, ty, true)? {
+                self.pattern_error(site.value, error)?;
+                self.discard(from);
+                self.code.default_value(ty);
+                return Ok(Some(ty.clone()));
+            }
+            return Ok(source);
+        }
         if !ty.reference() {
             self.primitive_pattern_error(
                 site.target,
                 BodyError::PrimitivePatternTarget(ty.clone()),
             )?;
-            return Ok(());
+            return Ok(None);
         }
         let legacy = if self.classes.source_level < 16
             && !generics::local_cast_type(self.classes, ty)?
@@ -7378,12 +7401,14 @@ impl<'a, 'p> Context<'a, 'p> {
         if let Some((bit, feature, since)) = legacy
             && self.legacy_pattern_feature(bit, feature, since, site.operator)?
         {
-            return Ok(());
+            return Ok(None);
         }
-        let Some(source) = source else { return Ok(()) };
+        let Some(source) = source else {
+            return Ok(None);
+        };
         if !reference_cast(self.classes, &source, ty)? {
             self.case_error(site.value, BodyError::TypeMismatch(source, ty.clone()))?;
-            return Ok(());
+            return Ok(None);
         }
         if conversions::unchecked_cast(self, &source, ty)? {
             let mut printer = crate::diagnostics::TypePrinter::new(self.classes);
@@ -7394,7 +7419,7 @@ impl<'a, 'p> Context<'a, 'p> {
             );
             self.case_error(site.value, BodyError::MethodDeclaration(message))?;
         }
-        Ok(())
+        Ok(None)
     }
 
     fn pattern_jump(
@@ -7402,7 +7427,7 @@ impl<'a, 'p> Context<'a, 'p> {
         value: &Expr,
         local: &LocalDecl,
         site: PatternSite,
-    ) -> Result<usize> {
+    ) -> Result<Vec<usize>> {
         let ty = local.ty.as_ref().ok_or("expected a type pattern")?;
         if self.erroneous_type_pattern(value, site, local)? {
             if local.name != "_" {
@@ -7412,13 +7437,27 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.erroneous_locals.insert(self.locals.len() - 1);
             }
             self.code.op(0x03, 1);
-            return Ok(self.code.jump(0x99, -1));
+            return Ok(vec![self.code.jump(0x99, -1)]);
         }
-        self.type_test_operand(value, ty, Some(local), site.positions())?;
+        if let Some(source) = self.type_test_operand(value, ty, Some(local), site.positions())? {
+            let slot = self.scratch_slot();
+            self.code.store(slot, &source)?;
+            let mut misses = vec![];
+            self.primitive_test_misses(slot, &source, ty, &mut misses)?;
+            if misses.is_empty() {
+                self.code.op(0x04, 1);
+                misses.push(self.code.jump(0x99, -1));
+            }
+            if local.name != "_" {
+                self.primitive_binding_value(slot, &source, ty)?;
+                self.store_binding(local, ty)?;
+            }
+            return Ok(misses);
+        }
         let class = ty.class_name().ok_or("pattern requires a reference type")?;
         if local.name == "_" {
             self.code.indexed(0xc1, self.pool.class(&class), 0);
-            return Ok(self.code.jump(0x99, -1));
+            return Ok(vec![self.code.jump(0x99, -1)]);
         }
         let source = match value {
             Expr::Name(name, _) => self.slot(name).filter(|(_, ty)| ty.reference()),
@@ -7437,7 +7476,7 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         self.checkcast(ty)?;
         self.store_binding(local, ty)?;
-        Ok(no)
+        Ok(vec![no])
     }
     fn boolean_value(&mut self, expr: &Expr) -> Result<Type> {
         if !self.code.empty_stack() {
@@ -7476,7 +7515,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 true,
             ),
             Expr::Matches(value, Pattern::Bind(local, _), site) if !when_true => (
-                vec![self.pattern_jump(value, local, PatternSite::Instanceof(*site))?],
+                self.pattern_jump(value, local, PatternSite::Instanceof(*site))?,
                 true,
             ),
             Expr::Switch(switch) => return self.switch_condition(switch, when_true),

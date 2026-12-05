@@ -535,3 +535,76 @@ fn missing_pattern_types_recover_across_branches_and_captures() {
         &[],
     );
 }
+
+#[test]
+fn primitive_test_conversions_and_preview_metadata_match_jdk25() {
+    if !success(jdk("javac").arg("-version"))
+        .stdout
+        .starts_with(b"javac 25")
+    {
+        return;
+    }
+    let work = Workspace::new("primitive-instanceof-preview");
+    std::fs::write(
+        work.0.join("Main.java"),
+        r#"class Earlier {}
+class Main {
+    enum E { A }
+    static int calls;
+    static Integer value() { calls++; return 16777217; }
+    static <T extends Number> int unbox(T n) { return n instanceof int i ? i : -1; }
+    static int narrow(long n) { if (n instanceof int i) return i; return -1; }
+    static long widen(int n) { if (n instanceof long l) return l; return -1; }
+    static boolean record(Object o) { return o instanceof Pair(byte b) && b == 42; }
+    record Pair(int n) {}
+    public static void main(String[] args) {
+        System.out.println(value() instanceof float);
+        System.out.println(calls + ":" + unbox(null) + ":" + unbox(42)
+            + ":" + narrow(Long.MAX_VALUE) + ":" + widen(5) + ":" + record(new Pair(42)));
+    }
+}"#,
+    )
+    .unwrap();
+    let mut results = Vec::new();
+    for (mut compiler, out) in [(jdk("javac"), "javac"), (ravac(), "ravac")] {
+        success(compiler.current_dir(&work.0).args([
+            "--enable-preview",
+            "--release",
+            "25",
+            "-d",
+            out,
+            "Main.java",
+        ]));
+        for name in ["Main", "Main$Pair", "Main$E"] {
+            let bytes = std::fs::read(work.0.join(out).join(format!("{name}.class"))).unwrap();
+            assert_eq!(&bytes[4..8], &[255, 255, 0, 69], "{name}");
+        }
+        let earlier = std::fs::read(work.0.join(out).join("Earlier.class")).unwrap();
+        assert_eq!(&earlier[4..8], &[0, 0, 0, 69]);
+        results.push(
+            success(jdk("java").current_dir(&work.0).args([
+                "--enable-preview",
+                "-Xverify:all",
+                "-cp",
+                out,
+                "Main",
+            ]))
+            .stdout,
+        );
+    }
+    assert_eq!(results[0], results[1]);
+    compare_diagnostics(
+        "primitive-pattern-preview-werror",
+        &[(
+            "C.java",
+            "class C { boolean f(int x) { return x instanceof float; } }",
+        )],
+        &[
+            "--release",
+            "25",
+            "--enable-preview",
+            "-Xlint:preview",
+            "-Werror",
+        ],
+    );
+}
