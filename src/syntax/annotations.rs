@@ -206,7 +206,7 @@ impl Parser<'_> {
             values,
         })
     }
-    fn lexical_class(&self) -> Option<String> {
+    pub(super) fn lexical_class(&self) -> Option<String> {
         self.imports.lexical_owners.last().cloned()
     }
     pub(super) fn annotation_value_at(

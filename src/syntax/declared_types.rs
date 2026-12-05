@@ -13,7 +13,7 @@ impl Parser<'_> {
         site: Option<TypeUseSite>,
         parse: impl FnOnce(&mut Self) -> Result<Type>,
     ) -> Result<Type> {
-        let (ty, applications) = self.with_type_applications(parse)?;
+        let (ty, applications) = self.with_type_applications(self.locate_bounds, parse)?;
         if !applications.is_empty() {
             let site = site.unwrap_or_else(|| TypeUseSite::At(self.words[self.pos].0));
             self.checks
@@ -25,9 +25,10 @@ impl Parser<'_> {
 
     fn with_type_applications<R>(
         &mut self,
+        enabled: bool,
         parse: impl FnOnce(&mut Self) -> Result<R>,
     ) -> Result<(R, Vec<TypeApplication>)> {
-        if !self.locate_bounds {
+        if !enabled {
             return Ok((parse(self)?, vec![]));
         }
         let outer = self.type_applications.replace(Vec::new());
@@ -49,11 +50,13 @@ impl Parser<'_> {
         }
     }
 
-    fn record_application(&mut self, ty: &Type, arguments: Vec<usize>) {
+    fn record_application(&mut self, ty: &Type, offset: Option<usize>, arguments: Vec<usize>) {
         if !arguments.is_empty()
+            && let Some(offset) = offset
             && let Some(sites) = &mut self.type_applications
         {
             sites.push(TypeApplication {
+                offset,
                 ty: ty.clone(),
                 arguments,
             });
@@ -138,9 +141,19 @@ impl Parser<'_> {
             };
             declarations.push((name.clone(), offset));
             let mut bound_annotations = vec![];
+            let mut first_invalid = false;
             let bound = if self.take("extends") {
-                self.header_type(&mut bound_annotations, TypeTarget::Declared)?
-                    .0
+                let (bound, _) = self.type_parameter_bound(
+                    TypeTarget::Bound {
+                        method,
+                        index,
+                        bound: 0,
+                    },
+                    &mut bound_annotations,
+                    true,
+                )?;
+                first_invalid = bound.is_none();
+                bound.unwrap_or_else(|| Type::Object("java/lang/Object".into()))
             } else {
                 Type::Object("java/lang/Object".into())
             };
@@ -163,27 +176,48 @@ impl Parser<'_> {
             }
             let mut bounds = vec![bound];
             let mut position = u8::from(interface);
-            loop {
-                for a in &mut bound_annotations {
-                    a.type_use.as_mut().unwrap().target = TypeTarget::Bound {
+            for a in &mut bound_annotations {
+                a.type_use.as_mut().unwrap().target = TypeTarget::Bound {
+                    method,
+                    index,
+                    bound: position,
+                };
+            }
+            annotations.append(&mut bound_annotations);
+            signature.push_str(&bounds[0].signature());
+            while self.take("&") {
+                let first_secondary = position == u8::from(interface);
+                position = position.checked_add(1).ok_or("too many bounds")?;
+                let first_variable = matches!(bounds[0], Type::Variable(..));
+                let (next, offset) = self.type_parameter_bound(
+                    TypeTarget::Bound {
                         method,
                         index,
                         bound: position,
-                    };
+                    },
+                    &mut bound_annotations,
+                    !first_invalid && !first_variable,
+                )?;
+                if first_invalid {
+                    bound_annotations.clear();
+                    continue;
                 }
-                annotations.append(&mut bound_annotations);
-                signature.push_str(&bounds.last().unwrap().signature());
-                if !self.take("&") {
-                    break;
-                }
-                let (next, site) =
-                    self.header_type(&mut bound_annotations, TypeTarget::Declared)?;
-                let offset = site.application.unwrap_or(site.offset);
+                let Some(next) = next else {
+                    if first_variable && first_secondary {
+                        problems.push((
+                            usize::from(index),
+                            offset,
+                            DeclarationError::BoundAfterVariable,
+                        ));
+                    }
+                    bound_annotations.clear();
+                    continue;
+                };
                 if let Type::Variable(parent, _) = &next {
                     variable_bounds.push((usize::from(index), parent.clone()));
                 }
                 let problem = if matches!(bounds[0], Type::Variable(..)) {
-                    (bounds.len() == 1).then_some(DeclarationError::BoundAfterVariable)
+                    first_secondary.then_some(DeclarationError::BoundAfterVariable)
                 } else if let Type::Variable(parent, _) = &next {
                     Some(DeclarationError::VariableAsInterface(parent.clone()))
                 } else {
@@ -204,9 +238,10 @@ impl Parser<'_> {
                 if let Some(problem) = problem {
                     problems.push((usize::from(index), offset, problem));
                 }
-                bounds.push(next);
                 signature.push(':');
-                position = position.checked_add(1).ok_or("too many bounds")?;
+                signature.push_str(&next.signature());
+                bounds.push(next);
+                annotations.append(&mut bound_annotations);
             }
             if bounds.len() > 1 && !bounds.iter().any(|b| matches!(b, Type::Variable(..))) {
                 let mut parents = bounds.clone();
@@ -214,7 +249,7 @@ impl Parser<'_> {
                     parents.rotate_left(1);
                 }
                 self.checks.intersections.push((
-                    offset,
+                    offset..self.previous_end(),
                     parents,
                     self.package.trim_end_matches('/').into(),
                 ));
@@ -232,7 +267,6 @@ impl Parser<'_> {
             }
             self.need(",")?;
         }
-        let previous = self.declaration_errors.len();
         let cyclic = check_bound_cycles(
             &declarations,
             &names,
@@ -243,12 +277,15 @@ impl Parser<'_> {
                 &mut self.header_errors
             },
         );
+        let invalid = !cyclic.is_empty() || !problems.is_empty();
         for (index, offset, problem) in problems {
             if !cyclic.contains(&index) {
-                self.declaration_errors.push((offset, problem));
+                self.checks
+                    .invalid_bounds
+                    .push((offset, InvalidTypeBound::Declaration(problem)));
             }
         }
-        if !cyclic.is_empty() || self.declaration_errors.len() > previous {
+        if invalid {
             self.checks.header_types.truncate(header_start);
             signature.truncate(1);
             for (name, _) in declarations {
@@ -498,7 +535,7 @@ impl Parser<'_> {
         self.in_supertype = true;
         let result = self.header_type(out, TypeTarget::Supertype(index));
         self.in_supertype = false;
-        let (ty, mut site) = result?;
+        let (ty, mut site, _) = result?;
         if self.checks.enter_issues[issues..]
             .iter_mut()
             .any(|issue| issue.recover_missing_supertype(site.offset))
@@ -527,21 +564,71 @@ impl Parser<'_> {
         Ok(Some((ty, site)))
     }
 
+    fn type_parameter_bound(
+        &mut self,
+        target: TypeTarget,
+        annotations: &mut Vec<Annotation>,
+        report: bool,
+    ) -> Result<(Option<Type>, usize)> {
+        let issues = self.checks.enter_issues.len();
+        let (ty, site, applications) = self.header_type(annotations, target)?;
+        let offset = site.application.unwrap_or(site.offset);
+        let mut missing = false;
+        for issue in &mut self.checks.enter_issues[issues..] {
+            missing |= issue.recover_missing_type() || issue.erroneous_type();
+        }
+        if missing {
+            return Ok((None, offset));
+        }
+        if ty.declared_name().is_some() || matches!(ty, Type::Variable(..)) {
+            return Ok((Some(ty), offset));
+        }
+        if report {
+            for site in &applications {
+                self.bound_arity(site);
+            }
+            for annotation in annotations.iter_mut() {
+                if let Some(offset) = annotation.offset
+                    && (self.lookup.flags)(&annotation.name)?.is_none()
+                {
+                    let first = self.words.partition_point(|&(pos, _)| pos <= offset);
+                    let end = self.end_of_name_at(first);
+                    annotation.name = self.words[first..end]
+                        .iter()
+                        .map(|&(_, w)| if w == "." { "/" } else { w })
+                        .collect();
+                }
+            }
+            self.checks.invalid_bounds.push((
+                offset,
+                InvalidTypeBound::Type {
+                    ty,
+                    applications,
+                    annotations: std::mem::take(annotations),
+                    scope: self.lexical_class(),
+                },
+            ));
+        }
+        Ok((None, offset))
+    }
+
     fn header_type(
         &mut self,
         out: &mut Vec<Annotation>,
         target: TypeTarget,
-    ) -> Result<(Type, SupertypeSite)> {
-        let ((ty, site), applications) =
-            self.with_type_applications(|p| p.located_bound(out, target))?;
+    ) -> Result<(Type, SupertypeSite, Vec<TypeApplication>)> {
+        let ((ty, site), mut applications) = self.with_type_applications(
+            self.locate_bounds || matches!(target, TypeTarget::Bound { .. }),
+            |p| p.located_bound(out, target),
+        )?;
         if matches!(ty, Type::Parameterized(..) | Type::Member(..)) {
             self.checks.header_types.push(HeaderType {
                 ty: ty.clone(),
                 offset: site.application.unwrap_or(site.offset),
-                applications,
+                applications: std::mem::take(&mut applications),
             });
         }
-        Ok((ty, site))
+        Ok((ty, site, applications))
     }
 
     pub(super) fn located_bound(
@@ -552,8 +639,16 @@ impl Parser<'_> {
         let mut annotations = self.type_annotations(target)?;
         let mut site = SupertypeSite::default();
         let mut ty = self.declared_prefix_at(&mut annotations, Some(&mut site), true)?;
-        if matches!(target, TypeTarget::Supertype(_)) && matches!(self.peek(), "[" | "@") {
-            site.offset = self.words[self.pos].0;
+        if matches!(target, TypeTarget::Supertype(_) | TypeTarget::Bound { .. })
+            && matches!(self.peek(), "[" | "@")
+        {
+            site.offset =
+                self.words[if matches!(target, TypeTarget::Bound { .. }) && !ty.reference() {
+                    self.after_annotations(self.pos)
+                } else {
+                    self.pos
+                }]
+                .0;
             site.application = None;
             let (dimensions, _) =
                 self.declared_dimensions(&mut annotations, DimensionMode::Type)?;
@@ -633,7 +728,7 @@ impl Parser<'_> {
             }
         }
         let value = self.named_member(start, end, &annotated_names, value, application)?;
-        self.record_application(&value, positions);
+        self.record_application(&value, application, positions);
         let ty = self.member_type_suffix(value, annotations, site, None, issues, validations)?;
         if check_raw {
             self.raw_type_use(start, &ty, annotations)?;
@@ -879,7 +974,7 @@ impl Parser<'_> {
             } else {
                 self.member_of(&value, member, selection, application)?
             };
-            self.record_application(&value, positions);
+            self.record_application(&value, application, positions);
             if application.is_some() {
                 let count = self.declaration_errors.len() - argument_issues;
                 self.declaration_errors[issues..].rotate_right(count);
@@ -1342,9 +1437,12 @@ impl Parser<'_> {
             if self.type_applications.is_some() {
                 positions.push(offset);
             }
-            if !ty.reference() {
-                return Err("generic arguments must be reference types".into());
-            }
+            let ty = if ty.reference() {
+                ty
+            } else {
+                self.non_reference_argument(offset, &ty);
+                Type::Object("java/lang/Object".into())
+            };
             if !annotations.is_empty() {
                 let index = u8::try_from(args.len())
                     .map_err(|_| "type argument index exceeds JVM limit")?;
