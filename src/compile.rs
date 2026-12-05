@@ -2877,6 +2877,7 @@ impl<'a, 'p> Context<'a, 'p> {
             | Expr::Or(.., site)
             | Expr::Unary(UnaryOp::Not, _, site) => Some(site.operator),
             Expr::Increment(.., offset) | Expr::Erroneous(offset) => Some(*offset),
+            Expr::InvalidWrite(.., site) => Some(site.operator),
             Expr::Lambda(lambda) => Some(lambda.offset),
             Expr::Conditional(_, _, _, offsets) => Some(offsets.question),
             Expr::Switch(switch) => Some(switch.offset),
@@ -5809,6 +5810,21 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.code.op(0x01, 1);
                 Ok(Type::Null)
             }
+            Expr::InvalidWrite(target, rhs, site) => {
+                if !self.probing_types {
+                    let ty = self.expr(target)?;
+                    self.discard(&ty);
+                    if !self.failed_value(target) {
+                        self.case_error(site.left, BodyError::ExpectedVariable)?;
+                    }
+                    if let Some(r) = rhs {
+                        self.check_erroneous_initializer(r)?;
+                    }
+                }
+                self.failed_value_site = Some(site.operator);
+                self.code.default_value(&Type::Null);
+                Ok(Type::Null)
+            }
             Expr::Erroneous(offset) => {
                 self.failed_value_site = Some(*offset);
                 self.code.op(0x01, 1);
@@ -6485,7 +6501,7 @@ impl<'a, 'p> Context<'a, 'p> {
         let mut unreachable = false;
         let dead_code = self.dead_code;
         for statement in statements {
-            if !falls_through {
+            let reachability = if !falls_through {
                 self.dead_code = true;
                 let first = match &statement.kind {
                     Stmt::Locals(locals) => locals.first().unwrap_or(statement),
@@ -6495,10 +6511,13 @@ impl<'a, 'p> Context<'a, 'p> {
                     Stmt::Local(local, _) => Some(local.name_offset),
                     _ => statement.offset,
                 };
-                self.unreachable_statement(offset)?;
                 unreachable = true;
-            }
+                self.unreachable_statement(offset)
+            } else {
+                Ok(())
+            };
             falls_through = self.statement(statement)?;
+            reachability?;
         }
         self.dead_code = dead_code;
         Ok(falls_through && !unreachable)

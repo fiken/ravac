@@ -1159,10 +1159,17 @@ impl<'a> Context<'a, '_> {
                             }
                             _ => false,
                         };
-                        if !unknown_receiver {
-                            let why = inner
-                                .poly_void_error(expr)
-                                .unwrap_or(VoidTargetError::Statement);
+                        let why = inner.poly_void_error(expr);
+                        let invalid_body = if why.is_none() {
+                            let first = inner.diagnostic_count();
+                            let ty = inner.expr(expr)?;
+                            inner.discard(&ty);
+                            inner.failed_value(expr) || inner.diagnostic_count() > first
+                        } else {
+                            unknown_receiver
+                        };
+                        if !invalid_body {
+                            let why = why.unwrap_or(VoidTargetError::Statement);
                             if invalid_params {
                                 inner.attribution_error(offset, BodyError::VoidTarget(why, true));
                             } else {

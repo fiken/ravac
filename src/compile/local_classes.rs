@@ -429,6 +429,12 @@ impl FreeNames<'_, '_> {
                 self.expr(a)?;
                 self.expr(b)?;
             }
+            Expr::InvalidWrite(target, rhs, _) => {
+                self.expr(target)?;
+                if let Some(rhs) = rhs {
+                    self.expr(rhs)?;
+                }
+            }
             Expr::Assign(a, b, _) => {
                 self.expr(a)?;
                 self.expr(&b.expr)?;

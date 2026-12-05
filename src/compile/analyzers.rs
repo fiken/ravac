@@ -103,6 +103,12 @@ fn visit(expr: &mut Expr, f: &mut dyn FnMut(&mut Expr)) {
             visit(a, f);
             visit(b, f);
         }
+        Expr::InvalidWrite(target, rhs, _) => {
+            visit(target, f);
+            if let Some(rhs) = rhs {
+                visit(rhs, f);
+            }
+        }
         Expr::Assign(a, b, _) => {
             visit(a, f);
             visit(&mut b.expr, f);

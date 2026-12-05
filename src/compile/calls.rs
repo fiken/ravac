@@ -73,6 +73,7 @@ pub(super) struct ArgumentErrors {
     deferred: Vec<std::ops::Range<usize>>,
     pub(super) erroneous: bool,
     failed_value: bool,
+    last_failed: bool,
 }
 
 pub(super) fn deferred_argument(arg: &Expr) -> bool {
@@ -99,6 +100,7 @@ impl ArgumentErrors {
     ) {
         let end = ctx.diagnostic_count();
         let failed_value = ctx.failed_value(arg);
+        self.last_failed = failed_value;
         if start >= end {
             self.erroneous |= failed_value;
             return;
@@ -385,7 +387,7 @@ impl SelectedCall<'_, '_> {
     }
 
     pub(super) fn warn_inexact(&self, classes: &Classes<'_>, offset: usize) -> Result<()> {
-        if self.expand || self.method.flags & VARARGS == 0 {
+        if self.expand || self.errors.last_failed || self.method.flags & VARARGS == 0 {
             return Ok(());
         }
         if let (Some(array @ Type::Array(element)), Some(actual)) =

@@ -448,6 +448,13 @@ impl<'a> Analyzer<'a> {
                 self.expr(cond);
                 self.expr(a) | self.expr(b)
             }
+            Expr::InvalidWrite(target, rhs, _) => {
+                self.expr(target);
+                if let Some(rhs) = rhs {
+                    self.expr(rhs);
+                }
+                0
+            }
             Expr::Assign(lhs, rhs, _) => {
                 self.assign(lhs, &rhs.expr);
                 0

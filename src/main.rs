@@ -2300,6 +2300,7 @@ fn compile_sources(
         }
         nested_class_errors |= class.enclosing.is_some() && !mismatches.is_empty();
         let mut header_offsets = Vec::new();
+        mismatches.sort_by_key(diagnostics::BodyDiagnostic::requires_flow_analysis);
         for error in mismatches {
             if let diagnostics::BodyError::BadClass(name) = &error.kind
                 && !bad_classes.insert(name.clone())
