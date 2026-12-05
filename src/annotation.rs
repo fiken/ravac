@@ -23,11 +23,18 @@ impl Annotation {
     }
 }
 
+pub struct ScopingAnnotations {
+    pub offset: usize,
+    pub annotations: Vec<Annotation>,
+    pub modifiers: bool,
+}
+
 pub struct UseSite {
     pub offset: usize,
     pub name_offset: usize,
     pub group: usize,
     pub type_position: bool,
+    pub erroneous_qualifier: bool,
     pub nested: bool,
     /// Klassen hvis kropp omslutter annotasjonen; `None` for toppnivåklassens egne annotasjoner.
     pub scope: Option<String>,
@@ -143,6 +150,12 @@ pub fn attribute(
     Ok(())
 }
 
+#[derive(Default)]
+pub struct Validation {
+    pub stops: bool,
+    pub body_anchors: HashMap<(usize, usize), usize>,
+}
+
 /// Attribuerer annotasjonene i kropper (og deklarasjonene om de ikke er attribuert) og validerer alle.
 #[allow(clippy::too_many_arguments)]
 /// Validerer alle annotasjonsbruk som javacs `Check.validateAnnotation`. Gir om en feil må
@@ -155,22 +168,25 @@ pub fn check(
     raw: bool,
     reported: &mut [HashSet<usize>],
     mut report: impl FnMut(usize, usize, String),
-) -> crate::syntax::Result<bool> {
+) -> crate::syntax::Result<Validation> {
     let sites = declaration_sites(units, origins, checks);
-    let mut stops = false;
+    let mut result = Validation::default();
     let hosts = hosts(checks, units, origins);
     for (file, checks) in checks.iter().enumerate() {
-        stops |= check_uses(
-            &checks.annotations,
+        result.stops |= check_uses(
+            checks,
             &sites[file],
             hosts[file],
             classes,
             raw,
             &mut reported[file],
+            |offset, anchor| {
+                result.body_anchors.insert((file, offset), anchor);
+            },
             |offset, msg| report(file, offset, msg),
         )?;
     }
-    Ok(stops)
+    Ok(result)
 }
 
 /// Den første toppnivåklassen i hver fil.
@@ -206,14 +222,21 @@ impl UseSite {
 }
 
 fn check_uses(
-    uses: &[UseSite],
+    checks: &crate::syntax::SourceChecks,
     sites: &HashMap<usize, targets::Site<'_>>,
     host: Option<&crate::syntax::Class>,
     classes: &crate::classpath::Classes<'_>,
     raw: bool,
     reported: &mut HashSet<usize>,
+    mut anchor: impl FnMut(usize, usize),
     mut report: impl FnMut(usize, String),
 ) -> crate::syntax::Result<bool> {
+    let uses = &checks.annotations;
+    let scoping: HashMap<_, _> = checks
+        .scoping_annotations
+        .iter()
+        .filter_map(|g| Some((g.annotations.first()?.offset?, g)))
+        .collect();
     let mut validation = Vec::new();
     let mut emit = |offset, message| {
         let new = reported.insert(offset);
@@ -223,6 +246,17 @@ fn check_uses(
         new
     };
     for site in uses {
+        if let Some(group) = scoping.get(&site.offset)
+            && let Some(message) = group.message(site, sites, host, classes, raw)?
+        {
+            validation.push((site.validation_order(), false, group.offset, message));
+            if let Some(at) = site.validated.filter(|_| site.depth > 0) {
+                anchor(group.offset, at);
+                for offset in group.annotations.iter().filter_map(|a| a.offset) {
+                    anchor(offset, at);
+                }
+            }
+        }
         let Some(class) = classes.find(&site.name)? else {
             continue;
         };
@@ -253,10 +287,16 @@ fn check_uses(
         }
         let validated = site.validation_order();
         let placement = targets::placement(site, sites);
-        if let Some(placement) = placement
+        if !site.erroneous_qualifier
+            && let Some(placement) = placement
             && let Some(error) = placement.check(def, &site.name, false, raw, classes)
         {
-            validation.push((validated, placement.class().is_none(), site.offset, error));
+            validation.push((
+                validated,
+                validated.0 || placement.class().is_none(),
+                site.offset,
+                error,
+            ));
         }
         // javacs `validateAnnotation`; grensesnitt sjekkes etter klassekroppen.
         if site.name == "java/lang/FunctionalInterface"
@@ -267,7 +307,7 @@ fn check_uses(
             let target = classes.qualified_name(&target.name);
             validation.push((
                 validated,
-                false,
+                validated.0,
                 site.offset,
                 if raw {
                     format!(
@@ -310,8 +350,8 @@ fn check_uses(
         stops |= emit(offset, message);
     })?;
     validation.sort_by_key(|(validated, ..)| *validated);
-    for ((body, ..), malformed, offset, message) in validation {
-        stops |= emit(offset, message) && (body || malformed);
+    for (_, stop, offset, message) in validation {
+        stops |= emit(offset, message) && stop;
     }
     Ok(stops)
 }

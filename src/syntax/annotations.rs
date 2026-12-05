@@ -184,6 +184,7 @@ impl Parser<'_> {
             name_offset,
             group: preceding.first().and_then(|a| a.offset).unwrap_or(offset),
             type_position: target.is_some(),
+            erroneous_qualifier: false,
             nested,
             scope: self.lexical_class(),
             in_body: self.block_depth > 0,
@@ -408,6 +409,89 @@ impl Parser<'_> {
         *values = annotations;
         Ok(())
     }
+    pub(super) fn scoping_annotations(
+        &mut self,
+        start: usize,
+        ty: &Type,
+        annotations: &[Annotation],
+        modifiers: bool,
+    ) -> Result<()> {
+        if annotations.is_empty() {
+            return Ok(());
+        }
+        let mut leaf = ty;
+        while let Type::Array(element) = leaf {
+            leaf = element;
+        }
+        let Some(binary) = leaf.declared_name() else {
+            return Ok(());
+        };
+        let first_end = self.type_arguments_end(start + 1).unwrap_or(start + 1);
+        if first_end >= self.pos || self.words[first_end].1 != "." {
+            return Ok(());
+        }
+        if (self.lookup.flags)(binary)?.is_none() {
+            return Ok(());
+        }
+        let mut segments = vec![(start, start)];
+        let mut dot = first_end;
+        while dot < self.pos && self.words[dot].1 == "." {
+            let name = self.after_annotations(dot + 1);
+            segments.push((dot, name));
+            dot = self.type_arguments_end(name + 1).unwrap_or(name + 1);
+        }
+        let scoping = segments
+            .len()
+            .saturating_sub(1 + self.inner_type_depth(binary)?);
+        for &(select, token) in segments[..scoping].iter().rev() {
+            let begin = if select == start {
+                0
+            } else {
+                self.words[select].0
+            };
+            let end = self.words[token].0;
+            let group: Vec<_> = annotations
+                .iter()
+                .filter(|a| {
+                    a.type_use.is_none() == modifiers
+                        && a.offset.is_some_and(|o| begin <= o && o < end)
+                })
+                .cloned()
+                .collect();
+            if group.is_empty() {
+                continue;
+            }
+            if !modifiers && select == start {
+                let first = self.words[start].1;
+                if (self.lookup.flags)(&self.qualified(first)?)?.is_none() {
+                    self.missing_annotated_qualifier(start, first, &[])?;
+                    return Ok(());
+                }
+            }
+            let offset = if modifiers {
+                let &(last_dot, last_name) = segments.last().unwrap();
+                if self.words[last_name + 1].1 == "<" {
+                    self.words[last_name + 1].0
+                } else if self.words[last_dot + 1].1 == "@" {
+                    self.words[last_dot + 1].0
+                } else {
+                    self.words[last_dot].0
+                }
+            } else {
+                self.words[select].0
+            };
+            self.checks
+                .scoping_annotations
+                .push(crate::annotation::ScopingAnnotations {
+                    offset,
+                    annotations: group,
+                    modifiers,
+                });
+            break;
+        }
+        Ok(())
+    }
+
     pub(super) fn annotations(&mut self) -> Result<Vec<Annotation>> {
         let mut annotations = vec![];
         self.extend_annotations(&mut annotations)?;

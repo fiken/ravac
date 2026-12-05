@@ -38,6 +38,7 @@ pub struct EnterIssue {
     /// Navnet på en annotasjon, ikke en type i deklarasjonen.
     annotation: bool,
     recoverable: bool,
+    invalid_qualifier: bool,
     problem: Problem,
 }
 
@@ -327,11 +328,12 @@ impl EnterIssue {
         )
     }
 
-    pub(super) fn invalid_application(&self) -> bool {
-        matches!(
-            self.problem,
-            Problem::TypeArity(_) | Problem::InvalidTypeUse(DeclarationError::ClassRequired(_))
-        )
+    pub(super) fn invalid_type_tree(&self) -> bool {
+        self.invalid_qualifier
+            || matches!(
+                self.problem,
+                Problem::TypeArity(_) | Problem::InvalidTypeUse(DeclarationError::ClassRequired(_))
+            )
     }
 
     pub(super) fn ambiguous_type(&self) -> bool {
@@ -341,7 +343,7 @@ impl EnterIssue {
     pub(super) fn recover_local_type(&mut self, end: usize) -> bool {
         if self.phase == Phase::Body
             && !self.annotation
-            && (self.invalid_application()
+            && (self.invalid_type_tree()
                 || self.offset < end
                     && matches!(
                         self.problem,
@@ -358,7 +360,7 @@ impl EnterIssue {
     pub(super) fn erroneous_type(&self) -> bool {
         !self.annotation
             && (self.unresolved()
-                || self.invalid_application()
+                || self.invalid_type_tree()
                 || matches!(self.problem, Problem::NonReferenceArgument(_)))
     }
 
@@ -820,6 +822,21 @@ impl Parser<'_> {
         self.record_missing_type(offset, name, location, vec![]);
     }
 
+    pub(super) fn missing_annotated_qualifier(
+        &mut self,
+        start: usize,
+        name: &str,
+        dots: &[usize],
+    ) -> Result<()> {
+        let from = self.checks.enter_issues.len();
+        self.missing_type(start, name, false, dots)?;
+        for issue in &mut self.checks.enter_issues[from..] {
+            issue.invalid_qualifier = true;
+            issue.recover_missing_type();
+        }
+        Ok(())
+    }
+
     pub(super) fn missing_type(
         &mut self,
         start: usize,
@@ -1082,7 +1099,7 @@ impl Parser<'_> {
     ) -> Result<bool> {
         if !self.checks.enter_issues[first_issue..]
             .iter()
-            .any(EnterIssue::invalid_application)
+            .any(EnterIssue::invalid_type_tree)
         {
             return Ok(false);
         }
@@ -1134,6 +1151,7 @@ impl Parser<'_> {
             class,
             annotation: false,
             recoverable,
+            invalid_qualifier: false,
             problem,
         });
     }

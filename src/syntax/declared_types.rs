@@ -750,9 +750,12 @@ impl Parser<'_> {
         let value = self.named_member(start, end, &annotated_names, value, application)?;
         self.record_application(&value, positions);
         let ty = self.member_type_suffix(value, annotations, site, None, &checks, invalid)?;
+        if !invalid {
+            self.scoping_annotations(start, &ty, annotations, false)?;
+        }
         if self.checks.enter_issues[checks.enter..]
             .iter()
-            .any(|i| i.invalid_application())
+            .any(|i| i.invalid_type_tree())
         {
             return Ok(ty.erased());
         }
@@ -892,16 +895,12 @@ impl Parser<'_> {
         Ok(())
     }
 
-    pub(super) fn inner_type_depth(&self, mut name: &str) -> Result<usize> {
-        let mut depth = 0;
-        while let Some((owner, _)) = name.rsplit_once('$') {
-            if (self.lookup.flags)(name)?.is_none_or(|flags| flags & STATIC != 0) {
-                break;
-            }
-            depth += 1;
-            name = owner;
+    pub(super) fn inner_type_depth(&self, name: &str) -> Result<usize> {
+        if name.contains('$') {
+            (self.lookup.inner_depth)(name)
+        } else {
+            Ok(0)
         }
-        Ok(depth)
     }
 
     pub(super) fn member_type_suffix(
@@ -1268,6 +1267,7 @@ impl Parser<'_> {
             || (site.is_some() && end > start + 1)
         {
             let mut name = self.dotted_name()?;
+            let mut missing_qualifier = false;
             annotated_names.extend((start..end).step_by(2));
             let mut dots = vec![];
             while self.take(".") {
@@ -1278,15 +1278,38 @@ impl Parser<'_> {
                 if let Some(site) = site.as_deref_mut() {
                     site.offset = self.words[self.pos - 1].0;
                 }
+                let uses = self.checks.annotations.len();
                 let mut level = self.type_annotations(TypeTarget::Declared)?;
                 name.push('/');
                 annotated_names.push(self.pos);
                 name.push_str(&self.name()?);
                 if !level.is_empty() {
                     let binary = self.qualified(&name)?;
+                    if !missing_qualifier
+                        && self.peek() == "."
+                        && (self.lookup.flags)(&binary)?.is_none()
+                    {
+                        self.missing_annotated_qualifier(start, &name, &dots)?;
+                        missing_qualifier = true;
+                        for site in &mut self.checks.annotations[uses..] {
+                            site.erroneous_qualifier =
+                                level.iter().any(|a| a.offset == Some(site.offset));
+                        }
+                    } else if missing_qualifier && self.peek() == "." {
+                        self.checks.scoping_annotations.push(
+                            crate::annotation::ScopingAnnotations {
+                                offset: self.words[*dots.last().unwrap()].0,
+                                annotations: level.clone(),
+                                modifiers: false,
+                            },
+                        );
+                    }
                     prepend(&mut level, [1, 0], self.inner_type_depth(&binary)?);
                     annotations.extend(level);
                 }
+            }
+            if missing_qualifier {
+                return Ok(format!("L{};", self.qualified(&name)?));
             }
             let mut qualifiers = Vec::new();
             let binary = self.named_type(

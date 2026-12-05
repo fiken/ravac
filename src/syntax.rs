@@ -959,6 +959,7 @@ pub struct Lookup<'a> {
     pub check_package: &'a dyn Fn(&str) -> Result<()>,
     pub project: &'a dyn Fn(&Type, &str) -> Result<Option<Type>>,
     pub flags: &'a dyn Fn(&str) -> Result<Option<u16>>,
+    pub inner_depth: &'a dyn Fn(&str) -> Result<usize>,
     pub member: &'a dyn Fn(&str, &str) -> Result<Option<String>>,
     pub static_import_types: &'a dyn Fn(&str, &str, &str) -> Result<Vec<String>>,
 }
@@ -2392,6 +2393,7 @@ pub struct SourceChecks {
     pub grouped_arguments: std::collections::BTreeMap<usize, usize>,
     pub intersections: Vec<(std::ops::Range<usize>, Vec<Type>, String)>,
     pub annotations: Vec<crate::annotation::UseSite>,
+    pub scoping_annotations: Vec<crate::annotation::ScopingAnnotations>,
     pub annotation_defaults: Vec<crate::annotation::DefaultSite>,
     pub variables: Vec<AnnotatedVariable>,
 }
@@ -4545,6 +4547,12 @@ impl<'a> Parser<'a> {
                         parsed => parsed?,
                     }
                 };
+                self.scoping_annotations(
+                    return_start,
+                    &ty,
+                    &annotations[..return_annotations_start],
+                    true,
+                )?;
                 self.annotate_raw_type(
                     return_start,
                     &ty,
@@ -4841,6 +4849,7 @@ impl<'a> Parser<'a> {
                             |p| p.declared_prefix(&mut positioned),
                         )?
                     };
+                    self.scoping_annotations(type_start, &parameter, &modifiers, true)?;
                     self.annotate_raw_type(type_start, &parameter, &modifiers, true)?;
                     let (dims, varargs) = if void_parameter && self.peek() != "..." {
                         (0, false)
@@ -5789,7 +5798,9 @@ impl<'a> Parser<'a> {
         let mut alternatives = vec![];
         loop {
             let mut site = SupertypeSite::default();
+            let start = self.pos;
             let ty = self.declared_prefix_at(&mut annotations, Some(&mut site), true)?;
+            self.scoping_annotations(start, &ty, &annotations, true)?;
             let name = match ty {
                 Type::Object(name) => name,
                 Type::Variable(variable, _) => {
@@ -6365,6 +6376,9 @@ impl<'a> Parser<'a> {
         } else {
             return Ok(None);
         };
+        if let Some(ty) = &ty {
+            self.scoping_annotations(type_token, ty, &annotations, true)?;
+        }
         if resource && matches!(self.peek(), ";" | ")") {
             self.expected_after_token(DeclarationError::MissingIdentifier);
             return Ok(None);
@@ -6741,12 +6755,14 @@ impl<'a> Parser<'a> {
                         } else {
                             kind = LambdaParameterKind::Explicit;
                             let mut positioned = Vec::new();
+                            let start = self.pos;
                             let void = self.take_void_parameter(offset);
                             let ty = if void {
                                 Type::Void
                             } else {
                                 self.declared_prefix(&mut positioned)?
                             };
+                            self.scoping_annotations(start, &ty, &annotations, true)?;
                             let (dims, spread) = if void && self.peek() != "..." {
                                 (0, false)
                             } else {
@@ -7031,7 +7047,7 @@ impl<'a> Parser<'a> {
                 self.need(")")?;
                 let invalid_target = self.checks.enter_issues[primary_issues..]
                     .iter()
-                    .any(|i| i.invalid_application());
+                    .any(|i| i.invalid_type_tree());
                 let mut operand_offset = self.words[self.pos].0;
                 let value = if ty.reference()
                     && mode != ExpressionMode::SwitchLabel
@@ -7215,6 +7231,9 @@ impl<'a> Parser<'a> {
                 &checks,
                 invalid,
             )?;
+            if !invalid {
+                self.scoping_annotations(type_start, &ty, &annotations, false)?;
+            }
             let diamond = creation.diamond;
             if !diamond {
                 self.raw_type_use(type_start, &ty, &annotations)?;
@@ -7596,7 +7615,7 @@ impl<'a> Parser<'a> {
             let invalid_qualifier = matches!(expr, Expr::TypeQualifier(..))
                 && self.checks.enter_issues[primary_issues..]
                     .iter()
-                    .any(|i| i.invalid_application());
+                    .any(|i| i.invalid_type_tree());
             if invalid_qualifier {
                 expr = Expr::erroneous(start);
             }

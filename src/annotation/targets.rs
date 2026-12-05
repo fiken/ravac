@@ -8,13 +8,14 @@ enum Symbol<'a> {
     Class(&'a Class),
     Method(&'a Class, &'a Method),
     Variable(&'a str),
+    Component(&'a str, bool, bool),
 }
 
 impl Symbol<'_> {
     fn label(self, classes: &Classes<'_>) -> String {
         match self {
             Self::Class(c) => classes.qualified_name(&c.name),
-            Self::Variable(name) => name.into(),
+            Self::Variable(name) | Self::Component(name, ..) => name.into(),
             Self::Method(c, m) => {
                 let (prefix, params) = m
                     .binary_signature
@@ -122,6 +123,83 @@ impl<'a> Site<'a> {
     }
 }
 
+impl super::ScopingAnnotations {
+    pub(super) fn message(
+        &self,
+        site: &UseSite,
+        sites: &HashMap<usize, Site<'_>>,
+        host: Option<&Class>,
+        classes: &Classes<'_>,
+        raw: bool,
+    ) -> crate::syntax::Result<Option<String>> {
+        let scope = match &site.scope {
+            Some(name) => classes.find(name)?,
+            None => host,
+        }
+        .map(|c| crate::classfile::AnnotationScope::new(c, 0));
+        let mut names = Vec::new();
+        for (index, annotation) in self.annotations.iter().enumerate() {
+            if self.modifiers {
+                let Some(def) = classes
+                    .find(&annotation.name)?
+                    .and_then(|c| c.definition.as_ref())
+                else {
+                    continue;
+                };
+                let target = annotation.offset.and_then(|p| sites.get(&p));
+                if !def.targets.as_ref().is_some_and(|t| {
+                    t.contains("TYPE_USE")
+                        && target.is_none_or(|s| match s.symbol {
+                            Some(Symbol::Component(_, accessor, parameter)) => {
+                                !(t.contains("FIELD") || t.contains("RECORD_COMPONENT"))
+                                    || accessor && !t.contains("METHOD")
+                                    || parameter && !t.contains("PARAMETER")
+                            }
+                            _ if s.kind == "RECEIVER" => !t.contains("PARAMETER"),
+                            _ => !t.contains(s.kind),
+                        })
+                }) {
+                    continue;
+                }
+                let same = |a: &Annotation| a.name == annotation.name;
+                if self.annotations[..index].iter().any(same) {
+                    continue;
+                }
+                if self.annotations[index + 1..].iter().any(same) {
+                    if let Some(container) = &def.container {
+                        let repeated = self.annotations[index..]
+                            .iter()
+                            .filter(|a| same(a))
+                            .map(|a| a.display(classes, scope))
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        names.push(format!(
+                            "@{}({{{repeated}}})",
+                            classes.qualified_name(container)
+                        ));
+                    }
+                    continue;
+                }
+            }
+            names.push(annotation.display(classes, scope));
+        }
+        if names.is_empty() {
+            return Ok(None);
+        }
+        let single = names.len() == 1;
+        let names = names.join(",");
+        Ok(Some(if raw {
+            let suffix = if single { ".1" } else { "" };
+            format!("compiler.err.cant.type.annotate.scoping{suffix}: {names}")
+        } else {
+            let plural = if single { "" } else { "s" };
+            format!(
+                "scoping construct cannot be annotated with type-use annotation{plural}: {names}"
+            )
+        }))
+    }
+}
+
 pub(super) fn placement<'a>(site: &UseSite, sites: &HashMap<usize, Site<'a>>) -> Option<Site<'a>> {
     sites.get(&site.offset).copied().or_else(|| {
         site.type_position.then_some(Site {
@@ -156,10 +234,19 @@ pub fn declaration_sites<'a>(
         })
         .collect();
     for (c, &file) in units.iter().zip(origins) {
+        let mut propagated = HashMap::new();
         let mut insert = |items: &[Annotation], kind, type_use, symbol| {
             for a in items {
                 let Some(offset) = a.offset else { continue };
                 if a.from_component && kind != "RECORD_COMPONENT" {
+                    if !checks[file].scoping_annotations.is_empty()
+                        && matches!(kind, "METHOD" | "PARAMETER")
+                    {
+                        let (accessor, parameter) =
+                            propagated.entry(offset).or_insert((false, false));
+                        *accessor |= kind == "METHOD";
+                        *parameter |= kind == "PARAMETER";
+                    }
                     continue;
                 }
                 let (kind, type_use) = match a.type_use.as_ref().map(|t| t.target) {
@@ -167,6 +254,15 @@ pub fn declaration_sites<'a>(
                     Some(TypeTarget::Receiver) => ("RECEIVER", true),
                     Some(_) => continue,
                     None => (kind, type_use),
+                };
+                let symbol = if let Symbol::Variable(name) = symbol
+                    && kind == "RECORD_COMPONENT"
+                {
+                    let (accessor, parameter) =
+                        propagated.get(&offset).copied().unwrap_or_default();
+                    Symbol::Component(name, accessor, parameter)
+                } else {
+                    symbol
                 };
                 files[file].insert(
                     offset,
