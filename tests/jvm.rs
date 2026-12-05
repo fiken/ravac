@@ -7718,7 +7718,9 @@ fn inherited_object_methods_and_specialized_defaults_implement_interfaces() {
     let main = w.0.join("Main.java");
     fs::write(
         &item,
-        r#"package demo; interface Item extends Comparable<Item> {
+        r#"package demo; interface Named { Object name(); }
+        interface Item extends Comparable<Item>, Named {
+        default String name() { return "item"; }
         boolean equals(Object other);
         default int compareTo(Item other) { return equals(other) ? 7 : 8; }
     }"#,
@@ -7732,6 +7734,7 @@ fn inherited_object_methods_and_specialized_defaults_implement_interfaces() {
             Comparable<Item> c = m;
             System.out.println(c.compareTo(m));
             System.out.println(c.compareTo(new Main()));
+            System.out.println(((Named) m).name());
         }
     }"#,
     )
@@ -7766,7 +7769,7 @@ fn inherited_object_methods_and_specialized_defaults_implement_interfaces() {
             cmd.arg(&item);
         }
         success(cmd.arg("-d").arg(&out).arg(&main));
-        assert_eq!(execute(&out).stdout, b"7\n8\n");
+        assert_eq!(execute(&out).stdout, b"7\n8\nitem\n");
         let rejected = compiler()
             .arg("-cp")
             .arg(&out)
