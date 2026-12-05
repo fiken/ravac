@@ -1674,6 +1674,7 @@ impl<'a> Context<'a, '_> {
         args: &[Expr],
         context: CallContext,
         evidence: &mut HashMap<usize, Vec<Type>>,
+        on_fallback: impl FnOnce(),
     ) -> Option<Type> {
         let index = prefix.len();
         let arg = args.get(index)?;
@@ -1697,6 +1698,7 @@ impl<'a> Context<'a, '_> {
         if !diamond && let Some(target) = solve() {
             return Some(target);
         }
+        on_fallback();
         let mut lifted_capture = false;
         let mut probe = |i: usize| {
             let Some(argument) = args.get(i) else {
@@ -2034,7 +2036,17 @@ impl<'a> Context<'a, '_> {
                 Expr::New(_, _, true, _) | Expr::Call(..) | Expr::Conditional(..) | Expr::Switch(_)
             ) {
                 let nested_lambda = std::cell::LazyCell::new(|| Self::has_nested_lambda(arg));
-                let mut argument_target = |m: &Candidate<'a>| {
+                let mut branch_reference = None;
+                let mut argument_target = |candidate: usize, m: &Candidate<'a>| {
+                    let mut missing_target = || {
+                        if !m.fixed_parameters
+                            && *branch_reference
+                                .get_or_insert_with(|| self.pertinent_reference_branch(arg))
+                            && m.inferred_parameter(index)
+                        {
+                            errors.reference_bound_checks.push(candidate);
+                        }
+                    };
                     if let Some((array @ Type::Array(element), fixed)) = m.params.split_last()
                         && m.flags & VARARGS != 0
                         && index >= fixed.len()
@@ -2092,9 +2104,19 @@ impl<'a> Context<'a, '_> {
                     if matches!(param, Type::Parameterized(..))
                         && (m.fixed_parameters || param != declared)
                     {
+                        missing_target();
                         return Some(param.clone());
                     }
-                    self.poly_argument_target(m, receiver_type, &actual, args, context, &mut evidence)
+                    let target = self.poly_argument_target(
+                        m,
+                        receiver_type,
+                        &actual,
+                        args,
+                        context,
+                        &mut evidence,
+                        missing_target,
+                    );
+                    target
                     .filter(|guess| {
                         m.inference_target.is_none() || param == declared || self.convertible(guess, param, true).unwrap_or(false)
                     })
@@ -2107,15 +2129,23 @@ impl<'a> Context<'a, '_> {
                             || *t == Type::Boolean
                     })
                 };
-                let first = argument_target(&methods[0]);
+                let first = argument_target(0, &methods[0]);
                 let mut selected = (methods.len() == 1).then(|| &methods[0]);
-                let expected = if methods[1..].iter().all(|m| argument_target(m) == first) {
+                let expected = if methods
+                    .iter()
+                    .enumerate()
+                    .skip(1)
+                    .all(|(i, m)| argument_target(i, m) == first)
+                {
                     first
                 } else if self.standalone_call(arg)? {
                     None
                 } else if *nested_lambda || self.needs_overload_target(arg) {
-                    let candidates: Vec<_> =
-                        methods.iter().map(|m| (m, argument_target(m))).collect();
+                    let candidates: Vec<_> = methods
+                        .iter()
+                        .enumerate()
+                        .map(|(i, m)| (m, argument_target(i, m)))
+                        .collect();
                     match self.most_specific_target(
                         owner,
                         receiver_type,
@@ -2142,8 +2172,8 @@ impl<'a> Context<'a, '_> {
                 {
                     None
                 } else {
-                    let mut viable = methods.iter().filter_map(|m| {
-                        let target = argument_target(m);
+                    let mut viable = methods.iter().enumerate().filter_map(|(i, m)| {
+                        let target = argument_target(i, m);
                         let param = target.as_ref().or_else(|| m.params.get(index))?;
                         self.type_probe(&mut Pool::default())
                             .checked_expr(arg, param)
@@ -2153,8 +2183,11 @@ impl<'a> Context<'a, '_> {
                     match viable.next() {
                         Some(first) if viable.all(|t| t == first) => first,
                         Some(_) => {
-                            let candidates: Vec<_> =
-                                methods.iter().map(|m| (m, argument_target(m))).collect();
+                            let candidates: Vec<_> = methods
+                                .iter()
+                                .enumerate()
+                                .map(|(i, m)| (m, argument_target(i, m)))
+                                .collect();
                             self.most_specific_target(
                                 owner,
                                 receiver_type,

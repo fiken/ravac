@@ -2588,6 +2588,22 @@ impl<'a> Context<'a, '_> {
         })
     }
 
+    pub(super) fn pertinent_reference_branch(&self, expr: &Expr) -> bool {
+        if !matches!(expr, Expr::Conditional(..) | Expr::Switch(_)) {
+            return false;
+        }
+        let mut reference = false;
+        specificity::all_results(expr, &mut |part| {
+            if self.deferred_result(part) {
+                return false;
+            }
+            if !reference && let Expr::MethodReference(base, name, _, _) = part {
+                reference = self.exact_reference(base, name);
+            }
+            true
+        }) && reference
+    }
+
     pub(super) fn reference_inputs(
         &self,
         base: &Expr,

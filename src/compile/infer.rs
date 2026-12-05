@@ -1585,6 +1585,8 @@ pub(super) fn functional_bound_error<'e>(
         };
         arguments.push((arg, param, deferred));
     }
+    // Incorporate standalone arguments before checking the results of a poly expression.
+    arguments.sort_by_key(|(arg, _, _)| ctx.pertinent_reference_branch(arg));
     let bounds_error = |target: Option<&Type>| {
         let mut ordered = solver.clone();
         let mut solver = solver.clone();
@@ -1599,7 +1601,7 @@ pub(super) fn functional_bound_error<'e>(
                 .enumerate()
                 .filter(|(_, (_, _, later))| *later == phase)
             {
-                if solver.argument(ctx, arg, param).is_none() {
+                if solver.pertinent_argument(ctx, arg, param).is_none() {
                     if phase
                         && ivar(param).is_some()
                         && matches!(arg, Expr::Lambda(_))
@@ -1621,7 +1623,7 @@ pub(super) fn functional_bound_error<'e>(
                     // javac inkorporerer grensene samlet, i argumentenes kilderekkefølge.
                     for (arg, param, _) in arguments.iter().filter(|(_, _, later)| phase || !*later)
                     {
-                        let _ = ordered.argument(ctx, arg, param);
+                        let _ = ordered.pertinent_argument(ctx, arg, param);
                     }
                     if lifted && let Some(target) = target {
                         let _ = ordered.return_compatible(&result, target);
@@ -2184,6 +2186,29 @@ impl<'e> Solver<'_, '_, 'e> {
         self.lifted_argument(ctx, arg, f).map(drop)
     }
 
+    fn pertinent_argument(
+        &mut self,
+        ctx: &Context<'_, '_>,
+        arg: &'e Expr,
+        param: &Type,
+    ) -> Option<()> {
+        if ctx.pertinent_reference_branch(arg) {
+            self.reference_operand(ctx, arg, param)
+        } else {
+            self.argument(ctx, arg, param)
+        }
+    }
+
+    fn reference_operand(
+        &mut self,
+        ctx: &Context<'_, '_>,
+        arg: &'e Expr,
+        param: &Type,
+    ) -> Option<()> {
+        specificity::all_results(arg, &mut |part| self.argument(ctx, part, param).is_some())
+            .then_some(())
+    }
+
     /// Like `argument`, also returning the type of a generic method invocation or
     /// diamond allocation in terms of its lifted inference variables.
     fn lifted_argument(
@@ -2568,7 +2593,11 @@ fn argument_target_uncached(
     if !poly(arg) {
         // When the nested call's own type does not fit, its inference depends on
         // the target in ways the placeholders do not capture: leave it alone.
-        lifted = solver.lifted_argument(ctx, arg, &f)?;
+        if ctx.pertinent_reference_branch(arg) {
+            solver.reference_operand(ctx, arg, &f)?;
+        } else {
+            lifted = solver.lifted_argument(ctx, arg, &f)?;
+        }
     }
     let nested = own..solver.vars.len();
     if let Some(target) = method.inference_target.as_ref().or(target)
