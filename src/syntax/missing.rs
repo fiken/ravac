@@ -655,6 +655,7 @@ impl Parser<'_> {
             name,
             self.lookup,
             qualifiers,
+            self.import_phase(),
         ) {
             Ok(resolved) => resolved,
             Err(TypeLookupError::Ambiguous(simple, candidates)) => {
@@ -818,6 +819,7 @@ impl Parser<'_> {
                         prefix,
                         self.lookup,
                         None,
+                        self.import_phase(),
                     )?
                 };
                 if visible
@@ -998,8 +1000,16 @@ impl Parser<'_> {
         self.record_enter_issue(offset, Problem::Receiver(receiver));
     }
 
+    fn import_phase(&self) -> ImportPhase {
+        if self.enclosing_method.is_some() || self.attribution_depth() > 0 {
+            ImportPhase::Attr
+        } else {
+            ImportPhase::Enter
+        }
+    }
+
     fn record_enter_issue(&mut self, offset: usize, problem: Problem) {
-        let phase = if self.enclosing_method.is_some() || self.attribution_depth() > 0 {
+        let phase = if self.import_phase() == ImportPhase::Attr {
             Phase::Body
         } else if matches!(
             problem,
