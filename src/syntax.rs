@@ -1588,6 +1588,7 @@ pub struct SwitchGroup {
 pub struct LocalDecl {
     pub erroneous_type: bool,
     pub name_in_initializer: bool,
+    pub identity_span: Option<Range<usize>>,
     pub name_offset: usize,
     pub annotations: Vec<Annotation>,
     pub name: String,
@@ -1754,7 +1755,7 @@ pub struct CallSite {
 
 #[derive(Clone, Default)]
 pub struct InvocationTypes {
-    pub first_site: usize,
+    pub sites: Vec<usize>,
     pub args: Vec<Type>,
     pub annotations: Vec<Annotation>,
 }
@@ -3007,8 +3008,7 @@ impl<'a> Source<'a> {
             // videre fra finnes ikke her. Egne syntaksfeil etter den meldes derfor ikke.
             parser.syntax_error_end = Some(usize::MAX);
         }
-        parser.warnings.rawtypes = warnings.rawtypes;
-        parser.warnings.serial = warnings.serial;
+        parser.warnings = std::mem::take(warnings);
         let result = parser.compilation_unit();
         *checks = parser.checks;
         *warnings = parser.warnings;
@@ -4746,6 +4746,7 @@ impl<'a> Parser<'a> {
                 || !is_interface && identifier(self.peek()) && self.words[self.pos + 1].1 == "(";
             let mut return_offset = self.words[self.pos].0;
             let return_start = self.pos;
+            let mut identity_site = None;
             let return_validations = self.raw_validations.len();
             let return_annotations_start = annotations.len();
             let return_missing_start = self.checks.enter_issues.len();
@@ -4801,6 +4802,10 @@ impl<'a> Parser<'a> {
                         parsed => parsed?,
                     }
                 };
+                if self.warnings.check_identity && crate::lint::identity::may_require_identity(&ty)
+                {
+                    identity_site = Some(self.type_tree_position(return_start, self.pos, true));
+                }
                 self.scoping_annotations(
                     return_start,
                     &ty,
@@ -5002,6 +5007,14 @@ impl<'a> Parser<'a> {
                                 .push(Stmt::InitStatic(class.fields.len(), expr).at(name_offset));
                         }
                     }
+                    if let Some(offset) = identity_site {
+                        self.warnings.identity_declaration(
+                            &field_type,
+                            offset,
+                            self.words[self.pos].0,
+                            declaration_start,
+                        );
+                    }
                     if !invalid_record_field && !fields.insert(name.clone()) {
                         self.duplicate_field(name_offset, &name, &mut class);
                     }
@@ -5129,6 +5142,13 @@ impl<'a> Parser<'a> {
                         self.declared_dimensions(&mut positioned, DimensionMode::Varargs)?
                     };
                     let param_site = self.words[self.pos].0;
+                    if self.warnings.check_identity
+                        && crate::lint::identity::may_require_identity(&parameter)
+                    {
+                        let site = self.type_tree_position(type_start, self.pos, true);
+                        self.warnings
+                            .identity_declaration(&parameter, site, site, parameter_start);
+                    }
                     self.warnings.deferred_type_uses.push(Deferral::new(
                         self.words[type_start].0..param_site,
                         0,
@@ -5341,6 +5361,14 @@ impl<'a> Parser<'a> {
             } else {
                 ty
             };
+            if let Some(offset) = identity_site {
+                self.warnings.identity_declaration(
+                    &ty,
+                    offset,
+                    self.words[self.pos].0,
+                    declaration_start,
+                );
+            }
             if let Some(receiver) = receiver_annotations {
                 annotations.extend(receiver);
             }
@@ -6737,7 +6765,20 @@ impl<'a> Parser<'a> {
         self.variable_annotations(&annotations, &name, "LOCAL_VARIABLE", ty.is_some());
         let erroneous_type =
             !resource && self.peek() != ":" && self.recover_local_type(type_token, issues);
+        let identity_span = (self.warnings.check_identity
+            && ty
+                .as_ref()
+                .is_none_or(crate::lint::identity::may_require_identity))
+        .then(|| {
+            let offset = if ty.is_some() {
+                self.type_tree_position(type_token, self.pos - 1, true)
+            } else {
+                type_start
+            };
+            offset..self.words[self.pos].0
+        });
         Ok(Some(LocalDecl {
+            identity_span,
             erroneous_type,
             name_in_initializer: false,
             name_offset,
@@ -6824,6 +6865,9 @@ impl<'a> Parser<'a> {
             };
             let init =
                 self.with_annotation_scan(Some(anchor), |p| p.local_initializer(&mut local))?;
+            if let Some(span) = &mut local.identity_span {
+                span.end = self.words[self.pos].0;
+            }
             if local.ty.is_none() {
                 if locals.is_empty() && self.peek() != "," {
                     self.warnings
@@ -7439,6 +7483,7 @@ impl<'a> Parser<'a> {
                     .is_some_and(|end| self.words[end].1 == "::")
             {
                 let mut annotations = vec![];
+                let cast_type_start = self.pos;
                 let mut ty = self.locate_type_arguments(Some(TypeUseSite::At(start)), |p| {
                     p.positioned_type(&mut annotations, TypeTarget::Cast(0), false)
                 })?;
@@ -7452,6 +7497,7 @@ impl<'a> Parser<'a> {
                     }
                     ty = Type::Intersection(bounds);
                 }
+                self.record_identity_type(&ty, cast_type_start);
                 self.need(")")?;
                 self.expression_annotations(&annotations, start, 0);
                 let invalid_target = self.checks.enter_issues[primary_issues..]
@@ -7666,6 +7712,7 @@ impl<'a> Parser<'a> {
                 ) {
                     return Err("expected a class to instantiate".into());
                 }
+                self.record_identity_type(&ty, type_start);
                 match ty.declared_name() {
                     Some(name) => self.note_constructor(name),
                     None => self.variable_use("this"),

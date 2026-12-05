@@ -175,6 +175,7 @@ fn run() -> Result<ExitCode> {
         } else if arg == "-O" || arg == "-verbose" {
             continue;
         } else if arg == "-nowarn" {
+            lint.nowarn = true;
             lint.quiet = true;
         } else if arg == "-Werror" {
             lint.werror = true;
@@ -351,7 +352,10 @@ fn run() -> Result<ExitCode> {
         } else if arg == "--help" || arg == "-h" {
             console::usage();
             return Ok(ExitCode::SUCCESS);
-        } else if arg.to_str().is_some_and(|arg| lint.categories(arg)) {
+        } else if arg
+            .to_str()
+            .is_some_and(|arg| lint.categories(arg, versions.latest))
+        {
             processing.options.push(arg);
             continue;
         } else if processing.option(arg, &mut args)? {
@@ -430,7 +434,9 @@ fn run() -> Result<ExitCode> {
         {
             // Som javac godtar ravac vilkårlige -XD-nøkler og skjulte feilsøkingsflagg.
             // Nøkler ravac ikke kjenner, har ingen virkning.
-        } else if arg.as_encoded_bytes().starts_with(b"-J") {
+        } else if arg.as_encoded_bytes().starts_with(b"-J")
+            || arg.as_encoded_bytes().starts_with(b"-Xlint:")
+        {
             diagnosticln!(
                 "error: invalid flag: {}\nUsage: javac <options> <source files>\nuse --help for a list of possible options",
                 arg.to_string_lossy()
@@ -1009,6 +1015,8 @@ fn compile_sources(
     libraries.overrides = lint.enabled(lint::Category::Overrides, false);
     libraries.lint_try = lint.enabled(lint::Category::Try, false);
     libraries.warn_serial_access = lint.warn_serial_access;
+    libraries.lint_identity =
+        binary.compiler_level >= 25 && lint.enabled(lint::Category::Synchronization, true);
     libraries.lint_serial = lint.enabled(lint::Category::Serial, false);
     libraries.lint_cast = lint.enabled(lint::Category::Cast, false);
     libraries.analyzers = lint.analyzers;
@@ -1300,6 +1308,8 @@ fn compile_sources(
         warnings.push(lint::SourceWarnings::new(
             lint.enabled(lint::Category::Rawtypes, false),
             lint.enabled(lint::Category::Serial, false),
+            compiler_release,
+            libraries.lint_identity,
         ));
         let path = &inputs[i];
         for (anchor, offset, issue) in &source.lexical_errors {

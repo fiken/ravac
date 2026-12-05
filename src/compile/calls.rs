@@ -267,6 +267,23 @@ impl SelectedCall<'_, '_> {
         }
     }
 
+    pub(super) fn warn_identity(
+        &self,
+        ctx: &Context<'_, '_>,
+        types: Option<&InvocationTypes>,
+        positions: &[usize],
+    ) {
+        if ctx.pool.emitting {
+            crate::lint::identity::invocation(
+                ctx.classes,
+                self.method,
+                types,
+                &self.actual,
+                positions,
+                self.expand,
+            );
+        }
+    }
     /// `varargs.unsafe.use.varargs.param` for argumentene, mot de instansierte parametrene.
     pub(super) fn warn_unsafe_varargs(
         &self,

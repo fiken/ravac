@@ -1822,6 +1822,11 @@ impl<'a, 'p> Context<'a, 'p> {
                         }
                         let method = call.method;
                         call.check_varargs_access(&mut self, access_site, None, &saved.types)?;
+                        call.warn_identity(
+                            &self,
+                            explicit,
+                            argument_positions.as_deref().unwrap_or_default(),
+                        );
                         call.warn_unsafe_varargs(
                             &self,
                             args,
@@ -4604,6 +4609,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 .cloned()
                 .unwrap_or_else(|| [].into());
             call.report_warnings(self.classes, site.arguments, site.end, &positions);
+            call.warn_identity(self, types, &positions);
             call.warn_unsafe_varargs(self, args, &positions);
         }
         let method = call.method;
@@ -5022,6 +5028,11 @@ impl<'a, 'p> Context<'a, 'p> {
                 positions,
             );
         }
+        call.warn_identity(
+            self,
+            allocation_args.constructor_types.as_deref(),
+            &allocation_args.positions,
+        );
         call.warn_unsafe_varargs(self, args, &allocation_args.positions);
         let actual = call.emit_arguments(self, Some(allocation_args.offset), Some(last))?;
         self.truncate_locals(scope);
@@ -5733,6 +5744,11 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         self.instruction_annotations(annotations)?;
         let constructed = self.construct(&name, args, false, expected, None, constructor)?;
+        if self.pool.emitting
+            && let Some(site) = args.diamond
+        {
+            crate::lint::identity::target(self.classes, &constructed, site);
+        }
         if self.observe == Some(args.offset) {
             self.observed = Some(constructed.clone());
         }
@@ -8298,6 +8314,24 @@ impl<'a, 'p> Context<'a, 'p> {
                     (Some(ty), None) => ty.clone(),
                 };
                 self.declaring = declaring;
+                if self.pool.emitting
+                    && let Some(span) = &local.identity_span
+                {
+                    let scope = local
+                        .annotations
+                        .iter()
+                        .filter_map(|a| a.offset)
+                        .min()
+                        .unwrap_or(span.start)
+                        .saturating_sub(1);
+                    crate::lint::identity::declaration(
+                        self.classes,
+                        &ty,
+                        span.start,
+                        span.end,
+                        scope,
+                    );
+                }
                 let constant = if local.readonly
                     && let Some(init) = init
                     && (ty.numeric()

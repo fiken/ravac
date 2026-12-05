@@ -25,6 +25,46 @@ fn synchronization_uses_the_monitor_declared_type() {
 }
 
 #[test]
+fn identity_lint_follows_compiler_release_and_suppression_scope() {
+    let locks = [(
+        "Locks.java",
+        r#"class Locks {
+        void lock(Integer i) { synchronized (i) {} }
+        @SuppressWarnings("identity") void identity(Integer i) { synchronized (i) {} }
+        @SuppressWarnings("synchronization") void old(Integer i) { synchronized (i) {} }
+    }"#,
+    )];
+    for flags in [
+        &["-Xlint:identity"][..],
+        &["-Xlint:none,synchronization"],
+        &["-nowarn", "-Xlint:synchronization"],
+    ] {
+        compare_diagnostics("identity-release", &locks, flags);
+    }
+    if common::success(jdk("javac").arg("-version"))
+        .stdout
+        .starts_with(b"javac 25")
+    {
+        compare_diagnostics(
+            "identity-types",
+            &[(
+                "Identity.java",
+                r#"import java.lang.ref.WeakReference;
+        class Identity {
+            @SuppressWarnings("identity") WeakReference<Integer> boxed = new WeakReference<>(1);
+            WeakReference<Integer> field, another;
+            void check(Integer i) {
+                var inferred = new WeakReference<>(i);
+                @SuppressWarnings("synchronization") WeakReference<Integer> local = new WeakReference<>(i);
+            }
+        }"#,
+            )],
+            &["--release", "25"],
+        );
+    }
+}
+
+#[test]
 fn lossy_compound_assignments_are_reported() {
     compare_diagnostics(
         "lossy",

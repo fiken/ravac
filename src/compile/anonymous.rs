@@ -210,7 +210,7 @@ impl<'a> Context<'a, '_> {
                 self.attribution_error(site, BodyError::AnonymousInterfaceArgs);
             }
             if let Some(types) = &args.constructor_types {
-                self.attribution_error(types.first_site, BodyError::AnonymousInterfaceTypeArgs);
+                self.attribution_error(types.sites[0], BodyError::AnonymousInterfaceTypeArgs);
             }
         }
         if anon.bindings.get().is_none() {

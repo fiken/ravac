@@ -695,6 +695,7 @@ pub struct Classes<'a> {
     pub lint_cast: bool,
     pub analyzers: crate::compile::Analyzers,
     pub lint_try: bool,
+    pub lint_identity: bool,
     pub lint_serial: bool,
     pub warn_serial_access: bool,
     pub serial_scopes: RefCell<HashMap<String, crate::lint::serial::AccessScope>>,
@@ -807,6 +808,7 @@ impl<'a> Classes<'a> {
             analyzers: Default::default(),
             lint_try: false,
             lint_serial: false,
+            lint_identity: false,
             warn_serial_access: false,
             serial_scopes: Default::default(),
             this_escape: None,
@@ -2148,6 +2150,10 @@ fn decode(
     r.bytes(4)?;
     let pool = pool(&mut r)?;
     let flags = r.u2()?;
+    let identity = libraries.compiler_level >= 25
+        && pool
+            .iter()
+            .any(|s| annotation_members::identity_descriptor(s, historical_signature));
     let class_name = |i| pool_class(&pool, i).map(Cow::into_owned);
     let this_index = r.u2()?;
     let name = class_name(this_index)?;
@@ -2197,6 +2203,7 @@ fn decode(
             let start = bytes.len() - r.0.len();
             let mut binary_metadata = None;
             let mut parameter_annotations = Vec::new();
+            let mut identity_parameters = vec![];
             let flags = r.u2()?;
             let name = text(&pool, r.u2()?)?;
             let descriptor = text(&pool, r.u2()?)?;
@@ -2221,6 +2228,27 @@ fn decode(
                         parameter_annotations.push(Reader(data));
                     } else {
                         annotation_members::read(&attr, data, &pool, &mut members.members)?;
+                    }
+                }
+                if identity && is_method {
+                    match attr.as_ref() {
+                        "RuntimeVisibleTypeAnnotations" => {
+                            annotation_members::identity_type_parameters(
+                                data,
+                                &pool,
+                                historical_signature,
+                                true,
+                                &mut annotations,
+                            )?
+                        }
+                        "RuntimeVisibleParameterAnnotations" => {
+                            identity_parameters = annotation_members::identity_parameters(
+                                data,
+                                &pool,
+                                historical_signature,
+                            )?
+                        }
+                        _ => {}
                     }
                 }
                 if is_method && (attr.starts_with("Runtime") || attr == "MethodParameters") {
@@ -2350,7 +2378,7 @@ fn decode(
                         deprecated,
                         binary_metadata,
                         source_span: None,
-                        parameter_annotations: vec![],
+                        parameter_annotations: identity_parameters,
                         annotations,
                         binary_signature,
                         override_site: None,
@@ -2402,6 +2430,15 @@ fn decode(
         let data = r.bytes(len)?;
         if let Some(members) = annotation_members.as_deref_mut() {
             annotation_members::read(&name, data, &pool, &mut members.members)?;
+        }
+        if identity && name == "RuntimeVisibleTypeAnnotations" {
+            annotation_members::identity_type_parameters(
+                data,
+                &pool,
+                historical_signature,
+                false,
+                &mut class.annotations,
+            )?;
         }
         if name == "Signature" {
             class.signature = Some(text(&pool, Reader(data).u2()?)?.into_owned());
