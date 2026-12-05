@@ -366,7 +366,7 @@ fn wildcard_capture_checks_the_declared_bound_of_an_inner_class() {
         )],
         &[],
     );
-    assert!(errors.contains("2 errors"));
+    assert!(errors.contains("3 errors"));
 }
 
 #[test]
@@ -718,4 +718,70 @@ public class Main<T> {
 }"#,
     );
     assert!(out.starts_with(b"44222demo.Main$Box\n"));
+}
+
+#[test]
+fn diamond_arguments_share_constraints_with_the_enclosing_call() {
+    let output = compare_program(
+        "diamond-enclosing-call",
+        r#"package demo;
+import java.util.*;
+public class Main {
+    static class Box<A> { A value; Box(A value) { this.value = value; } }
+    static class Outer<A> { class Inner<B> { Inner(B value) {} } }
+    static <T> String pair(T a, Box<T> box) { return a + ":" + box.value; }
+    static <X extends CharSequence> int count(String label, List<X>... values) {
+        return values.length;
+    }
+    static int select(Outer<String>.Inner<Number> value, int n) { return 1; }
+    static <T> int select(Outer<String>.Inner<T> value, T... rest) { return 2; }
+    static String mixed() { return pair(1, new Box<>("s")); }
+    public static void main(String[] args) {
+        Outer<String> outer = new Outer<>();
+        System.out.println(mixed());
+        System.out.println(count("lists", new ArrayList<>()));
+        System.out.println(count("lists", new ArrayList<>(), new ArrayList<>()));
+        System.out.println(select(outer.new Inner<>(1), 1));
+        System.out.println(select(outer.new Inner<>("s"), "t"));
+    }
+}"#,
+    );
+    assert_eq!(output, b"1:s\n1\n2\n1\n2\n");
+}
+
+#[test]
+fn sibling_poly_arguments_preserve_captured_constructor_bounds() {
+    let workspace = common::Workspace::new("diamond-captured-siblings");
+    let file = workspace.0.join("Test.java");
+    std::fs::write(
+        &file,
+        r#"import java.util.*;
+class Test {
+    static class Box<T> { Box() {} Box(T x) {} }
+    static class Sink<T> extends Box<T> { Sink(List<? super T> list) { super(null); } }
+    static <T> Sink<T> sink(List<? super T> list) { return new Sink<>(list); }
+    static class Num<X extends Number & Comparable<X>> extends Box<X> { Num() { super(null); } }
+    static <T> void take(Box<? extends T> a, Box<T> b) {}
+    static <T> void spread(Box<T> first, Box<T>... rest) {}
+    void test(List<? super Integer> pool) {
+        take(new Sink<>(pool), new Box<>("s"));
+        take(sink(pool), new Box<>("s"));
+        spread(new Num<>(), new Box<>());
+    }
+}"#,
+    )
+    .unwrap();
+    for mut compiler in [common::jdk("javac"), common::ravac()] {
+        let output = compiler
+            .args(["--release", "21", "-XDrawDiagnostics"])
+            .arg(&file)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        assert!(
+            String::from_utf8(output.stderr)
+                .unwrap()
+                .contains("3 errors")
+        );
+    }
 }

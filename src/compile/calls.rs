@@ -1465,6 +1465,27 @@ impl<'a> Context<'a, '_> {
         Ok(actual)
     }
 
+    fn contributes_poly_constraints(&self, arg: &Expr) -> bool {
+        !specificity::all_results(arg, &mut |part| {
+            if let Expr::New(ty, args, true, _) = part
+                && args.values.is_empty()
+                && let Some(class) = ty
+                    .class_name()
+                    .and_then(|name| self.classes.get(&name).ok())
+                && class.outer_instance().is_none()
+                && let Some((vars, _)) = class
+                    .signature
+                    .as_deref()
+                    .and_then(crate::signature::formals)
+            {
+                return vars
+                    .iter()
+                    .all(|(_, bounds)| bounds.as_slice() == ["Ljava/lang/Object;"]);
+            }
+            self.standalone_return(part).unwrap_or(false)
+        })
+    }
+
     fn needs_overload_target(&self, arg: &Expr) -> bool {
         match arg {
             Expr::Call(..) => self
@@ -1476,7 +1497,7 @@ impl<'a> Context<'a, '_> {
             }
             Expr::Switch(_) => self.probe_value_type(arg).is_none(),
             Expr::Lambda(_) | Expr::MethodReference(..) | Expr::ArrayConstructor(..) => true,
-            Expr::New(_, _, true, _) => self.diamond_allocation(arg).is_some_and(|allocation| {
+            _ if arg.uses_diamond() => self.diamond_allocation(arg).is_some_and(|allocation| {
                 allocation
                     .owner
                     .signature
@@ -1852,8 +1873,20 @@ impl<'a> Context<'a, '_> {
                     .is_some_and(|s| s.starts_with('<'))
         });
         let mut evidence = HashMap::new();
+        let mut poly_inputs = None;
         for (index, arg) in args.iter().enumerate() {
             let first_error = self.diagnostic_count();
+            let independent_diamond = arg.uses_diamond() && {
+                let (first, second) = poly_inputs.get_or_insert_with(|| {
+                    let mut inputs = args
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, arg)| self.contributes_poly_constraints(arg))
+                        .map(|(i, _)| i);
+                    (inputs.next(), inputs.next())
+                });
+                second.is_none() && first.is_none_or(|i| i == index)
+            };
             let functional = self.function_argument(arg);
             if functional {
                 errors.functional_arguments.push(index);
@@ -2116,10 +2149,15 @@ impl<'a> Context<'a, '_> {
                     .filter(|a| a.diamond)
                     .and_then(|a| a.attributed_parent())
                     .unwrap_or(ty)
-            } else if matches!(
-                arg,
-                Expr::New(_, _, true, _) | Expr::Call(..) | Expr::Conditional(..) | Expr::Switch(_)
-            ) {
+            } else if independent_diamond
+                || matches!(
+                    arg,
+                    Expr::New(_, _, true, _)
+                        | Expr::Call(..)
+                        | Expr::Conditional(..)
+                        | Expr::Switch(_)
+                )
+            {
                 let nested_callback = std::cell::LazyCell::new(|| Self::has_nested_callback(arg));
                 let mut branch_reference = None;
                 let mut argument_target = |candidate: usize, m: &Candidate<'a>| {
@@ -2199,6 +2237,20 @@ impl<'a> Context<'a, '_> {
                         }
                         return Some(Type::Parameterized(owner.clone(), projected));
                     }
+                    // A typed prefix does not retain a poly sibling's inference variables.
+                    if independent_diamond
+                        && !m.fixed_parameters
+                        && let Some(target) = infer::argument_target(
+                            self,
+                            m,
+                            receiver_type,
+                            &actual,
+                            &args[index..],
+                            invocation_target,
+                        )
+                    {
+                        return Some(target);
+                    }
                     if matches!(param, Type::Parameterized(..))
                         && (m.fixed_parameters || param != declared)
                     {
@@ -2221,6 +2273,7 @@ impl<'a> Context<'a, '_> {
                     .or_else(|| Some(param.clone()))
                     .filter(|t| {
                         matches!(t, Type::Parameterized(..))
+                            || independent_diamond && matches!(t, Type::Member(..))
                             || m.fixed_parameters && matches!(t, Type::Variable(..) | Type::Member(..))
                             || matches!(t, Type::Object(name) if name != "java/lang/Object" || (infer::functional_branch(arg) && m.inferred_parameter(index)))
                             || matches!(t, Type::Array(_) if m.flags & VARARGS == 0 || index + 1 < m.params.len())
