@@ -317,6 +317,7 @@ impl Type {
     }
     pub(crate) fn denotable(&self) -> bool {
         match self {
+            Self::Variable(name, _) if name.starts_with(FRESH_VARIABLE) => false,
             Self::Intersection(_) | Self::Capture(_) => false,
             Self::Array(t) | Self::Super(t) | Self::Extends(t) => t.denotable(),
             Self::Member(owner, member) => owner.denotable() && member.denotable(),

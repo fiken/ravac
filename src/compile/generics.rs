@@ -1010,8 +1010,44 @@ pub(super) fn diamond_from_arguments(
     infer_diamond(classes, owner, receiver, ctor, actual, None)
 }
 
-/// Diamant uten konstruktørargumenter og uten mål: hver typeparameter blir grensen sin.
-/// En snittgrense kan ikke være typeargument; javac avviser den.
+pub(super) fn uninferred_diamond(
+    classes: &Classes<'_>,
+    owner: &Class,
+    enclosing: Option<&Type>,
+    ctor: &Method,
+    site: usize,
+    known: &[Option<Type>],
+) -> Option<Vec<Type>> {
+    let (class_parameters, _) = formals(owner.signature.as_deref()?)?;
+    let mut vars = match enclosing {
+        Some(outer) => bindings(classes, classes.get(&outer.class_name()?).ok()?, outer).ok()?,
+        None => Bindings::new(),
+    };
+    let mut values = Vec::new();
+    let constructor = ctor.binary_signature.as_deref().and_then(formals);
+    for (params, signature, scope) in std::iter::once((class_parameters, "", ""))
+        .chain(constructor.map(|(params, signature)| (params, signature, "ctor.")))
+    {
+        for ((name, _), value) in params.iter().zip(&known[values.len()..]) {
+            vars.remove(name);
+            if let Some(value) = value {
+                vars.insert(name, value.clone());
+            }
+        }
+        let pending = params
+            .iter()
+            .filter(|(name, _)| !vars.contains_key(name))
+            .map(|(name, bounds)| (*name, bounds.as_slice()))
+            .collect();
+        default_bounds(classes, pending, signature, &mut vars);
+        let prefix = format!("{}{site}.{scope}", crate::syntax::FRESH_VARIABLE);
+        vars = crate::signature::resolve_parameters(&params, vars, &prefix, &|_| None)?;
+        values.extend(params.iter().map(|(name, _)| vars[name].clone()));
+    }
+    Some(values)
+}
+
+/// Ground the type arguments of a diamond when each has a single resolvable bound.
 pub(super) fn diamond_from_bounds(owner: &Class) -> Option<Type> {
     let (formals, _) = formals(owner.signature.as_deref()?)?;
     let mut vars = Bindings::new();
@@ -2409,12 +2445,37 @@ fn within_cast_bound(
     Ok(false)
 }
 
-fn cast_arguments_overlap(classes: &Classes<'_>, a: &Type, b: &Type) -> Result<bool> {
+fn cast_arguments_overlap(
+    classes: &Classes<'_>,
+    a: &Type,
+    b: &Type,
+    active: Option<&BoundCheck>,
+) -> Result<bool> {
+    let mut enclosing = active;
+    while let Some(pair) = enclosing {
+        if same_type_reference(pair.variable, a) && same_type_reference(pair.target, b) {
+            return Ok(true);
+        }
+        enclosing = pair.parent;
+    }
+    let pair = BoundCheck {
+        variable: a,
+        target: b,
+        parent: active,
+    };
     if a == b {
         return Ok(true);
     }
     let (a_min, a_max) = cast_argument_bounds(a);
     let (b_min, b_max) = cast_argument_bounds(b);
+    let resolved = |t: &Type| match t {
+        Type::Variable(_, bound) => Some(bound.resolved()),
+        _ => None,
+    };
+    let a_bound = resolved(a);
+    let b_bound = resolved(b);
+    let a_max = a_bound.as_deref().or(a_max);
+    let b_max = b_bound.as_deref().or(b_max);
     if a_min == Some(a) && b_min == Some(b) {
         return Ok(false);
     }
@@ -2429,7 +2490,7 @@ fn cast_arguments_overlap(classes: &Classes<'_>, a: &Type, b: &Type) -> Result<b
         return Ok(false);
     }
     if let (None, Some(a), None, Some(b)) = (a_min, a_max, b_min, b_max) {
-        return reference_cast(classes, a, b);
+        return reference_cast_in(classes, a, b, Some(&pair));
     }
     Ok(true)
 }
@@ -2438,14 +2499,15 @@ pub(super) fn same_class_cast_arguments(
     classes: &Classes<'_>,
     source: &Type,
     target: &Type,
+    active: Option<&BoundCheck>,
 ) -> Result<bool> {
     match (source, target) {
         (Type::Member(owner, inner), Type::Member(other, member)) => {
-            Ok(same_class_cast_arguments(classes, owner, other)?
-                && same_class_cast_arguments(classes, inner, member)?)
+            Ok(same_class_cast_arguments(classes, owner, other, active)?
+                && same_class_cast_arguments(classes, inner, member, active)?)
         }
         (Type::Member(_, inner), other) | (other, Type::Member(_, inner)) => {
-            same_class_cast_arguments(classes, inner, other)
+            same_class_cast_arguments(classes, inner, other, active)
         }
         (Type::Parameterized(_, a), Type::Parameterized(_, b)) => {
             if a.len() != b.len() {
@@ -2454,7 +2516,7 @@ pub(super) fn same_class_cast_arguments(
             for (a, b) in a.iter().zip(b) {
                 for left in cast_argument_forms(a) {
                     for right in cast_argument_forms(b) {
-                        if !cast_arguments_overlap(classes, &left, &right)? {
+                        if !cast_arguments_overlap(classes, &left, &right, active)? {
                             return Ok(false);
                         }
                     }
@@ -2491,6 +2553,7 @@ pub(super) fn compatible_cast_arguments(
     classes: &Classes<'_>,
     source: &Type,
     target: &Type,
+    active: Option<&BoundCheck>,
 ) -> Result<bool> {
     let owner = classes.get(&source.class_name().ok_or("expected a class type")?)?;
     let supers = classes.superclasses(&owner.name)?;
@@ -2514,7 +2577,7 @@ pub(super) fn compatible_cast_arguments(
                 return Ok(false);
             }
             for (a, b) in a.iter().zip(&b) {
-                if !cast_arguments_overlap(classes, a, b)? {
+                if !cast_arguments_overlap(classes, a, b, active)? {
                     return projected_supertype_cast(classes, source, target);
                 }
             }

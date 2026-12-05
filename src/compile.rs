@@ -366,12 +366,21 @@ fn subtype_check(
 }
 
 fn reference_cast(classes: &Classes<'_>, source: &Type, target: &Type) -> Result<bool> {
+    reference_cast_in(classes, source, target, None)
+}
+
+fn reference_cast_in(
+    classes: &Classes<'_>,
+    source: &Type,
+    target: &Type,
+    active: Option<&BoundCheck>,
+) -> Result<bool> {
     if !source.reference() {
         return Ok(false);
     }
     if let Type::Intersection(bounds) = target {
         for bound in bounds {
-            if !reference_cast(classes, source, bound)? {
+            if !reference_cast_in(classes, source, bound, active)? {
                 return Ok(false);
             }
         }
@@ -381,24 +390,34 @@ fn reference_cast(classes: &Classes<'_>, source: &Type, target: &Type) -> Result
         return Ok(true);
     }
     if let Type::Variable(_, upper) = source {
-        return reference_cast(classes, &generics::upper_bound(upper, source), target);
+        return reference_cast_in(
+            classes,
+            &generics::upper_bound(upper, source),
+            target,
+            active,
+        );
     }
     if let Type::Capture(capture) = source {
-        return reference_cast(classes, &capture.upper, target);
+        return reference_cast_in(classes, &capture.upper, target, active);
     }
     if let Type::Variable(_, upper) = target {
-        return reference_cast(classes, source, &generics::upper_bound(upper, target));
+        return reference_cast_in(
+            classes,
+            source,
+            &generics::upper_bound(upper, target),
+            active,
+        );
     }
     if let Type::Intersection(bounds) = source {
         for bound in bounds {
-            if !reference_cast(classes, bound, target)? {
+            if !reference_cast_in(classes, bound, target, active)? {
                 return Ok(false);
             }
         }
         return Ok(true);
     }
     if let (Type::Array(a), Type::Array(b)) = (source, target) {
-        return reference_cast(classes, a, b);
+        return reference_cast_in(classes, a, b, active);
     }
     if matches!(
         source,
@@ -410,12 +429,12 @@ fn reference_cast(classes: &Classes<'_>, source: &Type, target: &Type) -> Result
         let left = source.class_name().unwrap();
         let right = target.class_name().unwrap();
         if left == right {
-            return generics::same_class_cast_arguments(classes, source, target);
+            return generics::same_class_cast_arguments(classes, source, target, active);
         }
         if !hierarchy::may_share_subtype(classes, classes.get(&left)?, classes.get(&right)?)? {
             return Ok(false);
         }
-        return generics::compatible_cast_arguments(classes, source, target);
+        return generics::compatible_cast_arguments(classes, source, target, active);
     }
     Ok(false)
 }
@@ -5109,7 +5128,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 inner,
                 parent.as_ref(),
                 target,
-                &args.values,
+                args,
                 anonymous_diamond,
             ) {
                 Ok(inferred) => inferred,
@@ -5471,7 +5490,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 _ => None,
             };
             let target = target.filter(|t| **t != Type::Wildcard && t.reference());
-            match infer::diamond(self, class, enclosing, target, &args.values, false) {
+            match infer::diamond(self, class, enclosing, target, args, false) {
                 Ok(inferred) => inferred,
                 Err(message) => return self.rejected_diamond(class, target, args, message),
             }
