@@ -1391,6 +1391,7 @@ pub struct InvocationArgs {
 
 #[derive(Clone, Copy)]
 pub struct CallSite {
+    pub end: usize,
     pub selector: usize,
     pub arguments: usize,
     pub last: usize,
@@ -6282,7 +6283,7 @@ impl<'a> Parser<'a> {
                     ty,
                     Box::new(value),
                     CastSite {
-                        end: self.words[self.pos - 1].0,
+                        end: self.previous_end(),
                         cast: start,
                         operand: operand_offset,
                     },
@@ -6520,6 +6521,7 @@ impl<'a> Parser<'a> {
                 let args = self.args(*offset)?;
                 let site = CallSite {
                     selector,
+                    end: args.end,
                     last: args.last,
                     arguments: *offset,
                 };
@@ -6614,6 +6616,7 @@ impl<'a> Parser<'a> {
                     None,
                     Some(CallSite {
                         selector: site,
+                        end: self.previous_end(),
                         arguments: site,
                         last: self.previous_end(),
                     }),
@@ -6747,6 +6750,7 @@ impl<'a> Parser<'a> {
                     types,
                     Some(CallSite {
                         last: args.last,
+                        end: args.end,
                         selector,
                         arguments: *offset,
                     }),

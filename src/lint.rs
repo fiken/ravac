@@ -70,9 +70,12 @@ impl Warning {
             WarningKind::MissingDeprecatedAnnotation(end) => (*end, self.offset, 0),
             WarningKind::Serial(w) => (w.class_end, w.member, 0),
             WarningKind::UnusedResource(_, site) => (site.body_end, self.offset, 0),
-            WarningKind::Assignment(_, _, end) => (*end, self.offset, 0),
-            WarningKind::Array(_, end) => (*end, self.offset, 0),
-            WarningKind::RedundantCast(_, end) => (*end, usize::MAX - self.offset, 0),
+            WarningKind::Assignment(_, _, end)
+            | WarningKind::Array(_, end)
+            | WarningKind::UncheckedCall { end, .. } => (*end, *end, 0),
+            WarningKind::Cast(_, _, end) | WarningKind::RedundantCast(_, end) => {
+                (*end, usize::MAX - self.offset, 0)
+            }
             WarningKind::Overload { class, .. } => (*class, *class, 0),
             WarningKind::EqualsWithoutHash { end, .. } => (*end, self.offset, 0),
             WarningKind::Override {
@@ -129,7 +132,7 @@ pub(crate) enum WarningKind {
     Strictfp,
     MissingDeprecatedAnnotation(usize),
     RawType(String),
-    Cast(Type, Type),
+    Cast(Type, Type, usize),
     RedundantCast(Type, usize),
     Assignment(Type, Type, usize),
     Varargs(Type),
@@ -146,6 +149,7 @@ pub(crate) enum WarningKind {
         varargs: bool,
     },
     UncheckedCall {
+        end: usize,
         name: String,
         formals: Vec<Type>,
         actuals: Vec<Type>,
@@ -760,6 +764,7 @@ impl WarningKind {
                 actuals,
                 owner,
                 kind: owner_kind,
+                ..
             } => {
                 let mut printed = [formals, actuals].map(|types| {
                     types
@@ -798,7 +803,7 @@ impl WarningKind {
                     format!("warning: possible heap pollution from parameterized vararg type {ty}")
                 });
             }
-            Self::Cast(source, target) => (source, target, "unchecked.cast.to.type", "cast"),
+            Self::Cast(source, target, _) => (source, target, "unchecked.cast.to.type", "cast"),
             Self::Assignment(source, target, _) => {
                 (source, target, "unchecked.assign", "conversion")
             }

@@ -276,6 +276,7 @@ pub fn method(
     owner: &Class,
     method: &Method,
     offset: Option<usize>,
+    end: Option<usize>,
 ) {
     super::preview::historical_api(classes, &method.annotations, &owner.name, offset, || {
         let name = if method.name == "<init>" {
@@ -287,8 +288,9 @@ pub fn method(
     });
     if method.deprecated
         && let Some(offset) = offset
-        && let Some(usage) = method_use(classes, caller, owner, method)
+        && let Some(mut usage) = method_use(classes, caller, owner, method)
     {
+        usage.order = end.map(|end| (end, end, 0));
         classes.warnings.borrow_mut().push(Warning {
             offset,
             kind: WarningKind::Deprecated(usage),
@@ -306,7 +308,7 @@ pub fn constructor(
     diamond: bool,
 ) {
     if !diamond {
-        return self::method(classes, caller, owner, method, offset);
+        return self::method(classes, caller, owner, method, offset, None);
     }
     if method.deprecated
         && let Some(offset) = offset

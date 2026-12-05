@@ -567,6 +567,7 @@ impl<'a> Context<'a, '_> {
                 self.classes,
                 &actual,
                 args.offset,
+                args.end,
                 &args.positions,
                 |i| {
                     params

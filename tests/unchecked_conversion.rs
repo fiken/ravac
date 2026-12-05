@@ -80,6 +80,28 @@ fn unchecked_calls_erase_the_instantiated_return_type() {
 }
 
 #[test]
+fn unchecked_invocations_report_after_their_arguments_and_before_result_conversions() {
+    compare_diagnostics(
+        "unchecked-invocation-order",
+        &[(
+            "Calls.java",
+            r#"import java.util.List;
+class Calls {
+    static <T> List<T> m(List<T> x) { return x; }
+    static <T> List<T> pair(List<T> x, List<T> y) { return x; }
+    List<String> test(List raw, boolean flag) {
+        List<String> a = pair(m(raw), m(raw));
+        List<String> b = (List<String>) Legacy.m(raw);
+        return flag ? m(raw) : pair(raw, raw);
+    }
+}
+class Legacy { @Deprecated static <T> List<T> m(List<T> x) { return x; } }"#,
+        )],
+        &["-Xlint:unchecked,deprecation", "-Werror"],
+    );
+}
+
+#[test]
 fn captured_and_variable_types_convert_like_javac() {
     let output = compare_program(
         "unchecked-captures",

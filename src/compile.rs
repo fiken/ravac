@@ -1638,6 +1638,7 @@ impl<'a, 'p> Context<'a, 'p> {
                                 } else {
                                     access_site
                                 },
+                                None,
                             );
                         }
                         call.emit_arguments(&mut self, offset, last_arg)?;
@@ -2016,7 +2017,7 @@ impl<'a, 'p> Context<'a, 'p> {
         let actual = self.conditional_arm(&value.expr, ConditionalContext::Argument(ty))?;
         self.coerce_erased_read(&value.expr, ty)?;
         let actual = generics::capture_conversion(self.classes, actual, &value.expr);
-        self.record_unchecked(&actual, ty, value.offset, true)?;
+        self.record_unchecked(&actual, ty, value.offset, None, true)?;
         self.convert_assignment(&actual, ty, &value.expr)
     }
     fn located_assignment(&mut self, value: &LocatedExpr, ty: &Type) -> Result<()> {
@@ -2297,12 +2298,14 @@ impl<'a, 'p> Context<'a, 'p> {
                 &left,
                 &ty,
                 offsets.map(|o| o.arms[usize::from(reverse)].value),
+                Some(yes),
                 argument,
             )?;
             self.record_unchecked(
                 &right,
                 &ty,
                 offsets.map(|o| o.arms[usize::from(!reverse)].value),
+                Some(no),
                 argument,
             )?;
         }
@@ -3768,14 +3771,14 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         if call.check_varargs_access(self, site.map(|s| s.arguments), None, &saved.types)?
             && self.pool.emitting
-            && let Some(offset) = site.map(|s| s.arguments)
+            && let Some(site) = site
         {
             let positions = self
                 .argument_positions
                 .last()
                 .cloned()
                 .unwrap_or_else(|| [].into());
-            call.report_warnings(self.classes, offset, &positions);
+            call.report_warnings(self.classes, site.arguments, site.end, &positions);
             call.warn_unsafe_varargs(self, args, &positions);
         }
         let method = call.method;
@@ -3823,6 +3826,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 method.owner,
                 method,
                 site.map(|s| s.selector),
+                site.map(|s| s.end),
             );
         }
         let owner = method.qualifier;
@@ -4156,7 +4160,12 @@ impl<'a, 'p> Context<'a, 'p> {
                 Some(_) => &[][..],
                 None => &allocation_args.positions[..],
             };
-            call.report_unchecked(self.classes, allocation_args.offset, positions);
+            call.report_unchecked(
+                self.classes,
+                allocation_args.offset,
+                allocation_args.end,
+                positions,
+            );
         }
         call.warn_unsafe_varargs(self, args, &allocation_args.positions);
         let actual = call.emit_arguments(
@@ -5016,7 +5025,7 @@ impl<'a, 'p> Context<'a, 'p> {
                         .borrow_mut()
                         .push(crate::lint::Warning {
                             offset: site.operand,
-                            kind: crate::lint::WarningKind::Cast(from, ty.clone()),
+                            kind: crate::lint::WarningKind::Cast(from, ty.clone(), site.end),
                         });
                 }
                 self.instruction_annotations(annotations)?;
