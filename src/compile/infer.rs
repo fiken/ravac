@@ -1605,7 +1605,10 @@ pub(super) fn more_specific(
         left,
         params,
         args.and_then(|args| args.get(hidden..)),
-        |s| s.solve().is_some(),
+        |s| {
+            // Resolve the method parameter types and their bounds for this comparison.
+            s.resolve_some(&input_variables(params), true).is_some()
+        },
     )
 }
 

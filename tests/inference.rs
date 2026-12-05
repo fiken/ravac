@@ -1897,3 +1897,23 @@ class Base {
         assert_eq!(run.stdout, b"string\n");
     }
 }
+
+#[test]
+fn overload_specificity_ignores_independent_recursive_bounds() {
+    let output = compare_program(
+        "specificity-independent-recursive-bounds",
+        r#"package demo;
+class Parent {
+    String pick(String s) { return "specific"; }
+}
+class Main extends Parent {
+    <T extends Comparable<T>> String pick(Object o) { return "generic"; }
+    public static void main(String[] args) {
+        Main m = new Main();
+        System.out.println(m.pick("x"));
+        System.out.println(m.pick(new Object()));
+    }
+}"#,
+    );
+    assert_eq!(output, b"specific\ngeneric\n");
+}
