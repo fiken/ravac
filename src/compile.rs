@@ -1665,6 +1665,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     }
                 }
             } else if self.class.has_instance_initializers() {
+                self.code.record_accessors = Some(Vec::new());
                 let start = self.code.annotation_counts();
                 let names: Vec<_> = self.locals[1..]
                     .iter_mut()
@@ -1704,7 +1705,10 @@ impl<'a, 'p> Context<'a, 'p> {
                 }
             }
         }
-        if self.statements(body)? {
+        self.code.record_accessors.get_or_insert_with(Vec::new);
+        let falls = self.statements(body)?;
+        self.finish_record_region(parameter_scope, falls)?;
+        if falls {
             if method.ret != Type::Void {
                 self.flow_issue(
                     method.source_span.map(|s| s.end),
@@ -5420,11 +5424,11 @@ impl<'a, 'p> Context<'a, 'p> {
     fn store_binding(&mut self, local: &LocalDecl, ty: &Type) -> Result<()> {
         let slot = self.push_declared_local(local, ty, true);
         self.match_bindings.insert(self.locals.len() - 1);
-        self.store_declared_local(local, ty, true, slot)
+        self.store_declared_local(local, ty, true, slot, self.locals.len())
     }
     fn store_local(&mut self, local: &LocalDecl, ty: &Type, initialized: bool) -> Result<()> {
         let slot = self.declare_local(local, ty, initialized)?;
-        self.store_declared_local(local, ty, initialized, slot)
+        self.store_declared_local(local, ty, initialized, slot, self.locals.len())
     }
 
     fn store_declared_local(
@@ -5433,6 +5437,7 @@ impl<'a, 'p> Context<'a, 'p> {
         ty: &Type,
         initialized: bool,
         slot: usize,
+        depth: usize,
     ) -> Result<()> {
         let blank_default = (!initialized && local.ty.is_some()).then(|| {
             let at = self.code.position();
@@ -5441,12 +5446,11 @@ impl<'a, 'p> Context<'a, 'p> {
         });
         self.code.store(slot, ty)?;
         if initialized && self.classes.debug.vars {
-            self.code
-                .start_local(self.locals.len(), slot, &local.name, ty);
+            self.code.start_local(depth, slot, &local.name, ty);
         }
         if !local.annotations.is_empty() || !initialized {
             self.scoped_locals.push(ScopedLocal {
-                depth: self.locals.len(),
+                depth,
                 start: self.code.position(),
                 slot,
                 declaration: local.clone(),
@@ -5814,8 +5818,11 @@ impl<'a, 'p> Context<'a, 'p> {
     }
     fn block(&mut self, statements: &[Statement]) -> Result<bool> {
         let scope = self.locals.len();
+        let enclosing = self.code.record_accessors.replace(Vec::new());
         let falls_through = self.statements(statements)?;
         self.close_block(scope)?;
+        self.finish_record_region(scope, falls_through)?;
+        self.code.record_accessors = enclosing;
         Ok(falls_through)
     }
     /// Kjører `f` i et nytt javac-skop som starter ved `start` i `locals`.
@@ -6975,7 +6982,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 } else {
                     self.declare_checked_local(local, &ty, init.is_some())?
                 };
-                self.store_declared_local(local, &ty, init.is_some(), slot)?;
+                self.store_declared_local(local, &ty, init.is_some(), slot, self.locals.len())?;
                 if erroneous {
                     self.erroneous_locals.insert(self.locals.len() - 1);
                 }
