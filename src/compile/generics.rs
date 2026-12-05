@@ -185,6 +185,7 @@ fn capture_arguments(
             dependent.push((index, bounds));
         }
         *arg = Type::Capture(Box::new(CapturedType {
+            speculative: false,
             site,
             owner: name.clone(),
             index,

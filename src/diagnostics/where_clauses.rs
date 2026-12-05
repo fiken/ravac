@@ -223,6 +223,10 @@ impl<'a> WhereClauses<'a> {
         self.visit(classes, &bound, scope);
     }
 
+    pub(crate) fn truncate_captures(&mut self, len: usize) {
+        self.captures.truncate(len);
+    }
+
     pub fn captures(&self) -> &[CapturedType] {
         &self.captures
     }

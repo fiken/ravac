@@ -117,17 +117,7 @@ impl ArgumentErrors {
             return;
         }
         self.erroneous |= erroneous_value(arg, ty);
-        let grouped = ctx
-            .class
-            .source
-            .as_ref()
-            .zip(
-                ctx.argument_positions
-                    .last()
-                    .and_then(|sites| sites.get(index)),
-            )
-            .is_some_and(|(source, pos)| source.grouped_arguments.contains_key(pos));
-        if deferred_argument(arg) || grouped {
+        if deferred_argument(arg) || ctx.grouped_argument(index) {
             self.deferred.push(start..end);
         }
     }
@@ -828,6 +818,18 @@ impl<'a> std::ops::Deref for Candidate<'a> {
 }
 
 impl<'a> Context<'a, '_> {
+    fn grouped_argument(&self, index: usize) -> bool {
+        self.class
+            .source
+            .as_ref()
+            .zip(
+                self.argument_positions
+                    .last()
+                    .and_then(|positions| positions.get(index)),
+            )
+            .is_some_and(|(source, position)| source.grouped_arguments.contains_key(position))
+    }
+
     pub(super) fn imported_methods(
         &self,
         name: &str,

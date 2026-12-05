@@ -1100,6 +1100,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                 return None;
             }
             let captured = Type::Capture(Box::new(CapturedType {
+                speculative: c.speculative,
                 upper: upper.clone(),
                 wildcard,
                 owner: c.owner.clone(),

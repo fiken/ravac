@@ -86,6 +86,14 @@ impl SimpleNames {
         !self.captures.is_empty()
     }
 
+    pub(crate) fn extend_captures(&mut self, captures: &[CapturedType]) {
+        for capture in captures {
+            if !self.captures.contains(capture) {
+                self.captures.push(capture.clone());
+            }
+        }
+    }
+
     pub fn use_captures(&mut self, captures: &[CapturedType]) {
         self.captures.clear();
         self.captures.extend_from_slice(captures);
