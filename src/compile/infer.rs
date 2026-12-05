@@ -516,13 +516,13 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                     .or_else(|()| self.bound_error(a, Bound::Eq, Bound::Eq))?;
             }
         }
-        for u in &var.upper {
-            self.subtype(&t, u)
-                .or_else(|()| self.bound_error(a, Bound::Eq, Bound::Upper))?;
-        }
         for l in &var.lower {
             self.subtype(l, &t)
                 .or_else(|()| self.bound_error(a, Bound::Eq, Bound::Lower))?;
+        }
+        for u in &var.upper {
+            self.subtype(&t, u)
+                .or_else(|()| self.bound_error(a, Bound::Eq, Bound::Upper))?;
         }
         if let Some(b) = ivar(&t) {
             self.add_eq(
@@ -2158,16 +2158,21 @@ fn diamond_uncached(
         if target.is_none() && ctx.probing_types {
             return None;
         }
-        let mut solver = Solver::new(ctx.classes);
-        let result = solver.constructor_type(owner, None, enclosing)?.result;
-        if let Some(target) = target {
-            solver.compatible(&result, target).ok()?;
-        }
-        let values = solver.solve()?;
-        return Some(Ok(Diamond {
-            ty: Solver::apply(&result, &values),
-            constructor: None,
-        }));
+        let infer = |target: Option<&Type>| {
+            let mut solver = Solver::new(ctx.classes);
+            let result = solver.constructor_type(owner, None, enclosing)?.result;
+            if let Some(target) = target {
+                solver.compatible(&result, target).ok()?;
+            }
+            Some(Diamond {
+                ty: Solver::apply(&result, &solver.solve()?),
+                constructor: None,
+            })
+        };
+        return target
+            .and_then(|t| infer(Some(t)))
+            .or_else(|| infer(None))
+            .map(Ok);
     }
     let accessible = |ctor: &Method| {
         anonymous && ctor.flags & PROTECTED != 0
@@ -2535,15 +2540,22 @@ impl Context<'_, '_> {
         ))
     }
 
-    pub(super) fn diamond_conversion_reason(&self, arg: &Expr, target: &Type) -> Option<String> {
+    pub(super) fn diamond_conversion_reason(
+        &self,
+        arg: &Expr,
+        target: &Type,
+    ) -> Option<(usize, String)> {
         let (owner, inputs, anonymous) = self.diamond_allocation(arg)?;
         let mut solver = Solver::new(self.classes);
         let result = solver.lift_diamond(self, owner, &inputs.values, anonymous)?;
         solver.return_compatible(&result, target).err()?;
         let reason = solver.result_mismatch(&result, target);
         let name = crate::diagnostics::TypePrinter::new(self.classes).class_name(&owner.name);
-        Some(format!(
-            "(compiler.misc.cant.apply.diamond.1: (compiler.misc.diamond: {name}), {reason})"
+        Some((
+            inputs.diamond?,
+            format!(
+                "(compiler.misc.cant.apply.diamond.1: (compiler.misc.diamond: {name}), {reason})"
+            ),
         ))
     }
 

@@ -241,7 +241,7 @@ impl Context<'_, '_> {
         if let Some(from) = &arg.ty {
             let reason = self.conversion_reason(from, to)?;
             if reason.is_some()
-                && let Some(diamond) = arg
+                && let Some((_, diamond)) = arg
                     .expr
                     .and_then(|arg| self.diamond_conversion_reason(arg, to))
             {
