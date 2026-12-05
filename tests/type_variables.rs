@@ -600,3 +600,27 @@ class Bounds<T> {
         &["-XDshould-stop.at=FLOW"],
     );
 }
+
+#[test]
+fn erroneous_type_arguments_preserve_independent_errors() {
+    compare_diagnostics(
+        "type-argument-arity",
+        &[(
+            "Family.java",
+            r#"class Family<T> {
+    class Inner<U> {}
+    static class Pair<A,B> { void take(A a) {} }
+    static class Broken<T> extends Pair<T> {}
+    static class Leaf<T> extends Broken<T> { void read() { take(unknown); } }
+    Family<?,?>.Inner<String,Integer> bad;
+    void f(Family<String> outer) {
+        Object z = outer.new Inner<String,Integer>();
+        java.util.List<java.util.Map<String>> items = null;
+        items.unknown();
+    }
+}
+"#,
+        )],
+        &["-Xlint:unchecked"],
+    );
+}

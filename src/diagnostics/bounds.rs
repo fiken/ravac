@@ -1,45 +1,77 @@
 use super::{Classes, DeclarationError, Type, TypePrinter};
 
-pub(crate) fn arity_error(
-    classes: &Classes<'_>,
-    name: &str,
-    actual: usize,
-    raw: bool,
-) -> Option<String> {
-    let class = classes.find(name).ok()??;
-    let expected = class
-        .signature
-        .as_deref()
-        .and_then(crate::signature::formals)
-        .map_or(0, |(params, _)| params.len());
-    if expected == actual {
-        return None;
-    }
-    let msg = if expected == 0 {
-        let name = TypePrinter::new(classes).qualified(raw).class_name(name);
-        if raw {
-            format!("compiler.err.type.doesnt.take.params: {name}")
+pub(crate) enum SupertypeKind {
+    Interface,
+    Class,
+    Final(String),
+}
+
+impl SupertypeKind {
+    pub fn check(name: &str, flags: u16, interface: bool) -> Option<Self> {
+        if (flags & crate::syntax::INTERFACE != 0) != interface {
+            Some(if interface {
+                Self::Interface
+            } else {
+                Self::Class
+            })
+        } else if !interface && flags & crate::syntax::FINAL != 0 {
+            Some(Self::Final(name.into()))
         } else {
-            format!("type {name} does not take parameters")
+            None
         }
-    } else if raw {
-        format!("compiler.err.wrong.number.type.args: {expected}")
-    } else {
-        format!("wrong number of type arguments; required {expected}")
-    };
-    Some(msg)
+    }
+
+    pub fn message(&self, classes: &Classes<'_>, raw: bool) -> String {
+        match (self, raw) {
+            (Self::Interface, true) => "compiler.err.intf.expected.here".into(),
+            (Self::Interface, false) => "expected an interface".into(),
+            (Self::Class, true) => "compiler.err.no.intf.expected.here".into(),
+            (Self::Class, false) => "expected a superclass".into(),
+            (Self::Final(name), _) => {
+                let name = classes.qualified_name(name);
+                if raw {
+                    format!("compiler.err.cant.inherit.from.final: {name}")
+                } else {
+                    format!("cannot inherit from final class {name}")
+                }
+            }
+        }
+    }
+}
+
+pub(crate) enum TypeArity {
+    NonGeneric(String),
+    Expected(usize),
+}
+
+impl TypeArity {
+    pub fn check(name: &str, expected: usize, actual: usize) -> Option<Self> {
+        (expected != actual).then(|| {
+            if expected == 0 {
+                Self::NonGeneric(name.into())
+            } else {
+                Self::Expected(expected)
+            }
+        })
+    }
+
+    pub fn message(&self, classes: &Classes<'_>, raw: bool) -> String {
+        match self {
+            Self::NonGeneric(name) => {
+                let name = TypePrinter::new(classes).qualified(raw).class_name(name);
+                if raw {
+                    format!("compiler.err.type.doesnt.take.params: {name}")
+                } else {
+                    format!("type {name} does not take parameters")
+                }
+            }
+            Self::Expected(n) if raw => format!("compiler.err.wrong.number.type.args: {n}"),
+            Self::Expected(n) => format!("wrong number of type arguments; required {n}"),
+        }
+    }
 }
 
 impl crate::syntax::InvalidTypeBound {
-    pub fn wrong_arity(&self, classes: &Classes<'_>) -> bool {
-        let Self::Type { applications, .. } = self else {
-            return false;
-        };
-        applications
-            .iter()
-            .filter_map(|site| site.parameters())
-            .any(|(name, actual)| arity_error(classes, name, actual, true).is_some())
-    }
     pub fn diagnostic(&self, classes: &Classes<'_>, raw: bool) -> String {
         let (ty, annotations, scope) = match self {
             Self::Declaration(error) => return error.message(raw),
