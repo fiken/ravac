@@ -240,6 +240,13 @@ impl Context<'_, '_> {
     ) -> Result<Option<String>> {
         if let Some(from) = &arg.ty {
             let reason = self.conversion_reason(from, to)?;
+            if reason.is_some()
+                && let Some(diamond) = arg
+                    .expr
+                    .and_then(|arg| self.diamond_conversion_reason(arg, to))
+            {
+                return Ok(Some(diamond));
+            }
             return Ok(if matches!(arg.expr, Some(Expr::Conditional(..))) {
                 reason.map(|why| format!("(compiler.misc.incompatible.type.in.conditional: {why})"))
             } else {

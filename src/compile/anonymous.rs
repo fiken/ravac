@@ -164,6 +164,15 @@ impl<'a> Context<'a, '_> {
             return Ok(Type::Null);
         }
         let parent = self.classes.get(class.anonymous_parent())?;
+        if self.reject_nongeneric_diamond(
+            parent,
+            args,
+            anon.diamond_outer.as_deref(),
+            Some(class),
+        )? {
+            self.code.op(0x01, 1);
+            return Ok(Type::Null);
+        }
         if self.reject_explicit_diamond(parent, args)? {
             if parent.flags & INTERFACE != 0
                 && !anon.qualified
@@ -207,13 +216,14 @@ impl<'a> Context<'a, '_> {
             )?;
         }
         if anon.diamond && self.classes.source_level < 9 {
+            let error = BodyError::AnonymousDiamondSource(parent.declaration_type());
             let Some((errors, offset)) = self.diagnostics.as_deref_mut().zip(args.diamond) else {
-                return Err("diamond with an anonymous class requires Java 9".into());
+                return Err(error.plain_message(self.classes));
             };
-            let owner = crate::diagnostics::TypePrinter::new(self.classes)
-                .print(&parent.declaration_type());
-            errors.push(BodyDiagnostic { offset, kind: BodyError::Invocation(format!(
-                "compiler.err.cant.apply.diamond.1: {owner}, (compiler.misc.feature.not.supported.in.source: (compiler.misc.feature.diamond.and.anon.class), {}, 9)", self.classes.source_level)) });
+            errors.push(BodyDiagnostic {
+                offset,
+                kind: error,
+            });
         }
         let check_enclosing = |ctx: &mut Self| -> Result<()> {
             if let Some(q) = qualifier

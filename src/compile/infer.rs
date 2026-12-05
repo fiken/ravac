@@ -704,6 +704,22 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         None
     }
 
+    fn result_mismatch(&self, result: &Type, target: &Type) -> String {
+        self.failure_message().unwrap_or_else(|| {
+            let vars = self
+                .vars
+                .iter()
+                .map(|v| v.name.as_str())
+                .collect::<Vec<_>>()
+                .join(",");
+            format!(
+                "(compiler.misc.infer.no.conforming.instance.exists: {vars}, {}, {})",
+                self.show(result),
+                self.show(target)
+            )
+        })
+    }
+
     /// `t` as javac prints it, with inference variables named after their type parameters.
     fn show(&self, t: &Type) -> String {
         let named = crate::syntax::map_variables(t, &|name, _| {
@@ -1098,19 +1114,7 @@ fn invocation(
         if attempt.return_compatible(&result_type, target).is_ok() {
             solver = attempt;
         } else {
-            target_error = Some(attempt.failure_message().unwrap_or_else(|| {
-                let vars = solver
-                    .vars
-                    .iter()
-                    .map(|v| v.name.as_str())
-                    .collect::<Vec<_>>()
-                    .join(",");
-                format!(
-                    "(compiler.misc.infer.no.conforming.instance.exists: {vars}, {}, {})",
-                    solver.show(&result_type),
-                    crate::diagnostics::TypePrinter::new(classes).print(target)
-                )
-            }));
+            target_error = Some(attempt.result_mismatch(&result_type, target));
         }
     }
     let values = solver.solve()?;
@@ -1750,21 +1754,8 @@ impl<'e> Solver<'_, '_, 'e> {
                 return Some(None);
             }
         }
-        let diamond = match arg {
-            Expr::New(ty, inputs, true, _) => Some((ty.class_name()?.into_owned(), inputs, false)),
-            arg => arg.anonymous_allocation().and_then(|(name, inputs)| {
-                let class = ctx.classes.get(name).ok()?;
-                class
-                    .anonymous
-                    .as_ref()
-                    .filter(|a| a.diamond)
-                    .map(|_| (class.anonymous_parent().to_owned(), inputs, true))
-            }),
-        };
-        if let Some((name, inputs, anonymous)) = diamond {
-            // A diamond allocation is a poly expression as well. Typing an anonymous
-            // class standalone would fix its superclass, so it is never done here.
-            let owner = ctx.classes.get(&name).ok()?;
+        if let Some((owner, inputs, anonymous)) = ctx.diamond_allocation(arg) {
+            // Typing an anonymous diamond standalone would fix its superclass.
             let mut attempt = self.clone();
             if let Some(result) = attempt.lift_diamond(ctx, owner, &inputs.values, anonymous) {
                 *self = attempt;
@@ -2517,6 +2508,35 @@ impl<'e> Solver<'_, '_, 'e> {
 }
 
 impl Context<'_, '_> {
+    pub(super) fn diamond_allocation<'a>(
+        &self,
+        arg: &'a Expr,
+    ) -> Option<(&Class, &'a InvocationArgs, bool)> {
+        if let Expr::New(ty, inputs, true, _) = arg {
+            return Some((self.classes.get(&ty.class_name()?).ok()?, inputs, false));
+        }
+        let (name, inputs) = arg.anonymous_allocation()?;
+        let class = self.classes.get(name).ok()?;
+        class.anonymous.as_ref().filter(|a| a.diamond)?;
+        Some((
+            self.classes.get(class.anonymous_parent()).ok()?,
+            inputs,
+            true,
+        ))
+    }
+
+    pub(super) fn diamond_conversion_reason(&self, arg: &Expr, target: &Type) -> Option<String> {
+        let (owner, inputs, anonymous) = self.diamond_allocation(arg)?;
+        let mut solver = Solver::new(self.classes);
+        let result = solver.lift_diamond(self, owner, &inputs.values, anonymous)?;
+        solver.return_compatible(&result, target).err()?;
+        let reason = solver.result_mismatch(&result, target);
+        let name = crate::diagnostics::TypePrinter::new(self.classes).class_name(&owner.name);
+        Some(format!(
+            "(compiler.misc.cant.apply.diamond.1: (compiler.misc.diamond: {name}), {reason})"
+        ))
+    }
+
     fn memo_key(&self, site: usize, salt: &str, types: &[Option<&Type>]) -> (usize, u64) {
         use std::hash::{Hash, Hasher};
         let mut hasher = std::collections::hash_map::DefaultHasher::new();

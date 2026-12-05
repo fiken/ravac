@@ -1007,7 +1007,10 @@ pub enum BodyError {
     ParameterizedStaticReference,
     GenericArray,
     InvalidFunctionalGround(Type),
+    UnexpectedFunctional(&'static str),
     ExactTypeRequired(Type),
+    NonGenericDiamond(Type),
+    AnonymousDiamondSource(Type),
     BadClass(String),
     MissingClassFile(String),
     BadSource(String),
@@ -1122,6 +1125,17 @@ impl BodyError {
                 "incompatible types: cannot infer functional interface descriptor for {}",
                 TypePrinter::new(classes).qualified(false).print(ty)
             ),
+            Self::AnonymousDiamondSource(ty) => format!(
+                "cannot infer type arguments for {}\n  reason: '<>' with anonymous inner classes is not supported in -source {}\n    (use -source 9 or higher to enable '<>' with anonymous inner classes)",
+                TypePrinter::new(classes).qualified(false).print(ty),
+                classes.source_level
+            ),
+            Self::NonGenericDiamond(name) => {
+                let owner = TypePrinter::new(classes).qualified(false).print(name);
+                format!(
+                    "cannot infer type arguments for {owner}\n  reason: cannot use '<>' with non-generic class {owner}"
+                )
+            }
             Self::ExactTypeRequired(ty) => format!(
                 "unexpected type\n  required: class or interface without bounds\n  found:    {}",
                 TypePrinter::new(classes).qualified(false).print(ty)
@@ -1239,6 +1253,15 @@ impl BodyError {
             }
             Self::ParameterizedStaticReference => return "compiler.err.invalid.mref: kindname.method, (compiler.misc.static.mref.with.targs)".into(),
             Self::GenericArray => return DeclarationError::GenericArray.message(true),
+            Self::UnexpectedFunctional(kind) => return format!("compiler.err.unexpected.{kind}"),
+            Self::AnonymousDiamondSource(ty) => return format!(
+                "compiler.err.cant.apply.diamond.1: {}, (compiler.misc.feature.not.supported.in.source: (compiler.misc.feature.diamond.and.anon.class), {}, 9)",
+                TypePrinter::new(classes).print(ty), classes.source_level
+            ),
+            Self::NonGenericDiamond(name) => {
+                let owner = TypePrinter::new(classes).print(name);
+                return format!("compiler.err.cant.apply.diamond.1: {owner}, (compiler.misc.diamond.non.generic: {owner})");
+            }
             Self::ExactTypeRequired(ty) => {
                 return format!(
                     "compiler.err.type.found.req: {}, (compiler.misc.type.req.exact)",
