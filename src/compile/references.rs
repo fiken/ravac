@@ -2509,7 +2509,7 @@ impl<'a> Context<'a, '_> {
                     .lambda_returns(lambda, &params, sam, probes::ReturnMode::All)?
                     .types;
                 if returns.is_empty() {
-                    return generics::callback_default(method, variable);
+                    return generics::callback_default(self.classes, method, variable);
                 }
                 let bounds: Vec<_> = returns
                     .iter()
@@ -2544,7 +2544,7 @@ impl<'a> Context<'a, '_> {
             _ => return None,
         };
         if output == Type::Null {
-            return generics::callback_default(method, variable);
+            return generics::callback_default(self.classes, method, variable);
         }
         let output = if let Some((class, _)) = conversions::wrapper(&output) {
             Type::Object(class.into())

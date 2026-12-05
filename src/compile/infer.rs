@@ -932,12 +932,9 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         }
         let upper: Vec<_> = var.upper.iter().filter(|t| proper(t)).cloned().collect();
         if var.throws
-            && upper.iter().all(|t| {
-                matches!(t, Type::Object(n) if matches!(n.as_str(),
-                    "java/lang/Object" | "java/lang/Exception" | "java/lang/Throwable"))
-            })
+            && let Some(runtime) = generics::runtime_exception_bound(self.classes, &upper)
         {
-            return Some(Type::Object("java/lang/RuntimeException".into()));
+            return Some(runtime);
         }
         generics::glb(self.classes, upper)
     }
@@ -1022,6 +1019,17 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                                                 .any(|t| proper(t) && !is_object(t))
                                     })
                                     .unwrap_or(a)
+                            })
+                    })
+                    .or_else(|| {
+                        // A throws variable can default only after its lower bounds have a type.
+                        remaining
+                            .iter()
+                            .filter(|&&a| self.vars[a].throws)
+                            .find_map(|&a| {
+                                self.vars[a].lower.iter().filter_map(ivar).find(|d| {
+                                    remaining.contains(d) && self.vars[*d].lower.is_empty()
+                                })
                             })
                     })
                     .or_else(|| {
