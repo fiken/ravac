@@ -521,15 +521,12 @@ impl<'a> Context<'a, '_> {
         Ok(false)
     }
 
-    pub(super) fn ground_target<'t>(
-        &self,
-        target: &'t Type,
-    ) -> std::result::Result<Cow<'t, Type>, Type> {
+    fn non_wildcard_target<'t>(&self, target: &'t Type) -> Cow<'t, Type> {
         let Type::Parameterized(name, args) = target else {
-            return Ok(Cow::Borrowed(target));
+            return Cow::Borrowed(target);
         };
         if target.direct_wildcard().is_none() {
-            return Ok(Cow::Borrowed(target));
+            return Cow::Borrowed(target);
         }
         let formals = self
             .classes
@@ -567,11 +564,20 @@ impl<'a> Context<'a, '_> {
                 }
             })
             .collect();
-        let ground = Type::Parameterized(name.clone(), args);
-        match check_type(&ground, self.classes) {
-            Ok(()) => Ok(Cow::Owned(ground)),
-            Err(_) => Err(ground),
+        Cow::Owned(Type::Parameterized(name.clone(), args))
+    }
+
+    pub(super) fn ground_target<'t>(
+        &self,
+        target: &'t Type,
+    ) -> std::result::Result<Cow<'t, Type>, Type> {
+        let ground = self.non_wildcard_target(target);
+        if let Cow::Owned(ty) = &ground
+            && !self.valid_descriptor_component(ty).unwrap_or(false)
+        {
+            return Err(ground.into_owned());
         }
+        Ok(ground)
     }
 
     pub(super) fn invalid_ground(&self, ground: &Type) -> String {
@@ -615,22 +621,76 @@ impl<'a> Context<'a, '_> {
         Ok((sam, params, result))
     }
 
+    fn valid_descriptor_component(&self, target: &Type) -> Result<bool> {
+        let Type::Parameterized(name, args) = target else {
+            return Ok(true);
+        };
+        let class = self.classes.get(name)?;
+        let Some((formals, _)) = class
+            .signature
+            .as_deref()
+            .and_then(crate::signature::formals)
+        else {
+            return Ok(false);
+        };
+        if formals.len() != args.len() {
+            return Ok(false);
+        }
+        if formals
+            .iter()
+            .all(|(_, bounds)| bounds.as_slice() == ["Ljava/lang/Object;"])
+        {
+            return Ok(true);
+        }
+        Ok(invalid_type_bound(self.classes, target, class, &formals, args)?.is_none())
+    }
+
     fn descriptor_at(
         &mut self,
         descriptor: &serialization::FunctionalDescriptor<'a, '_>,
         target: &Type,
+        component: &Type,
         offset: usize,
         argument: bool,
     ) -> Result<Option<(&'a Method, Vec<Type>, Type)>> {
-        match self.ground_target(target) {
-            Ok(ground) => self.descriptor_signature(descriptor, &ground).map(Some),
-            Err(ty) if argument || self.probing_types => Err(self.invalid_ground(&ty)),
-            Err(ty) => {
-                self.case_error(offset, BodyError::InvalidFunctionalGround(ty))?;
-                self.code.op(0x01, 1);
-                Ok(None)
+        let bounds = match target {
+            Type::Intersection(bounds) => bounds.as_slice(),
+            ty => std::slice::from_ref(ty),
+        };
+        let mut parts = Cow::Borrowed(bounds);
+        let mut index = 0;
+        for (i, bound) in bounds.iter().enumerate() {
+            let ty = if std::ptr::eq(bound, descriptor.component) {
+                index = i;
+                component
+            } else {
+                bound
+            };
+            let ground = self.non_wildcard_target(ty);
+            if !std::ptr::eq(bound, ground.as_ref()) {
+                parts.to_mut()[i] = ground.into_owned();
             }
         }
+        let wildcard = component.direct_wildcard().is_some();
+        if !self.probing_types || wildcard {
+            for part in parts.iter() {
+                if !self.valid_descriptor_component(part)? {
+                    let invalid = if matches!(target, Type::Intersection(_)) {
+                        Type::Intersection(parts.into_owned())
+                    } else {
+                        part.clone()
+                    };
+                    if wildcard && (argument || self.probing_types) {
+                        return Err(self.invalid_ground(&invalid));
+                    }
+                    self.case_error(offset, BodyError::InvalidFunctionalGround(invalid))?;
+                    self.code.op(0x01, 1);
+                    return Ok(None);
+                }
+            }
+        }
+        self.descriptor_signature(descriptor, &parts[index])
+            .map(Some)
     }
 
     fn lambda_needs_receiver(&self, lambda: &Lambda) -> Result<bool> {
@@ -704,8 +764,13 @@ impl<'a> Context<'a, '_> {
         let component = functional.descriptor.component;
         let ground = generics::explicit_lambda_target(self, component, &lambda.explicit_types);
         let component = ground.as_ref().unwrap_or(component);
-        let Some((sam, params, result)) =
-            self.descriptor_at(&functional.descriptor, component, lambda.offset, argument)?
+        let Some((sam, params, result)) = self.descriptor_at(
+            &functional.descriptor,
+            target,
+            component,
+            lambda.offset,
+            argument,
+        )?
         else {
             return Ok(());
         };
@@ -2264,9 +2329,13 @@ impl<'a> Context<'a, '_> {
             self.code.op(0x01, 1);
             return Ok(());
         }
-        let target = functional.descriptor.component;
-        let Some((sam, params, result)) =
-            self.descriptor_at(&functional.descriptor, target, offset, argument)?
+        let Some((sam, params, result)) = self.descriptor_at(
+            &functional.descriptor,
+            target,
+            functional.descriptor.component,
+            offset,
+            argument,
+        )?
         else {
             return Ok(());
         };
@@ -2730,6 +2799,7 @@ impl<'a> Context<'a, '_> {
         let functional = self.functional_target(target, offset)?;
         let Some((sam, params, result)) = self.descriptor_at(
             &functional.descriptor,
+            target,
             functional.descriptor.component,
             offset,
             argument,
