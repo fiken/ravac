@@ -1542,6 +1542,7 @@ impl<'a> Classes<'a> {
             package,
             name,
             &Lookup {
+                import_roots: &Default::default(),
                 historical_signatures: self.historical_signatures(),
                 verify_builtins: self.fail_complete.is_some(),
                 bad_class: &|n| self.is_bad_class(n),

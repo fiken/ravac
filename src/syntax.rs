@@ -1136,7 +1136,12 @@ pub enum HeaderPart {
     Bounds,
 }
 
+/// Pakkeroten til et importnavn, per `on_demand`. Bare svar som ikke avhenger av pakken det
+/// spørres fra eller av kildenes pakker, huskes.
+pub type ImportRoots = std::cell::RefCell<HashMap<String, [Option<Option<u32>>; 2]>>;
+
 pub struct Lookup<'a> {
+    pub import_roots: &'a ImportRoots,
     pub historical_signatures: bool,
     pub verify_builtins: bool,
     pub bad_class: &'a dyn Fn(&str) -> bool,
@@ -1162,10 +1167,25 @@ impl Lookup<'_> {
         path: &str,
         on_demand: bool,
     ) -> Result<Option<u16>> {
+        self.qualified_type_flags_from(from, name, path, on_demand, &Default::default())
+    }
+
+    /// `varies` settes når svaret kan avhenge av `from` eller av kildenes pakker.
+    fn qualified_type_flags_from(
+        &self,
+        from: &str,
+        name: &str,
+        path: &str,
+        on_demand: bool,
+        varies: &std::cell::Cell<bool>,
+    ) -> Result<Option<u16>> {
         let Some(flags) = (self.package_type)(name, PackageLookup::Qualified)? else {
             return Ok(None);
         };
         let access = (self.check_package)(name.rsplit_once('/').unwrap().0);
+        if flags & PUBLIC == 0 || access.is_err() {
+            varies.set(true);
+        }
         // En utilgjengelig klasse skygger ikke en synlig pakke med samme navn.
         if (name != path || on_demand) && (access.is_err() || !import_accessible(flags, name, from))
         {
@@ -1478,6 +1498,30 @@ impl Imports {
             .map(|(pos, _)| &name[..pos])
             .chain([name])
             .skip(1)
+    }
+
+    /// `package_root` for importnavnet `path`, husket i `lookup.import_roots` når det går.
+    fn import_root<'p>(
+        path: &'p str,
+        from: &str,
+        on_demand: bool,
+        lookup: &Lookup<'_>,
+    ) -> Result<Option<&'p str>> {
+        let slot = usize::from(on_demand);
+        if let Some(known) = lookup.import_roots.borrow().get(path).and_then(|r| r[slot]) {
+            return Ok(known.map(|len| &path[..len as usize]));
+        }
+        let varies = std::cell::Cell::new(false);
+        let root = Self::package_root(path, |candidate| {
+            Ok(lookup
+                .qualified_type_flags_from(from, candidate, path, on_demand, &varies)?
+                .is_some())
+        })?;
+        if !varies.get() {
+            let mut roots = lookup.import_roots.borrow_mut();
+            roots.entry(path.to_owned()).or_default()[slot] = Some(root.map(|r| r.len() as u32));
+        }
+        Ok(root)
     }
 
     fn package_root(name: &str, root: impl Fn(&str) -> Result<bool>) -> Result<Option<&str>> {

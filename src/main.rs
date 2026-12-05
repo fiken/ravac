@@ -1265,7 +1265,11 @@ fn compile_sources(
     let note = |fact| facts.borrow_mut().push(fact);
     let direct_projections = Default::default();
     let bad_classes = libraries.bad_class_count();
+    // Lever til `bind`. Frigjøres ikke: prosessen avslutter like etter, og frigjøringen tar
+    // målbar tid.
+    let import_roots = std::mem::ManuallyDrop::new(syntax::ImportRoots::default());
     let direct = syntax::Lookup {
+        import_roots: &import_roots,
         historical_signatures: libraries.historical_signatures(),
         verify_builtins: binary.fail_complete.is_some(),
         bad_class: &|n| {
@@ -1405,6 +1409,7 @@ fn compile_sources(
             let projections: std::cell::RefCell<crate::hash::HashMap<String, Vec<String>>> =
                 Default::default();
             let inherited = syntax::Lookup {
+                import_roots: &import_roots,
                 historical_signatures: libraries.historical_signatures(),
                 verify_builtins: binary.fail_complete.is_some(),
                 bad_class: &|n| libraries.is_bad_class(n),
@@ -1521,6 +1526,7 @@ fn compile_sources(
         }
     }
     let lookup = syntax::Lookup {
+        import_roots: &import_roots,
         historical_signatures: libraries.historical_signatures(),
         verify_builtins: binary.fail_complete.is_some(),
         bad_class: &|n| libraries.is_bad_class(n),

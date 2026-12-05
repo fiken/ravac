@@ -297,17 +297,12 @@ impl Parser<'_> {
                 (name.as_str(), None)
             };
             let mut qualifiers = Vec::new();
-            let root = Imports::package_root(path, |candidate| {
-                Ok(self
-                    .lookup
-                    .qualified_type_flags(
-                        self.package.trim_end_matches('/'),
-                        candidate,
-                        path,
-                        wildcard && !is_static,
-                    )?
-                    .is_some())
-            })?;
+            let root = Imports::import_root(
+                path,
+                self.package.trim_end_matches('/'),
+                wildcard && !is_static,
+                self.lookup,
+            )?;
             let binary = match root {
                 Some(r) => match path.get(r.len() + 1..) {
                     Some(rest) => Imports::member_path(
