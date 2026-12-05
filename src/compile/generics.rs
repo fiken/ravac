@@ -373,16 +373,13 @@ fn source_instantiation<'t>(
     declared: &Type,
     vars: &Bindings<'_>,
 ) -> Option<Type> {
-    if !contains_variable(
-        declared,
-        &|v| matches!(v, Type::Variable(_, b) if b.hidden_owner().is_some()),
-    ) {
+    if !declared.has_hidden_owner() {
         return None;
     }
     let receiver = receiver()?;
     Some(crate::syntax::map_variable_bounds(
         declared,
-        &|name, bound| {
+        &mut |name, bound| {
             let Some(owner) = bound.hidden_owner() else {
                 return vars.get(name).cloned();
             };
@@ -399,6 +396,77 @@ fn source_instantiation<'t>(
                 .cloned()
         },
     ))
+}
+
+#[derive(Default)]
+pub(super) struct ScopedBounds<'a> {
+    declarations: &'a [crate::syntax::ScopedTypeBound],
+    receiver: Option<Type>,
+}
+
+impl<'a> ScopedBounds<'a> {
+    pub(super) fn method(
+        classes: &Classes<'_>,
+        owner: &'a Class,
+        method: &Method,
+        receiver: Option<&Type>,
+    ) -> Self {
+        Self::from_site(owner, method, || {
+            as_super(classes, receiver?, &owner.name).ok().flatten()
+        })
+    }
+
+    pub(super) fn from_site(
+        owner: &'a Class,
+        method: &Method,
+        site: impl FnOnce() -> Option<Type>,
+    ) -> Self {
+        let declarations = owner
+            .source
+            .as_ref()
+            .filter(|source| !source.scoped_bounds.is_empty())
+            .and_then(|source| {
+                let span = method.source_span?;
+                source.scoped_bounds.range(span.start..span.name).next()
+            });
+        declarations.map_or_else(Self::default, |(_, bounds)| Self {
+            declarations: bounds,
+            receiver: site(),
+        })
+    }
+
+    pub(super) fn read(
+        &self,
+        classes: &Classes<'_>,
+        name: &str,
+        index: usize,
+        signature: &str,
+        vars: &Bindings<'_>,
+    ) -> Option<Type> {
+        if let Some(declared) = self
+            .declarations
+            .iter()
+            .find(|b| b.parameter == name && b.index == index)
+            && let Some(bound) =
+                source_instantiation(classes, || self.receiver.as_ref(), &declared.ty, vars)
+        {
+            return Some(bound);
+        }
+        ty(&mut &*signature, vars)
+    }
+    pub(super) fn resolve(
+        &self,
+        classes: &Classes<'_>,
+        name: &str,
+        bounds: &[&str],
+        vars: &Bindings<'_>,
+    ) -> Option<Vec<Type>> {
+        bounds
+            .iter()
+            .enumerate()
+            .map(|(i, s)| self.read(classes, name, i, s, vars))
+            .collect()
+    }
 }
 
 pub(super) fn specialize_method(
@@ -478,15 +546,16 @@ pub(super) fn instance_type_in(
                 shadowed.contains(name),
             ))
         };
-        crate::signature::qualified_parameters(signature, &enclosing, &declaration).map_or_else(
-            || Type::Object(class.name.clone()),
-            |params| {
-                Type::Parameterized(
-                    class.name.clone(),
-                    params.into_iter().map(|(_, ty)| ty).collect(),
-                )
-            },
-        )
+        crate::signature::qualified_parameters(signature, &[], &enclosing, &declaration)
+            .map_or_else(
+                || Type::Object(class.name.clone()),
+                |params| {
+                    Type::Parameterized(
+                        class.name.clone(),
+                        params.into_iter().map(|(_, ty)| ty).collect(),
+                    )
+                },
+            )
     } else {
         class.declaration_type()
     };
@@ -777,12 +846,14 @@ pub(super) fn member_signature(
             return Ok(None);
         };
         let erroneous = owner.erroneous_formals(Some(method));
-        let Some(own) = crate::signature::qualified_parameters(signature, &enclosing, &|name| {
-            erroneous
-                .iter()
-                .any(|&i| formals.get(usize::from(i)).is_some_and(|p| p.0 == name))
-                .then(|| crate::syntax::VariableDeclaration::incomplete(None))
-        }) else {
+        let Some(own) =
+            crate::signature::qualified_parameters(signature, &[], &enclosing, &|name| {
+                erroneous
+                    .iter()
+                    .any(|&i| formals.get(usize::from(i)).is_some_and(|p| p.0 == name))
+                    .then(|| crate::syntax::VariableDeclaration::incomplete(None))
+            })
+        else {
             return Ok(None);
         };
         vars.extend(own);
@@ -1072,7 +1143,7 @@ pub(super) fn narrowing_type(
         };
         let owner = classes.get(owner).ok()?;
         Some(
-            if contains_variable(source, &|v| {
+            if source.contains_variable(&|v| {
                 matches!(v, Type::Variable(n, bound) if n == name && bound.lexical_owner().map_or_else(
                     || scope.class_parameter(classes, name, owner), |class| class == owner.name))
             }) {
@@ -1297,6 +1368,7 @@ fn infer_diamond(
         &vars,
         false,
         owner.erroneous_formals(None),
+        &ScopedBounds::default(),
     )?;
     let inner = Type::Parameterized(
         owner.name.clone(),
@@ -1617,10 +1689,6 @@ pub(super) fn runtime_exception_bound<'t>(
         .then_some(runtime)
 }
 
-fn resolved_bounds(bounds: &[&str], vars: &Bindings<'_>) -> Option<Vec<Type>> {
-    bounds.iter().map(|s| ty(&mut &**s, vars)).collect()
-}
-
 pub(super) fn callback_default(
     classes: &Classes<'_>,
     method: &Method,
@@ -1809,6 +1877,7 @@ pub(super) fn argument_context(
         &vars,
         true,
         method.owner.erroneous_formals(Some(method)),
+        &ScopedBounds::method(ctx.classes, method.owner, method, receiver),
     )?;
     let target = ty(&mut inputs, &vars)?;
     Some(if expanded { target.array_of(1) } else { target })
@@ -2356,13 +2425,15 @@ pub(super) fn from_target(
     for (name, _) in &unconstrained {
         vars.remove(*name);
     }
-    default_bounds(ctx.classes, unconstrained, result, &mut vars);
+    let scoped = ScopedBounds::method(classes, owner, method, receiver);
+    default_bounds(ctx.classes, &scoped, unconstrained, result, &mut vars);
     check_bounds(
         classes,
         &parameters,
         &vars,
         false,
         owner.erroneous_formals(Some(method)),
+        &scoped,
     )?;
     let mut params = vec![];
     while !inputs.is_empty() {
@@ -2390,6 +2461,7 @@ pub(super) fn from_target(
 
 fn default_bounds<'a>(
     classes: &Classes<'_>,
+    scoped: &ScopedBounds<'_>,
     mut pending: Vec<(&'a str, &[&str])>,
     result: &str,
     vars: &mut Bindings<'a>,
@@ -2397,7 +2469,7 @@ fn default_bounds<'a>(
     while !pending.is_empty() {
         let before = pending.len();
         pending.retain(|(name, bounds)| {
-            let Some(upper) = resolved_bounds(bounds, vars) else {
+            let Some(upper) = scoped.resolve(classes, name, bounds, vars) else {
                 return true;
             };
             let runtime = if throws_variable(result, name) {
@@ -2420,12 +2492,22 @@ fn check_bounds(
     vars: &Bindings<'_>,
     allow_pending: bool,
     erroneous: &[u8],
+    scoped: &ScopedBounds<'_>,
 ) -> Option<()> {
     for (index, (name, bounds)) in parameters.iter().enumerate() {
         if erroneous.contains(&(index as u8)) {
             continue;
         }
-        check_argument_bounds(classes, vars.get(name)?, bounds, vars, allow_pending, None)?;
+        check_argument_bounds(
+            classes,
+            vars.get(name)?,
+            bounds
+                .iter()
+                .enumerate()
+                .map(|(i, b)| scoped.read(classes, name, i, b, vars)),
+            allow_pending,
+            None,
+        )?;
     }
     Some(())
 }
@@ -2433,8 +2515,7 @@ fn check_bounds(
 fn check_argument_bounds(
     classes: &Classes<'_>,
     actual: &Type,
-    bounds: &[&str],
-    vars: &Bindings<'_>,
+    bounds: impl Iterator<Item = Option<Type>>,
     allow_pending: bool,
     mut unchecked: Option<&mut bool>,
 ) -> Option<()> {
@@ -2442,7 +2523,7 @@ fn check_argument_bounds(
         return Some(());
     }
     for bound in bounds {
-        let limit = ty(&mut &**bound, vars)?;
+        let limit = bound?;
         if allow_pending && limit.signature().contains("T#") {
             continue;
         }
@@ -2484,11 +2565,22 @@ pub(super) fn explicit_arguments(
     bind_formals(&mut vars, &formals, args);
     let mut unchecked = false;
     let erroneous = method.owner.erroneous_formals(Some(method));
-    for (i, ((_, bounds), arg)) in formals.iter().zip(args).enumerate() {
+    let scoped = ScopedBounds::method(classes, method.owner, method, receiver);
+    for (i, ((name, bounds), arg)) in formals.iter().zip(args).enumerate() {
         if erroneous.contains(&(i as u8)) {
             continue;
         }
-        if check_argument_bounds(classes, arg, bounds, &vars, false, Some(&mut unchecked)).is_none()
+        if check_argument_bounds(
+            classes,
+            arg,
+            bounds
+                .iter()
+                .enumerate()
+                .map(|(j, b)| scoped.read(classes, name, j, b, &vars)),
+            false,
+            Some(&mut unchecked),
+        )
+        .is_none()
         {
             return Err(ExplicitArgumentError::Bounds(i));
         }
@@ -2538,29 +2630,12 @@ pub(super) fn explicit_bounds(
     let (formals, _) = formals(method.binary_signature.as_deref()?)?;
     let mut vars = receiver_bindings(classes, method.owner, receiver)?;
     bind_formals(&mut vars, &formals, args);
-    formals[i]
-        .1
-        .iter()
-        .map(|bound| ty(&mut &**bound, &vars))
-        .collect()
+    let scoped = ScopedBounds::method(classes, method.owner, method, receiver);
+    scoped.resolve(classes, formals[i].0, &formals[i].1, &vars)
 }
 
 fn mentions_cast_variable(ty: &Type, variable: &Type) -> bool {
-    contains_variable(ty, &|v| same_type_reference(v, variable))
-}
-
-fn contains_variable(ty: &Type, check: &impl Fn(&Type) -> bool) -> bool {
-    match ty {
-        Type::Variable(..) => check(ty),
-        Type::Array(t) | Type::Super(t) | Type::Extends(t) => contains_variable(t, check),
-        Type::Parameterized(_, args) | Type::Intersection(args) => {
-            args.iter().any(|t| contains_variable(t, check))
-        }
-        Type::Member(owner, inner) => {
-            contains_variable(owner, check) || contains_variable(inner, check)
-        }
-        _ => false,
-    }
+    ty.contains_variable(&|v| same_type_reference(v, variable))
 }
 
 #[derive(Clone, Copy)]
@@ -3028,6 +3103,7 @@ pub(super) fn from_arguments(
     actual: &[Type],
     context: CallContext,
 ) -> Option<InferredCall> {
+    let scoped = ScopedBounds::method(classes, owner, method, receiver);
     let (formals, signature) = formals(method.binary_signature.as_deref()?)?;
     let (parameters, result) = signature.strip_prefix('(')?.split_once(')')?;
     let mut vars = receiver_bindings(classes, owner, receiver)?;
@@ -3069,7 +3145,7 @@ pub(super) fn from_arguments(
     for (name, bounds) in formals.iter().rev() {
         if !vars.contains_key(name)
             && throws_variable(result, name)
-            && let Some(upper) = resolved_bounds(bounds, &vars)
+            && let Some(upper) = scoped.resolve(classes, name, bounds, &vars)
             && let Some(runtime) = runtime_exception_bound(classes, &upper)
         {
             vars.insert(name, runtime);
@@ -3138,7 +3214,7 @@ pub(super) fn from_arguments(
             })
             .map(|(name, bounds)| (*name, bounds.as_slice()))
             .collect();
-        default_bounds(classes, unconstrained, result, &mut vars);
+        default_bounds(classes, &scoped, unconstrained, result, &mut vars);
     }
     // En uløst grense U extends T trenger de inkorporerte grensene fra begge variablene.
     // De øvrige deklarerte grensene kan projiseres direkte når initialiseringen er frittstående.
@@ -3176,6 +3252,7 @@ pub(super) fn from_arguments(
         &vars,
         false,
         owner.erroneous_formals(Some(method)),
+        &scoped,
     )?;
     let mut rest = parameters;
     let mut params: Vec<_> = method

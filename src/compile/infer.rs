@@ -220,6 +220,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         formals: &[(&'a str, Vec<&'a str>)],
         outer: &Bindings<'a>,
         erroneous: &[u8],
+        scoped: &generics::ScopedBounds<'_>,
     ) -> Option<Bindings<'a>> {
         let mut vars = outer.clone();
         let first = self.vars.len();
@@ -233,12 +234,13 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                 ..Var::default()
             });
         }
-        for (i, (_, bounds)) in formals.iter().enumerate() {
+        for (i, (name, bounds)) in formals.iter().enumerate() {
             let var = vars[formals[i].0].clone();
             if erroneous.contains(&(i as u8)) {
                 let known = bounds
                     .iter()
-                    .map(|b| ty(&mut &**b, &vars))
+                    .enumerate()
+                    .map(|(j, b)| scoped.read(self.classes, name, j, b, &vars))
                     .collect::<Option<Vec<_>>>()?;
                 self.incomplete_bounds
                     .get_or_insert_with(Default::default)
@@ -246,8 +248,8 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                 continue;
             }
             let mut any = false;
-            for bound in bounds {
-                let bound = ty(&mut &**bound, &vars)?;
+            for (j, bound) in bounds.iter().enumerate() {
+                let bound = scoped.read(self.classes, name, j, bound, &vars)?;
                 if is_object(&bound) && bounds.len() == 1 {
                     continue;
                 }
@@ -1412,7 +1414,12 @@ impl<'e> Solver<'_, '_, 'e> {
             outer.remove(name);
         }
         let first = self.vars.len();
-        let vars = self.fresh(&formals, &outer, owner.erroneous_formals(Some(method)))?;
+        let vars = self.fresh(
+            &formals,
+            &outer,
+            owner.erroneous_formals(Some(method)),
+            &generics::ScopedBounds::method(self.classes, owner, method, receiver),
+        )?;
         if let Some(trace) = &mut self.trace
             && (self.classes.where_clauses || self.classes.disambiguate_tvars)
             && let Some(owner) = self.classes.find(&owner.name).ok().flatten()
@@ -2626,8 +2633,12 @@ impl<'e> Solver<'_, '_, 'e> {
                     && matches!(owner, Type::Object(_))
                     && let Some((fs, _)) = call.owner.signature.as_deref().and_then(formals)
                 {
-                    let fresh =
-                        self.fresh(&fs, &Bindings::new(), call.owner.erroneous_formals(None))?;
+                    let fresh = self.fresh(
+                        &fs,
+                        &Bindings::new(),
+                        call.owner.erroneous_formals(None),
+                        &generics::ScopedBounds::default(),
+                    )?;
                     output = Type::Parameterized(
                         call.owner.name.clone(),
                         fs.iter().map(|(n, _)| fresh[n].clone()).collect(),
@@ -4160,7 +4171,12 @@ impl<'e> Solver<'_, '_, 'e> {
             }
             None => Bindings::new(),
         };
-        let class_vars = self.fresh(&class_formals, &outer_vars, owner.erroneous_formals(None))?;
+        let class_vars = self.fresh(
+            &class_formals,
+            &outer_vars,
+            owner.erroneous_formals(None),
+            &generics::ScopedBounds::default(),
+        )?;
         // ClassReader marks class parameters thrown by any member. MemberEnter only marks method parameters.
         for name in &owner.binary_throws_parameters {
             if let Some(var) = class_vars.get(name.as_str()) {
@@ -4176,10 +4192,19 @@ impl<'e> Solver<'_, '_, 'e> {
         );
         let mut params = vec![];
         let mut thrown = vec![];
-        if let Some(sig) = ctor.and_then(|c| c.binary_signature.as_deref()) {
+        if let Some(ctor) = ctor
+            && let Some(sig) = ctor.binary_signature.as_deref()
+        {
             let (own, signature) = formals(sig).unwrap_or((vec![], sig));
             let first_ctor_var = self.vars.len();
-            let vars = self.fresh(&own, &class_vars, owner.erroneous_formals(ctor))?;
+            let vars = self.fresh(
+                &own,
+                &class_vars,
+                owner.erroneous_formals(Some(ctor)),
+                &generics::ScopedBounds::from_site(owner, ctor, || {
+                    Some(qualify_diamond(enclosing, result.clone()))
+                }),
+            )?;
             let (mut rest, output) = signature.strip_prefix('(')?.split_once(')')?;
             while !rest.is_empty() {
                 params.push(ty(&mut rest, &vars)?);
