@@ -130,7 +130,7 @@ impl Parser<'_> {
                 })?;
                 // javac beholder de forkastede tokenene som en feilsetning i gruppen.
                 if let Some(offset) = erroneous.filter(|_| body.is_empty()) {
-                    body.push(Stmt::Eval(Expr::Erroneous(offset)).at(offset));
+                    body.push(Stmt::Eval(Expr::erroneous(offset)).at(offset));
                 }
             }
             groups.push(SwitchGroup {

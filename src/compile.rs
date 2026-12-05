@@ -2942,7 +2942,7 @@ impl<'a, 'p> Context<'a, 'p> {
             | Expr::And(.., site)
             | Expr::Or(.., site)
             | Expr::Unary(_, _, site) => Some(site.operator),
-            Expr::Increment(.., offset) | Expr::Erroneous(offset) => Some(*offset),
+            Expr::Increment(.., offset) | Expr::Erroneous(offset, _) => Some(*offset),
             Expr::InvalidWrite(.., site) => Some(site.operator),
             Expr::Assign(_, _, offset) => Some(*offset),
             Expr::Lambda(lambda) => Some(lambda.offset),
@@ -5976,7 +5976,8 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.code.default_value(&Type::Null);
                 Ok(Type::Null)
             }
-            Expr::Erroneous(offset) => {
+            Expr::Erroneous(offset, operands) => {
+                self.diagnose_argument_expressions(operands, false);
                 self.failed_value_site = Some(*offset);
                 self.code.op(0x01, 1);
                 Ok(Type::Null)
@@ -7303,7 +7304,8 @@ impl<'a, 'p> Context<'a, 'p> {
                     true,
                 )
             }
-            Expr::Erroneous(offset) => {
+            Expr::Erroneous(offset, operands) => {
+                self.diagnose_argument_expressions(operands, false);
                 self.failed_value_site = Some(*offset);
                 (vec![self.rejected_condition_jump(when_true)], true)
             }

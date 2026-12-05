@@ -1827,7 +1827,7 @@ pub enum Expr {
     SuperConstructor(Box<Expr>, InvocationArgs),
     Null,
     /// javacs `JCErroneous` ved posisjonen: parseren har meldt feil; typen er feiltypen.
-    Erroneous(usize),
+    Erroneous(usize, Box<[Expr]>),
     InvalidWrite(Box<Expr>, Option<Box<Expr>>, OperatorSite),
     New(Type, InvocationArgs, bool, Vec<Annotation>),
     Field(Box<Expr>, String, Option<FieldSite>),
@@ -1850,6 +1850,10 @@ pub struct CastSite {
 }
 
 impl Expr {
+    fn erroneous(site: usize) -> Self {
+        Self::Erroneous(site, Box::default())
+    }
+
     pub fn qualifier_variable(&self) -> Option<&Type> {
         match self {
             Self::ScopedName(_, ty @ Type::Variable(..), _) => Some(ty),
@@ -1884,7 +1888,7 @@ impl Expr {
                 | Self::New(..)
                 | Self::Anonymous(..)
                 | Self::MemberNew(..)
-                | Self::Erroneous(_)
+                | Self::Erroneous(..)
                 | Self::InvalidWrite(..)
         )
     }
@@ -1912,7 +1916,7 @@ impl Expr {
     }
 
     fn check_write(self, at: usize) -> Self {
-        let value = |target: &Expr| !target.variable() && !matches!(target, Self::Erroneous(_));
+        let value = |target: &Expr| !target.variable() && !matches!(target, Self::Erroneous(..));
         let site = |operator, right| OperatorSite {
             operator,
             left: at,
@@ -3397,7 +3401,7 @@ impl<'a> Parser<'a> {
                 if self.release < 14 {
                     self.missing_type(pos, &name, false, &[])?;
                 }
-                return Ok(Some(Expr::Erroneous(start)));
+                return Ok(Some(Expr::erroneous(start)));
             }
             self.qualified_access(pos, &name, &[])?;
             self.pos = pos;
@@ -4754,7 +4758,7 @@ impl<'a> Parser<'a> {
                             .any(|i| i.erroneous_type())
                         {
                             self.checks.enter_issues.truncate(missing_start);
-                            expr.expr = Expr::Erroneous(name_offset);
+                            expr.expr = Expr::erroneous(name_offset);
                         }
                         for issue in &mut self.checks.enter_issues[missing_start..] {
                             issue.phase = missing::Phase::Body;
@@ -6045,7 +6049,7 @@ impl<'a> Parser<'a> {
                 self.declaration_errors
                     .push((offset, DeclarationError::ErroneousExpression));
                 LocatedExpr {
-                    expr: Expr::Erroneous(offset),
+                    expr: Expr::erroneous(offset),
                     offset: Some(offset),
                 }
             } else {
@@ -6242,7 +6246,7 @@ impl<'a> Parser<'a> {
             Ok(Some(local)) => self.local_declarations(local, false)?,
             Ok(None) => self.parse_statement_expression()?,
             Err(_) if self.recover_primitive_type_statement(start) => {
-                return Ok(Stmt::Eval(Expr::Erroneous(self.words[start].0)));
+                return Ok(Stmt::Eval(Expr::erroneous(self.words[start].0)));
             }
             Err(err) => return Err(err),
         };
@@ -6647,7 +6651,7 @@ impl<'a> Parser<'a> {
                 if grouped { start } else { offset },
                 DeclarationError::NotStatement(self.words[self.pos].0),
             ));
-            return Ok(Stmt::Eval(Expr::Erroneous(offset)));
+            return Ok(Stmt::Eval(Expr::erroneous(offset)));
         }
         Ok(match expr {
             Expr::Assign(lhs, rhs, _) => Stmt::Assign(*lhs, *rhs),
@@ -7031,11 +7035,12 @@ impl<'a> Parser<'a> {
         *offset = start;
         if self.peek() == ";" {
             self.report_syntax_error(start, DeclarationError::ErroneousExpression);
-            return Ok(Expr::Erroneous(start));
+            return Ok(Expr::erroneous(start));
         }
         // Like javac, a lambda is a primary that operators may follow; only a
         // block body leaves anything for them.
         let mut reference_annotations = vec![];
+        let primary_issues = self.checks.enter_issues.len();
         let mut expr = if mode != ExpressionMode::SwitchLabel && self.lambda_head() {
             self.lambda()?
         } else if self.take("switch") {
@@ -7102,6 +7107,9 @@ impl<'a> Parser<'a> {
                     ty = Type::Intersection(bounds);
                 }
                 self.need(")")?;
+                let invalid_target = self.checks.enter_issues[primary_issues..]
+                    .iter()
+                    .any(|i| i.invalid_application());
                 let mut operand_offset = self.words[self.pos].0;
                 let value = if ty.reference()
                     && mode != ExpressionMode::SwitchLabel
@@ -7111,16 +7119,20 @@ impl<'a> Parser<'a> {
                 } else {
                     self.expression(11, &mut operand_offset, mode)?
                 };
-                Expr::ReferenceCast(
-                    ty,
-                    Box::new(value),
-                    CastSite {
-                        end: self.previous_end(),
-                        cast: start,
-                        operand: operand_offset,
-                    },
-                    annotations.into_boxed_slice(),
-                )
+                if invalid_target {
+                    Expr::Erroneous(start, Box::new([value]))
+                } else {
+                    Expr::ReferenceCast(
+                        ty,
+                        Box::new(value),
+                        CastSite {
+                            end: self.previous_end(),
+                            cast: start,
+                            operand: operand_offset,
+                        },
+                        annotations.into_boxed_slice(),
+                    )
+                }
             } else {
                 let inside = self.expr_at(0, offset)?;
                 if !self.take(")") {
@@ -7172,6 +7184,7 @@ impl<'a> Parser<'a> {
             Expr::Null
         } else if self.take("new") {
             let mut array_argument_site = None;
+            let constructor_issues = self.checks.enter_issues.len();
             let constructor_types = match self.type_arguments_end(self.pos) {
                 // javac rejects type arguments to array creation while parsing,
                 // without resolving them.
@@ -7198,7 +7211,7 @@ impl<'a> Parser<'a> {
                     self.words[self.pos].0,
                     DeclarationError::Expected(vec!["(".into(), "[".into()]),
                 );
-                return Ok(Expr::Erroneous(start));
+                return Ok(Expr::erroneous(start));
             }
             let leading = annotations.len();
             let type_start = self.pos;
@@ -7210,21 +7223,12 @@ impl<'a> Parser<'a> {
             // javac sjekker ikke begrensede typenavn i `new`.
             self.allow_restricted_type = true;
             let mut base = self.annotated_base_at(&mut annotations, None, &mut annotated_names)?;
-            let base_issues = checks.enter..self.checks.enter_issues.len();
-            let ambiguous = self.checks.enter_issues[base_issues.clone()]
-                .iter()
-                .any(|issue| issue.ambiguous_type());
-            let unresolved = self.checks.enter_issues[base_issues.clone()]
-                .iter()
-                .any(|i| i.erroneous_type());
-            if let Some(variable) = base
-                .strip_prefix('T')
-                .and_then(|b| b.strip_suffix(';'))
-                .filter(|v| self.type_variables.contains_key(*v))
-                .filter(|_| !matches!(self.peek(), "[" | "@"))
-            {
-                let error = DeclarationError::ClassRequired(variable.into());
-                self.declaration_errors.push((class_offset, error));
+            let base_issues = &self.checks.enter_issues[checks.enter..];
+            let ambiguous = base_issues.iter().any(|issue| issue.ambiguous_type());
+            let unresolved = base_issues.iter().any(|i| i.erroneous_type());
+            let variable_creation = !matches!(self.peek(), "[" | "@")
+                && self.invalid_variable_application(class_offset, &base);
+            if variable_creation {
                 base = "Ljava/lang/Object;".into();
             }
             let angle_offset = self.words[self.pos].0;
@@ -7258,11 +7262,17 @@ impl<'a> Parser<'a> {
             }
             let mut ty = finish_type(
                 base,
-                if ambiguous { vec![] } else { arguments },
+                if ambiguous || variable_creation {
+                    vec![]
+                } else {
+                    arguments
+                },
                 0,
                 &self.type_variables,
             )?;
-            let invalid = unresolved || self.check_arity(&mut ty, angle.then_some(angle_offset))?;
+            let invalid = unresolved
+                || variable_creation
+                || self.check_arity(&mut ty, angle.then_some(angle_offset))?;
             let ty = self.named_member(
                 type_start,
                 end,
@@ -7292,10 +7302,10 @@ impl<'a> Parser<'a> {
                 let array = self.new_array(ty, annotations, start)?;
                 if let Some(site) = creation.arguments.filter(|_| diamond) {
                     self.report_syntax_error(site, DeclarationError::ArrayDiamond);
-                    Expr::Erroneous(start)
+                    Expr::erroneous(start)
                 } else if let Some(site) = array_argument_site {
                     self.report_syntax_error(site, DeclarationError::ArrayTypeArguments);
-                    Expr::Erroneous(start)
+                    Expr::erroneous(start)
                 } else {
                     array
                 }
@@ -7309,6 +7319,10 @@ impl<'a> Parser<'a> {
                 match ty.declared_name() {
                     Some(name) => self.note_constructor(name),
                     None => self.variable_use("this"),
+                }
+                let mut erroneous_type = false;
+                for issue in &mut self.checks.enter_issues[constructor_issues..] {
+                    erroneous_type |= issue.recover_missing_type() || issue.erroneous_type();
                 }
                 let (mut args, first_argument) = self.arguments_with_site(start)?;
                 args.diamond = creation.arguments.filter(|_| diamond);
@@ -7324,11 +7338,14 @@ impl<'a> Parser<'a> {
                         first_argument,
                         annotations,
                     )?;
-                    Expr::Anonymous(nested, args)
-                } else {
-                    for issue in &mut self.checks.enter_issues[base_issues] {
-                        issue.recover_missing_type();
+                    if erroneous_type {
+                        Expr::Erroneous(start, args.values.into())
+                    } else {
+                        Expr::Anonymous(nested, args)
                     }
+                } else if erroneous_type {
+                    Expr::Erroneous(start, args.values.into())
+                } else {
                     for annotation in &mut annotations {
                         annotation.type_use.as_mut().unwrap().target = TypeTarget::New;
                     }
@@ -7367,7 +7384,7 @@ impl<'a> Parser<'a> {
                     start
                 };
                 self.report_syntax_error(site, DeclarationError::MissingExpression);
-                Expr::Erroneous(site)
+                Expr::erroneous(site)
             }
         } else if self.take("super") {
             self.variable_use("this");
@@ -7385,7 +7402,7 @@ impl<'a> Parser<'a> {
                 return Err(self.illegal_start(true));
             }
             self.report_syntax_error(start, DeclarationError::MissingExpression);
-            Expr::Erroneous(start)
+            Expr::erroneous(start)
         } else {
             let name = self.name()?;
             if self.peek() == "(" {
@@ -7654,14 +7671,26 @@ impl<'a> Parser<'a> {
             };
         }
         if self.take("::") {
+            let invalid_qualifier = matches!(expr, Expr::TypeQualifier(..))
+                && self.checks.enter_issues[primary_issues..]
+                    .iter()
+                    .any(|i| i.invalid_application());
+            if invalid_qualifier {
+                expr = Expr::erroneous(start);
+            }
             let qualifier_end = self.pos - 1;
             let qualifier_site = *offset;
             *offset = start;
             let mut types = if self.take("<") {
-                self.invocation_types(|index| TypeTarget::ReferenceArgument {
+                let before = self.checks.enter_issues.len();
+                let types = self.invocation_types(|index| TypeTarget::ReferenceArgument {
                     constructor: false,
                     index,
-                })?
+                })?;
+                if invalid_qualifier {
+                    self.checks.enter_issues.truncate(before);
+                }
+                types
             } else {
                 InvocationTypes::default()
             };
@@ -7701,7 +7730,7 @@ impl<'a> Parser<'a> {
                 && let Expr::TypeQualifier(array @ Type::Array(_), site) = expr
             {
                 expr = Expr::ArrayConstructor(array, site, types.annotations.into_boxed_slice());
-            } else if !matches!(expr, Expr::Erroneous(_)) {
+            } else if !matches!(expr, Expr::Erroneous(..)) {
                 let types = (!types.args.is_empty() || !types.annotations.is_empty())
                     .then(|| Box::new(types));
                 let site = if name == "<init>" && expr.constructor_value_kind().is_some() {

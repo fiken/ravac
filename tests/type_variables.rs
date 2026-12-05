@@ -624,3 +624,25 @@ fn erroneous_type_arguments_preserve_independent_errors() {
         &["-Xlint:unchecked"],
     );
 }
+
+#[test]
+fn type_variables_cannot_take_type_arguments() {
+    compare_diagnostics(
+        "parameterized-type-variable",
+        &[(
+            "Main.java",
+            r#"class Main<T> {
+    T<String> field;
+    java.util.List<T<Integer>> nested;
+    void f(Object x) {
+        T<T<String>> local = null;
+        ((T<String>) x).unknown();
+    }
+    Object make() { return new T<Missing>(missingValue); }
+    java.util.function.Supplier<T> factory() { return T<String>::new; }
+}
+"#,
+        )],
+        &[],
+    );
+}

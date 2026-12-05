@@ -44,6 +44,7 @@ pub struct EnterIssue {
 enum Problem {
     NonReferenceArgument(String),
     TypeArity(TypeArity),
+    TypeVariableApplication(String),
     SupertypeKind(crate::diagnostics::bounds::SupertypeKind),
     Ambiguous(String, [String; 2]),
     BadClass(String),
@@ -326,8 +327,11 @@ impl EnterIssue {
         )
     }
 
-    pub(super) fn wrong_arity(&self) -> bool {
-        matches!(self.problem, Problem::TypeArity(_))
+    pub(super) fn invalid_application(&self) -> bool {
+        matches!(
+            self.problem,
+            Problem::TypeArity(_) | Problem::TypeVariableApplication(_)
+        )
     }
 
     pub(super) fn ambiguous_type(&self) -> bool {
@@ -337,7 +341,7 @@ impl EnterIssue {
     pub(super) fn recover_local_type(&mut self, end: usize) -> bool {
         if self.phase == Phase::Body
             && !self.annotation
-            && (self.wrong_arity()
+            && (self.invalid_application()
                 || self.offset < end
                     && matches!(
                         self.problem,
@@ -352,12 +356,10 @@ impl EnterIssue {
 
     /// En type i deklarasjonen mangler, ikke bare en annotasjon på den.
     pub(super) fn erroneous_type(&self) -> bool {
-        (self.unresolved()
-            || matches!(
-                self.problem,
-                Problem::NonReferenceArgument(_) | Problem::TypeArity(_)
-            ))
-            && !self.annotation
+        !self.annotation
+            && (self.unresolved()
+                || self.invalid_application()
+                || matches!(self.problem, Problem::NonReferenceArgument(_)))
     }
 
     /// javac slår opp deklarasjonsannotasjoner i `Annotate`, typeannotasjoner i signaturer med typen.
@@ -417,6 +419,11 @@ impl EnterIssue {
                 } else {
                     format!("unexpected type: reference required, found {ty}")
                 }));
+            }
+            Problem::TypeVariableApplication(name) => {
+                return Ok(Some(
+                    DeclarationError::ClassRequired(name.clone()).message(raw),
+                ));
             }
             Problem::TypeArity(error) => return Ok(Some(error.message(classes, raw))),
             Problem::SupertypeKind(error) => return Ok(Some(error.message(classes, raw))),
@@ -1058,6 +1065,14 @@ impl Parser<'_> {
         Type::Object("java/lang/Object".into())
     }
 
+    pub(super) fn invalid_variable_application(&mut self, offset: usize, base: &str) -> bool {
+        let Some(name) = base.strip_prefix('T').and_then(|s| s.strip_suffix(';')) else {
+            return false;
+        };
+        self.record_enter_issue(offset, Problem::TypeVariableApplication(name.to_owned()));
+        true
+    }
+
     pub(super) fn erroneous_supertype(
         &mut self,
         ty: &Type,
@@ -1067,7 +1082,7 @@ impl Parser<'_> {
     ) -> Result<bool> {
         if !self.checks.enter_issues[first_issue..]
             .iter()
-            .any(EnterIssue::wrong_arity)
+            .any(EnterIssue::invalid_application)
         {
             return Ok(false);
         }
