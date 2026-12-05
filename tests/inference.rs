@@ -996,6 +996,41 @@ fn wildcard_capture_keeps_an_applicable_fixed_arity_array() {
 }
 
 #[test]
+fn an_unrelated_invocation_result_keeps_competing_generic_overloads() {
+    let source = r#"class Test {
+    interface L<T> {} interface R<T> {}
+    record Both<T>(T value) implements L<T>, R<T> {}
+    static <T> Both<T> both(T x) { return new Both<>(x); }
+    static <T> Both<? extends T> cage(T x) { return both(x); }
+    static <X> String pick(L<Both<X>> a, Object b, X x) { return "left"; }
+    static <Y> String pick(Object a, R<Y> b, Y y) { return "right"; }
+    static Object test() { return pick(both(cage(1)), both("s"), 1); }
+}"#;
+    let errors = compare_diagnostics("competing-generic-captures", &[("Test.java", source)], &[]);
+    assert!(errors.contains("compiler.err.ref.ambiguous"));
+}
+
+#[test]
+fn overloads_share_nested_wildcard_results_across_arguments() {
+    let output = compare_program(
+        "inference-overloaded-nested-wildcards",
+        r#"package demo;
+class Main {
+    record P<T>(T value) {}
+    static <T> P<T> box(T value) { return new P<>(value); }
+    static <T> P<? extends T> cage(T value) { return box(value); }
+    static <X> String pick(P<P<X>> first, P<X> second, X x) { return "generic"; }
+    static String pick(Object first, Object second, Object x) { return "object"; }
+    public static void main(String[] args) {
+        System.out.println(pick(box(cage(1)), cage(2), 3));
+        System.out.println(pick(box(cage(1)), cage("s"), 3));
+    }
+}"#,
+    );
+    assert_eq!(output, b"generic\nobject\n");
+}
+
+#[test]
 fn nested_calls_preserve_wildcard_results_for_sibling_arguments() {
     compare_program(
         "inference-nested-wildcard-results",
