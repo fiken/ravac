@@ -2934,7 +2934,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     || self.failed_value(left)
                     || self.failed_value(right);
             }
-            Expr::Call(_, _, _, _, Some(site)) => Some(site.selector),
+            Expr::Call(_, _, _, _, Some(site)) => Some(site.arguments),
             Expr::Binary(.., site)
             | Expr::Compound(.., site)
             | Expr::Compare(.., site)
@@ -3800,11 +3800,23 @@ impl<'a, 'p> Context<'a, 'p> {
         let mut eager = vec![];
         let mut deferred = vec![];
         for arg in args {
-            let delay = matches!(arg, Expr::Call(..)) && !self.standalone_call(arg)?;
+            let delay = match arg {
+                Expr::Call(..) => !self.standalone_call(arg)?,
+                Expr::Conditional(_, yes, no, _) => !infer::standalone_conditional(self, yes, no),
+                Expr::Lambda(_)
+                | Expr::MethodReference(..)
+                | Expr::ArrayConstructor(..)
+                | Expr::Switch(_) => true,
+                _ => false,
+            };
+            let errors = if delay { &mut deferred } else { &mut eager };
             let mut pool = Pool::default();
             let mut probe = self.type_probe(&mut pool);
-            probe.diagnostics = Some(if delay { &mut deferred } else { &mut eager });
-            let _ = probe.expr(arg);
+            probe.probing_types = false;
+            probe.diagnostics = Some(errors);
+            if !probe.report_reference_argument_errors(arg) {
+                let _ = probe.check_erroneous_initializer(arg);
+            }
         }
         let errors = self.diagnostics.as_deref_mut().unwrap();
         errors.append(&mut eager);
@@ -3820,7 +3832,7 @@ impl<'a, 'p> Context<'a, 'p> {
         site: Option<CallSite>,
         has_instance: Option<bool>,
     ) -> Type {
-        self.failed_value_site = site.map(|s| s.selector);
+        self.failed_value_site = site.map(|s| s.arguments);
         if has_instance == Some(true) {
             self.code.op(0x57, -1);
         }
@@ -3977,9 +3989,7 @@ impl<'a, 'p> Context<'a, 'p> {
             }
             _ => None,
         };
-        if super_target.is_some_and(|target| {
-            target.erroneous && target.owner.flags & INTERFACE != 0 && target.site.is_none()
-        }) {
+        if super_target.is_some_and(|target| target.state == super_access::SuperState::Unresolved) {
             return Ok(self.failed_call_value(context, &Type::Null, site, None));
         }
         let diagnose_lookup = self.diagnostics.is_some()

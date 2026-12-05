@@ -26,6 +26,19 @@ fn illegal_interface_super_and_static_calls_report_like_javac() {
          }",
         "interface I {}
          interface C extends I { default Object f() throws Exception { return I.super.clone(); } }",
+        "interface I { static String s() {return null;} default String m(int i) {return null;} }
+         interface J extends I { static void f() {
+             String s = I.super.s(); int n = 1 + I.super.m(1).length();
+             I.super.m(unknown); I.super.m(missing()); Object r = I.super::s;
+         } }
+         abstract static class C implements J { void f() { I.super.m(0); } }",
+        "interface I { static String s() { return null; } default String d() { return null; } }
+         static class P { P(Object o) {} }
+         static class C extends P implements I {
+             C() { super(I.super.s()); }
+             C(int n) { super((java.util.function.Supplier<String>) I.super::s); }
+             C(long n) { super((Object) I.super::d); }
+         }",
         "interface I { static void s() {} }
          void f(I i) { I.s(); i.s(); }",
         "interface I { boolean equals(Object o); }
