@@ -1166,6 +1166,75 @@ fn invocation(
     })
 }
 
+pub(super) fn lambda_bound_error<'e>(
+    ctx: &Context<'_, '_>,
+    method: &calls::Candidate<'_>,
+    receiver: Option<&Type>,
+    args: impl ExactSizeIterator<Item = (Option<&'e Expr>, Option<&'e Type>)>,
+) -> Option<(bool, String)> {
+    let mut solver = Solver::new(ctx.classes);
+    let MethodType {
+        mut params, result, ..
+    } = solver.method_type(method.owner, receiver, method)?;
+    if method.flags & VARARGS != 0 {
+        calls::expand_varargs(&mut params, args.len())?;
+    }
+    if args.len() != params.len() {
+        return None;
+    }
+    let mut arguments = Vec::with_capacity(params.len());
+    for ((arg, actual), param) in args.zip(params) {
+        let arg = arg?;
+        if let Some(actual) = actual
+            && proper(&param)
+            && !ctx.convertible(actual, &param, true).ok()?
+        {
+            return None;
+        }
+        let deferred = if let Expr::Lambda(lambda) = arg {
+            if let Ok((_, inputs, _)) = ctx.functional_signature(&param)
+                && (lambda.params.len() != inputs.len()
+                    || !ctx.compatible_lambda_shape(lambda, &param))
+            {
+                return None;
+            }
+            ctx.deferred_lambda(lambda)
+        } else {
+            false
+        };
+        arguments.push((arg, param, deferred));
+    }
+    let bounds_error = |target: Option<&Type>| {
+        let mut ordered = solver.clone();
+        let mut solver = solver.clone();
+        for phase in [false, true] {
+            if phase && let Some(target) = target {
+                if solver.return_compatible(&result, target).is_err() {
+                    return Some((true, solver.failure_message()?));
+                }
+                ordered.return_compatible(&result, target).ok()?;
+            }
+            for (arg, param, _) in arguments.iter().filter(|(_, _, later)| *later == phase) {
+                if solver.argument(ctx, arg, param).is_none() {
+                    if !matches!(arg, Expr::Lambda(_)) {
+                        return None;
+                    }
+                    let reason = solver.failure_message()?;
+                    // javac inkorporerer grensene samlet, i argumentenes kilderekkefølge.
+                    for (arg, param, _) in arguments.iter().filter(|(_, _, later)| phase || !*later)
+                    {
+                        let _ = ordered.argument(ctx, arg, param);
+                    }
+                    return Some((phase, ordered.failure_message().unwrap_or(reason)));
+                }
+            }
+        }
+        None
+    };
+    // En konflikt uavhengig av kallmålet meldes med argumentenes egne grenser.
+    bounds_error(None).or_else(|| bounds_error(Some(method.inference_target.as_ref()?)))
+}
+
 /// javac's incorporation error when `method` is not applicable to arguments of types
 /// `actual` by loose invocation, or by variable arity invocation if it has variable arity
 /// (JLS 18.5.1).
@@ -1592,13 +1661,13 @@ impl<'e> Solver<'_, '_, 'e> {
             Expr::ArrayConstructor(array, _) => vec![array.clone()],
             _ => return None,
         };
+        let mut compatible = true;
         for output in outputs {
-            if output == Type::Null {
-                continue;
+            if output != Type::Null {
+                compatible &= self.compatible(&output, &result).is_ok();
             }
-            self.compatible(&output, &result).ok()?;
         }
-        Some(())
+        compatible.then_some(())
     }
 }
 
