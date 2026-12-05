@@ -1644,11 +1644,10 @@ impl<'a> Context<'a, '_> {
                     || matches!(arg, Expr::MethodReference(_, name, _, _) if name == "<init>")
                     || matches!(arg, Expr::ArrayConstructor(..)))
                     && !targets.is_empty()
-                    && self.diagnostics.is_some()
+                    && (self.diagnostics.is_some() || self.pool.emitting)
                     && !self.probing_types
-                    && let Some(error) = self.reference_argument_error(arg)
+                    && self.report_reference_argument_errors(arg)
                 {
-                    self.case_error(error.offset, error.kind)?;
                     self.code.op(0x01, 1);
                     errors.record(arg, targets[0], first_error, self.diagnostic_count());
                     actual.push(targets[0].clone());

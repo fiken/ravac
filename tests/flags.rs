@@ -536,6 +536,11 @@ fn expected_diagnostic_keys_match_javac() {
             (missing, &[][..], "compiler.err.cant.resolve.location"),
             (missing, &[], "compiler.misc.location"),
             (
+                "class T { Runnable f = Missing::run; }",
+                &[],
+                "compiler.err.cant.resolve.location",
+            ),
+            (
                 "class T {}",
                 &["-Xlint:path", "-classpath", "missing"],
                 "compiler.warn.path.element.not.found",

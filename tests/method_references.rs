@@ -568,3 +568,28 @@ fn constructor_references_require_a_type_and_reifiable_arrays() {
         &[],
     );
 }
+
+#[test]
+fn erroneous_reference_receivers_are_reported_before_overload_selection() {
+    compare_diagnostics(
+        "mref-receiver-recovery",
+        &[(
+            "Ref.java",
+            r#"import java.util.function.Consumer;
+class Ref {
+    static void use(Runnable action) {}
+    static void use(Consumer<String> action) {}
+    Runnable field = Missing::run;
+    void test(boolean condition) {
+        Runnable a = java.util.Unknown::run;
+        Runnable b = 3L::run;
+        Consumer<String> c = null::<String>run;
+        use((condition ? left : right)::run);
+        use(absent::run);
+        use(this.unknown::run);
+    }
+}"#,
+        )],
+        &[],
+    );
+}
