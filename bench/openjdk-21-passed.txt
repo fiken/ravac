@@ -1887,6 +1887,7 @@ tools/javac/generics/diamond/T8041713/DiamondPlusUnexistingMethodRefCrashTest.ja
 tools/javac/generics/diamond/neg/Neg02.java
 tools/javac/generics/diamond/neg/Neg03.java
 tools/javac/generics/diamond/neg/Neg04.java
+tools/javac/generics/diamond/neg/Neg06.java
 tools/javac/generics/diamond/neg/Neg07.java
 tools/javac/generics/diamond/neg/Neg08.java
 tools/javac/generics/diamond/neg/Neg09a.java
@@ -2801,6 +2802,7 @@ tools/javac/literals/T6891079.java
 tools/javac/literals/UnderscoreLiterals.java
 tools/javac/lvti/BadLocalVarInferenceTest.java
 tools/javac/lvti/ConstantTypes.java
+tools/javac/lvti/FoldingTest.java
 tools/javac/lvti/ParserTest.java
 tools/javac/lvti/SelfRefTest.java
 tools/javac/lvti/T8191893.java
@@ -3013,6 +3015,7 @@ tools/javac/patterns/CaseStructureTest.java
 tools/javac/patterns/CastConversionMatch.java
 tools/javac/patterns/ConditionalTest.java
 tools/javac/patterns/DeconstructionDesugaring.java
+tools/javac/patterns/DeconstructionPatternErrors.java
 tools/javac/patterns/DisambiguatePatterns.java
 tools/javac/patterns/Domination.java
 tools/javac/patterns/DuplicateBindingTest.java
@@ -3043,6 +3046,7 @@ tools/javac/patterns/NullSwitch.java
 tools/javac/patterns/NullsInDeconstructionPatterns.java
 tools/javac/patterns/NullsInDeconstructionPatterns2.java
 tools/javac/patterns/NullsInPatterns.java
+tools/javac/patterns/Parenthesized.java
 tools/javac/patterns/PatternCaseErrorRecovery.java
 tools/javac/patterns/PatternDesugaring.java
 tools/javac/patterns/PatternErrorRecovery.java
