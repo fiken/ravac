@@ -159,6 +159,7 @@ impl Context<'_, '_> {
     fn deferred_functional_arm(&self, expr: &Expr) -> Option<bool> {
         match expr {
             Expr::Lambda(_) => Some(true),
+            Expr::Name(..) => Some(false),
             Expr::MethodReference(..) | Expr::ArrayConstructor(..) => self
                 .reference_argument_errors(expr)
                 .is_empty()
@@ -369,10 +370,17 @@ impl Context<'_, '_> {
         {
             return Ok(Some(mismatch));
         }
-        let mut site = if matches!(arg.expr, Some(Expr::Lambda(_))) {
-            MismatchSite::Call
-        } else {
-            MismatchSite::Argument(index)
+        let mut site = match arg.expr {
+            Some(Expr::Lambda(_)) => MismatchSite::Call,
+            Some(expr @ Expr::Switch(_))
+                if !specificity::all_results(
+                    expr,
+                    &mut |part| !matches!(part, Expr::MethodReference(base, name, _, _) if self.inexact_reference(base, name)),
+                ) =>
+            {
+                MismatchSite::Call
+            }
+            _ => MismatchSite::Argument(index),
         };
         Ok(self
             .plain_argument_mismatch(arg, to, &mut site)?
@@ -1203,6 +1211,13 @@ impl<'a> Context<'a, '_> {
         if void_argument || recovery.is_some_and(|errors| errors.failed_value) {
             return Ok(true);
         }
+        let candidate = match &candidates {
+            RejectedCandidates::Selected(method) => Some(*method),
+            RejectedCandidates::Overloads([method]) | RejectedCandidates::Explicit([method], _) => {
+                Some(method)
+            }
+            _ => None,
+        };
         let compact = self.classes.compact_method_diagnostics;
         let Some(message) = self
             .inapplicable_message(owner, receiver, candidates, &arguments, compact, None, true)?
@@ -1232,6 +1247,9 @@ impl<'a> Context<'a, '_> {
                 BodyError::Invocation(text)
             },
         )?;
+        if let Some(method) = candidate {
+            self.report_branch_resolution_errors(args, method);
+        }
         if let Some(recovery) = recovery {
             recovery.finish(
                 self.diagnostics.as_deref_mut().unwrap(),
@@ -1239,6 +1257,28 @@ impl<'a> Context<'a, '_> {
             );
         }
         Ok(true)
+    }
+
+    fn report_branch_resolution_errors(&mut self, args: &[Expr], method: &Candidate) {
+        let mut errors = vec![];
+        for (i, arg) in args.iter().enumerate().rev() {
+            if matches!(arg, Expr::Conditional(..) | Expr::Switch(_))
+                && let Some(target) = method.functional_parameter(i)
+            {
+                let mut pool = Pool::default();
+                let mut probe = self.type_probe(&mut pool);
+                probe.probing_types = false;
+                probe.diagnostics = Some(&mut errors);
+                let _ = probe.checked_expr(arg, target);
+            }
+        }
+        errors.retain(|err| {
+            matches!(&err.kind, BodyError::Invocation(text)
+                if text.starts_with("compiler.err.cant.resolve.location: kindname.variable,")
+                    || text.starts_with("compiler.err.cant.resolve: kindname.variable,")
+                    || text.starts_with("compiler.err.invalid.mref:"))
+        });
+        self.diagnostics.as_deref_mut().unwrap().append(&mut errors);
     }
 
     pub(in crate::compile) fn constructor_reference_error(
