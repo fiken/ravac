@@ -741,3 +741,25 @@ fn inherited_generic_lambda_diagnostics_preserve_descriptor_variables() {
     );
     assert!(errors.contains("invalid.generic.lambda.target: <U>(U)U"));
 }
+
+#[test]
+fn a_type_variable_cannot_be_implemented_by_a_functional_expression() {
+    let source = r#"class Main {
+    interface F { String get(); }
+    static final class C implements F { public String get() { return "C"; } }
+    static String text() { return ""; }
+    static <T> T id(T value) { return value; }
+    static <X extends F> X make(X seed) { return Main.<X>id(() -> "other"); }
+    static <X extends F> X direct() { return Main::text; }
+    static <X extends F> X nested(boolean b, X x) { return id(b ? Main::text : x); }
+    static void capture(java.util.List<? extends F> values) { values.add(Main::text); }
+    static <X extends F> F valid(X seed) { return true ? seed : Main::text; }
+    public static void main(String[] args) { C result = make(new C()); }
+}"#;
+    let errors = compare_diagnostics(
+        "type-variable-functional-target",
+        &[("Main.java", source)],
+        &[],
+    );
+    assert!(errors.contains("compiler.misc.not.a.functional.intf: X"));
+}

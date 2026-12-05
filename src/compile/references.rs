@@ -446,30 +446,35 @@ impl<'a> Context<'a, '_> {
     }
 
     /// Rå javac-diagnostikk når `target` ikke er et funksjonelt grensesnitt.
-    fn functional_target_problem(&self, target: &Type) -> Result<Option<String>> {
-        let printed = |ty: &Type| crate::diagnostics::TypePrinter::new(self.classes).print(ty);
-        let not_functional = |ty: &Type| {
+    pub(super) fn functional_target_problem(&self, target: &Type) -> Result<Option<String>> {
+        let not_functional = || {
+            let name = match target {
+                Type::Capture(_) => "<captured wildcard>".into(),
+                _ => crate::diagnostics::TypePrinter::new(self.classes).print(target),
+            };
             Ok(Some(format!(
-                "(compiler.misc.not.a.functional.intf: {})",
-                printed(ty)
+                "(compiler.misc.not.a.functional.intf: {name})"
             )))
         };
-        if target.intersection_bounds().is_some() {
+        if matches!(target, Type::Variable(..) | Type::Capture(_)) {
+            return not_functional();
+        }
+        if matches!(target, Type::Intersection(_)) {
             return if self.functional_descriptor(target, None).is_ok() {
                 Ok(None)
             } else {
-                not_functional(target)
+                not_functional()
             };
         }
         let Some(name) = target
             .class_name()
             .filter(|_| !matches!(target, Type::Array(_)))
         else {
-            return not_functional(target);
+            return not_functional();
         };
         let interface = self.classes.get(&name)?;
         if interface.flags & INTERFACE == 0 {
-            return not_functional(target);
+            return not_functional();
         }
         functional_problem(self.classes, interface, raw_use(target, interface))
     }
