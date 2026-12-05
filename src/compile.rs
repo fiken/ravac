@@ -7186,11 +7186,8 @@ impl<'a, 'p> Context<'a, 'p> {
         if !source.reference() {
             return Err("instanceof requires a reference".into());
         }
-        if !reference_cast(self.classes, &source, ty)? {
-            self.case_error(site.value, BodyError::TypeMismatch(source, ty.clone()))?;
-            return Ok(());
-        }
         let legacy = if self.classes.source_level < 16
+            && !self.classes.erroneous_type(ty)?
             && !generics::local_cast_type(self.classes, ty)?
                 .as_ref()
                 .unwrap_or(ty)
@@ -7216,6 +7213,10 @@ impl<'a, 'p> Context<'a, 'p> {
                 }
                 return Ok(());
             }
+        }
+        if !reference_cast(self.classes, &source, ty)? {
+            self.case_error(site.value, BodyError::TypeMismatch(source, ty.clone()))?;
+            return Ok(());
         }
         if conversions::unchecked_cast(self, &source, ty)? {
             let mut printer = crate::diagnostics::TypePrinter::new(self.classes);

@@ -3,6 +3,22 @@ mod common;
 use common::{compare_diagnostics, compare_program};
 
 #[test]
+fn legacy_instanceof_reports_the_source_feature_before_castability() {
+    let src = r#"import java.util.List;
+class X {
+    boolean f(String s, List<String> values) {
+        return s instanceof List<Integer> || values instanceof List<Integer>;
+    }
+}
+"#;
+    compare_diagnostics(
+        "legacy-instanceof-feature-order",
+        &[("X.java", src)],
+        &["--release", "15"],
+    );
+}
+
+#[test]
 fn writes_to_erased_instance_fields_warn_like_javac() {
     let source = r#"import java.util.List;
 class Box<T> {
