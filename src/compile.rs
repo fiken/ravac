@@ -15,7 +15,7 @@ pub(crate) use exceptions::Thrown;
 mod generics;
 mod infer;
 mod inferred_locals;
-pub(crate) use generics::{as_super, direct_parents};
+pub(crate) use generics::{as_super, direct_parents, field_type};
 mod hierarchy;
 mod inner_statics;
 mod jumps;
@@ -882,6 +882,11 @@ pub fn compile(
             return Ok(None);
         }
         return Err(message);
+    }
+    if !bridges.is_empty()
+        && let Some(output) = &classes.source_output
+    {
+        output.bridge_owners.borrow_mut().insert(class.name.clone());
     }
     if invalid_declaration {
         return Ok(None);

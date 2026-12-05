@@ -10,6 +10,7 @@ pub(crate) struct Options {
     pub directory: Option<PathBuf>,
     pub encoding: String,
     pub roots: usize,
+    pub bridge_owners: std::cell::RefCell<HashSet<String>>,
 }
 
 pub(crate) struct Output<'a> {
