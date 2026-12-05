@@ -1,6 +1,8 @@
 use crate::syntax::ResourceSite;
 pub(crate) mod api;
 pub(crate) mod preview;
+mod rawtypes;
+pub(crate) use rawtypes::RawAnnotation;
 pub(crate) mod serial;
 
 use crate::annotation::{Annotation, Value};
@@ -133,7 +135,7 @@ pub(crate) enum WarningKind {
     ExtraneousSemicolon,
     Strictfp,
     MissingDeprecatedAnnotation(usize),
-    RawType(String),
+    RawType(String, Vec<RawAnnotation>),
     Cast(Type, Type, usize),
     RedundantCast(Type, usize),
     Assignment(Type, Type, usize),
@@ -191,6 +193,7 @@ pub(crate) struct SourceWarnings {
     pub serial: bool,
     pub serial_fields: Vec<serial::FieldSite>,
     pub rawtypes: bool,
+    pub raw_order: std::collections::HashMap<usize, usize>,
     pub events: Vec<Warning>,
     pub preview_imports: Vec<(String, usize)>,
     used_types: std::collections::HashMap<String, Vec<usize>>,
@@ -549,51 +552,8 @@ impl WarningKind {
                 description,
                 ..
             } => return Some(if raw { diagnostic } else { description }.clone()),
-            Self::RawType(name) => {
-                let mut class = classes.find(name).ok()??;
-                let mut parts = Vec::new();
-                let mut generic = false;
-                loop {
-                    let outer = class.outer_instance();
-                    let mut part = if outer.is_some() {
-                        class.member_name.clone()?
-                    } else {
-                        classes.qualified_name(&class.name)
-                    };
-                    if let Some((params, _)) = class
-                        .signature
-                        .as_deref()
-                        .and_then(crate::signature::formals)
-                        && !params.is_empty()
-                    {
-                        generic = true;
-                        part.push('<');
-                        part.push_str(
-                            &params
-                                .into_iter()
-                                .map(|(name, _)| name)
-                                .collect::<Vec<_>>()
-                                .join(","),
-                        );
-                        part.push('>');
-                    }
-                    parts.push(part);
-                    let Some(outer) = outer else { break };
-                    class = classes.find(outer).ok()??;
-                }
-                if !generic {
-                    return None;
-                }
-                parts.reverse();
-                let declaration = parts.join(".");
-                let name = classes.qualified_name(name);
-                return Some(if raw {
-                    format!("compiler.warn.raw.class.use: {name}, {declaration}")
-                } else {
-                    format!(
-                        "warning: [rawtypes] found raw type: {name} (missing type arguments for {declaration})"
-                    )
-                });
+            Self::RawType(name, annotations) => {
+                return rawtypes::message(classes, name, annotations, raw);
             }
             Self::Overload {
                 methods: [(a, owner_a), (b, owner_b)],
@@ -921,7 +881,14 @@ impl Lint {
                         | WarningKind::AbruptFinally
                         | WarningKind::UnusedResource(..)
                 );
-                let (anchor, group, position) = event.order();
+                let (mut anchor, group, position) = event.order();
+                if matches!(event.kind, WarningKind::RawType(..)) {
+                    anchor = source
+                        .raw_order
+                        .get(&event.offset)
+                        .copied()
+                        .unwrap_or(anchor);
+                }
                 let processing_order = match &event.kind {
                     WarningKind::Deprecated(usage) => usage.processing_order,
                     _ => None,
@@ -996,7 +963,7 @@ impl Lint {
                     WarningKind::EqualsWithoutHash { .. }
                     | WarningKind::Override { varargs: true, .. } => Category::Overrides,
                     WarningKind::Overload { .. } => Category::Overloads,
-                    WarningKind::RawType(_) => Category::Rawtypes,
+                    WarningKind::RawType(..) => Category::Rawtypes,
                     WarningKind::UnsafeVarargsUse(_) | WarningKind::RedundantSafeVarargs(_) => {
                         Category::Varargs
                     }

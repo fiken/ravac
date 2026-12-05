@@ -2205,6 +2205,7 @@ struct Parser<'a> {
     statement_start: Option<usize>,
     warnings: crate::lint::SourceWarnings,
     raw_argument_depth: usize,
+    raw_validations: Vec<usize>,
     locate_bounds: bool,
     in_supertype: bool,
     /// javac godtar typen `var` i et nøstet postmønster og avviser den først i attribueringen.
@@ -2290,7 +2291,7 @@ impl<'a> Source<'a> {
         Ok(source)
     }
 
-    pub fn diagnostic_anchor(&self, offset: usize, issue: &DeclarationError) -> usize {
+    fn diagnostic_anchor(&self, offset: usize, issue: &DeclarationError) -> usize {
         if !self.lexical_errors.is_empty()
             && let DeclarationError::Number(error) = issue
             && !matches!(error, crate::diagnostics::NumberError::Underscore)
@@ -2418,6 +2419,7 @@ impl<'a> Source<'a> {
             statement_start: None,
             warnings: Default::default(),
             raw_argument_depth: 0,
+            raw_validations: Vec::new(),
             locate_bounds: false,
             in_supertype: false,
             allow_restricted_type: false,
@@ -2494,7 +2496,7 @@ impl<'a> Source<'a> {
         checks: &mut SourceChecks,
         locate_bounds: bool,
         warnings: &mut crate::lint::SourceWarnings,
-        mut report: impl FnMut(usize, DeclarationError, bool),
+        mut report: impl FnMut(usize, usize, DeclarationError, bool),
     ) -> std::result::Result<Vec<Class>, ParseFailure> {
         let source = self.text;
         let mut parser = self.parser(lookup, index_local);
@@ -2533,12 +2535,18 @@ impl<'a> Source<'a> {
                             .is_some_and(|s| (s.declaration..=s.end).contains(&offset))
                 })
             });
-            report(offset, error, member_enter);
+            let anchor = match error {
+                DeclarationError::RawEnclosingType | DeclarationError::MissingMemberArguments => {
+                    warnings.raw_order.get(&offset).copied().unwrap_or(offset)
+                }
+                _ => self.diagnostic_anchor(offset, &error),
+            };
+            report(offset, anchor, error, member_enter);
         }
         result.map_err(|msg| {
             if let Some((offset, error)) = parser.syntax_error {
                 if parser.syntax_error_end.is_none_or(|end| offset > end) {
-                    report(offset, error, false);
+                    report(offset, self.diagnostic_anchor(offset, &error), error, false);
                 }
                 return ParseFailure::Reported;
             }
@@ -4139,6 +4147,8 @@ impl<'a> Parser<'a> {
             let constructor = compact
                 || !is_interface && identifier(self.peek()) && self.words[self.pos + 1].1 == "(";
             let mut return_offset = self.words[self.pos].0;
+            let return_start = self.pos;
+            let return_validations = self.raw_validations.len();
             let return_annotations_start = annotations.len();
             let return_missing_start = self.checks.enter_issues.len();
             let (ty, name) = if constructor {
@@ -4188,6 +4198,12 @@ impl<'a> Parser<'a> {
                         parsed => parsed?,
                     }
                 };
+                self.annotate_raw_type(
+                    return_start,
+                    &ty,
+                    &annotations[..return_annotations_start],
+                    true,
+                )?;
                 if self.skip_illegal_tokens() {
                     continue;
                 }
@@ -4425,6 +4441,7 @@ impl<'a> Parser<'a> {
             let mut receiver_annotations = None;
             let mut annotation_param_site = None;
             let mut first_parameter = None;
+            let parameter_validations = self.raw_validations.len();
             let parameter_deferrals = self.warnings.deferred_type_uses.len();
             if !compact && !self.take(")") {
                 loop {
@@ -4455,6 +4472,7 @@ impl<'a> Parser<'a> {
                             |p| p.declared_prefix(&mut positioned),
                         )?
                     };
+                    self.annotate_raw_type(type_start, &parameter, &modifiers, true)?;
                     let (dims, varargs) =
                         self.declared_dimensions(&mut positioned, DimensionMode::Varargs)?;
                     let param_site = self.words[self.pos].0;
@@ -4630,6 +4648,11 @@ impl<'a> Parser<'a> {
             let mut exceptions = vec![];
             let mut thrown_signature = String::new();
             let mut generic_throws = false;
+            let parameter_count = self.raw_validations.len() - parameter_validations;
+            if return_validations < parameter_validations && parameter_count != 0 {
+                self.raw_validations[return_validations..].rotate_right(parameter_count);
+                self.order_raw_validations(return_validations);
+            }
             let mut parameters_end = None;
             if self.take("throws") {
                 let before_throws = self.words[self.pos - 1].0;
@@ -6578,6 +6601,7 @@ impl<'a> Parser<'a> {
             let end = self.end_of_name();
             let simple = end == self.pos + 1;
             let class_offset = self.words[if simple { self.pos } else { end - 2 }].0;
+            let validations = self.raw_validations.len();
             let issues = self.declaration_errors.len();
             let mut annotated_names = vec![];
             // javac sjekker ikke begrensede typenavn i `new`.
@@ -6644,12 +6668,19 @@ impl<'a> Parser<'a> {
                 arguments: angle.then_some(angle_offset),
                 diamond,
             };
-            let ty =
-                self.member_type_suffix(ty, &mut annotations, None, Some(&mut creation), issues)?;
+            let ty = self.member_type_suffix(
+                ty,
+                &mut annotations,
+                None,
+                Some(&mut creation),
+                issues,
+                validations,
+            )?;
             let diamond = creation.diamond;
             if !diamond {
-                self.raw_type_use(type_start, &ty);
+                self.raw_type_use(type_start, &ty, &annotations)?;
             }
+            self.order_raw_validations(validations);
             if matches!(self.peek(), "[" | "@") {
                 let array = self.new_array(ty, annotations, start)?;
                 if let Some(site) = creation.arguments.filter(|_| diamond) {

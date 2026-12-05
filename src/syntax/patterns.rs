@@ -233,7 +233,7 @@ impl Parser<'_> {
             return Ok(Pattern::Record(ty, self.component_patterns()?, offset));
         }
         if let Some(ty) = &ty {
-            self.raw_type_use(type_start, ty);
+            self.raw_type_use(type_start, ty, &[])?;
         }
         let name_offset = self.words[self.pos].0;
         let name = if self.take_unnamed() {
