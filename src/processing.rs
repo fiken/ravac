@@ -94,7 +94,11 @@ impl<'a> Processing<'a> {
 
     pub fn run(&self, inputs: &[PathBuf], dest: &Path, scratch: &Scratch) -> Result<ExitCode> {
         let mode = if self.only() { "only" } else { "full" };
-        host_status(self.host(mode, dest, scratch)?.args(inputs))
+        host_status(
+            self.host(mode, dest, scratch)?
+                .arg(crate::versions::CURRENT.to_string())
+                .args(inputs),
+        )
     }
 
     pub fn check_plugins(

@@ -131,21 +131,22 @@ class ProcessorHost {
                     Arrays.asList(args).subList(end + 1, args.length));
             return;
         }
+        String maxRelease = args[end++];
+        if (Runtime.version().feature() > Integer.parseInt(maxRelease) && options.stream().noneMatch(
+                s -> s.equals("--release") || s.startsWith("--release="))) {
+            boolean source = options.stream().anyMatch(s ->
+                    s.equals("-source") || s.equals("--source") || s.startsWith("--source="));
+            boolean target = options.stream().anyMatch(s ->
+                    s.equals("-target") || s.equals("--target") || s.startsWith("--target="));
+            if (!source) options.addAll(List.of("-source", maxRelease, "-Xlint:-options"));
+            if (!target) options.addAll(List.of("-target", maxRelease));
+        }
         int status = process(scratch, options, Arrays.asList(args).subList(end, args.length), only, null, null, true);
         if (status != 0) System.exit(status);
     }
 
     static int process(Path scratch, List<String> options, List<String> inputs, boolean only,
                        PlatformDescription platform, String release, boolean process) throws IOException {
-        if (Runtime.version().feature() != 21 && options.stream().noneMatch(
-                s -> s.equals("--release") || s.startsWith("--release="))) {
-            boolean source = options.stream().anyMatch(s ->
-                    s.equals("-source") || s.equals("--source") || s.startsWith("--source="));
-            boolean target = options.stream().anyMatch(s ->
-                    s.equals("-target") || s.equals("--target") || s.startsWith("--target="));
-            if (!source) options.addAll(List.of("-source", "21", "-Xlint:-options"));
-            if (!target) options.addAll(List.of("-target", "21"));
-        }
         if (!only) options.add("-Xlint:-options");
         options.add(process ? "-proc:only" : "-proc:none");
         List<String> classes = new ArrayList<>();
