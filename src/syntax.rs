@@ -7088,7 +7088,8 @@ impl<'a> Parser<'a> {
             self.allow_restricted_type = true;
             let before_base = self.checks.enter_issues.len();
             let mut base = self.annotated_base_at(&mut annotations, None, &mut annotated_names)?;
-            let ambiguous = self.checks.enter_issues[before_base..]
+            let base_issues = before_base..self.checks.enter_issues.len();
+            let ambiguous = self.checks.enter_issues[base_issues.clone()]
                 .iter()
                 .any(|issue| issue.ambiguous_type());
             if let Some(variable) = base
@@ -7199,6 +7200,9 @@ impl<'a> Parser<'a> {
                     )?;
                     Expr::Anonymous(nested, args)
                 } else {
+                    for issue in &mut self.checks.enter_issues[base_issues] {
+                        issue.recover_missing_type();
+                    }
                     for annotation in &mut annotations {
                         annotation.type_use.as_mut().unwrap().target = TypeTarget::New;
                     }
