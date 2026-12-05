@@ -2318,6 +2318,24 @@ pub(super) fn functional_bound_error<'e>(
     bounds_error(None).or_else(|| bounds_error(Some(method.inference_target.as_ref()?)))
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum InferenceSite<'a> {
+    Method(&'a str),
+    ConstructorReference(&'a str),
+    Diamond,
+}
+
+pub(super) enum ApplicabilityError {
+    Reason(String),
+    Argument {
+        index: usize,
+        formal: Type,
+        variables: String,
+        varargs: bool,
+        proper: bool,
+    },
+}
+
 /// javac's incorporation error when `method` is not applicable to arguments of types
 /// `actual` by loose invocation, or by variable arity invocation if it has variable arity
 /// (JLS 18.5.1).
@@ -2327,43 +2345,64 @@ pub(super) fn applicability_error(
     receiver: Option<&Type>,
     method: &Method,
     actual: &[(&Type, Option<&Expr>)],
-    variables: &str,
-    raw_constructor: bool,
-) -> Option<String> {
+    site: InferenceSite<'_>,
+) -> Option<ApplicabilityError> {
     let mut solver = Solver::new(ctx.classes);
-    let MethodType { mut params, .. } = if raw_constructor {
-        solver.constructor_type(owner, Some(method), None)?
-    } else {
-        solver.method_type(owner, receiver, method)?
+    let enclosing = match receiver {
+        Some(Type::Member(outer, _)) => Some(outer.as_ref()),
+        _ => None,
+    };
+    let (sig, variables) = match site {
+        InferenceSite::Method(names) => {
+            (solver.method_type(owner, receiver, method)?, names.into())
+        }
+        InferenceSite::ConstructorReference(names) => (
+            solver.constructor_type(owner, Some(method), None)?,
+            names.into(),
+        ),
+        InferenceSite::Diamond => {
+            let sig = solver.constructor_type(owner, Some(method), enclosing)?;
+            (sig, std::borrow::Cow::Owned(variable_names(&solver.vars)))
+        }
+    };
+    let mut params = sig.params;
+    let arity_error = || {
+        (site == InferenceSite::Diamond).then(|| {
+            ApplicabilityError::Reason(format!(
+                "(compiler.misc.infer.arg.length.mismatch: {variables})"
+            ))
+        })
     };
     let hidden = generics::hidden_parameters(owner, method);
     let actual = match actual.len().checked_sub(params.len()) {
         Some(0) => actual,
         Some(n) if n == hidden => &actual[hidden..],
-        _ if method.flags & VARARGS == 0 => return None,
+        _ if method.flags & VARARGS == 0 => return arity_error(),
         _ => actual,
     };
+    let fixed = params.len().saturating_sub(1);
     if method.flags & VARARGS != 0 {
         let Some(Type::Array(component)) = params.pop() else {
             return None;
         };
         if actual.len() < params.len() {
-            return None;
+            return arity_error();
         }
         params.resize(actual.len(), *component);
     }
     if actual.len() != params.len() {
-        return None;
+        return arity_error();
     }
-    if actual
-        .iter()
-        .zip(&params)
-        .any(|((a, _), p)| proper(p) && solver.clone().compatible(a, p).is_err())
+    if site != InferenceSite::Diamond
+        && actual
+            .iter()
+            .zip(&params)
+            .any(|((a, _), p)| proper(p) && solver.clone().compatible(a, p).is_err())
     {
         return None;
     }
     let mut failed = false;
-    for (&(a, expr), p) in actual.iter().zip(&params) {
+    for (i, (&(a, expr), p)) in actual.iter().zip(&params).enumerate() {
         // En polyinvokasjon gir en parameterisert nedre grense før de indre variablene er løst.
         let lower = expr
             .filter(|expr| {
@@ -2382,14 +2421,23 @@ pub(super) fn applicability_error(
             });
         if solver.compatible(lower.as_ref().unwrap_or(a), p).is_err() {
             if solver.failure.is_none() {
+                if site == InferenceSite::Diamond {
+                    return Some(ApplicabilityError::Argument {
+                        index: i,
+                        formal: solver.named(p),
+                        variables: variables.into_owned(),
+                        varargs: method.flags & VARARGS != 0 && i >= fixed,
+                        proper: proper(p),
+                    });
+                }
                 let actual = solver.show(match a {
                     Type::Capture(c) => &c.upper,
-                    t => t,
+                    ty => ty,
                 });
                 let formal = solver.show(p);
-                return Some(format!(
+                return Some(ApplicabilityError::Reason(format!(
                     "(compiler.misc.infer.no.conforming.assignment.exists: {variables}, (compiler.misc.inconvertible.types: {actual}, {formal}))"
-                ));
+                )));
             }
             failed = true;
         }
@@ -2398,6 +2446,7 @@ pub(super) fn applicability_error(
         solver
             .captured_bound_error()
             .or_else(|| solver.failure_message())
+            .map(ApplicabilityError::Reason)
     } else {
         None
     }

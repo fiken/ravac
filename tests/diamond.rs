@@ -937,3 +937,49 @@ fn recursive_member_diamond_uses_constructor_bounds_from_its_declaration() {
         }
     }
 }
+
+#[test]
+fn diamond_argument_errors_retain_the_inference_variables() {
+    let source = r#"import java.util.List;
+        class C<Y> {
+            class Box<X> { <Z> Box(List<X> xs, List<Y> ys, Z z) {} }
+            static class Many<X> { Many(String s) {} Many(Integer i, X x) {} }
+            static class Var<X> { @SafeVarargs Var(Integer i, List<X>... xs) {} }
+            void use(List<Integer> ints) {
+                new Box<>(1, ints, this);
+                new Box<>(ints, ints, this);
+                new Many<>(true, 1);
+                new Var<>(1, 3);
+                new Var<>("", ints);
+            }
+        }"#;
+    for mode in ["compact", "verbose"] {
+        compare_diagnostics(
+            &format!("diamond-argument-errors-{mode}"),
+            &[("C.java", source)],
+            &[&format!("-Xdiags:{mode}")],
+        );
+    }
+}
+
+#[test]
+fn compact_diamond_mismatches_preserve_expression_and_capture_details() {
+    compare_diagnostics(
+        "diamond-compact-details",
+        &[(
+            "C.java",
+            r#"import java.util.List;
+            class C<T> {
+                C(List<T> a, List<String> b) {}
+                void test(boolean flag, List<?> wild) {
+                    new C<>(null, flag ? 2 : null);
+                    new C<>(null, wild);
+                }
+            }"#,
+        )],
+        &[
+            "-Xdiags:compact",
+            "--diags=formatterOptions=where,simpleNames,disambiguateTvars",
+        ],
+    );
+}

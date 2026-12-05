@@ -4854,6 +4854,8 @@ impl<'a, 'p> Context<'a, 'p> {
         outer: AllocationOuter,
     ) -> Result<Option<(&'m calls::Candidate<'a>, Vec<Type>)>> {
         let args = allocation_args.values.as_slice();
+        let call_receiver =
+            calls::ReceiverType::allocation(receiver, allocation_args.diamond.is_some());
         let last = calls::VarargsSite {
             offset: allocation_args.last,
             order: match outer {
@@ -4868,7 +4870,7 @@ impl<'a, 'p> Context<'a, 'p> {
         let args = if args.iter().any(Expr::branches) {
             let Some(params) = self.branch_parameters(
                 owner,
-                calls::ReceiverType::Explicit(receiver),
+                call_receiver,
                 candidates,
                 args,
                 (Some(allocation_args.offset), Some(last)),
@@ -4917,7 +4919,7 @@ impl<'a, 'p> Context<'a, 'p> {
         let Some(call) = self.attribution_at(Some(allocation_args.offset), |ctx| {
             ctx.select(
                 owner,
-                calls::ReceiverType::Explicit(receiver),
+                call_receiver,
                 candidates,
                 args,
                 CallContext::Infer,

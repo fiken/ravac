@@ -20,12 +20,21 @@ pub(super) enum MethodAccess {
 pub(super) enum ReceiverType<'a> {
     Lexical(Option<&'a Type>),
     Explicit(Option<&'a Type>),
+    Diamond(Option<&'a Type>),
 }
 
 impl<'a> ReceiverType<'a> {
+    pub(super) fn allocation(ty: Option<&'a Type>, diamond: bool) -> Self {
+        if diamond {
+            Self::Diamond(ty)
+        } else {
+            Self::Explicit(ty)
+        }
+    }
+
     pub(super) fn ty(self) -> Option<&'a Type> {
         match self {
-            Self::Lexical(ty) | Self::Explicit(ty) => ty,
+            Self::Lexical(ty) | Self::Explicit(ty) | Self::Diamond(ty) => ty,
         }
     }
 }
@@ -967,7 +976,7 @@ impl<'a> Context<'a, '_> {
             let diamond = matches!(usage, ConstructorUse::New { diamond: true });
             if self.report_inapplicable(
                 owner,
-                ReceiverType::Explicit(receiver),
+                ReceiverType::allocation(receiver, diamond),
                 RejectedCandidates::Constructors { diamond },
                 args,
                 None,
