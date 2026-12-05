@@ -5,6 +5,29 @@ mod common;
 use common::compare_diagnostics;
 
 #[test]
+fn early_field_writes_follow_the_constructor_and_source_level() {
+    let source = [(
+        "Child.java",
+        r#"class Parent { int inherited; }
+class Child extends Parent {
+    int value;
+    int initialized = 1;
+    Child() { this(Child.this.value = 3); }
+    Child(String s) { this(this.inherited = 4); }
+    Child(long l) { this(this.initialized = 3); }
+    Child(int n) {}
+}"#,
+    )];
+    compare_diagnostics("early-field-source", &source, &[]);
+    if common::success(common::jdk("javac").arg("-version"))
+        .stdout
+        .starts_with(b"javac 25")
+    {
+        compare_diagnostics("early-field-final", &source, &["--release", "25"]);
+    }
+}
+
+#[test]
 fn constructor_prologues_cannot_reference_the_object() {
     compare_diagnostics(
         "prologue",
