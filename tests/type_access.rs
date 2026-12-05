@@ -632,6 +632,48 @@ class Use {
 }
 
 #[test]
+fn imported_static_methods_keep_their_import_owner() {
+    let api = r#"package defs;
+public class Api {
+    static class Hidden { public static int value() { return 1; } }
+    public static class A extends Hidden {}
+    public static class B extends Hidden {}
+    public static class C extends A { public static int value() { return 2; } }
+    public interface I { static int value() { return 3; } }
+}"#;
+    common::compare_class_files(
+        "static-method-import-owners",
+        &[
+            ("defs/Api.java", api),
+            (
+                "demo/Main.java",
+                "package demo; import static defs.Api.A.*; import static defs.Api.B.*; public class Main {public static void main(String[] a){System.out.println(value() + Named.v() + Hidden.v());}}",
+            ),
+            (
+                "demo/Named.java",
+                "package demo; import static defs.Api.A.value; import static defs.Api.B.value; class Named {static int v(){return value();}}",
+            ),
+            (
+                "demo/Hidden.java",
+                "package demo; import static defs.Api.A.*; import static defs.Api.C.*; class Hidden {static int v(){return value();}}",
+            ),
+        ],
+        &["demo.Main", "demo.Named", "demo.Hidden"],
+    );
+    compare_diagnostics(
+        "static-import-method-ambiguity",
+        &[
+            ("defs/Api.java", api),
+            (
+                "Call.java",
+                "import static defs.Api.A.*; import static defs.Api.I.*; import static defs.Api.A.*; class Call {int x=value();}",
+            ),
+        ],
+        &[],
+    );
+}
+
+#[test]
 fn single_type_import_conflicts_follow_javac_phases() {
     let sources = [
         (
