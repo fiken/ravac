@@ -722,15 +722,7 @@ impl Context<'_, '_> {
                                 self.code.op(0x03, 1);
                                 self.code.jump(0x99, -1)
                             } else {
-                                self.pattern_jump(
-                                    selector,
-                                    local,
-                                    crate::syntax::TypeTestSite {
-                                        value: *pos,
-                                        target: *pos,
-                                        operator: *pos,
-                                    },
-                                )?
+                                self.pattern_jump(selector, local, PatternSite::Case(*pos))?
                             };
                             // Som javacs feiltype dekker et feilaktig typemønster alt.
                             let shape = if !local.erroneous_type

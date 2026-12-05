@@ -25,6 +25,7 @@ pub(crate) use hierarchy::{
 pub(crate) use inner_statics::check_inner_statics;
 mod operators;
 mod patterns;
+use patterns::PatternSite;
 mod probes;
 mod protected;
 mod references;
@@ -6240,7 +6241,7 @@ impl<'a, 'p> Context<'a, 'p> {
             }
             Expr::Matches(value, Pattern::Bind(local, _), site) => {
                 let ty = local.ty.as_ref().ok_or("expected a type pattern")?;
-                if self.erroneous_type_pattern(value, *site, local)? {
+                if self.erroneous_type_pattern(value, PatternSite::Instanceof(*site), local)? {
                     self.code.op(0x03, 1);
                     return Ok(Type::Boolean);
                 }
@@ -7375,7 +7376,7 @@ impl<'a, 'p> Context<'a, 'p> {
         &mut self,
         value: &Expr,
         local: &LocalDecl,
-        site: TypeTestSite,
+        site: PatternSite,
     ) -> Result<usize> {
         let ty = local.ty.as_ref().ok_or("expected a type pattern")?;
         if self.erroneous_type_pattern(value, site, local)? {
@@ -7388,7 +7389,7 @@ impl<'a, 'p> Context<'a, 'p> {
             self.code.op(0x03, 1);
             return Ok(self.code.jump(0x99, -1));
         }
-        self.type_test_operand(value, ty, Some(local), site)?;
+        self.type_test_operand(value, ty, Some(local), site.positions())?;
         let class = ty.class_name().ok_or("pattern requires a reference type")?;
         if local.name == "_" {
             self.code.indexed(0xc1, self.pool.class(&class), 0);
@@ -7428,9 +7429,10 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.record_jumps(value, record, site.value, when_true)?,
                 true,
             ),
-            Expr::Matches(value, Pattern::Bind(local, _), site) if !when_true => {
-                (vec![self.pattern_jump(value, local, *site)?], true)
-            }
+            Expr::Matches(value, Pattern::Bind(local, _), site) if !when_true => (
+                vec![self.pattern_jump(value, local, PatternSite::Instanceof(*site))?],
+                true,
+            ),
             Expr::Switch(switch) => return self.switch_condition(switch, when_true),
             Expr::Unary(UnaryOp::Not, value, site)
                 if !self

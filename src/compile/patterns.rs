@@ -1,5 +1,24 @@
 use super::*;
 
+#[derive(Clone, Copy)]
+pub(super) enum PatternSite {
+    Instanceof(TypeTestSite),
+    Case(usize),
+}
+
+impl PatternSite {
+    pub(super) fn positions(self) -> TypeTestSite {
+        match self {
+            Self::Instanceof(site) => site,
+            Self::Case(pos) => TypeTestSite {
+                value: pos,
+                target: pos,
+                operator: pos,
+            },
+        }
+    }
+}
+
 pub(super) struct TypedPattern {
     pub ty: Type,
     components: Option<Vec<(Type, TypedPattern)>>,
@@ -715,7 +734,7 @@ impl<'a> Context<'a, '_> {
     pub(super) fn erroneous_type_pattern(
         &mut self,
         value: &Expr,
-        site: TypeTestSite,
+        site: PatternSite,
         local: &LocalDecl,
     ) -> Result<bool> {
         let ty = local.ty.as_ref().ok_or("expected a type pattern")?;
@@ -724,7 +743,9 @@ impl<'a> Context<'a, '_> {
             return Ok(false);
         }
         let source = self.expr(value)?;
-        if !source.reference() {
+        if let PatternSite::Instanceof(site) = site
+            && !source.reference()
+        {
             self.primitive_pattern_error(site.value, BodyError::TypeTestOperand(source.clone()))?;
         }
         self.discard(&source);
@@ -732,10 +753,11 @@ impl<'a> Context<'a, '_> {
         self.check_binding(local)?;
         if primitive {
             self.primitive_pattern_error(
-                site.target,
+                site.positions().target,
                 BodyError::PrimitivePatternTarget(ty.clone()),
             )?;
-            if self.classes.compiler_level >= 23
+            if let PatternSite::Instanceof(site) = site
+                && self.classes.compiler_level >= 23
                 && self.classes.source_level < 21
                 && !source.reference()
                 && source != Type::Void
