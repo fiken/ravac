@@ -319,15 +319,31 @@ impl Context<'_, '_> {
             )
             .ok()?;
         }
-        self.plain_argument_mismatch(
-            &Argument {
-                expr: Some(expr),
-                ..Default::default()
-            },
-            target,
-            &mut MismatchSite::Call,
-        )
-        .ok()?
+        let mismatch = self
+            .plain_argument_mismatch(
+                &Argument {
+                    expr: Some(expr),
+                    ..Default::default()
+                },
+                target,
+                &mut MismatchSite::Call,
+            )
+            .ok()?;
+        if mismatch.is_some() {
+            return mismatch;
+        }
+        let Expr::Lambda(lambda) = expr else {
+            return None;
+        };
+        let (sam, inputs, result) = self.functional_signature(target).ok()?;
+        if !matches!(lambda.body, LambdaBody::Block(_)) || result == Type::Void {
+            return None;
+        }
+        self.lambda_returns(lambda, &inputs, sam, probes::ReturnMode::All)?
+            .types
+            .iter()
+            .find_map(|from| self.conversion_reason(from, &result).ok()?)
+            .map(|why| format!("(compiler.misc.incompatible.ret.type.in.lambda: {why})"))
     }
 
     fn plain_argument_mismatch(

@@ -1333,14 +1333,21 @@ impl<'a> Context<'a, '_> {
         Ok(Some(methods))
     }
 
-    pub(super) fn standalone_call(&self, arg: &Expr) -> Result<bool> {
+    fn generic_call(&self, arg: &Expr) -> Result<Option<bool>> {
         let Expr::Call(receiver, name, args, types, _) = arg else {
-            return Ok(false);
+            return Ok(None);
         };
-        Ok(types.is_some()
-            || self
-                .argument_methods(receiver.as_deref(), name, args)?
-                .is_some_and(|methods| !methods.is_empty() && methods.iter().all(|m| !m.generic())))
+        if types.is_some() {
+            return Ok(Some(false));
+        }
+        Ok(self
+            .argument_methods(receiver.as_deref(), name, args)?
+            .filter(|methods| !methods.is_empty())
+            .map(|methods| methods.iter().any(|method| method.generic())))
+    }
+
+    pub(super) fn standalone_call(&self, arg: &Expr) -> Result<bool> {
+        Ok(self.generic_call(arg)? == Some(false))
     }
 
     /// Whether `expr` invokes a generic method whose declared return type is one of
@@ -1368,7 +1375,7 @@ impl<'a> Context<'a, '_> {
             })
     }
 
-    fn has_nested_lambda(arg: &Expr) -> bool {
+    pub(super) fn has_nested_lambda(arg: &Expr) -> bool {
         match arg {
             Expr::Call(_, _, args, None, _) => args
                 .iter()
@@ -2033,8 +2040,7 @@ impl<'a> Context<'a, '_> {
                         && index >= fixed.len()
                         && (matches!(element.as_ref(), Type::Parameterized(..))
                             || matches!(arg, Expr::Conditional(..) | Expr::Switch(_))
-                            || matches!(arg, Expr::Call(_, _, _, None, _))
-                                && !self.standalone_call(arg).unwrap_or(false))
+                            || self.generic_call(arg).ok().flatten() == Some(true))
                         && (m.fixed_parameters
                             || !m
                                 .binary_signature
@@ -2042,17 +2048,17 @@ impl<'a> Context<'a, '_> {
                                 .is_some_and(|s| s.starts_with('<'))
                             || m.method.params.last().is_some_and(|(_, t)| t != array))
                     {
-                        if args.len() == m.params.len()
-                            && self
-                                .type_probe(&mut Pool::default())
-                                .applicability_argument(arg, array)
+                        let accepts = |target: &Type| {
+                            self.type_probe(&mut Pool::default())
+                                .applicability_argument(arg, target)
                                 .is_ok_and(|actual| {
-                                    self.convertible(&actual, array, true).unwrap_or(false)
+                                    self.convertible(&actual, target, true).unwrap_or(false)
                                 })
-                        {
+                        };
+                        if args.len() == m.params.len() && accepts(array) {
                             return Some(array.clone());
                         }
-                        return Some((**element).clone());
+                        return accepts(element).then(|| (**element).clone());
                     }
                     // Trailing variable-arity arguments take the element type.
                     let (param, declared) = match (m.params.get(index), m.method.params.get(index))
@@ -2089,6 +2095,9 @@ impl<'a> Context<'a, '_> {
                         return Some(param.clone());
                     }
                     self.poly_argument_target(m, receiver_type, &actual, args, context, &mut evidence)
+                    .filter(|guess| {
+                        m.inference_target.is_none() || param == declared || self.convertible(guess, param, true).unwrap_or(false)
+                    })
                     .or_else(|| Some(param.clone()))
                     .filter(|t| {
                         matches!(t, Type::Parameterized(..))
