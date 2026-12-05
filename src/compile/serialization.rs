@@ -92,7 +92,7 @@ impl<'a> Context<'a, '_> {
         if let Type::Intersection(bounds) = target {
             return self.intersection_descriptor(bounds, &self.intersection_interfaces(bounds)?);
         }
-        if target.intersection_bounds().is_some() {
+        if matches!(target, Type::Variable(..) | Type::Capture(_)) {
             return Err("a type variable is not a functional interface".into());
         }
         let (owner, method) = self.functional_method(self.object(target.clone())?, site)?;

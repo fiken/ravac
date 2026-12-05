@@ -1699,7 +1699,17 @@ pub(super) fn functional_bound_error<'e>(
                         return Some((true, lambda_inference_error(&solver.vars, vararg, reason)));
                     }
                 }
-                if phase && bare_branch && ivar(param).is_some() && functional_result(arg) {
+                if phase
+                    && bare_branch
+                    && let Some(variable) = ivar(param)
+                    && functional_result(arg)
+                {
+                    if target.is_none()
+                        && method.inference_target.is_some()
+                        && !solver.determined()[variable]
+                    {
+                        return None;
+                    }
                     let formal = solver.resolve_function_inputs(ctx, param)?;
                     if let Some(reason) = ctx.functional_branch_mismatch(arg, &formal) {
                         let vararg =

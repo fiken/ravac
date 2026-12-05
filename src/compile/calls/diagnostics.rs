@@ -453,7 +453,8 @@ impl Context<'_, '_> {
         expr: &Expr,
         target: &Type,
     ) -> Option<String> {
-        if self.functional_signature(target).is_err()
+        if !matches!(target, Type::Variable(..) | Type::Capture(_))
+            && self.functional_signature(target).is_err()
             && let Ok(owner) = self.object(target.clone())
         {
             return references::functional_problem(
@@ -515,17 +516,7 @@ impl Context<'_, '_> {
             if let Err(ground) = self.ground_target(to) {
                 return Ok(Some(self.invalid_ground(&ground)));
             }
-            let ty = TypePrinter::new(self.classes).print(to);
-            if let Ok(interface) = self.object(to.clone())
-                && interface.flags & INTERFACE != 0
-            {
-                return references::functional_problem(
-                    self.classes,
-                    interface,
-                    references::raw_use(to, interface),
-                );
-            }
-            return Ok(Some(format!("(compiler.misc.not.a.functional.intf: {ty})")));
+            return self.functional_target_problem(to);
         };
         if let Some(Expr::MethodReference(base, name, _, _)) = arg.expr
             && name == "<init>"
