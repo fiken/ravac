@@ -42,6 +42,18 @@ fn visit(t: &Type, f: &mut impl FnMut(usize)) {
     }
 }
 
+fn input_variables(params: &[Type]) -> Vec<usize> {
+    let mut inputs = vec![];
+    for param in params {
+        visit(param, &mut |i| {
+            if !inputs.contains(&i) {
+                inputs.push(i);
+            }
+        });
+    }
+    inputs
+}
+
 pub(super) fn proper(t: &Type) -> bool {
     let mut found = false;
     visit(t, &mut |_| found = true);
@@ -867,15 +879,18 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
     }
 
     /// `t` as javac prints it, with inference variables named after their type parameters.
-    fn show(&self, t: &Type) -> String {
-        let named = crate::syntax::map_variables(t, &|name, _| {
+    fn named(&self, t: &Type) -> Type {
+        crate::syntax::map_variables(t, &|name, _| {
             let i: usize = name.strip_prefix(INFERENCE)?.parse().ok()?;
             Some(Type::Variable(
                 self.vars.get(i)?.name.clone(),
                 object().into(),
             ))
-        });
-        crate::diagnostics::TypePrinter::new(self.classes).print(&named)
+        })
+    }
+
+    fn show(&self, t: &Type) -> String {
+        crate::diagnostics::TypePrinter::new(self.classes).print(&self.named(t))
     }
 
     // Resolution (JLS 18.4).
@@ -1585,7 +1600,7 @@ pub(super) fn functional_bound_error<'e>(
         return None;
     }
     let mut arguments = Vec::with_capacity(params.len());
-    for ((arg, actual), param) in args.zip(params) {
+    for (index, ((arg, actual), param)) in args.zip(params).enumerate() {
         let arg = arg?;
         if !poly(arg)
             && let Some(actual) = actual
@@ -1602,7 +1617,9 @@ pub(super) fn functional_bound_error<'e>(
                 {
                     return None;
                 }
-                ivar(&param).is_some() || ctx.deferred_lambda(lambda)
+                ivar(&param).is_some()
+                    || ctx.deferred_lambda(lambda)
+                    || lambda_functional_result(arg)
             }
             Expr::MethodReference(base, name, _, _) => {
                 if !ctx.potentially_compatible(base, name, &param) {
@@ -1620,12 +1637,13 @@ pub(super) fn functional_bound_error<'e>(
                 }
                 deferred
             }
+            _ if has_branch_lambda(arg) => true,
             _ => false,
         };
-        arguments.push((arg, param, deferred));
+        arguments.push((index, arg, param, deferred));
     }
     // Incorporate standalone arguments before checking the results of a poly expression.
-    arguments.sort_by_key(|(arg, _, _)| ctx.pertinent_reference_branch(arg));
+    arguments.sort_by_key(|(_, arg, _, _)| ctx.pertinent_reference_branch(arg));
     let bounds_error = |target: Option<&Type>| {
         let mut ordered = solver.clone();
         let mut solver = solver.clone();
@@ -1635,11 +1653,36 @@ pub(super) fn functional_bound_error<'e>(
                     return Some((true, solver.failure_message()?));
                 }
             }
-            for (index, (arg, param, _)) in arguments
-                .iter()
-                .enumerate()
-                .filter(|(_, (_, _, later))| *later == phase)
+            for (index, arg, param, _) in
+                arguments.iter().filter(|(_, _, _, later)| *later == phase)
             {
+                if phase
+                    && lambda_functional_result(arg)
+                    && let Expr::Lambda(lambda) = arg
+                    && let Ok((_, inputs, result)) = ctx.functional_signature(param)
+                    && ivar(&result).is_some()
+                {
+                    let mut attempt = solver.clone();
+                    for (ty, input) in lambda.explicit_types.iter().zip(&inputs) {
+                        attempt.equal(ty, input).ok()?;
+                    }
+                    let ground = Solver::apply(param, &attempt.solve()?);
+                    if let Some(reason) = ctx.inferred_lambda_mismatch(arg, &ground) {
+                        let vararg =
+                            method.flags & VARARGS != 0 && index + 1 >= method.params.len();
+                        return Some((true, lambda_inference_error(&solver.vars, vararg, reason)));
+                    }
+                }
+                if phase && has_branch_lambda(arg) {
+                    let formal = solver.resolve_function_inputs(ctx, param)?;
+                    if solver.branch_operands(ctx, arg, &formal).is_none() {
+                        let reason = ctx.functional_branch_mismatch(arg, &solver.named(&formal))?;
+                        let vararg =
+                            method.flags & VARARGS != 0 && index + 1 >= method.params.len();
+                        return Some((true, lambda_inference_error(&solver.vars, vararg, reason)));
+                    }
+                    continue;
+                }
                 if solver.pertinent_argument(ctx, arg, param).is_none() {
                     if phase
                         && ivar(param).is_some()
@@ -1660,7 +1703,8 @@ pub(super) fn functional_bound_error<'e>(
                         ordered.return_compatible(&result, target).ok()?;
                     }
                     // javac inkorporerer grensene samlet, i argumentenes kilderekkefølge.
-                    for (arg, param, _) in arguments.iter().filter(|(_, _, later)| phase || !*later)
+                    for (_, arg, param, _) in
+                        arguments.iter().filter(|(_, _, _, later)| phase || !*later)
                     {
                         let _ = ordered.pertinent_argument(ctx, arg, param);
                     }
@@ -1879,6 +1923,13 @@ impl<'e> Solver<'_, '_, 'e> {
         substitute(t, &values)
     }
 
+    fn resolve_function_inputs(&mut self, ctx: &Context<'_, '_>, formal: &Type) -> Option<Type> {
+        if let Ok((_, inputs, _)) = ctx.functional_signature(formal) {
+            self.resolve_some(&input_variables(&inputs))?;
+        }
+        Some(self.instantiate(formal))
+    }
+
     /// Reduces ‹arg → F› for a lambda expression or method reference (JLS 18.2.1).
     fn functional(&mut self, ctx: &Context<'_, '_>, arg: &'e Expr, f: &Type) -> Option<()> {
         let resolved;
@@ -1926,7 +1977,6 @@ impl<'e> Solver<'_, '_, 'e> {
 
     fn functional_value(&mut self, ctx: &Context<'_, '_>, arg: &'e Expr, f: &Type) -> Option<()> {
         let (sam, params, result) = ctx.functional_signature(f).ok()?;
-        let mut inputs = vec![];
         let explicit = matches!(arg, Expr::Lambda(l) if !l.explicit_types.is_empty());
         if let Expr::Lambda(lambda) = arg {
             if lambda.params.len() != params.len() {
@@ -1938,13 +1988,7 @@ impl<'e> Solver<'_, '_, 'e> {
                 }
             }
         }
-        for p in &params {
-            visit(p, &mut |i| {
-                if !inputs.contains(&i) {
-                    inputs.push(i);
-                }
-            });
-        }
+        let inputs = input_variables(&params);
         // An exact method reference constrains the function type's parameters by
         // its own declared parameter types.
         let mut exact = false;
@@ -2232,13 +2276,13 @@ impl<'e> Solver<'_, '_, 'e> {
         param: &Type,
     ) -> Option<()> {
         if ctx.pertinent_reference_branch(arg) {
-            self.reference_operand(ctx, arg, param)
+            self.branch_operands(ctx, arg, param)
         } else {
             self.argument(ctx, arg, param)
         }
     }
 
-    fn reference_operand(
+    fn branch_operands(
         &mut self,
         ctx: &Context<'_, '_>,
         arg: &'e Expr,
@@ -2566,6 +2610,24 @@ fn argument_target_inner(
     })
 }
 
+pub(super) fn lambda_functional_result(arg: &Expr) -> bool {
+    let Expr::Lambda(lambda) = arg else {
+        return false;
+    };
+    let LambdaBody::Value(value) = &lambda.body else {
+        return false;
+    };
+    !specificity::all_results(&value.expr, &mut |part| !poly(part))
+}
+
+pub(super) fn has_branch_lambda(arg: &Expr) -> bool {
+    matches!(arg, Expr::Conditional(..) | Expr::Switch(_))
+        && !specificity::all_results(
+            arg,
+            &mut |part| !matches!(part, Expr::Lambda(lambda) if !lambda.params.is_empty() && lambda.explicit_types.is_empty()),
+        )
+}
+
 fn argument_target_uncached(
     ctx: &Context<'_, '_>,
     method: &calls::Candidate<'_>,
@@ -2577,6 +2639,7 @@ fn argument_target_uncached(
 ) -> Option<Type> {
     let arg = args.first()?;
     let diamond = matches!(arg, Expr::New(_, _, true, _));
+    let branch_lambda = has_branch_lambda(arg);
     let mut solver = Solver::new(ctx.classes);
     let MethodType {
         params,
@@ -2592,7 +2655,9 @@ fn argument_target_uncached(
     let total = index + args.len();
     let varargs = method.flags & VARARGS != 0;
     let expanded = varargs
-        && (force_expanded || total != params.len() || (index + 1 >= params.len() && poly(arg)));
+        && (force_expanded
+            || total != params.len()
+            || (index + 1 >= params.len() && (poly(arg) || branch_lambda)));
     let component = match params.last() {
         Some(Type::Array(c)) if expanded => Some((**c).clone()),
         _ => None,
@@ -2613,7 +2678,12 @@ fn argument_target_uncached(
     // Arguments that are pertinent to applicability first, then the target type,
     // then the remaining (functional) arguments.
     for (k, later) in args.iter().enumerate().skip(1) {
-        if !poly(later) {
+        let pertinent = if branch_lambda {
+            !ctx.deferred_result(later)
+        } else {
+            !poly(later)
+        };
+        if pertinent {
             let mut attempt = solver.clone();
             if attempt
                 .argument(ctx, later, &param_for(index + k)?)
@@ -2629,11 +2699,11 @@ fn argument_target_uncached(
     let f = param_for(index)?;
     let own = solver.vars.len();
     let mut lifted = None;
-    if !poly(arg) {
+    if !poly(arg) && !branch_lambda {
         // When the nested call's own type does not fit, its inference depends on
         // the target in ways the placeholders do not capture: leave it alone.
         if ctx.pertinent_reference_branch(arg) {
-            solver.reference_operand(ctx, arg, &f)?;
+            solver.branch_operands(ctx, arg, &f)?;
         } else {
             lifted = solver.lifted_argument(ctx, arg, &f)?;
         }
@@ -2651,6 +2721,15 @@ fn argument_target_uncached(
         }
     }
     solver.reduce_deferred(ctx);
+    if branch_lambda {
+        let formal = solver.resolve_function_inputs(ctx, &f)?;
+        let mut attempt = solver.clone();
+        if attempt.branch_operands(ctx, arg, &formal).is_some() {
+            solver = attempt;
+        } else {
+            return Some(Solver::apply(&formal, &solver.solve()?));
+        }
+    }
     if poly(arg) {
         solver.functional(ctx, arg, &f)?;
     }
