@@ -467,6 +467,7 @@ impl Context<'_, '_> {
                 self,
                 method,
                 receiver,
+                method.flags & VARARGS != 0,
                 args.iter().map(|a| (a.expr, a.ty.as_ref())),
             )
         {
