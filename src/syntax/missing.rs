@@ -326,6 +326,17 @@ impl EnterIssue {
         matches!(self.problem, Problem::Ambiguous(..))
     }
 
+    pub(super) fn recover_restricted_local(&mut self, end: usize) -> bool {
+        if self.phase == Phase::Body
+            && self.offset < end
+            && matches!(self.problem, Problem::RestrictedReference { .. })
+        {
+            self.recoverable = true;
+            return true;
+        }
+        false
+    }
+
     /// En type i deklarasjonen mangler, ikke bare en annotasjon på den.
     pub(super) fn erroneous_type(&self) -> bool {
         self.unresolved() && !self.annotation

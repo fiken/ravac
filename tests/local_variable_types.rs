@@ -70,6 +70,61 @@ fn var_type_before_java_10_warns_at_local_names() {
 }
 
 #[test]
+fn restricted_class_qualifiers_from_older_releases() {
+    let binaries = Workspace::new("restricted-qualifier-binaries");
+    std::fs::write(
+        binaries.0.join("var.java"),
+        "package p; public class var { public static int v; public static class yield { public static int v; } }",
+    ).unwrap();
+    std::fs::write(
+        binaries.0.join("Ok.java"),
+        "package other.var; public class Ok { public static int v; }",
+    )
+    .unwrap();
+    let classes = binaries.0.join("classes");
+    std::fs::create_dir(&classes).unwrap();
+    success(jdk("javac").current_dir(&binaries.0).args([
+        "--release",
+        "8",
+        "-d",
+        "classes",
+        "var.java",
+        "Ok.java",
+    ]));
+    let source = r#"import p.*;
+        class Main {
+            int m() {
+                int a = var.v;
+                int b = p.var.yield.v;
+                int c = other.var.Ok.v;
+                Object var = "";
+                return var.hashCode() + a + b + c;
+            }
+        }"#;
+    for release in ["8", "10", "21"] {
+        compare_diagnostics(
+            "restricted-qualifiers",
+            &[("Main.java", source)],
+            &[
+                "--release",
+                release,
+                "-Xlint:-options",
+                "-cp",
+                classes.to_str().unwrap(),
+            ],
+        );
+    }
+    compare_diagnostics(
+        "restricted-local-recovery",
+        &[(
+            "Local.java",
+            "import p.*; class Local { void m() { var<String> s = \"\"; s.missing(); int x = p.var.v; } }",
+        )],
+        &["-cp", classes.to_str().unwrap()],
+    );
+}
+
+#[test]
 fn mixed_lambda_parameters_match_javac() {
     let src = r#"import java.util.function.*;
         class Main {

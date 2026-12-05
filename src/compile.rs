@@ -2102,6 +2102,28 @@ impl<'a, 'p> Context<'a, 'p> {
         self.record_unchecked(&actual, ty, value.offset, None, true)?;
         self.convert_assignment(&actual, ty, &value.expr)
     }
+    fn check_erroneous_initializer(&mut self, expr: &Expr) -> Result<()> {
+        match expr {
+            Expr::Lambda(_) | Expr::MethodReference(..) | Expr::ArrayConstructor(..) => (),
+            Expr::Conditional(test, yes, no, _) => {
+                self.checked_expr(test, &Type::Boolean)?;
+                self.discard(&Type::Boolean);
+                self.check_erroneous_initializer(yes)?;
+                self.check_erroneous_initializer(no)?;
+            }
+            Expr::ArrayInit(_, items, _, _, false) => {
+                for item in items {
+                    self.check_erroneous_initializer(item)?;
+                }
+            }
+            _ => {
+                let ty = self.expr(expr)?;
+                self.discard(&ty);
+            }
+        }
+        Ok(())
+    }
+
     fn located_assignment(&mut self, value: &LocatedExpr, ty: &Type) -> Result<()> {
         self.field_assignment_value(value, ty, ty)
     }
@@ -2561,7 +2583,9 @@ impl<'a, 'p> Context<'a, 'p> {
     fn qualifier(&self, base: &Expr, mode: QualifierMode) -> Result<Qualifier<'a>> {
         let mut components = vec![];
         let mut root = base;
+        let mut restricted = false;
         while let Expr::Field(parent, name, _) = root {
+            restricted |= matches!(name.as_str(), "var" | "yield");
             components.push(name.as_str());
             root = parent;
         }
@@ -2637,26 +2661,42 @@ impl<'a, 'p> Context<'a, 'p> {
                     BodyError::BadClass(class.name.clone()),
                 ));
             }
-            if mode == QualifierMode::Diagnose
-                && matches!(base, Expr::Name(name, _) | Expr::ScopedName(name, ..) | Expr::Field(_, name, _) if name == "yield")
-                && let Some(offset) = base.member_offset()
+            if mode != QualifierMode::Probe
+                && (restricted || matches!(first.as_str(), "var" | "yield"))
             {
-                if self.classes.source_level >= 14 {
-                    return Ok(Qualifier::Missing(
-                        offset,
-                        BodyError::Invocation(
-                            "compiler.err.illegal.ref.to.restricted.type: yield".into(),
-                        ),
-                    ));
-                }
-                if self.pool.emitting && !self.probing_types {
-                    self.classes
-                        .warnings
-                        .borrow_mut()
-                        .push(crate::lint::Warning {
+                let mut end = 0;
+                for (index, name) in path.split('/').enumerate() {
+                    end += name.len();
+                    let prefix = &path[..end];
+                    end += 1;
+                    if !matches!(name, "yield" | "var")
+                        || prefix != path && resolve(prefix)?.is_none()
+                    {
+                        continue;
+                    }
+                    let mut node = base;
+                    for _ in index + 1..components.len() {
+                        let Expr::Field(parent, ..) = node else { break };
+                        node = parent;
+                    }
+                    let Some(offset) = node.member_offset() else {
+                        continue;
+                    };
+                    if crate::syntax::restricted_reference(name, self.classes.source_level) {
+                        return Ok(Qualifier::Missing(
                             offset,
-                            kind: crate::lint::WarningKind::YieldReference,
-                        });
+                            BodyError::RestrictedTypeReference(name.into()),
+                        ));
+                    }
+                    if name == "yield" && self.pool.emitting && !self.probing_types {
+                        self.classes
+                            .warnings
+                            .borrow_mut()
+                            .push(crate::lint::Warning {
+                                offset,
+                                kind: crate::lint::WarningKind::YieldReference,
+                            });
+                    }
                 }
             }
             if self.pool.emitting && !self.probing_types {
@@ -7371,13 +7411,18 @@ impl<'a, 'p> Context<'a, 'p> {
             }
             Stmt::Local(local, init) => {
                 let mut reserved = None;
-                let mut erroneous = false;
+                let mut erroneous = local.erroneous_type;
                 let declaring = self.declaring.replace(local.name.clone());
                 if let Some(ty) = &local.ty {
                     self.check_declared_type(ty, Some(TypeUseSite::At(local.name_offset)))?;
                 }
                 self.check_unique_local(&local.name, Some(local.name_offset), false)?;
                 let ty = match (&local.ty, init) {
+                    (Some(ty), Some(expr)) if erroneous => {
+                        self.check_erroneous_initializer(&expr.expr)?;
+                        self.code.default_value(ty);
+                        ty.clone()
+                    }
                     (Some(ty), Some(expr)) => {
                         if local.name_in_initializer {
                             let slot = self.push_declared_local(local, ty, true);
