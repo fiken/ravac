@@ -28,6 +28,32 @@ class Test {
 }
 
 #[test]
+fn raw_target_subclasses_keep_the_inferred_result_of_unchecked_calls() {
+    let source = r#"package demo;
+public class Main {
+    static class Base<T> {}
+    static class Child<T> extends Base<T> {}
+    static class Raw extends Child {}
+    @SuppressWarnings("unchecked")
+    static <T extends Base<String>> T get() { return (T) new Raw(); }
+    static <T extends Base<?>> T any() { return null; }
+    public static void main(String[] args) {
+        Child first = get();
+        Raw second = get();
+        Child silent = any();
+        System.out.print(first.getClass() == second.getClass());
+    }
+}"#;
+    let warnings = compare_diagnostics(
+        "raw-target-upper-bound-warnings",
+        &[("Main.java", source)],
+        &["-Xlint:unchecked"],
+    );
+    assert!(warnings.contains("2 warnings"));
+    assert_eq!(compare_program("raw-target-upper-bound", source), b"true");
+}
+
+#[test]
 fn raw_type_arguments_can_satisfy_dependent_method_bounds() {
     let source = r#"import java.util.*;
 class Capture<T> {
