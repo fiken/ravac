@@ -4076,16 +4076,18 @@ impl<'a> Parser<'a> {
             let compact = class.components.is_some()
                 && self.peek() == simple
                 && self.words[self.pos + 1].1 == "{";
-            let constructor =
-                compact || (self.peek() == simple && self.words[self.pos + 1].1 == "(");
+            let constructor = compact
+                || !is_interface && identifier(self.peek()) && self.words[self.pos + 1].1 == "(";
             let mut return_offset = self.words[self.pos].0;
             let return_annotations_start = annotations.len();
             let return_missing_start = self.checks.enter_issues.len();
             let (ty, name) = if constructor {
-                self.pos += 1;
-                if is_interface || flags & (STATIC | FINAL | ABSTRACT | 0x20) != 0 {
+                if self.peek() != simple {
+                    self.report_syntax_error(return_offset, DeclarationError::MissingReturnType);
+                } else if flags & (STATIC | FINAL | ABSTRACT | 0x20) != 0 {
                     return Err("invalid constructor declaration".into());
                 }
+                self.pos += 1;
                 (Type::Void, "<init>".into())
             } else {
                 let ty = if self.take("void") {
@@ -4309,10 +4311,11 @@ impl<'a> Parser<'a> {
                     });
                     if !self.take(",") {
                         if !self.take(";") {
-                            self.expected_after_token(DeclarationError::MissingSemicolon);
-                            while numbers::is_literal(self.peek()) {
-                                self.pos += 1;
-                            }
+                            self.report_syntax_error(
+                                self.previous_end(),
+                                DeclarationError::MissingSemicolon,
+                            );
+                            self.skip_to_member_or_statement(false);
                         }
                         break;
                     }
@@ -6216,7 +6219,7 @@ impl<'a> Parser<'a> {
     }
 
     fn require_variable(&mut self, expr: &Expr, offset: usize) {
-        if !expr.variable() {
+        if !expr.variable() && !matches!(expr, Expr::Erroneous(_)) {
             self.declaration_errors
                 .push((offset, DeclarationError::ExpectedVariable));
         }
@@ -6265,8 +6268,7 @@ impl<'a> Parser<'a> {
         let start = self.words[first].0;
         *offset = start;
         if self.peek() == ";" {
-            self.declaration_errors
-                .push((start, DeclarationError::MissingExpression));
+            self.report_syntax_error(start, DeclarationError::MissingExpression);
             return Ok(Expr::Int(0));
         }
         // Like javac, a lambda is a primary that operators may follow; only a
@@ -6535,24 +6537,32 @@ impl<'a> Parser<'a> {
             // Ellers kan bare en metodereferanse starte med en typeannotasjon.
             let target = TypeTarget::Reference { constructor: false };
             let mut leading = self.type_annotations(target)?;
-            if !identifier(self.peek()) && !primitive_keyword(self.peek()) {
-                return Err(self.syntax_failure(start, DeclarationError::MissingExpression));
+            if self
+                .skip_type(self.pos)
+                .is_some_and(|end| self.words[end].1 == "::")
+            {
+                let ty = self.positioned_type(&mut reference_annotations, target, false)?;
+                if matches!(ty, Type::Array(_)) {
+                    return Err("annotated array constructor references are not supported".into());
+                }
+                // javac annoterer hele det kvalifiserte navnet, altså den innerste klassen.
+                let depth = match ty.class_name() {
+                    Some(binary) => self.inner_type_depth(&binary)?,
+                    None => 0,
+                };
+                prepend(&mut leading, [1, 0], depth);
+                reference_annotations.splice(0..0, leading);
+                Expr::TypeQualifier(ty, start)
+            } else {
+                let expr = self.expression(11, offset, mode)?;
+                let site = if matches!(expr, Expr::Field(..)) {
+                    self.words[self.pos].0
+                } else {
+                    start
+                };
+                self.report_syntax_error(site, DeclarationError::MissingExpression);
+                Expr::Erroneous(site)
             }
-            let ty = self.positioned_type(&mut reference_annotations, target, false)?;
-            if self.peek() != "::" {
-                return Err(self.syntax_failure(start, DeclarationError::MissingExpression));
-            }
-            if matches!(ty, Type::Array(_)) {
-                return Err("annotated array constructor references are not supported".into());
-            }
-            // javac annoterer hele det kvalifiserte navnet, altså den innerste klassen.
-            let depth = match ty.class_name() {
-                Some(binary) => self.inner_type_depth(&binary)?,
-                None => 0,
-            };
-            prepend(&mut leading, [1, 0], depth);
-            reference_annotations.splice(0..0, leading);
-            Expr::TypeQualifier(ty, start)
         } else if self.take("super") {
             self.variable_use("this");
             Expr::Super(None, self.words[self.pos - 1].0)

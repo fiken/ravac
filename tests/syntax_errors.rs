@@ -228,3 +228,29 @@ fn annotation_arrays_report_missing_values_at_the_delimiter() {
         );
     }
 }
+
+#[test]
+fn array_brackets_recover_before_the_next_member() {
+    compare(
+        "array_bracket_recovery",
+        "C.java",
+        "class C { String [@A @A] f() { return null; } int [@A] value; int after[1]; static missing() {} } @interface A {}",
+        &[],
+    );
+}
+
+#[test]
+fn leading_type_annotations_distinguish_field_access_from_invocation() {
+    compare(
+        "annotated_expression_recovery",
+        "C.java",
+        "class C { int first = @A C.f; int next = @A C.f(); int last() { return @A C.f().x; } int assigned() { return @A C.f = 1; } int empty = @A ; } @interface A {}",
+        &[],
+    );
+    compare(
+        "annotated_type_qualifier",
+        "C.java",
+        "import java.lang.annotation.*; @Target(ElementType.TYPE_USE) @interface A {} class C { String @A [] value() { return null; } java.util.function.Supplier<String> s = @A String::new; }",
+        &[],
+    );
+}

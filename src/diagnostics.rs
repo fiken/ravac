@@ -157,7 +157,6 @@ pub enum DeclarationError {
     Number(NumberError),
     MissingSemicolon,
     MissingImportDot,
-    MissingBracket,
     ParameterDelimiter,
     MissingType,
     VarargsNotLast,
@@ -167,6 +166,7 @@ pub enum DeclarationError {
     ParenthesizedQualifier,
     ExpectedVariable,
     MissingIdentifier,
+    MissingReturnType,
     MissingExpression,
     MissingAnnotationElementValue,
     /// Manglende uttrykk som parseren erstatter med et feiltre, så attribueringen kan fortsette.
@@ -283,8 +283,8 @@ impl DeclarationError {
             Self::MissingSemicolon
                 | Self::InvalidYield
                 | Self::MissingImportDot
-                | Self::MissingBracket
                 | Self::MissingIdentifier
+                | Self::MissingReturnType
                 | Self::MissingAnnotationElementValue
                 | Self::MissingExpression
                 | Self::ErroneousExpression
@@ -392,8 +392,6 @@ impl DeclarationError {
                 "compiler.err.unexpected.type: kindname.variable, kindname.value".into()
             }
             (Self::ExpectedVariable, false) => "expected a variable, found a value".into(),
-            (Self::MissingBracket, true) => "compiler.err.expected: ']'".into(),
-            (Self::MissingBracket, false) => "expected ']'".into(),
             (Self::ParameterDelimiter, true) => "compiler.err.expected3: ',', ')', '['".into(),
             (Self::ParameterDelimiter, false) => "expected ',', ')' or '['".into(),
             (Self::MissingType, true) => "compiler.err.illegal.start.of.type".into(),
@@ -410,6 +408,8 @@ impl DeclarationError {
             (Self::MissingImportDot, false) => "expected '.' in import".into(),
             (Self::MissingSemicolon, true) => "compiler.err.expected: ';'".into(),
             (Self::MissingSemicolon, false) => "expected ';'".into(),
+            (Self::MissingReturnType, true) => "compiler.err.invalid.meth.decl.ret.type.req".into(),
+            (Self::MissingReturnType, false) => "invalid method declaration; return type required".into(),
             (Self::MissingIdentifier, true) => "compiler.err.expected: token.identifier".into(),
             (Self::MissingIdentifier, false) => "expected an identifier".into(),
             (Self::ResourceVariableExpected, true) => {

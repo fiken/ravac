@@ -1227,10 +1227,11 @@ impl Parser<'_> {
                     self.report_syntax_error(start, error);
                     break;
                 }
-                if matches!(self.peek(), ")" | ",") {
-                    self.expected_after_token(DeclarationError::MissingBracket);
-                } else {
-                    self.need("]")?;
+                if !self.take("]") {
+                    let err = self.expected(&["]"]);
+                    if !self.recover_syntax_error() {
+                        return Err(err);
+                    }
                 }
             }
             prepend(&mut level, [0, 0], depth);
