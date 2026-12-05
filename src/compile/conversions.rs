@@ -171,6 +171,13 @@ impl Context<'_, '_> {
         ) && (self.method_variable_result(left) || self.method_variable_result(right));
         let primitive =
             (x.numeric() && y.numeric() || x == Type::Boolean && y == Type::Boolean) && !poly;
+        let nullable_primitive = !poly
+            && match (&x, &y) {
+                (Type::Null, other) | (other, Type::Null) => {
+                    other.numeric() || *other == Type::Boolean
+                }
+                _ => false,
+            };
         if let ConditionalContext::Argument(target) = context
             && a == b
             && a.reference()
@@ -181,6 +188,7 @@ impl Context<'_, '_> {
         if let ConditionalContext::Assignment(target) | ConditionalContext::Argument(target) =
             context
             && !primitive
+            && !nullable_primitive
         {
             return Ok(target.clone());
         }

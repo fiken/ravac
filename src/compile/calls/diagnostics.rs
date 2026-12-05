@@ -497,31 +497,15 @@ impl Context<'_, '_> {
             )
             .ok()?;
         }
-        let mismatch = self
-            .plain_argument_mismatch(
-                &Argument {
-                    expr: Some(expr),
-                    ..Default::default()
-                },
-                target,
-                &mut MismatchSite::Call,
-            )
-            .ok()?;
-        if mismatch.is_some() {
-            return mismatch;
-        }
-        let Expr::Lambda(lambda) = expr else {
-            return None;
-        };
-        let (sam, inputs, result) = self.functional_signature(target).ok()?;
-        if !matches!(lambda.body, LambdaBody::Block(_)) || result == Type::Void {
-            return None;
-        }
-        self.lambda_returns(lambda, &inputs, sam, probes::ReturnMode::All)?
-            .types
-            .iter()
-            .find_map(|from| self.conversion_reason(from, &result).ok()?)
-            .map(|why| format!("(compiler.misc.incompatible.ret.type.in.lambda: {why})"))
+        self.plain_argument_mismatch(
+            &Argument {
+                expr: Some(expr),
+                ..Default::default()
+            },
+            target,
+            &mut MismatchSite::Call,
+        )
+        .ok()?
     }
 
     fn plain_argument_mismatch(
@@ -660,6 +644,37 @@ impl Context<'_, '_> {
                             "(compiler.misc.missing.ret.val: {})",
                             TypePrinter::new(self.classes).print(&result)
                         ))
+                    }
+                    Some(probes::ValueBlock::Compatible) => {
+                        let mut pool = Pool::default();
+                        let mut errors = Vec::new();
+                        let mut probe = self.type_probe(&mut pool);
+                        probe.diagnostics = Some(&mut errors);
+                        let _ = probe.lambda(lambda, to, false);
+                        for error in errors {
+                            let why = match error.kind {
+                                BodyError::LambdaReturn(from, to, Some(pos))
+                                    if pos == lambda.offset =>
+                                {
+                                    self.conversion_reason(&from, &to)?.map(|why| {
+                                        format!(
+                                            "(compiler.misc.incompatible.ret.type.in.lambda: {why})"
+                                        )
+                                    })
+                                }
+                                BodyError::TargetMismatch { site, reason, .. }
+                                    if site == lambda.offset =>
+                                {
+                                    Some(reason)
+                                }
+                                _ => None,
+                            };
+                            if why.is_some() {
+                                *site = MismatchSite::LambdaResult(lambda.offset);
+                                return Ok(why);
+                            }
+                        }
+                        None
                     }
                     _ => None,
                 }
