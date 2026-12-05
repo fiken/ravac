@@ -1851,6 +1851,15 @@ impl Expr {
         }
     }
 
+    pub fn uses_diamond(&self) -> bool {
+        match self {
+            Self::New(_, _, diamond, _) => *diamond,
+            Self::Anonymous(_, args) => args.diamond.is_some(),
+            Self::MemberNew(_, member) => member.args.diamond.is_some(),
+            _ => false,
+        }
+    }
+
     pub fn anonymous_allocation(&self) -> Option<(&str, &InvocationArgs)> {
         match self {
             Self::Anonymous(name, args) => Some((name, args)),

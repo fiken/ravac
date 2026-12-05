@@ -2979,7 +2979,7 @@ fn argument_target_uncached(
     force_expanded: bool,
 ) -> Option<Type> {
     let arg = args.first()?;
-    let diamond = matches!(arg, Expr::New(_, _, true, _));
+    let diamond = arg.uses_diamond();
     let branch_lambda = has_branch_lambda(arg);
     let mut solver = Solver::new(ctx.classes);
     let MethodType {
