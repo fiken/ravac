@@ -1194,6 +1194,7 @@ pub struct MethodSpan {
     pub default_value: bool,
 }
 
+#[derive(Clone)]
 pub struct Method {
     pub deprecated: bool,
     pub binary_metadata: Option<std::num::NonZeroUsize>,

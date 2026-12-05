@@ -160,7 +160,42 @@ impl Printer<'_, '_> {
             members.push((block.offset, self.block(&block.body, "")?));
         }
         members.sort_by_key(|m| m.0);
-        Some(members.into_iter().map(|(_, text)| text).collect())
+        let mut body: String = members.into_iter().map(|(_, text)| text).collect();
+        let owners = self.classes.source_output.as_ref()?.lambdas.borrow();
+        if let Some(lambdas) = owners.get(&c.name) {
+            if !self.classes.debug.lines && !self.classes.debug.vars {
+                let mut signatures = std::collections::HashSet::new();
+                if lambdas
+                    .values()
+                    .any(|l| !signatures.insert((l.method.flags, l.method.descriptor())))
+                {
+                    return None;
+                }
+            }
+            // LambdaToMethod numbers bodies in source postorder; initializer copies can be emitted earlier.
+            let order = |l: &crate::output::source::LoweredLambda| {
+                (
+                    l.expression.body_end,
+                    std::cmp::Reverse(l.expression.offset),
+                )
+            };
+            if !lambdas.values().is_sorted_by_key(order)
+                || lambdas.values().enumerate().any(|(i, l)| {
+                    l.method
+                        .name
+                        .rsplit('$')
+                        .next()
+                        .and_then(|n| n.parse::<usize>().ok())
+                        != Some(i)
+                })
+            {
+                return None;
+            }
+            for lambda in lambdas.values().rev() {
+                body.push_str(&self.lambda_method(lambda)?);
+            }
+        }
+        Some(body)
     }
 
     fn preamble(&self, package: &str) -> Option<String> {

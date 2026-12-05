@@ -1159,8 +1159,29 @@ impl<'a> Context<'a, '_> {
         let serial = functional
             .serializable()
             .then(|| self.serial_lambda_prefix(sam_owner, &method.params[..capture_count]));
+        let source = self.classes.source_output.as_ref().filter(|_| {
+            self.pool.emitting && !self.probing_types && functional.alternate.is_none()
+        });
+        let signature = source.map(|_| method.clone());
         let member =
             self.shared_synthetic(std::ptr::from_ref(lambda) as usize, method, code, serial);
+        if let Some((output, mut method)) = source.zip(signature) {
+            let mut owners = output.lambdas.borrow_mut();
+            owners
+                .entry(self.class.name.clone())
+                .or_default()
+                .entry(lambda.offset)
+                .or_insert_with(|| {
+                    method.name = member.parts().1;
+                    crate::output::source::LoweredLambda {
+                        expression: lambda.clone(),
+                        method,
+                        captures: capture_count,
+                        target: target.clone(),
+                        enclosing_span: self.lexical_method.source_span,
+                    }
+                });
+        }
         let kind = if is_static {
             6
         } else if self.classes.target_level < 11 {

@@ -850,6 +850,7 @@ fn run() -> Result<ExitCode> {
         encoding: encoding_name.to_owned(),
         roots: inputs.len(),
         bridge_owners: Default::default(),
+        lambdas: Default::default(),
     });
     let emit_count = if emit_implicit {
         usize::MAX

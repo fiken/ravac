@@ -1,16 +1,27 @@
 use crate::classpath::Classes;
 use crate::diagnostics::keys::ExpectedKeys;
 use crate::encoding::Encoding;
-use crate::syntax::{Class, Result, Source, unicode::Translated};
-use std::collections::HashSet;
+use crate::syntax::{Class, Lambda, Method, Result, Source, Type, unicode::Translated};
+use indexmap::IndexMap;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 use std::path::PathBuf;
+
+pub(crate) struct LoweredLambda {
+    pub expression: Lambda,
+    pub method: Method,
+    pub captures: usize,
+    pub target: Type,
+    pub enclosing_span: Option<crate::syntax::MethodSpan>,
+}
 
 pub(crate) struct Options {
     pub directory: Option<PathBuf>,
     pub encoding: String,
     pub roots: usize,
-    pub bridge_owners: std::cell::RefCell<HashSet<String>>,
+    pub bridge_owners: RefCell<HashSet<String>>,
+    pub lambdas: RefCell<HashMap<String, IndexMap<usize, LoweredLambda>>>,
 }
 
 pub(crate) struct Output<'a> {
