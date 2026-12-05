@@ -754,6 +754,19 @@ impl Class {
         )
     }
 
+    pub fn declaration_type_in(&self, enclosing: Option<&Type>) -> Type {
+        let declared = self.declaration_type();
+        if let Some(parent @ (Type::Parameterized(..) | Type::Member(..))) = enclosing
+            && self
+                .outer_instance()
+                .is_some_and(|o| parent.class_name().as_deref() == Some(o))
+        {
+            Type::Member(Box::new(parent.clone()), Box::new(declared))
+        } else {
+            declared
+        }
+    }
+
     pub fn field_initializer<'a>(&'a self, field: &'a Field) -> Option<&'a LocatedExpr> {
         if field.flags & STATIC == 0 {
             return field.initializer.as_ref();
@@ -2670,18 +2683,51 @@ impl<'a> Source<'a> {
         if parser.import_declarations().is_err() {
             return;
         }
-        let imports = parser.imports.clone();
-        for decl in decls {
-            let owner = &decl.owner;
+        let mut scopes = Vec::new();
+        let mut decls = decls.iter().peekable();
+        while let Some(decl) = decls.next() {
+            let owner = decl.owner.as_deref();
+            while parser.imports.lexical_owners.last().map(String::as_str) != owner {
+                if scopes.pop().is_none() {
+                    break;
+                }
+                parser.imports.lexical_owners.pop();
+                parser.generic_owners.pop();
+            }
             parser.pos = decl.pos;
             parser.type_variables.clear();
-            parser.imports.clone_from(&imports);
-            if let Some(owner) = owner {
-                parser.imports.lexical_owners.push(owner.clone());
+            parser.static_boundary = 0;
+            if decl.flags & STATIC != 0 {
+                parser.static_boundary = scopes.len();
+            } else if let Some((variables, boundary)) = scopes.last() {
+                parser.type_variables.clone_from(variables);
+                parser.static_boundary = *boundary;
             }
-            if let Ok(header) =
-                parser.type_header(owner.as_deref(), None, decl.flags, Default::default())
+            parser.parameterized_context = decl.flags & STATIC == 0
+                && parser
+                    .generic_owners
+                    .last()
+                    .is_some_and(|t| !matches!(t, Type::Object(_)));
+            let header = parser
+                .type_header(owner, None, decl.flags, Default::default())
+                .ok();
+            parser.imports.lexical_owners.truncate(scopes.len());
+            if decls
+                .peek()
+                .is_some_and(|d| d.owner.as_ref() == Some(&decl.name))
             {
+                let ty = header.as_ref().map_or_else(
+                    || Type::Object(decl.name.clone()),
+                    |c| c.declaration_type_in(parser.generic_owners.last()),
+                );
+                parser.generic_owners.push(ty);
+                parser.imports.lexical_owners.push(decl.name.clone());
+                scopes.push((
+                    std::mem::take(&mut parser.type_variables),
+                    parser.static_boundary,
+                ));
+            }
+            if let Some(header) = header {
                 headers.insert(decl.name.clone(), header);
             }
         }
@@ -4145,14 +4191,7 @@ impl<'a> Parser<'a> {
             );
             (self.index_local)(&class, members)?;
         }
-        let mut declared = class.declaration_type();
-        if let Some(outer) = class.outer_instance()
-            && let Some(parent) = self.generic_owners.last()
-            && parent.class_name().as_deref() == Some(outer)
-            && !matches!(parent, Type::Object(_))
-        {
-            declared = Type::Member(Box::new(parent.clone()), Box::new(declared));
-        }
+        let declared = class.declaration_type_in(self.generic_owners.last());
         let inner = if class.local.is_some() || class.anonymous.is_some() {
             class.flags & (ENUM | INTERFACE) == 0
                 && class.components.is_none()

@@ -1127,7 +1127,7 @@ fn compile_sources(
             has_package: &|p| libraries.has_package(p, true),
             check_package: &|p| libraries.check_package(p),
             package_type: &|n, mode| package_type(&libraries, n, mode),
-            project: &|_, _| Ok(None),
+            project: &|ty, owner| compile::as_super(&libraries, ty, owner),
             flags: &|name| type_flags(&libraries, name),
             member: &|o, n| libraries.member_type(o, n),
             static_import_types: &|o, n, package| libraries.static_import_types(o, n, package),
