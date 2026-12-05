@@ -12663,6 +12663,64 @@ public class Generate extends AbstractProcessor {
 }
 
 #[test]
+fn processors_observe_compiler_source_and_preview_options() {
+    let w = Workspace::new("processor-source-version");
+    fs::write(
+        w.0.join("Levels.java"),
+        r#"import java.util.Set;
+import javax.annotation.processing.*;
+import javax.lang.model.SourceVersion;
+import javax.lang.model.element.TypeElement;
+@SupportedAnnotationTypes("*")
+public class Levels extends AbstractProcessor {
+    public SourceVersion getSupportedSourceVersion() { return SourceVersion.latestSupported(); }
+    public boolean process(Set<? extends TypeElement> annotations, RoundEnvironment round) {
+        if (!round.processingOver())
+            System.out.println(processingEnv.getSourceVersion() + " " + processingEnv.isPreviewEnabled());
+        return true;
+    }
+}"#,
+    )
+    .unwrap();
+    success(
+        jdk("javac")
+            .current_dir(&w.0)
+            .args(["-proc:none", "Levels.java"]),
+    );
+    let compile = |mut compiler: Command, flags: &[&str]| {
+        success(
+            compiler
+                .current_dir(&w.0)
+                .args(["-processor", "Levels", "-proc:only", "-XDrawDiagnostics"])
+                .args(flags)
+                .arg("Levels.java"),
+        )
+    };
+    let default = compile(jdk("javac"), &[]);
+    let latest = std::str::from_utf8(&default.stdout)
+        .unwrap()
+        .trim()
+        .strip_prefix("RELEASE_")
+        .unwrap()
+        .strip_suffix(" false")
+        .unwrap();
+    let mut cases = vec![vec!["--source=17", "--target=21"], vec!["--release", "17"]];
+    if latest.parse::<u8>().unwrap() <= 25 {
+        cases.extend([
+            vec![],
+            vec!["--target", latest],
+            vec!["-source", latest, "--enable-preview"],
+        ]);
+    }
+    for flags in cases {
+        let expected = compile(jdk("javac"), &flags);
+        let actual = compile(Command::new(env!("CARGO_BIN_EXE_ravac")), &flags);
+        assert_eq!(actual.stdout, expected.stdout, "{flags:?}");
+        assert_eq!(actual.stderr, expected.stderr, "{flags:?}");
+    }
+}
+
+#[test]
 fn processor_failures_stop_compilation_and_preserve_exit_codes() {
     let w = Workspace::new("processor-errors");
     fs::write(
@@ -12703,6 +12761,8 @@ public class Check extends AbstractProcessor {
         let result = Command::new(env!("CARGO_BIN_EXE_ravac"))
             .current_dir(&w.0)
             .args([
+                "--release",
+                "21",
                 "-processor",
                 "Check",
                 "--processor-path=processors",
