@@ -830,10 +830,10 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
 
     /// The recorded bound failure as javac reports it (`Infer.reportBoundError`).
     fn failure_message(&self) -> Option<String> {
-        self.format_failure(false)
+        self.format_failure(false, false)
     }
 
-    fn format_failure(&self, declared_first: bool) -> Option<String> {
+    fn format_failure(&self, declared_first: bool, plain: bool) -> Option<String> {
         let (a, first, second) = self.failure?;
         let var = &self.vars[a];
         let list = |kind: Bound| {
@@ -878,6 +878,30 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             Bound::Upper => "upper",
             Bound::Lower => "lower",
         };
+        if plain {
+            let mut printer = printer.plain();
+            let label = |kind| {
+                if kind == Bound::Eq {
+                    "equality"
+                } else {
+                    key(kind)
+                }
+            };
+            let mut text = format!(
+                "inference variable {} has incompatible bounds\n{} bounds: {}",
+                var.name,
+                label(first),
+                printer.print_types(&first_bounds)
+            );
+            if first != second {
+                text.push_str(&format!(
+                    "\n{} bounds: {}",
+                    label(second),
+                    printer.print_types(&second_bounds)
+                ));
+            }
+            return Some(text);
+        }
         Some(if first == second {
             format!(
                 "(compiler.misc.incompatible.{}.bounds: {}, {})",
@@ -967,8 +991,14 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         None
     }
 
-    fn result_mismatch(&self, error: ReturnError, result: &Type, target: &Type) -> String {
-        if let Some(reason) = self.failure_message() {
+    fn result_mismatch(
+        &self,
+        error: ReturnError,
+        result: &Type,
+        target: &Type,
+        plain: bool,
+    ) -> String {
+        if let Some(reason) = self.format_failure(false, plain) {
             return reason;
         }
         if let ReturnError::Instantiated(i, values) = error {
@@ -1000,10 +1030,26 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             }
             let value = &values[i];
             let mut printer = crate::diagnostics::TypePrinter::new(self.classes);
+            if plain {
+                let mut printer = printer.plain();
+                return format!(
+                    "inferred type does not conform to upper bound(s)\ninferred: {}\nupper bound(s): {}",
+                    printer.print(value),
+                    printer.print_types(&upper)
+                );
+            }
             return format!(
                 "(compiler.misc.inferred.do.not.conform.to.upper.bounds: {}, {})",
                 printer.print(value),
                 printer.print_types(&upper)
+            );
+        }
+        if plain {
+            let mut printer = crate::diagnostics::TypePrinter::new(self.classes).plain();
+            return format!(
+                "{} cannot be converted to {}",
+                printer.print(&self.named(result)),
+                printer.print(target)
             );
         }
         let vars = variable_names(&self.vars);
@@ -1620,7 +1666,7 @@ fn invocation(
             }
             target_values = Some(values);
         } else if let Err(error) = attempt.return_compatible(&result_type, target) {
-            target_error = Some(attempt.result_mismatch(error, &result_type, target));
+            target_error = Some(attempt.result_mismatch(error, &result_type, target, false));
         } else if let Some(values) = attempt.solve() {
             unchecked_bounds |= attempt.unchecked_bounds;
             target_values = Some(values);
@@ -1793,7 +1839,7 @@ pub(super) fn nested_applicability_failure(
     if solver.return_compatible(&result, &formal).is_ok() && solver.solve().is_some() {
         return None;
     }
-    solver.format_failure(generic)
+    solver.format_failure(generic, false)
 }
 
 pub(super) fn inferred_argument_error(
@@ -1857,6 +1903,32 @@ pub(super) fn inferred_argument_error(
             deferred,
         })
     })
+}
+
+pub(super) fn callback_result_mismatch(
+    ctx: &Context<'_, '_>,
+    call: &Expr,
+    target: &Type,
+    plain: bool,
+) -> Option<(Type, String)> {
+    let mut solver = Solver::new(ctx.classes);
+    let result = solver.lift_call(ctx, call)?;
+    if proper(&result) || solver.deferred.is_empty() {
+        return None;
+    }
+    for pending in std::mem::take(&mut solver.deferred) {
+        let (_, inputs, _) = ctx.functional_signature(&pending.formal).ok()?;
+        if !inputs.iter().all(|p| proper(&solver.instantiate(p))) {
+            return None;
+        }
+        solver.functional(ctx, pending.expr, &pending.formal)?;
+    }
+    let actual = Solver::apply(&result, &solver.clone().solve()?);
+    let error = solver.return_compatible(&result, target).err()?;
+    Some((
+        actual,
+        solver.result_mismatch(error, &result, target, plain),
+    ))
 }
 
 pub(super) fn nested_callback_error<'a>(
@@ -4360,7 +4432,7 @@ impl Context<'_, '_> {
         let mut solver = Solver::new(self.classes);
         let result = solver.lift_diamond(self, &allocation)?;
         let error = solver.return_compatible(&result, target).err()?;
-        let reason = solver.result_mismatch(error, &result, target);
+        let reason = solver.result_mismatch(error, &result, target, false);
         let name =
             crate::diagnostics::TypePrinter::new(self.classes).class_name(&allocation.owner.name);
         Some((

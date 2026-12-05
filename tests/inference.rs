@@ -1618,3 +1618,50 @@ class Main {
     );
     assert_eq!(output, b"abfd/ffff\n");
 }
+
+#[test]
+fn nested_callback_results_are_checked_against_the_selected_overload() {
+    compare_diagnostics(
+        "selected-overload-callback-result",
+        &[(
+            "Test.java",
+            r#"import java.util.function.Function;
+class Test {
+    static <R> R map(Function<String,R> f) { return f.apply("4"); }
+    static void pick(int arg) {}
+    static void pick(double arg) {}
+    static void text(String arg) {}
+    static void text(Object arg) {}
+    static void rest(String x, int... xs) {}
+    static void rest(String x, double... xs) {}
+    static void test() {
+        pick(map(s -> Double.valueOf(s)));
+        text(map(s -> new StringBuilder(s)));
+        rest("", map(s -> Double.valueOf(s)), map(s -> Double.valueOf(s)));
+    }
+}"#,
+        )],
+        &[],
+    );
+    let output = compare_program(
+        "selected-overload-callback-evidence",
+        r#"package demo;
+import java.util.*;
+import java.util.function.*;
+class Main {
+    static <R> R map(Function<String,R> f) { return f.apply("4"); }
+    static <T,R> R merge(Function<T,R> a, Function<T,R> b) { return a.apply(null); }
+    static String pick(int x) { return "int"; }
+    static String pick(double x) { return "double"; }
+    static <A> String pick(List<A> xs, A value) { return "list"; }
+    static String pick(Object xs, Object value) { return "object"; }
+    public static void main(String[] args) {
+        System.out.println(pick(map((String s) -> Double.valueOf(s))));
+        System.out.println(pick(map(s -> Integer.valueOf(s))));
+        System.out.println(pick(map(Double::parseDouble)));
+        pick(merge(x -> List.of(1), y -> List.of("s")), "s");
+    }
+}"#,
+    );
+    assert_eq!(output, b"double\nint\ndouble\n");
+}
