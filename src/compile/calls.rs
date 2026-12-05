@@ -2419,6 +2419,9 @@ impl<'a> Context<'a, '_> {
                                         || !lambda.explicit_types.is_empty())
                             }
                             BodyError::MissingLambdaReturn(_, site) => *site == Some(lambda.offset),
+                            BodyError::TargetMismatch { site, .. } if *site == lambda.offset => {
+                                *lambda_bounds.get_or_insert_with(has_bound_error)
+                            }
                             BodyError::Inference(..) | BodyError::FunctionalTarget(_)
                                 if (lambda.offset..=lambda.body_end).contains(&error.offset) =>
                             {
