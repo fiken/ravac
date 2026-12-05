@@ -496,3 +496,65 @@ record R(@U Q.Node<String> component) {}
         &[],
     );
 }
+
+#[test]
+fn repeated_array_annotations_follow_the_array_type_tree() {
+    compare_diagnostics(
+        "repeated-array-type-order",
+        &[(
+            "Arrays.java",
+            r#"import java.lang.annotation.*;
+import java.util.List;
+@Target(ElementType.TYPE_USE) @interface A {}
+class Arrays {
+    List<@A @A String> field @A @A [], sibling @A @A [];
+    List<@A String> method(String @A @A [] p) @A @A [] { return null; }
+}"#,
+        )],
+        &[],
+    );
+}
+
+#[test]
+fn repeated_annotations_in_bodies_preserve_attribution_and_unchecked_warnings() {
+    let sources = [(
+        "Uses.java",
+        r#"import java.lang.annotation.*;
+import java.util.List;
+@Target(ElementType.TYPE_USE) @interface A {}
+class Uses {
+    Object field = new @A @A String();
+    void f(Object o) {
+        @A @A String local;
+        Object array = (List<@A @A String> @A @A []) o;
+        String bad = 1;
+    }
+}"#,
+    )];
+    for options in [&[][..], &["-Xlint:unchecked"], &["-Xmaxerrs", "3"]] {
+        compare_diagnostics("repeated-body-annotations", &sources, options);
+    }
+}
+
+#[test]
+fn invalid_container_targets_do_not_stop_method_attribution() {
+    compare_diagnostics(
+        "invalid-container-target",
+        &[(
+            "Test.java",
+            r#"import java.lang.annotation.*;
+@Target({ElementType.TYPE_USE, ElementType.TYPE_PARAMETER}) @Repeatable(As.class) @interface A {}
+@Target(ElementType.TYPE_PARAMETER) @interface As { A[] value(); }
+@Target(ElementType.TYPE_USE) @Repeatable(Bs.class) @interface B {}
+@Target(ElementType.TYPE_USE) @interface Bs { B[] value(); }
+class Test<@A @A T> {
+    void f(Object o) {
+        Object s = (@A @A String) o;
+        s = new @B @B @Bs Object();
+        String bad = 1;
+    }
+}"#,
+        )],
+        &[],
+    );
+}

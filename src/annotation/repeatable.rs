@@ -151,15 +151,15 @@ pub fn check_containers(
 
 pub(super) fn check_groups(
     uses: &[UseSite],
+    order: &[super::RepeatedGroup],
     sites: &HashMap<usize, super::targets::Site<'_>>,
     classes: &Classes<'_>,
     raw: bool,
-    mut report: impl FnMut(usize, String),
+    mut report: impl FnMut(&UseSite, Option<usize>, usize, String),
 ) -> Result<()> {
-    let mut groups: HashMap<_, Vec<&UseSite>> = uses
+    let mut groups: HashMap<_, Vec<&UseSite>> = order
         .iter()
-        .filter(|s| s.repeated)
-        .map(|s| (s.group, Vec::new()))
+        .map(|group| (group.offset, Vec::new()))
         .collect();
     if groups.is_empty() {
         return Ok(());
@@ -169,8 +169,8 @@ pub(super) fn check_groups(
             group.push(site)
         }
     }
-    for site in uses {
-        let Some(group) = groups.remove(&site.group) else {
+    for key in order {
+        let Some(group) = groups.remove(&key.offset) else {
             continue;
         };
         for first in group.iter().filter(|s| !s.repeated) {
@@ -183,6 +183,7 @@ pub(super) fn check_groups(
             let Some(def) = &repeated.definition else {
                 continue;
             };
+            let mut report = |offset, message| report(first, key.body_anchor, offset, message);
             let occurrences = || group.iter().filter(|s| s.name == first.name);
             let rn = || classes.qualified_name(&first.name);
             let Some(container_name) = &def.container else {

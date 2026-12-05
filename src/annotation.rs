@@ -29,6 +29,12 @@ pub struct ScopingAnnotations {
     pub modifiers: bool,
 }
 
+/// En gruppe i attribueringsrekkefølge, med køpunktet i kroppen når gruppen tilhører en kropp.
+pub struct RepeatedGroup {
+    pub offset: usize,
+    pub body_anchor: Option<usize>,
+}
+
 pub struct UseSite {
     pub offset: usize,
     pub name_offset: usize,
@@ -346,9 +352,28 @@ fn check_uses(
         }
     }
     let mut stops = false;
-    repeatable::check_groups(uses, sites, classes, raw, &mut |offset, message| {
-        stops |= emit(offset, message);
-    })?;
+    repeatable::check_groups(
+        uses,
+        &checks.repeated_groups,
+        sites,
+        classes,
+        raw,
+        |first, body_anchor, offset, message| {
+            if let Some(source) = host.and_then(|c| c.source.as_ref()) {
+                source
+                    .invalid_repeated_annotations
+                    .borrow_mut()
+                    .extend([first.offset, offset]);
+            }
+            if emit(offset, message) {
+                if let Some(at) = body_anchor {
+                    anchor(offset, at);
+                } else {
+                    stops = true;
+                }
+            }
+        },
+    )?;
     validation.sort_by_key(|(validated, ..)| *validated);
     for (_, stop, offset, message) in validation {
         stops |= emit(offset, message) && stop;

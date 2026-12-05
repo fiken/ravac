@@ -2550,6 +2550,7 @@ pub struct SourceChecks {
     pub grouped_arguments: std::collections::BTreeMap<usize, usize>,
     pub intersections: Vec<(std::ops::Range<usize>, Vec<Type>, String)>,
     pub annotations: Vec<crate::annotation::UseSite>,
+    pub repeated_groups: Vec<crate::annotation::RepeatedGroup>,
     pub scoping_annotations: Vec<crate::annotation::ScopingAnnotations>,
     pub annotation_defaults: Vec<crate::annotation::DefaultSite>,
     pub variables: Vec<AnnotatedVariable>,
@@ -4876,8 +4877,14 @@ impl<'a> Parser<'a> {
                 let mut name_offset = name_offset;
                 loop {
                     let mut field_annotations = annotations.clone();
-                    let (dims, _) =
-                        self.declared_dimensions(&mut field_annotations, DimensionMode::Type)?;
+                    let (dims, _) = self.declared_dimensions(
+                        &mut field_annotations,
+                        if name_offset == first_name {
+                            DimensionMode::Type
+                        } else {
+                            DimensionMode::LaterDeclarator
+                        },
+                    )?;
                     let field_type = self.array_type(ty.clone(), dims, name_offset);
                     if is_interface && self.peek() != "=" {
                         return Err("interface fields must be initialized".into());
@@ -4892,9 +4899,11 @@ impl<'a> Parser<'a> {
                             outer_lambdas: self.lambda_names.len(),
                             field: Some(name_offset),
                         });
+                        let first_group = self.checks.repeated_groups.len();
                         let expr = self.with_annotation_scan(Some(name_offset), |p| {
                             p.located_initializer(&field_type)
                         });
+                        self.anchor_repeated_groups(first_group, name_offset);
                         self.initializer_lambda = outer;
                         self.initializer_depth -= 1;
                         let mut expr = expr?;
@@ -5415,7 +5424,7 @@ impl<'a> Parser<'a> {
                 let previous = self.enclosing_method.replace((name.clone(), descriptor));
                 let initializer = self.initializer_lambda.take();
                 self.strict_context = class_strict || explicit_strict;
-                let body = self.annotated_body()?;
+                let body = self.member_block()?;
                 self.strict_context = class_strict;
                 self.enclosing_method = previous;
                 self.initializer_lambda = initializer;
@@ -5613,13 +5622,27 @@ impl<'a> Parser<'a> {
         self.static_boundary = enclosing_boundary;
         Ok(class)
     }
+    fn anchor_repeated_groups(&mut self, first: usize, pos: usize) {
+        for group in &mut self.checks.repeated_groups[first..] {
+            group.body_anchor.get_or_insert(pos);
+        }
+    }
+
+    fn member_block(&mut self) -> Result<Vec<Statement>> {
+        let start = self.words[self.pos].0;
+        let first = self.checks.repeated_groups.len();
+        let body = self.with_annotation_scan(Some(start + 1), Self::block)?;
+        self.anchor_repeated_groups(first, start);
+        Ok(body)
+    }
+
     fn initializer_block(&mut self, is_static: bool) -> Result<Vec<Statement>> {
         let outer = self.initializer_lambda.replace(InitializerContext {
             is_static,
             outer_lambdas: self.lambda_names.len(),
             field: None,
         });
-        let body = self.annotated_body()?;
+        let body = self.member_block()?;
         self.initializer_lambda = outer;
         Ok(body)
     }
@@ -5651,10 +5674,6 @@ impl<'a> Parser<'a> {
         let result = parse(self);
         self.annotation_scan = previous;
         result
-    }
-
-    fn annotated_body(&mut self) -> Result<Vec<Statement>> {
-        self.with_annotation_scan(Some(self.words[self.pos].0 + 1), Self::block)
     }
 
     fn expression_annotations(
@@ -6707,13 +6726,20 @@ impl<'a> Parser<'a> {
             if matches!(self.peek(), "[" | "@") {
                 if let Some(ty) = local.ty.take() {
                     let site = self.words[self.pos - 1].0;
-                    let (dims, _) =
-                        self.declared_dimensions(&mut local.annotations, DimensionMode::Type)?;
+                    let (dims, _) = self.declared_dimensions(
+                        &mut local.annotations,
+                        if locals.is_empty() {
+                            DimensionMode::Type
+                        } else {
+                            DimensionMode::LaterDeclarator
+                        },
+                    )?;
                     local.ty = Some(self.array_type(ty, dims, site));
                 } else {
                     self.var_dimensions(var.unwrap(), &mut local.annotations)?;
                 }
             }
+            self.anchor_variable_groups(&local.annotations, local.name_offset);
             if for_loop && locals.is_empty() && self.take(":") {
                 let iterable = self.expr(0)?;
                 self.need(")")?;
