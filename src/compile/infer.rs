@@ -5,6 +5,7 @@
 //! result is substituted with the resolved instantiation before it is returned.
 
 use super::*;
+use crate::diagnostics::where_clauses::{Declaration, WhereClauses};
 use crate::signature::{Bindings, formals, ty};
 
 const INFERENCE: char = '\u{1}';
@@ -92,11 +93,33 @@ struct Var {
     capture: Option<Box<CapturedType>>,
 }
 
+impl Var {
+    fn bounds(&self, kind: Bound) -> &[Type] {
+        match kind {
+            Bound::Eq => &self.eq,
+            Bound::Upper => &self.upper,
+            Bound::Lower => &self.lower,
+        }
+    }
+
+    fn diagnostic_bounds(&self, kind: Bound) -> impl Iterator<Item = &Type> {
+        let initial = if kind == Bound::Upper {
+            self.declared_upper_count
+        } else {
+            0
+        };
+        let (declared, inferred) = self.bounds(kind).split_at(initial);
+        inferred.iter().rev().chain(declared)
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct Solver<'c, 'l, 'e> {
     classes: &'c Classes<'l>,
     vars: Vec<Var>,
     steps: usize,
+    // On a failed nested invocation, retain the full bounds in incorporation order.
+    trace: Option<Box<BoundTrace<'c>>>,
     /// Set when applicability needed an unchecked conversion (JLS 18.5.2.1).
     unchecked: bool,
     /// Functional arguments of lifted invocations, reduced only once the enclosing
@@ -104,6 +127,20 @@ pub(super) struct Solver<'c, 'l, 'e> {
     deferred: Vec<(&'e Expr, Type)>,
     /// The variable and bound kinds of the first bound check that failed.
     failure: Option<(usize, Bound, Bound)>,
+}
+
+#[derive(Clone, Default)]
+struct BoundTrace<'a> {
+    methods: Vec<(std::ops::Range<usize>, Declaration<'a>)>,
+}
+
+impl<'a> BoundTrace<'a> {
+    fn declaration(&self, variable: usize) -> Option<Declaration<'a>> {
+        self.methods
+            .iter()
+            .find(|(vars, _)| vars.contains(&variable))
+            .map(|(_, scope)| *scope)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -121,6 +158,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             classes,
             vars: vec![],
             steps: 0,
+            trace: None,
             unchecked: false,
             deferred: vec![],
             failure: None,
@@ -155,7 +193,12 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                     continue;
                 }
                 any = true;
-                self.subtype(&var, &bound).ok()?;
+                // Incorporate declared dependencies after the invocation's own argument bounds.
+                if self.trace.is_some() && ivar(&bound).is_some() {
+                    self.vars[first + i].upper.push(bound);
+                } else {
+                    self.subtype(&var, &bound).ok()?;
+                }
             }
             if !any {
                 self.subtype(&var, &object()).ok()?;
@@ -164,6 +207,18 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             var.declared_upper_count = bounds.len().min(var.upper.len());
         }
         Some(vars)
+    }
+
+    fn incorporate_declared(&mut self, vars: std::ops::Range<usize>) -> Option<()> {
+        for i in vars {
+            for j in 0..self.vars[i].declared_upper_count {
+                if let Some(upper) = ivar(&self.vars[i].upper[j]) {
+                    let variable = Type::Variable(format!("{INFERENCE}{i}"), object().into());
+                    self.add_lower(upper, variable).ok()?;
+                }
+            }
+        }
+        Some(())
     }
 
     fn mark_throws(&mut self, t: &Type) {
@@ -255,6 +310,12 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         }
         if *t == Type::Null {
             return Err(());
+        }
+        if self.trace.is_some()
+            && ivar(s).is_some()
+            && let Some(b) = ivar(t)
+        {
+            return self.add_lower(b, s.clone());
         }
         if let Some(a) = ivar(s) {
             return self.add_upper(a, t.clone());
@@ -554,11 +615,14 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         if ivar(&t) == Some(a) || self.vars[a].upper.contains(&t) {
             return Ok(());
         }
-        if is_object(&t) && !self.vars[a].upper.is_empty() {
+        if self.trace.is_none() && is_object(&t) && !self.vars[a].upper.is_empty() {
             return Ok(());
         }
         self.vars[a].upper.push(t.clone());
-        let var = self.vars[a].clone();
+        let mut var = self.vars[a].clone();
+        if self.trace.is_some() {
+            var.lower.reverse();
+        }
         for e in &var.eq {
             self.subtype(e, &t)
                 .or_else(|()| self.bound_error(a, Bound::Eq, Bound::Upper))?;
@@ -637,28 +701,13 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
     fn failure_message(&self) -> Option<String> {
         let (a, first, second) = self.failure?;
         let var = &self.vars[a];
-        let bounds = |kind: Bound| match kind {
-            Bound::Eq => &var.eq,
-            Bound::Upper => &var.upper,
-            Bound::Lower => &var.lower,
-        };
         let _names = crate::diagnostics::names::NameScope::enter(self.classes, |names| {
-            for ty in bounds(first).iter().chain(bounds(second)) {
+            for ty in var.bounds(first).iter().chain(var.bounds(second)) {
                 names.add(self.classes, ty);
             }
         });
         let list = |kind: Bound| {
-            let bounds = bounds(kind);
-            let initial = if kind == Bound::Upper {
-                var.declared_upper_count
-            } else {
-                0
-            };
-            let (declared, inferred) = bounds.split_at(initial);
-            inferred
-                .iter()
-                .rev()
-                .chain(declared)
+            var.diagnostic_bounds(kind)
                 .map(|b| self.show(b))
                 .collect::<Vec<_>>()
                 .join(",")
@@ -685,6 +734,36 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                 list(second)
             )
         })
+    }
+
+    fn failure_clauses(&mut self) -> Option<WhereClauses<'c>> {
+        let mut clauses = WhereClauses::default();
+        if self.classes.where_clauses || self.classes.disambiguate_tvars {
+            let trace = self.trace.as_ref()?;
+            let (failed, first, second) = self.failure?;
+            let mut collect = |i: usize| {
+                if let Some(scope) = trace.declaration(i) {
+                    clauses.variable(self.classes, &self.vars[i].name, scope);
+                }
+            };
+            collect(failed);
+            let var = &self.vars[failed];
+            for kind in [first, second] {
+                for ty in var.diagnostic_bounds(kind) {
+                    visit(ty, &mut collect);
+                }
+            }
+            if self.classes.disambiguate_tvars {
+                for (i, var) in self.vars.iter_mut().enumerate() {
+                    if let Some(scope) = trace.declaration(i)
+                        && let Some(label) = clauses.variable_label(&var.name, scope)
+                    {
+                        var.name = label;
+                    }
+                }
+            }
+        }
+        Some(clauses)
     }
 
     // Incorporating a wildcarded bound can introduce a fresh capture after instantiation.
@@ -1061,7 +1140,17 @@ impl<'e> Solver<'_, '_, 'e> {
         for (name, _) in &formals {
             outer.remove(name);
         }
+        let first = self.vars.len();
         let vars = self.fresh(&formals, &outer)?;
+        if let Some(trace) = &mut self.trace
+            && (self.classes.where_clauses || self.classes.disambiguate_tvars)
+            && let Some(owner) = self.classes.find(&owner.name).ok().flatten()
+            && let Some(method) = owner.methods.iter().find(|m| std::ptr::eq(*m, method))
+        {
+            trace
+                .methods
+                .push((first..self.vars.len(), Declaration(owner, Some(method))));
+        }
         let (parameters, result) = signature.strip_prefix('(')?.split_once(')')?;
         let mut rest = parameters;
         let mut params = vec![];
@@ -1264,6 +1353,46 @@ fn invocation(
         exceptions: (!thrown.is_empty()).then_some(thrown),
         target_error,
     })
+}
+
+pub(super) fn nested_target_error(
+    ctx: &Context<'_, '_>,
+    method: &calls::Candidate<'_>,
+    receiver: Option<&Type>,
+    args: &[Expr],
+    expanded: bool,
+    target: &Type,
+) -> Option<(String, String)> {
+    if !args
+        .iter()
+        .any(|arg| matches!(arg, Expr::Call(_, _, _, None, _)))
+    {
+        return None;
+    }
+    let mut solver = Solver::new(ctx.classes);
+    solver.trace = Some(Box::default());
+    let MethodType {
+        mut params, result, ..
+    } = solver.method_type(method.owner, receiver, method)?;
+    let own = solver.vars.len();
+    if expanded {
+        calls::expand_varargs(&mut params, args.len())?;
+    }
+    solver.lift_arguments(ctx, args, &params)?;
+    solver.incorporate_declared(0..own)?;
+    if solver.vars.len() == own || solver.unchecked {
+        return None;
+    }
+    if solver.return_compatible(&result, target).is_ok() && solver.solve().is_some() {
+        return None;
+    }
+    let clauses = solver.failure_clauses()?;
+    let suffix = if ctx.classes.where_clauses {
+        clauses.render(ctx.classes)
+    } else {
+        String::new()
+    };
+    Some((solver.failure_message()?, suffix))
 }
 
 pub(super) fn lambda_bound_error<'e>(
@@ -2016,9 +2145,14 @@ impl<'e> Solver<'_, '_, 'e> {
             }
             other => other,
         };
+        let first = self.vars.len();
         let MethodType { params, result, .. } =
             self.method_type(method.owner, receiver_type.as_ref(), method)?;
+        let end = self.vars.len();
         self.lift_arguments(ctx, args, &params)?;
+        if self.trace.is_some() {
+            self.incorporate_declared(first..end)?;
+        }
         if result == Type::Void {
             return None;
         }
