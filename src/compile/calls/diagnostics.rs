@@ -630,23 +630,36 @@ impl Context<'_, '_> {
             };
             return Ok(Some(reason));
         }
-        if result == Type::Void
-            && (lambda.params.len() == params.len()
-                || lambda.params.is_empty()
-                || !lambda.explicit_types.is_empty())
-            && let LambdaBody::Value(value) = &lambda.body
-            && let Some(offset) = lambda.statement_error
-        {
-            *site = MismatchSite::Branch(offset);
-            let mut pool = Pool::default();
-            let mut probe = self.type_probe(&mut pool);
-            for (name, ty) in lambda.params.iter().zip(&params) {
-                probe.push_local(name, ty);
+        let explicit = lambda.params.is_empty() || !lambda.explicit_types.is_empty();
+        if result == Type::Void && (explicit || lambda.params.len() == params.len()) {
+            match &lambda.body {
+                LambdaBody::Value(value) if let Some(offset) = lambda.statement_error => {
+                    *site = MismatchSite::Branch(offset);
+                    let mut pool = Pool::default();
+                    let mut probe = self.type_probe(&mut pool);
+                    for (name, ty) in lambda.params.iter().zip(&params) {
+                        probe.push_local(name, ty);
+                    }
+                    let why = probe
+                        .poly_void_error(&value.expr)
+                        .unwrap_or(VoidTargetError::Statement);
+                    return Ok(Some(why.reason(true)));
+                }
+                LambdaBody::Block(body) => {
+                    let mut returns = Vec::new();
+                    specificity::return_expressions(body, &mut returns);
+                    if let Some(first) = returns.first() {
+                        let pos = if explicit {
+                            first.functional_site()
+                        } else {
+                            None
+                        };
+                        *site = MismatchSite::Branch(pos.unwrap_or(lambda.offset));
+                        return Ok(Some(VoidTargetError::Return.reason(explicit)));
+                    }
+                }
+                _ => {}
             }
-            let why = probe
-                .poly_void_error(&value.expr)
-                .unwrap_or(VoidTargetError::Statement);
-            return Ok(Some(why.reason(true)));
         }
         if lambda.params.len() != params.len()
             || (!lambda.explicit_types.is_empty() && lambda.explicit_types != params)

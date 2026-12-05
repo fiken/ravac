@@ -486,6 +486,11 @@ class C {
         run(() -> (true ? "a" : "b"));
         run(() -> switch (x) { default -> 1; });
         accept((Integer x) -> true ? x : x);
+        accept((String s) -> {});
+        run(ignored -> { return 1; });
+        accept(i -> { return i; });
+        accept((Integer i) -> { return missing; });
+        run(() -> { return (this::lambda); });
     }
     void grouped() { return (42); }
     void unknown() { return missing(); }

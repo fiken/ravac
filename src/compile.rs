@@ -8282,7 +8282,10 @@ impl<'a, 'p> Context<'a, 'p> {
                             offset,
                             BodyError::VoidTarget(VoidTargetError::Return, lambda),
                         )?;
-                        if let Some(why) = self.poly_void_error(&expr.expr) {
+                        if self.lambda_argument {
+                            let actual = self.expr(&expr.expr)?;
+                            self.discard(&actual);
+                        } else if let Some(why) = self.poly_void_error(&expr.expr) {
                             if let Some(inner) = expr.offset.filter(|pos| *pos != offset) {
                                 self.case_error(inner, BodyError::VoidTarget(why, lambda))?;
                             }
