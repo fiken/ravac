@@ -129,6 +129,8 @@ impl Var {
 pub(super) struct Solver<'c, 'l, 'e> {
     classes: &'c Classes<'l>,
     vars: Vec<Var>,
+    /// Kjente deler av en ufullstendig grense brukes når argumentene ikke bestemmer typen.
+    incomplete_bounds: Option<Box<Vec<(usize, Type)>>>,
     steps: usize,
     // On a failed nested invocation, retain the full bounds in incorporation order.
     trace: Option<Box<BoundTrace<'c>>>,
@@ -176,10 +178,19 @@ enum Bound {
 type Outcome = std::result::Result<(), ()>;
 
 impl<'c, 'l> Solver<'c, 'l, '_> {
+    fn incomplete_bound(&self, id: usize) -> Option<&Type> {
+        self.incomplete_bounds
+            .as_ref()?
+            .iter()
+            .find(|(i, _)| *i == id)
+            .map(|(_, ty)| ty)
+    }
+
     fn new(classes: &'c Classes<'l>) -> Self {
         Self {
             classes,
             vars: vec![],
+            incomplete_bounds: None,
             steps: 0,
             trace: None,
             unchecked: false,
@@ -197,6 +208,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         &mut self,
         formals: &[(&'a str, Vec<&'a str>)],
         outer: &Bindings<'a>,
+        erroneous: &[u8],
     ) -> Option<Bindings<'a>> {
         let mut vars = outer.clone();
         let first = self.vars.len();
@@ -212,6 +224,16 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         }
         for (i, (_, bounds)) in formals.iter().enumerate() {
             let var = vars[formals[i].0].clone();
+            if erroneous.contains(&(i as u8)) {
+                let known = bounds
+                    .iter()
+                    .map(|b| ty(&mut &**b, &vars))
+                    .collect::<Option<Vec<_>>>()?;
+                self.incomplete_bounds
+                    .get_or_insert_with(Default::default)
+                    .push((first + i, Type::from_bounds(known)));
+                continue;
+            }
             let mut any = false;
             for bound in bounds {
                 let bound = ty(&mut &**bound, &vars)?;
@@ -1035,6 +1057,15 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         {
             return Some(runtime);
         }
+        if upper.is_empty()
+            && let Some(known) = self.incomplete_bound(a)
+        {
+            let upper = crate::syntax::VariableBound::complete(
+                self.named(&substitute(known, values)),
+                Some(crate::syntax::VariableDeclaration::incomplete(None)),
+            );
+            return Some(Type::Variable(var.name.clone(), upper));
+        }
         generics::glb(self.classes, upper)
     }
 
@@ -1274,7 +1305,7 @@ impl<'e> Solver<'_, '_, 'e> {
             outer.remove(name);
         }
         let first = self.vars.len();
-        let vars = self.fresh(&formals, &outer)?;
+        let vars = self.fresh(&formals, &outer, owner.erroneous_formals(Some(method)))?;
         if let Some(trace) = &mut self.trace
             && (self.classes.where_clauses || self.classes.disambiguate_tvars)
             && let Some(owner) = self.classes.find(&owner.name).ok().flatten()
@@ -1440,7 +1471,25 @@ fn invocation(
     {
         let mut attempt = solver.clone();
         attempt.failure = None;
-        if attempt.return_compatible(&result_type, target).is_err() {
+        if let Some(id) = ivar(&result_type)
+            && solver.incomplete_bound(id).is_some()
+            && solver.vars[id]
+                .eq
+                .iter()
+                .chain(&solver.vars[id].lower)
+                .any(proper)
+            && let Some(values) = attempt.solve()
+        {
+            let result = &values[id];
+            if attempt.compatible(result, target).is_err() {
+                target_error = Some(format!(
+                    "(compiler.misc.inconvertible.types: {}, {})",
+                    attempt.show(result),
+                    attempt.show(target)
+                ));
+            }
+            target_values = Some(values);
+        } else if attempt.return_compatible(&result_type, target).is_err() {
             target_error = Some(attempt.result_mismatch(&result_type, target));
         } else if let Some(values) = attempt.solve() {
             unchecked_bounds |= attempt.unchecked_bounds;
@@ -2361,7 +2410,8 @@ impl<'e> Solver<'_, '_, 'e> {
                     && matches!(owner, Type::Object(_))
                     && let Some((fs, _)) = call.owner.signature.as_deref().and_then(formals)
                 {
-                    let fresh = self.fresh(&fs, &Bindings::new())?;
+                    let fresh =
+                        self.fresh(&fs, &Bindings::new(), call.owner.erroneous_formals(None))?;
                     output = Type::Parameterized(
                         call.owner.name.clone(),
                         fs.iter().map(|(n, _)| fresh[n].clone()).collect(),
@@ -3541,7 +3591,7 @@ impl<'e> Solver<'_, '_, 'e> {
             }
             None => Bindings::new(),
         };
-        let class_vars = self.fresh(&class_formals, &outer_vars)?;
+        let class_vars = self.fresh(&class_formals, &outer_vars, owner.erroneous_formals(None))?;
         // ClassReader marks class parameters thrown by any member. MemberEnter only marks method parameters.
         for name in &owner.binary_throws_parameters {
             if let Some(var) = class_vars.get(name.as_str()) {
@@ -3560,7 +3610,7 @@ impl<'e> Solver<'_, '_, 'e> {
         if let Some(sig) = ctor.and_then(|c| c.binary_signature.as_deref()) {
             let (own, signature) = formals(sig).unwrap_or((vec![], sig));
             let first_ctor_var = self.vars.len();
-            let vars = self.fresh(&own, &class_vars)?;
+            let vars = self.fresh(&own, &class_vars, owner.erroneous_formals(ctor))?;
             let (mut rest, output) = signature.strip_prefix('(')?.split_once(')')?;
             while !rest.is_empty() {
                 params.push(ty(&mut rest, &vars)?);

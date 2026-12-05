@@ -126,6 +126,7 @@ impl Parser<'_> {
         }
         let header_start = self.checks.header_types.len();
         let mut signature = String::from("<");
+        let formals_offset = self.words[self.pos - 1].0;
         let mut names = HashMap::new();
         let mut declarations = Vec::new();
         let mut variable_bounds = Vec::new();
@@ -154,6 +155,7 @@ impl Parser<'_> {
             declarations.push((name.clone(), offset));
             let mut bound_annotations = vec![];
             let mut first_invalid = false;
+            let mut missing_component = false;
             let bound = if self.take("extends") {
                 let (bound, _) = self.type_parameter_bound(
                     TypeTarget::Bound {
@@ -163,6 +165,7 @@ impl Parser<'_> {
                     },
                     &mut bound_annotations,
                     true,
+                    &mut missing_component,
                 )?;
                 first_invalid = bound.is_none();
                 bound.unwrap_or_else(|| Type::Object("java/lang/Object".into()))
@@ -201,6 +204,7 @@ impl Parser<'_> {
                 let first_secondary = position == u8::from(interface);
                 position = position.checked_add(1).ok_or("too many bounds")?;
                 let first_variable = matches!(bounds[0], Type::Variable(..));
+                let mut missing = false;
                 let (next, offset) = self.type_parameter_bound(
                     TypeTarget::Bound {
                         method,
@@ -209,13 +213,15 @@ impl Parser<'_> {
                     },
                     &mut bound_annotations,
                     !first_invalid && !first_variable,
+                    &mut missing,
                 )?;
                 if first_invalid {
                     bound_annotations.clear();
                     continue;
                 }
                 let Some(next) = next else {
-                    if first_variable && first_secondary {
+                    missing_component |= missing && !first_variable;
+                    if first_variable && first_secondary && !missing {
                         problems.push((
                             usize::from(index),
                             offset,
@@ -254,6 +260,13 @@ impl Parser<'_> {
                 signature.push_str(&next.signature());
                 bounds.push(next);
                 annotations.append(&mut bound_annotations);
+            }
+            if missing_component {
+                self.checks
+                    .erroneous_formals
+                    .entry(formals_offset)
+                    .or_default()
+                    .push(index);
             }
             if bounds.len() > 1 && !bounds.iter().any(|b| matches!(b, Type::Variable(..))) {
                 let mut parents = bounds.clone();
@@ -317,7 +330,11 @@ impl Parser<'_> {
             ))
         };
         let owner = (!method).then(|| Rc::<str>::from(owner));
-        let parameters = crate::signature::qualified_parameters(&signature, &enclosing, &|_| {
+        let erroneous = self.checks.erroneous_formals.get(&formals_offset);
+        let parameters = crate::signature::qualified_parameters(&signature, &enclosing, &|name| {
+            if erroneous.is_some_and(|bad| bad.contains(&(names[name] as u8))) {
+                return Some(VariableDeclaration::incomplete(owner.clone()));
+            }
             Some(VariableDeclaration::lexical(owner.as_ref()?.clone(), false))
         })
         .ok_or("invalid or cyclic type variable bound")?;
@@ -586,15 +603,19 @@ impl Parser<'_> {
         target: TypeTarget,
         annotations: &mut Vec<Annotation>,
         report: bool,
+        missing: &mut bool,
     ) -> Result<(Option<Type>, usize)> {
         let issues = self.checks.enter_issues.len();
         let (ty, site) = self.header_type(annotations, target)?;
         let offset = site.application.unwrap_or(site.offset);
-        let mut missing = false;
+        let mut erroneous = false;
         for issue in &mut self.checks.enter_issues[issues..] {
-            missing |= issue.recover_missing_type() || issue.erroneous_type();
+            erroneous |= issue.recover_missing_type() || issue.erroneous_type();
         }
-        if missing {
+        if erroneous {
+            if let Some(name) = ty.declared_name() {
+                *missing = (self.lookup.flags)(name)?.is_none();
+            }
             return Ok((None, offset));
         }
         if ty.declared_name().is_some() || matches!(ty, Type::Variable(..)) {

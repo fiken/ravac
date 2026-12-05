@@ -59,9 +59,18 @@ pub(crate) struct VariableDeclaration {
     resolved: std::cell::OnceCell<std::rc::Weak<Type>>,
     owner: Option<Rc<str>>,
     hidden: bool,
+    incomplete: bool,
 }
 
 impl VariableDeclaration {
+    pub(crate) fn incomplete(owner: Option<Rc<str>>) -> Rc<Self> {
+        Rc::new(Self {
+            owner,
+            incomplete: true,
+            ..Self::default()
+        })
+    }
+
     pub(crate) fn lexical(owner: Rc<str>, hidden: bool) -> Rc<Self> {
         Rc::new(Self {
             owner: Some(owner),
@@ -87,6 +96,10 @@ impl From<Type> for VariableBound {
 }
 
 impl VariableBound {
+    pub(crate) fn incomplete(&self) -> bool {
+        self.declaration.as_ref().is_some_and(|d| d.incomplete)
+    }
+
     pub(crate) fn recursive(upper: Type, link: Rc<VariableDeclaration>) -> Self {
         Self {
             upper: Rc::new(upper),
@@ -714,6 +727,24 @@ pub struct Class {
 }
 
 impl Class {
+    pub(crate) fn erroneous_formals(&self, method: Option<&Method>) -> &[u8] {
+        let Some(source) = self
+            .source
+            .as_ref()
+            .filter(|s| !s.erroneous_formals.is_empty())
+        else {
+            return &[];
+        };
+        let declaration = if let Some(method) = method {
+            method.source_span.map(|s| s.start..s.name)
+        } else {
+            self.hierarchy_sites.as_ref().map(|s| s.formals.clone())
+        };
+        declaration
+            .and_then(|range| source.erroneous_formals.range(range).next())
+            .map_or(&[], |(_, indices)| indices)
+    }
+
     pub fn lexically_within(&self, owner: &Class) -> bool {
         self.imports.lexical_owners.contains(&owner.name)
     }
@@ -2376,6 +2407,7 @@ pub struct HeaderType {
 
 #[derive(Default)]
 pub struct SourceChecks {
+    pub erroneous_formals: std::collections::BTreeMap<usize, Vec<u8>>,
     pub coverage_sites: Option<HashMap<usize, unicode::CoverageSite>>,
     pub header_types: Vec<HeaderType>,
     pub invalid_bounds: Vec<(usize, InvalidTypeBound)>,

@@ -1379,6 +1379,7 @@ fn compile_sources(
                     || binary.debug.coverage
                     || binary.debug.source
                     || binary.debug.lines
+                    || !source_checks[i].erroneous_formals.is_empty()
                     || !source_checks[i].type_applications.is_empty()
                     || !source_checks[i].name_parens.is_empty()
                     || !source_checks[i].call_arguments.is_empty()
@@ -1389,6 +1390,7 @@ fn compile_sources(
                         .any(|a| a.in_body && !a.arguments.is_empty())
                 {
                     let source = std::rc::Rc::new(syntax::unicode::SourceInfo {
+                        erroneous_formals: std::mem::take(&mut source_checks[i].erroneous_formals),
                         local_annotation_values: Default::default(),
                         preview: uses_preview,
                         coverage: source_checks[i]

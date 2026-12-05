@@ -173,8 +173,9 @@ fn invalid_type_bound(
     args: &[Type],
 ) -> Result<Option<(usize, Type)>> {
     let bindings = generics::bindings(classes, class, ty)?;
+    let erroneous = class.erroneous_formals(None);
     for (index, ((_, bounds), arg)) in formals.iter().zip(args).enumerate() {
-        if *arg == Type::Wildcard {
+        if *arg == Type::Wildcard || erroneous.contains(&(index as u8)) {
             continue;
         }
         for sig in bounds {
@@ -242,6 +243,7 @@ fn subtype_check(
         return Ok(true);
     }
     match (actual, wanted) {
+        (Type::Variable(_, bound), _) if bound.incomplete() && wanted.reference() => Ok(true),
         (Type::Null, target) => Ok(target.reference()),
         (Type::Capture(from), Type::Capture(_)) if subtype(&from.upper, wanted)? => Ok(true),
         (_, Type::Capture(c)) => {
