@@ -697,47 +697,6 @@ fn declared_clash(
     None
 }
 
-fn inherited_clash(
-    inheritance: &Inheritance<'_>,
-    group: &[Member<'_>],
-    n: usize,
-) -> Option<String> {
-    let classes = inheritance.classes;
-    let receiver = inheritance.receiver;
-    for (i, b) in group[n..].iter().enumerate() {
-        for a in &group[n..n + i] {
-            if a.owner.name == b.owner.name
-                || (a.method.flags | b.method.flags) & STATIC != 0
-                || a.method.binary_signature.is_none() && b.method.binary_signature.is_none()
-                || !a.erased_matches(b)
-            {
-                continue;
-            }
-            let (Some(left), Some(right)) = (
-                a.signature(classes, receiver),
-                b.signature(classes, receiver),
-            ) else {
-                continue;
-            };
-            if left.subsignature(right) || right.subsignature(left) {
-                continue;
-            }
-            if inheritance.shares_branch(a.owner, b.owner) {
-                continue;
-            }
-            if group
-                .iter()
-                .filter_map(|m| m.signature(classes, receiver))
-                .any(|s| s.subsignature(left) && s.subsignature(right))
-            {
-                continue;
-            }
-            return Some(clash(classes, receiver, b, a, None, inheritance.raw));
-        }
-    }
-    None
-}
-
 #[derive(Default)]
 struct Groups<'a> {
     members: Vec<Vec<Member<'a>>>,
@@ -822,12 +781,19 @@ pub(crate) fn bound_conflict(
         class: None,
         raw,
     };
-    Ok(groups.members.iter().filter(|g| g.len() > 1).find_map(|g| {
-        inheritance
-            .returns(g, 0)
-            .or_else(|| inherited_clash(&inheritance, g, 0))
-            .or_else(|| inheritance.defaults(g))
-    }))
+    let mut best = None;
+    for group in groups.members.iter().filter(|group| group.len() > 1) {
+        if let Some(issue) = inheritance
+            .inherited_problem(group, 0, true)
+            .or_else(|| inheritance.defaults(group).map(Into::into))
+        {
+            issue.retain(&mut best);
+            if best.as_ref().is_some_and(|issue| issue.order.is_none()) {
+                break;
+            }
+        }
+    }
+    Ok(best.map(|issue| issue.message))
 }
 
 /// javac godtar ingen `finalize()` i en enum, heller ikke i kroppen til en konstant.
@@ -933,6 +899,8 @@ pub(super) fn check(
         class: Some(class),
         raw,
     };
+    let mut inherited_problem = None;
+    let mut inherited_position = 0;
     for group in groups.members.iter().filter(|g| g.len() > 1) {
         let mut name_clash = false;
         let n = group
@@ -1004,20 +972,24 @@ pub(super) fn check(
             if let Some(message) = inheritance.concrete_conflict(group, n, generic_supers) {
                 errors.push((sites.declaration, message));
                 recoverable_errors += 1;
-            } else if let Some(message) = inheritance
-                .returns(group, n)
-                .or_else(|| {
-                    let clash = multiple_parents
-                        .then(|| inherited_clash(&inheritance, group, n))
-                        .flatten();
-                    recoverable_errors += usize::from(clash.is_some());
-                    clash
-                })
-                .or_else(|| inheritance.defaults(group))
-            {
+            } else if let Some(issue) = inheritance.inherited_problem(group, n, multiple_parents) {
+                if issue.order.is_some() {
+                    if inherited_problem.is_none() {
+                        inherited_position = errors.len();
+                    }
+                    issue.retain(&mut inherited_problem);
+                } else {
+                    errors.push((sites.declaration, issue.message));
+                }
+            } else if let Some(message) = inheritance.defaults(group) {
                 errors.push((sites.declaration, message));
             }
         }
+    }
+    if let Some(issue) = inherited_problem {
+        let site = class.hierarchy_sites.as_ref().unwrap().declaration;
+        errors.insert(inherited_position, (site, issue.message));
+        recoverable_errors += usize::from(issue.recoverable);
     }
     errors.sort_by_key(|(site, _)| *site);
     let mut ranks = HashMap::new();
