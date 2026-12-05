@@ -2224,7 +2224,7 @@ impl<'a> Context<'a, '_> {
                     })
                     .or_else(|| Some(param.clone()))
                     .filter(|t| {
-                        matches!(t, Type::Parameterized(..))
+                        matches!(t, Type::Parameterized(..) | Type::Intersection(_))
                             || m.fixed_parameters && matches!(t, Type::Variable(..) | Type::Member(..))
                             || matches!(t, Type::Object(name) if name != "java/lang/Object" || (infer::functional_branch(arg) && m.inferred_parameter(index)))
                             || matches!(t, Type::Array(_) if m.flags & VARARGS == 0 || index + 1 < m.params.len())
