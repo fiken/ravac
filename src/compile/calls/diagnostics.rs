@@ -964,15 +964,19 @@ impl Context<'_, '_> {
                         .iter()
                         .map(|a| Some((a.ty.as_ref()?, a.expr)))
                         .collect::<Option<Vec<_>>>()
-                    && let Some(reason) = infer::applicability_error(
-                        self,
-                        method.owner,
-                        receiver,
-                        method,
-                        &types,
-                        &shown_vars,
-                        raw_constructor,
-                    )
+                    && let Some(infer::ApplicabilityError::Reason(reason)) =
+                        infer::applicability_error(
+                            self,
+                            method.owner,
+                            receiver,
+                            method,
+                            &types,
+                            if raw_constructor {
+                                infer::InferenceSite::ConstructorReference(&shown_vars)
+                            } else {
+                                infer::InferenceSite::Method(&shown_vars)
+                            },
+                        )
                 {
                     return Ok(Some(Inapplicable::from(reason)));
                 }
@@ -2185,6 +2189,102 @@ impl<'a> Context<'a, '_> {
         Ok(())
     }
 
+    fn diamond_message(
+        &self,
+        owner: &'a Class,
+        receiver: Option<&Type>,
+        alternatives: &[Candidate<'a>],
+        arguments: &[Argument],
+        compact: bool,
+        with_where: bool,
+    ) -> Result<Option<InapplicableMessage>> {
+        let name = TypePrinter::new(self.classes).class_name(&owner.name);
+        let diamond = format!("(compiler.misc.diamond: {name})");
+        if alternatives.len() > 1 {
+            return Ok(Some(InapplicableMessage::verbose(format!(
+                "cant.apply.diamond: {diamond}, null"
+            ))));
+        }
+        if let [method] = alternatives
+            && let Some(types) = arguments
+                .iter()
+                .map(|a| Some((a.ty.as_ref()?, a.expr)))
+                .collect::<Option<Vec<_>>>()
+            && let Some(error) = infer::applicability_error(
+                self,
+                owner,
+                receiver,
+                method,
+                &types,
+                infer::InferenceSite::Diamond,
+            )
+        {
+            let mut clauses = WhereClauses::default();
+            if with_where {
+                clauses.formals(self.classes, Declaration(owner, None));
+                clauses.formals(self.classes, Declaration(owner, Some(method.method)));
+            }
+            let reason = match error {
+                infer::ApplicabilityError::Reason(reason) => Inapplicable::from(reason),
+                infer::ApplicabilityError::Argument {
+                    index,
+                    formal,
+                    variables,
+                    varargs,
+                    proper,
+                } => {
+                    let arg = &arguments[index];
+                    if with_where {
+                        if let Some(actual) = &arg.ty {
+                            clauses.visit(
+                                self.classes,
+                                &shown_argument(actual),
+                                Declaration(self.class, Some(self.lexical_method)),
+                            );
+                        }
+                        clauses.visit(
+                            self.classes,
+                            &formal,
+                            Declaration(owner, Some(method.method)),
+                        );
+                    }
+                    let Some((site, why)) = self.argument_mismatch(index, arg, &formal)? else {
+                        return Ok(None);
+                    };
+                    let key = if varargs {
+                        "varargs.argument.mismatch"
+                    } else {
+                        "no.conforming.assignment.exists"
+                    };
+                    let reason = format!("(compiler.misc.infer.{key}: {variables}, {why})");
+                    let mismatch = if compact && proper && !varargs {
+                        let short = if matches!(site, MismatchSite::Argument(_)) {
+                            self.compact_argument_reason(
+                                index, arg, &formal, method, why, with_where,
+                            )?
+                        } else {
+                            why
+                        };
+                        Some((site, short))
+                    } else {
+                        None
+                    };
+                    Inapplicable {
+                        mismatch,
+                        ..Inapplicable::from(reason)
+                    }
+                }
+            };
+            let verbose = format!("cant.apply.diamond.1: {diamond}, {}", reason.reason);
+            let mut message = InapplicableMessage::single(verbose, &reason, compact);
+            if with_where && !message.compressed {
+                message.text.push_str(&clauses.render(self.classes));
+            }
+            return Ok(Some(message));
+        }
+        Ok(None)
+    }
+
     fn inapplicable_message(
         &self,
         owner: &'a Class,
@@ -2370,6 +2470,18 @@ impl<'a> Context<'a, '_> {
                 names.where_captures(clauses.captures());
             }
         });
+        if matches!(receiver_type, ReceiverType::Diamond(_))
+            && let Some(message) = self.diamond_message(
+                owner,
+                receiver,
+                &alternatives,
+                arguments,
+                compact,
+                with_where,
+            )?
+        {
+            return Ok(Some(message));
+        }
         let actual = match shown {
             Some(shown) => shown.to_string(),
             None if arguments.is_empty() => "compiler.misc.no.args".into(),
