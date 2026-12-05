@@ -340,6 +340,38 @@ public class Main {
 }
 
 #[test]
+fn anonymous_constructor_arguments_capture_original_locals() {
+    let source = r#"package demo;
+        public class Main {
+            void run(int val$x) {
+                class Local {
+                    Local() { this(new Runnable() { public void run() { System.out.println(val$x); } }); }
+                    Local(Runnable task) { task.run(); }
+                }
+                new Local();
+            }
+            public static void main(String[] args) { new Main().run(42); }
+        }"#;
+    for flags in [&[][..], &["-parameters"]] {
+        compare_classes("nested-capture-parameter", source, &["1Local$1"], flags);
+    }
+    let collision = source.replace("public void run()", "int val$val$x; public void run()");
+    common::compare_diagnostics(
+        "nested-capture-collision",
+        &[("Main.java", &collision)],
+        &[],
+    );
+    let invalid = collision.replace("new Local();", "new Local(); int i = \"invalid\";");
+    common::compare_diagnostics(
+        "nested-capture-earlier-phase",
+        &[("Main.java", &invalid)],
+        &[],
+    );
+    let later = format!("{collision} class Later {{ int i = \"invalid\"; }}");
+    common::compare_diagnostics("nested-capture-later-class", &[("Main.java", &later)], &[]);
+}
+
+#[test]
 fn anonymous_subclasses_of_capturing_local_classes_load_captures_through_fields() {
     compare_classes(
         "inner-inherited-captures",

@@ -642,6 +642,7 @@ impl<'a> Context<'a, '_> {
                     .insert(class.name.clone(), scope);
             }
             let bytes = compile(class, self.classes, self.diagnostics.as_deref_mut())?;
+            self.check_capture_field_names(class);
             if let Some((_, remaining)) = anon.unassigned_fields.get() {
                 let remaining = remaining.borrow();
                 for field in self.class.fields.iter() {
@@ -752,7 +753,12 @@ impl<'a> Context<'a, '_> {
                 if self.slot(&c.local).is_none()
                     && let Some((_, ty)) = self.slot(&format!("<capture:{}>", c.local))
                 {
-                    candidates.push((c.local.clone(), ty, format!("val${}", c.field.name)));
+                    let name = if self.classes.compiler_level >= 24 {
+                        &c.local
+                    } else {
+                        &c.field.name
+                    };
+                    candidates.push((c.local.clone(), ty, format!("val${name}")));
                 }
             }
         }

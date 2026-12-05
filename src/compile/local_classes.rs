@@ -37,11 +37,11 @@ impl<'a> Context<'a, '_> {
                 let (_, ty) = self.capture_slot(&n).ok_or("missing enclosing variable")?;
                 bindings.push(self.capture_binding(&n, &ty, format!("val${n}")));
             }
-            self.check_capture_field_names(class, &bindings)?;
             local
                 .bindings
                 .set(bindings)
                 .map_err(|_| "duplicate local class declaration")?;
+            self.check_capture_field_names(class);
             if let Some(scope) = self.serial_access {
                 self.classes
                     .serial_scopes
@@ -65,32 +65,38 @@ impl<'a> Context<'a, '_> {
         Ok(())
     }
 
-    fn check_capture_field_names(&mut self, class: &Class, bindings: &[Capture]) -> Result<()> {
+    pub(super) fn check_capture_field_names(&self, class: &Class) {
         let conflicts: Vec<_> = class
             .fields
             .iter()
             .filter(|f| {
-                bindings.iter().any(|c| {
-                    c.field.constant.get().is_none()
-                        && c.field.name == f.name
-                        && c.field.ty.erased() == f.ty.erased()
-                })
+                f.name.starts_with("val$")
+                    && class
+                        .local_captures()
+                        .any(|c| c.field.name == f.name && c.field.ty.erased() == f.ty.erased())
             })
             .collect();
         if let Some(last) = conflicts.last() {
-            let name = &class.local.as_ref().unwrap().name;
+            let name = class.local.as_ref().map_or_else(
+                || crate::diagnostics::anonymous_class_name(&class.name, true),
+                |local| local.name.clone(),
+            );
             let declaration = class.hierarchy_sites.as_ref().unwrap().declaration;
             for (offset, field) in std::iter::once((declaration, *last)).chain(
                 conflicts
                     .iter()
                     .filter_map(|f| f.offset.map(|pos| (pos, *f))),
             ) {
-                self.case_error(offset, BodyError::MethodDeclaration(format!(
-                    "compiler.err.cannot.generate.class: {name}, (compiler.misc.synthetic.name.conflict: {}, {name})", field.name
-                )))?;
+                let message = format!(
+                    "compiler.err.cannot.generate.class: {name}, (compiler.misc.synthetic.name.conflict: {}, {name})",
+                    field.name
+                );
+                self.classes.lower_errors.borrow_mut().push(BodyDiagnostic {
+                    offset,
+                    kind: BodyError::MethodDeclaration(message),
+                });
             }
         }
-        Ok(())
     }
 
     pub(super) fn load_capture_argument(&mut self, owner: &Class, c: &Capture) -> Result<()> {
