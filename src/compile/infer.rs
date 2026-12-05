@@ -136,6 +136,7 @@ pub(super) struct Solver<'c, 'l, 'e> {
     unchecked: bool,
     unchecked_bounds: bool,
     applicability_only: bool,
+    infer_captures: bool,
     /// Functional arguments of lifted invocations, reduced only once the enclosing
     /// invocation has contributed its own constraints (JLS 18.5.2.2).
     deferred: Vec<Deferred<'e>>,
@@ -184,6 +185,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             unchecked: false,
             unchecked_bounds: false,
             applicability_only: false,
+            infer_captures: false,
             deferred: vec![],
             failure: None,
         }
@@ -596,6 +598,12 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             .collect()
     }
 
+    fn dependent_declarations(&self) -> bool {
+        self.vars.iter().any(|v| {
+            v.capture.is_none() && v.upper[..v.declared_upper_count].iter().any(|t| !proper(t))
+        })
+    }
+
     // Incorporation (JLS 18.3.1).
 
     fn bound_subtype(&mut self, from: &Type, to: &Type) -> Outcome {
@@ -613,7 +621,27 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         })
     }
 
+    // The wildcard fixes a capture's bounds. Propagate a relation to an ordinary variable on its other side.
+    fn capture_bound(&mut self, a: usize, kind: Bound, t: &Type) -> Option<Outcome> {
+        if !self.infer_captures {
+            return None;
+        }
+        self.vars[a].capture.as_ref()?;
+        let Some(b) = ivar(t).filter(|&b| self.vars[b].capture.is_none()) else {
+            return Some(Ok(()));
+        };
+        let captured = Type::Variable(format!("{INFERENCE}{a}"), object().into());
+        Some(match kind {
+            Bound::Eq => self.add_eq(b, captured),
+            Bound::Upper => self.add_lower(b, captured),
+            Bound::Lower => self.add_upper(b, captured),
+        })
+    }
+
     fn add_eq(&mut self, a: usize, t: Type) -> Outcome {
+        if let Some(outcome) = self.capture_bound(a, Bound::Eq, &t) {
+            return outcome;
+        }
         if ivar(&t) == Some(a) || self.vars[a].eq.contains(&t) {
             return Ok(());
         }
@@ -651,6 +679,9 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
     }
 
     fn add_upper(&mut self, a: usize, t: Type) -> Outcome {
+        if let Some(outcome) = self.capture_bound(a, Bound::Upper, &t) {
+            return outcome;
+        }
         if ivar(&t) == Some(a) || self.vars[a].upper.contains(&t) {
             return Ok(());
         }
@@ -715,6 +746,9 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
     }
 
     fn add_lower(&mut self, a: usize, t: Type) -> Outcome {
+        if let Some(outcome) = self.capture_bound(a, Bound::Lower, &t) {
+            return outcome;
+        }
         if t == Type::Null || ivar(&t) == Some(a) || self.vars[a].lower.contains(&t) {
             return Ok(());
         }
@@ -756,6 +790,15 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         let list = |kind: Bound| {
             let mut shown = Vec::new();
             for bound in var.diagnostic_bounds(kind) {
+                if let Some(i) = ivar(bound)
+                    && self.vars[i].capture.is_some()
+                    && self.vars[i]
+                        .eq
+                        .iter()
+                        .any(|value| var.bounds(kind).contains(value))
+                {
+                    continue;
+                }
                 if self.trace.is_some() {
                     shown.push(bound);
                     continue;
@@ -882,10 +925,11 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
     fn named(&self, t: &Type) -> Type {
         crate::syntax::map_variables(t, &|name, _| {
             let i: usize = name.strip_prefix(INFERENCE)?.parse().ok()?;
-            Some(Type::Variable(
-                self.vars.get(i)?.name.clone(),
-                object().into(),
-            ))
+            let var = self.vars.get(i)?;
+            Some(match &var.capture {
+                Some(capture) => Type::Capture(capture.clone()),
+                None => Type::Variable(var.name.clone(), object().into()),
+            })
         })
     }
 
@@ -944,13 +988,36 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             if !proper(&upper) || !proper(&wildcard) {
                 return None;
             }
-            return Some(Type::Capture(Box::new(CapturedType {
-                upper,
+            let captured = Type::Capture(Box::new(CapturedType {
+                upper: upper.clone(),
                 wildcard,
                 owner: c.owner.clone(),
                 site: c.site,
                 index: c.index,
-            })));
+            }));
+            if !self.infer_captures || self.dependent_declarations() {
+                return Some(captured);
+            }
+            // javac retries a failed capture instantiation at its upper bound (Infer.instantiateAsUninferredVars).
+            let rejects = |bounds: &[Type], lower| {
+                bounds.iter().any(|bound| {
+                    let bound = substitute(bound, values);
+                    proper(&bound)
+                        && if lower {
+                            !self.assignable(&bound, &captured)
+                        } else {
+                            !self.assignable(&captured, &bound)
+                        }
+                })
+            };
+            let depends = |ts: &[Type]| ts.iter().any(|t| ivar(t) == Some(a));
+            let projected = self.vars.iter().any(|v| {
+                let equal = depends(&v.eq);
+                (equal || depends(&v.upper)) && (rejects(&v.lower, true) || rejects(&v.eq, true))
+                    || (equal || depends(&v.lower))
+                        && (rejects(&v.upper, false) || rejects(&v.eq, false))
+            });
+            return Some(if projected { upper } else { captured });
         }
         let lower: Vec<_> = var.lower.iter().filter(|t| proper(t)).cloned().collect();
         if !lower.is_empty() {
@@ -1097,7 +1164,9 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             }
             for (a, value) in chosen {
                 values[a] = Some(value.clone());
-                if self.add_eq(a, value).is_err() {
+                if self.infer_captures && self.vars[a].capture.is_some() {
+                    self.vars[a].eq.push(value);
+                } else if self.add_eq(a, value).is_err() {
                     return None;
                 }
                 remaining.retain(|r| *r != a);
@@ -1656,6 +1725,7 @@ pub(super) fn nested_target_error(
         return None;
     }
     let mut solver = Solver::new(ctx.classes);
+    solver.infer_captures = true;
     solver.trace = Some(Box::default());
     let MethodType {
         mut params, result, ..
@@ -2628,6 +2698,20 @@ impl<'e> Solver<'_, '_, 'e> {
     /// Adds the inference variables and argument constraints of a nested generic
     /// method invocation, returning its return type in terms of those variables.
     fn lift_call(&mut self, ctx: &Context<'_, '_>, call: &'e Expr) -> Option<Type> {
+        let result = self.lift_call_result(ctx, call, |_| true)?;
+        if wildcarded(&result) && (!self.infer_captures || !proper(&result)) {
+            self.capture(ctx, result, call)
+        } else {
+            Some(result)
+        }
+    }
+
+    fn lift_call_result(
+        &mut self,
+        ctx: &Context<'_, '_>,
+        call: &'e Expr,
+        accepts: impl FnOnce(&Type) -> bool,
+    ) -> Option<Type> {
         let Expr::Call(receiver, name, args, None, _) = call else {
             return None;
         };
@@ -2672,6 +2756,9 @@ impl<'e> Solver<'_, '_, 'e> {
         let MethodType { params, result, .. } =
             self.method_type(method.owner, receiver_type.as_ref(), method)?;
         let end = self.vars.len();
+        if !accepts(&result) {
+            return None;
+        }
         self.lift_method_arguments(
             ctx,
             args,
@@ -2683,13 +2770,7 @@ impl<'e> Solver<'_, '_, 'e> {
         if self.trace.is_some() {
             self.incorporate_declared(first..end)?;
         }
-        if result == Type::Void {
-            return None;
-        }
-        if wildcarded(&result) {
-            return self.capture(ctx, result, call);
-        }
-        Some(result)
+        (result != Type::Void).then_some(result)
     }
 
     /// Captures a wildcard-parameterized return type, with fresh inference variables
@@ -2707,28 +2788,110 @@ impl<'e> Solver<'_, '_, 'e> {
                 lifted.push(arg);
                 continue;
             };
-            // A capture cannot itself determine the variables in its original bounds.
-            let mut ready = true;
-            let mut check = |i| ready &= determined.get_or_insert_with(|| self.determined())[i];
-            visit(&c.wildcard, &mut check);
-            visit(&c.upper, &mut check);
-            if !ready {
-                return None;
-            }
             let a = self.vars.len();
-            self.vars.push(Var {
+            let var = Type::Variable(format!("{INFERENCE}{a}"), object().into());
+            let mut capture = Var {
                 capture: Some(c.clone()),
                 ..Var::default()
-            });
-            let var = Type::Variable(format!("{INFERENCE}{a}"), object().into());
-            self.subtype(&var, &c.upper).ok()?;
-            if let Type::Super(lower) = &c.wildcard {
-                self.subtype(lower, &var).ok()?;
+            };
+            if self.infer_captures {
+                capture.upper.push(c.upper.clone());
+                capture.declared_upper_count = 1;
+                if let Type::Super(lower) = &c.wildcard {
+                    capture.lower.push((**lower).clone());
+                }
+                self.vars.push(capture);
+            } else {
+                let mut ready = true;
+                let mut check =
+                    |i: usize| ready &= determined.get_or_insert_with(|| self.determined())[i];
+                visit(&c.wildcard, &mut check);
+                visit(&c.upper, &mut check);
+                if !ready {
+                    return None;
+                }
+                self.vars.push(capture);
+                self.subtype(&var, &c.upper).ok()?;
+                if let Type::Super(lower) = &c.wildcard {
+                    self.subtype(lower, &var).ok()?;
+                }
             }
             lifted.push(var);
         }
         Some(Type::Parameterized(name, lifted))
     }
+}
+
+/// The nested invocation's attribution target and its capture-converted type in the enclosing inference.
+pub(super) fn captured_call_argument(
+    ctx: &Context<'_, '_>,
+    method: &calls::Candidate<'_>,
+    receiver: Option<&Type>,
+    prefix: &[Type],
+    args: &[Expr],
+    target: Option<&Type>,
+) -> Option<(Type, Type)> {
+    let (arg, tail) = args.split_first()?;
+    let mut solver = Solver::new(ctx.classes);
+    solver.infer_captures = true;
+    let declared = solver.lift_call_result(ctx, arg, |ty| wildcarded(ty) && !proper(ty))?;
+    let lifted = solver.capture(ctx, declared.clone(), arg)?;
+    let first = solver.vars.len();
+    let MethodType {
+        mut params, result, ..
+    } = solver.method_type(method.owner, receiver, method)?;
+    let outer = first..solver.vars.len();
+    let index = prefix.len();
+    let arity = index + args.len();
+    let prefix = prefix.get(generics::hidden_parameters(method.owner, method)..)?;
+    let expanded = method.flags & VARARGS != 0 && prefix.len() + args.len() >= params.len();
+    if expanded {
+        calls::expand_varargs(&mut params, prefix.len() + args.len())?;
+    }
+    if prefix.len() + args.len() != params.len() || proper(&params[prefix.len()]) {
+        return None;
+    }
+    for (ty, p) in prefix.iter().zip(&params) {
+        solver.compatible(ty, p).ok()?;
+    }
+    solver
+        .return_compatible(&lifted, &params[prefix.len()])
+        .ok()?;
+    solver.lift_arguments(ctx, tail, &params[prefix.len() + 1..])?;
+    // Dependent declarations must keep the original capture when checking the other arguments.
+    if solver.dependent_declarations() {
+        return None;
+    }
+    solver.incorporate_declared(outer)?;
+    let deferred = solver.deferred.clone();
+    solver.reduce_deferred(ctx);
+    let values = if let Some(target) = target.filter(|t| **t != Type::Void) {
+        let mut attempt = solver.clone();
+        if let Some(values) = attempt
+            .return_compatible(&result, target)
+            .ok()
+            .and_then(|_| attempt.solve())
+        {
+            values
+        } else {
+            let formals = method.parameters_for(arity, expanded).ok()??;
+            ctx.type_probe(&mut Pool::default())
+                .checked_expr(arg, formals.get(index)?)
+                .ok()?;
+            solver.solve()?
+        }
+    } else {
+        solver.solve()?
+    };
+    if deferred
+        .iter()
+        .any(|d| !ctx.accepts_target(d.expr, &Solver::apply(&d.formal, &values)))
+    {
+        return None;
+    }
+    let declared = Solver::apply(&declared, &values);
+    let actual = Solver::apply(&lifted, &values);
+    Some((declared, actual))
 }
 
 /// The target type for the argument expression `args[0]`, passed to `method` after
