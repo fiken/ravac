@@ -1605,7 +1605,7 @@ impl<'a> Context<'a, '_> {
                 }
                 let mut targets = Vec::new();
                 for param in methods.iter().filter_map(|m| m.functional_parameter(index)) {
-                    let Ok(desc) = self.functional_descriptor(param) else {
+                    let Ok(desc) = self.functional_descriptor(param, None) else {
                         continue;
                     };
                     if matches!(arg, Expr::Lambda(lambda) if lambda.params.len() != desc.method.params.len())
@@ -2049,14 +2049,20 @@ impl<'a> Context<'a, '_> {
                 .flatten()
                 .filter(|&index| {
                     let error = &diagnostics[index];
-                    matches!(error.kind, BodyError::VoidTarget(_, true))
-                        && args.iter().any(|arg| {
-                            let Expr::Lambda(lambda) = arg else {
-                                return false;
-                            };
-                            lambda.statement_error == Some(error.offset)
-                                && (lambda.params.is_empty() || !lambda.explicit_types.is_empty())
-                        })
+                    args.iter().any(|arg| {
+                        let Expr::Lambda(lambda) = arg else {
+                            return false;
+                        };
+                        match &error.kind {
+                            BodyError::VoidTarget(_, true) => {
+                                lambda.statement_error == Some(error.offset)
+                                    && (lambda.params.is_empty()
+                                        || !lambda.explicit_types.is_empty())
+                            }
+                            BodyError::MissingLambdaReturn(_, site) => *site == Some(lambda.offset),
+                            _ => false,
+                        }
+                    })
                 })
                 .collect();
             let before = diagnostics.len();
@@ -2076,7 +2082,11 @@ impl<'a> Context<'a, '_> {
                 for i in body_errors.into_iter().rev() {
                     diagnostics.remove(i);
                 }
-                diagnostics[first..].rotate_right(added);
+                let structures = diagnostics[first..diagnostics.len() - added]
+                    .iter()
+                    .take_while(|e| matches!(e.kind, BodyError::IncompatibleLambdaBlock))
+                    .count();
+                diagnostics[first + structures..].rotate_right(added);
                 return Ok(None);
             }
         }

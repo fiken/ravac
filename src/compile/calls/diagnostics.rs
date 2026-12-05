@@ -243,7 +243,7 @@ impl Context<'_, '_> {
                 reason
             });
         }
-        let Ok((_, params, result)) = self.functional_signature(to) else {
+        let Ok((sam, params, result)) = self.functional_signature(to) else {
             if let Err(ground) = self.ground_target(to) {
                 return Ok(Some(self.invalid_ground(&ground)));
             }
@@ -317,10 +317,22 @@ impl Context<'_, '_> {
                 };
                 self.conversion_reason(&from, &result)?
             }
-            LambdaBody::Block(body) if body.is_empty() && result != Type::Void => Some(format!(
-                "(compiler.misc.missing.ret.val: {})",
-                TypePrinter::new(self.classes).print(&result)
-            )),
+            LambdaBody::Block(body) if result != Type::Void => {
+                match self.value_block_shape(lambda, body, &params, sam) {
+                    Some(probes::ValueBlock::BareReturn)
+                        if lambda.params.is_empty() || !lambda.explicit_types.is_empty() =>
+                    {
+                        Some("(compiler.misc.missing.ret.val)".into())
+                    }
+                    Some(probes::ValueBlock::FallsThrough | probes::ValueBlock::BareReturn) => {
+                        Some(format!(
+                            "(compiler.misc.missing.ret.val: {})",
+                            TypePrinter::new(self.classes).print(&result)
+                        ))
+                    }
+                    _ => None,
+                }
+            }
             LambdaBody::Value(value) if let Some(offset) = lambda.statement_error => {
                 *site = MismatchSite::Branch(offset);
                 let mut pool = Pool::default();
@@ -705,9 +717,31 @@ impl<'a> Context<'a, '_> {
         known: Option<&[Type]>,
         offset: Option<usize>,
     ) -> Result<bool> {
-        let Some(pos) = offset.filter(|_| self.diagnostics.is_some() && !self.probing_types) else {
+        let Some(pos) = offset.filter(|_| !self.probing_types) else {
             return Ok(false);
         };
+        if self.diagnostics.is_none() {
+            if self.pool.emitting && self.classes.track_keys {
+                let failed = self
+                    .classes
+                    .plain_failure
+                    .borrow()
+                    .as_ref()
+                    .filter(|(_, message)| {
+                        message.key.as_deref() == Some("compiler.err.prob.found.req")
+                    })
+                    .map(|(at, _)| *at);
+                if failed.is_some_and(|at| args.iter().any(|arg| matches!(arg, Expr::Lambda(l) if (l.offset..=l.body_end).contains(&at))))
+                    && let Some(arguments) = self.diagnostic_arguments(args, known)
+                    && let Some(message) = self.inapplicable_message(owner, receiver, candidates, &arguments, false, None, true)?
+                    && let Some((_, failure)) = self.classes.plain_failure.borrow_mut().as_mut()
+                {
+                    let raw = format!("compiler.err.{}", message.text);
+                    failure.key = crate::diagnostics::keys::Message::raw_key(&raw).map(Into::into);
+                }
+            }
+            return Ok(false);
+        }
         // Et argument som er en referanse til et ukjent navn, er feilen javac melder.
         let mut unknown = false;
         for arg in args {

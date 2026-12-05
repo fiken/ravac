@@ -1189,6 +1189,7 @@ struct Context<'a, 'p> {
     labels: Vec<Label>,
     catches: Vec<String>,
     lambda_throws: Option<&'p [Type]>,
+    lambda_site: Option<usize>,
     lambda_argument: bool,
     unchecked_argument: bool,
     thrown: Option<Vec<Thrown>>,
@@ -1274,6 +1275,7 @@ impl<'a, 'p> Context<'a, 'p> {
             labels: vec![],
             catches: vec![],
             lambda_throws: None,
+            lambda_site: None,
             lambda_argument: false,
             unchecked_argument: false,
             thrown: None,
@@ -2217,6 +2219,12 @@ impl<'a, 'p> Context<'a, 'p> {
                 ConditionalContext::Argument(target),
                 Expr::Lambda(_) | Expr::MethodReference(..) | Expr::ArrayConstructor(..),
             ) => self.target_expr_uncached(expr, target, FunctionalUse::NestedArgument),
+            (ConditionalContext::Assignment(target), Expr::Lambda(lambda)) => {
+                let first = self.diagnostic_count();
+                let ty = self.target_expr(expr, target)?;
+                self.wrap_arm_mismatches(first, Some(lambda.offset), "conditional");
+                Ok(ty)
+            }
             (ConditionalContext::Argument(target) | ConditionalContext::Assignment(target), _) => {
                 self.target_expr(expr, target)
             }
@@ -5044,7 +5052,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     self.checked_expr(value, ty)?;
                     if let Type::Intersection(bounds) = ty {
                         let class =
-                            Type::Object(self.functional_descriptor(ty)?.owner.name.clone());
+                            Type::Object(self.functional_descriptor(ty, None)?.owner.name.clone());
                         if !reference_cast(self.classes, &class, ty)? {
                             if self.report_mismatch(&class, ty, Some(site.operand)) {
                                 return Ok(ty.clone());
@@ -7143,6 +7151,23 @@ impl<'a, 'p> Context<'a, 'p> {
                             self.wrap_lambda_returns(first);
                         }
                         return Ok(false);
+                    }
+                    (_, None)
+                        if let Some(returns) = &mut self.inferred_returns
+                            && returns.mode == probes::ReturnMode::Shape =>
+                    {
+                        returns.block = probes::ValueBlock::BareReturn;
+                        self.code.default_value(ty);
+                    }
+                    (_, None)
+                        if matches!(self.capture_context, CaptureKind::Lambda)
+                            && let Some(at) = stmt.offset =>
+                    {
+                        self.case_error(
+                            at,
+                            BodyError::MissingLambdaReturn(ty.clone(), self.lambda_site),
+                        )?;
+                        self.code.default_value(ty);
                     }
                     (_, None) => return Err("missing return value".into()),
                     (_, Some(expr)) if self.inferred_returns.is_some() => {

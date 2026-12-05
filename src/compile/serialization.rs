@@ -87,6 +87,7 @@ impl<'a> Context<'a, '_> {
     pub(super) fn functional_descriptor<'t>(
         &self,
         target: &'t Type,
+        site: Option<usize>,
     ) -> Result<FunctionalDescriptor<'a, 't>> {
         if let Type::Intersection(bounds) = target {
             return self.intersection_descriptor(bounds, &self.intersection_interfaces(bounds)?);
@@ -94,7 +95,7 @@ impl<'a> Context<'a, '_> {
         if target.intersection_bounds().is_some() {
             return Err("a type variable is not a functional interface".into());
         }
-        let (owner, method) = self.functional_method(self.object(target.clone())?)?;
+        let (owner, method) = self.functional_method(self.object(target.clone())?, site)?;
         Ok(FunctionalDescriptor {
             owner,
             method,
@@ -108,7 +109,7 @@ impl<'a> Context<'a, '_> {
         site: usize,
     ) -> Result<FunctionalTarget<'a, 't>> {
         let Type::Intersection(bounds) = target else {
-            let descriptor = self.functional_descriptor(target)?;
+            let descriptor = self.functional_descriptor(target, Some(site))?;
             let interface = self.object(target.clone())?;
             let serializable = self
                 .classes

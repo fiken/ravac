@@ -228,6 +228,7 @@ impl Context<'_, '_> {
                     error.kind,
                     BodyError::CompletionFailure(_)
                         | BodyError::VoidTarget(..)
+                        | BodyError::MissingLambdaReturn(..)
                         | BodyError::BadClass(_)
                         | BodyError::StaticTypeVariable(_)
                         | BodyError::ConstructorQualifier(_)

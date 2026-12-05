@@ -533,6 +533,16 @@ fn expected_diagnostic_keys_match_javac() {
     };
     for raw in [false, true] {
         for (source, options, keys) in [
+            (
+                "class T { interface F { int m(); } void use(F f) {} void go() { use(() -> {}); } }",
+                &[][..],
+                "compiler.err.cant.apply.symbol",
+            ),
+            (
+                "class T { interface F { int m(); } void use(F f) {} void go() { use(() -> {}); } }",
+                &[],
+                "compiler.err.prob.found.req",
+            ),
             (missing, &[][..], "compiler.err.cant.resolve.location"),
             (missing, &[], "compiler.misc.location"),
             (

@@ -26,7 +26,7 @@ impl Context<'_, '_> {
             });
         };
         let (owner, _) = self
-            .functional_method(self.object(target.clone()).ok()?)
+            .functional_method(self.object(target.clone()).ok()?, None)
             .ok()?;
         let projected = generics::as_super(
             self.classes,

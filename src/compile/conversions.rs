@@ -307,6 +307,13 @@ impl Context<'_, '_> {
                     BodyError::TypeMismatch(from, to) => {
                         error.kind = BodyError::LambdaReturn(from.clone(), to.clone());
                     }
+                    BodyError::MissingLambdaReturn(result, _) => {
+                        let why = crate::diagnostics::missing_lambda_return(self.classes, result);
+                        error.kind = BodyError::Inference(
+                            format!("(compiler.misc.incompatible.ret.type.in.lambda: {why})"),
+                            String::new(),
+                        );
+                    }
                     BodyError::Inference(reason, _) => {
                         *reason =
                             format!("(compiler.misc.incompatible.ret.type.in.lambda: {reason})");
@@ -326,12 +333,21 @@ impl Context<'_, '_> {
     ) {
         if let Some(errors) = self.diagnostics.as_deref_mut() {
             for error in errors.iter_mut().skip(first) {
-                if Some(error.offset) != offset {
+                if Some(error.offset) != offset
+                    && !matches!(error.kind, BodyError::MissingLambdaReturn(_, site) if site.is_some() && site == offset)
+                {
                     continue;
                 }
                 match &mut error.kind {
                     BodyError::TypeMismatch(from, to) => {
                         error.kind = BodyError::ArmMismatch(kind, from.clone(), to.clone());
+                    }
+                    BodyError::MissingLambdaReturn(result, _) => {
+                        let why = crate::diagnostics::missing_lambda_return(self.classes, result);
+                        error.kind = BodyError::Inference(
+                            format!("(compiler.misc.incompatible.type.in.{kind}: {why})"),
+                            String::new(),
+                        );
                     }
                     BodyError::Inference(reason, _) => {
                         *reason = format!("(compiler.misc.incompatible.type.in.{kind}: {reason})");
