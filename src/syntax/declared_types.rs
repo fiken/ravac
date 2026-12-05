@@ -688,12 +688,15 @@ impl Parser<'_> {
         let ambiguous = self.checks.enter_issues[checks.enter..]
             .iter()
             .any(|issue| issue.ambiguous_type());
-        let unresolved = self.checks.enter_issues[checks.enter..]
-            .iter()
-            .any(|i| i.erroneous_type());
         let args_start = annotations.len();
         let application = (self.peek() == "<" && !primitive_keyword(self.words[start].1))
             .then(|| self.words[self.pos].0);
+        let variable_application = application.is_some()
+            && self.words[self.pos + 1].1 != ">"
+            && self.invalid_variable_application(self.words[start].0, &base);
+        let unresolved = self.checks.enter_issues[checks.enter..]
+            .iter()
+            .any(|i| i.erroneous_type());
         let mut positions = vec![];
         let args = if let Some(offset) = application {
             self.pos += 1;
@@ -709,12 +712,16 @@ impl Parser<'_> {
         } else {
             vec![]
         };
-        let mut value = finish_type(
-            base,
-            if ambiguous { vec![] } else { args },
-            0,
-            &self.type_variables,
-        )?;
+        let mut value = if variable_application {
+            Type::Object("java/lang/Object".into())
+        } else {
+            finish_type(
+                base,
+                if ambiguous { vec![] } else { args },
+                0,
+                &self.type_variables,
+            )?
+        };
         if (leading != 0 || annotations.len() > args_start)
             && let Type::Object(name) | Type::Parameterized(name, _) = &value
         {
@@ -745,7 +752,7 @@ impl Parser<'_> {
         let ty = self.member_type_suffix(value, annotations, site, None, &checks, invalid)?;
         if self.checks.enter_issues[checks.enter..]
             .iter()
-            .any(|i| i.wrong_arity())
+            .any(|i| i.invalid_application())
         {
             return Ok(ty.erased());
         }
@@ -1345,7 +1352,7 @@ impl Parser<'_> {
                 if !invalid_dimension {
                     self.report_syntax_error(brace, DeclarationError::SizedArrayInitializer);
                 }
-                return Ok(Expr::Erroneous(offset));
+                return Ok(Expr::erroneous(offset));
             }
             return Ok(init);
         }
@@ -1354,7 +1361,7 @@ impl Parser<'_> {
                 self.words[self.pos].0,
                 DeclarationError::MissingArrayDimension,
             );
-            return Ok(Expr::Erroneous(offset));
+            return Ok(Expr::erroneous(offset));
         }
         if !ty.reifiable() {
             self.declaration_errors

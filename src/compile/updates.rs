@@ -84,7 +84,7 @@ impl UpdateTarget<'_> {
 impl<'a> Context<'a, '_> {
     fn update_target(&mut self, place: &Expr) -> Result<Option<(UpdateTarget<'a>, Type)>> {
         let (receiver, name) = match place {
-            Expr::Erroneous(_) => return Ok(None),
+            Expr::Erroneous(..) => return Ok(None),
             Expr::ClassLiteral(_, Some(offset)) => {
                 return Ok(Some((
                     UpdateTarget::ClassLiteral,
