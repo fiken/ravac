@@ -85,6 +85,7 @@ pub(super) struct ArgumentErrors {
     // Candidates with an exact reference typed without a jointly inferred target.
     reference_bound_checks: Vec<usize>,
     functional_arguments: Vec<usize>,
+    invalid_raw_target: Option<usize>,
     deferred: Vec<std::ops::Range<usize>>,
     pub(super) erroneous: bool,
     failed_value: bool,
@@ -2222,6 +2223,21 @@ impl<'a> Context<'a, '_> {
                         return Err("incompatible functional argument".into());
                     }
                     param.clone()
+                } else if matches!(check, ArgumentCheck::Invocation { .. })
+                    && self.invalid_raw_functional_target(param)?
+                {
+                    let before = self.diagnostic_count();
+                    if matches!(arg, Expr::Lambda(_)) {
+                        self.code.default_value(param);
+                    } else {
+                        self.target_expr_uncached(arg, param, FunctionalUse::DirectArgument)?;
+                    }
+                    if self.diagnostic_count() == before {
+                        errors.invalid_raw_target.get_or_insert(index);
+                    } else {
+                        errors.erroneous = true;
+                    }
+                    param.clone()
                 } else {
                     match self.target_expr_uncached(arg, param, FunctionalUse::DirectArgument) {
                         Ok(ty) => ty,
@@ -3104,6 +3120,28 @@ impl<'a> Context<'a, '_> {
                 }
             };
             let (selected, params) = &applicable[selected_index];
+            if let Some(index) = errors.invalid_raw_target {
+                if errors.invalid_value() {
+                    return Ok(None);
+                }
+                if self.pool.emitting
+                    && let Some(pos) = offset
+                {
+                    selected.report_raw_call(self.classes, pos);
+                }
+                let site = self.call_parens.last().copied().flatten().or(offset);
+                if self.report_inapplicable(
+                    owner,
+                    receiver,
+                    RejectedCandidates::Selected(selected),
+                    args,
+                    Some((&actual, &errors)),
+                    site,
+                )? {
+                    return Ok(None);
+                }
+                return Err(self.invalid_ground(&actual[index]));
+            }
             let mut unchecked = matches!(
                 check,
                 ArgumentCheck::Invocation {

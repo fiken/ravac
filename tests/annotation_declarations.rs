@@ -155,6 +155,42 @@ class R {
 }
 
 #[test]
+fn raw_functional_arguments_are_checked_after_overload_resolution() {
+    let source = r#"
+import java.util.function.Consumer;
+class C {
+    interface Base<T> { void accept(T value); }
+    interface Action<T> extends Base<String> {
+        default void accept(String value) {}
+        void run(T value);
+    }
+    static class Box<T> { Box(Action<T> action) {} }
+    static void both(Action first, Action second) {}
+    static <T> void generic(T value, Action action) {}
+    static void take(Action action) {}
+    static void take(Consumer<Object> action) {}
+    static void print(Object value) {}
+    void calls() {
+        new Box(x -> print(x));
+        new Box(C::print);
+        new Box<String>(C::print);
+        take(x -> print(x));
+        take(C::print);
+        both(C::missing, C::print);
+        both(C::print, C::missing);
+        generic(1, C::print);
+    }
+}"#;
+    for format in ["-Xdiags:compact", "-Xdiags:verbose"] {
+        compare_diagnostics(
+            "raw-functional-arguments",
+            &[("C.java", source)],
+            &[format, "-Xlint:unchecked"],
+        );
+    }
+}
+
+#[test]
 fn deprecated_constructors_are_reported_for_diamonds_and_anonymous_classes() {
     compare_diagnostics(
         "deprecated_constructors",

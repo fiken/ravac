@@ -367,6 +367,11 @@ pub(super) fn raw_use(target: &Type, interface: &Class) -> bool {
             .is_some_and(|s| s.starts_with('<'))
 }
 
+fn has_raw_descriptor(classes: &Classes<'_>, interface: &Class) -> Result<bool> {
+    let closure = functional_closure(classes, &[interface])?;
+    Ok(functional_candidates(classes, &closure, true)?.is_some())
+}
+
 /// javacs `findDescriptorSymbol`-feil for `interface`, som `compiler.misc`-tekst.
 pub(super) fn functional_problem(
     classes: &Classes<'_>,
@@ -383,15 +388,7 @@ pub(super) fn functional_problem(
         )));
     }
     let reason = match joint_abstract_methods(classes, &[interface])? {
-        AbstractMethods::One(..)
-            if raw
-                && functional_candidates(
-                    classes,
-                    &functional_closure(classes, &[interface])?,
-                    true,
-                )?
-                .is_none() =>
-        {
+        AbstractMethods::One(..) if raw && !has_raw_descriptor(classes, interface)? => {
             return Ok(Some(format!(
                 "(compiler.misc.no.suitable.functional.intf.inst: {symbol})"
             )));
@@ -691,6 +688,14 @@ impl<'a> Context<'a, '_> {
             })
             .collect();
         Cow::Owned(Type::Parameterized(name.clone(), args))
+    }
+
+    pub(super) fn invalid_raw_functional_target(&self, target: &Type) -> Result<bool> {
+        let Type::Object(name) = target else {
+            return Ok(false);
+        };
+        let interface = self.classes.get(name)?;
+        Ok(raw_use(target, interface) && !has_raw_descriptor(self.classes, interface)?)
     }
 
     pub(super) fn ground_target<'t>(
