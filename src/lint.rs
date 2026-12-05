@@ -806,7 +806,15 @@ impl WarningKind {
                 kind: owner_kind,
                 ..
             } => {
-                let mut printed = [formals, actuals].map(|types| {
+                let [formals, actuals] = [formals, actuals].map(|types| {
+                    if types.is_empty() {
+                        return if raw {
+                            "compiler.misc.no.args"
+                        } else {
+                            "no arguments"
+                        }
+                        .into();
+                    }
                     types
                         .iter()
                         .map(|t| printer.print(t).to_string())
@@ -819,7 +827,6 @@ impl WarningKind {
                     "method"
                 };
                 let owner = classes.qualified_name(owner);
-                let [formals, actuals] = std::mem::take(&mut printed);
                 return Some(if raw {
                     format!(
                         "compiler.warn.unchecked.meth.invocation.applied: kindname.{kind}, {name}, {formals}, {actuals}, kindname.{owner_kind}, {owner}"

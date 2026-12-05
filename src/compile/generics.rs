@@ -57,10 +57,12 @@ pub(super) fn glb(classes: &Classes, mut types: Vec<Type>) -> Option<Type> {
     types.dedup();
     let mut minimal: Vec<Type> = vec![];
     for t in &types {
-        if types
-            .iter()
-            .any(|o| o != t && subtype(o, t) && !subtype(t, o))
-        {
+        if types.iter().any(|o| {
+            o != t
+                && (subtype(o, t)
+                    || conversions::unchecked_conversion(classes, o, t).unwrap_or(false))
+                && !subtype(t, o)
+        }) {
             continue;
         }
         if minimal.iter().any(|m| m == t || subtype(m, t)) {

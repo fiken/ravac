@@ -2599,8 +2599,7 @@ impl<'a> Context<'a, '_> {
                     unchecked: true,
                     ..
                 }
-            ) || functional_unchecked
-                || selected.unchecked_inference;
+            ) || functional_unchecked;
             if !selected.raw_receiver {
                 for (from, to) in actual.iter().zip(params) {
                     if conversions::unchecked_warning(self.classes, from, to)? {
@@ -2609,8 +2608,8 @@ impl<'a> Context<'a, '_> {
                     }
                 }
             }
-            let unchecked = unchecked.then(|| {
-                if selected.fixed_parameters || !selected.generic() {
+            let unchecked = (unchecked || selected.unchecked_inference).then(|| {
+                if !unchecked || selected.fixed_parameters || !selected.generic() {
                     return (
                         selected.result.erased(),
                         selected
