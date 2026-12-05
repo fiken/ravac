@@ -1333,21 +1333,14 @@ impl<'a> Context<'a, '_> {
         Ok(Some(methods))
     }
 
-    fn generic_call(&self, arg: &Expr) -> Result<Option<bool>> {
-        let Expr::Call(receiver, name, args, types, _) = arg else {
-            return Ok(None);
-        };
-        if types.is_some() {
-            return Ok(Some(false));
-        }
-        Ok(self
-            .argument_methods(receiver.as_deref(), name, args)?
-            .filter(|methods| !methods.is_empty())
-            .map(|methods| methods.iter().any(|method| method.generic())))
-    }
-
     pub(super) fn standalone_call(&self, arg: &Expr) -> Result<bool> {
-        Ok(self.generic_call(arg)? == Some(false))
+        let Expr::Call(receiver, name, args, types, _) = arg else {
+            return Ok(false);
+        };
+        Ok(types.is_some()
+            || self
+                .argument_methods(receiver.as_deref(), name, args)?
+                .is_some_and(|methods| !methods.is_empty() && methods.iter().all(|m| !m.generic())))
     }
 
     /// Whether `expr` invokes a generic method whose declared return type is one of
@@ -2052,7 +2045,7 @@ impl<'a> Context<'a, '_> {
                         && index >= fixed.len()
                         && (matches!(element.as_ref(), Type::Parameterized(..))
                             || matches!(arg, Expr::Conditional(..) | Expr::Switch(_))
-                            || self.generic_call(arg).ok().flatten() == Some(true))
+                            || matches!(arg, Expr::Call(_, _, _, None, _)))
                         && (m.fixed_parameters
                             || !m
                                 .binary_signature
