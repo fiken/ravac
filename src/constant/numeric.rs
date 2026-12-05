@@ -112,6 +112,16 @@ impl Constant {
         self.as_int().map(Int).unwrap_or(self)
     }
 
+    pub(crate) fn numeric_sum(self, rhs: Self) -> Option<Self> {
+        Some(match Self::promote(self, rhs)? {
+            (Int(a), Int(b)) => Int(a.wrapping_add(b)),
+            (Long(a), Long(b)) => Long(a.wrapping_add(b)),
+            (Float(a), Float(b)) => Float(a + b),
+            (Double(a), Double(b)) => Double(a + b),
+            _ => return None,
+        })
+    }
+
     pub(super) fn promote(a: Self, b: Self) -> Option<(Self, Self)> {
         let ty = match (&a, &b) {
             (Double(_), _) | (_, Double(_)) => Type::Double,

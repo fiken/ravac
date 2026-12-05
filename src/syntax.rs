@@ -1173,7 +1173,7 @@ impl Imports {
     }
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub enum Literal {
     Float(u32),
     Double(u64),
@@ -1396,7 +1396,7 @@ pub enum Stmt {
     Loop(Option<Expr>, Vec<Statement>, Vec<Statement>, usize),
     DoWhile(Vec<Statement>, Expr),
     Locals(Vec<Statement>),
-    If(Expr, Vec<Statement>, Vec<Statement>),
+    If(Expr, Vec<Statement>, Vec<Statement>, bool),
     Block(Vec<Statement>),
     /// `for` med init: init-setningene, så løkka.
     For(Vec<Statement>),
@@ -5681,12 +5681,9 @@ impl<'a> Parser<'a> {
                     kind: crate::lint::WarningKind::EmptyIf,
                 });
             }
-            let no = if self.take("else") {
-                self.flow_arm()?
-            } else {
-                vec![]
-            };
-            return Ok(Stmt::If(condition, yes, no));
+            let has_else = self.take("else");
+            let no = if has_else { self.flow_arm()? } else { vec![] };
+            return Ok(Stmt::If(condition, yes, no, has_else));
         }
         if matches!(self.peek(), "continue" | "break") {
             let is_break = self.peek() == "break";

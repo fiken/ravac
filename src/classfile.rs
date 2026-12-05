@@ -4,6 +4,7 @@ mod branches;
 pub(crate) use branches::SwitchEdge;
 mod bridge;
 mod debug;
+mod lambda_bodies;
 pub(crate) mod synthetic;
 pub(crate) use debug::DebugOptions;
 mod annotations;
@@ -103,6 +104,7 @@ pub struct Pool {
     pub enum_map: Option<String>,
     items: Vec<Constant>,
     lambda_count: usize,
+    lambda_bodies: Option<Box<lambda_bodies::Bodies>>,
     bridge_annotations: HashMap<(String, String), bridge::BridgeAnnotations>,
     code_annotation_pool: Option<Box<Pool>>,
     synthetic_methods: Vec<(crate::syntax::Method, Option<Code>)>,
@@ -610,6 +612,7 @@ struct Frame {
     field_receiver: Option<u16>,
 }
 
+#[derive(PartialEq, Eq)]
 struct Handler {
     start: usize,
     end: usize,

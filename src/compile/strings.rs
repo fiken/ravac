@@ -132,6 +132,15 @@ pub(super) fn check_string_constant(
     }
 }
 
+fn literal_arithmetic(expr: &Expr) -> bool {
+    match expr {
+        Expr::Int(_) | Expr::Long(_) | Expr::Float(_) | Expr::Double(_) | Expr::Char(_) => true,
+        Expr::Unary(_, v, _) => literal_arithmetic(v),
+        Expr::Binary(l, _, r, _) => literal_arithmetic(l) && literal_arithmetic(r),
+        _ => false,
+    }
+}
+
 impl Context<'_, '_> {
     pub(super) fn is_implicit_str(&self, processor: &Expr) -> Result<bool> {
         let Expr::Name(name, _) = processor else {
@@ -388,12 +397,20 @@ impl Context<'_, '_> {
 
     pub(super) fn add(&mut self, left: &Expr, right: &Expr, site: OperatorSite) -> Result<Type> {
         let string = Type::Object(STRING.into());
-        if let (Some(l), Some(r)) = (self.constant(left)?, self.constant(right)?)
-            && let Some(text) = l.concat(&r)
-        {
-            self.check_string_constant(&text, Some(site.operator))?;
-            self.code.ldc(self.pool.string(&text));
-            return Ok(string);
+        if let (Some(l), Some(r)) = (self.constant(left)?, self.constant(right)?) {
+            if let Some(text) = l.concat(&r) {
+                self.check_string_constant(&text, Some(site.operator))?;
+                self.code.ldc(self.pool.string(&text));
+                return Ok(string);
+            }
+            if literal_arithmetic(left)
+                && literal_arithmetic(right)
+                && let Some(sum) = l.numeric_sum(r)
+            {
+                let ty = sum.ty();
+                self.code.literal(&sum.into_field(&ty).unwrap(), self.pool);
+                return Ok(ty);
+            }
         }
         let mut first = left;
         let mut terms = Vec::new();

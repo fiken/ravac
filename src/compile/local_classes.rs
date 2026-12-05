@@ -275,7 +275,7 @@ impl FreeNames<'_, '_> {
                     self.block(b)?;
                     self.expr(e)?;
                 }
-                Stmt::If(e, a, b) => {
+                Stmt::If(e, a, b, _) => {
                     self.expr(e)?;
                     let scope = self.hidden.len();
                     self.hide_patterns(e, true);

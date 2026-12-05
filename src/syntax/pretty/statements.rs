@@ -101,7 +101,7 @@ impl Printer<'_, '_> {
                     self.typed_expression(value, method, &tokens[1..])?.render()
                 )
                 .unwrap(),
-                Stmt::If(test, yes, no)
+                Stmt::If(test, yes, no, _)
                     if yes.len() == 1 && no.is_empty() && tokens.get(1)?.1 == "(" =>
                 {
                     let close = delimiter(&tokens[2..], ")")? + 2;

@@ -54,7 +54,7 @@ fn has_handler(body: &[Statement]) -> bool {
         | Stmt::ForEach(_, _, body)
         | Stmt::DoWhile(body, _) => has_handler(body),
         Stmt::Loop(_, body, update, _) => has_handler(body) || has_handler(update),
-        Stmt::If(_, yes, no) => has_handler(yes) || has_handler(no),
+        Stmt::If(_, yes, no, _) => has_handler(yes) || has_handler(no),
         Stmt::Switch(switch) => switch.groups.iter().any(|g| has_handler(&g.body)),
         _ => false,
     })
