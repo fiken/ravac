@@ -5,7 +5,9 @@ mod local_classes;
 use crate::diagnostics::{CaptureKind, CaptureSites};
 mod calls;
 mod clashes;
-pub(crate) use clashes::{bound_conflict, check_duplicate_methods, overloads};
+pub(crate) use clashes::{
+    bound_conflict, check_duplicate_methods, declared_subsignature, overloads,
+};
 mod conversions;
 mod erasure;
 pub(crate) use conversions::{unboxed, wrapper};
@@ -7232,6 +7234,15 @@ impl<'a, 'p> Context<'a, 'p> {
         body: &[Statement],
         erroneous: bool,
     ) -> Result<()> {
+        if self.classes.compiler_level >= 23
+            && self.pool.emitting
+            && !self.probing_types
+            && let Some(calls) = &self.classes.this_escape
+        {
+            calls
+                .borrow_mut()
+                .record_iterable(self.class, local.name_offset);
+        }
         let element = match generics::as_super(self.classes, collection, "java/lang/Iterable")? {
             Some(Type::Parameterized(_, args)) if args.len() == 1 => {
                 args.into_iter().next().unwrap().read_type()
@@ -8141,7 +8152,7 @@ impl<'a, 'p> Context<'a, 'p> {
             }
             Stmt::ForEach(local, iterable, body) => {
                 let before = std::mem::replace(&mut self.conditional, true);
-                self.for_each(local, iterable, body)?;
+                self.for_each(local, &iterable.expr, body)?;
                 self.conditional = before;
             }
             Stmt::Throw(expr) => {

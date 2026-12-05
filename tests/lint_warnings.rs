@@ -350,6 +350,50 @@ fn constructor_escape_tracks_selected_methods_and_prunes_call_chains() {
 }
 
 #[test]
+fn constructor_escape_follows_outer_instances_and_delegated_initializers() {
+    let source = r#"import java.util.*;
+    public class Owner {
+        private int field = hook();
+        public Owner() { this(0); }
+        @SuppressWarnings("this-escape") private Owner(int x) {}
+        public Owner(long x) {
+            Runnable r = new Runnable() { public void run() { Owner.this.hook(); } };
+            r.run();
+        }
+        public Owner(float x) { for (Object v : new Items()) v.hashCode(); }
+        public Owner(String x) {
+            java.util.function.Consumer<String> r = new java.util.function.Consumer<>() {
+                public void accept(String s) { Owner.this.hook(); }
+            };
+            r.accept(x);
+        }
+        public Owner(boolean b) {
+            Runnable r = b ? new Visible() : new Hidden();
+            r.run();
+        }
+        public Owner(char c) { Object[] a = new Object[]{new Hidden()}; a[0].hashCode(); }
+        public Owner(byte b) { recurse(this); }
+        private void recurse(Owner value) { visit(value); visit(value); }
+        private void visit(Owner value) { recurse(value); value.hook(); }
+        public class Visible implements Runnable { public void run() {} }
+        private class Hidden implements Runnable { public void run() {} }
+        private class Items implements Iterable<Object> {
+            public Iterator<Object> iterator() { Owner.this.hook(); return null; }
+        }
+        int hook() { return 1; }
+        public static class Delegates {
+            int value = value();
+            public Delegates() { this(1); }
+            @SuppressWarnings("this-escape") private Delegates(int x) { }
+            int value() { return 1; }
+        }
+    }"#;
+    for lint in ["-Xlint:this-escape", "-Xlint:-this-escape"] {
+        compare_diagnostics("escape-inner-iteration", &[("Owner.java", source)], &[lint]);
+    }
+}
+
+#[test]
 fn constructor_escape_follows_the_compilers_warning_phase() {
     let source = "public class Owner { public Owner() { hook(); } void hook() {} }";
     for stop in ["FLOW", "TRANSTYPES"] {
