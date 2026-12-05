@@ -29,7 +29,7 @@ impl Argument<'_> {
 fn speculative_captures(ty: &mut Type) {
     match ty {
         Type::Capture(c) => {
-            c.speculative = true;
+            c.pass = crate::syntax::CapturePass::Speculative;
             speculative_captures(&mut c.upper);
             speculative_captures(&mut c.wildcard);
         }
@@ -194,7 +194,7 @@ impl Context<'_, '_> {
                         Expr::Conditional(_, yes, no, site)
                             if !super::super::infer::standalone_conditional(self, yes, no) =>
                         {
-                            Some(ArgumentDisplay::Text(position(site.question)?))
+                            position(site.question).map(ArgumentDisplay::Text)
                         }
                         _ if known.is_some() => self
                             .diagnostic_standalone_type(expr)
@@ -763,6 +763,23 @@ impl Context<'_, '_> {
         compact: bool,
         with_where: bool,
     ) -> Result<Option<Inapplicable>> {
+        if let Some(failure) = &method.capture_mismatch {
+            let mut p = TypePrinter::new(self.classes);
+            let variables = p.print_types(&failure.variables);
+            let detail = format!(
+                "(compiler.misc.inconvertible.types: {}, {})",
+                p.print(&failure.actual),
+                p.print(&failure.formal)
+            );
+            return Ok(Some(Inapplicable {
+                reason: format!(
+                    "(compiler.misc.infer.no.conforming.assignment.exists: {variables}, {detail})"
+                ),
+                arity: false,
+                deferred: false,
+                mismatch: Some((MismatchSite::Argument(failure.index), detail)),
+            }));
+        }
         if let Some(reason) = args.iter().find_map(|arg| {
             arg.inference
                 .as_ref()
@@ -1650,7 +1667,10 @@ impl<'a> Context<'a, '_> {
             }
         }
         if self.diagnostics.is_none() {
-            if self.pool.emitting && matches!(candidates, RejectedCandidates::Explicit(..)) {
+            if self.pool.emitting
+                && (matches!(candidates, RejectedCandidates::Explicit(..))
+                    || matches!(candidates, RejectedCandidates::Overloads(ms) if ms.iter().any(|m| m.capture_mismatch.is_some())))
+            {
                 let Some(arguments) = self.diagnostic_arguments(args, known, pos) else {
                     return Ok(false);
                 };
@@ -1668,6 +1688,15 @@ impl<'a> Context<'a, '_> {
                 };
                 let Some(text) = message.plain else {
                     return Ok(false);
+                };
+                let pos = if let Some(MismatchSite::Argument(i)) = message.argument {
+                    self.argument_positions
+                        .last()
+                        .and_then(|ps| ps.get(i))
+                        .copied()
+                        .unwrap_or(pos)
+                } else {
+                    pos
                 };
                 self.classes
                     .plain_attr_error(pos, text, || format!("compiler.err.{}", message.text));
@@ -2045,6 +2074,17 @@ impl<'a> Context<'a, '_> {
                 declared
             }
         };
+        let failed_capture = |m: &Candidate| {
+            attempted
+                .iter()
+                .find(|a| std::ptr::eq(a.method, m.method))?
+                .capture_mismatch
+                .as_deref()
+        };
+        let failed_capture_candidate = attempted.iter().any(|m| m.capture_mismatch.is_some());
+        let deferred_display = |arg: &Argument| {
+            failed_capture_candidate && matches!(arg.display, Some(ArgumentDisplay::Text(_)))
+        };
         let mut clauses = WhereClauses::default();
         let rich = with_where || top_level && self.classes.disambiguate_tvars;
         if rich {
@@ -2055,7 +2095,11 @@ impl<'a> Context<'a, '_> {
                     clauses.visit_in(self.classes, param, &|name| member_scope(m, name));
                 }
             }
-            for arg in arguments.iter().filter_map(Argument::argument_list_type) {
+            for arg in arguments
+                .iter()
+                .filter(|arg| !deferred_display(arg))
+                .filter_map(Argument::argument_list_type)
+            {
                 clauses.visit(self.classes, arg, caller);
             }
 
@@ -2067,6 +2111,11 @@ impl<'a> Context<'a, '_> {
                         &generics::instance_type(self.classes, m.owner)?,
                         Declaration(m.owner, None),
                     );
+                }
+                if let Some(failure) = failed_capture(m) {
+                    for ty in &failure.variables {
+                        clauses.visit(self.classes, ty, declared);
+                    }
                 }
                 clauses.formals(self.classes, declared);
                 if !single {
@@ -2089,6 +2138,7 @@ impl<'a> Context<'a, '_> {
             }
             for arg in arguments {
                 let shown = match &arg.display {
+                    _ if deferred_display(arg) => None,
                     Some(ArgumentDisplay::Standalone(ty)) => Some(ty),
                     _ => arg.argument_list_type(),
                 };
@@ -2105,6 +2155,11 @@ impl<'a> Context<'a, '_> {
             let filter = compact && alternatives.iter().any(visible);
             for declaration in &alternatives {
                 if !filter || visible(declaration) {
+                    if let Some(failure) = failed_capture(declaration) {
+                        for ty in &failure.variables {
+                            names.add(self.classes, ty);
+                        }
+                    }
                     declaration.collect_diagnostic_names(self.classes, names);
                 }
             }
@@ -2195,6 +2250,17 @@ impl<'a> Context<'a, '_> {
             } else {
                 m
             };
+            if self.diagnostics.is_none()
+                && let Some(failure) = &m.capture_mismatch
+            {
+                let mut p = TypePrinter::new(self.classes).plain();
+                plain_reason = Some(format!(
+                    "cannot infer type-variable(s) {}\n    (argument mismatch; {} cannot be converted to {})",
+                    p.print_types(&failure.variables),
+                    p.print(&failure.actual),
+                    p.print(&failure.formal)
+                ));
+            }
             let noargs = explicit_reason.is_some();
             let reason = if let Some(reason) = explicit_reason {
                 Some(Inapplicable::from(reason))
@@ -2327,6 +2393,17 @@ impl<'a> Context<'a, '_> {
                     message.plain = Some(format!(
                         "{kind} {name} in {owner_kind} {owner_type} cannot be applied to given types;\n  required: {required}\n  found:    {found}\n  reason: actual and formal argument lists differ in length"
                     ));
+                } else if let Some(failure) = m
+                    .capture_mismatch
+                    .as_deref()
+                    .filter(|_| compact && self.diagnostics.is_none())
+                {
+                    let mut printer = TypePrinter::new(self.classes).plain();
+                    message.plain = Some(format!(
+                        "incompatible types: {} cannot be converted to {}",
+                        printer.print(&failure.actual),
+                        printer.print(&failure.formal)
+                    ));
                 } else if let Some(why) = plain_reason {
                     let mut printer = TypePrinter::new(self.classes).qualified(false);
                     let owner_type =
@@ -2347,7 +2424,7 @@ impl<'a> Context<'a, '_> {
                 reason.reason
             );
             if self.diagnostics.is_none()
-                && (explicit.is_some() || reason.arity)
+                && (explicit.is_some() || reason.arity || failed_capture_candidate)
                 && plain_reason.is_none()
             {
                 if reason.arity {

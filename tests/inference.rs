@@ -1359,6 +1359,41 @@ class Main {
 }
 
 #[test]
+fn cyclic_capture_rejects_only_the_inapplicable_overload() {
+    let output = common::compare_program(
+        "cyclic-capture-overload",
+        r#"package demo;
+import java.util.function.Function;
+public class Main {
+    static class Pair<A,B> {
+        final String choice;
+        Pair(String choice) { this.choice = choice; }
+    }
+    static <I> Function<I,? super I> lower() { return i -> i; }
+    static <I> Function<I,I> id() { return i -> i; }
+    static <A,B> Pair<A,B> choose(A s, Function<? super A,? extends B> cb) { return new Pair<>("function"); }
+    static <A> Pair<A,Object> choose(A s, Object cb) { return new Pair<>("object"); }
+    static <X,Y> String array(Function<? super X,? extends Y> f, X... xs) { return "fixed"; }
+    static String array(Object f, Object xs) { return "object"; }
+    static <X,Y> String tail(X x, Function<? super X, ? extends Y> f, java.util.function.Supplier<String>... more) {
+        return more[0].get();
+    }
+    static String tail(Object x, Object f, Object more) { return "object"; }
+    public static void main(String[] args) {
+        Pair<String,Object> a = choose("s", args.length == 0 ? lower() : id());
+        var b = choose("s", switch (args.length) { case 0 -> id(); default -> lower(); });
+        Pair<String,Object> c = choose("s", args.length == 0 ? Main.<String>lower() : id());
+        String d = array(args.length == 0 ? lower() : id(), new Object[0]);
+        String e = array(args.length == 0 ? lower() : id(), new String[0]);
+        String f = tail("s", args.length == 0 ? Main.<String>lower() : id(), () -> "tail");
+        System.out.println(a.choice + "/" + b.choice + "/" + c.choice + "/" + d + "/" + e + "/" + f);
+    }
+}"#,
+    );
+    assert_eq!(output, b"object/object/function/fixed/object/tail\n");
+}
+
+#[test]
 fn wildcard_function_targets_follow_conditional_and_switch_results() {
     let out = common::compare_program(
         "inference-branch-function-target",

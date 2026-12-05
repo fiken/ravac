@@ -23,7 +23,7 @@ pub(super) enum ReceiverType<'a> {
 }
 
 impl<'a> ReceiverType<'a> {
-    fn ty(self) -> Option<&'a Type> {
+    pub(super) fn ty(self) -> Option<&'a Type> {
         match self {
             Self::Lexical(ty) | Self::Explicit(ty) => ty,
         }
@@ -175,6 +175,7 @@ pub(super) struct Candidate<'a> {
     abstract_arity: AbstractArity,
     imported: bool,
     pub(super) fixed_parameters: bool,
+    pub(super) capture_mismatch: Option<Box<infer::CaptureMismatch>>,
     pub(super) inferred_exceptions: Option<Vec<Type>>,
     pub(super) access_from: &'a Class,
     pub(super) owner: &'a Class,
@@ -1146,6 +1147,7 @@ impl<'a> Context<'a, '_> {
                         continue;
                     }
                     let mut candidate = Candidate {
+                        capture_mismatch: None,
                         raw_receiver: false,
                         unchecked_inference: false,
                         abstract_arity: AbstractArity::Both,
@@ -1910,7 +1912,10 @@ impl<'a> Context<'a, '_> {
                 second.is_none() && first.is_none_or(|i| i == index)
             };
             let functional = self.function_argument(arg);
-            if functional {
+            if functional
+                || matches!(check, ArgumentCheck::Invocation { originals: Some(source), .. }
+                if !std::ptr::eq(source, args) && source.get(index).is_some_and(infer::functional_result))
+            {
                 errors.functional_arguments.push(index);
             }
             let mut inferred_branch_target = false;
@@ -2193,29 +2198,6 @@ impl<'a> Context<'a, '_> {
                     .filter(|a| a.diamond)
                     .and_then(|a| a.attributed_parent())
                     .unwrap_or(ty)
-            } else if let [method] = &*methods
-                && !method.fixed_parameters
-                && method.generic()
-                && matches!(
-                    arg,
-                    Expr::Call(_, _, _, None, _) | Expr::Conditional(..) | Expr::Switch(_)
-                )
-                && let Some((target, calls)) = infer::captured_call_argument(
-                    self,
-                    method,
-                    receiver_type,
-                    &actual,
-                    args,
-                    &argument_diagnostics,
-                    invocation_target,
-                )
-            {
-                inferred_branch_target = matches!(arg, Expr::Conditional(..) | Expr::Switch(_));
-                let first = self.captured_calls.len();
-                self.captured_calls.extend(calls);
-                let typed = self.conditional_arm(arg, ConditionalContext::Argument(&target));
-                captured.extend(self.captured_calls.drain(first..));
-                typed?
             } else if independent_diamond
                 || matches!(
                     arg,
@@ -2227,7 +2209,31 @@ impl<'a> Context<'a, '_> {
             {
                 let nested_callback = std::cell::LazyCell::new(|| Self::has_nested_callback(arg));
                 let mut branch_reference = None;
+                let mut captured_targets = vec![];
+                if (methods.len() == 1 || matches!(arg, Expr::Conditional(..) | Expr::Switch(_)))
+                    && infer::has_implicit_call_result(arg)
+                {
+                    captured_targets.extend(methods.iter().map(|method| {
+                        (method.generic() && !method.fixed_parameters)
+                            .then(|| {
+                                infer::captured_call_argument(
+                                    self,
+                                    method,
+                                    receiver_type,
+                                    &actual,
+                                    args,
+                                    &argument_diagnostics,
+                                    invocation_target,
+                                )
+                            })
+                            .flatten()
+                    }));
+                }
+                let has_captures = captured_targets.iter().any(Option::is_some);
                 let mut argument_target = |candidate: usize, m: &Candidate<'a>| {
+                    if let Some(Some((target, _))) = captured_targets.get(candidate) {
+                        return Some(target.clone());
+                    }
                     let mut missing_target = || {
                         if !m.fixed_parameters
                             && *branch_reference
@@ -2371,7 +2377,25 @@ impl<'a> Context<'a, '_> {
                 };
                 let first = argument_target(0, &methods[0]);
                 let mut selected = (methods.len() == 1).then(|| &methods[0]);
-                let expected = if methods
+                let expected = if has_captures && methods.len() > 1 {
+                    let candidates = methods
+                        .iter()
+                        .enumerate()
+                        .map(|(i, m)| (m, argument_target(i, m)))
+                        .collect::<Vec<_>>();
+                    self.most_specific_target(
+                        owner,
+                        receiver_type,
+                        candidates.into_iter(),
+                        args,
+                        context,
+                        offset,
+                    )?
+                    .and_then(|(method, target)| {
+                        selected = Some(method);
+                        target
+                    })
+                } else if methods
                     .iter()
                     .enumerate()
                     .skip(1)
@@ -2435,7 +2459,18 @@ impl<'a> Context<'a, '_> {
                         None => None,
                     }
                 };
-                if matches!(check, ArgumentCheck::Applicability)
+                let captured_target = selected.and_then(|selected| {
+                    let index = methods.iter().position(|m| std::ptr::eq(m, selected))?;
+                    captured_targets.get_mut(index)?.take()
+                });
+                if let Some((target, calls)) = captured_target {
+                    inferred_branch_target = matches!(arg, Expr::Conditional(..) | Expr::Switch(_));
+                    let first = self.captured_calls.len();
+                    self.captured_calls.extend(calls);
+                    let typed = self.conditional_arm(arg, ConditionalContext::Argument(&target));
+                    captured.extend(self.captured_calls.drain(first..));
+                    typed?
+                } else if matches!(check, ArgumentCheck::Applicability)
                     && *nested_callback
                     && let Some(target) = expected.as_ref().or_else(|| methods[0].params.get(index))
                 {
@@ -2580,6 +2615,31 @@ impl<'a> Context<'a, '_> {
         }))
     }
 
+    pub(super) fn reject_cyclic_arguments(
+        &self,
+        methods: &mut [Candidate<'a>],
+        receiver: Option<&Type>,
+        args: &[Expr],
+    ) -> usize {
+        if !args.iter().any(|arg| {
+            matches!(arg, Expr::Conditional(..) | Expr::Switch(_))
+                && infer::has_implicit_call_result(arg)
+        }) {
+            return 0;
+        }
+        for method in methods
+            .iter_mut()
+            .filter(|m| m.generic() && !m.fixed_parameters)
+        {
+            method.capture_mismatch =
+                infer::cyclic_argument_mismatch(self, method, receiver, args).map(Box::new);
+        }
+        methods
+            .iter()
+            .filter(|m| m.capture_mismatch.is_some())
+            .count()
+    }
+
     pub(super) fn select<'m>(
         &mut self,
         owner: &'a Class,
@@ -2590,6 +2650,12 @@ impl<'a> Context<'a, '_> {
         offset: Option<usize>,
         check: ArgumentCheck,
     ) -> Result<Option<SelectedCall<'m, 'a>>> {
+        let methods = if methods.last().is_some_and(|m| m.capture_mismatch.is_some()) {
+            let applicable = methods.partition_point(|m| m.capture_mismatch.is_none());
+            &mut methods[..applicable]
+        } else {
+            methods
+        };
         let receiver_type = receiver.ty();
         let outer = std::mem::take(&mut self.code);
         let first = self.diagnostic_count();

@@ -3727,16 +3727,55 @@ impl<'a, 'p> Context<'a, 'p> {
             unchecked: false,
             explicit,
         };
+        let rejected = self.reject_cyclic_arguments(candidates, receiver_type.ty(), args);
+        if rejected != 0 {
+            if rejected == candidates.len() {
+                if self.report_inapplicable(
+                    owner,
+                    receiver_type,
+                    check.rejected(candidates),
+                    args,
+                    None,
+                    offset,
+                )? {
+                    return Ok(None);
+                }
+                let failure = candidates[0].capture_mismatch.as_ref().unwrap();
+                let mut printer = crate::diagnostics::TypePrinter::new(self.classes).plain();
+                let detail = format!(
+                    "{} cannot be converted to {}",
+                    printer.print(&failure.actual),
+                    printer.print(&failure.formal)
+                );
+                let text = format!("incompatible types: {detail}");
+                if let Some(pos) = self
+                    .argument_positions
+                    .last()
+                    .and_then(|ps| ps.get(failure.index))
+                    .copied()
+                    .or(offset)
+                    && !self.probing_types
+                {
+                    return Err(self
+                        .classes
+                        .plain_error(pos, text, || "compiler.err.prob.found.req".into()));
+                }
+                return Err(text);
+            }
+            candidates.sort_by_key(|m| m.capture_mismatch.is_some());
+        }
+        let applicable = candidates.len() - rejected;
         let result = self.branch_parameter_types(
             owner,
             receiver_type,
-            candidates,
+            &mut candidates[..applicable],
             args,
             (offset, last),
             check,
         );
         if !self.probing_types
-            && (self.diagnostics.is_some()
+            && (rejected != 0
+                || self.diagnostics.is_some()
                 || !self.erroneous_locals.is_empty()
                 || self.class.local_captures().any(|capture| capture.erroneous))
         {
@@ -4847,7 +4886,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 CallContext::Infer,
                 Some(allocation_args.offset),
                 calls::ArgumentCheck::Invocation {
-                    originals: None,
+                    originals: Some(&allocation_args.values),
                     unchecked: saved.unchecked,
                     explicit: None,
                 },
