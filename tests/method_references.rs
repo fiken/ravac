@@ -318,9 +318,17 @@ fn inexact_method_references_do_not_pick_overloads() {
                 static void g(S3 s) { }
                 static void h(S1 s) { }
                 static void h(S2 s) { }
+                interface Action<T> { void run(T t); }
+                interface Function<T> { Number run(T t); }
+                static <T extends Number> void use(Action<T> a) { }
+                static <T extends Number> void use(Function<T> f) { }
+                void collect(Integer... values) { }
                 void test() {
                     g(Main::m);
                     h(Main::k);
+                    use(Main::k);
+                    use(this::collect);
+                    this.<Integer>use(this::collect);
                 }
             }"#,
         )],
