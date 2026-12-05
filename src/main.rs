@@ -2520,8 +2520,12 @@ fn compile_sources(
         }
     };
     let sequence = hosts_first(&units, order.unwrap_or_else(|| (0..units.len()).collect()));
-    let mut split = match parallel::jobs(files) {
-        jobs if parallel && jobs > 1 => {
+    let jobs = parallel::jobs(files);
+    // Bygges før fork, så barna deler tabellene i stedet for å lage hver sin.
+    let mut prepared = (parallel && jobs > 1)
+        .then(|| ChildOutputs::new(&units, &origins, &sequence, &classes, dest));
+    let mut split = match jobs {
+        jobs if prepared.is_some() => {
             let mut ends = vec![usize::MAX; files];
             for (position, &i) in sequence.iter().enumerate() {
                 if let Some(end) = ends.get_mut(origins[i]) {
@@ -2533,9 +2537,7 @@ fn compile_sources(
         _ => parallel::Split::Serial,
     };
     let _exit = split.exit_guard();
-    let mut child_outputs = split
-        .is_child()
-        .then(|| ChildOutputs::new(&units, &origins, &sequence, &classes, dest));
+    let mut child_outputs = prepared.take_if(|_| split.is_child());
     // Det et barn må la være uendret for at filen skal være ren: alt som meldes senere.
     macro_rules! noise {
         ($file:expr) => {{
@@ -3294,9 +3296,9 @@ fn compile_sources(
             compiled.push((class, output));
         }
     }
-    let order = split
-        .is_parent()
-        .then(|| WriteOrder::new(&units, &sequence, &classes));
+    let order = prepared
+        .filter(|_| split.is_parent())
+        .map(|outputs| outputs.order);
     let mut files = Vec::with_capacity(compiled.len());
     let mut orders = Vec::new();
     let mut written = Vec::with_capacity(compiled.len());

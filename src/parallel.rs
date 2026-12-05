@@ -598,6 +598,13 @@ mod unix {
                 }
             }
         }
+        let mut ends: Vec<_> = ends
+            .iter()
+            .enumerate()
+            .filter(|&(_, &end)| end != usize::MAX)
+            .map(|(file, &end)| (end, file))
+            .collect();
+        ends.sort_unstable();
         let _ = io::stdout().flush();
         let mut workers = Vec::with_capacity(pipes.len());
         for (k, &((report_read, report_write), (commit_read, commit_write))) in
@@ -622,13 +629,6 @@ mod unix {
                 silence();
                 crate::alloc::use_fresh_heap();
                 super::IN_CHILD.store(true, Ordering::Relaxed);
-                let mut ends: Vec<_> = ends
-                    .iter()
-                    .enumerate()
-                    .filter(|&(_, &end)| end != usize::MAX)
-                    .map(|(file, &end)| (end, file))
-                    .collect();
-                ends.sort_unstable();
                 return Split::Child(Child {
                     id: (k + 1) as u8,
                     board,
