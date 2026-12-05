@@ -43,6 +43,7 @@ pub(super) enum RejectedCandidates<'m, 'a> {
     Overloads(&'m [Candidate<'a>]),
     Selected(&'m Candidate<'a>),
     Inaccessible(&'m [Candidate<'a>]),
+    InaccessibleReceiver(&'m [Candidate<'a>], Option<&'m [Type]>),
     Explicit(&'m [Candidate<'a>], &'m [Type]),
     Constructors { diamond: bool },
     RawConstructorReference(references::RawConstructor),

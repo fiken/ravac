@@ -103,6 +103,13 @@ pub(super) enum ReferenceSearch<'a> {
     Failed(Vec<calls::Candidate<'a>>),
 }
 
+struct ReferenceCandidates<'a> {
+    methods: Vec<calls::Candidate<'a>>,
+    receiver: Type,
+    qualified: bool,
+    accessible: bool,
+}
+
 impl ReferenceSearch<'_> {
     /// Om den valgte metoden er statisk, og statiskheten til alle som passet, når søket
     /// fant noe (også når valget er tvetydig).
@@ -1385,6 +1392,20 @@ impl<'a> Context<'a, '_> {
         }
     }
 
+    pub(super) fn reference_site_accessible(&self, owner: &Class, receiver: &Type) -> Result<bool> {
+        if !matches!(receiver, Type::Array(_)) {
+            return self.type_accessible(owner);
+        }
+        let mut leaf = receiver;
+        while let Type::Array(component) = leaf {
+            leaf = component;
+        }
+        match leaf.class_name() {
+            Some(name) => self.type_accessible(self.classes.get(&name)?),
+            None => Ok(true),
+        }
+    }
+
     fn array_reference_methods(
         &self,
         array: &Type,
@@ -1542,6 +1563,17 @@ impl<'a> Context<'a, '_> {
         } else {
             receiver
         };
+        if !constructor
+            && super_target.is_none()
+            && !self.reference_site_accessible(owner, owner_type)?
+        {
+            let methods = if matches!(owner_type, Type::Array(_)) {
+                self.array_reference_methods(owner_type, name, None)?
+            } else {
+                self.inaccessible_call_candidates(owner, Some(receiver), name)?
+            };
+            return Ok(ReferenceSearch::Failed(methods));
+        }
         let methods = if matches!(owner_type, Type::Array(_)) {
             self.array_reference_methods(owner_type, name, Some(args.len()))?
         } else if let Some(target) = super_target {
@@ -1806,11 +1838,7 @@ impl<'a> Context<'a, '_> {
 
     /// Metodene en referanse kan nå uansett antall parametre, med mottakertypen og om
     /// mottakeren er en type.
-    fn reference_candidates(
-        &self,
-        base: &Expr,
-        name: &str,
-    ) -> Option<(Vec<calls::Candidate<'a>>, Type, bool)> {
+    fn reference_candidates(&self, base: &Expr, name: &str) -> Option<ReferenceCandidates<'a>> {
         let mut pool = Pool::default();
         let mut probe = self.type_probe(&mut pool);
         let (owner_type, qualified, super_target) = probe.reference_receiver(base, name).ok()?;
@@ -1818,6 +1846,7 @@ impl<'a> Context<'a, '_> {
             return None;
         }
         let owner = self.reference_class(&owner_type).ok()?;
+        let accessible = self.reference_site_accessible(owner, &owner_type).ok()?;
         let methods = if matches!(owner_type, Type::Array(_)) {
             self.array_reference_methods(&owner_type, name, None)
         } else if let Some(target) = super_target {
@@ -1828,11 +1857,18 @@ impl<'a> Context<'a, '_> {
                 name,
                 None,
             )
+        } else if !accessible {
+            self.inaccessible_call_candidates(owner, Some(&owner_type), name)
         } else {
             self.lookup_class_methods_from(None, owner, Some(&owner_type), name, None)
         }
         .ok()?;
-        Some((methods, owner_type, qualified))
+        Some(ReferenceCandidates {
+            methods,
+            receiver: owner_type,
+            qualified,
+            accessible,
+        })
     }
 
     pub(super) fn report_reference_argument_errors(&mut self, expr: &Expr) -> bool {
@@ -1999,9 +2035,18 @@ impl<'a> Context<'a, '_> {
 
     /// Om referansen er ueksakt (JLS 15.13.1), så javac bare sjekker formen ved valg av metode.
     pub(super) fn inexact_reference(&self, base: &Expr, name: &str) -> bool {
-        let Some((methods, owner_type, qualified)) = self.reference_candidates(base, name) else {
+        let Some(ReferenceCandidates {
+            methods,
+            receiver: owner_type,
+            qualified,
+            accessible,
+        }) = self.reference_candidates(base, name)
+        else {
             return false;
         };
+        if !accessible {
+            return true;
+        }
         let raw = qualified
             && matches!(&owner_type, Type::Object(n)
             if self.classes.get(n).is_ok_and(|c| {
@@ -2020,7 +2065,13 @@ impl<'a> Context<'a, '_> {
             return false;
         };
         let arity = params.len();
-        let Some((methods, owner_type, qualified)) = self.reference_candidates(base, name) else {
+        let Some(ReferenceCandidates {
+            methods,
+            receiver: owner_type,
+            qualified,
+            ..
+        }) = self.reference_candidates(base, name)
+        else {
             return true;
         };
         if matches!(owner_type, Type::Array(_)) && name == "<init>" {
@@ -2054,7 +2105,12 @@ impl<'a> Context<'a, '_> {
             return None;
         }
         let arity = self.functional_signature(target).ok()?.1.len();
-        let (methods, _, qualified) = self.reference_candidates(base, name)?;
+        let ReferenceCandidates {
+            methods,
+            qualified,
+            accessible,
+            ..
+        } = self.reference_candidates(base, name)?;
         let with_arity = |n: usize| {
             methods
                 .iter()
@@ -2069,6 +2125,10 @@ impl<'a> Context<'a, '_> {
             Some(n) if qualified => with_arity(n),
             _ => vec![],
         };
+        if !accessible {
+            return (methods.len() > 1 || bound.is_empty() && unbound.is_empty())
+                .then(|| "(compiler.misc.incompatible.arg.types.in.mref)".into());
+        }
         let wrong = if !qualified {
             (!bound.is_empty() && bound.iter().all(is_static)).then_some((&bound, false))?
         } else if bound.iter().any(is_static) || !unbound.iter().all(is_static) {
