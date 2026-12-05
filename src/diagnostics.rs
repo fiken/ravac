@@ -919,6 +919,15 @@ pub fn completion_failure(name: &str, raw: bool) -> String {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+pub enum ConstructorPlacement {
+    Outside,
+    Nested,
+    Redundant,
+    Return(usize),
+    First(bool),
+}
+
 #[derive(Clone, Copy)]
 pub enum VoidTargetError {
     Functional,
@@ -1148,6 +1157,8 @@ pub enum BodyError {
     BeforeConstructor(String),
     InitializedBeforeConstructor(String),
     FlexibleConstructorsDisabled,
+    ConstructorPlacement(ConstructorPlacement, usize),
+    NonCanonicalConstructor(String),
     /// `C.this` eller `C.super` der `C` ikke er en omsluttende klasse (binært navn).
     NotEnclosingClass(String),
     /// `q.new C()` der `C` er statisk (binært navn).
@@ -1317,6 +1328,22 @@ impl BodyError {
             Self::InitializedBeforeConstructor(name) => format!("cannot assign initialized field '{name}' before supertype constructor has been called"),
             Self::FlexibleConstructorsDisabled if classes.compiler_level < 25 => "flexible constructors is a preview feature and is disabled by default.\n  (use --enable-preview to enable flexible constructors)".into(),
             Self::FlexibleConstructorsDisabled => format!("flexible constructors is not supported in -source {}\n  (use -source 25 or higher to enable flexible constructors)", classes.source_level),
+            Self::NonCanonicalConstructor(name) => {
+                let class = classes.qualified_name(name);
+                let simple = class.rsplit('.').next().unwrap();
+                if classes.compiler_level < 22 {
+                    format!("constructor is not canonical, so its first statement must invoke another constructor of class {simple}")
+                } else {
+                    format!("constructor is not canonical, so it must invoke another constructor of class {simple}")
+                }
+            }
+            Self::ConstructorPlacement(error, _) => match error {
+                ConstructorPlacement::Outside => "explicit constructor invocation may only appear within a constructor body".into(),
+                ConstructorPlacement::Nested => "explicit constructor invocation not allowed here".into(),
+                ConstructorPlacement::Redundant => "redundant explicit constructor invocation".into(),
+                ConstructorPlacement::Return(_) => "'return' not allowed before explicit constructor invocation".into(),
+                ConstructorPlacement::First(own) => format!("call to {} must be first statement in constructor", if *own { "this" } else { "super" }),
+            },
             Self::BeforeConstructor(name) => {
                 format!("cannot reference {name} before supertype constructor has been called")
             }
@@ -1480,6 +1507,21 @@ impl BodyError {
             BodyError::InitializedBeforeConstructor(name) => return format!("compiler.err.cant.assign.initialized.before.ctor.called: {name}"),
             BodyError::FlexibleConstructorsDisabled if classes.compiler_level < 25 => return "compiler.err.preview.feature.disabled: (compiler.misc.feature.flexible.constructors)".into(),
             BodyError::FlexibleConstructorsDisabled => return format!("compiler.err.feature.not.supported.in.source: (compiler.misc.feature.flexible.constructors), {}, 25", classes.source_level),
+            BodyError::NonCanonicalConstructor(name) => {
+                let key = if classes.compiler_level < 22 {
+                    "first.statement.must.be.call.to.another.constructor"
+                } else {
+                    "non.canonical.constructor.invoke.another.constructor"
+                };
+                return format!("compiler.err.{key}: {}", classes.qualified_name(name));
+            }
+            BodyError::ConstructorPlacement(error, _) => return match error {
+                ConstructorPlacement::Outside => "compiler.err.call.must.only.appear.in.ctor".into(),
+                ConstructorPlacement::Nested => "compiler.err.ctor.calls.not.allowed.here".into(),
+                ConstructorPlacement::Redundant => "compiler.err.redundant.superclass.init".into(),
+                ConstructorPlacement::Return(_) => "compiler.err.return.before.superclass.initialized".into(),
+                ConstructorPlacement::First(own) => format!("compiler.err.call.must.be.first.stmt.in.ctor: {}", if *own { "this" } else { "super" }),
+            },
             BodyError::BeforeConstructor(name) => {
                 return format!("compiler.err.cant.ref.before.ctor.called: {name}");
             }

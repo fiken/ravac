@@ -90,8 +90,10 @@ fn visit(expr: &mut Expr, f: &mut dyn FnMut(&mut Expr)) {
             visit(base, f);
             args(&mut new.args, f);
         }
-        Expr::SuperConstructor(base, a) => {
-            visit(base, f);
+        Expr::ConstructorInvocation(target, a) => {
+            if let ConstructorReceiver::Super(Some(base)) = target {
+                visit(base, f);
+            }
             args(a, f);
         }
         Expr::Index(a, b, _)

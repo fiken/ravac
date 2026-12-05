@@ -94,6 +94,30 @@ class Child extends Parent {
 }
 
 #[test]
+fn misplaced_constructor_calls_are_attributed_before_the_placement_check() {
+    let level = success(jdk("javac").arg("-version"));
+    let flags = if level.stdout.starts_with(b"javac 25") {
+        &["--release", "25"][..]
+    } else {
+        &[]
+    };
+    compare_diagnostics(
+        "misplaced-constructor",
+        &[(
+            "Bad.java",
+            r#"class Bad {
+    void f() { super(missing); }
+    Runnable lambda() { return () -> this(); }
+    Bad() { if (true) return; if (2>1) return; super(); super(7,8); }
+    Bad(int n) { if (n>0) return; super(); this(); }
+    record R(int n) { R(float f) {} R(short s) { super(); } R(long l) { { this((int) l); } } }
+}"#,
+        )],
+        flags,
+    );
+}
+
+#[test]
 fn constructor_prologues_cannot_reference_the_object() {
     compare_diagnostics(
         "prologue",
@@ -437,6 +461,18 @@ fn qualified_new_checks_the_captured_qualifiers_type_arguments() {
 
 #[test]
 fn constructor_arguments_reject_uninitialized_lexical_receivers() {
+    compare_diagnostics(
+        "early-inherited-method",
+        &[(
+            "Early.java",
+            r#"class Base { int f() { return 1; } }
+class Early extends Base {
+    Early(Object o) {}
+    Early() { this(new Object() { int k = f(); }); }
+}"#,
+        )],
+        &[],
+    );
     compare_diagnostics(
         "early-lexical-receivers",
         &[(

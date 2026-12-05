@@ -686,6 +686,12 @@ struct InitializerContext {
     field: Option<usize>,
 }
 
+struct RecordConstructor {
+    class_depth: usize,
+    lambda_depth: usize,
+    first_is_this: Option<bool>,
+}
+
 #[derive(Default)]
 pub struct LocalClass {
     pub name_conflict: Option<LocalNameConflict>,
@@ -1471,6 +1477,7 @@ pub struct Field {
 #[derive(Clone, Copy)]
 pub struct MethodSpan {
     pub compact_constructor: bool,
+    pub record_delegates: bool,
     pub start: usize,
     pub first_parameter: Option<usize>,
     pub name: usize,
@@ -1727,8 +1734,8 @@ pub struct InvocationArgs {
     pub type_arguments: Option<usize>,
     /// Eksplisitte typeargumenter til en generisk konstruktør, som i `new <T>C()`.
     pub constructor_types: Option<Box<InvocationTypes>>,
-    /// Posisjonen til `.` i `q.super(...)`, der javac plasserer diagnoser for kallet.
-    pub qualified_at: Option<usize>,
+    /// Starten på et eksplisitt konstruktørkall, eller punktumet i et kvalifisert superkall.
+    pub explicit_selector: Option<usize>,
     pub end: usize,
     pub last: usize,
     /// javacs posisjon for hvert argument, som i diagnoser om argumentet.
@@ -1931,6 +1938,12 @@ pub struct QualifiedNew {
 }
 
 #[derive(Clone)]
+pub enum ConstructorReceiver {
+    This,
+    Super(Option<Box<Expr>>),
+}
+
+#[derive(Clone)]
 pub enum Expr {
     Switch(Switch),
     Float(f32),
@@ -1977,7 +1990,7 @@ pub enum Expr {
     This(usize),
     /// Kvalifisert `T.super` har med posisjonen til punktumet.
     Super(Option<String>, usize),
-    SuperConstructor(Box<Expr>, InvocationArgs),
+    ConstructorInvocation(ConstructorReceiver, InvocationArgs),
     Null,
     /// javacs `JCErroneous` ved posisjonen: parseren har meldt feil; typen er feiltypen.
     Erroneous(usize, Box<[Expr]>),
@@ -2038,6 +2051,7 @@ impl Expr {
                 | Self::Compound(..)
                 | Self::Increment(..)
                 | Self::Call(..)
+                | Self::ConstructorInvocation(..)
                 | Self::New(..)
                 | Self::Anonymous(..)
                 | Self::MemberNew(..)
@@ -2665,6 +2679,7 @@ struct Parser<'a> {
     generated: Vec<Class>,
     enclosing_method: Option<(String, String)>,
     initializer_lambda: Option<InitializerContext>,
+    record_constructor: Option<RecordConstructor>,
     /// Lambdaene utenfor klassekroppen vi står i.
     class_lambdas: usize,
     /// Om klassen vi står i er lokal, anonym eller ligger i en slik.
@@ -2901,6 +2916,7 @@ impl<'a> Source<'a> {
             generated: vec![],
             enclosing_method: None,
             initializer_lambda: None,
+            record_constructor: None,
             class_lambdas: 0,
             in_local_class: false,
             block_depth: 0,
@@ -5448,6 +5464,7 @@ impl<'a> Parser<'a> {
             if conflicting_abstract && self.peek() == "{" {
                 flags &= !ABSTRACT;
             }
+            let mut record_delegates = false;
             let mut body = if parameter_semicolon.is_some() {
                 vec![]
             } else if flags & NATIVE != 0 {
@@ -5486,7 +5503,13 @@ impl<'a> Parser<'a> {
                 let previous = self.enclosing_method.replace((name.clone(), descriptor));
                 let initializer = self.initializer_lambda.take();
                 self.strict_context = class_strict || explicit_strict;
-                let body = self.member_block()?;
+                let body = if constructor && class.components.is_some() {
+                    let (body, delegates) = self.record_constructor_body()?;
+                    record_delegates = delegates;
+                    body
+                } else {
+                    self.member_block()?
+                };
                 self.strict_context = class_strict;
                 self.enclosing_method = previous;
                 self.initializer_lambda = initializer;
@@ -5532,6 +5555,7 @@ impl<'a> Parser<'a> {
                 binary_metadata: None,
                 source_span: Some(MethodSpan {
                     compact_constructor: compact,
+                    record_delegates,
                     start: declaration_start,
                     first_parameter,
                     name: name_offset,
@@ -5696,6 +5720,23 @@ impl<'a> Parser<'a> {
         let body = self.with_annotation_scan(Some(start + 1), Self::block)?;
         self.anchor_repeated_groups(first, start);
         Ok(body)
+    }
+
+    fn record_constructor_body(&mut self) -> Result<(Vec<Statement>, bool)> {
+        let outer = self.record_constructor.replace(RecordConstructor {
+            class_depth: self.class_order.len(),
+            lambda_depth: self.lambda_names.len(),
+            first_is_this: None,
+        });
+        let body = self.member_block();
+        let record = std::mem::replace(&mut self.record_constructor, outer).unwrap();
+        let body = body?;
+        let delegates = if self.source.compiler_release >= 22 {
+            record.first_is_this == Some(true)
+        } else {
+            matches!(body.first().map(|s| &s.kind), Some(Stmt::This(_)))
+        };
+        Ok((body, delegates))
     }
 
     fn initializer_block(&mut self, is_static: bool) -> Result<Vec<Statement>> {
@@ -6271,6 +6312,7 @@ impl<'a> Parser<'a> {
         if self.peek() == "{" {
             return Ok(Stmt::Block(self.block()?));
         }
+        let selector = self.words[self.pos].0;
         let constructor_types = if let Some(end) = self.type_arguments_end(self.pos)
             && matches!(self.words.get(end).map(|t| t.1), Some("super" | "this"))
             && self.words.get(end + 1).map(|t| t.1) == Some("(")
@@ -6285,7 +6327,7 @@ impl<'a> Parser<'a> {
         if matches!(self.peek(), "super" | "this") && self.words[self.pos + 1].1 == "(" {
             let own = self.peek() == "this";
             self.pos += 1;
-            let mut args = self.args(self.words[self.pos].0)?;
+            let mut args = self.explicit_constructor_args(own, selector)?;
             args.constructor_types = constructor_types;
             self.need(";")?;
             return Ok(if own {
@@ -6924,7 +6966,7 @@ impl<'a> Parser<'a> {
         self.statement_start = enclosing;
         let expr = expr?;
         let grouped = self.last_group == Some((start, self.pos));
-        if grouped || !(expr.statement_expression() || matches!(expr, Expr::SuperConstructor(..))) {
+        if grouped || !expr.statement_expression() {
             self.declaration_errors.push((
                 if grouped { start } else { offset },
                 DeclarationError::NotStatement(self.words[self.pos].0),
@@ -6933,7 +6975,10 @@ impl<'a> Parser<'a> {
         }
         Ok(match expr {
             Expr::Assign(lhs, rhs, _) => Stmt::Assign(*lhs, *rhs),
-            Expr::SuperConstructor(base, args) => Stmt::Super(Some(*base), args),
+            Expr::ConstructorInvocation(ConstructorReceiver::Super(base), args) => {
+                Stmt::Super(base.map(|e| *e), args)
+            }
+            Expr::ConstructorInvocation(ConstructorReceiver::This, args) => Stmt::This(args),
             other => Stmt::Eval(other),
         })
     }
@@ -6984,6 +7029,18 @@ impl<'a> Parser<'a> {
         }
         Ok(Expr::ArrayInit(ty, values, annotations, offset, explicit))
     }
+    fn explicit_constructor_args(&mut self, own: bool, selector: usize) -> Result<InvocationArgs> {
+        if let Some(record) = &mut self.record_constructor
+            && record.class_depth == self.class_order.len()
+            && record.lambda_depth == self.lambda_names.len()
+        {
+            record.first_is_this.get_or_insert(own);
+        }
+        let mut args = self.args(self.words[self.pos].0)?;
+        args.explicit_selector = Some(selector);
+        Ok(args)
+    }
+
     fn args(&mut self, offset: usize) -> Result<InvocationArgs> {
         Ok(self.arguments_with_site(offset)?.0)
     }
@@ -7017,7 +7074,7 @@ impl<'a> Parser<'a> {
                 diamond: None,
                 type_arguments: None,
                 constructor_types: None,
-                qualified_at: None,
+                explicit_selector: None,
                 values: args,
                 offset,
                 end: self.previous_end(),
@@ -7736,6 +7793,17 @@ impl<'a> Parser<'a> {
                 self.report_syntax_error(site, DeclarationError::MissingExpression);
                 Expr::erroneous(site)
             }
+        } else if matches!(self.peek(), "this" | "super") && self.words[self.pos + 1].1 == "(" {
+            let target = if self.peek() == "this" {
+                ConstructorReceiver::This
+            } else {
+                ConstructorReceiver::Super(None)
+            };
+            self.pos += 1;
+            *offset = self.words[self.pos].0;
+            let args =
+                self.explicit_constructor_args(matches!(target, ConstructorReceiver::This), start)?;
+            Expr::ConstructorInvocation(target, args)
         } else if self.take("super") {
             self.variable_use("this");
             Expr::Super(None, self.words[self.pos - 1].0)
@@ -7877,9 +7945,11 @@ impl<'a> Parser<'a> {
                 continue;
             }
             if self.take("super") {
-                let mut args = self.args(self.words[self.pos].0)?;
-                args.qualified_at = Some(*offset);
-                expr = Expr::SuperConstructor(Box::new(expr), args);
+                let args = self.explicit_constructor_args(false, *offset)?;
+                expr = Expr::ConstructorInvocation(
+                    ConstructorReceiver::Super(Some(Box::new(expr))),
+                    args,
+                );
                 continue;
             }
             if self.take("new") {
@@ -7974,10 +8044,12 @@ impl<'a> Parser<'a> {
             };
             if types.is_some() && self.peek() == "super" && self.words[self.pos + 1].1 == "(" {
                 self.pos += 1;
-                let mut args = self.args(self.words[self.pos].0)?;
+                let mut args = self.explicit_constructor_args(false, *offset)?;
                 args.constructor_types = types;
-                args.qualified_at = Some(*offset);
-                expr = Expr::SuperConstructor(Box::new(expr), args);
+                expr = Expr::ConstructorInvocation(
+                    ConstructorReceiver::Super(Some(Box::new(expr))),
+                    args,
+                );
                 continue;
             }
             let name = self.name()?;

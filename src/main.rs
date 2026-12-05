@@ -2609,7 +2609,8 @@ fn compile_sources(
                 }
                 let sort_offset = match error.kind {
                     diagnostics::BodyError::AnonymousConstructor { after_super, .. } => after_super,
-                    diagnostics::BodyError::TargetMismatch { order, .. } => order,
+                    diagnostics::BodyError::TargetMismatch { order, .. }
+                    | diagnostics::BodyError::ConstructorPlacement(_, order) => order,
                     _ => error.offset,
                 };
                 let entry = (file, sort_offset, message);
