@@ -1363,27 +1363,27 @@ impl<'a> Context<'a, '_> {
 
     fn report_branch_resolution_errors(&mut self, args: &[Expr], methods: &[Candidate]) {
         let mut errors = vec![];
-        for offset in 0..args.len() {
-            let i = if methods.len() == 1 {
-                args.len() - 1 - offset
-            } else {
-                offset
-            };
-            let arg = &args[i];
+        let mut check = |arg: &Expr, target: Option<&Type>| {
             if !matches!(arg, Expr::Conditional(..) | Expr::Switch(_)) {
-                continue;
+                return;
             }
             let mut pool = Pool::default();
             let mut probe = self.type_probe(&mut pool);
             probe.probing_types = false;
             probe.diagnostics = Some(&mut errors);
-            match methods {
-                [method] if let Some(target) = method.functional_parameter(i) => {
-                    let _ = probe.checked_expr(arg, target);
-                }
-                _ => {
-                    let _ = probe.invocation_expr(arg, CallContext::Infer);
-                }
+            if let Some(target) = target {
+                let _ = probe.checked_expr(arg, target);
+            } else {
+                let _ = probe.invocation_expr(arg, CallContext::Infer);
+            }
+        };
+        if let [method] = methods {
+            for (i, arg) in args.iter().enumerate().rev() {
+                check(arg, method.functional_parameter(i));
+            }
+        } else {
+            for arg in args {
+                check(arg, None);
             }
         }
         errors.retain(|err| {
