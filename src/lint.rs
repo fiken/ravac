@@ -1,5 +1,6 @@
 use crate::syntax::ResourceSite;
 pub(crate) mod api;
+mod attribution;
 pub(crate) mod preview;
 mod rawtypes;
 pub(crate) mod this_escape;
@@ -76,6 +77,53 @@ pub(crate) struct Warning {
 }
 
 impl Warning {
+    fn scheduled_order(
+        &self,
+        source: &SourceWarnings,
+        classes: &Classes<'_>,
+    ) -> (usize, bool, (usize, usize, usize, usize)) {
+        let flow = matches!(
+            self.kind,
+            WarningKind::Fallthrough
+                | WarningKind::ThisEscape { .. }
+                | WarningKind::AbruptFinally
+                | WarningKind::UnusedResource(..)
+        );
+        let (mut anchor, group, position) = self.order();
+        if matches!(self.kind, WarningKind::RawType(..)) {
+            anchor = source
+                .raw_order
+                .get(&self.offset)
+                .copied()
+                .unwrap_or(anchor);
+        }
+        let processing_order = match &self.kind {
+            WarningKind::Deprecated(usage) => usage.processing_order,
+            _ => None,
+        };
+        let declaration_order = (
+            anchor,
+            group,
+            processing_order.unwrap_or(usize::MAX),
+            position,
+        );
+        if flow
+            && let Some((name, span)) = source
+                .top_levels
+                .iter()
+                .find(|(_, span)| span.contains(&self.offset))
+        {
+            let end = classes
+                .find(name)
+                .ok()
+                .flatten()
+                .and_then(|c| c.hierarchy_sites.as_ref())
+                .map_or(span.end - 1, |s| s.end);
+            (end, flow, declaration_order)
+        } else {
+            (anchor, flow, declaration_order)
+        }
+    }
     fn order(&self) -> (usize, usize, usize) {
         match &self.kind {
             WarningKind::Deprecated(usage) => usage.order.unwrap_or((self.offset, self.offset, 0)),
@@ -903,52 +951,26 @@ impl Lint {
         let mut attr_warned = false;
         for (i, source) in sources.iter_mut().enumerate() {
             self.round_deprecations.apply(&paths[i], &texts[i], source);
-            let order = |event: &Warning| {
-                let flow = matches!(
-                    event.kind,
-                    WarningKind::Fallthrough
-                        | WarningKind::ThisEscape { .. }
-                        | WarningKind::AbruptFinally
-                        | WarningKind::UnusedResource(..)
-                );
-                let (mut anchor, group, position) = event.order();
-                if matches!(event.kind, WarningKind::RawType(..)) {
-                    anchor = source
-                        .raw_order
-                        .get(&event.offset)
-                        .copied()
-                        .unwrap_or(anchor);
-                }
-                let processing_order = match &event.kind {
-                    WarningKind::Deprecated(usage) => usage.processing_order,
-                    _ => None,
-                };
-                let declaration_order = (
-                    anchor,
-                    group,
-                    processing_order.unwrap_or(usize::MAX),
-                    position,
-                );
-                if flow
-                    && let Some((name, span)) = source
-                        .top_levels
-                        .iter()
-                        .find(|(_, span)| span.contains(&event.offset))
-                {
-                    let end = classes
-                        .find(name)
-                        .ok()
-                        .flatten()
-                        .and_then(|c| c.hierarchy_sites.as_ref())
-                        .map_or(span.end - 1, |s| s.end);
-                    (end, flow, declaration_order)
-                } else {
-                    (anchor, flow, declaration_order)
-                }
-            };
-            source.events.sort_by_cached_key(&order);
-            for event in &source.events {
-                let (pos, flow, _) = order(event);
+        }
+        let mut events: Vec<_> = sources
+            .iter()
+            .enumerate()
+            .flat_map(|(file, s)| s.events.iter().map(move |e| (file, e)))
+            .collect();
+        let attribution = if events.len() > 1 {
+            attribution::Order::new(sources, classes)
+        } else {
+            Default::default()
+        };
+        events.sort_by_cached_key(|&(file, event)| {
+            let key = event.scheduled_order(&sources[file], classes);
+            (attribution.key(file, key.0, key.1), key)
+        });
+        for group in events.chunk_by(|a, b| a.0 == b.0) {
+            let i = group[0].0;
+            let source = &sources[i];
+            for &(_, event) in group {
+                let (pos, flow, _) = event.scheduled_order(source, classes);
                 if flow
                     && !scheduled
                     && !classes.stop.allows(
@@ -1097,11 +1119,12 @@ impl Lint {
                         if !visible {
                             continue;
                         }
+                        let (file, pos, _) = attribution.key(i, pos, flow);
                         if matches!(
                             event.kind,
                             WarningKind::FunctionalThrows { .. } | WarningKind::RawCall { .. }
                         ) {
-                            result.before_errors.insert((i, pos));
+                            result.before_errors.insert((file, pos));
                         }
                         let (line, col) = texts[i].position(event.offset);
                         let warnings = if flow && scheduled {
@@ -1110,7 +1133,7 @@ impl Lint {
                             &mut result.warnings
                         };
                         warnings.push((
-                            i,
+                            file,
                             pos,
                             crate::diagnostics::keys::Message {
                                 key,

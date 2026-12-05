@@ -348,3 +348,33 @@ fn constructor_escape_tracks_selected_methods_and_prunes_call_chains() {
         );
     }
 }
+
+#[test]
+fn nested_classes_attribute_their_superclasses_before_member_warnings() {
+    let sources = [
+        (
+            "Child.java",
+            r#"class Child {
+    void before() { new Old(); }
+    Parent nested = new Parent() { void hook() {} };
+    void after() { new Old(); }
+}"#,
+        ),
+        (
+            "Parent.java",
+            r#"class Parent extends Base {
+    void inherited() {}
+    @Deprecated void hook() {}
+}
+class Base { @Deprecated void inherited() {} }
+@Deprecated class Old {}"#,
+        ),
+    ];
+    for options in [
+        &["-Xlint:deprecation"][..],
+        &["-Xlint:deprecation", "-Xmaxwarns", "2"],
+        &["-Xlint:deprecation", "-XDcompilePolicy=byfile"],
+    ] {
+        compare_diagnostics("nested_superclass_warnings", &sources, options);
+    }
+}
