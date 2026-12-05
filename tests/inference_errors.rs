@@ -3,6 +3,27 @@ mod common;
 use common::{compare_diagnostics, compare_program};
 
 #[test]
+fn parameterized_bounds_retain_known_types_after_an_unresolved_argument() {
+    let source = r#"import java.util.List;
+class T<A extends Number & List<List<Missing>>> {
+    static <X extends Number & List<List<Missing>>> void accept(X x) {}
+    static <Y extends List<Missing[]>> void arrays(Y y) {}
+    T<String> declaration;
+    void check(List<String> flat, List<List<String>> nested, List<String[]> arr, A value) {
+        accept(flat);
+        accept(nested);
+        T.<List<List<String>>>accept(nested);
+        arrays(arr);
+        T.<List<String[]>>arrays(arr);
+        value.intValue();
+        value.size();
+    }
+}
+"#;
+    compare_diagnostics("parameterized-missing-bound", &[("T.java", source)], &[]);
+}
+
+#[test]
 fn missing_intersection_bounds_recover_per_type_parameter() {
     let source = r#"class Pair<A extends Number & Missing, B extends Runnable> {}
 class T {

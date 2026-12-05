@@ -7,6 +7,13 @@ pub(super) enum DimensionMode {
     Varargs,
 }
 
+enum ParameterBound {
+    Valid(Type),
+    Missing,
+    Partial(Type),
+    Invalid,
+}
+
 pub(super) struct TypeChecks {
     declarations: usize,
     pub(super) validations: usize,
@@ -155,7 +162,7 @@ impl Parser<'_> {
             declarations.push((name.clone(), offset));
             let mut bound_annotations = vec![];
             let mut first_invalid = false;
-            let mut missing_component = false;
+            let mut error_bound = None;
             let bound = if self.take("extends") {
                 let (bound, _) = self.type_parameter_bound(
                     TypeTarget::Bound {
@@ -165,14 +172,19 @@ impl Parser<'_> {
                     },
                     &mut bound_annotations,
                     true,
-                    &mut missing_component,
                 )?;
-                first_invalid = bound.is_none();
-                bound.unwrap_or_else(|| Type::Object("java/lang/Object".into()))
+                match bound {
+                    ParameterBound::Valid(ty) => ty,
+                    bound => {
+                        error_bound = Some(bound);
+                        first_invalid = true;
+                        Type::Object("java/lang/Object".into())
+                    }
+                }
             } else {
                 Type::Object("java/lang/Object".into())
             };
-            let interface = match &bound {
+            let mut interface = match &bound {
                 Type::Object(raw) | Type::Parameterized(raw, _) => {
                     (self.lookup.flags)(raw)?.is_some_and(|f| f & INTERFACE != 0)
                 }
@@ -184,11 +196,6 @@ impl Parser<'_> {
                 }
                 _ => return Err("invalid type variable bound".into()),
             };
-            signature.push_str(&name);
-            signature.push(':');
-            if interface {
-                signature.push(':');
-            }
             let mut bounds = vec![bound];
             let mut position = u8::from(interface);
             for a in &mut bound_annotations {
@@ -199,12 +206,10 @@ impl Parser<'_> {
                 };
             }
             annotations.append(&mut bound_annotations);
-            signature.push_str(&bounds[0].signature());
             while self.take("&") {
                 let first_secondary = position == u8::from(interface);
                 position = position.checked_add(1).ok_or("too many bounds")?;
                 let first_variable = matches!(bounds[0], Type::Variable(..));
-                let mut missing = false;
                 let (next, offset) = self.type_parameter_bound(
                     TypeTarget::Bound {
                         method,
@@ -213,23 +218,28 @@ impl Parser<'_> {
                     },
                     &mut bound_annotations,
                     !first_invalid && !first_variable,
-                    &mut missing,
                 )?;
                 if first_invalid {
                     bound_annotations.clear();
                     continue;
                 }
-                let Some(next) = next else {
-                    missing_component |= missing && !first_variable;
-                    if first_variable && first_secondary && !missing {
-                        problems.push((
-                            usize::from(index),
-                            offset,
-                            DeclarationError::BoundAfterVariable,
-                        ));
+                let next = match next {
+                    ParameterBound::Valid(ty) => ty,
+                    bound => {
+                        if first_variable {
+                            if first_secondary && !matches!(bound, ParameterBound::Missing) {
+                                problems.push((
+                                    usize::from(index),
+                                    offset,
+                                    DeclarationError::BoundAfterVariable,
+                                ));
+                            }
+                        } else if !matches!(bound, ParameterBound::Invalid) {
+                            error_bound = Some(bound);
+                        }
+                        bound_annotations.clear();
+                        continue;
                     }
-                    bound_annotations.clear();
-                    continue;
                 };
                 if let Type::Variable(parent, _) = &next {
                     variable_bounds.push((usize::from(index), parent.clone()));
@@ -256,17 +266,27 @@ impl Parser<'_> {
                 if let Some(problem) = problem {
                     problems.push((usize::from(index), offset, problem));
                 }
-                signature.push(':');
-                signature.push_str(&next.signature());
                 bounds.push(next);
                 annotations.append(&mut bound_annotations);
             }
-            if missing_component {
+            if let Some(ParameterBound::Partial(ty)) = error_bound {
+                interface = (self.lookup.flags)(ty.declared_name().unwrap())?
+                    .is_some_and(|flags| flags & INTERFACE != 0);
+                bounds = vec![ty];
+            } else if matches!(error_bound, Some(ParameterBound::Missing)) {
                 self.checks
                     .erroneous_formals
                     .entry(formals_offset)
                     .or_default()
                     .push(index);
+            }
+            signature.push_str(&name);
+            if interface {
+                signature.push(':');
+            }
+            for bound in &bounds {
+                signature.push(':');
+                signature.push_str(&bound.signature());
             }
             if bounds.len() > 1 && !bounds.iter().any(|b| matches!(b, Type::Variable(..))) {
                 let mut parents = bounds.clone();
@@ -619,23 +639,35 @@ impl Parser<'_> {
         target: TypeTarget,
         annotations: &mut Vec<Annotation>,
         report: bool,
-        missing: &mut bool,
-    ) -> Result<(Option<Type>, usize)> {
+    ) -> Result<(ParameterBound, usize)> {
         let issues = self.checks.enter_issues.len();
         let (ty, site) = self.header_type(annotations, target)?;
         let offset = site.application.unwrap_or(site.offset);
         let mut erroneous = false;
+        let mut unresolved = false;
         for issue in &mut self.checks.enter_issues[issues..] {
-            erroneous |= issue.recover_missing_type() || issue.erroneous_type();
-        }
-        if erroneous {
-            if let Some(name) = ty.declared_name() {
-                *missing = (self.lookup.flags)(name)?.is_none();
+            if issue.recover_missing_type() {
+                unresolved = true;
+            } else {
+                erroneous |= issue.erroneous_type();
             }
-            return Ok((None, offset));
+        }
+        if unresolved || erroneous {
+            let recovered = match ty.declared_name() {
+                Some(name) if (self.lookup.flags)(name)?.is_none() => ParameterBound::Missing,
+                Some(_) if unresolved && !erroneous => {
+                    if ty.erroneous(&|name| Ok((self.lookup.flags)(name)?.is_none()))? {
+                        ParameterBound::Partial(ty)
+                    } else {
+                        ParameterBound::Valid(ty)
+                    }
+                }
+                _ => ParameterBound::Invalid,
+            };
+            return Ok((recovered, offset));
         }
         if ty.declared_name().is_some() || matches!(ty, Type::Variable(..)) {
-            return Ok((Some(ty), offset));
+            return Ok((ParameterBound::Valid(ty), offset));
         }
         if report {
             for annotation in annotations.iter_mut() {
@@ -659,7 +691,7 @@ impl Parser<'_> {
                 },
             ));
         }
-        Ok((None, offset))
+        Ok((ParameterBound::Invalid, offset))
     }
 
     fn header_type(
