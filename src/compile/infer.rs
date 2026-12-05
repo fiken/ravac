@@ -95,6 +95,7 @@ fn boxed(t: &Type) -> Option<Type> {
 
 #[derive(Clone, Default)]
 struct Var {
+    diamond_parameter: bool,
     name: String,
     eq: Vec<Type>,
     upper: Vec<Type>,
@@ -599,8 +600,14 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
     }
 
     fn dependent_declarations(&self) -> bool {
-        self.vars.iter().any(|v| {
-            v.capture.is_none() && v.upper[..v.declared_upper_count].iter().any(|t| !proper(t))
+        self.vars.iter().enumerate().any(|(i, v)| {
+            v.capture.is_none()
+                && !v.diamond_parameter
+                && v.upper[..v.declared_upper_count].iter().any(|t| {
+                    let mut depends = false;
+                    visit(t, &mut |other| depends |= other != i);
+                    depends
+                })
         })
     }
 
@@ -1034,8 +1041,25 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                 })
             };
             let depends = |ts: &[Type]| ts.iter().any(|t| ivar(t) == Some(a));
-            let projected = self.vars.iter().any(|v| {
+            let projected = self.vars.iter().enumerate().any(|(i, v)| {
                 let equal = depends(&v.eq);
+                if equal && v.upper[..v.declared_upper_count].iter().any(|u| !proper(u)) {
+                    let mut declared = Solver::new(self.classes);
+                    declared.vars = self
+                        .vars
+                        .iter()
+                        .map(|var| Var {
+                            upper: var.upper[..var.declared_upper_count]
+                                .iter()
+                                .map(|u| substitute(u, values))
+                                .collect(),
+                            ..Var::default()
+                        })
+                        .collect();
+                    if declared.add_eq(i, captured.clone()).is_err() {
+                        return true;
+                    }
+                }
                 (equal || depends(&v.upper)) && (rejects(&v.lower, true) || rejects(&v.eq, true))
                     || (equal || depends(&v.lower))
                         && (rejects(&v.upper, false) || rejects(&v.eq, false))
@@ -2977,8 +3001,10 @@ pub(super) fn captured_call_argument(
     receiver: Option<&Type>,
     prefix: &[Type],
     args: &[Expr],
+    prefix_errors: &[usize],
     target: Option<&Type>,
 ) -> Option<(Type, Vec<CapturedCall>)> {
+    let (previous, args) = args.split_at_checked(prefix.len())?;
     let (arg, tail) = args.split_first()?;
     let branch = matches!(arg, Expr::Conditional(..) | Expr::Switch(_));
     if branch
@@ -3019,7 +3045,9 @@ pub(super) fn captured_call_argument(
     let outer = first..solver.vars.len();
     let index = prefix.len();
     let arity = index + args.len();
-    let prefix = prefix.get(generics::hidden_parameters(method.owner, method)..)?;
+    let hidden = generics::hidden_parameters(method.owner, method);
+    let prefix = prefix.get(hidden..)?;
+    let previous = previous.get(hidden..)?;
     let expanded = method.flags & VARARGS != 0 && prefix.len() + args.len() >= params.len();
     if expanded {
         calls::expand_varargs(&mut params, prefix.len() + args.len())?;
@@ -3027,8 +3055,17 @@ pub(super) fn captured_call_argument(
     if prefix.len() + args.len() != params.len() || proper(&params[prefix.len()]) {
         return None;
     }
-    for (ty, p) in prefix.iter().zip(&params) {
-        solver.compatible(ty, p).ok()?;
+    for (i, ((expr, ty), param)) in previous.iter().zip(prefix).zip(&params).enumerate() {
+        // A previously attributed diamond no longer carries its fresh class variables.
+        if branch
+            && expr.uses_diamond()
+            && !prefix_errors.contains(&(hidden + i))
+            && !erroneous_value(expr, ty)
+        {
+            solver.operand(ctx, expr, param)?;
+        } else {
+            solver.compatible(ty, param).ok()?;
+        }
     }
     let formal = &params[prefix.len()];
     for (_, _, ty) in &calls {
@@ -3800,11 +3837,15 @@ impl<'e> Solver<'_, '_, 'e> {
             &candidates,
         )?
         .map(|c| &owner.methods[c.index]);
+        let first = self.vars.len();
         let MethodType {
             params,
             result: class_type,
             ..
         } = self.constructor_type(owner, ctor, enclosing)?;
+        for variable in &mut self.vars[first..] {
+            variable.diamond_parameter = true;
+        }
         self.lift_arguments(ctx, args, &params)?;
         Some(qualify_diamond(enclosing, class_type))
     }

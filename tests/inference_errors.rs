@@ -179,6 +179,66 @@ fn conditional_captures_use_the_binding_visible_at_each_result() {
 }
 
 #[test]
+fn diamond_siblings_keep_their_inference_variables_across_branches() {
+    let source = r#"package demo;
+class Main {
+    static class Box<T> { T value; Box() {} Box(T value) { this.value = value; } }
+    static class Numeric<N extends Number & Comparable<N>> extends Box<N> {
+        Numeric() {}
+        <K extends N> Numeric(K k) { super(k); }
+    }
+    static <I> Box<? extends I> read(Box<I> b) { return b; }
+    static <I> Box<? extends I> box(I value) { return new Box<>(value); }
+    static <T> T hit(Box<T> a, Box<T> b) { return b.value; }
+    static <T> T pick(Box<? extends T> a, Box<T> b) { return b.value; }
+    static Integer bounded(boolean flag, Box<Integer> n) {
+        return hit(new Numeric<>(), flag ? read(n) : box(9));
+    }
+    static Integer constructed(boolean flag, Box<Integer> n) {
+        return hit(new Numeric<>(n.value), flag ? read(n) : box(9));
+    }
+    public static void main(String[] args) {
+        Box<Integer> n = new Box<>(7);
+        System.out.println(bounded(true,n) + "/" + bounded(false,n) + "/" +
+            pick(new Box<Integer>(), args.length == 0 ? read(n) : read(n)) + "/" + constructed(false,n));
+    }
+}"#;
+    assert_eq!(
+        compare_program("conditional-diamond-siblings", source),
+        b"7/9/7/9\n"
+    );
+}
+
+#[test]
+fn unconstrained_diamond_cannot_unify_distinct_branch_captures() {
+    let source = r#"class T {
+    static class Box<V> { V value; }
+    static <I> Box<? extends I> read(Box<I> b) { return b; }
+    static <T> void put(Box<? extends T> a, Box<T> b) { b.value = a.value; }
+    void test(Box<String> s, boolean flag, int n) {
+        put(new Box<>(), flag ? read(s) : read(s));
+        put(new Box<>(), switch (n) { case 0 -> read(s); default -> read(s); });
+    }
+}"#;
+    let workspace = common::Workspace::new("distinct-diamond-sibling-captures");
+    std::fs::write(workspace.0.join("T.java"), source).unwrap();
+    for mut compiler in [common::jdk("javac"), common::ravac()] {
+        let output = compiler
+            .current_dir(&workspace.0)
+            .args(["--release", "21", "-XDrawDiagnostics", "T.java"])
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        let errors = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(
+            errors.matches("compiler.err.cant.apply.symbol").count(),
+            2,
+            "{errors}"
+        );
+    }
+}
+
+#[test]
 fn static_library_calls_enforce_inferred_type_parameter_bounds() {
     let source = r#"import static java.util.EnumSet.noneOf;
 class T {
