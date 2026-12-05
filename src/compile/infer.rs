@@ -1173,7 +1173,9 @@ pub(super) fn lambda_bound_error<'e>(
     args: impl ExactSizeIterator<Item = (Option<&'e Expr>, Option<&'e Type>)>,
 ) -> Option<(bool, String)> {
     let mut solver = Solver::new(ctx.classes);
-    let MethodType { mut params, .. } = solver.method_type(method.owner, receiver, method)?;
+    let MethodType {
+        mut params, result, ..
+    } = solver.method_type(method.owner, receiver, method)?;
     if method.flags & VARARGS != 0 {
         calls::expand_varargs(&mut params, args.len())?;
     }
@@ -1202,23 +1204,35 @@ pub(super) fn lambda_bound_error<'e>(
         };
         arguments.push((arg, param, deferred));
     }
-    let mut ordered = solver.clone();
-    for phase in [false, true] {
-        for (arg, param, _) in arguments.iter().filter(|(_, _, later)| *later == phase) {
-            if solver.argument(ctx, arg, param).is_none() {
-                if !matches!(arg, Expr::Lambda(_)) {
-                    return None;
+    let bounds_error = |target: Option<&Type>| {
+        let mut ordered = solver.clone();
+        let mut solver = solver.clone();
+        for phase in [false, true] {
+            if phase && let Some(target) = target {
+                if solver.return_compatible(&result, target).is_err() {
+                    return Some((true, solver.failure_message()?));
                 }
-                let reason = solver.failure_message()?;
-                // javac inkorporerer grensene samlet, i argumentenes kilderekkefølge.
-                for (arg, param, _) in arguments.iter().filter(|(_, _, later)| phase || !*later) {
-                    let _ = ordered.argument(ctx, arg, param);
+                ordered.return_compatible(&result, target).ok()?;
+            }
+            for (arg, param, _) in arguments.iter().filter(|(_, _, later)| *later == phase) {
+                if solver.argument(ctx, arg, param).is_none() {
+                    if !matches!(arg, Expr::Lambda(_)) {
+                        return None;
+                    }
+                    let reason = solver.failure_message()?;
+                    // javac inkorporerer grensene samlet, i argumentenes kilderekkefølge.
+                    for (arg, param, _) in arguments.iter().filter(|(_, _, later)| phase || !*later)
+                    {
+                        let _ = ordered.argument(ctx, arg, param);
+                    }
+                    return Some((phase, ordered.failure_message().unwrap_or(reason)));
                 }
-                return Some((phase, ordered.failure_message().unwrap_or(reason)));
             }
         }
-    }
-    None
+        None
+    };
+    // En konflikt uavhengig av kallmålet meldes med argumentenes egne grenser.
+    bounds_error(None).or_else(|| bounds_error(Some(method.inference_target.as_ref()?)))
 }
 
 /// javac's incorporation error when `method` is not applicable to arguments of types
