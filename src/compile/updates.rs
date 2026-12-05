@@ -82,13 +82,13 @@ impl UpdateTarget<'_> {
 }
 
 impl<'a> Context<'a, '_> {
-    fn update_target(&mut self, place: &Expr) -> Result<(UpdateTarget<'a>, Type)> {
+    fn update_target(&mut self, place: &Expr) -> Result<Option<(UpdateTarget<'a>, Type)>> {
         let (receiver, name) = match place {
             Expr::ClassLiteral(_, Some(offset)) => {
-                return Ok((
+                return Ok(Some((
                     UpdateTarget::ClassLiteral,
                     self.class_literal_target(place, *offset)?,
-                ));
+                )));
             }
             Expr::Name(name, _) => {
                 if let Some((slot, ty)) = self.slot(name) {
@@ -102,18 +102,21 @@ impl<'a> Context<'a, '_> {
                     } else {
                         self.check_local_write(name, place.member_offset())?;
                     }
-                    return Ok((UpdateTarget::Local(slot), ty));
+                    return Ok(Some((UpdateTarget::Local(slot), ty)));
                 }
                 (None, name)
             }
             Expr::Field(receiver, name, _) => (Some(receiver.as_ref()), name),
             Expr::Index(base, index) => {
-                return Ok((UpdateTarget::Array, self.array_index(base, index)?));
+                return Ok(Some((UpdateTarget::Array, self.array_index(base, index)?)));
             }
             _ => return Err("expected a variable to update".into()),
         };
         self.guard_assignment(place)?;
         let member = self.field_access(receiver, name, place.member_offset(), FieldUse::Write)?;
+        if matches!(member, Member::Missing) {
+            return Ok(None);
+        }
         let capture = member.capture();
         if let Some(c) = capture {
             self.capture_access(c, place.member_offset(), true, true);
@@ -145,14 +148,14 @@ impl<'a> Context<'a, '_> {
                 self.assignment_error(kind, name, offset)?;
             }
         }
-        Ok((
+        Ok(Some((
             UpdateTarget::Field {
                 index,
                 owner: (field.flags & STATIC == 0).then(|| Type::Object(owner.name.clone())),
                 field,
             },
             ty,
-        ))
+        )))
     }
 
     /// Javacs `LocalItem.incr`: lokale heltall oppdatert med en konstant blir `iinc` når typen
@@ -250,7 +253,15 @@ impl<'a> Context<'a, '_> {
         site: OperatorSite,
         discard: bool,
     ) -> Result<Type> {
-        let (target, ty) = self.update_target(place)?;
+        let Some((target, ty)) = self.update_target(place)? else {
+            let result = self.expr(rhs)?;
+            if discard {
+                self.discard(&result);
+                return Ok(Type::Void);
+            }
+            self.failed_value_site = Some(site.operator);
+            return Ok(result);
+        };
         self.warn_lossy_compound(&ty, rhs, site.right)?;
         if matches!(target, UpdateTarget::Local(_))
             && ty.int_subrange()
@@ -309,7 +320,14 @@ impl<'a> Context<'a, '_> {
         operator: usize,
         discard: bool,
     ) -> Result<Type> {
-        let (target, ty) = self.update_target(place)?;
+        let Some((target, ty)) = self.update_target(place)? else {
+            if discard {
+                return Ok(Type::Void);
+            }
+            self.failed_value_site = Some(operator);
+            self.code.op(0x01, 1);
+            return Ok(Type::Null);
+        };
         let number = conversions::unboxed(&ty).unwrap_or_else(|| ty.clone());
         if !number.numeric() {
             let op = if up { "++" } else { "--" };

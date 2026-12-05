@@ -543,8 +543,12 @@ impl Parser<'_> {
         let leading = annotations.len();
         let issues = self.declaration_errors.len();
         let mut annotated_names = vec![];
+        let before_base = self.checks.enter_issues.len();
         let base =
             self.annotated_base_at(annotations, site.as_deref_mut(), &mut annotated_names)?;
+        let ambiguous = self.checks.enter_issues[before_base..]
+            .iter()
+            .any(|issue| issue.ambiguous_type());
         let args_start = annotations.len();
         let application = (self.peek() == "<" && !primitive_keyword(self.words[start].1))
             .then(|| self.words[self.pos].0);
@@ -563,7 +567,12 @@ impl Parser<'_> {
         } else {
             vec![]
         };
-        let value = finish_type(base, args, 0, &self.type_variables)?;
+        let value = finish_type(
+            base,
+            if ambiguous { vec![] } else { args },
+            0,
+            &self.type_variables,
+        )?;
         if (leading != 0 || annotations.len() > args_start)
             && let Type::Object(name) | Type::Parameterized(name, _) = &value
         {
@@ -984,10 +993,10 @@ impl Parser<'_> {
                 }
             }
             let mut qualifiers = Vec::new();
-            let (binary, found) = self.imports.resolve_qualified(
-                self.package.trim_end_matches('/'),
+            let binary = self.named_type(
+                start,
                 &name,
-                self.lookup,
+                &dots,
                 (self.in_supertype && site.is_some()).then_some(&mut qualifiers),
             )?;
             if let Some(site) = site {
@@ -998,17 +1007,6 @@ impl Parser<'_> {
                         let dot = dots.get(index).copied().unwrap_or(start + 2 * index + 1);
                         (owner, self.words[dot].0)
                     }));
-            }
-            self.ambiguous_import(start, &name, &binary);
-            if found {
-                let pos = dots
-                    .last()
-                    .copied()
-                    .unwrap_or_else(|| end.saturating_sub(2).max(start));
-                self.warnings.use_type(&binary, self.words[pos].0);
-                self.qualified_access(start, &name, &dots)?;
-            } else {
-                self.missing_type(start, &name, false, &dots)?;
             }
             Ok(format!("L{binary};"))
         } else {

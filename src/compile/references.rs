@@ -53,6 +53,17 @@ fn lambda_method(name: String, is_static: bool, ret: Type, sam: &Method) -> Meth
     }
 }
 
+pub(super) enum ReceiverError {
+    Qualifier(BodyDiagnostic),
+    Other(String),
+}
+
+impl From<String> for ReceiverError {
+    fn from(message: String) -> Self {
+        Self::Other(message)
+    }
+}
+
 pub(super) enum ReferenceError {
     Invalid(String),
     /// En hel javac-feil ved referansen.
@@ -2643,7 +2654,7 @@ impl<'a> Context<'a, '_> {
         &mut self,
         base: &Expr,
         name: &str,
-    ) -> Result<(Type, bool, Option<SuperReceiver<'a>>)> {
+    ) -> std::result::Result<(Type, bool, Option<SuperReceiver<'a>>), ReceiverError> {
         if let Expr::Super(qualifier, offset) = base {
             // javac gjør `super::m` om til en instans-lambda som henter mottakeren selv.
             let target = self.super_receiver(qualifier.as_deref(), *offset, &[])?;
@@ -2672,11 +2683,12 @@ impl<'a> Context<'a, '_> {
         } else {
             QualifierMode::Probe
         };
-        if let Qualifier::Class(owner) = self.qualifier(base, mode)? {
-            let ty = Type::Object(owner.name.clone());
-            Ok((ty, true, None))
-        } else {
-            Ok((self.materialized_expr(base)?, false, None))
+        match self.qualifier(base, mode)? {
+            Qualifier::Class(owner) => Ok((Type::Object(owner.name.clone()), true, None)),
+            Qualifier::Missing(offset, kind) => {
+                Err(ReceiverError::Qualifier(BodyDiagnostic { offset, kind }))
+            }
+            Qualifier::Value(()) => Ok((self.materialized_expr(base)?, false, None)),
         }
     }
     fn infer_reference_result(
@@ -2719,7 +2731,15 @@ impl<'a> Context<'a, '_> {
     ) -> std::result::Result<Type, ReferenceError> {
         let mut pool = Pool::default();
         let mut probe = self.type_probe(&mut pool);
-        let (owner, qualified, super_target) = probe.reference_receiver(base, name)?;
+        let (owner, qualified, super_target) =
+            probe
+                .reference_receiver(base, name)
+                .map_err(|error| match error {
+                    ReceiverError::Qualifier(diag) => {
+                        ReferenceError::Diagnostic(diag.raw_message(self.classes))
+                    }
+                    ReceiverError::Other(message) => ReferenceError::Other(message),
+                })?;
         let (mut method, _) = self.referenced_method(
             base,
             &owner,
@@ -2815,7 +2835,15 @@ impl<'a> Context<'a, '_> {
         else {
             return Ok(());
         };
-        let (owner_type, qualified, super_target) = self.reference_receiver(base, name)?;
+        let (owner_type, qualified, super_target) = match self.reference_receiver(base, name) {
+            Ok(receiver) => receiver,
+            Err(ReceiverError::Qualifier(error)) => {
+                self.case_error(error.offset, error.kind)?;
+                self.code.op(0x01, 1);
+                return Ok(());
+            }
+            Err(ReceiverError::Other(message)) => return Err(message),
+        };
         if functional.invalid_implementation {
             if !qualified {
                 self.code.op(0x57, -1);

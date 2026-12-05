@@ -229,6 +229,7 @@ impl Context<'_, '_> {
                     BodyError::CompletionFailure(_)
                         | BodyError::VoidTarget(..)
                         | BodyError::BadClass(_)
+                        | BodyError::AmbiguousTypes(..)
                         | BodyError::StaticTypeVariable(_)
                         | BodyError::ConstructorQualifier(_)
                         | BodyError::GenericArray

@@ -42,6 +42,7 @@ pub struct EnterIssue {
 }
 
 enum Problem {
+    Ambiguous(String, [String; 2]),
     BadClass(String),
     /// `context` er de leksikalt omsluttende klassene for et enkelt navn, der javac kan
     /// finne en arvet medlemstype som ikke er tilgjengelig.
@@ -308,6 +309,7 @@ impl EnterIssue {
         matches!(
             self.problem,
             Problem::Missing { .. }
+                | Problem::Ambiguous(..)
                 | Problem::BadClass(_)
                 | Problem::RestrictedReference {
                     missing_type: true,
@@ -318,6 +320,10 @@ impl EnterIssue {
                     ..
                 }
         )
+    }
+
+    pub(super) fn ambiguous_type(&self) -> bool {
+        matches!(self.problem, Problem::Ambiguous(..))
     }
 
     /// En type i deklarasjonen mangler, ikke bare en annotasjon på den.
@@ -395,6 +401,9 @@ impl EnterIssue {
                 location,
                 context,
             } => (name, location, context),
+            Problem::Ambiguous(name, [first, other]) => {
+                return imports::ambiguous_type_message(classes, name, first, other, raw).map(Some);
+            }
             Problem::BadClass(name) => {
                 return Ok(Some(classes.bad_class_message(name, raw)));
             }
@@ -595,8 +604,17 @@ impl Imports {
         }
         let first = name.split('/').next()?;
         if !import {
-            for prefix in
-                std::iter::once(package).chain(self.file.packages.iter().map(String::as_str))
+            let imported_packages = self
+                .file
+                .on_demand
+                .iter()
+                .filter_map(|import| match import {
+                    OnDemand::Package(p) => Some(p.as_str()),
+                    _ => None,
+                });
+            for prefix in std::iter::once(package)
+                .chain(imported_packages)
+                .chain(["java/lang"])
             {
                 let binary = if prefix.is_empty() {
                     first.into()
@@ -629,21 +647,36 @@ impl Parser<'_> {
         &mut self,
         start: usize,
         name: &str,
+        dots: &[usize],
         qualifiers: Option<&mut Vec<String>>,
     ) -> Result<String> {
-        let (binary, found) = self.imports.resolve_qualified(
+        let (binary, found) = match self.imports.resolve_qualified(
             self.package.trim_end_matches('/'),
             name,
             self.lookup,
             qualifiers,
-        )?;
+        ) {
+            Ok(resolved) => resolved,
+            Err(TypeLookupError::Ambiguous(simple, candidates)) => {
+                let binary = candidates[0].clone();
+                self.record_enter_issue(
+                    self.words[start].0,
+                    Problem::Ambiguous(simple, candidates),
+                );
+                return Ok(binary);
+            }
+            Err(TypeLookupError::Other(error)) => return Err(error),
+        };
         self.ambiguous_import(start, name, &binary);
         if found {
-            let site = self.pos.saturating_sub(2).max(start);
+            let site = dots
+                .last()
+                .copied()
+                .unwrap_or_else(|| self.pos.saturating_sub(2).max(start));
             self.warnings.use_type(&binary, self.words[site].0);
-            self.qualified_access(start, name, &[])?;
+            self.qualified_access(start, name, dots)?;
         } else {
-            self.missing_type(start, name, false, &[])?;
+            self.missing_type(start, name, false, dots)?;
         }
         Ok(binary)
     }
@@ -976,9 +1009,10 @@ impl Parser<'_> {
         } else {
             Phase::Declaration
         };
-        let recoverable = phase == Phase::Body
-            && !self.in_supertype
-            && matches!(&problem, Problem::Missing { location, .. } if
+        let recoverable = matches!(problem, Problem::Ambiguous(..))
+            || phase == Phase::Body
+                && !self.in_supertype
+                && matches!(&problem, Problem::Missing { location, .. } if
                 self.in_local_class && self.enclosing_method.is_none()
                     || matches!(location, Location::Class(owner)
                         if self.imports.contains_local(owner)));

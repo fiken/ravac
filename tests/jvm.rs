@@ -1850,7 +1850,7 @@ fn wildcard_imports_resolve_source_and_platform_types() {
     .unwrap();
     let error = cmd.output().unwrap();
     assert!(!error.status.success());
-    assert!(String::from_utf8_lossy(&error.stderr).contains("ambiguous imported type Date"));
+    assert!(String::from_utf8_lossy(&error.stderr).contains("reference to Date is ambiguous"));
 }
 
 #[test]
@@ -10212,26 +10212,40 @@ fn source_path_reports_files_missing_the_requested_type() {
     let w = Workspace::new("bad-source");
     fs::create_dir_all(w.0.join("src/p")).unwrap();
     fs::write(w.0.join("src/p/A.java"), "package q; class A {}").unwrap();
+    fs::create_dir_all(w.0.join("src/java/lang")).unwrap();
+    fs::write(
+        w.0.join("src/java/lang/Bork.java"),
+        "package java.lang; class Other {}",
+    )
+    .unwrap();
     success(
         jdk("jar")
             .current_dir(&w.0)
             .args(["cf", "source.jar", "-C", "src", "p"]),
     );
-    for (path, source) in [
+    for (path, source, flags) in [
         (
             "src",
             "package p; class Use { void f() { A a; } p.A.Inner first; p.Missing other; }",
+            &[][..],
         ),
-        ("src", "import p.*; class Use { A first; A again; }"),
+        ("src", "import p.*; class Use { A first; A again; }", &[]),
         (
             "source.jar",
             "class Use { int f() { return p.A.Inner.VALUE + p.A.VALUE; } }",
+            &[],
+        ),
+        (
+            "src",
+            "import java.lang.*; class Use { Bork x; }",
+            &["--release", "8", "-Xlint:-options"],
         ),
     ] {
         fs::write(w.0.join("Use.java"), source).unwrap();
         let diagnose = |mut compiler: Command| {
             let result = compiler
                 .current_dir(&w.0)
+                .args(flags)
                 .args(["--source-path", path, "-XDrawDiagnostics", "Use.java"])
                 .output()
                 .unwrap();

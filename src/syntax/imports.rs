@@ -237,8 +237,9 @@ impl Parser<'_> {
                     self.checks
                         .imports
                         .push((offset, Check::Package(path.into())));
-                    if !file.packages.iter().any(|p| p == path) {
-                        file.packages.push(path.into());
+                    let import = OnDemand::Package(path.into());
+                    if path != "java/lang" && !file.on_demand.contains(&import) {
+                        file.on_demand.push(import);
                     }
                 } else {
                     self.missing_type(start, path, true, &[])?;
@@ -352,13 +353,16 @@ impl Parser<'_> {
                     owners.push(binary);
                 }
             } else if wildcard {
-                let owners = if is_static {
-                    &mut file.static_wildcards
+                let import = if is_static {
+                    if !file.static_wildcards.contains(&binary) {
+                        file.static_wildcards.push(binary.clone());
+                    }
+                    OnDemand::Static(binary)
                 } else {
-                    &mut file.type_wildcards
+                    OnDemand::Type(binary)
                 };
-                if !owners.contains(&binary) {
-                    owners.push(binary);
+                if !file.on_demand.contains(&import) {
+                    file.on_demand.push(import);
                 }
             } else {
                 self.single_import(
