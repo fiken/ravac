@@ -2944,7 +2944,7 @@ impl BranchScopes {
         );
     }
 
-    fn collect(ctx: &Context<'_, '_>, arg: &Expr) -> Option<Self> {
+    pub(super) fn collect(ctx: &Context<'_, '_>, arg: &Expr) -> Option<Self> {
         if !scoped_branch(arg) {
             return Some(Self::Outer);
         }
@@ -2970,7 +2970,7 @@ impl BranchScopes {
         }
     }
 
-    fn with_scope<T>(
+    pub(super) fn with_scope<T>(
         &self,
         ctx: &Context<'_, '_>,
         expr: &Expr,
