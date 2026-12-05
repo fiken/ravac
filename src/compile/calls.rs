@@ -1067,13 +1067,25 @@ impl<'a> Context<'a, '_> {
                             });
                     let mut overridden = false;
                     for prior in &group.methods {
-                        if prior.owner.name != declaring.name
-                            && (prior.params == params
-                                || prior.owner.flags & INTERFACE == 0
-                                    && erased_parameters(&prior.params, &params))
+                        if prior.owner.name == declaring.name || prior.params.len() != params.len()
+                        {
+                            continue;
+                        }
+                        let matching_parameters = prior.params == params
+                            || prior.owner.flags & INTERFACE == 0
+                                && erased_parameters(&prior.params, &params);
+                        if (matching_parameters || method.generic())
                             && self
                                 .classes
                                 .is_subtype(&prior.owner.name, &declaring.name)?
+                            && (matching_parameters
+                                || clashes::declared_subsignature(
+                                    self.classes,
+                                    prior.owner,
+                                    prior.method,
+                                    declaring,
+                                    method,
+                                ))
                         {
                             overridden = true;
                             break;

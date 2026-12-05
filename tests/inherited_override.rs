@@ -604,3 +604,55 @@ class Use {
         &[],
     );
 }
+
+#[test]
+fn overrides_substitute_class_arguments_in_method_bounds() {
+    let library = r#"package demo;
+class Parent<A> {
+    <Q extends A> String gate(Q value) { return "parent"; }
+}
+class Child extends Parent<CharSequence> {
+    @Override <S extends CharSequence> String gate(S value) { return "child"; }
+    String gate(Integer value) { return "integer"; }
+    String parent() { return super.<String>gate(""); }
+}"#;
+    let main = r#"package demo;
+class Main {
+    public static void main(String[] args) {
+        Child child = new Child();
+        Parent<CharSequence> parent = child;
+        System.out.println(child.<String>gate(""));
+        System.out.println(parent.gate(""));
+        System.out.println(child.parent());
+        System.out.println(child.gate(17));
+    }
+}"#;
+    let workspace = Workspace::new("generic-bound-overrides");
+    fs::write(workspace.0.join("Library.java"), library).unwrap();
+    fs::write(workspace.0.join("Main.java"), main).unwrap();
+    for (name, binary) in [("source", false), ("binary", true)] {
+        let out = workspace.0.join(name);
+        fs::create_dir(&out).unwrap();
+        if binary {
+            common::success(common::jdk("javac").current_dir(&workspace.0).args([
+                "--release",
+                "21",
+                "-d",
+                name,
+                "Library.java",
+            ]));
+        }
+        let mut compile = ravac();
+        compile
+            .current_dir(&workspace.0)
+            .args(["-cp", name, "-d", name, "Main.java"]);
+        if !binary {
+            compile.arg("Library.java");
+        }
+        common::success(&mut compile);
+        assert_eq!(
+            common::execute(&out).stdout,
+            b"child\nchild\nparent\ninteger\n"
+        );
+    }
+}
