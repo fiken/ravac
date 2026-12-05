@@ -1740,6 +1740,7 @@ tools/javac/generics/6946618/T6946618b.java
 tools/javac/generics/6946618/T6946618c.java
 tools/javac/generics/6956758/T6956758neg.java
 tools/javac/generics/6956758/T6956758pos.java
+tools/javac/generics/6969184/T6969184.java
 tools/javac/generics/6985719/T6985719a.java
 tools/javac/generics/6985719/T6985719b.java
 tools/javac/generics/6985719/T6985719c.java
@@ -2123,6 +2124,7 @@ tools/javac/generics/typevars/6486430/T6486430a.java
 tools/javac/generics/typevars/6569404/T6569404a.java
 tools/javac/generics/typevars/6569404/T6569404b.java
 tools/javac/generics/typevars/6569404/T6569404c.java
+tools/javac/generics/typevars/6680106/T6680106.java
 tools/javac/generics/typevars/6804733/T6804733.java
 tools/javac/generics/typevars/6968793/T6968793.java
 tools/javac/generics/typevars/8129214/T8129214.java
@@ -2458,6 +2460,8 @@ tools/javac/lambda/MethodReference65.java
 tools/javac/lambda/MethodReference66.java
 tools/javac/lambda/MethodReference67.java
 tools/javac/lambda/MethodReference69.java
+tools/javac/lambda/MethodReference70.java
+tools/javac/lambda/MethodReference71.java
 tools/javac/lambda/MethodReference72.java
 tools/javac/lambda/MethodReference73.java
 tools/javac/lambda/MethodReference74.java
@@ -2534,6 +2538,7 @@ tools/javac/lambda/T8209407/VerifierErrorInnerPlusLambda.java
 tools/javac/lambda/T8213703/InvalidReceiverTypeTest.java
 tools/javac/lambda/T8235564.java
 tools/javac/lambda/TargetType01.java
+tools/javac/lambda/TargetType02.java
 tools/javac/lambda/TargetType03.java
 tools/javac/lambda/TargetType04.java
 tools/javac/lambda/TargetType05.java
@@ -2544,6 +2549,7 @@ tools/javac/lambda/TargetType10.java
 tools/javac/lambda/TargetType11.java
 tools/javac/lambda/TargetType12.java
 tools/javac/lambda/TargetType13.java
+tools/javac/lambda/TargetType14.java
 tools/javac/lambda/TargetType15.java
 tools/javac/lambda/TargetType16.java
 tools/javac/lambda/TargetType18.java
@@ -2828,6 +2834,7 @@ tools/javac/main/StreamsTest.java
 tools/javac/main/T8058445.java
 tools/javac/main/T8239544.java
 tools/javac/main/ToolProviderTest.java
+tools/javac/mandatoryWarnings/deprecated/Test.java
 tools/javac/mandatoryWarnings/unchecked/Test.java
 tools/javac/meth/BadPolySig/BadPolySig.java
 tools/javac/meth/InvokeMH.java
