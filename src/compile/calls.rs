@@ -2951,8 +2951,11 @@ impl<'a> Context<'a, '_> {
                             BodyError::VoidTarget(VoidTargetError::Return, Some(site)) => {
                                 *site == lambda.offset
                             }
-                            BodyError::IncompatibleLambdaParameters(_) => {
-                                error.offset == lambda.offset && !lambda.explicit_types.is_empty()
+                            BodyError::IncompatibleLambdaParameters(_)
+                                if error.offset == lambda.offset
+                                    && !lambda.explicit_types.is_empty() =>
+                            {
+                                true
                             }
                             BodyError::VoidTarget(_, Some(_)) => {
                                 lambda.statement_error == Some(error.offset)

@@ -1725,7 +1725,8 @@ impl<'a, 'p> Context<'a, 'p> {
                                     Some(Type::Member(enclosing, _)) => *enclosing,
                                     _ => Type::Object(outer.to_owned()),
                                 };
-                            let actual = self.invocation_expr(base, CallContext::standalone(base))?;
+                            let context = CallContext::standalone(base);
+                            let actual = self.invocation_expr(base, context)?;
                             if actual.class_name().is_none() {
                                 return Err(
                                 "a superclass constructor qualifier requires an enclosing object"
