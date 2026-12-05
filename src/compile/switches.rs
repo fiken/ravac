@@ -230,6 +230,7 @@ impl Context<'_, '_> {
                         | BodyError::VoidTarget(..)
                         | BodyError::MissingLambdaReturn(..)
                         | BodyError::BadClass(_)
+                        | BodyError::AmbiguousTypes(..)
                         | BodyError::StaticTypeVariable(_)
                         | BodyError::ConstructorQualifier(_)
                         | BodyError::GenericArray

@@ -518,3 +518,38 @@ fn missing_binary_supertypes_are_completed_at_their_first_use() {
         compare_diagnostics("incomplete-binary-hierarchy", &[("T.java", code)], flags);
     }
 }
+
+#[test]
+fn on_demand_type_conflicts_follow_import_order_and_scope() {
+    let sources = [
+        (
+            "a/X.java",
+            "package a; public class X { public static void f() {} }",
+        ),
+        (
+            "b/Types.java",
+            "package b; public class Types { public static class X { public static void f() {} } }",
+        ),
+        (
+            "Test.java",
+            r#"import static b.Types.*;
+import a.*;
+import static b.Types.*;
+class Test {
+    X<?> field;
+    void m() {
+        X.f();
+        java.util.function.Supplier<Object> ref = X::new;
+        int count = X.count++;
+    }
+    void shadow(a.X X) { X.f(); }
+}
+"#,
+        ),
+        (
+            "Single.java",
+            "import a.X; import static b.Types.*; class Single { X x; void m() { X.f(); } }",
+        ),
+    ];
+    compare_diagnostics("on-demand-type-conflicts", &sources, &[]);
+}

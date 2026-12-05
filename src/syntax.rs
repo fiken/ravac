@@ -902,8 +902,34 @@ struct FileImports {
     ambiguous: HashMap<String, String>,
     static_members: HashMap<String, Vec<String>>,
     static_wildcards: Vec<String>,
-    type_wildcards: Vec<String>,
-    packages: Vec<String>,
+    on_demand: Vec<OnDemand>,
+}
+
+#[derive(PartialEq)]
+enum OnDemand {
+    Package(String),
+    Type(String),
+    Static(String),
+}
+
+pub(crate) enum TypeLookupError {
+    Ambiguous(String, [String; 2]),
+    Other(String),
+}
+
+impl From<String> for TypeLookupError {
+    fn from(error: String) -> Self {
+        Self::Other(error)
+    }
+}
+
+impl From<TypeLookupError> for String {
+    fn from(error: TypeLookupError) -> Self {
+        match error {
+            TypeLookupError::Ambiguous(name, _) => format!("reference to {name} is ambiguous"),
+            TypeLookupError::Other(text) => text,
+        }
+    }
 }
 
 pub fn statically_importable(flags: u16, declaring: &str, package: &str) -> bool {
@@ -970,7 +996,7 @@ impl Imports {
         name: &str,
         lookup: &Lookup<'_>,
         qualifiers: Option<&mut Vec<String>>,
-    ) -> Result<(String, bool)> {
+    ) -> std::result::Result<(String, bool), TypeLookupError> {
         if let Some((first, rest)) = name.split_once('/') {
             let (owner, visible) = self.resolve_qualified(package, first, lookup, None)?;
             if visible {
@@ -981,7 +1007,7 @@ impl Imports {
                     },
                 );
             }
-            return Self::binary_name(package, name, lookup, qualifiers);
+            return Ok(Self::binary_name(package, name, lookup, qualifiers)?);
         }
         if let Some(binary) = self.lexical_type(name, lookup, None)? {
             return Ok((binary, true));
@@ -1015,42 +1041,50 @@ impl Imports {
             return Ok((local, true));
         }
         let mut found = None;
-        for prefix in
-            std::iter::once("java/lang").chain(self.file.packages.iter().map(String::as_str))
+        let mut consider = |candidate: String| {
+            if let Some(first) = found.take()
+                && first != candidate
+            {
+                return Err(TypeLookupError::Ambiguous(name.into(), [first, candidate]));
+            }
+            found = Some(candidate);
+            Ok(())
+        };
+        for import in self.file.on_demand.iter().rev() {
+            match import {
+                OnDemand::Package(prefix) => {
+                    let binary = format!("{prefix}/{name}");
+                    if (lookup.package_type)(&binary, PackageLookup::Simple)?
+                        .is_some_and(|flags| flags & PUBLIC != 0)
+                    {
+                        consider(binary)?;
+                    }
+                }
+                OnDemand::Type(owner) => {
+                    let member = format!("{owner}${name}");
+                    if (lookup.flags)(&member)?
+                        .is_some_and(|flags| import_accessible(flags, &member, package))
+                        && (lookup.member)(owner, name)?.as_deref() == Some(&member)
+                    {
+                        consider(member)?;
+                    }
+                }
+                OnDemand::Static(owner) => {
+                    if let Some(member) = (lookup.member)(owner, name)?
+                        && (lookup.flags)(&member)?
+                            .is_some_and(|flags| statically_importable(flags, &member, package))
+                    {
+                        consider(member)?;
+                    }
+                }
+            }
+        }
+        let platform = format!("java/lang/{name}");
+        if builtin && !lookup.verify_builtins
+            || (lookup.package_type)(&platform, PackageLookup::Simple)?
+                .is_some_and(|flags| flags & PUBLIC != 0)
         {
-            let binary = format!("{prefix}/{name}");
-            if (prefix == "java/lang" && builtin && !lookup.verify_builtins)
-                || (lookup.package_type)(&binary, PackageLookup::Simple)?
-                    .is_some_and(|flags| flags & PUBLIC != 0)
-            {
-                if found.as_ref().is_some_and(|prev| prev != &binary) {
-                    return Err(format!("ambiguous imported type {name}"));
-                }
-                found = Some(binary);
-            }
-        }
-        for owner in &self.file.type_wildcards {
-            let member = format!("{owner}${name}");
-            if (lookup.flags)(&member)?
-                .is_some_and(|flags| import_accessible(flags, &member, package))
-                && (lookup.member)(owner, name)?.as_deref() == Some(&member)
-            {
-                if found.as_ref().is_some_and(|other| *other != member) {
-                    return Err(format!("ambiguous imported type {name}"));
-                }
-                found = Some(member);
-            }
-        }
-        for owner in &self.file.static_wildcards {
-            if let Some(binary) = (lookup.member)(owner, name)?
-                && (lookup.flags)(&binary)?
-                    .is_some_and(|flags| statically_importable(flags, &binary, package))
-            {
-                if found.as_ref().is_some_and(|n| *n != binary) {
-                    return Err(format!("ambiguous imported type {name}"));
-                }
-                found = Some(binary);
-            }
+            consider(platform)?;
         }
         Ok(match found {
             Some(binary) => (binary, true),
@@ -3090,7 +3124,7 @@ impl<'a> Parser<'a> {
     fn type_name(&mut self) -> Result<String> {
         let start = self.pos;
         let name = self.dotted_name()?;
-        self.named_type(start, &name, None)
+        self.named_type(start, &name, &[], None)
     }
     fn dotted_name(&mut self) -> Result<String> {
         let end = self.end_of_name();
@@ -6547,7 +6581,11 @@ impl<'a> Parser<'a> {
             let mut annotated_names = vec![];
             // javac sjekker ikke begrensede typenavn i `new`.
             self.allow_restricted_type = true;
+            let before_base = self.checks.enter_issues.len();
             let mut base = self.annotated_base_at(&mut annotations, None, &mut annotated_names)?;
+            let ambiguous = self.checks.enter_issues[before_base..]
+                .iter()
+                .any(|issue| issue.ambiguous_type());
             if let Some(variable) = base
                 .strip_prefix('T')
                 .and_then(|b| b.strip_suffix(';'))
@@ -6587,7 +6625,12 @@ impl<'a> Parser<'a> {
             } else {
                 prepend(&mut annotations[..leading], [1, 0], depth);
             }
-            let ty = finish_type(base, arguments, 0, &self.type_variables)?;
+            let ty = finish_type(
+                base,
+                if ambiguous { vec![] } else { arguments },
+                0,
+                &self.type_variables,
+            )?;
             let ty = self.named_member(
                 type_start,
                 end,

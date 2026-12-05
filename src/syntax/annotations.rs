@@ -121,7 +121,7 @@ impl Parser<'_> {
         let name = if type_variable {
             name
         } else {
-            self.named_type(start, &name, None)?
+            self.named_type(start, &name, &[], None)?
         };
         // javac slår opp typeannotasjoner i signaturer med typen, deklarasjonsannotasjoner i `Annotate`.
         for issue in &mut self.checks.enter_issues[issues..] {

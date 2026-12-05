@@ -2598,7 +2598,18 @@ impl<'a, 'p> Context<'a, 'p> {
             }
             class
         } else {
-            resolve(&path)?
+            match resolve(&path) {
+                Ok(class) => class,
+                Err(crate::syntax::TypeLookupError::Ambiguous(name, candidates))
+                    if let Some(site) = root.member_offset() =>
+                {
+                    return Ok(Qualifier::Missing(
+                        site,
+                        BodyError::AmbiguousTypes(name, candidates),
+                    ));
+                }
+                Err(error) => return Err(error.into()),
+            }
         };
         if let Some(class) = class {
             if mode == QualifierMode::Diagnose
@@ -2721,8 +2732,8 @@ impl<'a, 'p> Context<'a, 'p> {
     fn discard_failed_value(&mut self, expr: &Expr, ty: &Type) -> bool {
         let offset = match expr {
             Expr::Call(_, _, _, _, Some(site)) => Some(site.selector),
-            Expr::Binary(.., site) => Some(site.operator),
-            Expr::Erroneous(offset) => Some(*offset),
+            Expr::Binary(.., site) | Expr::Compound(.., site) => Some(site.operator),
+            Expr::Increment(.., offset) | Expr::Erroneous(offset) => Some(*offset),
             Expr::Lambda(lambda) => Some(lambda.offset),
             Expr::Conditional(_, _, _, offsets) => Some(offsets.question),
             Expr::Switch(switch) => Some(switch.offset),

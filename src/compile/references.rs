@@ -53,6 +53,17 @@ fn lambda_method(name: String, is_static: bool, ret: Type, sam: &Method) -> Meth
     }
 }
 
+pub(super) enum ReceiverError {
+    Qualifier(BodyDiagnostic),
+    Other(String),
+}
+
+impl From<String> for ReceiverError {
+    fn from(message: String) -> Self {
+        Self::Other(message)
+    }
+}
+
 pub(super) enum ReferenceError {
     Invalid(String),
     /// En hel javac-feil ved referansen.
@@ -1786,6 +1797,10 @@ impl<'a> Context<'a, '_> {
         let mut probe = self.type_probe(&mut pool);
         probe.diagnostics = Some(errors);
         let receiver = probe.reference_receiver(base, name);
+        if let Err(ReceiverError::Qualifier(error)) = receiver {
+            errors.push(error);
+            return None;
+        }
         if !errors.is_empty() {
             return None;
         }
@@ -2795,7 +2810,7 @@ impl<'a> Context<'a, '_> {
         &mut self,
         base: &Expr,
         name: &str,
-    ) -> Result<(Type, bool, Option<SuperReceiver<'a>>)> {
+    ) -> std::result::Result<(Type, bool, Option<SuperReceiver<'a>>), ReceiverError> {
         if let Expr::Super(qualifier, offset) = base {
             // javac gjør `super::m` om til en instans-lambda som henter mottakeren selv.
             let target = self.super_receiver(qualifier.as_deref(), *offset, &[])?;
@@ -2819,20 +2834,20 @@ impl<'a> Context<'a, '_> {
             check_type(ty, self.classes)?;
             return Ok((ty.clone(), true, None));
         }
-        if name == "<init>" {
-            if let Qualifier::Class(owner) = self.qualifier(base, QualifierMode::Constructor)? {
-                return Ok((Type::Object(owner.name.clone()), true, None));
+        let qualifier = if name == "<init>" {
+            match self.qualifier(base, QualifierMode::Constructor)? {
+                Qualifier::Class(owner) => Qualifier::Class(owner),
+                Qualifier::Missing(offset, kind) => Qualifier::Missing(offset, kind),
+                Qualifier::Value(()) => Qualifier::Value(self.materialized_expr(base)?),
             }
-            return Ok((self.materialized_expr(base)?, false, None));
-        }
-        match self.materialized_qualifier(base, CallContext::Standalone)? {
+        } else {
+            self.materialized_qualifier(base, CallContext::Standalone)?
+        };
+        match qualifier {
             Qualifier::Class(owner) => Ok((Type::Object(owner.name.clone()), true, None)),
             Qualifier::Value(ty) => Ok((ty, false, None)),
             Qualifier::Missing(offset, kind) => {
-                self.reference_receiver_error(offset, kind)?;
-                self.failed_value_site = base.member_offset();
-                self.code.op(0x01, 1);
-                Ok((Type::Null, false, None))
+                Err(ReceiverError::Qualifier(BodyDiagnostic { offset, kind }))
             }
         }
     }
@@ -2885,7 +2900,15 @@ impl<'a> Context<'a, '_> {
     ) -> std::result::Result<Type, ReferenceError> {
         let mut pool = Pool::default();
         let mut probe = self.type_probe(&mut pool);
-        let (owner, qualified, super_target) = probe.reference_receiver(base, name)?;
+        let (owner, qualified, super_target) =
+            probe
+                .reference_receiver(base, name)
+                .map_err(|error| match error {
+                    ReceiverError::Qualifier(diag) => {
+                        ReferenceError::Diagnostic(diag.raw_message(self.classes))
+                    }
+                    ReceiverError::Other(message) => ReferenceError::Other(message),
+                })?;
         let (mut method, _) = self.referenced_method(
             base,
             &owner,
@@ -2985,7 +3008,15 @@ impl<'a> Context<'a, '_> {
         else {
             return Ok(());
         };
-        let (owner_type, qualified, super_target) = self.reference_receiver(base, name)?;
+        let (owner_type, qualified, super_target) = match self.reference_receiver(base, name) {
+            Ok(receiver) => receiver,
+            Err(ReceiverError::Qualifier(error)) => {
+                self.reference_receiver_error(error.offset, error.kind)?;
+                self.code.op(0x01, 1);
+                return Ok(());
+            }
+            Err(ReceiverError::Other(message)) => return Err(message),
+        };
         if !qualified && self.discard_failed_value(base, &owner_type) {
             self.code.op(0x01, 1);
             return Ok(());

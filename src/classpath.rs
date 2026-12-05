@@ -969,10 +969,14 @@ impl<'a> Classes<'a> {
         imports: &Imports,
         package: &str,
         name: &str,
-    ) -> Result<Option<&Class>> {
+    ) -> std::result::Result<Option<&Class>, crate::syntax::TypeLookupError> {
         let (binary, found) =
             self.resolve_type_with(imports, package, name, &|p| self.check_package(p))?;
-        if found { self.find(&binary) } else { Ok(None) }
+        if found {
+            Ok(self.find(&binary)?)
+        } else {
+            Ok(None)
+        }
     }
 
     pub fn check_requested_sources(&mut self, declared: impl Fn(&str) -> bool) {
@@ -986,7 +990,7 @@ impl<'a> Classes<'a> {
         package: &str,
         name: &str,
         check_package: &dyn Fn(&str) -> Result<()>,
-    ) -> Result<(String, bool)> {
+    ) -> std::result::Result<(String, bool), crate::syntax::TypeLookupError> {
         imports.resolve_qualified(
             package,
             name,
