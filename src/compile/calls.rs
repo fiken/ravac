@@ -1724,64 +1724,8 @@ impl<'a> Context<'a, '_> {
                     });
                     continue;
                 }
-                // En ueksakt referanse avgjør ikke anvendelighet (JLS 15.12.2.2), og gjør ingen
-                // funksjonstype mer spesifikk enn en annen (JLS 15.12.2.5).
-                let mut ambiguous = None;
-                if targets.len() > 1
-                    && args.len() == 1
-                    && let Expr::MethodReference(base, name, _, _) = arg
-                    && self.inexact_reference(base, name)
-                {
-                    let potential: Vec<&Type> = targets
-                        .iter()
-                        .copied()
-                        .filter(|t| self.potentially_compatible(base, name, t))
-                        .collect();
-                    // Variabel aritet prøves først når ingen fast aritet passer.
-                    let fixed: Vec<&Type> = potential
-                        .iter()
-                        .copied()
-                        .filter(|t| {
-                            methods.iter().any(|m| {
-                                m.params.get(index) == Some(*t)
-                                    && (m.flags & VARARGS == 0 || index + 1 < m.params.len())
-                            })
-                        })
-                        .collect();
-                    let potential = if fixed.is_empty() { potential } else { fixed };
-                    let mut maximal = vec![];
-                    for &target in &potential {
-                        let mut beaten = false;
-                        for &other in &potential {
-                            if other != target {
-                                beaten |= assignable(self.classes, other, target)?;
-                            }
-                        }
-                        if !beaten {
-                            maximal.push(target);
-                        }
-                    }
-                    if let [.., previous, last] = maximal.as_slice() {
-                        let method = |t: &Type| {
-                            methods
-                                .iter()
-                                .find(|m| m.functional_parameter(index) == Some(t))
-                                .unwrap()
-                        };
-                        self.ambiguous_call(
-                            offset,
-                            method(previous),
-                            method(last),
-                            AmbiguousCall::Invocation,
-                        )?;
-                        ambiguous = Some(method(previous));
-                        targets = vec![*previous];
-                    } else if !maximal.is_empty() {
-                        targets = maximal;
-                    }
-                }
                 let deferred = (targets.len() > 1 || matches!(check, ArgumentCheck::Applicability))
-                    && matches!(arg, Expr::Lambda(lambda) if self.deferred_lambda(lambda));
+                    && self.deferred_result(arg);
                 if targets.len() > 1 && !deferred {
                     if self.diagnostics.is_some() && matches!(arg, Expr::Lambda(_)) {
                         let accepted: Vec<_> = targets
@@ -1821,19 +1765,23 @@ impl<'a> Context<'a, '_> {
                         (param, Some(method))
                     }
                 };
-                if deferred
-                    && matches!(check, ArgumentCheck::Applicability)
-                    && let Expr::Lambda(lambda) = arg
-                {
-                    if !self.compatible_lambda_shape(lambda, param) {
-                        return Err("incompatible lambda body".into());
+                if deferred && matches!(check, ArgumentCheck::Applicability) {
+                    let compatible = match arg {
+                        Expr::Lambda(lambda) => self.compatible_lambda_shape(lambda, param),
+                        Expr::MethodReference(base, name, _, _) => {
+                            self.potentially_compatible(base, name, param)
+                        }
+                        _ => unreachable!(),
+                    };
+                    if !compatible {
+                        return Err("incompatible functional argument".into());
                     }
                     param.clone()
                 } else {
                     match self.target_expr_uncached(arg, param, FunctionalUse::DirectArgument) {
                         Ok(ty) => ty,
                         Err(error) => {
-                            if let Some(method) = ambiguous.or(selected.filter(|_| deferred))
+                            if let Some(method) = selected.filter(|_| deferred)
                                 && self.report_inapplicable(
                                     owner,
                                     receiver,

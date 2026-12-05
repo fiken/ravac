@@ -322,6 +322,17 @@ fn inexact_method_references_do_not_pick_overloads() {
                 interface Function<T> { Number run(T t); }
                 static <T extends Number> void use(Action<T> a) { }
                 static <T extends Number> void use(Function<T> f) { }
+                static <T> void apply(Function<T> f, int n) { }
+                static <T> void apply(Action<T> a, int n) { }
+                static <T> void pick(Action<T> a, int n) { }
+                static <T> void pick(Function<T> f, String n) { }
+                static class Box<T> { T get() { return null; } }
+                interface Narrow { Integer get(Box<Integer> b); }
+                interface Wide { Object get(Box<Integer> b); }
+                static void read(Narrow f) { }
+                static void read(Wide f) { }
+                void put(Object o) { }
+                void put(String s) { }
                 void collect(Integer... values) { }
                 void test() {
                     g(Main::m);
@@ -329,6 +340,10 @@ fn inexact_method_references_do_not_pick_overloads() {
                     use(Main::k);
                     use(this::collect);
                     this.<Integer>use(this::collect);
+                    apply(this::put, 1);
+                    pick(this::put, 1);
+                    read(Box::get);
+                    read(Box<Integer>::get);
                 }
             }"#,
         )],

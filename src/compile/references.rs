@@ -2201,7 +2201,7 @@ impl<'a> Context<'a, '_> {
                 .is_some_and(|result| result.deferred)
     }
 
-    fn deferred_result(&self, expr: &Expr) -> bool {
+    pub(super) fn deferred_result(&self, expr: &Expr) -> bool {
         match expr {
             Expr::Lambda(lambda) => self.deferred_lambda(lambda),
             Expr::MethodReference(base, name, _, _) => self.inexact_reference(base, name),
@@ -2455,13 +2455,7 @@ impl<'a> Context<'a, '_> {
             .reference_receiver(base, name)
             .ok()?;
         let owner = self.reference_class(&ty).ok()?;
-        if name == "<init>"
-            && matches!(ty, Type::Object(_))
-            && owner
-                .signature
-                .as_deref()
-                .is_some_and(|s| s.starts_with('<'))
-        {
+        if qualified && raw_use(&ty, owner) {
             return None;
         }
         let methods = if matches!(ty, Type::Array(_)) {
