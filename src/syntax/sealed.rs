@@ -50,6 +50,13 @@ impl Parser<'_> {
                 if names.contains(&name) {
                     return Err(format!("duplicate permitted subtype {name}"));
                 }
+                if let Some(reads) = &mut self.checks.header_reads {
+                    reads
+                        .permits
+                        .entry(class.name.clone())
+                        .or_default()
+                        .push(name.clone());
+                }
                 names.push(name);
                 if !self.take(",") {
                     break;

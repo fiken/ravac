@@ -1107,7 +1107,7 @@ impl Parser<'_> {
         };
         let recoverable = matches!(problem, Problem::Ambiguous(..))
             || phase == Phase::Body
-                && !self.in_supertype
+                && !self.in_supertype()
                 && matches!(&problem, Problem::Missing { location, .. } if
                 self.in_local_class && self.enclosing_method.is_none()
                     || matches!(location, Location::Class(owner)

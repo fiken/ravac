@@ -951,6 +951,13 @@ pub enum PackageLookup {
     Qualified,
 }
 
+#[derive(Copy, Clone, PartialEq, Eq)]
+pub enum HeaderPart {
+    Superclass,
+    Interfaces,
+    Bounds,
+}
+
 pub struct Lookup<'a> {
     pub historical_signatures: bool,
     pub verify_builtins: bool,
@@ -962,7 +969,7 @@ pub struct Lookup<'a> {
     pub package_type: &'a dyn Fn(&str, PackageLookup) -> Result<Option<u16>>,
     pub has_package: &'a dyn Fn(&str) -> Result<bool>,
     pub check_package: &'a dyn Fn(&str) -> Result<()>,
-    pub project: &'a dyn Fn(&Type, &str) -> Result<Option<Type>>,
+    pub project: &'a dyn Fn(&Type, &str, Option<(&str, HeaderPart)>) -> Result<Option<Type>>,
     pub flags: &'a dyn Fn(&str) -> Result<Option<u16>>,
     pub member: &'a dyn Fn(&str, &str) -> Result<Option<String>>,
     pub static_import_types: &'a dyn Fn(&str, &str, &str) -> Result<Vec<String>>,
@@ -2375,7 +2382,24 @@ pub struct HeaderType {
 }
 
 #[derive(Default)]
+pub struct HeaderReads {
+    pub imports: Vec<String>,
+    pub permits: HashMap<String, Vec<String>>,
+    pub types: std::collections::BTreeMap<usize, Vec<String>>,
+    pub bases: HashMap<String, Vec<(u16, Range<usize>)>>,
+    pub members: HashMap<String, Vec<Range<usize>>>,
+    pub components: HashMap<String, Vec<Range<usize>>>,
+}
+
+impl HeaderReads {
+    pub fn record(&mut self, pos: usize, name: &str) {
+        self.types.entry(pos).or_default().push(name.to_string());
+    }
+}
+
+#[derive(Default)]
 pub struct SourceChecks {
+    pub header_reads: Option<HeaderReads>,
     pub coverage_sites: Option<HashMap<usize, unicode::CoverageSite>>,
     pub header_types: Vec<HeaderType>,
     pub invalid_bounds: Vec<(usize, InvalidTypeBound)>,
@@ -2446,7 +2470,7 @@ struct Parser<'a> {
     raw_argument_depth: usize,
     raw_validations: Vec<usize>,
     locate_bounds: bool,
-    in_supertype: bool,
+    header_context: Option<(String, HeaderPart)>,
     /// javac godtar typen `var` i et nøstet postmønster og avviser den først i attribueringen.
     allow_restricted_type: bool,
     allow_yield_statement: bool,
@@ -2683,7 +2707,7 @@ impl<'a> Source<'a> {
             raw_argument_depth: 0,
             raw_validations: Vec::new(),
             locate_bounds: false,
-            in_supertype: false,
+            header_context: None,
             allow_restricted_type: false,
             allow_yield_statement: self.release >= 14,
             type_applications: None,
@@ -2798,6 +2822,7 @@ impl<'a> Source<'a> {
         parser.qualified_parents = Some(qualified_parents);
         parser.locate_bounds = locate_bounds;
         parser.checks.coverage_sites = checks.coverage_sites.take();
+        parser.checks.header_reads = checks.header_reads.take();
         if self
             .lexical_errors
             .iter()
@@ -3788,6 +3813,12 @@ impl<'a> Parser<'a> {
         self.warnings.deferred_type_uses.extend(deferrals);
     }
 
+    fn in_supertype(&self) -> bool {
+        self.header_context
+            .as_ref()
+            .is_some_and(|(_, p)| *p != HeaderPart::Bounds)
+    }
+
     fn type_header(
         &mut self,
         owner: Option<&str>,
@@ -3909,7 +3940,11 @@ impl<'a> Parser<'a> {
             }
         }
         let formals_start = self.words[self.pos].0;
+        if self.peek() == "<" {
+            self.header_context = Some((name.clone(), HeaderPart::Bounds));
+        }
         let class_formals = self.type_parameters(&name, false, &mut annotations)?;
+        self.header_context = None;
         let bounds_end = self.checks.enter_issues.len();
         self.resolve_modifier_annotations(&deferred, &mut annotations)?;
         let issues = &mut self.checks.enter_issues;
@@ -3926,7 +3961,15 @@ impl<'a> Parser<'a> {
         let components = if is_record {
             self.imports.lexical_owners.push(name.clone());
             let component_start = self.checks.enter_issues.len();
+            let start = self.words[self.pos].0;
             let components = self.record_components()?;
+            if let Some(reads) = &mut self.checks.header_reads {
+                reads
+                    .components
+                    .entry(name.clone())
+                    .or_default()
+                    .push(start..self.words[self.pos].0);
+            }
             for issue in &mut self.checks.enter_issues[component_start..] {
                 issue.record_owner(&name);
             }
@@ -3942,7 +3985,7 @@ impl<'a> Parser<'a> {
         } else if is_enum {
             Type::Parameterized("java/lang/Enum".into(), vec![Type::Object(name.clone())])
         } else if !is_interface && self.take("extends") {
-            if let Some((ty, site)) = self.supertype(&mut annotations, u16::MAX)? {
+            if let Some((ty, site)) = self.supertype(&name, &mut annotations, u16::MAX)? {
                 sites.parent = Some(site);
                 ty
             } else {
@@ -3964,7 +4007,7 @@ impl<'a> Parser<'a> {
         if let Some(definition) = &mut definition {
             if self.take("extends") {
                 loop {
-                    if let Some((_, site)) = self.supertype(&mut annotations, 0)? {
+                    if let Some((_, site)) = self.supertype(&name, &mut annotations, 0)? {
                         definition
                             .supertype
                             .get_or_insert(site.application.unwrap_or(site.offset));
@@ -3982,7 +4025,7 @@ impl<'a> Parser<'a> {
         }) {
             loop {
                 let index = u16::try_from(interfaces.len()).map_err(|_| "too many interfaces")?;
-                let Some((ty, site)) = self.supertype(&mut annotations, index)? else {
+                let Some((ty, site)) = self.supertype(&name, &mut annotations, index)? else {
                     if !self.take(",") {
                         break;
                     }
@@ -4673,6 +4716,13 @@ impl<'a> Parser<'a> {
                 let mut name = name;
                 let type_issues = return_missing_start..self.checks.enter_issues.len();
                 let first_name = name_offset;
+                if let Some(reads) = &mut self.checks.header_reads {
+                    reads
+                        .members
+                        .entry(class.name.clone())
+                        .or_default()
+                        .push(declaration_start..name_offset);
+                }
                 let mut name_offset = name_offset;
                 loop {
                     let mut field_annotations = annotations.clone();
@@ -4817,6 +4867,7 @@ impl<'a> Parser<'a> {
             };
             let mut receiver_annotations = None;
             let mut parameter_semicolon = None;
+            let mut receiver_range = None;
             let mut annotation_param_site = None;
             let mut first_parameter = None;
             let parameter_validations = self.raw_validations.len();
@@ -4864,6 +4915,7 @@ impl<'a> Parser<'a> {
                     let qualified = matches!(self.words.get(self.pos..self.pos+3),
                         Some([(_, n), (_, "."), (_, "this")]) if identifier(n));
                     if (qualified || self.peek() == "this") && !params.is_empty() {
+                        receiver_range = Some(parameter_start..param_site);
                         // javac godtar mottaker bare som første parameter; ellers er `this` et navn.
                         self.pos += if qualified { 2 } else { 0 };
                         self.declaration_errors
@@ -5119,6 +5171,21 @@ impl<'a> Parser<'a> {
             // Metodens signatur og annotasjoner meldes før overstyringssjekken ved navnet,
             // parametrene etter den.
             let parameters_end = parameters_end.unwrap_or(header_end);
+            if let Some(reads) = &mut self.checks.header_reads {
+                let return_start = self.words[return_start].0;
+                let members = if constructor && class.components.is_some() {
+                    &mut reads.components
+                } else {
+                    &mut reads.members
+                };
+                let parts = members.entry(class.name.clone()).or_default();
+                parts.push(declaration_start..return_start);
+                let param_start = receiver_range.as_ref().map_or(name_offset, |r| r.end);
+                parts.push(param_start..parameters_end);
+                parts.push(return_start..name_offset);
+                parts.extend(receiver_range);
+                parts.push(parameters_end..header_end);
+            }
             self.warnings.deferred_type_uses.extend([
                 Deferral::new(name_offset..parameters_end, header_end, 0),
                 Deferral::new(modifiers.end..name_offset, declaration_start, 0),

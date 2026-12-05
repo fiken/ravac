@@ -31,6 +31,111 @@ fn method_reference_owners_precede_the_metafactory_lookup() {
     );
 }
 
+#[test]
+fn complete_inherited_member_supertypes_across_declarations() {
+    let derived = r#"class Derived<T> extends Base<T> {
+        class W extends A { class X extends B { class Y extends C { class Z extends D {} } } }
+    }"#;
+    for imports in [
+        "",
+        "import demo.Base.A; import demo.Base.A.B; import demo.Base.A.B.C; import demo.Base.A.B.C.D;",
+    ] {
+        let derived = format!("package demo; {imports} {derived}");
+        common::compare_class_files(
+            "deep-inherited-member-supertypes",
+            &[
+                (
+                    "Main.java",
+                    r#"package demo;
+                    public class Main {
+                        interface Sink<T> { void accept(T value); }
+                        static <T> Sink<T> sink(Sink<T> value) { return value; }
+                        static String value(Derived<String>.W.X.Y.Z z) { return z.value; }
+                        public static void main(String[] args) {
+                            var s = sink(Derived<String>.W.X.Y.Z.End::print);
+                            s.accept(7L);
+                        }
+                    }"#,
+                ),
+                (
+                    "Cycle.java",
+                    "package demo; class O<T> { class M {} } class Cycle extends O<Cycle.M> {}",
+                ),
+                ("Derived.java", &derived),
+                (
+                    "Base.java",
+                    r#"package demo;
+                    class Base<T> {
+                        class A { class B { class C { class D {
+                            T value;
+                            class End { static void print(long n) { System.out.println(n); } }
+                        }}}}
+                    }"#,
+                ),
+            ],
+            &["demo.Derived$W$X$Y$Z"],
+        );
+    }
+}
+
+#[test]
+fn recursive_member_owners_in_binary_clients() {
+    let ws = Workspace::new("recursive-member-owners");
+    fs::write(
+        ws.0.join("Api.java"),
+        r#"
+        interface Sink<T> {}
+        class Front implements Sink<Right.M> {}
+        class O<T> { class M {} }
+        class Left extends O<Right.M> {}
+        class Right extends O<Left.M> {}
+        @interface Meta { Class<?> value(); }
+        class Uses { @Meta(Later.class) Object field; }
+        record Marker(Then value) {}
+        class Later extends O<Then.M> {}
+        class Then extends O<Later.M> {}
+    "#,
+    )
+    .unwrap();
+    fs::write(
+        ws.0.join("Client.java"),
+        r#"
+        class Client {
+            Sink<O<O<O.M>.M>.M> front(Front value) { return value; }
+            O<O.M> left(Left value) { return value; }
+            O<O<O.M>.M> right(Right value) { return value; }
+            O<O.M> later(Later value) { return value; }
+            O<O<O.M>.M> then(Then value) { return value; }
+        }
+    "#,
+    )
+    .unwrap();
+    for (mut compiler, out) in [(ravac(), "ours"), (jdk("javac"), "reference")] {
+        success(
+            compiler
+                .current_dir(&ws.0)
+                .args(["--release", "21", "-d", out, "Api.java"]),
+        );
+        success(jdk("javac").current_dir(&ws.0).args([
+            "--release",
+            "21",
+            "-classpath",
+            out,
+            "-sourcepath",
+            out,
+            "-d",
+            out,
+            "Client.java",
+        ]));
+    }
+    for class in ["Front", "Left", "Right"] {
+        assert_eq!(
+            javap(&ws.0.join("ours"), class),
+            javap(&ws.0.join("reference"), class)
+        );
+    }
+}
+
 /// Kompilerer `demo.Main` med begge, krever lik kjøring og lik klassefil for `classes`.
 fn compare_classes(name: &str, source: &str, classes: &[&str], flags: &[&str]) {
     let workspace = Workspace::new(name);

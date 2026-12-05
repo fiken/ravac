@@ -544,13 +544,29 @@ impl Parser<'_> {
 
     pub(super) fn supertype(
         &mut self,
+        declaring: &str,
         out: &mut Vec<Annotation>,
         index: u16,
     ) -> Result<Option<(Type, SupertypeSite)>> {
         let issues = self.checks.enter_issues.len();
-        self.in_supertype = true;
+        let start = self.words[self.pos].0;
+        self.header_context = Some((
+            declaring.into(),
+            if index == u16::MAX {
+                HeaderPart::Superclass
+            } else {
+                HeaderPart::Interfaces
+            },
+        ));
         let result = self.header_type(out, TypeTarget::Supertype(index));
-        self.in_supertype = false;
+        self.header_context = None;
+        if let Some(reads) = &mut self.checks.header_reads {
+            reads
+                .bases
+                .entry(declaring.to_string())
+                .or_default()
+                .push((index, start..self.words[self.pos].0));
+        }
         let (ty, mut site) = result?;
         if self.erroneous_supertype(&ty, site.offset, issues, index != u16::MAX)?
             || self.checks.enter_issues[issues..]
@@ -685,6 +701,11 @@ impl Parser<'_> {
         let mut annotated_names = vec![];
         let base =
             self.annotated_base_at(annotations, site.as_deref_mut(), &mut annotated_names)?;
+        if let Some(reads) = &mut self.checks.header_reads
+            && let Some(name) = base.strip_prefix('L').and_then(|s| s.strip_suffix(';'))
+        {
+            reads.record(self.words[self.pos.saturating_sub(1)].0, name);
+        }
         let ambiguous = self.checks.enter_issues[checks.enter..]
             .iter()
             .any(|issue| issue.ambiguous_type());
@@ -922,7 +943,7 @@ impl Parser<'_> {
             let owner = value.class_name().ok_or("expected enclosing class")?;
             if let Some(site) = site.as_deref_mut() {
                 site.offset = self.words[self.pos].0;
-                if self.in_supertype {
+                if self.in_supertype() {
                     site.qualifiers.push((owner.to_string(), site.offset));
                 }
                 site.application = None;
@@ -937,7 +958,7 @@ impl Parser<'_> {
             } else if let Type::Variable(var, upper) = &value {
                 let declared = &self.type_variables[var];
                 if !declared.bounds_known
-                    || self.in_supertype
+                    || self.in_supertype()
                         && declared.class_parameter
                         && declared.owner_depth == self.imports.lexical_owners.len()
                 {
@@ -961,6 +982,9 @@ impl Parser<'_> {
                 erroneous = true;
                 "java/lang/Object".into()
             };
+            if let Some(reads) = &mut self.checks.header_reads {
+                reads.record(self.words[self.pos.saturating_sub(1)].0, &binary);
+            }
             self.warnings.use_type(&binary, dot);
             let application = (self.peek() == "<").then(|| self.words[self.pos].0);
             if let Some(c) = creation.as_deref_mut() {
@@ -1160,7 +1184,21 @@ impl Parser<'_> {
         let enclosing = if qualifier.class_name().as_deref() == Some(owner) {
             Some(qualifier.clone())
         } else {
-            (self.lookup.project)(qualifier, owner)?
+            if let Some(reads) = &mut self.checks.header_reads
+                && let Some(name) = qualifier.declared_name()
+            {
+                reads.record(
+                    selection.unwrap_or(self.words[self.pos.saturating_sub(1)].0),
+                    name,
+                );
+            }
+            (self.lookup.project)(
+                qualifier,
+                owner,
+                self.header_context
+                    .as_ref()
+                    .map(|(name, part)| (name.as_str(), *part)),
+            )?
         };
         if let Some(offset) = application {
             if matches!(enclosing, Some(Type::Object(_)))
@@ -1259,7 +1297,7 @@ impl Parser<'_> {
             return Ok(format!("T{name};"));
         }
         if matches!(self.words.get(end..end + 2), Some([(_, "."), (_, "@")]))
-            || (site.is_some() && end > start + 1)
+            || ((site.is_some() || self.checks.header_reads.is_some()) && end > start + 1)
         {
             let mut name = self.dotted_name()?;
             annotated_names.extend((start..end).step_by(2));
@@ -1287,16 +1325,22 @@ impl Parser<'_> {
                 start,
                 &name,
                 &dots,
-                (self.in_supertype && site.is_some()).then_some(&mut qualifiers),
+                (self.checks.header_reads.is_some() || self.in_supertype() && site.is_some())
+                    .then_some(&mut qualifiers),
             )?;
-            if let Some(site) = site {
-                let start_dot = annotated_names.len() - 1 - qualifiers.len();
-                site.qualifiers
-                    .extend(qualifiers.into_iter().enumerate().map(|(i, owner)| {
-                        let index = start_dot + i;
-                        let dot = dots.get(index).copied().unwrap_or(start + 2 * index + 1);
-                        (owner, self.words[dot].0)
-                    }));
+            let start_dot = annotated_names.len() - 1 - qualifiers.len();
+            for (i, owner) in qualifiers.into_iter().enumerate() {
+                let index = start_dot + i;
+                let dot = dots.get(index).copied().unwrap_or(start + 2 * index + 1);
+                let pos = self.words[dot].0;
+                if let Some(reads) = &mut self.checks.header_reads {
+                    reads.record(pos, &owner);
+                }
+                if self.in_supertype()
+                    && let Some(site) = site.as_deref_mut()
+                {
+                    site.qualifiers.push((owner, pos));
+                }
             }
             Ok(format!("L{binary};"))
         } else {
