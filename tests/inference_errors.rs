@@ -19,6 +19,44 @@ class T {
 }
 
 #[test]
+fn nested_generic_arguments_are_checked_after_target_inference() {
+    let source = r#"import java.util.function.Function;
+interface C {
+    interface Box<V> { String key(); }
+    interface Pair<A,B> {}
+    <I> Function<I,I> id();
+    <A,B> Pair<A,B> with(A item, Function<? super A,? extends B> fn);
+    <A,B> Pair<A,B> pair(Function<? super A,?> key, Function<? super A,? extends B> fn);
+    <A,B> Pair<A,B> many(Function<? super A,?> key, Function<? super A,? extends B>... fns);
+    <A,B> Pair<A,B> take(Pair<A,B> p);
+    void fixed(Pair<Box,Box<?>> p);
+    <Q> void both(Pair<Box,Box<?>> a, Pair<Box,Box<?>> b);
+    default void check(Box raw) {
+        Pair<Box,Box> ok = take(pair(Box::key, id()));
+        Pair<Box<?>,Box<?>> parameterized = take(pair(Box::key, id()));
+        Pair<Box,Box<?>> direct = with(raw, id());
+        Pair<Box,Box<?>> nested = take(take(pair(Box::key, id())));
+        Pair<Box,Box<?>> varargs = take(many(Box::key, id(), id()));
+        fixed(with(raw, id()));
+        fixed(pair(Box::key, id()));
+        both(with(raw, id()), missing);
+        both(with(raw, id()), pair(x -> x.unknown(), id()));
+    }
+}"#;
+    for flags in [
+        &[][..],
+        &["-Xdiags:compact"],
+        &["--diags=formatterOptions=disambiguateTvars,where"],
+    ] {
+        compare_diagnostics(
+            "nested-inference-argument-conversions",
+            &[("C.java", source)],
+            flags,
+        );
+    }
+}
+
+#[test]
 fn nested_generic_arguments_report_their_invocation_constraints() {
     let source = r#"import java.util.Optional;
 import java.util.stream.Stream;

@@ -5,6 +5,7 @@ use crate::diagnostics::{TypePrinter, print_types};
 #[derive(Default)]
 struct Argument<'e> {
     nested_error: Option<String>,
+    inference: Option<Box<crate::diagnostics::where_clauses::InferredArgument>>,
     expr: Option<&'e Expr>,
     ty: Option<Type>,
     display: Option<String>,
@@ -672,7 +673,12 @@ impl Context<'_, '_> {
         compact: bool,
         with_where: bool,
     ) -> Result<Option<Inapplicable>> {
-        if let Some(reason) = args.iter().find_map(|arg| arg.nested_error.as_ref()) {
+        if let Some(reason) = args.iter().find_map(|arg| {
+            arg.inference
+                .as_ref()
+                .map(|error| error.reason(self.classes, clauses))
+                .or_else(|| arg.nested_error.clone())
+        }) {
             return Ok(Some(Inapplicable {
                 reason: format!("(compiler.misc.no.conforming.assignment.exists: {reason})"),
                 arity: false,
@@ -1177,7 +1183,34 @@ impl<'a> Context<'a, '_> {
         }
     }
 
-    pub(super) fn report_nested_lambda_error(
+    pub(super) fn report_inferred_argument_error(
+        &mut self,
+        method: &Candidate<'a>,
+        receiver: Option<&Type>,
+        args: &[Expr],
+        context: CallContext,
+        first: usize,
+    ) -> Result<bool> {
+        if let Some(errors) = self.diagnostics.as_deref()
+            && errors[first..].iter().all(|error| {
+                args.iter().any(|arg| {
+                    matches!(arg, Expr::Lambda(lambda) if self.deferred_lambda(lambda)
+                    && (lambda.offset..=lambda.body_end).contains(&error.offset))
+                })
+            })
+            && let CallContext::Target(target) = context
+            && let Some(site) = self.call_parens.last().copied().flatten()
+            && let Some(reason) =
+                infer::inferred_argument_error(self, method, receiver, args, target)
+        {
+            self.diagnostics.as_deref_mut().unwrap().truncate(first);
+            self.case_error(site, BodyError::InferredArgument(Box::new(reason)))?;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    pub(super) fn report_nested_argument_error(
         &mut self,
         owner: &'a Class,
         receiver: ReceiverType,
@@ -1190,11 +1223,38 @@ impl<'a> Context<'a, '_> {
         let Some(outer) = self.call_parens.last().copied().flatten() else {
             return Ok(false);
         };
-        let Some(reason) = infer::nested_lambda_error(self, &args[index], Some(target)) else {
+        let (reason, inference) = if let Expr::Call(_, _, _, None, Some(site)) = &args[index]
+            && let Some([error]) = self
+                .diagnostics
+                .as_deref_mut()
+                .and_then(|errors| errors.get_mut(first..))
+            && error.offset == site.arguments
+            && let BodyError::InferredArgument(mismatch) = &error.kind
+        {
+            if method.generic() && !method.fixed_parameters {
+                error.offset = outer;
+                return Ok(true);
+            }
+            (mismatch.diagnostic(self.classes).0, Some(mismatch.clone()))
+        } else if Self::has_nested_callback(&args[index])
+            && let Some(reason) =
+                infer::nested_callback_error(self, &args[index], Some(target), None)
+        {
+            (reason, None)
+        } else {
             return Ok(false);
         };
+        let inferred = inference.is_some();
+        let suffix = inference
+            .as_ref()
+            .map(|m| m.diagnostic(self.classes).1)
+            .unwrap_or_default();
         let error = |reason: String| {
-            BodyError::Invocation(format!("compiler.err.prob.found.req: {reason}"))
+            if inferred {
+                BodyError::Inference(reason, suffix.clone())
+            } else {
+                BodyError::Invocation(format!("compiler.err.prob.found.req: {reason}"))
+            }
         };
         if method.generic() && !method.fixed_parameters {
             self.diagnostics.as_deref_mut().unwrap().truncate(first);
@@ -1203,27 +1263,50 @@ impl<'a> Context<'a, '_> {
             let mut standalone = Vec::new();
             let mut arguments = Vec::with_capacity(args.len());
             for (i, arg) in args.iter().enumerate() {
+                let mut standalone_clauses = WhereClauses::default();
+                let rich = inference.as_ref().filter(|_| self.classes.where_clauses);
+                if let Some(mismatch) = rich {
+                    mismatch.collect(self.classes, &mut standalone_clauses);
+                }
+                let standalone_error = (i == index || Self::has_nested_callback(arg))
+                    .then(|| {
+                        infer::nested_callback_error(
+                            self,
+                            arg,
+                            None,
+                            rich.map(|_| &mut standalone_clauses),
+                        )
+                    })
+                    .flatten();
                 let nested = if i == index {
                     Some(reason.clone())
                 } else if Self::has_nested_callback(arg) {
-                    method
-                        .params
-                        .get(i)
-                        .and_then(|param| infer::nested_lambda_error(self, arg, Some(param)))
+                    method.params.get(i).and_then(|param| {
+                        infer::nested_callback_error(self, arg, Some(param), None)
+                    })
                 } else {
                     None
                 };
-                if let Some(nested) = nested {
+                if nested.is_some() || inferred && standalone_error.is_some() {
+                    let ty = (inferred && standalone_error.is_none())
+                        .then(|| self.probe_value_type(arg))
+                        .flatten();
                     arguments.push(Argument {
                         expr: Some(arg),
-                        display: Some("<any>".into()),
-                        nested_error: Some(nested),
-                        ..Default::default()
+                        display: ty.is_none().then(|| "<any>".into()),
+                        ty,
+                        nested_error: nested,
+                        inference: if i == index { inference.clone() } else { None },
                     });
                     if let Expr::Call(_, _, _, _, Some(site)) = arg
-                        && let Some(why) = infer::nested_lambda_error(self, arg, None)
+                        && let Some(why) = standalone_error
                     {
-                        standalone.push((site.arguments, error(why)));
+                        let error = if rich.is_some() {
+                            BodyError::Inference(why, standalone_clauses.render(self.classes))
+                        } else {
+                            error(why)
+                        };
+                        standalone.push((site.arguments, error));
                     }
                 } else if let Some(typed) =
                     self.diagnostic_arguments(std::slice::from_ref(arg), None)
@@ -1232,6 +1315,20 @@ impl<'a> Context<'a, '_> {
                 } else {
                     return Ok(false);
                 }
+            }
+            if inferred
+                && self.classes.compact_method_diagnostics
+                && let Expr::Call(_, _, _, _, Some(site)) = &args[index]
+            {
+                if !standalone.iter().any(|(pos, _)| *pos == site.arguments) {
+                    standalone.push((site.arguments, error(reason)));
+                }
+                self.classes.compressed_diagnostics.set(true);
+                self.diagnostics.as_deref_mut().unwrap().truncate(first);
+                for (pos, why) in standalone {
+                    self.case_error(pos, why)?;
+                }
+                return Ok(true);
             }
             let Some(message) = self.inapplicable_message(
                 owner,
@@ -1711,6 +1808,11 @@ impl<'a> Context<'a, '_> {
                         clauses.visit_in(self.classes, param, &|name| member_scope(m, name));
                     }
                 }
+            }
+        }
+        if rich {
+            for error in arguments.iter().filter_map(|arg| arg.inference.as_ref()) {
+                error.collect(self.classes, &mut clauses);
             }
         }
         let _names = crate::diagnostics::names::NameScope::enter(self.classes, |names| {

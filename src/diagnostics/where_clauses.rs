@@ -5,6 +5,64 @@ use crate::signature::{formals, scoped_parameters};
 use crate::syntax::{CapturedType, Class, Method, Type};
 use std::fmt::Write;
 
+#[derive(Clone)]
+pub struct InferredArgument {
+    pub variables: Vec<String>,
+    pub methods: Vec<(std::ops::Range<usize>, String, usize)>,
+    pub mismatch: String,
+    pub varargs: bool,
+    pub deferred: bool,
+}
+
+impl InferredArgument {
+    pub(crate) fn collect<'a>(&self, classes: &'a Classes<'_>, clauses: &mut WhereClauses<'a>) {
+        for (_, owner, method) in &self.methods {
+            if let Ok(owner) = classes.get(owner) {
+                clauses.formals(classes, Declaration(owner, owner.methods.get(*method)));
+            }
+        }
+    }
+
+    pub(crate) fn reason(&self, classes: &Classes<'_>, clauses: &WhereClauses<'_>) -> String {
+        let names = self
+            .variables
+            .iter()
+            .enumerate()
+            .map(|(i, name)| {
+                let label = classes
+                    .disambiguate_tvars
+                    .then(|| {
+                        let (_, owner, method) =
+                            self.methods.iter().find(|(vars, _, _)| vars.contains(&i))?;
+                        let owner = classes.get(owner).ok()?;
+                        clauses.variable_label(name, Declaration(owner, owner.methods.get(*method)))
+                    })
+                    .flatten();
+                label.unwrap_or_else(|| name.clone())
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        let key = if self.varargs {
+            "varargs.argument.mismatch"
+        } else {
+            "no.conforming.assignment.exists"
+        };
+        format!("(compiler.misc.infer.{key}: {names}, {})", self.mismatch)
+    }
+
+    pub(crate) fn diagnostic(&self, classes: &Classes<'_>) -> (String, String) {
+        let mut clauses = WhereClauses::default();
+        self.collect(classes, &mut clauses);
+        let reason = self.reason(classes, &clauses);
+        let suffix = if classes.where_clauses {
+            clauses.render(classes)
+        } else {
+            String::new()
+        };
+        (reason, suffix)
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct Declaration<'a>(pub &'a Class, pub Option<&'a Method>);
 

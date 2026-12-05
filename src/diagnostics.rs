@@ -1106,6 +1106,7 @@ pub enum BodyError {
     TypeMismatch(Type, Type),
     /// An invocation whose inference failed with the target type (`prob.found.req`).
     Inference(String, String),
+    InferredArgument(Box<where_clauses::InferredArgument>),
     LambdaReturn(Type, Type, Option<usize>),
     TargetMismatch {
         site: usize,
@@ -1486,6 +1487,10 @@ impl BodyError {
                 return format!("compiler.err.illegal.{}", kind.key());
             }
             BodyError::FunctionalTarget(reason) => return format!("compiler.err.prob.found.req: {reason}"),
+            BodyError::InferredArgument(mismatch) => {
+                let (reason, clauses) = mismatch.diagnostic(classes);
+                return format!("compiler.err.prob.found.req: {reason}{clauses}");
+            }
             BodyError::Inference(reason, clauses) | BodyError::TargetMismatch {reason, clauses, ..} => {
                 return format!("compiler.err.prob.found.req: {reason}{clauses}");
             }

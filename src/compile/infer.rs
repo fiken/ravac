@@ -1513,7 +1513,7 @@ fn variable_names(variables: &[Var]) -> String {
         .join(",")
 }
 
-fn lambda_inference_error(variables: &[Var], varargs: bool, reason: String) -> String {
+fn argument_inference_error(variables: &[Var], varargs: bool, reason: String) -> String {
     let key = if varargs {
         "varargs.argument.mismatch"
     } else {
@@ -1523,10 +1523,74 @@ fn lambda_inference_error(variables: &[Var], varargs: bool, reason: String) -> S
     format!("(compiler.misc.infer.{key}: {names}, {reason})")
 }
 
-pub(super) fn nested_lambda_error(
+pub(super) fn inferred_argument_error(
     ctx: &Context<'_, '_>,
+    method: &calls::Candidate<'_>,
+    receiver: Option<&Type>,
+    args: &[Expr],
+    target: &Type,
+) -> Option<crate::diagnostics::where_clauses::InferredArgument> {
+    if method.fixed_parameters
+        || !method.generic()
+        || !args
+            .iter()
+            .any(|arg| matches!(arg, Expr::Call(_, _, _, None, _)))
+    {
+        return None;
+    }
+    // Recheck lifted invocation arguments against their instantiated parameter types (JLS 18.5.2.2).
+    let mut solver = Solver::new(ctx.classes);
+    if ctx.classes.where_clauses || ctx.classes.disambiguate_tvars {
+        solver.trace = Some(Box::default());
+    }
+    let MethodType { params, result, .. } = solver.method_type(method.owner, receiver, method)?;
+    let own = solver.vars.len();
+    let mut checks = vec![];
+    solver.lift_method_arguments(
+        ctx,
+        args,
+        &params,
+        0..own,
+        method.flags & VARARGS != 0,
+        |actual, formal, expanded| checks.push((actual, formal.clone(), expanded)),
+    )?;
+    if checks.is_empty() {
+        return None;
+    }
+    solver.return_compatible(&result, target).ok()?;
+    let deferred = solver
+        .deferred
+        .iter()
+        .any(|arg| ctx.deferred_result(arg.expr));
+    solver.reduce_deferred(ctx);
+    let values = solver.solve()?;
+    checks.into_iter().find_map(|(actual, formal, expanded)| {
+        let actual = Solver::apply(&actual, &values);
+        let formal = Solver::apply(&formal, &values);
+        let reason = ctx.conversion_reason(&actual, &formal).ok()??;
+        let mut methods = vec![];
+        if let Some(trace) = &solver.trace {
+            for (variables, Declaration(owner, method)) in trace.methods.iter().cloned() {
+                let method = method?;
+                let index = owner.methods.iter().position(|m| std::ptr::eq(m, method))?;
+                methods.push((variables, owner.name.clone(), index));
+            }
+        }
+        Some(crate::diagnostics::where_clauses::InferredArgument {
+            variables: solver.vars.iter().map(|var| var.name.clone()).collect(),
+            methods,
+            mismatch: reason,
+            varargs: expanded,
+            deferred,
+        })
+    })
+}
+
+pub(super) fn nested_callback_error<'a>(
+    ctx: &Context<'a, '_>,
     call: &Expr,
     target: Option<&Type>,
+    clauses: Option<&mut WhereClauses<'a>>,
 ) -> Option<String> {
     let mut solver = Solver::new(ctx.classes);
     let result = solver.lift_call(ctx, call)?;
@@ -1535,10 +1599,29 @@ pub(super) fn nested_lambda_error(
     }
     let values = solver.solve()?;
     for arg in &solver.deferred {
+        let formal = Solver::apply(&arg.formal, &values);
         let Expr::Lambda(lambda) = arg.expr else {
+            if target.is_none()
+                && let Expr::MethodReference(base, name, _, _) = arg.expr
+                && ctx.inexact_reference(base, name)
+                && let Some(reason) = ctx.inferred_lambda_mismatch(arg.expr, &formal)
+            {
+                if let Some(clauses) = clauses
+                    && let Ok((qualifier, _, _)) = ctx
+                        .type_probe(&mut Pool::default())
+                        .reference_receiver(base, name)
+                    && let Ok(owner) = ctx.object(qualifier)
+                {
+                    clauses.formals(ctx.classes, Declaration(owner, None));
+                }
+                return Some(argument_inference_error(
+                    &solver.vars[arg.variables.start..],
+                    arg.varargs,
+                    reason,
+                ));
+            }
             continue;
         };
-        let formal = Solver::apply(&arg.formal, &values);
         // Errors in pertinent arguments and in the shape of a lambda belong to the inner call.
         if ivar(&arg.formal).is_none()
             && (target.is_none()
@@ -1548,7 +1631,7 @@ pub(super) fn nested_lambda_error(
             continue;
         }
         if let Some(reason) = ctx.inferred_lambda_mismatch(arg.expr, &formal) {
-            return Some(lambda_inference_error(
+            return Some(argument_inference_error(
                 &solver.vars[arg.variables.clone()],
                 arg.varargs,
                 reason,
@@ -1729,7 +1812,10 @@ pub(super) fn functional_bound_error<'e>(
                     {
                         let vararg =
                             method.flags & VARARGS != 0 && index + 1 >= method.params.len();
-                        return Some((true, lambda_inference_error(&solver.vars, vararg, reason)));
+                        return Some((
+                            true,
+                            argument_inference_error(&solver.vars, vararg, reason),
+                        ));
                     }
                     let reason = solver.failure_message()?;
                     let lifted = solver.vars.len() > ordered.vars.len();
@@ -2467,10 +2553,15 @@ impl<'e> Solver<'_, '_, 'e> {
         params: &[Type],
         variables: std::ops::Range<usize>,
         varargs: bool,
+        mut on_result: impl FnMut(Type, &Type, bool),
     ) -> Option<()> {
-        let lift = |solver: &mut Self, arg, param: &Type, expanded| {
+        let mut lift = |solver: &mut Self, arg, param: &Type, expanded| {
             let first = solver.deferred.len();
-            solver.operand(ctx, arg, param)?;
+            if poly(arg) {
+                solver.operand(ctx, arg, param)?;
+            } else if let Some(actual) = solver.lifted_argument(ctx, arg, param)? {
+                on_result(actual, param, expanded);
+            }
             for pending in &mut solver.deferred[first..] {
                 if pending.variables.is_empty() {
                     pending.variables = variables.clone();
@@ -2546,7 +2637,14 @@ impl<'e> Solver<'_, '_, 'e> {
         let MethodType { params, result, .. } =
             self.method_type(method.owner, receiver_type.as_ref(), method)?;
         let end = self.vars.len();
-        self.lift_method_arguments(ctx, args, &params, first..end, method.flags & VARARGS != 0)?;
+        self.lift_method_arguments(
+            ctx,
+            args,
+            &params,
+            first..end,
+            method.flags & VARARGS != 0,
+            |_, _, _| {},
+        )?;
         if self.trace.is_some() {
             self.incorporate_declared(first..end)?;
         }
