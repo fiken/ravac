@@ -25,7 +25,7 @@ pub(crate) struct SourceInfo {
     pub call_arguments: crate::hash::HashMap<usize, std::rc::Rc<[usize]>>,
     pub grouped_arguments: std::collections::BTreeMap<usize, usize>,
     pub file: Option<String>,
-    pub starts: Vec<usize>,
+    pub starts: Vec<u32>,
 }
 
 pub(crate) struct CoverageSite {
@@ -61,16 +61,16 @@ impl Coverage {
 
 impl SourceInfo {
     pub fn line(&self, byte: usize) -> Option<u16> {
-        let line = self.starts.partition_point(|&start| start <= byte);
+        let line = self.starts.partition_point(|&start| start as usize <= byte);
         u16::try_from(line).ok().filter(|n| *n > 0)
     }
 }
 
-fn line_starts(text: &str) -> Vec<usize> {
+fn line_starts(text: &str) -> Vec<u32> {
     let bytes = text.as_bytes();
     let mut starts = vec![0];
     starts.extend(bytes.iter().enumerate().filter_map(|(i, &b)| {
-        (b == b'\n' || (b == b'\r' && bytes.get(i + 1) != Some(&b'\n'))).then_some(i + 1)
+        (b == b'\n' || (b == b'\r' && bytes.get(i + 1) != Some(&b'\n'))).then_some(i as u32 + 1)
     }));
     starts
 }
@@ -130,7 +130,7 @@ impl Translated {
         }
     }
 
-    pub fn line_starts(&self) -> Vec<usize> {
+    pub fn line_starts(&self) -> Vec<u32> {
         let Some((raw, _)) = &self.original else {
             return line_starts(&self.text);
         };
@@ -138,9 +138,9 @@ impl Translated {
         let (mut previous, mut units) = (0, 0);
         let mut offset = self.translated_offsets();
         for start in &mut starts {
-            units += raw[previous..*start].encode_utf16().count();
-            previous = *start;
-            *start = offset(units).unwrap();
+            units += raw[previous..*start as usize].encode_utf16().count();
+            previous = *start as usize;
+            *start = offset(units).unwrap() as u32;
         }
         starts
     }

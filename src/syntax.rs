@@ -2845,6 +2845,7 @@ struct Parser<'a> {
     /// Arbeidslister som gjenbrukes, så ferdige lister får nøyaktig kapasitet.
     statement_pool: Vec<Vec<Statement>>,
     argument_pool: Vec<(Vec<Expr>, Vec<usize>)>,
+    no_sites: std::rc::Rc<[usize]>,
     annotation_scan: Option<usize>,
     /// Feltinitialiserere vi står i; javac attribuerer dem med kroppene.
     initializer_depth: usize,
@@ -3125,6 +3126,7 @@ impl<'a> Source<'a> {
             block_depth: 0,
             statement_pool: vec![],
             argument_pool: vec![],
+            no_sites: std::rc::Rc::new([]),
             annotation_scan: None,
             initializer_depth: 0,
             annotation_literal_errors: None,
@@ -7420,7 +7422,11 @@ impl<'a> Parser<'a> {
             }
         }
         let values = exact(&mut args);
-        let sites = positions.as_slice().into();
+        let sites = if positions.is_empty() {
+            self.no_sites.clone()
+        } else {
+            positions.as_slice().into()
+        };
         positions.clear();
         self.argument_pool.push((args, positions));
         Ok((
