@@ -108,6 +108,7 @@ tools/javac/8138840/T8138840.java
 tools/javac/8138840/T8139243.java
 tools/javac/8138840/T8139249.java
 tools/javac/8161985/T8161985a.java
+tools/javac/8161985/T8161985b.java
 tools/javac/8167000/T8167000.java
 tools/javac/8167000/T8167000b.java
 tools/javac/8167000/T8167000c.java
@@ -289,6 +290,7 @@ tools/javac/Diagnostics/7116676/T7116676.java
 tools/javac/Diagnostics/8010387/T8010387.java
 tools/javac/Diagnostics/8043251/T8043251.java
 tools/javac/Diagnostics/8295024/T8295024.java
+tools/javac/Diagnostics/compressed/8067883/T8067883.java
 tools/javac/Diagnostics/compressed/T8012003a.java
 tools/javac/Diagnostics/compressed/T8012003b.java
 tools/javac/Diagnostics/compressed/T8012003c.java
@@ -685,6 +687,7 @@ tools/javac/T8173955/MessageForInterfaceTest.java
 tools/javac/T8175198/AnnotationsAndFormalParamsTest.java
 tools/javac/T8175235/InferenceRegressionTest01.java
 tools/javac/T8175235/InferenceRegressionTest02.java
+tools/javac/T8175790/NPEDueToErroneousLambdaTest.java
 tools/javac/T8175794/MissingReturnConstraintTest.java
 tools/javac/T8176714/FieldOverloadKindNotAssignedTest.java
 tools/javac/T8176714/TimingOfMReferenceCheckingTest01.java
@@ -708,6 +711,7 @@ tools/javac/T8196048/ThrownTypeVarsAsRootsTest.java
 tools/javac/T8198502.java
 tools/javac/T8199744/IncorrectMsgQualifiedReceiverTest.java
 tools/javac/T8199910.java
+tools/javac/T8201281/NullInErrorMessageTest.java
 tools/javac/T8202597/NotionalInterfaceNotBeingInducedTest.java
 tools/javac/T8203277/PreflowShouldVisitLambdaOrDiamondInsideLambdaTest.java
 tools/javac/T8203338/CheckWellFormednessIntersectionTypesTest.java
@@ -2293,8 +2297,10 @@ tools/javac/lambda/8066974/T8066974.java
 tools/javac/lambda/8067792/T8067792.java
 tools/javac/lambda/8068399/T8068399.java
 tools/javac/lambda/8068430/T8068430.java
+tools/javac/lambda/8071432/T8071432.java
 tools/javac/lambda/8073842/T8073842.java
 tools/javac/lambda/8074381/T8074381a.java
+tools/javac/lambda/8074381/T8074381b.java
 tools/javac/lambda/8131742/T8131742.java
 tools/javac/lambda/8134329/T8134329.java
 tools/javac/lambda/8142876/T8142876.java
@@ -2304,9 +2310,11 @@ tools/javac/lambda/8168480/T8168480.java
 tools/javac/lambda/8168480/T8168480b.java
 tools/javac/lambda/8169091/T8169091.java
 tools/javac/lambda/8188144/T8188144.java
+tools/javac/lambda/8202372/T8202372.java
 tools/javac/lambda/8210495/T8210495.java
 tools/javac/lambda/8258897/CaptureVariables.java
 tools/javac/lambda/8258897/CaptureVariablesAnonymous.java
+tools/javac/lambda/8262095/T8262095.java
 tools/javac/lambda/AvoidInfiniteReattribution.java
 tools/javac/lambda/BadAccess.java
 tools/javac/lambda/BadAccess02.java
@@ -2320,6 +2328,7 @@ tools/javac/lambda/BadLambdaPos.java
 tools/javac/lambda/BadMethodCall.java
 tools/javac/lambda/BadMethodCall2.java
 tools/javac/lambda/BadNestedLambda.java
+tools/javac/lambda/BadRecovery.java
 tools/javac/lambda/BadReturn.java
 tools/javac/lambda/BadStatementInLambda.java
 tools/javac/lambda/BadStatementInLambda02.java
@@ -2400,6 +2409,7 @@ tools/javac/lambda/LambdaExpr15.java
 tools/javac/lambda/LambdaExpr16.java
 tools/javac/lambda/LambdaExpr17.java
 tools/javac/lambda/LambdaExpr18.java
+tools/javac/lambda/LambdaExpr19.java
 tools/javac/lambda/LambdaExpr20.java
 tools/javac/lambda/LambdaExpr21.java
 tools/javac/lambda/LambdaExprLeadsToMissingClassFilesTest.java
@@ -2523,6 +2533,7 @@ tools/javac/lambda/MostSpecific05.java
 tools/javac/lambda/MostSpecific06.java
 tools/javac/lambda/MostSpecific07.java
 tools/javac/lambda/MostSpecific08.java
+tools/javac/lambda/MostSpecific09.java
 tools/javac/lambda/MostSpecific10.java
 tools/javac/lambda/MostSpecific11.java
 tools/javac/lambda/MostSpecific12.java
@@ -2803,6 +2814,7 @@ tools/javac/lambda/speculative/DiamondFinder.java
 tools/javac/lambda/speculative/InferStrict.java
 tools/javac/lambda/speculative/InferWeak.java
 tools/javac/lambda/speculative/Main.java
+tools/javac/lambda/speculative/MissingError.java
 tools/javac/lambda/speculative/NestedLambdaGenerics.java
 tools/javac/lambda/speculative/NestedLambdaNoGenerics.java
 tools/javac/lambda/speculative/T8046685.java
