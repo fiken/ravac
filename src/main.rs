@@ -978,6 +978,9 @@ fn run() -> Result<ExitCode> {
             lint.preview.flush_warnings();
             lint.preview.print_notes(draw_diagnostics, &lint.expected);
             lint.print_counts();
+            // Prosessen avsluttes like etter; frigjøring av klassetabell og kildetekst tar målbar tid.
+            std::mem::forget(libraries);
+            std::mem::forget(texts);
             return result.map(|code| lint.expected.finish(code));
         }
         qualified_parents.retain(|_, parent| parent.is_some());
@@ -3593,11 +3596,23 @@ fn javac_write_order(classes: &[&Class]) -> Vec<usize> {
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 fn main() -> ExitCode {
-    match run() {
+    let code = match run() {
         Ok(code) => code,
         Err(error) => {
             diagnosticln!("ravac: {error}");
             ExitCode::FAILURE
         }
+    };
+    // Opprydding i allokatoren ved normal avslutning tar målbar tid for store bygg.
+    #[cfg(unix)]
+    if let Some(status) = [ExitCode::SUCCESS, ExitCode::FAILURE]
+        .iter()
+        .position(|known| *known == code)
+    {
+        use std::io::Write;
+        let _ = std::io::stdout().flush();
+        let _ = std::io::stderr().flush();
+        unsafe { libc::_exit(status as i32) }
     }
+    code
 }
