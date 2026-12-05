@@ -1185,3 +1185,26 @@ fn deferred_arguments_show_their_own_wildcard_captures() {
         );
     }
 }
+
+#[test]
+fn nested_lambda_returns_keep_the_invocation_inference_context() {
+    let sources = [(
+        "Test.java",
+        r#"
+import java.util.function.Function;
+import java.util.function.Supplier;
+class Test {
+    interface Pair<T> { T first(); T last(); }
+    <T> Pair<T> map(Function<String, Pair<T>> f) { return null; }
+    <T> Pair<T> value(Function<String, T> f) { return null; }
+    Supplier<Pair<Integer>> block() { return () -> map(x -> { return () -> 1; }); }
+    Pair<Integer> explicit() { return map((String x) -> () -> 1); }
+    Pair<Integer> scalar() { return value(x -> { return () -> 1; }); }
+    Pair<Supplier<Integer>> ok() { return value(x -> { return () -> 1; }); }
+}
+"#,
+    )];
+    for flags in [&[][..], &["--diags=formatterOptions=where"]] {
+        compare_diagnostics("nested-lambda-return-inference", &sources, flags);
+    }
+}

@@ -367,6 +367,7 @@ impl Context<'_, '_> {
                     }
                     BodyError::TargetMismatch { site, reason, .. }
                         if match expr {
+                            Expr::Call(_, _, _, _, Some(s)) => *site == s.arguments,
                             Expr::Conditional(_, _, _, s) => *site == s.question,
                             Expr::Switch(s) => *site == s.offset,
                             _ => false,
