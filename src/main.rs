@@ -351,7 +351,12 @@ fn run() -> Result<ExitCode> {
         } else if arg == "--help" || arg == "-h" {
             console::usage();
             return Ok(ExitCode::SUCCESS);
-        } else if arg.to_str().is_some_and(|arg| lint.categories(arg)) {
+        } else if arg == "--disable-line-doc-comments" && versions.latest >= 23 {
+            lint.disable_line_doc_comments = true;
+        } else if arg
+            .to_str()
+            .is_some_and(|arg| lint.categories(arg, versions.latest))
+        {
             processing.options.push(arg);
             continue;
         } else if processing.option(arg, &mut args)? {
@@ -430,7 +435,10 @@ fn run() -> Result<ExitCode> {
         {
             // Som javac godtar ravac vilkårlige -XD-nøkler og skjulte feilsøkingsflagg.
             // Nøkler ravac ikke kjenner, har ingen virkning.
-        } else if arg.as_encoded_bytes().starts_with(b"-J") {
+        } else if arg.as_encoded_bytes().starts_with(b"-J")
+            || arg.as_encoded_bytes().starts_with(b"-Xlint:")
+            || arg == "--disable-line-doc-comments"
+        {
             diagnosticln!(
                 "error: invalid flag: {}\nUsage: javac <options> <source files>\nuse --help for a list of possible options",
                 arg.to_string_lossy()
@@ -1028,10 +1036,14 @@ fn compile_sources(
     let compiler_release = binary.compiler_level;
     let preview = binary.preview;
     let implicit_str = binary.preview && matches!(release, 21 | 22);
+    let doc_comments = (compiler_release >= 23
+        && lint.enabled(lint::Category::DanglingDocComments, false))
+    .then_some(!lint.disable_line_doc_comments);
     let names = elsa::sync::FrozenVec::new();
     let (mut sources, declarations): (Vec<_>, Vec<_>) = map_source_files(inputs.len(), |i| {
-        let mut source = syntax::Source::new(&texts[i], release, &names)
-            .map_err(|err| format!("{}: {err}", inputs[i].display()))?;
+        let mut source =
+            syntax::Source::with_doc_comments(&texts[i], release, &names, doc_comments)
+                .map_err(|err| format!("{}: {err}", inputs[i].display()))?;
         source.implicit_str = implicit_str;
         source.compiler_release = compiler_release;
         source.preview = preview;
@@ -1439,6 +1451,8 @@ fn compile_sources(
         }
         if unnamed {
             if compiler_release >= 25 && release < 25 {
+                syntax_errors = true;
+                syntax_positions.insert((i, source.unnamed_sites[0]));
                 let feature =
                     diagnostics::DeclarationError::Feature("implicit.classes", release, 25);
                 diagnostics.push(located(

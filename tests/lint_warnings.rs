@@ -435,3 +435,50 @@ class Base { @Deprecated void inherited() {} }
         compare_diagnostics("nested_superclass_warnings", &sources, options);
     }
 }
+
+#[test]
+fn dangling_doc_comments_use_the_declaration_scope_and_compiler_version() {
+    let source = r#"/** first */ /** second */ /** primary */
+class Docs {
+    /// group
+    /// continued
+
+    /** primary */ int i;
+    void method(/** misplaced */ int x) {
+        /** ignored */ x++;
+        /** ignored by next declaration */
+    }
+    /** extra */ /** primary */ @SuppressWarnings("dangling-doc-comments") int hidden;
+    enum Kind { A /** looked ahead */, B; }
+    void local() {
+        /** primary */ final /** ignored */ int x /** reported */ = 0;
+        try (java.io.StringReader /** resource */ r = new java.io.StringReader("")) {}
+    }
+    class /** overwritten */ Nested { @SuppressWarnings("dangling-doc-comments") int /** hidden */ x; }
+}"#;
+    for options in [
+        &["-Xlint:dangling-doc-comments", "-Werror"][..],
+        &[
+            "-Xlint:dangling-doc-comments",
+            "--disable-line-doc-comments",
+        ],
+        &["-Xlint:all", "-Xlint:-dangling-doc-comments"],
+        &["-Xlint:none", "-Xlint:dangling-doc-comments"],
+    ] {
+        compare_diagnostics("dangling-doc-comments", &[("Docs.java", source)], options);
+    }
+    let compact =
+        "void /** ignored */ main(){} /** ignored */ /** primary */ class /** reported */ N {}";
+    for release in ["21", "25"] {
+        compare_diagnostics(
+            "compact-doc-comments",
+            &[("Compact.java", compact)],
+            &[
+                "-Xlint:dangling-doc-comments",
+                "--release",
+                release,
+                "-Werror",
+            ],
+        );
+    }
+}
