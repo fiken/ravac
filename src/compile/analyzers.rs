@@ -465,7 +465,7 @@ impl<'a> Context<'a, '_> {
         let mut pool = Pool::default();
         let Ok(ty) = self
             .analysis_probe(before, &mut pool)
-            .invocation_expr(init, CallContext::Standalone)
+            .invocation_expr(init, CallContext::LocalInitializer)
         else {
             return;
         };

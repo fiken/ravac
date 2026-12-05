@@ -2732,7 +2732,10 @@ pub(super) fn from_arguments(
     {
         vars = crate::signature::resolve_parameters(&formals, vars, "#", &|_| None)?;
     }
-    let standalone = matches!(context, CallContext::Standalone);
+    let standalone = matches!(
+        context,
+        CallContext::Standalone | CallContext::LocalInitializer
+    );
     let null_tail = null_array
         || expanded && actual.len() > fixed && actual[fixed..].iter().all(|t| *t == Type::Null);
     let unconstrained_tail = null_tail || expanded && actual.len() == fixed;
@@ -2751,6 +2754,30 @@ pub(super) fn from_arguments(
             .collect();
         default_bounds(unconstrained, result, &mut vars);
     }
+    // En uløst grense U extends T trenger de inkorporerte grensene fra begge variablene.
+    // De øvrige deklarerte grensene kan projiseres direkte når initialiseringen er frittstående.
+    let mut pending = formals
+        .iter()
+        .filter(|(name, _)| !vars.contains_key(name))
+        .peekable();
+    let project_local = matches!(context, CallContext::LocalInitializer)
+        && pending.peek().is_some()
+        && pending.all(|(_, bounds)| {
+            bounds.iter().all(|bound| {
+                bound
+                    .strip_prefix('T')
+                    .and_then(|s| s.strip_suffix(';'))
+                    .is_none_or(|n| vars.contains_key(n))
+            })
+        });
+    if project_local {
+        vars = crate::signature::resolve_parameters(
+            &formals,
+            vars,
+            crate::syntax::FRESH_VARIABLE,
+            &|_| None,
+        )?;
+    }
     if expanded || null_array {
         ty(&mut rest, &vars)?;
     }
@@ -2768,11 +2795,16 @@ pub(super) fn from_arguments(
     while !rest.is_empty() {
         params.push(ty(&mut rest, &vars)?);
     }
+    let exceptions = throws_types(result, &vars);
+    let mut result = ty(&mut &*result, &vars)?;
+    if project_local {
+        result = result.upward_projection().unwrap_or(result);
+    }
     Some(InferredCall {
         expanded,
         params,
-        result: ty(&mut &*result, &vars)?,
-        exceptions: throws_types(result, &vars),
+        result,
+        exceptions,
         target_error: None,
     })
 }

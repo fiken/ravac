@@ -38,7 +38,7 @@ impl Context<'_, '_> {
                     reported: reported.clone(),
                 });
                 let failed = self.failed_value_site;
-                let ty = self.invocation_expr(expr, CallContext::Standalone);
+                let ty = self.invocation_expr(expr, CallContext::LocalInitializer);
                 self.inferring = outer;
                 let ty = ty?;
                 self.coerce_erased_read(expr, &ty)?;

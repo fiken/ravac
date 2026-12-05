@@ -293,7 +293,7 @@ impl DebugTables {
                 let desc = var.ty.descriptor();
                 let ty = if generic {
                     let sig = var.ty.signature();
-                    if sig == desc {
+                    if sig == desc || !var.ty.denotable() {
                         continue;
                     }
                     sig

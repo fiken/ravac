@@ -2110,7 +2110,7 @@ impl ReturnedDiamond {
         } = ctx.diamond_allocation(expr)?;
         if anonymous
             && matches!(expr, Expr::MemberNew(..))
-            && !enclosing.as_ref().is_some_and(anonymous::denotable)
+            && !enclosing.as_ref().is_some_and(Type::denotable)
         {
             return None;
         }
