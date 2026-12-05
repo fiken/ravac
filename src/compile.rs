@@ -1336,8 +1336,10 @@ struct Context<'a, 'p> {
     probing_types: bool,
     trace_resolution: bool,
     recover_ambiguous_calls: bool,
-    /// javacs posisjoner for argumentene i kallene som løses, innerst sist.
-    argument_positions: Vec<std::rc::Rc<[usize]>>,
+    /// javacs posisjoner for argumentene i kallene som løses, etter hverandre; `argument_frames`
+    /// har starten for hvert kall, innerst sist.
+    argument_positions: Vec<usize>,
+    argument_frames: Vec<usize>,
     /// `(` i kallet som løses, der javac melder feil som først oppdages ved sjekken etter valget.
     call_parens: Vec<Option<usize>>,
     branch_call_errors: Option<Vec<(usize, String, &'static str)>>,
@@ -1432,6 +1434,7 @@ impl<'a, 'p> Context<'a, 'p> {
             trace_resolution: pool.emitting && classes.resolution_notes.is_some(),
             recover_ambiguous_calls: false,
             argument_positions: vec![],
+            argument_frames: vec![],
             call_parens: vec![],
             branch_call_errors: None,
             target_errors: HashMap::default(),
@@ -1681,7 +1684,7 @@ impl<'a, 'p> Context<'a, 'p> {
                             qualifier.as_ref(),
                             args.values.as_slice(),
                             Some(args.last.into()),
-                            Some(args.positions.clone()),
+                            Some(&*args.positions),
                         )
                     }
                     [
@@ -1697,7 +1700,7 @@ impl<'a, 'p> Context<'a, 'p> {
                             None,
                             args.values.as_slice(),
                             Some(args.last.into()),
-                            Some(args.positions.clone()),
+                            Some(&*args.positions),
                         )
                     }
                     _ => (parent, None, &[][..], None, None),
@@ -1828,7 +1831,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     let input_args = args;
                     let args = if args.iter().any(Expr::branches) {
                         let Some(params) =
-                            self.with_argument_positions((positions.clone(), None), |this| {
+                            self.with_argument_positions((positions, None), |this| {
                                 this.branch_parameters(
                                     owner,
                                     calls::ReceiverType::Lexical(Some(&receiver)),
@@ -1854,7 +1857,6 @@ impl<'a, 'p> Context<'a, 'p> {
                     } else if owner.outer_instance().is_some() {
                         self.code.op(0x01, 1);
                     }
-                    let argument_positions = positions.clone();
                     let Some(call) = self.with_argument_positions((positions, None), |this| {
                         this.select(
                             owner,
@@ -1878,16 +1880,8 @@ impl<'a, 'p> Context<'a, 'p> {
                     }
                     let method = call.method;
                     call.check_varargs_access(&mut self, access_site, None, &saved.types)?;
-                    call.warn_identity(
-                        &self,
-                        explicit,
-                        argument_positions.as_deref().unwrap_or_default(),
-                    );
-                    call.warn_unsafe_varargs(
-                        &self,
-                        args,
-                        argument_positions.as_deref().unwrap_or_default(),
-                    );
+                    call.warn_identity(&self, explicit, positions.unwrap_or_default());
+                    call.warn_unsafe_varargs(&self, args, positions.unwrap_or_default());
                     let offset = constructor_site
                         .or_else(|| self.class.hierarchy_sites.as_ref().map(|s| s.declaration));
                     if self.pool.emitting {
@@ -2364,7 +2358,7 @@ impl<'a, 'p> Context<'a, 'p> {
             Some(selector),
             calls::ConstructorUse::Super,
         )? {
-            self.with_argument_positions((Some(args.positions.clone()), None), |ctx| {
+            self.with_argument_positions((Some(&args.positions), None), |ctx| {
                 ctx.select(
                     owner,
                     calls::ReceiverType::Lexical(Some(&receiver)),
@@ -3939,12 +3933,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     printer.print(&failure.formal)
                 );
                 let text = format!("incompatible types: {detail}");
-                if let Some(pos) = self
-                    .argument_positions
-                    .last()
-                    .and_then(|ps| ps.get(failure.index))
-                    .copied()
-                    .or(offset)
+                if let Some(pos) = self.argument_position(failure.index).or(offset)
                     && !self.probing_types
                 {
                     return Err(self
@@ -4287,7 +4276,7 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         let positions = site.and_then(|s| {
             let source = self.class.source.as_ref()?;
-            source.call_arguments.get(&s.arguments).cloned()
+            source.call_arguments.get(&s.arguments).map(|p| &**p)
         });
         self.with_argument_positions((positions, site.map(|s| s.arguments)), |this| {
             this.attribution_at(site.map(|s| s.arguments), |ctx| {
@@ -4298,16 +4287,27 @@ impl<'a, 'p> Context<'a, 'p> {
     /// Gjør argumentposisjonene kjent for diagnoser mens et kall løses.
     fn with_argument_positions<T>(
         &mut self,
-        (positions, paren): (Option<std::rc::Rc<[usize]>>, Option<usize>),
+        (positions, paren): (Option<&[usize]>, Option<usize>),
         resolve: impl FnOnce(&mut Self) -> T,
     ) -> T {
+        let start = self.argument_positions.len();
+        self.argument_frames.push(start);
         self.argument_positions
-            .push(positions.unwrap_or_else(|| [].into()));
+            .extend_from_slice(positions.unwrap_or_default());
         self.call_parens.push(paren);
         let result = resolve(self);
-        self.argument_positions.pop();
+        self.argument_positions.truncate(start);
+        self.argument_frames.pop();
         self.call_parens.pop();
         result
+    }
+    /// Argumentposisjonene for kallet som løses nå.
+    fn call_positions(&self) -> &[usize] {
+        let start = self.argument_frames.last().copied();
+        &self.argument_positions[start.unwrap_or(self.argument_positions.len())..]
+    }
+    fn argument_position(&self, index: usize) -> Option<usize> {
+        self.call_positions().get(index).copied()
     }
     fn resolve_target_call(
         &mut self,
@@ -4769,14 +4769,10 @@ impl<'a, 'p> Context<'a, 'p> {
             && self.pool.emitting
             && let Some(site) = site
         {
-            let positions = self
-                .argument_positions
-                .last()
-                .cloned()
-                .unwrap_or_else(|| [].into());
-            call.report_warnings(self.classes, site.arguments, site.end, &positions);
-            call.warn_identity(self, types, &positions);
-            call.warn_unsafe_varargs(self, args, &positions);
+            let positions = self.call_positions();
+            call.report_warnings(self.classes, site.arguments, site.end, positions);
+            call.warn_identity(self, types, positions);
+            call.warn_unsafe_varargs(self, args, positions);
         }
         let method = call.method;
         if method.owner.source.is_none()
@@ -5060,7 +5056,7 @@ impl<'a, 'p> Context<'a, 'p> {
         allocation_args: &InvocationArgs,
         outer: AllocationOuter,
     ) -> Result<Option<(&'m calls::Candidate<'a>, Vec<Type>)>> {
-        let positions = Some(allocation_args.positions.clone());
+        let positions = Some(&*allocation_args.positions);
         self.with_argument_positions((positions, None), |this| {
             this.resolve_allocation_arguments(
                 binary,

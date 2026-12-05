@@ -1878,12 +1878,7 @@ impl<'a> Context<'a, '_> {
         if self.diagnostics.is_none()
             && let Some((index, target)) = raw_failure
         {
-            let at = self
-                .argument_positions
-                .last()
-                .and_then(|ps| ps.get(index))
-                .copied()
-                .unwrap_or(pos);
+            let at = self.argument_position(index).unwrap_or(pos);
             let reason =
                 BodyError::InvalidFunctionalGround(target.clone()).plain_message(self.classes);
             self.plain_call_error(at, reason, "compiler.err.prob.found.req")?;
@@ -1930,11 +1925,7 @@ impl<'a> Context<'a, '_> {
                     return Ok(false);
                 };
                 let pos = if let Some(MismatchSite::Argument(i)) = message.argument {
-                    self.argument_positions
-                        .last()
-                        .and_then(|ps| ps.get(i))
-                        .copied()
-                        .unwrap_or(pos)
+                    self.argument_position(i).unwrap_or(pos)
                 } else {
                     pos
                 };
@@ -2019,11 +2010,7 @@ impl<'a> Context<'a, '_> {
             self.case_error(offset, BodyError::IncompatibleLambdaBlock)?;
         }
         let pos = match message.argument {
-            Some(MismatchSite::Argument(index)) => self
-                .argument_positions
-                .last()
-                .and_then(|positions| positions.get(index).copied())
-                .unwrap_or(pos),
+            Some(MismatchSite::Argument(index)) => self.argument_position(index).unwrap_or(pos),
             Some(MismatchSite::Branch(offset) | MismatchSite::LambdaResult(offset)) => offset,
             Some(MismatchSite::Parens | MismatchSite::GenericLambda { .. }) => {
                 self.call_parens.last().copied().flatten().unwrap_or(pos)

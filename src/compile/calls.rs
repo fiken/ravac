@@ -939,12 +939,8 @@ impl<'a> Context<'a, '_> {
         self.class
             .source
             .as_ref()
-            .zip(
-                self.argument_positions
-                    .last()
-                    .and_then(|positions| positions.get(index)),
-            )
-            .is_some_and(|(source, position)| source.grouped_arguments.contains_key(position))
+            .zip(self.argument_position(index))
+            .is_some_and(|(source, position)| source.grouped_arguments.contains_key(&position))
     }
 
     pub(super) fn imported_methods(
