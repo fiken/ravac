@@ -25,11 +25,59 @@ pub(super) struct PatternModifiers {
 impl Parser<'_> {
     /// Om en `case`-etikett begynner med et mønster og ikke et uttrykk.
     pub(super) fn pattern_start(&self) -> bool {
-        self.peek() == "@" && !self.annotation_declaration()
+        if self.peek() == "@" && !self.annotation_declaration()
             || MODIFIERS.iter().any(|(m, _)| *m == self.peek())
-            || self
-                .skip_type(self.pos)
-                .is_some_and(|end| self.binding_start(end))
+        {
+            return true;
+        }
+        let word = |pos| self.words.get(pos).map_or("", |&(_, w)| w);
+        let name = |w| identifier(w) || matches!(w, "_" | "assert" | "enum");
+        let mut pos = self.pos;
+        let mut parens = 0i32;
+        let mut types = 0i32;
+        let mut pattern = false;
+        loop {
+            let next = word(pos + 1);
+            match word(pos) {
+                "_" if types == 0 && matches!(next, "," | ")") => return true,
+                w if name(w) || primitive_keyword(w) => {
+                    if types == 0 && name(next) {
+                        if parens == 0 {
+                            return true;
+                        }
+                        pattern = true;
+                    }
+                }
+                "," if parens == 0 && types == 0 => return pattern,
+                "." | "?" | "extends" | "super" | "," => {}
+                "<" => types += 1,
+                ">" => {
+                    types -= 1;
+                    if types <= 0 {
+                        return types == 0 && (name(next) || next == "(");
+                    }
+                }
+                "@" => {
+                    let Some(end) = super::annotations::after_annotation(self.words, pos) else {
+                        return pattern;
+                    };
+                    pos = end;
+                    continue;
+                }
+                "[" if next == "]" => {
+                    if name(word(pos + 2)) {
+                        return true;
+                    }
+                    pos += 1;
+                }
+                "(" if next == ")" => return !(parens != 0 && word(pos + 2) == "->"),
+                "(" => parens += 1,
+                ")" => parens -= 1,
+                "->" => return parens <= 0 && pattern,
+                _ => return pattern,
+            }
+            pos += 1;
+        }
     }
 
     pub(super) fn pattern_modifiers(&mut self) -> Result<PatternModifiers> {
@@ -71,9 +119,17 @@ impl Parser<'_> {
         value: Box<Expr>,
         site: TypeTestSite,
     ) -> Result<Expr> {
+        if self.peek() == "(" {
+            self.require_feature("pattern.switch", self.pos, 21);
+            return Ok(Expr::Matches(value, self.pattern()?, site));
+        }
         if self.instanceof_pattern_follows() {
             let modifiers = self.pattern_modifiers()?;
             let type_start = self.pos;
+            if self.peek() == "(" {
+                let pattern = self.pattern_after_modifiers(modifiers, false)?;
+                return Ok(Expr::Matches(value, pattern, site));
+            }
             if let Some(end) = self.skip_type(type_start)
                 && self.binding_start(end)
             {
@@ -132,8 +188,10 @@ impl Parser<'_> {
                 _ => break,
             }
         }
-        self.skip_type(pos)
-            .is_some_and(|end| self.binding_start(end))
+        self.words[pos].1 == "("
+            || self
+                .skip_type(pos)
+                .is_some_and(|end| self.binding_start(end))
     }
 
     fn skip_type_annotations(&self, mut pos: usize) -> Option<usize> {
@@ -199,7 +257,14 @@ impl Parser<'_> {
         if inferred && self.peek() == "var" {
             self.pos += 1;
         }
-        let ty = if inferred {
+        let missing_type = self.peek() == "(";
+        let ty = if missing_type {
+            self.report_syntax_error(
+                self.words[type_start].0,
+                DeclarationError::MissingPatternType,
+            );
+            None
+        } else if inferred {
             None
         } else if var_record {
             // Nestet gir `var(..)` ingen dekonstruktør (Attr melder feilen); ellers er `var`
@@ -208,7 +273,7 @@ impl Parser<'_> {
                 self.var_type_error(self.pos, RestrictedUse::Here);
             }
             self.pos += 1;
-            (!nested).then_some(Type::Null)
+            None
         } else {
             self.allow_restricted_type = nested && self.peek() == "var";
             Some(self.locate_type_arguments(None, |p| {
@@ -216,9 +281,8 @@ impl Parser<'_> {
             })?)
         };
         if self.take("(") {
-            self.require_feature("deconstruction.patterns", self.pos - 1, 21);
-            if ty.is_none() && !var_record {
-                return Err("expected record type".into());
+            if !missing_type {
+                self.require_feature("deconstruction.patterns", self.pos - 1, 21);
             }
             let leading = annotations.iter().find(|a| a.type_use.is_none());
             let nested_types = annotations.iter().filter(|a| a.type_use.is_some());
@@ -230,7 +294,18 @@ impl Parser<'_> {
                 self.declaration_errors
                     .push((offset, DeclarationError::RecordPatternAnnotation));
             }
-            return Ok(Pattern::Record(ty, self.component_patterns()?, offset));
+            let ty = match ty {
+                Some(ty) => RecordPatternType::Named(ty),
+                None if missing_type => RecordPatternType::Erroneous("<any>"),
+                None if var_record && !nested => RecordPatternType::Erroneous("var"),
+                None if var_record => RecordPatternType::Var,
+                None => return Err("expected record type".into()),
+            };
+            return Ok(Pattern::Record(RecordPattern {
+                ty,
+                components: self.component_patterns()?,
+                span: offset..self.previous_end(),
+            }));
         }
         if let Some(ty) = &ty {
             self.raw_type_use(type_start, ty);
@@ -238,6 +313,9 @@ impl Parser<'_> {
         let name_offset = self.words[self.pos].0;
         let name = if self.take_unnamed() {
             "_".into()
+        } else if nested && matches!(self.peek(), ")" | ",") {
+            self.expected_after_token(DeclarationError::MissingPatternBinding);
+            format!("<error:{}>", self.pos)
         } else {
             self.name()?
         };

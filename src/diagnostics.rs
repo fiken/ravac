@@ -183,6 +183,8 @@ pub enum DeclarationError {
     InvalidYield,
     /// `T<>` i en type; typen brukes rå videre.
     EmptyTypeArguments,
+    MissingPatternType,
+    MissingPatternBinding,
     /// Manglende `:` eller `->` etter case-etikettene; gruppen parses videre.
     CaseLabelEnd,
     ResourceVariableExpected,
@@ -275,11 +277,14 @@ impl DeclarationError {
         matches!(
             self,
             Self::MissingSemicolon
+                | Self::NotStatement
                 | Self::InvalidYield
                 | Self::RestrictedType(_, RestrictedUse::Here)
                 | Self::DefaultLabelNotAllowed
                 | Self::ErroneousExpression
                 | Self::EmptyTypeArguments
+                | Self::MissingPatternType
+                | Self::MissingPatternBinding
                 | Self::CaseLabelEnd
         ) || matches!(self, Self::RestrictedType(name, RestrictedUse::Declaration(_)) if name == "yield")
             || matches!(self, Self::Feature(feature, ..) if *feature != "records")
@@ -311,6 +316,8 @@ impl DeclarationError {
                 | Self::MissingArrayDimension
                 | Self::IllegalStartOfType
                 | Self::EmptyTypeArguments
+                | Self::MissingPatternType
+                | Self::MissingPatternBinding
                 | Self::CaseLabelEnd
                 | Self::ElseWithoutIf
                 | Self::FinallyWithoutTry
@@ -387,10 +394,10 @@ impl DeclarationError {
             (Self::CatchWithoutTry, true) => "compiler.err.catch.without.try".into(),
             (Self::CatchWithoutTry, false) => "'catch' without 'try'".into(),
             (Self::CaseLabelEnd, _) => Self::Expected(vec![":".into(), "->".into()]).message(raw),
-            (Self::IllegalStartOfType | Self::EmptyTypeArguments, true) => {
+            (Self::IllegalStartOfType | Self::EmptyTypeArguments | Self::MissingPatternType, true) => {
                 "compiler.err.illegal.start.of.type".into()
             }
-            (Self::IllegalStartOfType | Self::EmptyTypeArguments, false) => {
+            (Self::IllegalStartOfType | Self::EmptyTypeArguments | Self::MissingPatternType, false) => {
                 "illegal start of type".into()
             }
             (Self::VoidParameter, true) => "compiler.err.void.not.allowed.here".into(),
@@ -425,8 +432,8 @@ impl DeclarationError {
             (Self::MissingSemicolon, false) => "expected ';'".into(),
             (Self::MissingReturnType, true) => "compiler.err.invalid.meth.decl.ret.type.req".into(),
             (Self::MissingReturnType, false) => "invalid method declaration; return type required".into(),
-            (Self::MissingIdentifier, true) => "compiler.err.expected: token.identifier".into(),
-            (Self::MissingIdentifier, false) => "expected an identifier".into(),
+            (Self::MissingIdentifier | Self::MissingPatternBinding, true) => "compiler.err.expected: token.identifier".into(),
+            (Self::MissingIdentifier | Self::MissingPatternBinding, false) => "expected an identifier".into(),
             (Self::ResourceVariableExpected, true) => {
                 "compiler.err.try.with.resources.expr.needs.var".into()
             }
@@ -1034,6 +1041,10 @@ pub enum BodyError {
     FlowException(String),
     Exception(String),
     MethodDeclaration(String),
+    RecordPattern {
+        message: String,
+        end: usize,
+    },
     Invocation(String),
     RewrittenInvocation(String),
     AnonymousConstructor {
@@ -1304,6 +1315,7 @@ impl BodyError {
             BodyError::MissingReturn => return "compiler.err.missing.ret.stmt".into(),
             BodyError::UnreachableStatement => return "compiler.err.unreachable.stmt".into(),
             BodyError::MethodDeclaration(message)
+            | BodyError::RecordPattern { message, .. }
             | BodyError::Invocation(message)
             | BodyError::RewrittenInvocation(message)
             | BodyError::AnonymousConstructor { message, .. }

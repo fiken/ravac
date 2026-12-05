@@ -439,3 +439,47 @@ fn uninferable_and_primitive_patterns_report_like_javac() {
         );
     }
 }
+
+#[test]
+fn erroneous_record_patterns_still_attribute_components_and_following_statements() {
+    compare_diagnostics(
+        "erroneous-record-components",
+        &[(
+            "Test.java",
+            r#"class Test {
+            record Empty() {}
+            record Cell<T>(T value) {}
+            void check(Object input) {
+                if (input instanceof final (Cell<String>(int first, int extra))) {}
+                if (input instanceof (int)) {}
+                if (input instanceof Empty(Cell<Missing>())) {}
+                if (input instanceof Empty(int a, int a)) {}
+                if (input instanceof String(int[](), Unknown())) {}
+                boolean b = input instanceof Cell<>(String s) input;
+                String bad = 1;
+            }
+        }"#,
+        )],
+        &["-XDshould-stop.at=FLOW"],
+    );
+}
+
+#[test]
+fn distinguishes_parenthesized_constants_from_case_patterns() {
+    let output = compare_diagnostics(
+        "parenthesized-case-constants",
+        &[(
+            "Test.java",
+            r#"
+        class Test {
+            static final int N = 2;
+            int select(int n) {
+                return switch (n) { case (N), ((int) 3), (4 + 1) -> 1; default -> 0; };
+            }
+        }
+    "#,
+        )],
+        &[],
+    );
+    assert!(output.is_empty());
+}

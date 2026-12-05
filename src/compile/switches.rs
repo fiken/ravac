@@ -729,13 +729,9 @@ impl Context<'_, '_> {
                                 };
                             (shape, vec![miss])
                         }
-                        Pattern::Record(target, components, offset) => self.record_case(
-                            selector,
-                            target.as_ref(),
-                            components,
-                            *offset,
-                            *offset,
-                        )?,
+                        Pattern::Record(record) => {
+                            self.record_case(selector, record, record.span.start)?
+                        }
                     };
                     let label_bindings = self.locals.len() > scope;
                     if let Some((guard, guard_offset)) = &group.guard {
