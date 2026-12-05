@@ -1115,8 +1115,8 @@ impl<'a> Context<'a, '_> {
         let mut used: Vec<&str> = vec![];
         for name in &lambda.names {
             if let Some(binary) = name.strip_prefix("<new>") {
-                for c in self.classes.get(binary)?.local_captures() {
-                    used.push(&c.local);
+                if let Some(class) = self.classes.find(binary)? {
+                    used.extend(class.local_captures().map(|capture| capture.local.as_str()));
                 }
             } else {
                 used.push(name);

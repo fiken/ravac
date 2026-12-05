@@ -2930,6 +2930,7 @@ impl<'a, 'p> Context<'a, 'p> {
             Expr::Conditional(_, _, _, offsets) => Some(offsets.question),
             Expr::Switch(switch) => Some(switch.offset),
             Expr::Index(_, _, site) => Some(*site),
+            Expr::New(_, args, _, _) => Some(args.offset),
             Expr::MemberNew(_, new) => Some(new.type_site),
             Expr::MethodReference(_, _, offset, _) | Expr::ArrayConstructor(_, offset) => {
                 Some(*offset)
@@ -5307,6 +5308,15 @@ impl<'a, 'p> Context<'a, 'p> {
         let name = owner
             .class_name()
             .ok_or("expected a class to instantiate")?;
+        if self.classes.recover_missing && self.classes.find(&name)?.is_none() {
+            self.diagnose_argument_expressions(&args.values, false);
+            self.failed_value_site = Some(args.offset);
+            let ty = target
+                .filter(|ty| **ty != Type::Wildcard)
+                .unwrap_or(&Type::Null);
+            self.code.default_value(ty);
+            return Ok(ty.clone());
+        }
         if self.reject_wildcard_creation(owner, args, None)? {
             return Ok(Type::Null);
         }
@@ -5680,6 +5690,10 @@ impl<'a, 'p> Context<'a, 'p> {
                 if ty.numeric() || *ty == Type::Boolean =>
             {
                 let (from, _) = self.cast_operand(value, ty, *site, annotations)?;
+                if self.discard_failed_value(value, &from) {
+                    self.code.default_value(ty);
+                    return Ok(ty.clone());
+                }
                 if from.numeric() && ty.numeric() {
                     self.convert_numeric(&from, ty);
                     self.narrow_integer(ty);

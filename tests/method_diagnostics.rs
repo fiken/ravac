@@ -615,3 +615,21 @@ fn invalid_conditional_arms_allow_later_lambda_flow_checks() {
         );
     }
 }
+
+#[test]
+fn a_missing_constructor_type_preserves_lambda_and_argument_errors() {
+    let source = r#"class Test {
+    interface F { int apply(int x); }
+    static void take(Object value) {}
+    void run() {
+        Object bad = x -> { new Missing(x); return 1; };
+        take(x -> { new Missing(x); return 1; });
+        F valid = x -> new Missing<>(x);
+        int cast = (int) new Missing();
+        new Missing(unknown());
+        int later = "wrong";
+    }
+}"#;
+    let errors = compare_diagnostics("missing-constructor-type", &[("Test.java", source)], &[]);
+    assert!(errors.contains("compiler.misc.not.a.functional.intf: java.lang.Object"));
+}
