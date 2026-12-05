@@ -140,6 +140,31 @@ fn pattern_annotations_end_at_the_short_circuit_branch() {
 }
 
 #[test]
+fn annotated_allocation_follows_assertion_status_initialization() {
+    let workspace = Workspace::new("assertion-type-annotation");
+    let file = workspace.0.join("Main.java");
+    std::fs::write(
+        &file,
+        r#"import java.lang.annotation.*;
+@Target(ElementType.TYPE_USE) @interface A {}
+class Main {
+    static { new @A Object() {}; }
+    void check(boolean flag) { assert flag; }
+}"#,
+    )
+    .unwrap();
+    let listing = |mut compiler: std::process::Command, dir: &str| {
+        let out = workspace.0.join(dir);
+        success(compiler.arg("-d").arg(&out).arg(&file));
+        common::javap(&out, "Main")
+    };
+    for dump in [listing(jdk("javac"), "javac"), listing(ravac(), "ravac")] {
+        assert!(dump.contains("16: new // class Main$1"), "{dump}");
+        assert!(dump.contains("NEW, offset=16"), "{dump}");
+    }
+}
+
+#[test]
 fn type_annotations_on_allocations_match_javac() {
     let [javac, ravac] = compiled_annotations(
         "allocation-type-annotations",

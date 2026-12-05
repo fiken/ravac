@@ -60,6 +60,7 @@ fn invalid_operands_are_reported_at_the_operator() {
         Object r10 = null + null;
         Object r11 = b + 1;
         boolean r12 = !i;
+        boolean invalid = b & !1;
         int r13 = ~d;
         int r14 = -b;
         o++;

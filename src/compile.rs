@@ -6278,25 +6278,15 @@ impl<'a, 'p> Context<'a, 'p> {
                 Ok(Type::Boolean)
             }
             Expr::Compare(..) | Expr::And(..) | Expr::Or(..) | Expr::Matches(..) => {
-                if !self.code.empty_stack() {
-                    return Err("conditional expression requires an empty operand stack".into());
-                }
-                let scope = self.locals.len();
-                let scoped_start = self.scoped_locals.len();
-                let taken = expr.any_binding(false, &|_| true);
-                let branch = self.condition_jumps(expr, taken)?;
-                self.finals.merge(branch.taken);
-                self.code.op(if taken { 0x03 } else { 0x04 }, 1);
-                let end = self.code.jump(0xa7, -1);
-                self.finish_scoped_locals(scoped_start)?;
-                self.truncate_locals(scope);
-                self.code.finish_condition(
-                    branch.jumps,
-                    taken,
-                    end,
-                    self.locals.iter().map(|(_, ty)| ty.clone()).collect(),
-                )?;
-                Ok(Type::Boolean)
+                self.boolean_value(expr)
+            }
+            Expr::Unary(UnaryOp::Not, operand, _)
+                if matches!(
+                    **operand,
+                    Expr::Compare(..) | Expr::And(..) | Expr::Or(..) | Expr::Matches(..)
+                ) =>
+            {
+                self.boolean_value(expr)
             }
             Expr::Unary(op, value, site) => self.unary_value(*op, value, *site),
             Expr::Binary(lhs, BinaryOp::Add, rhs, site) => self.add(lhs, rhs, *site),
@@ -7448,6 +7438,27 @@ impl<'a, 'p> Context<'a, 'p> {
         self.store_binding(local, ty)?;
         Ok(no)
     }
+    fn boolean_value(&mut self, expr: &Expr) -> Result<Type> {
+        if !self.code.empty_stack() {
+            return Err("conditional expression requires an empty operand stack".into());
+        }
+        let scope = self.locals.len();
+        let scoped_start = self.scoped_locals.len();
+        let taken = expr.any_binding(false, &|_| true);
+        let branch = self.condition_jumps(expr, taken)?;
+        self.finals.merge(branch.taken);
+        self.code.op(if taken { 0x03 } else { 0x04 }, 1);
+        let end = self.code.jump(0xa7, -1);
+        self.finish_scoped_locals(scoped_start)?;
+        self.truncate_locals(scope);
+        self.code.finish_condition(
+            branch.jumps,
+            taken,
+            end,
+            self.locals.iter().map(|(_, ty)| ty.clone()).collect(),
+        )?;
+        Ok(Type::Boolean)
+    }
     fn condition_jumps(&mut self, expr: &Expr, when_true: bool) -> Result<ConditionBranch> {
         self.condition_jumps_at(expr, when_true, None)
     }
@@ -7729,7 +7740,11 @@ impl<'a, 'p> Context<'a, 'p> {
             return Ok((left, right));
         }
         let right = match rhs {
-            Expr::Compare(..) | Expr::And(..) | Expr::Or(..) | Expr::Matches(..) => Type::Boolean,
+            Expr::Compare(..)
+            | Expr::And(..)
+            | Expr::Or(..)
+            | Expr::Matches(..)
+            | Expr::Unary(UnaryOp::Not, ..) => Type::Boolean,
             _ => self.type_probe(&mut Pool::default()).expr(rhs)?,
         };
         let left = prepare_left(self, &left, &right)?;
