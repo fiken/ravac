@@ -2178,7 +2178,8 @@ impl<'a> Context<'a, '_> {
                     method,
                     receiver_type,
                     &actual,
-                    &args[index..],
+                    args,
+                    &argument_diagnostics,
                     invocation_target,
                 )
             {
