@@ -5705,12 +5705,11 @@ impl<'a> Parser<'a> {
         Ok(body)
     }
 
-    /// Metoden javac skriver i EnclosingMethod; lambdaer i initialiserere hører til
-    /// `<clinit>` eller siste konstruktør (tom deskriptor), som javacs `LambdaToMethod.initSym`.
+    /// Før javac 24 ble klasser i initialisererlambdaer knyttet til `<clinit>` eller siste konstruktør.
     fn enclosing_member(&self) -> Option<(String, String)> {
         self.enclosing_method.clone().or_else(|| {
             let init = self.initializer_lambda?;
-            if self.in_local_class && init.field.is_some() {
+            if self.source.compiler_release >= 24 || (self.in_local_class && init.field.is_some()) {
                 return None;
             }
             (self.lambda_names.len() > init.outer_lambdas).then(|| {

@@ -142,15 +142,16 @@ fn compare_classes(name: &str, source: &str, classes: &[&str], flags: &[&str]) {
     let file = workspace.0.join("Main.java");
     fs::write(&file, source).unwrap();
     let (ours, reference) = (workspace.0.join("ours"), workspace.0.join("reference"));
-    success(
-        jdk("javac")
-            .args(["--release", "21"])
-            .args(flags)
-            .arg("-d")
-            .arg(&reference)
-            .arg(&file),
-    );
-    success(ravac().args(flags).arg("-d").arg(&ours).arg(&file));
+    for (mut compiler, out) in [(jdk("javac"), &reference), (ravac(), &ours)] {
+        success(
+            compiler
+                .args(["--release", "21"])
+                .args(flags)
+                .arg("-d")
+                .arg(out)
+                .arg(&file),
+        );
+    }
     assert_eq!(execute(&ours).stdout, execute(&reference).stdout);
     for class in classes {
         let class = format!("demo.Main${class}");
@@ -562,7 +563,7 @@ fn qualified_this_accepts_a_dotted_type_name() {
 }
 
 #[test]
-fn classes_in_initializer_lambdas_name_the_initializer_as_enclosing_method() {
+fn enclosing_methods_of_classes_in_initializer_lambdas_match_javac() {
     compare_classes(
         "inner-initializer-lambdas",
         r#"
