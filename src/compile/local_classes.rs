@@ -1,5 +1,12 @@
 use super::*;
 
+/// Skriver bare ved endring: klassen er arvet i fork-barn.
+pub(super) fn set_has_outer(cell: &std::cell::Cell<bool>, value: bool) {
+    if cell.get() != value {
+        cell.set(value);
+    }
+}
+
 impl<'a> Context<'a, '_> {
     pub(super) fn local_class_has_outer(&self, class: &Class) -> bool {
         if self.before_super && self.classes.compiler_level >= 24 && class.flags & STATIC == 0 {
@@ -16,7 +23,7 @@ impl<'a> Context<'a, '_> {
         let class = self.classes.get(name)?;
         let local = class.local.as_ref().ok_or("expected local class")?;
         if local.bindings.get().is_none() {
-            local.has_outer.set(self.local_class_has_outer(class));
+            set_has_outer(&local.has_outer, self.local_class_has_outer(class));
         }
         if self.probing_types || !self.pool.emitting {
             return Ok(());

@@ -214,7 +214,7 @@ impl<'a> Context<'a, '_> {
             }
         }
         if anon.bindings.get().is_none() {
-            anon.has_outer.set(self.local_class_has_outer(class));
+            super::local_classes::set_has_outer(&anon.has_outer, self.local_class_has_outer(class));
         }
         // javac mister disse annotasjonene når klassen opprettes i en lambdakropp.
         if !self.method.name.starts_with("lambda$") {
