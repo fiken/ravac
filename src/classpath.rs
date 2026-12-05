@@ -881,7 +881,7 @@ impl<'a> Classes<'a> {
                     ClassParameters::Enclosing
                 });
             }
-            next = class.outer_instance();
+            next = class.enclosing_member_type();
         }
         Ok(ClassParameters::None)
     }
@@ -2475,9 +2475,17 @@ fn decode(
                 let simple = entries.u2()?;
                 let flags = entries.u2()?;
                 if inner == this_index {
-                    if outer != 0 && simple != 0 {
-                        class.enclosing = Some(class_name(outer)?);
-                        class.member_name = Some(text(&pool, simple)?.into_owned());
+                    if simple != 0 {
+                        let name = text(&pool, simple)?.into_owned();
+                        if outer != 0 {
+                            class.enclosing = Some(class_name(outer)?);
+                            class.member_name = Some(name);
+                        } else {
+                            class.local = Some(crate::syntax::LocalClass {
+                                name,
+                                ..Default::default()
+                            });
+                        }
                     }
                     let mask = PUBLIC | PRIVATE | PROTECTED | STATIC;
                     class.flags = (class.flags & !mask) | (flags & mask);

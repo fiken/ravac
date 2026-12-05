@@ -5211,7 +5211,7 @@ impl<'a, 'p> Context<'a, 'p> {
         {
             return Ok(false);
         }
-        let outer = if let Some(name) = class.outer_instance() {
+        let outer = if let Some(name) = class.enclosing_member_type() {
             let lexical;
             let receiver = if let Some(receiver) = receiver {
                 Some(receiver)

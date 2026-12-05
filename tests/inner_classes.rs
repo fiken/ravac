@@ -379,6 +379,33 @@ public class Main {
 }
 
 #[test]
+fn local_class_members_can_have_type_arguments_in_a_generic_scope() {
+    let output = common::compare_program(
+        "local-member-type-arguments",
+        r#"package demo;
+public class Main<T> {
+    T value;
+    Main(T value) { this.value = value; }
+    void run() {
+        class Local {
+            class Box<X> {
+                X x;
+                Box(X x) { this.x = x; }
+                T outer() { return value; }
+            }
+        }
+        Local owner = new Local();
+        Local.Box<Integer> a = owner.new Box<>(42);
+        Local.Box<String> b = owner.new Box<String>("inner");
+        System.out.println(a.x + ":" + b.x + ":" + a.outer());
+    }
+    public static void main(String[] args) { new Main<>("outer").run(); }
+}"#,
+    );
+    assert_eq!(output, b"42:inner:outer\n");
+}
+
+#[test]
 fn subclasses_of_local_types_keep_their_enclosing_type_arguments() {
     let w = Workspace::new("local-supertype-signatures");
     let file = w.0.join("Main.java");
@@ -463,6 +490,14 @@ public class Outer {
         jdk("javac")
             .current_dir(&w.0)
             .args(["-d", ".", "Outer.java"]),
+    );
+    common::compare_diagnostics(
+        "binary-local-diamond-name",
+        &[(
+            "p/Use.java",
+            "package p; class Use { Object local() { return new Outer$1Local<>(); } }",
+        )],
+        &["-classpath", w.0.to_str().unwrap()],
     );
     for field in [
         "p.Outer.Inner",
