@@ -1436,18 +1436,21 @@ impl<'a> Context<'a, '_> {
             })
     }
 
-    pub(super) fn has_nested_callback(arg: &Expr) -> bool {
+    pub(super) fn has_nested_callback(&self, arg: &Expr) -> bool {
         match arg {
-            Expr::Call(_, _, args, None, _) => args
-                .iter()
-                .any(|arg| matches!(arg, Expr::Lambda(_)) || Self::has_nested_callback(arg)),
+            Expr::Call(_, _, args, None, _) => {
+                args.iter()
+                    .any(|arg| matches!(arg, Expr::Lambda(_)) || self.has_nested_callback(arg))
+                    || args.iter().any(infer::has_branch_lambda)
+                        && infer::known_callback_inputs(self, arg)
+            }
             Expr::Conditional(_, yes, no, _) => {
-                Self::has_nested_callback(yes) || Self::has_nested_callback(no)
+                self.has_nested_callback(yes) || self.has_nested_callback(no)
             }
             Expr::MethodReference(..) => true,
             Expr::Switch(switch) => specificity::switch_results(switch)
                 .into_iter()
-                .any(Self::has_nested_callback),
+                .any(|expr| self.has_nested_callback(expr)),
             _ => false,
         }
     }
@@ -1469,7 +1472,7 @@ impl<'a> Context<'a, '_> {
                 self.switch_value(switch, YieldContext::Applicability(target.clone()))
             }
             Expr::Call(_, _, _, None, _)
-                if Self::has_nested_callback(arg)
+                if self.has_nested_callback(arg)
                     && let Some(result) =
                         infer::nested_callback_applicability(self, arg, target)? =>
             {
@@ -1608,6 +1611,30 @@ impl<'a> Context<'a, '_> {
         };
         if self.recover_ambiguous_calls && offset.is_some() {
             return Ok(());
+        }
+        if self.branch_call_errors.is_some()
+            && usage == AmbiguousCall::Invocation
+            && let Some(at) = offset
+        {
+            let symbol = |method: &Candidate<'_>| {
+                let owner = crate::diagnostics::TypePrinter::new(self.classes)
+                    .plain()
+                    .class_name(&method.owner.name);
+                let symbol = crate::diagnostics::display_method_symbol(
+                    self.classes,
+                    method.method,
+                    &method.name,
+                    false,
+                );
+                format!("method {symbol} in {owner}")
+            };
+            let message = format!(
+                "reference to {} is ambiguous\n  both {} and {} match",
+                first.name,
+                symbol(first),
+                symbol(second)
+            );
+            return self.plain_call_error(at, message, "compiler.err.ref.ambiguous");
         }
         let Some((diagnostics, offset)) = self.diagnostics.as_deref_mut().zip(offset) else {
             return Err(format!(
@@ -2229,7 +2256,7 @@ impl<'a> Context<'a, '_> {
                         | Expr::Switch(_)
                 )
             {
-                let nested_callback = std::cell::LazyCell::new(|| Self::has_nested_callback(arg));
+                let mut nested_callback = None;
                 let mut branch_reference = None;
                 let mut argument_target = |candidate: usize, m: &Candidate<'a>| {
                     let mut missing_target = || {
@@ -2384,7 +2411,9 @@ impl<'a> Context<'a, '_> {
                     first
                 } else if self.standalone_call(arg)? {
                     None
-                } else if *nested_callback || self.needs_overload_target(arg) {
+                } else if *nested_callback.get_or_insert_with(|| self.has_nested_callback(arg))
+                    || self.needs_overload_target(arg)
+                {
                     let candidates: Vec<_> = methods
                         .iter()
                         .enumerate()
@@ -2440,7 +2469,7 @@ impl<'a> Context<'a, '_> {
                     }
                 };
                 if matches!(check, ArgumentCheck::Applicability)
-                    && *nested_callback
+                    && *nested_callback.get_or_insert_with(|| self.has_nested_callback(arg))
                     && let Some(target) = expected.as_ref().or_else(|| methods[0].params.get(index))
                 {
                     self.applicability_argument(arg, target)?
@@ -2470,7 +2499,7 @@ impl<'a> Context<'a, '_> {
                     let typed = self.conditional_arm(arg, ConditionalContext::Argument(target));
                     self.own_result = false;
                     let mut result_failure = None;
-                    if *nested_callback
+                    if *nested_callback.get_or_insert_with(|| self.has_nested_callback(arg))
                         && let Some(method) =
                             selected.filter(|m| m.fixed_parameters || !m.inferred_parameter(index))
                         && (self.diagnostic_count() > before

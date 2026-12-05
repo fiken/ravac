@@ -1295,6 +1295,7 @@ struct Context<'a, 'p> {
     argument_positions: Vec<std::rc::Rc<[usize]>>,
     /// `(` i kallet som løses, der javac melder feil som først oppdages ved sjekken etter valget.
     call_parens: Vec<Option<usize>>,
+    branch_call_errors: Option<Vec<(usize, String, &'static str)>>,
     /// Inference errors by invocation `(`, reported if the result does not fit the target.
     target_errors: HashMap<usize, (String, String)>,
     missing_return_fields: Vec<(String, Option<usize>)>,
@@ -1383,6 +1384,7 @@ impl<'a, 'p> Context<'a, 'p> {
             recover_ambiguous_calls: false,
             argument_positions: vec![],
             call_parens: vec![],
+            branch_call_errors: None,
             target_errors: HashMap::new(),
             missing_return_fields: vec![],
             next_loop: 0,
@@ -3727,14 +3729,18 @@ impl<'a, 'p> Context<'a, 'p> {
             unchecked: false,
             explicit,
         };
-        let result = self.branch_parameter_types(
+        let result = match self.branch_parameter_types(
             owner,
             receiver_type,
             candidates,
             args,
             (offset, last),
             check,
-        );
+        ) {
+            Ok(Some(params)) => Ok(params),
+            Ok(None) => return Ok(None),
+            Err(error) => Err(error),
+        };
         if !self.probing_types
             && (self.diagnostics.is_some()
                 || !self.erroneous_locals.is_empty()
@@ -3780,7 +3786,7 @@ impl<'a, 'p> Context<'a, 'p> {
         args: &[Expr],
         (offset, last): (Option<usize>, Option<usize>),
         check: calls::ArgumentCheck,
-    ) -> Result<BranchParameters> {
+    ) -> Result<Option<BranchParameters>> {
         if candidates.iter().all(|m| {
             m.params.len() == args.len()
                 && m.flags & VARARGS == 0
@@ -3792,10 +3798,10 @@ impl<'a, 'p> Context<'a, 'p> {
                         .as_ref()
                         .is_some_and(|s| s.starts_with('<')))
         }) {
-            return Ok(BranchParameters {
+            return Ok(Some(BranchParameters {
                 params: candidates[0].params.clone(),
                 captured: vec![],
-            });
+            }));
         }
         let mut pool = Pool::default();
         let mut diagnostics = vec![];
@@ -3803,34 +3809,54 @@ impl<'a, 'p> Context<'a, 'p> {
         if self.diagnostics.is_some() {
             probe.diagnostics = Some(&mut diagnostics);
         }
-        let call = probe
-            .select(
-                owner,
-                receiver_type,
-                candidates,
-                args,
-                CallContext::Infer,
-                offset,
-                check,
-            )?
-            .ok_or("inapplicable invocation")?;
+        if self.diagnostics.is_none()
+            && (self.branch_call_errors.is_some() || self.pool.emitting && !self.probing_types)
+        {
+            probe.branch_call_errors = Some(Vec::new());
+        }
+        probe
+            .call_parens
+            .push(self.call_parens.last().copied().flatten().or(offset));
+        let call = probe.select(
+            owner,
+            receiver_type,
+            candidates,
+            args,
+            CallContext::Infer,
+            offset,
+            check,
+        );
+        if let Some(errors) = probe.branch_call_errors.take()
+            && !errors.is_empty()
+        {
+            for (at, message, key) in errors {
+                self.plain_call_error(at, message, key)?;
+            }
+            return Ok(None);
+        }
+        let diagnosed = !diagnostics.is_empty();
+        if let Some(errors) = &mut self.diagnostics {
+            errors.extend(diagnostics);
+        }
+        let call = match call {
+            Ok(Some(call)) => call,
+            _ if diagnosed => return Ok(None),
+            other => other?.ok_or("inapplicable invocation")?,
+        };
         if self.pool.emitting
             && let Some(last) = last
             && !matches!(args.last(), Some(Expr::Conditional(..) | Expr::Switch(_)))
         {
             call.warn_inexact(self.classes, last)?;
         }
-        if let Some(errors) = &mut self.diagnostics {
-            errors.extend(diagnostics);
-        }
         let params = call
             .method
             .parameters_for(args.len(), call.expand)?
             .ok_or("inconsistent invocation arity")?;
-        Ok(BranchParameters {
+        Ok(Some(BranchParameters {
             params,
             captured: call.captured,
-        })
+        }))
     }
 
     fn checked_argument(&mut self, arg: &Expr, ty: &Type, offset: Option<usize>) -> Result<Type> {

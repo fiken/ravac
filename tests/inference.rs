@@ -1641,3 +1641,46 @@ class Main {
     );
     assert_eq!(output, b"double\nint\ndouble\n");
 }
+
+#[test]
+fn branched_callback_results_are_checked_against_the_selected_overload() {
+    compare_diagnostics(
+        "selected-overload-branch-callback",
+        &[(
+            "Test.java",
+            r#"import java.util.function.Function;
+class Test {
+    static <R> R map(Function<String,R> f) { return f.apply("4"); }
+    static void pick(int value) {}
+    static void pick(double value) {}
+    static Double read(String s) { return Double.valueOf(s); }
+    static void text(Object value) {}
+    static void text(String value) {}
+    static void bad(boolean p, int n) {
+        pick(map(p ? s -> 2.0 : (String s) -> 2.0));
+        pick(map(switch (n) { case 1 -> Test::read; default -> s -> 2.0; }));
+        text(map(switch (n) { case 0 -> { int k = n + 1; yield s -> k; } default -> s -> k; }));
+    }
+}"#,
+        )],
+        &[],
+    );
+    let result = compare_program(
+        "selected-overload-branch-callback-runtime",
+        r#"package demo;
+import java.util.function.Function;
+class Main {
+    static <R> R map(Function<String,R> f) { return f.apply("4"); }
+    static String pick(int x) { return "int"; }
+    static String pick(double x) { return "double"; }
+    static Double read(String s) { return Double.valueOf(s); }
+    public static void main(String[] args) {
+        boolean p = args.length == 0;
+        System.out.println(pick(map(p ? (String s) -> 2.0 : Main::read)));
+        System.out.println(pick(map(switch (args.length) { case 0 -> Main::read; default -> (String s) -> 3.0; })));
+        System.out.println(pick(map(switch (args.length) { case 0 -> s -> 1; default -> s -> 2; })));
+    }
+}"#,
+    );
+    assert_eq!(result, b"double\ndouble\nint\n");
+}
