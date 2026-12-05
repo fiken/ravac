@@ -499,6 +499,14 @@ impl Context<'_, '_> {
                 } else {
                     format!("(compiler.misc.infer.{key}: {shown_vars}, {why})")
                 };
+                let mismatch = if deferred
+                    && !vars.is_empty()
+                    && matches!(arg.expr, Some(Expr::MethodReference(..)))
+                {
+                    Some((MismatchSite::Parens, reason.clone()))
+                } else {
+                    mismatch
+                };
                 return Ok(Some(Inapplicable {
                     reason,
                     arity: false,

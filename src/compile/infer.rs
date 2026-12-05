@@ -2144,6 +2144,7 @@ fn argument_target_uncached(
         .find(|target| {
             let mut pool = Pool::default();
             ctx.type_probe(&mut pool).checked_expr(arg, target).is_ok()
+                || matches!(arg, Expr::MethodReference(base, name, _, _) if ctx.inexact_reference(base, name))
         })
 }
 
