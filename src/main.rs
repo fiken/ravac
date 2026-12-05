@@ -42,6 +42,22 @@ const USAGE: &str = "usage: ravac [-g|-g:none|-g:lines,vars,source]
              [--enable-preview] [--release 8..25 | [-source 8..25] [-target 8..25] [--system jdk-home]]
              Class.java [Other.java ...]";
 
+/// Navnerundene svarer ikke på projeksjoner i headere, men noterer hvilke typer som ble spurt.
+fn note_projection(
+    projections: &std::cell::RefCell<crate::hash::HashMap<String, Vec<String>>>,
+    decl: &str,
+    ty: &syntax::Type,
+) -> Option<syntax::Type> {
+    if let Some(receiver) = ty.class_name() {
+        let mut projections = projections.borrow_mut();
+        let deps = projections.entry(decl.into()).or_default();
+        if !deps.iter().any(|n| *n == receiver) {
+            deps.push(receiver.into_owned());
+        }
+    }
+    None
+}
+
 fn parallel_reads(count: usize) -> bool {
     let workers = thread::available_parallelism().map_or(1, |n| n.get());
     count >= 64 && count.div_ceil(workers).max(32) < count
@@ -1236,6 +1252,12 @@ fn compile_sources(
     }
     let mut files = (0..sources.len()).collect::<Vec<_>>();
     let mut recursive = false;
+    // I navnerundene tar en ny runde bare filene som leste en header forrige runde byttet ut.
+    // Feilsøking: `RAVAC_CHECK_INCREMENTAL=1` kjører de andre filene også og stopper ved avvik.
+    let mut stale: Option<Vec<usize>> = None;
+    let mut projected = crate::hash::HashMap::default();
+    let check_incremental = env::var_os("RAVAC_CHECK_INCREMENTAL").is_some();
+    let bad_classes = libraries.bad_class_count();
     for pass in [
         HeaderPass::Names,
         HeaderPass::CompletionOrder,
@@ -1265,14 +1287,7 @@ fn compile_sources(
                     if let Some((decl, _)) = entering
                         && pass == HeaderPass::Names
                     {
-                        if let Some(receiver) = ty.class_name() {
-                            let mut reads = projections.borrow_mut();
-                            let deps = reads.entry(decl.into()).or_default();
-                            if !deps.iter().any(|n| *n == receiver) {
-                                deps.push(receiver.into_owned());
-                            }
-                        }
-                        return Ok(None);
+                        return Ok(note_projection(&projections, decl, ty));
                     }
                     compile::as_super_in_header(&libraries, ty, owner, entering)
                 },
@@ -1295,12 +1310,73 @@ fn compile_sources(
                 break;
             }
             let mut refined = crate::hash::HashMap::default();
-            for &i in &files {
+            // En ny ugyldig klassefil kan endre svar uten at en header er byttet.
+            let tracked = pass == HeaderPass::Names
+                && !duplicate_names
+                && libraries.bad_class_count() == bad_classes;
+            if !tracked {
+                stale = None;
+            }
+            let run = stale.as_ref().unwrap_or(&files);
+            for &i in run {
+                libraries.track_header_reads(tracked.then_some(i));
                 sources[i].hierarchy(&declarations[i], &inherited, &mut refined);
             }
-            if !libraries.refine_headers(refined, pass == HeaderPass::Signatures) {
+            if tracked {
+                for &i in run {
+                    for decl in &declarations[i] {
+                        projected.remove(&decl.name);
+                    }
+                }
+                projected.extend(projections.take());
+                if check_incremental && stale.is_some() {
+                    let rest: Vec<_> = files
+                        .iter()
+                        .filter(|i| run.binary_search(i).is_err())
+                        .collect();
+                    let reads = Default::default();
+                    let full = syntax::Lookup {
+                        project: &|ty, owner, entering| match entering {
+                            Some((decl, _)) => Ok(note_projection(&reads, decl, ty)),
+                            None => compile::as_super_in_header(&libraries, ty, owner, None),
+                        },
+                        ..inherited
+                    };
+                    let mut headers = crate::hash::HashMap::default();
+                    for &&i in &rest {
+                        libraries.track_header_reads(Some(i));
+                        sources[i].hierarchy(&declarations[i], &full, &mut headers);
+                    }
+                    let reads = reads.into_inner();
+                    let differing = libraries.differing_headers(&headers);
+                    let unprojected: Vec<_> = rest
+                        .iter()
+                        .flat_map(|&&i| &declarations[i])
+                        .filter(|d| reads.get(&d.name) != projected.get(&d.name))
+                        .map(|d| &d.name)
+                        .collect();
+                    assert!(
+                        differing.is_empty() && unprojected.is_empty(),
+                        "incremental header pass diverged: {differing:?} {unprojected:?}"
+                    );
+                }
+            }
+            libraries.track_header_reads(None);
+            let mut readers = vec![];
+            let changed =
+                libraries.refine_headers(refined, pass == HeaderPass::Signatures, &mut readers);
+            if tracked {
+                readers.sort_unstable();
+                readers.dedup();
+                stale = Some(readers);
+            }
+            if !changed {
                 if pass == HeaderPass::Names {
-                    let projections = projections.into_inner();
+                    let projections = if tracked {
+                        std::mem::take(&mut projected)
+                    } else {
+                        projections.into_inner()
+                    };
                     files.retain(|&i| {
                         declarations[i]
                             .iter()

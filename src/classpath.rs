@@ -448,7 +448,54 @@ impl SearchPath {
 struct SourceHeader {
     members: HashMap<String, (String, u16)>,
     class: Option<Class>,
+    id: u32,
 }
+
+/// Hvilke kildefiler som har lest hvilke headere, så en ny navnerunde bare tar filene som leste
+/// en header forrige runde byttet ut.
+#[derive(Default)]
+struct HeaderReads {
+    /// Filen som leser nå; `None` utenfor navnerundene.
+    reader: std::cell::Cell<Option<u32>>,
+    /// Leserne per header-id. En fil leser samlet, så siste element holder som duplikatsjekk.
+    readers: RefCell<Vec<Vec<u32>>>,
+    /// Headerne lest under `logged`.
+    log: RefCell<Option<Vec<u32>>>,
+}
+
+impl HeaderReads {
+    fn record(&self, id: u32) {
+        let Some(file) = self.reader.get() else {
+            return;
+        };
+        let list = &mut self.readers.borrow_mut()[id as usize];
+        if list.last() != Some(&file) {
+            list.push(file);
+        }
+        if let Some(log) = self.log.borrow_mut().as_mut() {
+            log.push(id);
+        }
+    }
+
+    /// Kjører `f` og gir headerne den leste, så et bufret svar kan føres på senere lesere.
+    fn logged<T>(&self, f: impl FnOnce() -> T) -> (T, Box<[u32]>) {
+        if self.reader.get().is_none() {
+            return (f(), Box::default());
+        }
+        let outer = self.log.replace(Some(vec![]));
+        let value = f();
+        let mut read = self.log.replace(outer).unwrap_or_default();
+        read.sort_unstable();
+        read.dedup();
+        if let Some(outer) = self.log.borrow_mut().as_mut() {
+            outer.extend(&read);
+        }
+        (value, read.into())
+    }
+}
+
+/// Medlemstypen og headerne som ga svaret.
+type CachedMemberType = (Option<String>, Box<[u32]>);
 
 pub struct Libraries {
     pub source_output: Option<crate::output::source::Options>,
@@ -781,6 +828,11 @@ impl Libraries {
         !self.path.borrow().sources.pending.is_empty()
     }
 
+    /// Vokser når en innlest klassefil er ugyldig, og endrer da svaret fra `is_bad_class`.
+    pub fn bad_class_count(&self) -> usize {
+        self.bad_classes.len()
+    }
+
     /// Tilstand som meldes senere eller avgjør om noe meldes; rene cacher er utelatt.
     pub fn noise(&self, out: &mut Vec<usize>) {
         let path = self.path.borrow();
@@ -888,7 +940,8 @@ pub struct Classes<'a> {
     header_order: HashMap<String, [usize; 3]>,
     local_members: FrozenMap<String, Box<(String, u16)>>,
     missing_member_types: RefCell<HashMap<String, HashSet<String>>>,
-    member_type_cache: Layered<HashMap<String, HashMap<String, Option<String>>>>,
+    member_type_cache: Layered<HashMap<String, HashMap<String, CachedMemberType>>>,
+    header_reads: HeaderReads,
     pub local_parents: FxFrozenMap<String, Box<LocalParents>>,
     source: HashMap<&'a str, &'a Class>,
 }
@@ -1024,6 +1077,7 @@ impl<'a> Classes<'a> {
             local_members: FrozenMap::default(),
             missing_member_types: RefCell::default(),
             member_type_cache: Layered::default(),
+            header_reads: HeaderReads::default(),
             local_parents: FrozenMap::default(),
             source: HashMap::default(),
         }
@@ -1046,10 +1100,25 @@ impl<'a> Classes<'a> {
                     .insert(simple.into(), (decl.name.clone(), decl.flags));
             }
         }
+        for (id, header) in self.headers.values_mut().enumerate() {
+            header.id = id as u32;
+        }
+        *self.header_reads.readers.get_mut() = vec![vec![]; self.headers.len()];
     }
 
-    /// Erstatter headere der supertypene ble løst annerledes; sier om noe endret seg.
-    pub fn refine_headers(&mut self, classes: HashMap<String, Class>, signatures: bool) -> bool {
+    /// Lesinger av kildeheadere føres på `file` til neste kall.
+    pub fn track_header_reads(&self, file: Option<usize>) {
+        self.header_reads.reader.set(file.map(|f| f as u32));
+    }
+
+    /// Erstatter headere der supertypene ble løst annerledes; sier om noe endret seg. `stale`
+    /// får filene som leste en header som ble byttet ut.
+    pub fn refine_headers(
+        &mut self,
+        classes: HashMap<String, Class>,
+        signatures: bool,
+        stale: &mut Vec<usize>,
+    ) -> bool {
         let mut changed = false;
         for (name, class) in classes {
             if let Some(header) = self.headers.get_mut(&name)
@@ -1063,10 +1132,32 @@ impl<'a> Classes<'a> {
                     self.member_type_cache.clear();
                 }
                 changed |= signatures || parents;
+                let readers = &mut self.header_reads.readers.get_mut()[header.id as usize];
+                stale.extend(readers.drain(..).map(|file| file as usize));
                 header.class = Some(class);
             }
         }
         changed
+    }
+
+    /// Feilsøking: headerne `refine_headers` ville byttet ut.
+    pub fn differing_headers<'c>(&self, classes: &'c HashMap<String, Class>) -> Vec<&'c str> {
+        let mut names: Vec<_> = classes
+            .iter()
+            .filter(|(name, class)| {
+                self.headers
+                    .get(*name)
+                    .and_then(|h| h.class.as_ref())
+                    .is_some_and(|old| {
+                        old.parent != class.parent
+                            || old.interfaces != class.interfaces
+                            || old.signature != class.signature
+                    })
+            })
+            .map(|(name, _)| name.as_str())
+            .collect();
+        names.sort_unstable();
+        names
     }
 
     pub fn local_member_flags(&self, name: &str) -> Option<u16> {
@@ -1129,12 +1220,18 @@ impl<'a> Classes<'a> {
 
     pub fn member_type(&self, owner: &str, name: &str) -> Result<Option<String>> {
         for cache in self.member_type_cache.layers() {
-            if let Some(hit) = cache.borrow().get(owner).and_then(|names| names.get(name)) {
+            if let Some((hit, read)) = cache.borrow().get(owner).and_then(|names| names.get(name)) {
+                for &id in read {
+                    self.header_reads.record(id);
+                }
                 return Ok(hit.clone());
             }
         }
         let mut local = false;
-        let mut matches = self.member_types_with(owner, name, &mut local)?;
+        let (matches, read) = self
+            .header_reads
+            .logged(|| self.member_types_with(owner, name, &mut local));
+        let mut matches = matches?;
         if matches.len() > 1 {
             return Err(format!("ambiguous inherited member type {name}"));
         }
@@ -1145,7 +1242,7 @@ impl<'a> Classes<'a> {
                 .write()
                 .entry(owner.to_owned())
                 .or_default()
-                .insert(name.to_owned(), result.clone());
+                .insert(name.to_owned(), (result.clone(), read));
         }
         Ok(result)
     }
@@ -1252,6 +1349,7 @@ impl<'a> Classes<'a> {
         }
         let parents: Vec<&str>;
         let direct = if let Some(header) = self.headers.get(owner) {
+            self.header_reads.record(header.id);
             parents = self
                 .source
                 .get(owner)
@@ -2018,7 +2116,10 @@ impl<'a> Classes<'a> {
         if let Some(class) = self.source_class(name) {
             return Ok(Some(class));
         }
-        if let Some(class) = self.headers.get(name).and_then(|h| h.class.as_ref()) {
+        if let Some(header) = self.headers.get(name)
+            && let Some(class) = &header.class
+        {
+            self.header_reads.record(header.id);
             return Ok(Some(class));
         }
         if let Some(class) = self.loaded.get(name) {
