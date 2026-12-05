@@ -945,3 +945,50 @@ class Test {
         &[],
     );
 }
+
+#[test]
+fn implicit_lambda_inputs_resolve_their_dependent_bounds() {
+    compare_diagnostics(
+        "implicit-lambda-dependent-input-errors",
+        &[(
+            "Test.java",
+            r#"import java.util.*;
+import java.util.function.*;
+class Test {
+    static <T extends R,R> List<R> map(List<T> xs, Function<T,R> f) { return null; }
+    @SafeVarargs static <T extends R,R> List<R> spread(List<T> xs, Function<T,R>... fs) { return null; }
+    @SafeVarargs static <T extends R,R> List<R> first(Function<T,R> f, List<T>... xs) { return null; }
+    static <T extends R,R> void pick(List<T> xs, Function<T,R> f) {}
+    static <T extends R,R> void pick(List<T> xs, ToIntFunction<T> f) {}
+    void test(List<String> strings, List<String>[] arrays) {
+        map(strings, s -> s.length());
+        List<Number> wrong = map(strings, s -> s.length());
+        wrong = spread(strings, s -> s.length());
+        wrong = first(s -> s.length(), strings, strings);
+        wrong = first(s -> s.length(), arrays);
+        pick(strings, s -> s.length());
+    }
+}"#,
+        )],
+        &[],
+    );
+    let output = compare_program(
+        "implicit-lambda-dependent-inputs",
+        r#"package demo;
+import java.util.*;
+import java.util.function.*;
+class Main {
+    static <T extends R,R> List<R> map(List<T> xs, Function<T,R> f) {
+        return Collections.singletonList(f.apply(xs.get(0)));
+    }
+    public static void main(String[] args) {
+        List<String> strings = List.of("abc");
+        List<Object> contextual = map(strings, s -> s.length());
+        System.out.println(contextual.get(0));
+        System.out.println(map(strings, (String s) -> s.length()));
+        System.out.println(map(strings, s -> s.toUpperCase()));
+    }
+}"#,
+    );
+    assert_eq!(output, b"3\n[3]\n[ABC]\n");
+}
