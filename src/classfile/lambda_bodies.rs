@@ -227,10 +227,11 @@ impl Tree {
                 nodes.extend(local.ty.iter().cloned().map(Self::Type));
                 Some(Self::Op("binding", nodes))
             }
-            Pattern::Record(Some(ty), children, _) => {
-                let mut nodes = vec![Self::Type(ty.clone())];
+            Pattern::Record(record) => {
+                let mut nodes = vec![Self::Type(record.ty.declared()?.clone())];
                 nodes.extend(
-                    children
+                    record
+                        .components
                         .iter()
                         .map(Self::pattern)
                         .collect::<Option<Vec<_>>>()?,
