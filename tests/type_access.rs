@@ -553,3 +553,50 @@ class Test {
     ];
     compare_diagnostics("on-demand-type-conflicts", &sources, &[]);
 }
+
+#[test]
+fn static_imports_filter_and_order_inherited_types_at_the_use_site() {
+    use common::{Workspace, jdk, success};
+    use std::fs;
+
+    let owner = r#"package defs;
+public class H {
+    public interface A { class X { public static int value; } }
+    public interface B { class X { public static int value; } }
+    public interface C extends A { class X { public static int value; } }
+    public static class R implements C, B, A {}
+    public static class Parent { public class X {} }
+    public static class OnlyStatic extends Parent implements A {}
+}"#;
+    let source = r#"import static defs.H.R.*;
+class Use {
+    X field;
+    java.util.function.Supplier<X> invalid = X::new;
+    void run() { X.value++; }
+}"#;
+    let filtered = "import static defs.H.OnlyStatic.*; class Filtered { X x; int n = X.value; }";
+    let examples = [("Use.java", source), ("Filtered.java", filtered)];
+    let diagnostics = compare_diagnostics(
+        "inherited-static-type-source",
+        &[("defs/H.java", owner), examples[0], examples[1]],
+        &[],
+    );
+    assert!(diagnostics.ends_with("3 errors\n"));
+    let library = Workspace::new("inherited-static-type-library");
+    let file = library.0.join("H.java");
+    fs::write(&file, owner).unwrap();
+    success(
+        jdk("javac")
+            .args(["--release", "21", "-d"])
+            .arg(&library.0)
+            .arg(file),
+    );
+    assert_eq!(
+        compare_diagnostics(
+            "inherited-static-type-binary",
+            &examples,
+            &["-cp", library.0.to_str().unwrap()]
+        ),
+        diagnostics
+    );
+}

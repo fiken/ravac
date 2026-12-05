@@ -872,6 +872,52 @@ impl<'a> Classes<'a> {
         Ok(matches)
     }
 
+    pub fn static_import_types(
+        &self,
+        owner: &str,
+        name: &str,
+        package: &str,
+    ) -> Result<Vec<String>> {
+        let mut members = self.member_types(owner, name)?;
+        members.retain(|&(binary, flags)| {
+            crate::syntax::statically_importable(flags, binary, package)
+        });
+        if members.len() > 1
+            && let Some(class) = self.find(owner)?
+        {
+            let mut order = HashMap::new();
+            self.static_import_order(class, &mut order, &mut 0)?;
+            members.sort_unstable_by_key(|&(binary, _)| {
+                let declaring = &binary[..binary.len() - name.len() - 1];
+                order.get(declaring).copied()
+            });
+        }
+        Ok(members
+            .into_iter()
+            .map(|(binary, _)| binary.to_owned())
+            .collect())
+    }
+
+    fn static_import_order<'b>(
+        &'b self,
+        class: &'b Class,
+        order: &mut HashMap<&'b str, usize>,
+        next: &mut usize,
+    ) -> Result<()> {
+        if order.contains_key(class.name.as_str()) {
+            return Ok(());
+        }
+        order.insert(&class.name, 0);
+        for parent in class.parent.iter().chain(&class.interfaces) {
+            if let Some(parent) = self.find(parent)? {
+                self.static_import_order(parent, order, next)?;
+            }
+        }
+        order.insert(&class.name, *next);
+        *next += 1;
+        Ok(())
+    }
+
     fn collect_members<'b>(
         &'b self,
         owner: &'b str,
@@ -1004,9 +1050,11 @@ impl<'a> Classes<'a> {
                 package_type: &|n, mode| self.package_type_flags(n, mode),
                 flags: &|n| Ok(self.find(n)?.map(|c| c.flags)),
                 member: &|o, n| self.member_type(o, n),
+                static_import_types: &|o, n, package| self.static_import_types(o, n, package),
                 project: &|ty, owner| crate::compile::as_super(self, ty, owner),
             },
             None,
+            crate::syntax::ImportPhase::Attr,
         )
     }
 

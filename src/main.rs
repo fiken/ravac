@@ -997,6 +997,14 @@ fn compile_sources(
         package_type: &|n, mode| package_type(&libraries, n, mode),
         project: &|_, _| Ok(None),
         flags: &|name| type_flags(&libraries, name),
+        static_import_types: &|owner, name, package| {
+            let binary = format!("{owner}${name}");
+            Ok(type_flags(&libraries, &binary)?
+                .filter(|&flags| syntax::statically_importable(flags, &binary, package))
+                .map(|_| binary)
+                .into_iter()
+                .collect())
+        },
         member: &|owner, name| {
             let binary = format!("{owner}${name}");
             Ok(type_flags(&libraries, &binary)?.map(|_| binary))
@@ -1022,6 +1030,7 @@ fn compile_sources(
             project: &|_, _| Ok(None),
             flags: &|name| type_flags(&libraries, name),
             member: &|o, n| libraries.member_type(o, n),
+            static_import_types: &|o, n, package| libraries.static_import_types(o, n, package),
         };
         let mut refined = std::collections::HashMap::new();
         for (source, decls) in sources.iter().zip(&declarations) {
@@ -1044,6 +1053,7 @@ fn compile_sources(
         project: &|ty, owner| compile::as_super(&libraries, ty, owner),
         flags: &|name| type_flags(&libraries, name),
         member: &|o, n| libraries.member_type(o, n),
+        static_import_types: &|o, n, package| libraries.static_import_types(o, n, package),
     };
     let mut warnings = Vec::with_capacity(inputs.len());
     let mut units = vec![];

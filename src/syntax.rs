@@ -833,6 +833,7 @@ pub struct Lookup<'a> {
     pub project: &'a dyn Fn(&Type, &str) -> Result<Option<Type>>,
     pub flags: &'a dyn Fn(&str) -> Result<Option<u16>>,
     pub member: &'a dyn Fn(&str, &str) -> Result<Option<String>>,
+    pub static_import_types: &'a dyn Fn(&str, &str, &str) -> Result<Vec<String>>,
 }
 
 impl Lookup<'_> {
@@ -910,6 +911,12 @@ enum OnDemand {
     Static(String),
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum ImportPhase {
+    Enter,
+    Attr,
+}
+
 pub(crate) enum TypeLookupError {
     Ambiguous(String, [String; 2]),
     Other(String),
@@ -955,7 +962,9 @@ impl Imports {
     }
 
     pub fn resolve(&self, package: &str, name: &str, lookup: &Lookup<'_>) -> Result<String> {
-        Ok(self.resolve_qualified(package, name, lookup, None)?.0)
+        Ok(self
+            .resolve_qualified(package, name, lookup, None, ImportPhase::Enter)?
+            .0)
     }
 
     fn lexical_type(
@@ -994,9 +1003,10 @@ impl Imports {
         name: &str,
         lookup: &Lookup<'_>,
         qualifiers: Option<&mut Vec<String>>,
+        phase: ImportPhase,
     ) -> std::result::Result<(String, bool), TypeLookupError> {
         if let Some((first, rest)) = name.split_once('/') {
-            let (owner, visible) = self.resolve_qualified(package, first, lookup, None)?;
+            let (owner, visible) = self.resolve_qualified(package, first, lookup, None, phase)?;
             if visible {
                 return Ok(
                     match Self::member_path(owner, rest, lookup.member, qualifiers)? {
@@ -1068,10 +1078,12 @@ impl Imports {
                     }
                 }
                 OnDemand::Static(owner) => {
-                    if let Some(member) = (lookup.member)(owner, name)?
-                        && (lookup.flags)(&member)?
-                            .is_some_and(|flags| statically_importable(flags, &member, package))
-                    {
+                    let mut members = (lookup.static_import_types)(owner, name, package)?;
+                    // Javac reverserer gruppens oppslagsrekkefølge når importskopet forsegles etter Enter.
+                    if phase == ImportPhase::Enter {
+                        members.reverse();
+                    }
+                    for member in members {
                         consider(member)?;
                     }
                 }
@@ -2987,6 +2999,7 @@ impl<'a> Parser<'a> {
                         &name,
                         self.lookup,
                         None,
+                        ImportPhase::Attr,
                     )?
                     .1
             {
@@ -4286,6 +4299,7 @@ impl<'a> Parser<'a> {
                     return Err("expected field with a value type".into());
                 }
                 let mut name = name;
+                let type_issues = return_missing_start..self.checks.enter_issues.len();
                 let first_name = name_offset;
                 let mut name_offset = name_offset;
                 loop {
@@ -4309,7 +4323,17 @@ impl<'a> Parser<'a> {
                         let expr = self.located_initializer(&field_type);
                         self.initializer_lambda = outer;
                         self.initializer_depth -= 1;
-                        let expr = expr?;
+                        let mut expr = expr?;
+                        if matches!(
+                            expr.expr,
+                            Expr::MethodReference(..) | Expr::ArrayConstructor(..)
+                        ) && self.checks.enter_issues[type_issues.clone()]
+                            .iter()
+                            .any(|i| i.erroneous_type())
+                        {
+                            self.checks.enter_issues.truncate(missing_start);
+                            expr.expr = Expr::Erroneous(name_offset);
+                        }
                         for issue in &mut self.checks.enter_issues[missing_start..] {
                             issue.phase = missing::Phase::Body;
                         }
