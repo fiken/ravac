@@ -1859,7 +1859,10 @@ impl<'a, 'p> Context<'a, 'p> {
                 errors.push(BodyDiagnostic { offset, kind });
                 return Ok(());
             }
-            if self.classes.entered_with_errors || self.classes.stop.defer_flow() {
+            if self.classes.entered_with_errors
+                || !self.erroneous_locals.is_empty()
+                || self.classes.stop.defer_flow()
+            {
                 self.classes.plain_flow.borrow_mut().push((offset, plain()));
                 return Ok(());
             }
@@ -3554,7 +3557,11 @@ impl<'a, 'p> Context<'a, 'p> {
             (offset, last),
             check,
         );
-        if self.diagnostics.is_some() && !self.probing_types {
+        if !self.probing_types
+            && (self.diagnostics.is_some()
+                || !self.erroneous_locals.is_empty()
+                || self.class.local_captures().any(|capture| capture.erroneous))
+        {
             let fails = result.as_ref().map_or(true, |params| {
                 params.len() < args.len()
                     || args.iter().zip(params).any(|(expr, ty)| {
@@ -4393,7 +4400,7 @@ impl<'a, 'p> Context<'a, 'p> {
             }
             _ => {}
         }
-        if call.errors.erroneous || saved.errors.erroneous {
+        if call.errors.invalid_value() || saved.errors.invalid_value() {
             self.truncate_locals(scope);
             return Ok(self.failed_call_value(context, &Type::Null, site, Some(!is_static)));
         }
@@ -5205,16 +5212,32 @@ impl<'a, 'p> Context<'a, 'p> {
     }
 
     fn diagnose_argument_expressions(&mut self, args: &[Expr], probing_types: bool) {
-        if self.diagnostics.is_none() {
+        let raw = self.diagnostics.is_some();
+        if !raw && (self.probing_types || !self.pool.emitting) {
             return;
         }
         let mut diagnostics = vec![];
         for arg in args {
             let mut pool = Pool::default();
+            pool.emitting = !raw;
             let mut probe = self.type_probe(&mut pool);
             probe.probing_types = probing_types;
-            probe.diagnostics = Some(&mut diagnostics);
-            let _ = probe.expr(arg);
+            probe.diagnostics = raw.then_some(&mut diagnostics);
+            if raw {
+                let _ = probe.expr(arg);
+            } else {
+                let saved = self.classes.plain_failure.take();
+                let result = probe.expr(arg);
+                if let Some((offset, error)) = self.classes.plain_failure.replace(saved)
+                    && result.is_err()
+                {
+                    self.classes
+                        .plain_attr
+                        .borrow_mut()
+                        .push((offset, Some(offset), error));
+                }
+            }
+            self.finals = probe.finals;
         }
         if let Some(errors) = &mut self.diagnostics {
             errors.extend(

@@ -3140,7 +3140,13 @@ impl<'a> Context<'a, '_> {
         // javac plasserer typeannotasjonene der uttrykket starter, før mottakeren.
         let start = self.code.position();
         let key = std::ptr::from_ref(base) as usize;
-        let functional = self.functional_target(target, offset)?;
+        let functional = match self.functional_target(target, offset) {
+            Err(_) if self.report_unknown_reference_qualifier(base)? => {
+                self.code.op(0x01, 1);
+                return Ok(());
+            }
+            result => result?,
+        };
         let Some((sam, params, result)) = self.descriptor_at(
             &functional.descriptor,
             target,
