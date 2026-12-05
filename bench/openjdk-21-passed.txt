@@ -718,6 +718,7 @@ tools/javac/T8210435/NoLocalsMustBeReservedForDCEedVarsTest.java
 tools/javac/T8211450/ThrownTypeVarTest.java
 tools/javac/T8215470/BadEnclosingMethodAttrTest.java
 tools/javac/T8215482/NPETypeVarWithOuterBoundTest.java
+tools/javac/T8222035/MinContextOpTest.java
 tools/javac/T8222251/PreflowNotVisitingLambdaExpTest.java
 tools/javac/T8222795/ConditionalAndPostfixOperator.java
 tools/javac/T8222949/TestConstantDynamic.java
@@ -2598,6 +2599,7 @@ tools/javac/lambda/TargetType38.java
 tools/javac/lambda/TargetType39.java
 tools/javac/lambda/TargetType40.java
 tools/javac/lambda/TargetType42.java
+tools/javac/lambda/TargetType43.java
 tools/javac/lambda/TargetType44.java
 tools/javac/lambda/TargetType45.java
 tools/javac/lambda/TargetType46.java
@@ -2638,6 +2640,7 @@ tools/javac/lambda/TestSelfRef.java
 tools/javac/lambda/TryWithLambdaFinal.java
 tools/javac/lambda/UnderscoreAsIdent.java
 tools/javac/lambda/VoidCompatibility.java
+tools/javac/lambda/VoidLambdaParameter.java
 tools/javac/lambda/XDdumpLambdaToMethodStats.java
 tools/javac/lambda/abort/Abort.java
 tools/javac/lambda/abort/CompletionFailure.java
