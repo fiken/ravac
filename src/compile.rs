@@ -1572,6 +1572,23 @@ impl<'a, 'p> Context<'a, 'p> {
                 if let Some(types) = explicit {
                     self.instruction_annotations(&types.annotations)?;
                 }
+                let invalid_parent = !delegating
+                    && self
+                        .class
+                        .hierarchy_sites
+                        .as_ref()
+                        .is_some_and(|s| s.invalid_parent);
+                let (args, qualifier) = if invalid_parent {
+                    for arg in args.iter().filter(|arg| !calls::deferred_argument(arg)) {
+                        self.diagnose_argument_expressions(std::slice::from_ref(arg), false);
+                    }
+                    if let Some(qualifier) = qualifier {
+                        self.diagnose_argument_expressions(std::slice::from_ref(qualifier), false);
+                    }
+                    (&[][..], None)
+                } else {
+                    (args, qualifier)
+                };
                 let (desc, arity) =
                     if owner_name == "java/lang/Object" && args.is_empty() && qualifier.is_none() {
                         self.code.op(0x2a, 1);

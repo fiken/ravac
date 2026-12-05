@@ -655,6 +655,7 @@ pub struct HierarchySites {
     pub start: usize,
     pub inner_depth: usize,
     pub unresolved_supertype: bool,
+    pub invalid_parent: bool,
     pub duplicate_fields: bool,
     pub implicit_enum_abstract: std::cell::Cell<bool>,
     pub parameterized: bool,
@@ -3410,8 +3411,7 @@ impl<'a> Parser<'a> {
             if let Some(errors) = &mut self.annotation_literal_errors {
                 errors.push(dot);
             } else {
-                self.declaration_errors
-                    .push((dot, DeclarationError::TypeVariableDereference));
+                self.invalid_type_use(dot, DeclarationError::TypeVariableDereference);
             }
         }
         // Implisitt parameterisert omsluttende type (`Inner.class` i generisk klasse) slettes.
@@ -3944,6 +3944,7 @@ impl<'a> Parser<'a> {
                 sites.parent = Some(site);
                 ty
             } else {
+                sites.invalid_parent = true;
                 Type::Object("java/lang/Object".into())
             }
         } else {
@@ -3961,15 +3962,11 @@ impl<'a> Parser<'a> {
         let mut interfaces = vec![];
         if let Some(definition) = &mut definition {
             if self.take("extends") {
-                loop {
-                    if let Some((_, site)) = self.supertype(&mut annotations, 0)? {
-                        definition
-                            .supertype
-                            .get_or_insert(site.application.unwrap_or(site.offset));
-                    }
-                    if !self.take(",") {
-                        break;
-                    }
+                definition.supertype = self
+                    .supertype(&mut annotations, 0)?
+                    .map(|(_, site)| site.application.unwrap_or(site.offset));
+                while self.take(",") {
+                    self.supertype(&mut annotations, 0)?;
                 }
             }
             interfaces.push("java/lang/annotation/Annotation".into());
@@ -5796,8 +5793,7 @@ impl<'a> Parser<'a> {
             let name = match ty {
                 Type::Object(name) => name,
                 Type::Variable(variable, _) => {
-                    self.declaration_errors
-                        .push((site.offset, DeclarationError::ClassRequired(variable)));
+                    self.invalid_type_use(site.offset, DeclarationError::ClassRequired(variable));
                     "java/lang/Throwable".into()
                 }
                 _ => return Err("expected exception class".into()),
@@ -6629,8 +6625,7 @@ impl<'a> Parser<'a> {
             }
         }
         if !ty.reifiable() {
-            self.declaration_errors
-                .push((offset, DeclarationError::GenericArray));
+            self.invalid_type_use(offset, DeclarationError::GenericArray);
         }
         Ok(Expr::ArrayInit(ty, values, annotations, offset, explicit))
     }

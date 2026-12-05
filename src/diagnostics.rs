@@ -373,6 +373,8 @@ impl DeclarationError {
         matches!(
             self,
             Self::GenericArray
+                | Self::ClassRequired(_)
+                | Self::InvalidSupertype(_)
                 | Self::CyclicBound(_)
                 | Self::RepeatedInterface
                 | Self::RawEnclosingType
