@@ -19,8 +19,8 @@ pub(crate) struct Lint {
     pub layout: Option<crate::diagnostics::layout::Layout>,
     pub warning_limit: crate::diagnostics::DiagnosticLimit,
     pub error_limit: crate::diagnostics::DiagnosticLimit,
-    enabled: u32,
-    disabled: u32,
+    enabled: u64,
+    disabled: u64,
     all: bool,
     pub quiet: bool,
     pub warn_forward_reference: bool,
@@ -327,11 +327,11 @@ pub(crate) enum Category {
     Module,
     Opens,
     RequiresTransitiveAutomatic,
+    Classfile,
 }
 
 /// Lint-nøkler i javac 21 som ravac ikke har varsler for.
 const UNIMPLEMENTED: &[&str] = &[
-    "classfile",
     "exports",
     "missing-explicit-ctor",
     "processing",
@@ -349,6 +349,7 @@ impl Category {
             "removal" => Self::Removal,
             "dep-ann" => Self::DepAnn,
             "cast" => Self::Cast,
+            "classfile" => Self::Classfile,
             "overloads" => Self::Overloads,
             "overrides" => Self::Overrides,
             "preview" => Self::Preview,

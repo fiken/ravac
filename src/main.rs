@@ -727,6 +727,7 @@ fn run() -> Result<ExitCode> {
         draw_diagnostics,
         (emit_parameters, debug, concat_mode),
     )?;
+    libraries.lint_classfile = lint.enabled(lint::Category::Classfile, false);
     libraries.stop = stop;
     libraries.set_fail_complete(fail_complete);
     libraries.null_check_outer_this = null_check_outer_this && versions.target >= 25;
@@ -1757,6 +1758,7 @@ fn compile_sources(
                 }
                 let module_errors = module_report.map_or(&[][..], |r| &r.errors);
                 let status = print_diagnostics(&diagnostics, module_errors, &[], lint);
+                classes.report_annotation_members(draw_diagnostics, lint);
                 classes.report_unknown_targets(0, &source_checks, draw_diagnostics, lint)?;
                 return Ok(status);
             }
@@ -2249,6 +2251,7 @@ fn compile_sources(
     let has_paren_errors = diagnostics.len() != before_parens;
     let module_errors = module_report.map_or(0, module::Report::error_count);
     let before = lint.warning_count;
+    classes.report_annotation_members(draw_diagnostics, lint);
     classes.report_unknown_targets(checked_targets, &[], draw_diagnostics, lint)?;
     binary.report_preview_classes(draw_diagnostics, lint, |message| {
         diagnostics.push((0, 0, message.into()))
