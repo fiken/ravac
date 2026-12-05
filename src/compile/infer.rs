@@ -2887,6 +2887,7 @@ impl<'e> Solver<'_, '_, 'e> {
                         &params,
                         qualified,
                         super_target,
+                        false,
                     )
                     .ok()?;
                 if call.result == Type::Void {

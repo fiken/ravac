@@ -199,6 +199,35 @@ fn invalid_method_references_report_javac_reasons() {
 }
 
 #[test]
+fn private_method_references_through_type_variables_follow_the_compiler_version() {
+    compare_diagnostics(
+        "mref-private-bound",
+        &[(
+            "Ref.java",
+            r#"import java.util.function.*;
+class Ref {
+    private String value() { return ""; }
+    private static String read() { return ""; }
+    static void use(Supplier<String> f) {}
+    static void use(Function<Ref, String> f) {}
+    <T extends Ref> void test(T t, Supplier<? extends Ref> captured) {
+        Function<T, String> unbound = T::value;
+        Supplier<String> bound = t::value;
+        Supplier<String> capture = captured.get()::value;
+        Supplier<String> type = T::read;
+        Function<T, String> concrete = Ref::value;
+        Supplier<String> cast = ((Ref)t)::value;
+        use(t::value);
+        Supplier<String> staticThroughValue = t::read;
+        Supplier<String> unboundWithoutReceiver = T::value;
+    }
+}"#,
+        )],
+        &[],
+    );
+}
+
+#[test]
 fn method_references_in_arguments_follow_javac() {
     compare_diagnostics(
         "mref-arguments",

@@ -77,6 +77,7 @@ pub(super) enum ReferenceError {
     /// En hel javac-feil ved referansen.
     Diagnostic(String),
     Plain(String),
+    PrivateMethod(Box<BodyError>),
     Other(String),
 }
 
@@ -1640,6 +1641,7 @@ impl<'a> Context<'a, '_> {
         params: &[Type],
         qualified: bool,
         super_target: Option<SuperReceiver<'a>>,
+        check_access: bool,
     ) -> std::result::Result<(calls::Candidate<'a>, bool), ReferenceError> {
         let owner = self.reference_class(owner_type)?;
         let constructor = name == "<init>";
@@ -1685,6 +1687,20 @@ impl<'a> Context<'a, '_> {
         } else {
             ReferenceSearch::Failed(vec![])
         };
+        if check_access
+            && self.classes.compiler_level >= 22
+            && matches!(owner_type, Type::Variable(..) | Type::Capture(_))
+        {
+            for search in [&bound, &unbound] {
+                if let ReferenceSearch::Found(method, ..) = search
+                    && method.flags & PRIVATE != 0
+                {
+                    return Err(ReferenceError::PrivateMethod(Box::new(
+                        self.method_access_diagnostic(method),
+                    )));
+                }
+            }
+        }
         // javacs `ReferenceChooser`: det bundne søket skal gi en statisk metode, det ubundne
         // en instansmetode.
         let (b, u) = (bound.outcome(), unbound.outcome());
@@ -2237,7 +2253,16 @@ impl<'a> Context<'a, '_> {
         if self.reference_named(owner, &owner_type, name).ok()? {
             return None;
         }
-        match self.referenced_method(base, &owner_type, name, None, &[], qualified, super_target) {
+        match self.referenced_method(
+            base,
+            &owner_type,
+            name,
+            None,
+            &[],
+            qualified,
+            super_target,
+            false,
+        ) {
             Err(ReferenceError::Diagnostic(message)) => Some(BodyError::Invocation(message)),
             _ => None,
         }
@@ -2527,6 +2552,7 @@ impl<'a> Context<'a, '_> {
                         &params,
                         qualified,
                         super_target,
+                        false,
                     )
                     .ok()?;
                 m.throws().into_owned()
@@ -2818,6 +2844,7 @@ impl<'a> Context<'a, '_> {
                     &params,
                     qualified,
                     super_target,
+                    false,
                 )
                 .ok()?
                 .0
@@ -3488,6 +3515,7 @@ impl<'a> Context<'a, '_> {
             params,
             qualified,
             super_target,
+            false,
         )?;
         let unbound = qualified && method.flags & STATIC == 0 && name != "<init>";
         if let Some(why) = self.infer_reference_result(
@@ -3685,6 +3713,7 @@ impl<'a> Context<'a, '_> {
             &params,
             qualified,
             super_target,
+            !self.probing_types,
         ) {
             Ok(found) => found,
             Err(error) => {
@@ -3692,6 +3721,14 @@ impl<'a> Context<'a, '_> {
                 let recover = !argument && report;
                 let reason = match error {
                     ReferenceError::Invalid(reason) if recover => reason,
+                    ReferenceError::PrivateMethod(kind) => {
+                        self.recover_access_error(offset, *kind)?;
+                        if !qualified {
+                            self.discard(&owner_type);
+                        }
+                        self.code.default_value(target);
+                        return Ok(());
+                    }
                     ReferenceError::Plain(message) => {
                         self.classes.plain_attr_error(offset, message, || {
                             "compiler.err.prob.found.req".into()
