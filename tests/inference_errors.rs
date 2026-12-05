@@ -3,6 +3,83 @@ mod common;
 use common::{compare_diagnostics, compare_program};
 
 #[test]
+fn nested_wildcard_results_keep_their_capture_bounds() {
+    let source = r#"import java.util.function.Function;
+interface T {
+    interface Pair<A,B> {}
+    <I> Function<? super I,? extends I> both();
+    <A,B> Pair<A,B> with(A x, Function<? super A,? extends B> f);
+    <A,B> Pair<A,B> hold(Pair<A,B> p);
+    default void test(String s) {
+        Pair<String,String> bad = with(s,both());
+        Pair<String,CharSequence> wide = hold(with(s,both()));
+        Pair<String,Object> ok = with(s,both());
+        Pair<String,String> fixed = with(s,this.<String>both());
+        Function<? super String,? extends String> direct = both();
+    }
+}"#;
+    compare_diagnostics("nested-wildcard-return-bounds", &[("T.java", source)], &[]);
+}
+
+#[test]
+fn captured_arguments_preserve_dependent_method_bounds() {
+    let source = r#"class T {
+    static class C<A,B> { A value; }
+    static <I> C<? super I,I> left(C<I,I> c) { return c; }
+    static <I> C<I,? super I> right(I i) { return new C<I,I>(); }
+    static <X,Y extends X> void pick(C<X,Y> c,X x,Y y) { c.value=x; }
+    void test(C<Integer,Integer> c) {
+        pick(left(c),new Object(),2);
+        pick(right(2),new Object(),2);
+    }
+}"#;
+    let workspace = common::Workspace::new("dependent-captured-arguments");
+    std::fs::write(workspace.0.join("T.java"), source).unwrap();
+    for mut compiler in [common::jdk("javac"), common::ravac()] {
+        let output = compiler
+            .current_dir(&workspace.0)
+            .args(["--release", "21", "-XDrawDiagnostics", "T.java"])
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        let diagnostic = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(
+            diagnostic.matches("compiler.err.cant.apply.symbol").count(),
+            2,
+            "{diagnostic}"
+        );
+    }
+}
+
+#[test]
+fn nested_wildcard_arguments_use_the_instantiated_capture() {
+    let source = r#"package demo;
+import java.util.function.Function;
+class Main {
+    record Pair<A,B>(B value) {}
+    record Entry(int n) {}
+    static java.util.List<Integer> keys(java.util.List<Entry> rows) {
+        return rows.stream().collect(java.util.stream.Collectors.collectingAndThen(
+            java.util.stream.Collectors.groupingBy(e -> e.n),
+            byKey -> byKey.entrySet().stream().map(e -> e.getKey()).toList()));
+    }
+    static <I> Function<?,I> any() { return (Object x) -> null; }
+    static <I> Function<? extends I,I> bounded() { return x -> x; }
+    static <A,B> Pair<A,B> with(A x,Function<? super A,? extends B> f) { return new Pair<>(f.apply(x)); }
+    static <A,B> Pair<A,B> hold(Pair<A,B> p) { return p; }
+    public static void main(String[] args) {
+        Pair<String,String> a = with("x",any());
+        Pair<String,CharSequence> b = hold(with("y",bounded()));
+        System.out.println(a.value() + "/" + b.value() + "/" + keys(java.util.List.of(new Entry(3))));
+    }
+}"#;
+    assert_eq!(
+        compare_program("nested-wildcard-return", source),
+        b"null/y/[3]\n"
+    );
+}
+
+#[test]
 fn static_library_calls_enforce_inferred_type_parameter_bounds() {
     let source = r#"import static java.util.EnumSet.noneOf;
 class T {

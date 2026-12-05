@@ -2120,6 +2120,21 @@ impl<'a> Context<'a, '_> {
                     .filter(|a| a.diamond)
                     .and_then(|a| a.attributed_parent())
                     .unwrap_or(ty)
+            } else if let [method] = &*methods
+                && !method.fixed_parameters
+                && method.generic()
+                && matches!(arg, Expr::Call(_, _, _, None, _))
+                && let Some((target, inferred)) = infer::captured_call_argument(
+                    self,
+                    method,
+                    receiver_type,
+                    &actual,
+                    &args[index..],
+                    invocation_target,
+                )
+            {
+                self.conditional_arm(arg, ConditionalContext::Argument(&target))?;
+                inferred
             } else if matches!(
                 arg,
                 Expr::New(_, _, true, _) | Expr::Call(..) | Expr::Conditional(..) | Expr::Switch(_)
