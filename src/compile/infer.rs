@@ -1779,7 +1779,10 @@ pub(super) fn functional_bound_error<'e>(
                     if let Some(reason) = ctx.inferred_lambda_mismatch(arg, &ground) {
                         let vararg =
                             method.flags & VARARGS != 0 && index + 1 >= method.params.len();
-                        return Some((true, lambda_inference_error(&solver.vars, vararg, reason)));
+                        return Some((
+                            true,
+                            argument_inference_error(&solver.vars, vararg, reason),
+                        ));
                     }
                 }
                 if phase && bare_branch && ivar(param).is_some() && functional_result(arg) {
@@ -1787,7 +1790,10 @@ pub(super) fn functional_bound_error<'e>(
                     if let Some(reason) = ctx.functional_branch_mismatch(arg, &formal) {
                         let vararg =
                             method.flags & VARARGS != 0 && index + 1 >= method.params.len();
-                        return Some((true, lambda_inference_error(&solver.vars, vararg, reason)));
+                        return Some((
+                            true,
+                            argument_inference_error(&solver.vars, vararg, reason),
+                        ));
                     }
                     continue;
                 }
@@ -1797,7 +1803,10 @@ pub(super) fn functional_bound_error<'e>(
                         let reason = ctx.functional_branch_mismatch(arg, &solver.named(&formal))?;
                         let vararg =
                             method.flags & VARARGS != 0 && index + 1 >= method.params.len();
-                        return Some((true, lambda_inference_error(&solver.vars, vararg, reason)));
+                        return Some((
+                            true,
+                            argument_inference_error(&solver.vars, vararg, reason),
+                        ));
                     }
                     continue;
                 }
