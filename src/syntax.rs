@@ -723,6 +723,24 @@ impl LocalClass {
     }
 }
 
+/// Opprettes ved første bro, så en tom liste kan leses uten å skrive til klassen (som et
+/// fork-barn har arvet).
+#[derive(Default)]
+pub struct ProtectedCalls(std::cell::OnceCell<std::cell::RefCell<Vec<ProtectedCall>>>);
+
+impl ProtectedCalls {
+    pub fn borrow_mut(&self) -> std::cell::RefMut<'_, Vec<ProtectedCall>> {
+        self.0.get_or_init(Default::default).borrow_mut()
+    }
+
+    pub fn take(&self) -> Vec<ProtectedCall> {
+        self.0
+            .get()
+            .map(std::cell::RefCell::take)
+            .unwrap_or_default()
+    }
+}
+
 pub struct ProtectedCall {
     pub used: bool,
     pub owner: String,
@@ -787,7 +805,7 @@ pub struct Class {
     pub auxiliary: Option<String>,
     pub hierarchy_sites: Option<Box<HierarchySites>>,
     pub initializer_blocks: Vec<InitializerBlock>,
-    pub protected_calls: std::cell::RefCell<Vec<ProtectedCall>>,
+    pub protected_calls: ProtectedCalls,
     pub local: Option<LocalClass>,
     pub sealing: Sealing,
     pub anonymous: Option<Box<Anonymous>>,
