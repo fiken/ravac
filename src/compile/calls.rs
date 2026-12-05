@@ -2362,7 +2362,7 @@ impl<'a> Context<'a, '_> {
                             return false;
                         };
                         match &error.kind {
-                            BodyError::VoidTarget(_, true) => {
+                            BodyError::VoidTarget(_, Some(_)) => {
                                 lambda.statement_error == Some(error.offset)
                                     && (lambda.params.is_empty()
                                         || !lambda.explicit_types.is_empty())

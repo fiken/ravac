@@ -1084,7 +1084,7 @@ pub enum BodyError {
     InitializerCompletion,
     UnreachableStatement,
     SwitchFlow(&'static str),
-    VoidTarget(VoidTargetError, bool),
+    VoidTarget(VoidTargetError, Option<usize>),
     InvalidCapture(CaptureKind, String),
     FlowException(String),
     Exception(String),
@@ -1106,7 +1106,13 @@ pub enum BodyError {
     TypeMismatch(Type, Type),
     /// An invocation whose inference failed with the target type (`prob.found.req`).
     Inference(String, String),
-    LambdaReturn(Type, Type),
+    LambdaReturn(Type, Type, Option<usize>),
+    TargetMismatch {
+        site: usize,
+        order: usize,
+        reason: String,
+        clauses: String,
+    },
     MissingLambdaReturn(Type, Option<usize>),
     FunctionalTarget(String),
     IncompatibleLambdaParameters(usize),
@@ -1196,7 +1202,7 @@ impl BodyError {
             Self::RestrictedTypeReference(name) => {
                 format!("illegal reference to restricted type '{name}'")
             }
-            Self::VoidTarget(error, lambda) => error.plain(*lambda),
+            Self::VoidTarget(error, lambda) => error.plain(lambda.is_some()),
             Self::AmbiguousTypes(name, [first, other]) => {
                 crate::syntax::imports::ambiguous_type_message(classes, name, first, other, false)
                     .unwrap_or_else(|e| e)
@@ -1329,10 +1335,7 @@ impl BodyError {
 
     pub fn raw_message(&self, classes: &Classes<'_>) -> String {
         let _names = names::NameScope::enter(classes, |names| match self {
-            Self::TypeMismatch(from, to)
-            | Self::Incomparable(from, to)
-            | Self::LambdaReturn(from, to)
-            | Self::ArmMismatch(_, from, to) => {
+            Self::Incomparable(from, to) => {
                 names.add(classes, from);
                 names.add(classes, to);
             }
@@ -1413,7 +1416,7 @@ impl BodyError {
             }
             BodyError::Assignment(error, name) => return error.message(name, true),
             BodyError::VoidTarget(error, lambda) => {
-                return format!("compiler.err.prob.found.req: {}", error.reason(*lambda));
+                return format!("compiler.err.prob.found.req: {}", error.reason(lambda.is_some()));
             }
             BodyError::EnumStaticReference => return "compiler.err.illegal.enum.static.ref".into(),
             BodyError::Dereference(ty) => {
@@ -1483,7 +1486,7 @@ impl BodyError {
                 return format!("compiler.err.illegal.{}", kind.key());
             }
             BodyError::FunctionalTarget(reason) => return format!("compiler.err.prob.found.req: {reason}"),
-            BodyError::Inference(reason, clauses) => {
+            BodyError::Inference(reason, clauses) | BodyError::TargetMismatch {reason, clauses, ..} => {
                 return format!("compiler.err.prob.found.req: {reason}{clauses}");
             }
             BodyError::Incomparable(left, right) => {
@@ -1495,9 +1498,20 @@ impl BodyError {
                 );
             }
             BodyError::TypeMismatch(from, to)
-            | BodyError::LambdaReturn(from, to)
+            | BodyError::LambdaReturn(from, to, _)
             | BodyError::ArmMismatch(_, from, to) => (from, to),
         };
+        format!(
+            "compiler.err.prob.found.req: {}",
+            self.mismatch_detail(classes, from, to)
+        )
+    }
+
+    pub(crate) fn mismatch_detail(&self, classes: &Classes<'_>, from: &Type, to: &Type) -> String {
+        let _names = names::NameScope::enter(classes, |names| {
+            names.add(classes, from);
+            names.add(classes, to);
+        });
         let key = if from.numeric() && to.numeric() {
             "possible.loss.of.precision"
         } else {
@@ -1510,15 +1524,11 @@ impl BodyError {
             printer.print(to)
         );
         if let BodyError::ArmMismatch(kind, ..) = self {
-            format!(
-                "compiler.err.prob.found.req: (compiler.misc.incompatible.type.in.{kind}: {mismatch})"
-            )
+            format!("(compiler.misc.incompatible.type.in.{kind}: {mismatch})")
         } else if matches!(self, BodyError::LambdaReturn(..)) {
-            format!(
-                "compiler.err.prob.found.req: (compiler.misc.incompatible.ret.type.in.lambda: {mismatch})"
-            )
+            format!("(compiler.misc.incompatible.ret.type.in.lambda: {mismatch})")
         } else {
-            format!("compiler.err.prob.found.req: {mismatch}")
+            mismatch
         }
     }
 }

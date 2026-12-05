@@ -503,11 +503,11 @@ impl<'a> Context<'a, '_> {
         if let Some(base) = receiver
             && self.report_unknown_reference_qualifier(base)?
         {
-            self.code.op(0x01, 1);
+            self.code.default_value(target);
             return Ok(true);
         }
         self.case_error(offset, BodyError::FunctionalTarget(message))?;
-        self.code.op(0x01, 1);
+        self.code.default_value(target);
         Ok(true)
     }
 
@@ -1213,9 +1213,15 @@ impl<'a> Context<'a, '_> {
                         if !invalid_body {
                             let why = why.unwrap_or(VoidTargetError::Statement);
                             if invalid_params {
-                                inner.attribution_error(offset, BodyError::VoidTarget(why, true));
+                                inner.attribution_error(
+                                    offset,
+                                    BodyError::VoidTarget(why, inner.lambda_site),
+                                );
                             } else {
-                                inner.case_error(offset, BodyError::VoidTarget(why, true))?;
+                                inner.case_error(
+                                    offset,
+                                    BodyError::VoidTarget(why, inner.lambda_site),
+                                )?;
                             }
                         }
                     } else {

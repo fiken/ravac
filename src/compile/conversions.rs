@@ -313,7 +313,8 @@ impl Context<'_, '_> {
             for error in errors.iter_mut().skip(first) {
                 match &mut error.kind {
                     BodyError::TypeMismatch(from, to) => {
-                        error.kind = BodyError::LambdaReturn(from.clone(), to.clone());
+                        error.kind =
+                            BodyError::LambdaReturn(from.clone(), to.clone(), self.lambda_site);
                     }
                     BodyError::FunctionalTarget(reason)
                         if match expr {
@@ -335,6 +336,19 @@ impl Context<'_, '_> {
                             String::new(),
                         );
                     }
+                    BodyError::TargetMismatch { site, reason, .. }
+                        if match expr {
+                            Expr::Conditional(_, _, _, s) => *site == s.question,
+                            Expr::Switch(s) => *site == s.offset,
+                            _ => false,
+                        } =>
+                    {
+                        *reason =
+                            format!("(compiler.misc.incompatible.ret.type.in.lambda: {reason})");
+                        if let Some(pos) = self.lambda_site {
+                            *site = pos;
+                        }
+                    }
                     BodyError::Inference(reason, _) => {
                         *reason =
                             format!("(compiler.misc.incompatible.ret.type.in.lambda: {reason})");
@@ -349,33 +363,71 @@ impl Context<'_, '_> {
     pub(super) fn wrap_arm_mismatches(
         &mut self,
         first: usize,
+        expr: &Expr,
         offset: Option<usize>,
+        parent: usize,
         kind: &'static str,
     ) {
-        if let Some(errors) = self.diagnostics.as_deref_mut() {
-            for error in errors.iter_mut().skip(first) {
-                if Some(error.offset) != offset
-                    && !matches!(error.kind, BodyError::MissingLambdaReturn(_, site) if site.is_some() && site == offset)
-                {
-                    continue;
-                }
-                match &mut error.kind {
-                    BodyError::TypeMismatch(from, to) => {
-                        error.kind = BodyError::ArmMismatch(kind, from.clone(), to.clone());
-                    }
-                    BodyError::MissingLambdaReturn(result, _) => {
-                        let why = crate::diagnostics::missing_lambda_return(self.classes, result);
-                        error.kind = BodyError::Inference(
-                            format!("(compiler.misc.incompatible.type.in.{kind}: {why})"),
-                            String::new(),
-                        );
-                    }
-                    BodyError::Inference(reason, _) => {
-                        *reason = format!("(compiler.misc.incompatible.type.in.{kind}: {reason})");
-                    }
-                    _ => {}
-                }
+        let Some(errors) = self.diagnostics.as_deref_mut().filter(|v| v.len() > first) else {
+            return;
+        };
+        let target = match expr {
+            Expr::Lambda(lambda) => Some(lambda.offset),
+            Expr::MethodReference(_, _, site, _) | Expr::ArrayConstructor(_, site) => Some(*site),
+            Expr::Call(_, _, _, _, Some(site)) => Some(site.arguments),
+            Expr::Conditional(_, _, _, site) => Some(site.question),
+            Expr::Switch(switch) => Some(switch.offset),
+            _ => offset,
+        };
+        for error in &mut errors[first..] {
+            let site = match &error.kind {
+                BodyError::LambdaReturn(_, _, site)
+                | BodyError::VoidTarget(_, site)
+                | BodyError::MissingLambdaReturn(_, site) => *site,
+                BodyError::TargetMismatch { site, .. } => Some(*site),
+                BodyError::TypeMismatch(..)
+                | BodyError::Inference(..)
+                | BodyError::FunctionalTarget(_)
+                | BodyError::IncompatibleLambdaParameters(_) => Some(error.offset),
+                _ => continue,
+            };
+            if site != target {
+                continue;
             }
+            let (reason, clauses) = match &error.kind {
+                BodyError::TargetMismatch {
+                    reason, clauses, ..
+                }
+                | BodyError::Inference(reason, clauses) => (reason.clone(), clauses.clone()),
+                BodyError::TypeMismatch(from, to) | BodyError::LambdaReturn(from, to, _) => (
+                    error.kind.mismatch_detail(self.classes, from, to),
+                    String::new(),
+                ),
+                BodyError::FunctionalTarget(reason) => (reason.clone(), String::new()),
+                BodyError::VoidTarget(why, lambda) => (why.reason(lambda.is_some()), String::new()),
+                BodyError::MissingLambdaReturn(ty, _) => (
+                    crate::diagnostics::missing_lambda_return(self.classes, ty),
+                    String::new(),
+                ),
+                BodyError::IncompatibleLambdaParameters(_) => (
+                    "(compiler.misc.incompatible.arg.types.in.lambda)".into(),
+                    String::new(),
+                ),
+                _ => continue,
+            };
+            let order = match (&error.kind, expr) {
+                (BodyError::TargetMismatch { order, .. }, _) => *order,
+                (BodyError::TypeMismatch(..), Expr::ReferenceCast(_, _, site, _)) => {
+                    site.end.saturating_add(1)
+                }
+                _ => error.offset,
+            };
+            error.kind = BodyError::TargetMismatch {
+                site: parent,
+                order,
+                reason: format!("(compiler.misc.incompatible.type.in.{kind}: {reason})"),
+                clauses,
+            };
         }
     }
 

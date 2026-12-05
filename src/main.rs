@@ -2388,6 +2388,7 @@ fn compile_sources(
                 }
                 let sort_offset = match error.kind {
                     diagnostics::BodyError::AnonymousConstructor { after_super, .. } => after_super,
+                    diagnostics::BodyError::TargetMismatch { order, .. } => order,
                     _ => error.offset,
                 };
                 let entry = (file, sort_offset, message);
@@ -2451,8 +2452,14 @@ fn compile_sources(
                 capture_errors.sort_by_key(|(f, pos, _)| (*f, *pos));
                 scheduled_flow.append(&mut capture_errors);
             } else if flow_allowed {
-                diagnostics.append(&mut flow_errors);
                 capture_errors.sort_by_key(|(f, pos, _)| (*f, *pos));
+                // Flow follows attribution of the entire top-level class, including lint warnings.
+                if let Some(site) = &class.hierarchy_sites {
+                    for (_, order, _) in flow_errors.iter_mut().chain(&mut capture_errors) {
+                        *order = site.end;
+                    }
+                }
+                diagnostics.append(&mut flow_errors);
                 diagnostics.append(&mut capture_errors);
             } else {
                 flow_errors.clear();
