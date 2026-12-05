@@ -2615,6 +2615,9 @@ impl<'a> Context<'a, '_> {
             .reference_receiver(base, name)
             .ok()?;
         let owner = self.reference_class(&ty).ok()?;
+        if qualified && raw_use(&ty, owner) {
+            return None;
+        }
         let mut found = None;
         for unbound in [false, true] {
             if unbound && (arity == 0 || !qualified || name == "<init>") {
@@ -2653,7 +2656,7 @@ impl<'a> Context<'a, '_> {
     /// Whether `base::name` is an exact method reference (JLS 15.13.1): its type
     /// has exactly one such member, neither variable arity nor generic.
     pub(super) fn exact_reference(&self, base: &Expr, name: &str) -> bool {
-        let Ok((ty, _, None)) = self
+        let Ok((ty, qualified, None)) = self
             .type_probe(&mut Pool::default())
             .reference_receiver(base, name)
         else {
@@ -2665,13 +2668,7 @@ impl<'a> Context<'a, '_> {
         let Ok(owner) = self.reference_class(&ty) else {
             return false;
         };
-        if name == "<init>"
-            && !matches!(ty, Type::Parameterized(..))
-            && owner
-                .signature
-                .as_deref()
-                .is_some_and(|s| s.starts_with('<'))
-        {
+        if qualified && raw_use(&ty, owner) {
             return false;
         }
         match self.lookup_candidates(owner, Some(&ty), name, None) {
