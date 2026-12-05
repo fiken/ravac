@@ -1492,7 +1492,9 @@ impl Parser<'_> {
                     );
                     invalid_dimension = true;
                 }
-                lengths.push(self.located_expr_in(ExpressionMode::ArrayDimension)?);
+                lengths.push(self.with_annotation_scan(None, |p| {
+                    p.located_expr_in(ExpressionMode::ArrayDimension)
+                })?);
                 self.need("]")?;
             }
             dimensions += 1;
@@ -1502,6 +1504,7 @@ impl Parser<'_> {
             annotation.type_use.as_mut().unwrap().target = TypeTarget::New;
         }
         levels.extend(annotations);
+        self.expression_annotations(&levels, offset, lengths.len().max(1));
         let ty = self.array_type(element, dimensions, offset);
         if self.peek() == "{" {
             let brace = self.words[self.pos].0;

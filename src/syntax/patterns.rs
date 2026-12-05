@@ -154,6 +154,7 @@ impl Parser<'_> {
         for issue in &mut self.checks.enter_issues[first_issue..] {
             issue.recover_missing_type();
         }
+        self.expression_annotations(&annotations, site.operator, 0);
         Ok(Expr::InstanceOf(
             value,
             ty,

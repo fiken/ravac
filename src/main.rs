@@ -2252,7 +2252,7 @@ fn compile_sources(
     let mut body_preview = Vec::new();
     for (file, source) in warnings.iter_mut().enumerate() {
         source.annotation_members(&source_checks[file].annotations, &classes);
-        source.check_used_types(&classes);
+        source.check_used_types(&classes, &source_checks[file].annotations);
         for error in preview_errors(file, &mut reported_positions) {
             let offset = error.1;
             if source

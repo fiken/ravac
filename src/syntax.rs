@@ -2636,6 +2636,7 @@ struct Parser<'a> {
     in_local_class: bool,
     /// Antall omsluttende blokker; lokale variabler kan da være synlige.
     block_depth: usize,
+    annotation_scan: Option<usize>,
     /// Feltinitialiserere vi står i; javac attribuerer dem med kroppene.
     initializer_depth: usize,
     annotation_literal_errors: Option<Vec<usize>>,
@@ -2864,6 +2865,7 @@ impl<'a> Source<'a> {
             class_lambdas: 0,
             in_local_class: false,
             block_depth: 0,
+            annotation_scan: None,
             initializer_depth: 0,
             annotation_literal_errors: None,
             type_variables: HashMap::new(),
@@ -4889,7 +4891,9 @@ impl<'a> Parser<'a> {
                             outer_lambdas: self.lambda_names.len(),
                             field: Some(name_offset),
                         });
-                        let expr = self.located_initializer(&field_type);
+                        let expr = self.with_annotation_scan(Some(name_offset), |p| {
+                            p.located_initializer(&field_type)
+                        });
                         self.initializer_lambda = outer;
                         self.initializer_depth -= 1;
                         let mut expr = expr?;
@@ -5410,7 +5414,7 @@ impl<'a> Parser<'a> {
                 let previous = self.enclosing_method.replace((name.clone(), descriptor));
                 let initializer = self.initializer_lambda.take();
                 self.strict_context = class_strict || explicit_strict;
-                let body = self.block()?;
+                let body = self.annotated_body()?;
                 self.strict_context = class_strict;
                 self.enclosing_method = previous;
                 self.initializer_lambda = initializer;
@@ -5614,7 +5618,7 @@ impl<'a> Parser<'a> {
             outer_lambdas: self.lambda_names.len(),
             field: None,
         });
-        let body = self.block()?;
+        let body = self.annotated_body()?;
         self.initializer_lambda = outer;
         Ok(body)
     }
@@ -5635,6 +5639,33 @@ impl<'a> Parser<'a> {
                 }
             })
         })
+    }
+
+    fn with_annotation_scan<T>(
+        &mut self,
+        anchor: Option<usize>,
+        parse: impl FnOnce(&mut Self) -> Result<T>,
+    ) -> Result<T> {
+        let previous = std::mem::replace(&mut self.annotation_scan, anchor);
+        let result = parse(self);
+        self.annotation_scan = previous;
+        result
+    }
+
+    fn annotated_body(&mut self) -> Result<Vec<Statement>> {
+        self.with_annotation_scan(Some(self.words[self.pos].0 + 1), Self::block)
+    }
+
+    fn expression_annotations(
+        &mut self,
+        annotations: &[Annotation],
+        site: usize,
+        dimensions: usize,
+    ) {
+        if let Some(scope) = self.annotation_scan {
+            self.warnings
+                .expression_annotations(annotations, scope, site, dimensions);
+        }
     }
 
     fn block(&mut self) -> Result<Vec<Statement>> {
@@ -5842,7 +5873,7 @@ impl<'a> Parser<'a> {
             let local = self
                 .local_after_modifiers(annotations.parsed, flags == FINAL, false)?
                 .ok_or("expected local variable")?;
-            let kind = self.local_declarations(local, false)?;
+            let kind = self.local_declarations(local, false, offset)?;
             self.need(";")?;
             self.cover_statement(offset, &kind, 1);
             statements.push(kind.at(offset));
@@ -6289,8 +6320,9 @@ impl<'a> Parser<'a> {
         if self.take("for") {
             self.need("(")?;
             let mut scoped = vec![];
+            let start = self.words[self.pos].0;
             if let Some(local) = self.local_declaration(false)? {
-                let declaration = self.local_declarations(local, true)?;
+                let declaration = self.local_declarations(local, true, start)?;
                 if matches!(declaration, Stmt::ForEach(..)) {
                     return Ok(declaration);
                 }
@@ -6388,7 +6420,7 @@ impl<'a> Parser<'a> {
         }
         let start = self.pos;
         let stmt = match self.local_declaration(false) {
-            Ok(Some(local)) => self.local_declarations(local, false)?,
+            Ok(Some(local)) => self.local_declarations(local, false, self.words[start].0)?,
             Ok(None) => self.parse_statement_expression()?,
             Err(_) if self.recover_primitive_type_statement(start) => {
                 return Ok(Stmt::Eval(Expr::erroneous(self.words[start].0)));
@@ -6657,7 +6689,12 @@ impl<'a> Parser<'a> {
         }
         Ok(())
     }
-    fn local_declarations(&mut self, base: LocalDecl, for_loop: bool) -> Result<Stmt> {
+    fn local_declarations(
+        &mut self,
+        base: LocalDecl,
+        for_loop: bool,
+        start: usize,
+    ) -> Result<Stmt> {
         let mut locals = vec![];
         let mut local = base.clone();
         let var = base.ty.is_none().then(|| {
@@ -6691,30 +6728,14 @@ impl<'a> Parser<'a> {
                     DeclarationError::MissingUnnamedInitializer,
                 );
             }
-            let init = if let Some(ty) = &local.ty {
-                if self.take("=") {
-                    self.local_initializers
-                        .push((std::mem::take(&mut local.name), false));
-                    let value = if local.erroneous_type && self.peek() == "{" {
-                        self.located_initializer(&ty.clone().array_of(1))
-                    } else {
-                        self.located_initializer(ty)
-                    };
-                    (local.name, local.name_in_initializer) =
-                        self.local_initializers.pop().unwrap();
-                    Some(value?)
-                } else {
-                    None
-                }
+            let anchor = if locals.is_empty() {
+                start
             } else {
-                let init = if !self.take("=") {
-                    None
-                } else if self.peek() == "{" {
-                    let any = Type::Object("java/lang/Object".into()).array_of(1);
-                    Some(self.located_initializer(&any)?)
-                } else {
-                    Some(self.located_expr()?)
-                };
+                local.name_offset
+            };
+            let init =
+                self.with_annotation_scan(Some(anchor), |p| p.local_initializer(&mut local))?;
+            if local.ty.is_none() {
                 if locals.is_empty() && self.peek() != "," {
                     self.warnings
                         .scope(&local.annotations, begin..self.words[self.pos].0);
@@ -6723,8 +6744,7 @@ impl<'a> Parser<'a> {
                 if let Some(var) = var.filter(|_| locals.is_empty()) {
                     self.var_type_error(var, RestrictedUse::Compound);
                 }
-                init
-            };
+            }
             self.warnings
                 .scope(&local.annotations, begin..self.words[self.pos].0);
             if let Some(sites) = self.checks.coverage_sites.as_mut() {
@@ -6751,6 +6771,28 @@ impl<'a> Parser<'a> {
             };
         }
     }
+    fn local_initializer(&mut self, local: &mut LocalDecl) -> Result<Option<LocatedExpr>> {
+        if !self.take("=") {
+            return Ok(None);
+        }
+        if let Some(ty) = &local.ty {
+            self.local_initializers
+                .push((std::mem::take(&mut local.name), false));
+            let value = if local.erroneous_type && self.peek() == "{" {
+                self.located_initializer(&ty.clone().array_of(1))
+            } else {
+                self.located_initializer(ty)
+            };
+            (local.name, local.name_in_initializer) = self.local_initializers.pop().unwrap();
+            value.map(Some)
+        } else if self.peek() == "{" {
+            let any = Type::Object("java/lang/Object".into()).array_of(1);
+            self.located_initializer(&any).map(Some)
+        } else {
+            self.located_expr().map(Some)
+        }
+    }
+
     fn located_initializer(&mut self, ty: &Type) -> Result<LocatedExpr> {
         if self.peek() == "{" {
             let offset = Some(self.words[self.pos].0);
@@ -7322,6 +7364,7 @@ impl<'a> Parser<'a> {
                     ty = Type::Intersection(bounds);
                 }
                 self.need(")")?;
+                self.expression_annotations(&annotations, start, 0);
                 let invalid_target = self.checks.enter_issues[primary_issues..]
                     .iter()
                     .any(|i| i.invalid_type_tree());
@@ -7567,6 +7610,7 @@ impl<'a> Parser<'a> {
                     for annotation in &mut annotations {
                         annotation.type_use.as_mut().unwrap().target = TypeTarget::New;
                     }
+                    self.expression_annotations(&annotations, start, 0);
                     Expr::New(ty, args, diamond, annotations)
                 }
             }

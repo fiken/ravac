@@ -83,7 +83,7 @@ impl Warning {
         &self,
         source: &SourceWarnings,
         classes: &Classes<'_>,
-    ) -> (usize, bool, (usize, usize, usize, usize)) {
+    ) -> (usize, bool, (usize, bool, usize, usize, usize)) {
         let flow = matches!(
             self.kind,
             WarningKind::Fallthrough
@@ -105,6 +105,7 @@ impl Warning {
         };
         let declaration_order = (
             anchor,
+            !matches!(&self.kind, WarningKind::Deprecated(d) if d.annotation_scan),
             group,
             processing_order.unwrap_or(usize::MAX),
             position,
@@ -265,6 +266,7 @@ pub(crate) struct SourceWarnings {
     pub raw_order: std::collections::HashMap<usize, usize>,
     pub events: Vec<Warning>,
     pub preview_imports: Vec<(String, usize)>,
+    expression_annotations: std::collections::HashMap<usize, api::ExpressionAnnotation>,
     used_types: std::collections::HashMap<String, Vec<usize>>,
     pub top_levels: Vec<(String, Range<usize>)>,
     pub deferred_type_uses: Vec<Deferral>,
@@ -1141,7 +1143,12 @@ impl Lint {
                     let previous_round = matches!(&event.kind, WarningKind::Deprecated(usage) if usage.processing_order.is_some());
                     if previous_round
                         || category == Category::ThisEscape
-                        || seen.insert((i, event.offset, message.clone()))
+                        || seen.insert((
+                            i,
+                            event.offset,
+                            matches!(&event.kind, WarningKind::Deprecated(d) if d.annotation_scan),
+                            message.clone(),
+                        ))
                     {
                         let key = self
                             .expected

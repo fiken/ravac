@@ -1,5 +1,5 @@
 use super::{Category, SourceWarnings, Warning, WarningKind};
-use crate::annotation::{Annotation, Value};
+use crate::annotation::{Annotation, TypeTarget, Value};
 use crate::classpath::Classes;
 use crate::syntax::{Class, Field, Method};
 use std::collections::HashMap;
@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 pub struct Deprecation {
     pub processing_order: Option<usize>,
     pub order: Option<(usize, usize, usize)>,
+    pub annotation_scan: bool,
     symbol: String,
     owner: String,
     pub removal: bool,
@@ -38,6 +39,7 @@ impl Deprecation {
                 })
         });
         Self {
+            annotation_scan: false,
             processing_order: None,
             order: None,
             symbol,
@@ -109,6 +111,7 @@ impl RoundDeprecations {
                 position,
                 Deprecation {
                     order: None,
+                    annotation_scan: false,
                     processing_order: Some(order),
                     removal,
                     symbol: symbol.to_owned(),
@@ -157,6 +160,29 @@ impl RoundDeprecations {
     }
 }
 
+pub(super) struct ExpressionAnnotation {
+    scan: (usize, usize, usize),
+    attribution: Option<(usize, usize, usize)>,
+}
+
+// An innermost member's annotation wraps its qualifier, but its type arguments follow the qualifier.
+fn type_tree_order(mut left: &[[u8; 2]], mut right: &[[u8; 2]]) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    loop {
+        let l = left.iter().take_while(|step| **step == [1, 0]).count();
+        let r = right.iter().take_while(|step| **step == [1, 0]).count();
+        match (left[l..].split_first(), right[r..].split_first()) {
+            (None, None) => return r.cmp(&l),
+            (None, Some(_)) => return Ordering::Less,
+            (Some(_), None) => return Ordering::Greater,
+            (Some((a, rest_a)), Some((b, rest_b))) => match (l, a).cmp(&(r, b)) {
+                Ordering::Equal => (left, right) = (rest_a, rest_b),
+                other => return other,
+            },
+        }
+    }
+}
+
 impl SourceWarnings {
     pub fn check_deprecated_annotation(
         &mut self,
@@ -181,6 +207,44 @@ impl SourceWarnings {
             sites.push(offset);
         } else {
             self.used_types.insert(name.to_owned(), vec![offset]);
+        }
+    }
+
+    pub fn expression_annotations(
+        &mut self,
+        annotations: &[Annotation],
+        scope: usize,
+        expression: usize,
+        dimension_expressions: usize,
+    ) {
+        if annotations.is_empty() {
+            return;
+        }
+        let mut ordered: Vec<_> = annotations
+            .iter()
+            .filter_map(|a| {
+                let ty = a.type_use.as_ref()?;
+                let component = match ty.target {
+                    TypeTarget::Cast(i) => i,
+                    _ => 0,
+                };
+                Some((component, &ty.path, a.offset?))
+            })
+            .collect();
+        ordered.sort_by(|a, b| {
+            a.0.cmp(&b.0)
+                .then_with(|| type_tree_order(a.1, b.1))
+                .then_with(|| a.2.cmp(&b.2))
+        });
+        for (i, (_, path, offset)) in ordered.into_iter().enumerate() {
+            self.expression_annotations.insert(
+                offset,
+                ExpressionAnnotation {
+                    scan: (scope, expression, i),
+                    attribution: (path.len() >= dimension_expressions)
+                        .then_some((expression, expression, i)),
+                },
+            );
         }
     }
 
@@ -218,7 +282,19 @@ impl SourceWarnings {
     }
 
     /// Varsler om bruk av utfasede typer og om hjelpeklasser brukt utenfor sin egen kildefil.
-    pub fn check_used_types(&mut self, classes: &Classes<'_>) {
+    pub fn check_used_types(
+        &mut self,
+        classes: &Classes<'_>,
+        annotations: &[crate::annotation::UseSite],
+    ) {
+        let mut expression_sites = HashMap::new();
+        if !self.expression_annotations.is_empty() {
+            for annotation in annotations {
+                if let Some(order) = self.expression_annotations.remove(&annotation.offset) {
+                    expression_sites.insert(annotation.name_offset, order);
+                }
+            }
+        }
         let preview_type = |class: &Class, offset| {
             super::preview::historical_api(
                 classes,
@@ -273,11 +349,25 @@ impl SourceWarnings {
                     continue;
                 }
                 let mut usage = class_use(classes, class);
-                usage.order = self
-                    .deferred_type_uses
-                    .iter()
-                    .find(|d| d.span.contains(&offset))
-                    .map(|d| d.order(offset));
+                if let Some(order) = expression_sites.get(&offset) {
+                    let mut scan = usage.clone();
+                    scan.annotation_scan = true;
+                    scan.order = Some(order.scan);
+                    self.events.push(Warning {
+                        offset,
+                        kind: WarningKind::Deprecated(scan),
+                    });
+                    let Some(attribution) = order.attribution else {
+                        continue;
+                    };
+                    usage.order = Some(attribution);
+                } else {
+                    usage.order = self
+                        .deferred_type_uses
+                        .iter()
+                        .find(|d| d.span.contains(&offset))
+                        .map(|d| d.order(offset));
+                }
                 self.events.push(Warning {
                     offset,
                     kind: WarningKind::Deprecated(usage),
