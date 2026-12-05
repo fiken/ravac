@@ -249,8 +249,8 @@ pub enum DeclarationError {
     CatchWithoutTry,
     /// En variabeldeklarasjon der javac krever en setning, som i `if (b) int x;`.
     VariableNotAllowed,
-    /// En parameter med typen `void`. Parameteren får typen `Object` videre.
-    VoidParameter,
+    /// Metoden eller lambdaen hvis parametere sjekkes før resten av deklarasjonen.
+    VoidParameter(usize),
     RestrictedType(String, RestrictedUse),
     LambdaParameters(&'static str),
     UnderscoreAsIdentifier(bool),
@@ -291,6 +291,8 @@ impl DeclarationError {
                 | Self::MissingUnnamedInitializer
                 | Self::UnderscoreBrackets
                 | Self::MissingSemicolon
+                | Self::ParameterDelimiter
+                | Self::MissingType
                 | Self::RecordInstanceField
                 | Self::NotStatement(_)
                 | Self::InvalidYield
@@ -317,6 +319,8 @@ impl DeclarationError {
                 | Self::MissingUnnamedInitializer
                 | Self::UnderscoreBrackets
                 | Self::MissingSemicolon
+                | Self::ParameterDelimiter
+                | Self::MissingType
                 | Self::InvalidYield
                 | Self::MissingImportDot
                 | Self::MissingIdentifier
@@ -375,7 +379,7 @@ impl DeclarationError {
                 | Self::MissingMemberArguments
                 | Self::IllegalModifier(_)
                 | Self::ConflictingModifiers(..)
-                | Self::VoidParameter
+                | Self::VoidParameter(_)
                 | Self::StaticReceiver
         ) || self.annotation_member_check()
     }
@@ -434,8 +438,8 @@ impl DeclarationError {
             (Self::IllegalStartOfType | Self::EmptyTypeArguments | Self::MissingPatternType, false) => {
                 "illegal start of type".into()
             }
-            (Self::VoidParameter, true) => "compiler.err.void.not.allowed.here".into(),
-            (Self::VoidParameter, false) => "'void' type not allowed here".into(),
+            (Self::VoidParameter(_), true) => "compiler.err.void.not.allowed.here".into(),
+            (Self::VoidParameter(_), false) => "'void' type not allowed here".into(),
             (Self::ParenthesizedQualifier, true) => {
                 "compiler.err.illegal.parenthesized.expression".into()
             }

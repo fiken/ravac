@@ -1168,6 +1168,7 @@ fn compile_sources(
     // Feil fra javacs `Check` faller bort når en fil har syntaksfeil.
     let mut checked = vec![];
     let mut attr_checks = std::collections::HashSet::new();
+    let mut void_parameters = std::collections::HashMap::new();
     let mut syntax_errors = false;
     // Feil fra javacs Enter; de meldes bare når ingen fil har syntaksfeil.
     let mut enter_errors = vec![];
@@ -1228,8 +1229,13 @@ fn compile_sources(
                         syntax_errors = true;
                         syntax_positions.insert((i, offset));
                     }
+                    if let diagnostics::DeclarationError::VoidParameter(declaration) = issue {
+                        void_parameters.insert((i, anchor), declaration);
+                    }
                     if issue.semantic() {
-                        let after_parse = attribute_after_error && issue.annotation_member_check();
+                        let after_parse = attribute_after_error && issue.annotation_member_check()
+                            || matches!(issue, diagnostics::DeclarationError::VoidParameter(_))
+                                && binary.stop.allows(Phase::Process, true);
                         checked.push((diagnostics.len(), after_parse));
                         if !member_enter {
                             attr_checks.insert((i, anchor));
@@ -2069,7 +2075,21 @@ fn compile_sources(
     // Lokale og anonyme klasser attribueres sammen med vertsklassen.
     let mut pending = Vec::new();
     let mut kept = Vec::new();
-    for entry in diagnostics.drain(body_issues.clone()) {
+    let mut deferred: Vec<_> = diagnostics.drain(body_issues.clone()).collect();
+    let mut insert_at = body_issues.start;
+    if !void_parameters.is_empty() {
+        let mut index = 0;
+        deferred.extend(diagnostics.extract_if(.., |(file, offset, _)| {
+            let parameter = void_parameters.contains_key(&(*file, *offset));
+            if parameter && index < body_issues.start {
+                insert_at -= 1;
+            }
+            index += 1;
+            parameter
+        }));
+        deferred.sort_by_key(|(file, offset, _)| (*file, *offset));
+    }
+    for entry in deferred {
         let (file, offset, _) = entry;
         let owner = units
             .iter()
@@ -2085,13 +2105,14 @@ fn compile_sources(
             })
             .min();
         if let Some((_, i)) = owner {
-            pending.push((i, entry));
+            let declaration = void_parameters.get(&(file, offset)).copied();
+            pending.push((i, declaration, entry));
         } else {
             attr_checks.insert((file, offset));
             kept.push(entry);
         }
     }
-    diagnostics.splice(body_issues.start..body_issues.start, kept);
+    diagnostics.splice(insert_at..insert_at, kept);
     let preview_errors = |file, positions: &mut std::collections::HashSet<_>| {
         let mut errors = classes.preview_errors.take();
         errors.sort_by_key(|(pos, _)| *pos);
@@ -2212,11 +2233,13 @@ fn compile_sources(
                      reported_positions: &mut std::collections::HashSet<_>,
                      i: usize,
                      before: usize| {
-        let (due, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut pending)
-            .into_iter()
-            .partition(|(owner, (_, offset, _))| *owner == i && *offset < before);
+        let (due, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut pending).into_iter().partition(
+            |(owner, declaration, (_, offset, _))| {
+                *owner == i && declaration.map_or(*offset < before, |start| start <= before)
+            },
+        );
         pending = rest;
-        for (_, entry) in due {
+        for (_, _, entry) in due {
             reported_positions.insert((entry.0, entry.1));
             diagnostics.push(entry);
         }
@@ -2371,7 +2394,8 @@ fn compile_sources(
                 && !error.requires_flow_analysis();
             if attribution {
                 let before = match error.kind {
-                    diagnostics::BodyError::RecordPattern { end, .. } => end,
+                    diagnostics::BodyError::RecordPattern { end, .. }
+                    | diagnostics::BodyError::IncompatibleLambdaParameters(end) => end,
                     _ => error.offset,
                 };
                 flush(&mut diagnostics, &mut reported_positions, i, before);
@@ -2462,7 +2486,7 @@ fn compile_sources(
             class_start = diagnostics.len();
         }
     }
-    diagnostics.extend(pending.into_iter().map(|(_, entry)| entry));
+    diagnostics.extend(pending.into_iter().map(|(_, _, entry)| entry));
     if binary.discovering() {
         return Ok(ExitCode::SUCCESS);
     }

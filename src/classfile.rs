@@ -112,6 +112,7 @@ pub struct Pool {
     lambda_methods: Vec<(crate::syntax::Method, Option<Code>)>,
     synthetic_bodies: HashMap<(usize, String), LambdaMember>,
     pub long_string_reported: bool,
+    pub invalid_parameters: bool,
     serial_lambda_counts: HashMap<String, usize>,
     pub deserialize_cases: Vec<DeserializeCase>,
     bootstraps: indexmap::IndexSet<bootstrap::Bootstrap>,
@@ -826,7 +827,11 @@ impl Code {
         let element = descriptor
             .strip_prefix('[')
             .ok_or("expected varargs array")?;
-        if let Some(name) = element.strip_prefix('L').and_then(|s| s.strip_suffix(';')) {
+        if element == "V" {
+            // Attribuering av kall til en allerede diagnostisert void-vararg.
+            pool.invalid_parameters = true;
+            return Ok(());
+        } else if let Some(name) = element.strip_prefix('L').and_then(|s| s.strip_suffix(';')) {
             self.indexed(0xbd, pool.class(name), 0);
         } else if element.starts_with('[') {
             self.indexed(0xbd, pool.class(element), 0);

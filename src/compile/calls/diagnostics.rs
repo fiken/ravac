@@ -513,6 +513,24 @@ impl Context<'_, '_> {
             };
             return Ok(Some(reason));
         }
+        if result == Type::Void
+            && (lambda.params.len() == params.len()
+                || lambda.params.is_empty()
+                || !lambda.explicit_types.is_empty())
+            && let LambdaBody::Value(value) = &lambda.body
+            && let Some(offset) = lambda.statement_error
+        {
+            *site = MismatchSite::Branch(offset);
+            let mut pool = Pool::default();
+            let mut probe = self.type_probe(&mut pool);
+            for (name, ty) in lambda.params.iter().zip(&params) {
+                probe.push_local(name, ty);
+            }
+            let why = probe
+                .poly_void_error(&value.expr)
+                .unwrap_or(VoidTargetError::Statement);
+            return Ok(Some(why.reason(true)));
+        }
         if lambda.params.len() != params.len()
             || (!lambda.explicit_types.is_empty() && lambda.explicit_types != params)
         {
@@ -552,18 +570,6 @@ impl Context<'_, '_> {
                     }
                     _ => None,
                 }
-            }
-            LambdaBody::Value(value) if let Some(offset) = lambda.statement_error => {
-                *site = MismatchSite::Branch(offset);
-                let mut pool = Pool::default();
-                let mut probe = self.type_probe(&mut pool);
-                for (name, ty) in lambda.params.iter().zip(&params) {
-                    probe.push_local(name, ty);
-                }
-                let why = probe
-                    .poly_void_error(&value.expr)
-                    .unwrap_or(VoidTargetError::Statement);
-                return Ok(Some(why.reason(true)));
             }
             _ => None,
         };

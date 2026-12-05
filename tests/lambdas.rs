@@ -519,6 +519,50 @@ class C {
 }
 
 #[test]
+fn void_parameter_errors_preserve_lambda_attribution_order() {
+    let source = r#"class T {
+    Runnable r = (void x) -> {};
+    java.util.function.Consumer<Object> c = (void x) -> x.toString();
+    I i = (void x) -> {};
+    interface I { void accept(void x); }
+    static void spread(void... values) {}
+    void compare(void x) { Object result = x == null; }
+    void consume(I i) {}
+    void test() { consume((Object x) -> 1); spread(); }
+}"#;
+    for flags in [&[][..], &["-Xmaxerrs", "1"], &["-XDshould-stop.at=FLOW"]] {
+        compare_diagnostics("lambda-void-parameter", &[("T.java", source)], flags);
+    }
+    let units = [
+        ("A.java", "class A { void m(void a, void b[];) {} }"),
+        ("B.java", "class B { Runnable r = (void x) -> {}; }"),
+    ];
+    for flags in [&[][..], &["-Xmaxerrs", "1"], &["-XDshould-stop.at=FLOW"]] {
+        compare_diagnostics("lambda-void-parameter-recovery", &units, flags);
+    }
+}
+
+#[test]
+fn explicit_varargs_lambdas_receive_the_descriptor_array() {
+    let output = compare_program(
+        "lambda-varargs",
+        r#"package demo;
+        import java.lang.annotation.*;
+        import java.util.function.*;
+        public class Main {
+            @Target(ElementType.TYPE_USE) @interface A {}
+            public static void main(String[] args) {
+                ToIntFunction<String[]> f = (String @A ... values) -> values.length;
+                Consumer<Void> c = (Void v) -> System.out.println(v);
+                System.out.println(f.applyAsInt(new String[]{"a", "b"}));
+                c.accept(null);
+            }
+        }"#,
+    );
+    assert_eq!(output, b"2\nnull\n");
+}
+
+#[test]
 fn lambda_results_are_checked_before_explicit_parameter_mismatches() {
     let sources = [(
         "T.java",

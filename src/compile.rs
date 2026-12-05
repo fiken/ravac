@@ -911,9 +911,10 @@ pub fn compile(
             next = target;
         }
     }
-    if !classes
-        .stop
-        .allows(crate::phases::Phase::Generate, classes.recover_missing)
+    if pool.invalid_parameters
+        || !classes
+            .stop
+            .allows(crate::phases::Phase::Generate, classes.recover_missing)
     {
         return Ok(None);
     }
@@ -2043,6 +2044,13 @@ impl<'a, 'p> Context<'a, 'p> {
         self.duplicate_local(name, offset)
     }
     fn push_local(&mut self, name: &str, ty: &Type) -> usize {
+        let mut element = ty;
+        while let Type::Array(component) = element {
+            element = component;
+        }
+        if *element == Type::Void {
+            self.pool.invalid_parameters = true;
+        }
         self.match_bindings.remove(&self.locals.len());
         self.erroneous_locals.remove(&self.locals.len());
         self.reassigned.remove(name);
