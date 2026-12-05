@@ -3,6 +3,32 @@ mod common;
 use common::{compare_diagnostics, compare_program};
 
 #[test]
+fn poly_branches_keep_inferred_functional_intersections() {
+    let output = compare_program(
+        "inferred-functional-intersections",
+        r#"package demo;
+import java.io.Serializable;
+public class Main {
+    interface F<T> { T apply(T s); }
+    interface Marker {}
+    static boolean marker(Object x) { return x instanceof Marker && x instanceof Serializable; }
+    static <T extends F<String> & Marker & Serializable> String use(T f) {
+        return marker(f) + f.apply("ab");
+    }
+    static <T extends Marker & F<String> & Serializable> String reverse(T f) {
+        return marker(f) + f.apply("bc");
+    }
+    static void run(int key) {
+        System.out.println(use(key == 0 ? s -> s + "L" : String::toUpperCase));
+        System.out.println(reverse(switch (key) { case 0 -> String::toUpperCase; default -> s -> s + "R"; }));
+    }
+    public static void main(String[] a) { run(0); run(1); }
+}"#,
+    );
+    assert_eq!(output, b"trueabL\ntrueBC\ntrueAB\ntruebcR\n");
+}
+
+#[test]
 fn lambdas_in_super_arguments_capture_the_enclosing_instance() {
     let output = compare_program(
         "lambda-super-outer",
