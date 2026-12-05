@@ -716,8 +716,7 @@ impl<'a> Context<'a, '_> {
         target: &Type,
     ) -> Result<(&'a Method, Vec<Type>, Type)> {
         let sam = descriptor.method;
-        let interface = self.object(target.clone())?;
-        if raw_use(target, interface) {
+        if self.raw_descriptor(descriptor, target)? {
             return Ok((
                 sam,
                 sam.params.iter().map(|(_, ty)| ty.erased()).collect(),
@@ -733,6 +732,111 @@ impl<'a> Context<'a, '_> {
                     )
                 });
         Ok((sam, params, result))
+    }
+
+    fn raw_descriptor(
+        &self,
+        descriptor: &serialization::FunctionalDescriptor<'_, '_>,
+        target: &Type,
+    ) -> Result<bool> {
+        let owner = descriptor.owner;
+        if target.declared_name() == Some(&owner.name) {
+            return Ok(raw_use(target, owner));
+        }
+        if !owner
+            .signature
+            .as_deref()
+            .is_some_and(|s| s.starts_with('<'))
+        {
+            return Ok(false);
+        }
+        Ok(generics::as_super(self.classes, target, &owner.name)?
+            .is_some_and(|ty| raw_use(&ty, owner)))
+    }
+
+    pub(super) fn generic_lambda_reason(
+        &self,
+        target: &Type,
+        sam: &Method,
+        params: &[Type],
+        result: &Type,
+    ) -> Result<Option<String>> {
+        if !sam.generic() {
+            return Ok(None);
+        }
+        let descriptor = self.functional_descriptor(target, None)?;
+        if self.raw_descriptor(&descriptor, descriptor.component)? {
+            return Ok(None);
+        }
+        self.generic_lambda_diagnostic(&descriptor, target, params, result, true)
+            .map(Some)
+    }
+
+    fn generic_lambda_diagnostic(
+        &self,
+        descriptor: &serialization::FunctionalDescriptor<'_, '_>,
+        target: &Type,
+        params: &[Type],
+        result: &Type,
+        raw: bool,
+    ) -> Result<String> {
+        let sam = descriptor.method;
+        let signature = sam
+            .binary_signature
+            .as_deref()
+            .ok_or("missing generic descriptor")?;
+        let (formals, _) =
+            crate::signature::formals(signature).ok_or("invalid generic descriptor")?;
+        let mut printer = crate::diagnostics::TypePrinter::new(self.classes).qualified(raw);
+        let names = formals
+            .iter()
+            .map(|(n, _)| *n)
+            .collect::<Vec<_>>()
+            .join(",");
+        let function = format!(
+            "<{names}>({}){}",
+            printer.print_types(params),
+            printer.print(result)
+        );
+        let symbol = if let Type::Intersection(_) = target {
+            printer.print(target)
+        } else {
+            let name = printer.print(&target.erased());
+            if raw {
+                name
+            } else {
+                name.rsplit('.').next().unwrap_or(&name).into()
+            }
+        };
+        Ok(if raw {
+            format!(
+                "(compiler.misc.invalid.generic.lambda.target: {function}, kindname.interface, {symbol})"
+            )
+        } else {
+            let owner = descriptor.owner;
+            let ground = self
+                .ground_target(descriptor.component)
+                .unwrap_or_else(Cow::Owned);
+            let variables = generics::bindings(
+                self.classes,
+                owner,
+                &generics::as_super(self.classes, &ground, &owner.name)?
+                    .unwrap_or_else(|| ground.into_owned()),
+            )?;
+            let declared = crate::signature::scoped_parameters(signature, &|name| {
+                variables.get(name).cloned()
+            })
+            .unwrap_or_default();
+            let clauses = crate::diagnostics::where_clauses::WhereClauses::plain_descriptor(
+                self.classes,
+                owner,
+                sam,
+                &declared,
+            );
+            format!(
+                "incompatible types: invalid functional descriptor for lambda expression\n    method {function} in interface {symbol} is generic{clauses}"
+            )
+        })
     }
 
     fn valid_descriptor_component(&self, target: &Type) -> Result<bool> {
@@ -916,12 +1020,33 @@ impl<'a> Context<'a, '_> {
         else {
             return Ok(());
         };
-        if sam
-            .binary_signature
-            .as_deref()
-            .is_some_and(|sig| sig.starts_with('<'))
-        {
-            return Err("a lambda cannot implement a generic function descriptor".into());
+        if sam.generic() && !self.raw_descriptor(&functional.descriptor, component)? {
+            let message = |raw| {
+                self.generic_lambda_diagnostic(
+                    &functional.descriptor,
+                    target,
+                    &params,
+                    &result,
+                    raw,
+                )
+            };
+            let reason = message(true)?;
+            if self.probing_types
+                || argument && self.diagnostics.is_some()
+                || !self.pool.emitting && self.diagnostics.is_none()
+            {
+                return Err(reason);
+            }
+            if self.diagnostics.is_some() {
+                self.attribution_error(lambda.offset, BodyError::FunctionalTarget(reason));
+            } else {
+                let plain = message(false)?;
+                self.classes.plain_attr_error(lambda.offset, plain, || {
+                    format!("compiler.err.prob.found.req: {reason}")
+                });
+            }
+            self.code.op(0x01, 1);
+            return Ok(());
         }
         let wrong_arity = lambda.params.len() != params.len();
         let wrong_types = !lambda.explicit_types.is_empty() && lambda.explicit_types != params;
