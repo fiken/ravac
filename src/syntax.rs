@@ -2155,6 +2155,10 @@ impl<'a> Source<'a> {
                 4
             } else if ["...", "<<=", ">>="].iter().any(|op| tail.starts_with(op)) {
                 3
+            } else if tail.starts_with("..") {
+                self.lexical_errors
+                    .push((i, i + 1, LexicalError::IllegalDot));
+                2
             } else if [
                 "==", "!=", "<=", ">=", "++", "--", "&&", "||", "::", "->", "+=", "-=", "*=", "/=",
                 "%=", "&=", "|=", "^=",
@@ -2283,7 +2287,7 @@ struct Parser<'a> {
     header_errors: Vec<(usize, DeclarationError)>,
     declaration_errors: Vec<(usize, DeclarationError)>,
     /// Syntaksfeilen som stoppet parseren, med posisjon.
-    syntax_error: Option<(usize, DeclarationError)>,
+    syntax_error: Option<(usize, usize, DeclarationError)>,
     /// Posisjonen til sist meldte syntaksfeil, javacs `S.errPos()`.
     syntax_error_end: Option<usize>,
     /// Feil javac først finner når klassen attribueres.
@@ -2359,7 +2363,26 @@ impl<'a> Source<'a> {
         Ok(source)
     }
 
+    fn lexical_error_before(&self, lookahead: usize) -> Option<&(usize, usize, LexicalError)> {
+        let end = self
+            .lexical_errors
+            .partition_point(|(token, _, _)| *token <= lookahead);
+        self.lexical_errors[..end].last()
+    }
+
+    fn lexer_suppresses(&self, offset: usize, lookahead: usize) -> bool {
+        self.lexical_error_before(lookahead)
+            .is_some_and(|(_, pos, error)| {
+                matches!(error, LexicalError::IllegalDot) && offset <= *pos
+            })
+    }
+
     fn diagnostic_anchor(&self, offset: usize, issue: &DeclarationError) -> usize {
+        if let DeclarationError::NotStatement(lookahead) = issue
+            && let Some((anchor, _, _)) = self.lexical_error_before(*lookahead)
+        {
+            return offset.max(*anchor);
+        }
         if !self.lexical_errors.is_empty()
             && let DeclarationError::Number(error) = issue
             && !matches!(error, crate::diagnostics::NumberError::Underscore)
@@ -2574,7 +2597,7 @@ impl<'a> Source<'a> {
         if self
             .lexical_errors
             .iter()
-            .any(|(_, _, e)| !matches!(e, LexicalError::NonasciiDigit))
+            .any(|(_, _, e)| !matches!(e, LexicalError::NonasciiDigit | LexicalError::IllegalDot))
         {
             // javacs `errPos` starter ved den leksikalske feilen, og feiltokenet javac parser
             // videre fra finnes ikke her. Egne syntaksfeil etter den meldes derfor ikke.
@@ -2614,8 +2637,10 @@ impl<'a> Source<'a> {
             report(offset, anchor, error, member_enter);
         }
         result.map_err(|msg| {
-            if let Some((offset, error)) = parser.syntax_error {
-                if parser.syntax_error_end.is_none_or(|end| offset > end) {
+            if let Some((offset, lookahead, error)) = parser.syntax_error {
+                if parser.syntax_error_end.is_none_or(|end| offset > end)
+                    && !self.lexer_suppresses(offset, lookahead)
+                {
                     report(offset, self.diagnostic_anchor(offset, &error), error, false);
                 }
                 return ParseFailure::Reported;
@@ -2789,7 +2814,7 @@ impl<'a> Parser<'a> {
     }
     fn syntax_failure(&mut self, offset: usize, error: DeclarationError) -> String {
         let message = format!("{}, found '{}'", error.message(false), self.peek());
-        self.syntax_error = Some((offset, error));
+        self.syntax_error = Some((offset, self.words[self.pos].0, error));
         message
     }
     /// javacs `illegal()`: tokenet kan ikke starte et uttrykk eller en type.
@@ -4280,7 +4305,7 @@ impl<'a> Parser<'a> {
                             if self.pos == start
                                 && matches!(
                                     self.syntax_error,
-                                    Some((_, DeclarationError::IllegalStartOfType))
+                                    Some((_, _, DeclarationError::IllegalStartOfType))
                                 ) =>
                         {
                             self.skip_to_member_or_statement(false);
@@ -5170,19 +5195,24 @@ impl<'a> Parser<'a> {
     /// den bare etter forrige syntaksfeil. Slutten av filen kan ikke gjenopprettes.
     fn recover_syntax_error(&mut self) -> bool {
         match self.syntax_error.take() {
-            Some(error @ (_, DeclarationError::PrematureEof)) => {
+            Some(error @ (_, _, DeclarationError::PrematureEof)) => {
                 self.syntax_error = Some(error);
                 false
             }
-            Some((offset, error)) => {
-                self.report_syntax_error(offset, error);
+            Some((offset, lookahead, error)) => {
+                self.report_syntax_error_at(offset, lookahead, error);
                 true
             }
             None => false,
         }
     }
     pub(super) fn report_syntax_error(&mut self, offset: usize, error: DeclarationError) {
-        if self.syntax_error_end.is_none_or(|end| offset > end) {
+        self.report_syntax_error_at(offset, self.words[self.pos].0, error);
+    }
+    fn report_syntax_error_at(&mut self, offset: usize, lookahead: usize, error: DeclarationError) {
+        if self.syntax_error_end.is_none_or(|end| offset > end)
+            && !self.source.lexer_suppresses(offset, lookahead)
+        {
             self.syntax_error_end = Some(offset);
             self.declaration_errors.push((offset, error));
         }
@@ -5858,7 +5888,7 @@ impl<'a> Parser<'a> {
     }
     fn recover_primitive_type_statement(&mut self, start: usize) -> bool {
         if !primitive_keyword(self.words[start].1)
-            || !matches!(&self.syntax_error, Some((_, DeclarationError::Expected(tokens))) if tokens == &["<identifier>"])
+            || !matches!(&self.syntax_error, Some((_, _, DeclarationError::Expected(tokens))) if tokens == &["<identifier>"])
         {
             return false;
         }
@@ -5877,8 +5907,10 @@ impl<'a> Parser<'a> {
         } else {
             start
         };
-        self.declaration_errors
-            .push((self.words[site].0, DeclarationError::NotStatement));
+        self.declaration_errors.push((
+            self.words[site].0,
+            DeclarationError::NotStatement(self.words[self.pos].0),
+        ));
         if unclosed {
             self.skip_to_statement();
         } else {
@@ -6245,8 +6277,9 @@ impl<'a> Parser<'a> {
         if grouped || !(expr.statement_expression() || matches!(expr, Expr::SuperConstructor(..))) {
             self.declaration_errors.push((
                 if grouped { start } else { offset },
-                DeclarationError::NotStatement,
+                DeclarationError::NotStatement(self.words[self.pos].0),
             ));
+            return Ok(Stmt::Eval(Expr::Erroneous(offset)));
         }
         Ok(match expr {
             Expr::Assign(lhs, rhs, _) => Stmt::Assign(*lhs, *rhs),
@@ -6256,9 +6289,12 @@ impl<'a> Parser<'a> {
     }
     fn missing_list_separator(&mut self, expected: &[&str]) -> Result<()> {
         if !self.peek().is_empty()
-            && self
+            && (self
                 .syntax_error_end
                 .is_some_and(|end| self.previous_end() <= end)
+                || self
+                    .source
+                    .lexer_suppresses(self.previous_end(), self.words[self.pos].0))
         {
             return Ok(());
         }
@@ -6536,7 +6572,9 @@ impl<'a> Parser<'a> {
 
     fn expected_after_token(&mut self, error: DeclarationError) {
         let end = self.previous_end();
-        self.declaration_errors.push((end, error));
+        if !self.source.lexer_suppresses(end, self.words[self.pos].0) {
+            self.declaration_errors.push((end, error));
+        }
     }
 
     fn number(&mut self, negative: bool) -> Expr {

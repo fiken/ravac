@@ -249,7 +249,7 @@ impl Source<'_> {
             parser
                 .syntax_error
                 .take()
-                .map(|(offset, error)| (offset, error.message(raw)))
+                .map(|(offset, _, error)| (offset, error.message(raw)))
                 .unwrap_or((parser.words[parser.pos].0, message))
         })?;
         if let Some((offset, error)) = parser.declaration_errors.into_iter().next() {
