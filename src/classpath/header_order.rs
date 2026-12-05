@@ -1,7 +1,7 @@
 use super::*;
 use crate::syntax::{HeaderPart, HeaderReads, Source, SourceChecks};
 
-fn type_dependencies<'a>(ty: &'a Type, out: &mut Vec<&'a str>) {
+pub(super) fn type_dependencies<'a>(ty: &'a Type, out: &mut Vec<&'a str>) {
     match ty {
         Type::Object(name) => out.push(name),
         Type::Parameterized(name, args) => {

@@ -2031,7 +2031,14 @@ fn compile_sources(
                 let module_errors = module_report.map_or(&[][..], |r| &r.errors);
                 let status = print_diagnostics(&diagnostics, module_errors, &[], lint);
                 classes.report_annotation_members(draw_diagnostics, lint);
-                classes.report_unknown_targets(0, &source_checks, draw_diagnostics, lint)?;
+                classes.report_unknown_targets(
+                    0,
+                    &source_checks,
+                    &units,
+                    &origins,
+                    draw_diagnostics,
+                    lint,
+                )?;
                 return Ok(status);
             }
             if binary.policy.is_some_and(|p| p.attributes_after_error()) {
@@ -2079,8 +2086,14 @@ fn compile_sources(
         recoverable &= attributed && !annotation_validation.stops;
     }
     let before_target_warnings = lint.warning_count;
-    let checked_targets =
-        classes.report_unknown_targets(0, &source_checks, draw_diagnostics, lint)?;
+    let checked_targets = classes.report_unknown_targets(
+        0,
+        &source_checks,
+        &units,
+        &origins,
+        draw_diagnostics,
+        lint,
+    )?;
     let target_warnings = lint.warning_count != before_target_warnings;
     let entered_issues = diagnostics.len();
     classes.entered_with_errors = entered_issues > body_issues.len();
@@ -2662,7 +2675,14 @@ fn compile_sources(
     let module_errors = module_report.map_or(0, module::Report::error_count);
     let before = lint.warning_count;
     classes.report_annotation_members(draw_diagnostics, lint);
-    classes.report_unknown_targets(checked_targets, &[], draw_diagnostics, lint)?;
+    classes.report_unknown_targets(
+        checked_targets,
+        &[],
+        &units,
+        &origins,
+        draw_diagnostics,
+        lint,
+    )?;
     binary.report_preview_classes(draw_diagnostics, lint, |message| {
         diagnostics.push((0, 0, message.into()))
     });
