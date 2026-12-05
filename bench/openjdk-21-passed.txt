@@ -861,6 +861,7 @@ tools/javac/annotations/TestAnnotationPackageInfo.java
 tools/javac/annotations/TestParameterAnnotationOnReceiverType.java
 tools/javac/annotations/clinit/AnnoWithClinit1.java
 tools/javac/annotations/clinit/AnnoWithClinitFail.java
+tools/javac/annotations/crashOnUnknownAttr/CrashOnUnknownTargetTypeTest.java
 tools/javac/annotations/default/A.java
 tools/javac/annotations/neg/8022765/ErroneousAnnotations.java
 tools/javac/annotations/neg/8022765/T8022765.java
@@ -2189,6 +2190,7 @@ tools/javac/generics/wildcards/neg/CastFail.java
 tools/javac/generics/wildcards/neg/CastTest.java
 tools/javac/generics/wildcards/neg/CastWarn.java
 tools/javac/generics/wildcards/neg/ParamCast.java
+tools/javac/generics/wildcards/neg/Readonly.java
 tools/javac/generics/wildcards/neg/Unbounded.java
 tools/javac/generics/wildcards/pos/AmbiguousCast2.java
 tools/javac/generics/wildcards/pos/BoundsCollision.java
