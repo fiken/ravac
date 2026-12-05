@@ -11,6 +11,7 @@ tools/javac/4980495/std/Test.java
 tools/javac/5045412/Bar.java
 tools/javac/5045412/Foo.java
 tools/javac/6199662/Tree.java
+tools/javac/6257443/T6257443.java
 tools/javac/6302184/HiddenOptionsShouldUseGivenEncodingTest.java
 tools/javac/6304921/T6304921.java
 tools/javac/6304921/TestLog.java
@@ -56,6 +57,7 @@ tools/javac/6758789/T6758789a.java
 tools/javac/6758789/T6758789b.java
 tools/javac/6835430/T6835430.java
 tools/javac/6840059/T6840059.java
+tools/javac/6857948/T6857948.java
 tools/javac/6863465/T6863465a.java
 tools/javac/6863465/T6863465b.java
 tools/javac/6863465/T6863465c.java
@@ -282,6 +284,7 @@ tools/javac/Diagnostics/7010608/Test.java
 tools/javac/Diagnostics/7039014/T7039014.java
 tools/javac/Diagnostics/7116676/T7116676.java
 tools/javac/Diagnostics/8010387/T8010387.java
+tools/javac/Diagnostics/8043251/T8043251.java
 tools/javac/Diagnostics/8295024/T8295024.java
 tools/javac/Diagnostics/compressed/T8012003a.java
 tools/javac/Diagnostics/compressed/T8012003b.java
@@ -531,6 +534,7 @@ tools/javac/T6224167.java
 tools/javac/T6227617.java
 tools/javac/T6230128.java
 tools/javac/T6231246/T6231246.java
+tools/javac/T6231847.java
 tools/javac/T6232928.java
 tools/javac/T6234077.java
 tools/javac/T6238612.java
@@ -1873,6 +1877,7 @@ tools/javac/generics/diamond/7002837/T7002837.java
 tools/javac/generics/diamond/7030150/GenericConstructorAndDiamondTest.java
 tools/javac/generics/diamond/7030687/ParserTest.java
 tools/javac/generics/diamond/7046778/DiamondAndInnerClassTest.java
+tools/javac/generics/diamond/7057297/T7057297.java
 tools/javac/generics/diamond/MultipleInferenceHooksTest.java
 tools/javac/generics/diamond/ScopeCopyCanGetAlteredTest.java
 tools/javac/generics/diamond/T6951833.java
@@ -2262,6 +2267,7 @@ tools/javac/lambda/BadAccess02.java
 tools/javac/lambda/BadAccess03.java
 tools/javac/lambda/BadBreakContinue.java
 tools/javac/lambda/BadConv03.java
+tools/javac/lambda/BadConv04.java
 tools/javac/lambda/BadExpressionLambda.java
 tools/javac/lambda/BadLambdaExpr.java
 tools/javac/lambda/BadLambdaPos.java
@@ -2317,6 +2323,7 @@ tools/javac/lambda/LambdaConv17.java
 tools/javac/lambda/LambdaConv18.java
 tools/javac/lambda/LambdaConv19.java
 tools/javac/lambda/LambdaConv20.java
+tools/javac/lambda/LambdaConv21.java
 tools/javac/lambda/LambdaConv22.java
 tools/javac/lambda/LambdaConv23.java
 tools/javac/lambda/LambdaConv24.java
