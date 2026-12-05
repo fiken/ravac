@@ -39,24 +39,12 @@ pub(super) fn access_through_message(classes: &Classes, c: &str, owner: &str, ra
 
 /// javacs `report.access` eller `not.def.public.cant.access` for en utilgjengelig klasse.
 pub(crate) fn access_message(classes: &Classes, binary: &str, raw: bool) -> Result<String> {
-    let class = classes.get(binary)?;
-    let name = classes.qualified_name(binary);
-    let owner = class
-        .enclosing
-        .as_ref()
-        .map(|o| classes.qualified_name(o))
-        .unwrap_or_else(|| {
-            binary
-                .rsplit_once('/')
-                .map_or("", |p| p.0)
-                .replace('/', ".")
-        });
-    Ok(crate::diagnostics::member_access_message(
-        &name,
-        &owner,
-        class.flags,
-        raw,
-    ))
+    let error = crate::diagnostics::BodyError::inaccessible_type(classes, classes.get(binary)?);
+    Ok(if raw {
+        error.raw_message(classes)
+    } else {
+        error.plain_message(classes)
+    })
 }
 
 pub(crate) fn ambiguous_type_message(

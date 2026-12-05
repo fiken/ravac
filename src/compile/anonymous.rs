@@ -490,10 +490,8 @@ impl<'a> Context<'a, '_> {
             }
             if !self.probing_types {
                 for arg in args {
-                    if let Some(error) =
-                        self.type_access_error(arg, TypeAccess::AnonymousDiamond)?
-                    {
-                        self.case_error(access_site, BodyError::Invocation(error))?;
+                    if let Some(error) = self.type_access_error(arg, TypeAccess::Inferred)? {
+                        self.recover_access_error(access_site, error)?;
                         break;
                     }
                 }

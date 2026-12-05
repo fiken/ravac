@@ -2,12 +2,16 @@ use super::*;
 
 #[derive(Clone, Copy)]
 pub(super) enum TypeAccess {
-    AnonymousDiamond,
+    Inferred,
     QualifiedNew,
 }
 
 impl Context<'_, '_> {
-    pub(super) fn type_access_error(&self, ty: &Type, usage: TypeAccess) -> Result<Option<String>> {
+    pub(super) fn type_access_error(
+        &self,
+        ty: &Type,
+        usage: TypeAccess,
+    ) -> Result<Option<BodyError>> {
         let (name, args) = match ty {
             Type::Array(inner) | Type::Extends(inner) | Type::Super(inner) => {
                 return self.type_access_error(inner, usage);
@@ -28,7 +32,7 @@ impl Context<'_, '_> {
             _ => return Ok(None),
         };
         match usage {
-            TypeAccess::AnonymousDiamond => {
+            TypeAccess::Inferred => {
                 if let Some(error) = self.argument_access_error(args, usage)? {
                     return Ok(Some(error));
                 }
@@ -43,7 +47,11 @@ impl Context<'_, '_> {
         }
     }
 
-    fn argument_access_error(&self, args: &[Type], usage: TypeAccess) -> Result<Option<String>> {
+    pub(super) fn argument_access_error(
+        &self,
+        args: &[Type],
+        usage: TypeAccess,
+    ) -> Result<Option<BodyError>> {
         for arg in args {
             if let Some(error) = self.type_access_error(arg, usage)? {
                 return Ok(Some(error));
@@ -52,17 +60,16 @@ impl Context<'_, '_> {
         Ok(None)
     }
 
-    fn class_access_error(&self, name: &str, usage: TypeAccess) -> Result<Option<String>> {
+    fn class_access_error(&self, name: &str, usage: TypeAccess) -> Result<Option<BodyError>> {
         let Some(class) = self.classes.find(name)? else {
             return Ok(None);
         };
-        let raw = self.diagnostics.is_some();
         if !self.type_accessible(class)? {
-            return crate::syntax::imports::access_message(self.classes, name, raw).map(Some);
+            return Ok(Some(BodyError::inaccessible_type(self.classes, class)));
         }
         let mut enclosing = class;
         while let Some(parent) = match usage {
-            TypeAccess::AnonymousDiamond => enclosing.outer_instance(),
+            TypeAccess::Inferred => enclosing.outer_instance(),
             TypeAccess::QualifiedNew => enclosing.enclosing.as_deref(),
         } {
             enclosing = self.classes.get(parent)?;
@@ -71,17 +78,13 @@ impl Context<'_, '_> {
                 let owner = self
                     .classes
                     .qualified_name(class.enclosing.as_deref().unwrap());
-                return Ok(Some(if raw {
-                    format!("compiler.err.not.def.access.class.intf.cant.access: {member}, {owner}")
-                } else {
-                    format!("{member} is defined in an inaccessible class or interface")
-                }));
+                return Ok(Some(BodyError::InaccessibleEnclosingType(member, owner)));
             }
         }
         Ok(None)
     }
 
-    pub(super) fn qualifier_argument_error(&self, ty: &Type) -> Result<Option<String>> {
+    pub(super) fn qualifier_argument_error(&self, ty: &Type) -> Result<Option<BodyError>> {
         match ty {
             Type::Member(outer, inner) => {
                 if let Some(error) = self.qualifier_argument_error(outer)? {

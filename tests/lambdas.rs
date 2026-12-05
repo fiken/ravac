@@ -495,3 +495,47 @@ class T {
     compare_diagnostics("nested-lambda-parameters", &sources, &[]);
     compare_diagnostics("nested-lambda-first-error", &sources, &["-Xmaxerrs", "1"]);
 }
+
+#[test]
+fn functional_targets_check_access_to_the_descriptor() {
+    compare_diagnostics(
+        "functional-access",
+        &[
+            (
+                "p/Host.java",
+                r#"package p;
+import java.util.function.*;
+public class Host {
+    private interface Hidden { void run(); }
+    private static class Problem extends Exception {}
+    public interface Throwing { void run() throws Problem; }
+    public static void action(Hidden f) {}
+    public static void input(Consumer<Hidden> f) {}
+    public interface ArrayFactory { Object[] make(int length) throws Problem; }
+    public static void array(ArrayFactory f) {}
+    public static void checked(Throwing f) {}
+    static void valid() { action(() -> {}); input(x -> {}); }
+}"#,
+            ),
+            (
+                "Use.java",
+                r#"import p.Host;
+class Use {
+    static void run() {}
+    static void take(Object x) {}
+    void test() {
+        Host.action(() -> {});
+        Host.action(Use::run);
+        Host.action(Use::new);
+        Host.input(x -> {});
+        Host.input(Use::take);
+        Host.array(String[]::new);
+        Host.checked(() -> {});
+        Host.checked(Use::run);
+    }
+}"#,
+            ),
+        ],
+        &[],
+    );
+}

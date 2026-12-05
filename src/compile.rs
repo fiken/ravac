@@ -2043,6 +2043,14 @@ impl<'a, 'p> Context<'a, 'p> {
     }
 
     fn attribution_error(&mut self, offset: usize, kind: BodyError) {
+        let order = match kind {
+            BodyError::IncompatibleLambdaParameters(after_body) => after_body,
+            _ => offset,
+        };
+        self.ordered_attribution_error(order, offset, kind);
+    }
+
+    fn ordered_attribution_error(&mut self, order: usize, offset: usize, kind: BodyError) {
         if let Some(errors) = &mut self.diagnostics {
             errors.push(BodyDiagnostic { offset, kind });
         } else if self.pool.emitting {
@@ -2051,14 +2059,10 @@ impl<'a, 'p> Context<'a, 'p> {
             if self.classes.track_keys {
                 message = message.with_raw(&kind.raw_message(self.classes));
             }
-            let order = match kind {
-                BodyError::IncompatibleLambdaParameters(after_body) => after_body,
-                _ => offset,
-            };
             self.classes
                 .plain_attr
                 .borrow_mut()
-                .push((order, offset, message));
+                .push((order, kind.position(offset), message));
         }
     }
 
@@ -3075,7 +3079,10 @@ impl<'a, 'p> Context<'a, 'p> {
         let owner = crate::diagnostics::TypePrinter::new(self.classes)
             .qualified(qualified)
             .class_name(owner);
-        let kind = BodyError::InaccessibleMember(name, owner, flags);
+        self.recover_access_error(offset, BodyError::InaccessibleMember(name, owner, flags))
+    }
+
+    fn recover_access_error(&mut self, offset: usize, kind: BodyError) -> Result<()> {
         if self.pool.emitting && !self.probing_types {
             self.attribution_error(offset, kind);
             Ok(())
@@ -4540,7 +4547,7 @@ impl<'a, 'p> Context<'a, 'p> {
         };
         let invalid_arguments = argument_error.is_some();
         if let Some(error) = argument_error {
-            self.case_error(*type_site, BodyError::Invocation(error))?;
+            self.recover_access_error(*type_site, error)?;
         }
         let error = match &receiver {
             Type::Null if matches!(base, Expr::Null) => Some((

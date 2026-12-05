@@ -1067,6 +1067,8 @@ pub enum BodyError {
     /// Feltnavn og de binære navnene til klassene som deklarerer de to kandidatene.
     AmbiguousField(String, [String; 2]),
     InaccessibleMember(String, String, u16),
+    InaccessibleEnclosingType(String, String),
+    ImplicitParameterType(Box<BodyError>),
 }
 
 impl BodyDiagnostic {
@@ -1095,6 +1097,24 @@ pub(crate) fn missing_lambda_return(classes: &Classes<'_>, result: &Type) -> Str
 }
 
 impl BodyError {
+    pub(crate) fn position(&self, anchor: usize) -> Option<usize> {
+        (!matches!(self, Self::ImplicitParameterType(_))).then_some(anchor)
+    }
+
+    pub(crate) fn inaccessible_type(classes: &Classes<'_>, class: &Class) -> Self {
+        let owner = class.enclosing.as_deref().map_or_else(
+            || {
+                class
+                    .name
+                    .rsplit_once('/')
+                    .map_or("", |p| p.0)
+                    .replace('/', ".")
+            },
+            |name| classes.qualified_name(name),
+        );
+        Self::InaccessibleMember(classes.qualified_name(&class.name), owner, class.flags)
+    }
+
     pub fn plain_message(&self, classes: &Classes<'_>) -> String {
         match self {
             Self::InvalidReferenceReceiver(error) => error.message(classes, false),
@@ -1203,6 +1223,10 @@ impl BodyError {
                 "an enclosing instance that contains {} is required",
                 classes.qualified_name(class)
             ),
+            Self::ImplicitParameterType(error) => error.plain_message(classes),
+            Self::InaccessibleEnclosingType(member, _) => {
+                return format!("{member} is defined in an inaccessible class or interface");
+            }
             Self::InaccessibleMember(name, owner, flags) => {
                 member_access_message(name, owner, *flags, false)
             }
@@ -1330,6 +1354,10 @@ impl BodyError {
                     "compiler.err.encl.class.required: {}",
                     classes.qualified_name(class)
                 );
+            }
+            BodyError::ImplicitParameterType(error) => return error.raw_message(classes),
+            BodyError::InaccessibleEnclosingType(member, owner) => {
+                return format!("compiler.err.not.def.access.class.intf.cant.access: {member}, {owner}");
             }
             BodyError::InaccessibleMember(name, owner, flags) => {
                 return member_access_message(name, owner, *flags, true);
