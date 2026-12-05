@@ -735,12 +735,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
 
     fn result_mismatch(&self, result: &Type, target: &Type) -> String {
         self.failure_message().unwrap_or_else(|| {
-            let vars = self
-                .vars
-                .iter()
-                .map(|v| v.name.as_str())
-                .collect::<Vec<_>>()
-                .join(",");
+            let vars = self.variable_names();
             format!(
                 "(compiler.misc.infer.no.conforming.instance.exists: {vars}, {}, {})",
                 self.show(result),
@@ -844,6 +839,10 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
 
     /// Resolves every inference variable, returning the instantiation of each.
     fn solve(&mut self) -> Option<Vec<Type>> {
+        self.solve_all(false)
+    }
+
+    fn solve_all(&mut self, resolve_lower_dependencies: bool) -> Option<Vec<Type>> {
         if debug() {
             for (i, v) in self.vars.iter().enumerate() {
                 let show =
@@ -857,11 +856,17 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             }
         }
         let all = (0..self.vars.len()).collect();
-        self.solve_set(all)?.into_iter().collect()
+        self.solve_set(all, resolve_lower_dependencies)?
+            .into_iter()
+            .collect()
     }
 
     /// Resolves the given variables, which must be closed under dependency.
-    fn solve_set(&mut self, mut remaining: Vec<usize>) -> Option<Vec<Option<Type>>> {
+    fn solve_set(
+        &mut self,
+        mut remaining: Vec<usize>,
+        resolve_lower_dependencies: bool,
+    ) -> Option<Vec<Option<Type>>> {
         let mut values: Vec<Option<Type>> = self
             .vars
             .iter()
@@ -884,8 +889,6 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                 .filter(|&a| self.depends(a).iter().all(|d| values[*d].is_some()))
                 .collect();
             let batch = if ready.is_empty() {
-                // A dependency cycle: resolve one variable at a time, preferring one
-                // with a proper equality or lower bound, as javac does, then a capture.
                 let pick = remaining
                     .iter()
                     .copied()
@@ -895,6 +898,26 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                             .iter()
                             .copied()
                             .find(|&a| self.vars[a].lower.iter().any(proper))
+                            .map(|a| {
+                                if !resolve_lower_dependencies {
+                                    return a;
+                                }
+                                // Resolve a lower variable against its target before taking
+                                // the least upper bound of all lower bounds of a.
+                                self.vars[a]
+                                    .lower
+                                    .iter()
+                                    .filter_map(ivar)
+                                    .find(|&d| {
+                                        remaining.contains(&d)
+                                            && self.vars[d].lower.is_empty()
+                                            && self.vars[d]
+                                                .upper
+                                                .iter()
+                                                .any(|t| proper(t) && !is_object(t))
+                                    })
+                                    .unwrap_or(a)
+                            })
                     })
                     .or_else(|| {
                         remaining
@@ -921,6 +944,9 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                         .filter(proper)
                         .collect();
                     value = generics::glb(self.classes, partial);
+                }
+                if value.is_none() && self.vars[a].upper.iter().filter(|t| proper(t)).count() > 1 {
+                    self.failure.get_or_insert((a, Bound::Upper, Bound::Upper));
                 }
                 chosen.push((a, value?));
             }
@@ -972,6 +998,62 @@ struct MethodType {
 }
 
 impl<'e> Solver<'_, '_, 'e> {
+    fn variable_names(&self) -> String {
+        self.vars
+            .iter()
+            .map(|v| v.name.as_str())
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+
+    fn resolution_error(
+        &self,
+        mut recovery: Self,
+        params: &[Type],
+        actual: &[Type],
+        expanded: bool,
+    ) -> Option<String> {
+        let reason = self.failure_message()?;
+        let mut dependent = vec![self.failure?.0];
+        let mut cursor = 0;
+        while cursor < dependent.len() {
+            for index in self.depends(dependent[cursor]) {
+                if !dependent.contains(&index) {
+                    dependent.push(index);
+                }
+            }
+            cursor += 1;
+        }
+        for (i, var) in recovery.vars.iter_mut().enumerate() {
+            if !dependent.contains(&i) {
+                var.clone_from(&self.vars[i]);
+            }
+        }
+        let values = recovery.solve()?;
+        let fixed = params.len() - usize::from(expanded);
+        let mut params = params.to_vec();
+        if expanded {
+            calls::expand_varargs(&mut params, actual.len())?;
+        }
+        for (i, (a, p)) in actual.iter().zip(params).enumerate() {
+            let p = Solver::apply(&p, &values);
+            if recovery.compatible(a, &p).is_err() {
+                let vars = self.variable_names();
+                let key = if i < fixed {
+                    "no.conforming.assignment.exists"
+                } else {
+                    "varargs.argument.mismatch"
+                };
+                return Some(format!(
+                    "(compiler.misc.infer.{key}: {vars}, (compiler.misc.inconvertible.types: {}, {}))",
+                    self.show(a),
+                    self.show(&p)
+                ));
+            }
+        }
+        Some(reason)
+    }
+
     /// Introduces inference variables for the type parameters of `method`, a member
     /// of `owner` accessed through `receiver`, and returns its type in their terms.
     fn method_type(
@@ -1129,10 +1211,11 @@ fn invocation(
             applicable = Some((attempt, true));
         }
     }
+    let declarations = solver;
     let (mut solver, expanded) = applicable?;
     let unchecked = solver.unchecked;
     let mut target_error = None;
-    // javac injects no return constraints after an unchecked conversion.
+    let mut target_values = None;
     if let Some(target) = target
         && !unchecked
         && *target != Type::Void
@@ -1140,13 +1223,21 @@ fn invocation(
     {
         let mut attempt = solver.clone();
         attempt.failure = None;
-        if attempt.return_compatible(&result_type, target).is_ok() {
-            solver = attempt;
-        } else {
+        if attempt.return_compatible(&result_type, target).is_err() {
             target_error = Some(attempt.result_mismatch(&result_type, target));
+        } else if let Some(values) = attempt.solve() {
+            target_values = Some(values);
+        } else {
+            let mut retry = solver.clone();
+            retry.return_compatible(&result_type, target).ok()?;
+            target_values = retry.solve_all(true);
+            if target_values.is_none() {
+                target_error =
+                    Some(attempt.resolution_error(declarations, &params, actual, expanded)?);
+            }
         }
     }
-    let values = solver.solve()?;
+    let values = target_values.or_else(|| solver.solve())?;
     if unchecked {
         let mut inferred: Vec<Type> = method.params.iter().map(|(_, t)| t.clone()).collect();
         for (slot, p) in inferred[hidden..].iter_mut().zip(&params) {
@@ -1391,7 +1482,7 @@ impl<'e> Solver<'_, '_, 'e> {
         if set.is_empty() {
             return Some(());
         }
-        self.solve_set(set)?;
+        self.solve_set(set, false)?;
         Some(())
     }
 
@@ -1459,7 +1550,7 @@ impl<'e> Solver<'_, '_, 'e> {
     fn functional(&mut self, ctx: &Context<'_, '_>, arg: &'e Expr, f: &Type) -> Option<()> {
         let resolved;
         let f = if let Some(index) = ivar(f) {
-            resolved = self.clone().solve_set(vec![index])?;
+            resolved = self.clone().solve_set(vec![index], false)?;
             resolved[index].as_ref()?
         } else {
             f
@@ -1484,7 +1575,10 @@ impl<'e> Solver<'_, '_, 'e> {
             };
             self.vars[a].throws = true;
             // Type the body with every other variable at its current solution.
-            let Some(mut values) = self.clone().solve_set((0..self.vars.len()).collect()) else {
+            let Some(mut values) = self
+                .clone()
+                .solve_set((0..self.vars.len()).collect(), false)
+            else {
                 continue;
             };
             values[a] = None;

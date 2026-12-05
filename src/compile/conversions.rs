@@ -269,6 +269,14 @@ impl Context<'_, '_> {
         if let Some(offset) = offset {
             self.warn_assignment(from, to, offset, Some(expr))?;
         }
+        let offset = offset.or_else(|| match expr {
+            Expr::Call(_, _, _, _, Some(site))
+                if self.target_errors.contains_key(&site.arguments) =>
+            {
+                Some(site.arguments)
+            }
+            _ => None,
+        });
         self.convert_at(from, to, offset, Some(expr))
     }
 
