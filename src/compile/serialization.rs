@@ -6,6 +6,12 @@ use crate::classfile::{AlternateFactory, DeserializeCase};
 
 const SERIALIZED_LAMBDA: &str = "java/lang/invoke/SerializedLambda";
 
+#[derive(Clone, Copy)]
+pub(super) enum LambdaOrigin {
+    Expression,
+    MethodReference,
+}
+
 pub(super) struct FunctionalDescriptor<'a, 't> {
     pub owner: &'a Class,
     pub method: &'a Method,
@@ -159,9 +165,11 @@ impl<'a> Context<'a, '_> {
         })
     }
 
-    /// Klassen som eier lambdaen i en feltinitialiserer i en (indirekte) lokal klasse: javacs
-    /// `owner()` hopper da over feltet.
+    /// Før javac 24 kunne en lokal klasse eie lambdaen i en feltinitialiserer.
     fn local_field_owner(&self) -> Option<&'a Class> {
+        if self.classes.compiler_level >= 24 {
+            return None;
+        }
         self.initializing_field?;
         let mut class = self.class;
         loop {
@@ -172,8 +180,18 @@ impl<'a> Context<'a, '_> {
         }
     }
 
-    /// Metodedelen av lambdanavnet (javacs `enclosingMethodName`).
-    pub(super) fn lambda_enclosing_name(&self) -> String {
+    fn reference_field(&self, origin: LambdaOrigin) -> Option<&Field> {
+        self.initializing_field.filter(|_| {
+            self.classes.compiler_level >= 24
+                && matches!(origin, LambdaOrigin::MethodReference)
+                && !matches!(self.capture_context, CaptureKind::Lambda)
+        })
+    }
+
+    pub(super) fn lambda_enclosing_name(&self, origin: LambdaOrigin) -> String {
+        if let Some(field) = self.reference_field(origin) {
+            return field.name.clone();
+        }
         if let Some(class) = self.local_field_owner() {
             return match (&class.local, &class.member_name) {
                 (Some(local), _) => local.name.clone(),
@@ -191,6 +209,7 @@ impl<'a> Context<'a, '_> {
     /// `lambda$<metode>$<hash>$` for serialiserbare lambdaer (javacs `serializedLambdaName`).
     pub(super) fn serial_lambda_prefix(
         &self,
+        origin: LambdaOrigin,
         sam_owner: &Class,
         captured: &[(String, Type)],
     ) -> String {
@@ -207,15 +226,18 @@ impl<'a> Context<'a, '_> {
         } else {
             self.lexical_method
         };
-        let owner = match self.local_field_owner() {
-            Some(class) => format!("L{};", class.name),
-            None => method_type_signature(owner),
+        let owner = if let Some(field) = self.reference_field(origin) {
+            field.ty.signature()
+        } else if let Some(class) = self.local_field_owner() {
+            format!("L{};", class.name)
+        } else {
+            method_type_signature(owner)
         };
         let mut text = format!("{owner}:{} ", sam_owner.name.replace('/', "."));
         let in_lambda = matches!(self.capture_context, CaptureKind::Lambda);
         let assigned = self.declaring.as_deref().or_else(|| {
             self.initializing_field
-                .filter(|_| !in_lambda)
+                .filter(|_| self.classes.compiler_level >= 24 || !in_lambda)
                 .map(|f| f.name.as_str())
         });
         if let Some(name) = assigned {
@@ -234,7 +256,7 @@ impl<'a> Context<'a, '_> {
         }
         format!(
             "lambda${}${:x}$",
-            self.lambda_enclosing_name(),
+            self.lambda_enclosing_name(origin),
             java_hash(&text) as u32
         )
     }

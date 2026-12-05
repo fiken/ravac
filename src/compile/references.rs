@@ -1,4 +1,5 @@
 mod throws;
+use super::serialization::LambdaOrigin;
 use super::*;
 use crate::classfile::LambdaMember;
 use std::borrow::Cow;
@@ -9,6 +10,15 @@ fn single_class_receiver(ty: &Type) -> bool {
         ty,
         Type::Object(_) | Type::Parameterized(..) | Type::Array(_)
     )
+}
+
+enum SyntheticBody {
+    Existing(LambdaMember),
+    New {
+        key: usize,
+        signature: String,
+        name: String,
+    },
 }
 
 struct AdapterShape<'a> {
@@ -1306,6 +1316,18 @@ impl<'a> Context<'a, '_> {
             .filter(|name| self.erroneous_local(name))
             .cloned()
             .collect();
+        let key = std::ptr::from_ref(lambda) as usize;
+        let sam_owner = functional.descriptor.owner;
+        let mut serial = functional.serializable().then(|| {
+            self.serial_lambda_prefix(
+                LambdaOrigin::Expression,
+                sam_owner,
+                &method.params[..captured_locals],
+            )
+        });
+        // Javac 24 tildeler navnet før den oversetter den nøstede lambdakroppen.
+        let early_body = (self.classes.compiler_level >= 24)
+            .then(|| self.prepare_synthetic(LambdaOrigin::Expression, key, &method, serial.take()));
         let mut uncaught = vec![];
         let mut inner = Context::new(self.class, self.classes, &method, self.pool);
         inner.uncaught = Some(&mut uncaught);
@@ -1349,6 +1371,9 @@ impl<'a> Context<'a, '_> {
         };
         inner.initializer_static = self.initializer_static;
         inner.initializing_field = self.initializing_field;
+        if self.classes.compiler_level >= 24 {
+            inner.declaring.clone_from(&self.declaring);
+        }
         inner.inferring.clone_from(&self.inferring);
         inner.in_initializer_block = self.in_initializer_block;
         if inner.initializer_static.is_some() {
@@ -1506,20 +1531,18 @@ impl<'a> Context<'a, '_> {
             lambda.body_end,
         )?;
         let interface = self.class.flags & INTERFACE != 0;
-        let sam_owner = functional.descriptor.owner;
-        let serial = functional
-            .serializable()
-            .then(|| self.serial_lambda_prefix(sam_owner, &method.params[..captured_locals]));
+        let body = early_body.unwrap_or_else(|| {
+            self.prepare_synthetic(LambdaOrigin::Expression, key, &method, serial)
+        });
         let source = self.classes.source_output.as_ref().filter(|_| {
             self.pool.emitting && !self.probing_types && functional.alternate.is_none()
         });
         let signature = source.map(|_| method.clone());
         let member = self.shared_synthetic(
-            std::ptr::from_ref(lambda) as usize,
+            body,
             method,
             code,
-            serial,
-            Some(lambda),
+            (!functional.serializable()).then_some(lambda),
         )?;
         if let Some((output, mut method)) = source.zip(signature) {
             let mut owners = output.lambdas.borrow_mut();
@@ -3083,8 +3106,9 @@ impl<'a> Context<'a, '_> {
         let sam_owner = functional.descriptor.owner;
         let serial = functional
             .serializable()
-            .then(|| self.serial_lambda_prefix(sam_owner, &[]));
-        let member = self.shared_synthetic(key, method, code, serial, None)?;
+            .then(|| self.serial_lambda_prefix(LambdaOrigin::MethodReference, sam_owner, &[]));
+        let body = self.prepare_synthetic(LambdaOrigin::MethodReference, key, &method, serial);
+        let member = self.shared_synthetic(body, method, code, None)?;
         self.code.annotate_instruction(
             annotations,
             self.pool,
@@ -3100,34 +3124,55 @@ impl<'a> Context<'a, '_> {
             false,
         )
     }
-    fn lambda_name(&mut self) -> String {
-        let enclosing = self.lambda_enclosing_name();
-        self.pool.lambda_name(self.class, &enclosing)
+    fn prepare_synthetic(
+        &mut self,
+        origin: LambdaOrigin,
+        key: usize,
+        method: &Method,
+        serial: Option<String>,
+    ) -> SyntheticBody {
+        let descriptor = method.descriptor();
+        let signature = format!("{}{descriptor}", method.flags & STATIC);
+        if let Some(member) = self.pool.synthetic_body(key, &signature) {
+            return SyntheticBody::Existing(member);
+        }
+        let name = match serial {
+            Some(prefix) => self.pool.indexed_lambda_name(prefix, 1),
+            None => {
+                let enclosing = self.lambda_enclosing_name(origin);
+                self.pool.lambda_name(
+                    self.class,
+                    &enclosing,
+                    &descriptor,
+                    self.classes.compiler_level >= 24,
+                )
+            }
+        };
+        SyntheticBody::New {
+            key,
+            signature,
+            name,
+        }
     }
 
-    /// Initialiserere og `finally`-blokker kompileres én gang per kopi, men javac lager én
-    /// syntetisk metode per lambda eller metodereferanse. `key` identifiserer kildeuttrykket.
-    /// `serial` er navneprefikset for serialiserbare lambdaer.
     fn shared_synthetic(
         &mut self,
-        key: usize,
+        body: SyntheticBody,
         mut method: Method,
         mut code: Code,
-        serial: Option<String>,
         lambda: Option<&Lambda>,
     ) -> Result<LambdaMember> {
-        let signature = format!("{}{}", method.flags & STATIC, method.descriptor());
-        if let Some(member) = self.pool.synthetic_body(key, &signature) {
-            return Ok(member);
-        }
-        let can_share = serial.is_none()
-            && self.classes.deduplicate_lambdas
-            && self.pool.emitting
-            && !self.probing_types;
-        method.name = match serial {
-            Some(prefix) => self.pool.serial_lambda_name(prefix),
-            None => self.lambda_name(),
+        let (key, signature, name) = match body {
+            SyntheticBody::Existing(member) => return Ok(member),
+            SyntheticBody::New {
+                key,
+                signature,
+                name,
+            } => (key, signature, name),
         };
+        method.name = name;
+        let can_share =
+            self.classes.deduplicate_lambdas && self.pool.emitting && !self.probing_types;
         let mut canonical = None;
         if can_share && let Some(lambda) = lambda {
             canonical = self.pool.deduplicate_lambda(lambda, &method, &mut code)?;
@@ -3321,7 +3366,8 @@ impl<'a> Context<'a, '_> {
         }
         inner.emit_return()?;
         let code = inner.code;
-        self.shared_synthetic(key, adapter, code, serial, None)
+        let body = self.prepare_synthetic(LambdaOrigin::MethodReference, key, &adapter, serial);
+        self.shared_synthetic(body, adapter, code, None)
     }
 
     /// Parametrene javacs `addParametersReturnReceiver` gir lambdaen: fangster, en ubundet
@@ -4001,7 +4047,7 @@ impl<'a> Context<'a, '_> {
         let sam_owner = functional.descriptor.owner;
         let serial = functional
             .serializable()
-            .then(|| self.serial_lambda_prefix(sam_owner, &[]));
+            .then(|| self.serial_lambda_prefix(LambdaOrigin::MethodReference, sam_owner, &[]));
         let implementation = if polymorphic {
             let member = LambdaMember::new(
                 &method.owner.name,
@@ -4045,7 +4091,8 @@ impl<'a> Context<'a, '_> {
                 }
                 code.op(0xb0, -1);
             }
-            (6, self.shared_synthetic(key, adapter, code, serial, None)?)
+            let body = self.prepare_synthetic(LambdaOrigin::MethodReference, key, &adapter, serial);
+            (6, self.shared_synthetic(body, adapter, code, None)?)
         } else if expand
             || super_target.is_some()
             || name == "<init>" && self.inner_or_local(receiver)?

@@ -18,7 +18,9 @@ import java.util.function.*;
 public class Main implements Serializable {
     interface F extends Serializable { String apply(int i); }
     interface S extends Supplier<String>, Serializable {}
+    interface ArrayFactory extends IntFunction<int[]>, Serializable {}
 
+    static Supplier<ArrayFactory> factories = (Supplier<ArrayFactory> & Serializable) () -> int[]::new;
     S field = () -> "felt";
     static S staticField = () -> "statisk";
 
@@ -52,6 +54,9 @@ public class Main implements Serializable {
             Supplier<String> inner = (Supplier<String> & Serializable) () -> s + "!";
             return ((Supplier<String>) roundTrip(inner)).get();
         };
+        Supplier<S> wrapped = () -> () -> "inner";
+        System.out.println(((ArrayFactory) roundTrip(factories.get())).apply(3).length);
+        System.out.println(((S) roundTrip(wrapped.get())).get());
         S reference = this::name;
         Function<String, Integer> length = (Function<String, Integer> & Serializable) String::length;
         Supplier<Object> object = (Supplier<Object> & Serializable) Object::new;
