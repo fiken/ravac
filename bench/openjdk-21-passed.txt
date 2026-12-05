@@ -2187,6 +2187,7 @@ tools/javac/importChecks/InvalidImportsNoClasses.java
 tools/javac/importChecks/NoImportedNoClasses.java
 tools/javac/importContext/anonPackage/Foo.java
 tools/javac/importContext/namedPackage/Dummy.java
+tools/javac/importOnDemand/ImportOnDemandConflicts.java
 tools/javac/importscope/A.java
 tools/javac/importscope/BadClassFileDuringImport.java
 tools/javac/importscope/CompletionFailureDuringImport.java
@@ -2272,6 +2273,7 @@ tools/javac/lambda/BadExpressionLambda.java
 tools/javac/lambda/BadLambdaExpr.java
 tools/javac/lambda/BadLambdaPos.java
 tools/javac/lambda/BadMethodCall2.java
+tools/javac/lambda/BadNestedLambda.java
 tools/javac/lambda/BadReturn.java
 tools/javac/lambda/BadStatementInLambda.java
 tools/javac/lambda/BadStatementInLambda02.java
@@ -2403,6 +2405,7 @@ tools/javac/lambda/MethodReference17.java
 tools/javac/lambda/MethodReference18.java
 tools/javac/lambda/MethodReference19.java
 tools/javac/lambda/MethodReference20.java
+tools/javac/lambda/MethodReference21.java
 tools/javac/lambda/MethodReference22.java
 tools/javac/lambda/MethodReference23.java
 tools/javac/lambda/MethodReference24.java
@@ -2429,6 +2432,7 @@ tools/javac/lambda/MethodReference46.java
 tools/javac/lambda/MethodReference47.java
 tools/javac/lambda/MethodReference48.java
 tools/javac/lambda/MethodReference49.java
+tools/javac/lambda/MethodReference50.java
 tools/javac/lambda/MethodReference52.java
 tools/javac/lambda/MethodReference53.java
 tools/javac/lambda/MethodReference54.java
@@ -3463,6 +3467,7 @@ tools/javac/template/Basic.java
 tools/javac/template/T8312814.java
 tools/javac/template/TreeScannerTest.java
 tools/javac/toolbox/TestGrepOfToolBox.java
+tools/javac/tree/8067914/NukeExtraCast.java
 tools/javac/tree/ArrayTypeToString.java
 tools/javac/tree/ClassTreeTest.java
 tools/javac/tree/CompilationUnitTreeTest.java
