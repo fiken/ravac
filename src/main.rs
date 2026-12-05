@@ -827,6 +827,11 @@ fn run() -> Result<ExitCode> {
         draw_diagnostics,
         (emit_parameters, debug, concat_mode),
     )?;
+    libraries.lint_restricted =
+        versions.latest >= 22 && lint.enabled(lint::Category::Restricted, false);
+    if libraries.lint_restricted && versions.source >= 9 {
+        libraries.system_modules()?;
+    }
     libraries.lint_classfile = lint.enabled(lint::Category::Classfile, false);
     libraries.stop = stop;
     libraries.set_fail_complete(fail_complete);

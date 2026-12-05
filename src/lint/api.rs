@@ -446,6 +446,44 @@ fn same_nest(classes: &Classes<'_>, caller: &Class, owner: &Class) -> bool {
             .is_some_and(|(a, b)| a.name == b.name)
 }
 
+pub(super) fn restricted_message(
+    classes: &Classes<'_>,
+    owner: &Class,
+    method: &Method,
+    raw: bool,
+) -> String {
+    use crate::diagnostics::where_clauses::{Declaration, WhereClauses};
+
+    let name = classes.display_name(&owner.name, raw);
+    let symbol = crate::diagnostics::display_method_symbol(classes, method, &method.name, raw);
+    let mut message = if raw {
+        format!("compiler.warn.restricted.method: {name}, {symbol}")
+    } else {
+        format!(
+            "warning: [restricted] {name}.{symbol} is a restricted method.\n  (Restricted methods are unsafe and, if used incorrectly, might crash the Java runtime or corrupt memory)"
+        )
+    };
+    if (!raw || classes.where_clauses)
+        && let Some((_, params)) = method
+            .binary_signature
+            .as_deref()
+            .and_then(crate::signature::warning_parameters)
+    {
+        let scope = Declaration(owner, Some(method));
+        let mut clauses = WhereClauses::default();
+        clauses.formals(classes, scope);
+        for param in &params {
+            clauses.visit(classes, param, scope);
+        }
+        message.push_str(&if raw {
+            clauses.render(classes)
+        } else {
+            clauses.render_plain(classes)
+        });
+    }
+    message
+}
+
 pub fn method(
     classes: &Classes<'_>,
     caller: &Class,
@@ -462,6 +500,23 @@ pub fn method(
         };
         crate::diagnostics::method_symbol(classes, method, name)
     });
+    if classes.lint_restricted
+        && let Some(offset) = offset
+        && method
+            .annotations
+            .iter()
+            .any(|a| a.type_use.is_none() && a.name == "jdk/internal/javac/Restricted")
+        && let Some(index) = owner.methods.iter().position(|m| std::ptr::eq(m, method))
+    {
+        classes.warnings.borrow_mut().push(Warning {
+            offset,
+            kind: WarningKind::RestrictedMethod {
+                owner: owner.name.clone(),
+                method: index,
+                order: end.unwrap_or(offset),
+            },
+        });
+    }
     if method.deprecated
         && let Some(offset) = offset
         && let Some(mut usage) = method_use(classes, caller, owner, method)

@@ -133,7 +133,8 @@ impl Warning {
         match &self.kind {
             WarningKind::Deprecated(usage) => usage.order.unwrap_or((self.offset, self.offset, 0)),
             WarningKind::DanglingDocComment(scope) => (*scope, 0, 0),
-            WarningKind::PrimitivePattern { order, .. } => (*order, self.offset, 0),
+            WarningKind::RestrictedMethod { order, .. }
+            | WarningKind::PrimitivePattern { order, .. } => (*order, self.offset, 0),
             WarningKind::MissingDeprecatedAnnotation(end) => (*end, self.offset, 0),
             WarningKind::Serial(w) => (w.class_end, w.member, 0),
             WarningKind::ThisEscape { order, .. } => (usize::MAX, *order, 0),
@@ -171,6 +172,11 @@ pub(crate) enum WarningKind {
     LossyConversion(Type, Type),
     AuxiliaryClass(String, String),
     Deprecated(api::Deprecation),
+    RestrictedMethod {
+        owner: String,
+        method: usize,
+        order: usize,
+    },
     ReflectivePreview(String),
     PrimitivePattern {
         order: usize,
@@ -398,6 +404,7 @@ pub(crate) enum Category {
     Removal,
     InitializerReference,
     DanglingDocComments,
+    Restricted,
     DepAnn,
     Cast,
     Overrides,
@@ -436,6 +443,7 @@ impl Category {
             "rawtypes" => Self::Rawtypes,
             "deprecation" => Self::Deprecation,
             "removal" => Self::Removal,
+            "restricted" => Self::Restricted,
             "dangling-doc-comments" => Self::DanglingDocComments,
             "dep-ann" => Self::DepAnn,
             "cast" => Self::Cast,
@@ -493,6 +501,11 @@ impl WarningKind {
                 } else {
                     "warning: [preview] primitive patterns are a preview feature and may be removed in a future release.".into()
                 });
+            }
+            Self::RestrictedMethod { owner, method, .. } => {
+                let owner = classes.get(owner).ok()?;
+                let method = owner.methods.get(*method)?;
+                return Some(api::restricted_message(classes, owner, method, raw));
             }
             Self::ReflectivePreview(symbol) => {
                 return Some(preview::reflective_message(symbol, raw));
@@ -982,7 +995,9 @@ impl Lint {
                         }
                         return false;
                     };
-                    if category == Category::DanglingDocComments && compiler_release < 23 {
+                    if category == Category::DanglingDocComments && compiler_release < 23
+                        || category == Category::Restricted && compiler_release < 22
+                    {
                         return false;
                     }
                     let bit = 1 << category as u32;
@@ -1082,6 +1097,7 @@ impl Lint {
                     WarningKind::ReflectivePreview(_) | WarningKind::PrimitivePattern { .. } => {
                         Category::Preview
                     }
+                    WarningKind::RestrictedMethod { .. } => Category::Restricted,
                     WarningKind::Deprecated(usage) if usage.removal => Category::Removal,
                     WarningKind::Deprecated(_) | WarningKind::IneffectiveDeprecated(_) => {
                         Category::Deprecation

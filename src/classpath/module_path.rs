@@ -62,6 +62,7 @@ fn module(path: &Path, release: u8) -> Result<Option<(Descriptor, Entry)>> {
         }
         None => return Ok(None),
     };
+    entry.module_path_name = Some(descriptor.name.clone());
     Ok(Some((descriptor, entry)))
 }
 

@@ -124,6 +124,7 @@ pub(crate) fn check_search_path(
 
 struct Entry {
     path: PathBuf,
+    module_path_name: Option<String>,
     kind: EntryKind,
     archive: Option<Archive>,
     directories: HashMap<String, HashSet<String>>,
@@ -160,6 +161,7 @@ impl Entry {
         Self {
             path,
             kind,
+            module_path_name: None,
             archive: None,
             directories: HashMap::new(),
         }
@@ -426,6 +428,7 @@ pub struct Libraries {
     loaded: FrozenMap<String, Box<Class>>,
     unknown_target_classes: RefCell<Vec<String>>,
     pub lint_classfile: bool,
+    pub lint_restricted: bool,
     annotation_members: RefCell<Vec<Rc<annotation_members::BinaryAnnotations>>>,
     bad_classes: FrozenMap<String, Box<BadClassFile>>,
     path: RefCell<SearchPath>,
@@ -548,6 +551,7 @@ impl Libraries {
             loaded: FrozenMap::new(),
             unknown_target_classes: Default::default(),
             lint_classfile: false,
+            lint_restricted: false,
             annotation_members: Default::default(),
             bad_classes: FrozenMap::new(),
             path: RefCell::new(SearchPath {
@@ -1781,13 +1785,8 @@ impl<'a> Classes<'a> {
                     let mut references = self
                         .lint_classfile
                         .then(annotation_members::References::default);
-                    let (class, invalid) = decode(
-                        bytes,
-                        name,
-                        entry.is_none(),
-                        self.libraries,
-                        references.as_mut(),
-                    )?;
+                    let (class, invalid) =
+                        decode(bytes, name, entry, self.libraries, references.as_mut())?;
                     if let Some(references) = references.filter(|r| !r.members.is_empty()) {
                         let file = format!("{name}.class");
                         let path = entry.map_or_else(|| file.clone(), |e| e.classfile_path(&file));
@@ -2137,10 +2136,28 @@ fn pool_class<'a>(pool: &[Slot<'a>], index: u16) -> Result<Cow<'a, str>> {
 fn decode(
     bytes: &[u8],
     expected: &str,
-    historical_signature: bool,
+    entry: Option<&Entry>,
     libraries: &Libraries,
     mut annotation_members: Option<&mut annotation_members::References>,
 ) -> Result<(Class, Option<BadMember>)> {
+    let historical_signature = entry.is_none();
+    // ClassReader resolves the real annotation from the module that declares the method.
+    let restricted_visible = libraries.lint_restricted
+        && (libraries.source_level < 9
+            || entry.is_some_and(|entry| {
+                let module = match &entry.kind {
+                    EntryKind::Image { module, .. } => Some(module.as_str()),
+                    EntryKind::Jmod if entry.module_path_name.is_none() => {
+                        entry.path.file_stem().and_then(|s| s.to_str())
+                    }
+                    _ => entry.module_path_name.as_deref(),
+                };
+                module == Some("java.base")
+                    || libraries
+                        .modules
+                        .get()
+                        .is_some_and(|m| m.exports_internal_annotations_to(module))
+            }));
     let mut r = Reader(bytes);
     if r.u4()? != 0xcafebabe {
         return Err("invalid class header".into());
@@ -2245,15 +2262,36 @@ fn decode(
                 if attr == "Signature" {
                     binary_signature = Some(text(&pool, Reader(data).u2()?)?.into_owned());
                 } else if is_method
-                    && flags & crate::syntax::VARARGS != 0
-                    && attr == "RuntimeVisibleAnnotations"
+                    && (flags & crate::syntax::VARARGS != 0 && attr == "RuntimeVisibleAnnotations"
+                        || libraries.lint_restricted
+                            && matches!(
+                                attr.as_ref(),
+                                "RuntimeVisibleAnnotations" | "RuntimeInvisibleAnnotations"
+                            ))
                 {
                     let mut r = Reader(data);
                     for _ in 0..r.u2()? {
-                        if text(&pool, r.u2()?)? == "Ljava/lang/SafeVarargs;" {
+                        let marker = match text(&pool, r.u2()?)?.as_ref() {
+                            "Ljava/lang/SafeVarargs;"
+                                if flags & crate::syntax::VARARGS != 0
+                                    && attr == "RuntimeVisibleAnnotations" =>
+                            {
+                                Some("java/lang/SafeVarargs")
+                            }
+                            "Ljdk/internal/javac/Restricted;" if restricted_visible => {
+                                Some("jdk/internal/javac/Restricted")
+                            }
+                            "Ljdk/internal/javac/Restricted+Annotation;"
+                                if libraries.lint_restricted =>
+                            {
+                                Some("jdk/internal/javac/Restricted")
+                            }
+                            _ => None,
+                        };
+                        if let Some(marker) = marker {
                             annotations.push(crate::annotation::Annotation {
                                 offset: None,
-                                name: "java/lang/SafeVarargs".into(),
+                                name: marker.into(),
                                 values: vec![],
                                 type_use: None,
                                 from_component: false,
@@ -2616,6 +2654,7 @@ fn platform_entries(home: &Path) -> Result<Vec<Entry>> {
             .into_iter()
             .map(|(module, packages)| Entry {
                 path: image.path().to_owned(),
+                module_path_name: None,
                 kind: EntryKind::Image {
                     image: image.clone(),
                     module,

@@ -173,6 +173,7 @@ pub(crate) struct ModuleFacts {
 
 #[derive(Default)]
 pub(crate) struct SystemModules {
+    internal_annotation_readers: HashSet<String>,
     pub base_exports: Option<std::sync::Arc<[String]>>,
     pub warnings: BTreeSet<String>,
     /// The named module the sources belong to. Without one they are in the unnamed module.
@@ -311,6 +312,13 @@ impl SystemModules {
                 Some((roots, packages))
             })
             .collect();
+        let mut internal_annotation_readers: HashSet<_> = descriptors
+            .get("java.base")
+            .into_iter()
+            .flat_map(|d| &d.qualified)
+            .filter(|(pkg, _)| pkg == "jdk/internal/javac")
+            .flat_map(|(_, targets)| targets.iter().cloned())
+            .collect();
         for export in &options.exports {
             let Some((package, targets)) = export.split_once('=') else {
                 return Err(format!("invalid --add-exports: {export}"));
@@ -334,6 +342,9 @@ impl SystemModules {
                 } else {
                     format!("warning: module name in --add-exports option not found: {module}")
                 });
+            }
+            if owner == "java.base" && package == "jdk.internal.javac" {
+                internal_annotation_readers.extend(targets.split(',').map(str::to_owned));
             }
             if targets.split(',').any(|t| t == own)
                 && let Some(desc) = descriptors.get_mut(owner)
@@ -401,8 +412,14 @@ impl SystemModules {
             observable,
             resolved,
             owners,
+            internal_annotation_readers,
             base_exports,
         })
+    }
+
+    pub(super) fn exports_internal_annotations_to(&self, module: Option<&str>) -> bool {
+        self.internal_annotation_readers
+            .contains(module.unwrap_or("ALL-UNNAMED"))
     }
 
     pub(super) fn patch_exports(&self, source: &std::path::Path) -> Option<&HashSet<String>> {

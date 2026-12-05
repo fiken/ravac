@@ -482,3 +482,109 @@ class Docs {
         );
     }
 }
+
+#[test]
+fn restricted_warnings_follow_the_selected_declaration() {
+    let w = Workspace::new("restricted");
+    let supported = jdk("javac")
+        .args(["-Xlint:restricted", "-version"])
+        .output()
+        .unwrap()
+        .status
+        .success();
+    if !supported {
+        assert!(
+            !ravac()
+                .args(["-Xlint:restricted", "-version"])
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+        return;
+    }
+    let exports = ["--add-exports", "java.base/jdk.internal.javac=ALL-UNNAMED"];
+    std::fs::write(
+        w.0.join("Api.java"),
+        r#"
+import jdk.internal.javac.Restricted;
+class Api {
+    @Restricted int f(int x) { return x; }
+    int f(String x) { return 1; }
+}
+class Inherits extends Api {}
+class Overrides extends Api { int f(int x) { return x; } }
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        w.0.join("Uses.java"),
+        r#"
+import java.util.function.IntUnaryOperator;
+class Uses {
+    void check(Inherits a, Overrides b) {
+        a.f(a.f(1)); a.f(""); b.f(1);
+        IntUnaryOperator inherited = a::f, overridden = b::f;
+    }
+    @SuppressWarnings("restricted") void quiet(Api a) { a.f(1); }
+}
+"#,
+    )
+    .unwrap();
+    let run = |mut cmd: std::process::Command, args: &[&str]| {
+        let r = cmd
+            .current_dir(&w.0)
+            .args([
+                "-XDrawDiagnostics",
+                "-Xlint:restricted",
+                "-Werror",
+                "-d",
+                "out",
+            ])
+            .args(args)
+            .arg("Uses.java")
+            .output()
+            .unwrap();
+        (r.status.code(), String::from_utf8(r.stderr).unwrap())
+    };
+    let sources = [exports[0], exports[1], "Api.java"];
+    common::success(
+        jdk("javac")
+            .current_dir(&w.0)
+            .args(exports)
+            .args(["-d", "lib", "Api.java"]),
+    );
+    for (args, warned) in [
+        (&sources[..], true),
+        (&[exports[0], exports[1], "-cp", "lib"], true),
+        (&["--release", "21", "-cp", "lib"], false),
+        (&["-cp", "lib"], false),
+    ] {
+        let reference = run(jdk("javac"), args);
+        assert_eq!(
+            reference.1.contains("3 warnings"),
+            warned,
+            "{}",
+            reference.1
+        );
+        assert_eq!(run(ravac(), args), reference);
+    }
+
+    let diagnostics = compare_diagnostics(
+        "restricted_ctsym",
+        &[(
+            "Historical.java",
+            r#"
+import java.lang.foreign.MemorySegment;
+import java.util.function.LongFunction;
+class Historical {
+    LongFunction<MemorySegment> reference = MemorySegment.NULL::reinterpret;
+    @SuppressWarnings("restricted") void quiet() { MemorySegment.NULL.reinterpret(1); }
+}"#,
+        )],
+        &["--release", "22", "-Xlint:restricted"],
+    );
+    assert!(diagnostics.contains(
+        "compiler.warn.restricted.method: java.lang.foreign.MemorySegment, reinterpret(long)"
+    ));
+}
