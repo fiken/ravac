@@ -1504,10 +1504,14 @@ impl<'a> Context<'a, '_> {
                 .type_probe(&mut Pool::default())
                 .invocation_expr(arg, CallContext::Evidence)
                 .is_ok_and(|t| t.signature().contains("T#")),
-            Expr::Conditional(_, a, b, _) => {
-                self.needs_overload_target(a) || self.needs_overload_target(b)
+            Expr::Conditional(..) | Expr::Switch(_) => {
+                let Some(scopes) = infer::BranchScopes::collect(self, arg) else {
+                    return true;
+                };
+                !specificity::all_results(arg, &mut |result| {
+                    !scopes.with_scope(self, result, |ctx| ctx.needs_overload_target(result))
+                }) || matches!(arg, Expr::Switch(_)) && self.probe_value_type(arg).is_none()
             }
-            Expr::Switch(_) => self.probe_value_type(arg).is_none(),
             Expr::Lambda(_) | Expr::MethodReference(..) | Expr::ArrayConstructor(..) => true,
             _ if arg.uses_diamond() => self.diamond_allocation(arg).is_some_and(|allocation| {
                 allocation

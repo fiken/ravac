@@ -912,6 +912,40 @@ fn generic_calls_in_variable_arity_position() {
 }
 
 #[test]
+fn poly_switch_results_select_the_overload_in_their_scope() {
+    compare_program(
+        "inference-switch-varargs-overloads",
+        r#"package demo;
+        class Main {
+            static <T> T id(T value) { return value; }
+            static class Source { <T> T get() { return null; } }
+            static <T> String pick(T... xs) { return "generic"; }
+            static String pick(CharSequence... xs) {
+                return xs == null ? "null" : xs.getClass().getName() + "/" + xs.length;
+            }
+            public static void main(String[] args) {
+                for (int i = 0; i < 2; i++) {
+                    System.out.println(pick(switch (i) {
+                        case 0 -> id(null);
+                        default -> id(new String[] {"a", "b"});
+                    }));
+                    System.out.println(pick(switch (i) {
+                        case 0 -> id(null);
+                        default -> id("s");
+                    }));
+                }
+                Object obj = new Source();
+                System.out.println(pick(switch (obj) {
+                    case Source source -> source.get();
+                    default -> null;
+                }));
+                System.out.println(pick(obj instanceof Source source ? source.get() : null));
+            }
+        }"#,
+    );
+}
+
+#[test]
 fn lambda_parameter_type_selects_the_overload_in_its_body() {
     let output = compare_program(
         "inference-lambda-parameter-overload",
