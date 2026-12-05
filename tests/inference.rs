@@ -912,6 +912,30 @@ fn generic_calls_in_variable_arity_position() {
 }
 
 #[test]
+fn wildcard_results_keep_fixed_arity_varargs_arrays() {
+    compare_program(
+        "inference-captured-varargs",
+        r#"package demo;
+        class Main {
+            record Box<T>(T value) {}
+            static <T> Box<? extends T> box(T x) { return new Box<>(x); }
+            @SafeVarargs static <T> Box<T>[] tail(Box<T> first, Box<T>... rest) { return rest; }
+            @SafeVarargs static <T> T[] values(Box<T> first, T... rest) { return rest; }
+            static void check(Box<Integer>[] entries) {
+                System.out.println(tail(box(1), entries) == entries);
+                System.out.println(tail(box(2), (Box<Integer>[]) null) == null);
+                System.out.println(tail(box(3), new Box<>(4))[0].value());
+                System.out.println(tail(box(5)).length);
+                String[] words = {"a", "b"};
+                String[][] rows = values(box(words), words);
+                System.out.println(rows.length == 1 && rows[0] == words);
+            }
+            public static void main(String[] args) { check(new Box[] {new Box<>(6)}); }
+        }"#,
+    );
+}
+
+#[test]
 fn poly_switch_results_select_the_overload_in_their_scope() {
     compare_program(
         "inference-switch-varargs-overloads",
