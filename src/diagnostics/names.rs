@@ -41,7 +41,9 @@ impl SimpleNames {
     pub fn add(&mut self, classes: &Classes<'_>, ty: &Type) {
         match ty {
             Type::Object(name) | Type::Parameterized(name, _) => {
-                self.add_class(classes, name);
+                if self.simplify {
+                    self.add_class(classes, name);
+                }
                 if let Type::Parameterized(_, arguments) = ty {
                     for argument in arguments {
                         self.add(classes, argument);
@@ -53,7 +55,9 @@ impl SimpleNames {
                 self.add(classes, inner);
             }
             Type::Variable(name, bound) => {
-                self.record(name, "");
+                if self.simplify {
+                    self.record(name, "");
+                }
                 self.add(classes, bound);
             }
             Type::Array(t) | Type::Extends(t) | Type::Super(t) => self.add(classes, t),
@@ -75,6 +79,14 @@ impl SimpleNames {
 
     pub fn where_captures(&mut self, captures: &[CapturedType]) {
         self.abbreviate_captures = true;
+        self.use_captures(captures);
+    }
+
+    pub fn has_captures(&self) -> bool {
+        !self.captures.is_empty()
+    }
+
+    pub fn use_captures(&mut self, captures: &[CapturedType]) {
         self.captures.clear();
         self.captures.extend_from_slice(captures);
     }

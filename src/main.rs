@@ -1001,7 +1001,9 @@ fn compile_sources(
     libraries.lint_cast = lint.enabled(lint::Category::Cast, false);
     libraries.analyzers = lint.analyzers;
     // Som javacs `compactMethodDiags`: standard uten rå diagnoser.
-    if let Some(formatter) = &lint.formatter {
+    if draw_diagnostics || lint.formatter.is_some() {
+        let default = diagnostics::names::FormatterOptions::default();
+        let formatter = lint.formatter.as_ref().unwrap_or(&default);
         libraries.where_clauses = formatter.where_clauses && draw_diagnostics;
         libraries.disambiguate_tvars = formatter.disambiguate_tvars && draw_diagnostics;
         libraries.simple_names = Some(Box::new(

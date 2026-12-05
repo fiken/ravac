@@ -316,6 +316,35 @@ class Use {
 }
 
 #[test]
+fn captures_keep_their_identity_across_invocation_diagnostics() {
+    let source = r#"import java.util.List;
+class Box<T> {
+    void put(List<T> x, List<T> y) {}
+    void any(Object x, List<T> y) {}
+    <U> void same(List<U> x, List<U> y) {}
+    <U> void same(List<U> x) {}
+    void test(Box<?> box, List<?> x, List<?> y) {
+        x.addAll(y);
+        box.put(x, y);
+        box.any(x, y);
+        x.set(0, y.get(0));
+        same(x, x);
+    }
+}"#;
+    for flags in [
+        &[][..],
+        &["-Xdiags:compact"],
+        &["--diags=formatterOptions=where"],
+    ] {
+        compare_diagnostics(
+            "invocation-capture-identity",
+            &[("Box.java", source)],
+            flags,
+        );
+    }
+}
+
+#[test]
 fn rich_diagnostics_scope_type_variables_and_captures_per_error() {
     let source = r#"import java.util.List;
 class Scope<T extends String> {
