@@ -2797,6 +2797,7 @@ tools/javac/literals/BadUnderscoreLiterals.java
 tools/javac/literals/BinaryLiterals.java
 tools/javac/literals/T6891079.java
 tools/javac/literals/UnderscoreLiterals.java
+tools/javac/lvti/BadLocalVarInferenceTest.java
 tools/javac/lvti/ConstantTypes.java
 tools/javac/lvti/ParserTest.java
 tools/javac/lvti/SelfRefTest.java
@@ -3132,6 +3133,7 @@ tools/javac/processing/OverwriteInitialInput.java
 tools/javac/processing/PackageInfo/ClassAnnotations/ClassAnnotations.java
 tools/javac/processing/PackageInfo/Overwrite/Overwrite.java
 tools/javac/processing/ReportOnImportedModuleAnnotation/ReportOnImportedModuleAnnotation.java
+tools/javac/processing/StopAfterError/StopAfterError.java
 tools/javac/processing/T6439826.java
 tools/javac/processing/T6920317.java
 tools/javac/processing/T7196462.java
@@ -3328,6 +3330,9 @@ tools/javac/protectedAccess/ProtectedAccess_1.java
 tools/javac/protectedAccess/ProtectedAccess_2.java
 tools/javac/protectedAccess/ProtectedAccess_3.java
 tools/javac/protectedAccess/ProtectedMemberAccess1.java
+tools/javac/protectedAccess/ProtectedMemberAccess2.java
+tools/javac/protectedAccess/ProtectedMemberAccess3.java
+tools/javac/protectedAccess/ProtectedMemberAccess4.java
 tools/javac/protectedAccess/ProtectedMemberAccess5/Main.java
 tools/javac/protectedInner/AnonInnerClass.java
 tools/javac/protectedInner/InnerClass.java
