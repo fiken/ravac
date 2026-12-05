@@ -259,7 +259,7 @@ impl<'a> Context<'a, '_> {
                 || constructor_arguments
                 || matches!(target, Some(Type::Parameterized(..)))
             {
-                match infer::diamond(self, parent, enclosing, target, &args.values, true) {
+                match infer::diamond(self, parent, enclosing, target, args, true) {
                     Ok(inferred) => inferred,
                     Err(message) => return self.rejected_diamond(parent, target, args, message),
                 }
@@ -426,10 +426,21 @@ impl<'a> Context<'a, '_> {
                 invalid_type_arguments(enclosing, &mut invalid_arguments);
             }
             let diamond = args.diamond;
+            let outer = qualifier
+                .and_then(|q| match q.parent {
+                    Type::Member(outer, _) => Some(outer.as_ref()),
+                    _ => None,
+                })
+                .or(anon.diamond_outer.as_deref());
+            let bindings = outer.and_then(|t| {
+                generics::bindings(self.classes, self.classes.get(&t.class_name()?).ok()?, t).ok()
+            });
             let formals = parent
                 .signature
                 .as_deref()
-                .and_then(crate::signature::declaration_parameters)
+                .and_then(|s| {
+                    crate::signature::scoped_parameters(s, &|n| bindings.as_ref()?.get(n).cloned())
+                })
                 .unwrap_or_default();
             // Without a target every argument is inferred from its bound alone.
             let mut inferred = inferred
@@ -449,8 +460,9 @@ impl<'a> Context<'a, '_> {
             // arguments substituted. A bound that still mentions a variable makes
             // inference create a fresh, non-denotable one.
             let known: Vec<_> = args.clone();
-            for (arg, (_, formal)) in args.iter_mut().zip(&formals) {
-                if let (Type::Wildcard, Type::Variable(_, bound)) = (&*arg, formal) {
+            for (i, arg) in args.iter_mut().enumerate() {
+                let formal = formals.get(i).map(|(_, t)| t);
+                if let (Type::Wildcard, Some(formal @ Type::Variable(_, bound))) = (&*arg, formal) {
                     let open = std::cell::Cell::new(false);
                     let mut resolved = crate::syntax::map_variables(bound, &|n, _| {
                         let known = formals
@@ -475,7 +487,9 @@ impl<'a> Context<'a, '_> {
                     *arg = resolved;
                 }
                 match arg {
-                    Type::Extends(_) | Type::Super(_) => invalid_arguments.push(formal.clone()),
+                    Type::Extends(_) | Type::Super(_) => {
+                        invalid_arguments.push(formal.unwrap_or(arg).clone())
+                    }
                     t if !t.denotable() => invalid_arguments.push(t.clone()),
                     _ => {}
                 }

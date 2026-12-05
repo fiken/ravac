@@ -1780,6 +1780,9 @@ impl<'a> TypePrinter<'a> {
                 };
                 format!("{}.{member}", self.print(outer))
             }
+            Type::Variable(name, _) if name.starts_with(crate::syntax::FRESH_VARIABLE) => {
+                name.rsplit('.').next().unwrap().to_owned()
+            }
             Type::Variable(name, bound) => self
                 .classes
                 .simple_names

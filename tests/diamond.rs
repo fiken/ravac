@@ -785,3 +785,86 @@ class Test {
         );
     }
 }
+
+#[test]
+fn standalone_diamond_projects_fresh_recursive_variables() {
+    let out = compare_program(
+        "diamond-fresh-recursive",
+        r#"package demo;
+        public class Main {
+            static class Box<N extends Number & Comparable<N>> {
+                String selected;
+                Box(Object... values) { selected = "Object"; }
+                @SafeVarargs Box(N... values) { selected = values.getClass().getComponentType().getName(); }
+                N get() { return null; }
+                void put(N n) {}
+            }
+            static class Independent<N extends Number & Comparable<N>> {
+                @SafeVarargs <X extends Comparable<X>> Independent(X... values) {}
+            }
+            static <N extends Number & Comparable<N>> void run(N n) {
+                var first = new Box<>();
+                var second = new Box<>();
+                first.put(null);
+                Number read = second.get();
+                Box<N> target = new Box<>();
+                target.put(n);
+                Independent<Integer> anon = new Independent<>() {};
+                System.out.println(first.selected + " " + read + " " + anon.getClass().getGenericSuperclass());
+            }
+            public static void main(String[] args) { run(42); }
+        }"#,
+    );
+    assert_eq!(
+        out,
+        b"java.lang.Number null demo.Main$Independent<java.lang.Integer>\n"
+    );
+    compare_diagnostics(
+        "diamond-fresh-recursive-errors",
+        &[(
+            "Main.java",
+            r#"class Main<A> {
+    interface Mark<A> {}
+    static class Cell<N extends Number & Comparable<N>> { N get(){return null;} void put(N n) {} }
+    class Box<N extends Number & Comparable<N> & Mark<A>> {}
+    void run(Main<String> outer) {
+        var a = new Cell<>();
+        a.put(1);
+        new Cell<>().put(new Cell<>().get());
+        Object invalid = outer.new Box<>() {};
+    }
+}"#,
+        )],
+        &[],
+    );
+}
+
+#[test]
+fn mutually_recursive_diamond_bounds_use_their_declarations() {
+    compare_diagnostics(
+        "diamond-cross-bound-target",
+        &[(
+            "C.java",
+            r#"class C {
+    static class Pair<A extends Number & Comparable<B>,B extends Number & Comparable<A>> {}
+    abstract static class Left extends Number implements Comparable<Right> {}
+    abstract static class Right extends Number implements Comparable<Left> {}
+    static class Chain<N extends Number & Comparable<N>> { <K extends N,U extends K> Chain() {} }
+    static class Reverse<N extends Number & Comparable<N>> { <U extends K,K extends N> Reverse() {} }
+    <X extends Number & Comparable<Y>,Y extends Number & Comparable<X>> Pair<X,Y> copy() {
+        return new Pair<>();
+    }
+    @SuppressWarnings("unchecked")
+    <X extends Number & Comparable<Y>,Y extends Number & Comparable<X>> Pair<Y,X> swap(Pair<X,Y> p) {
+        return (Pair<Y,X>) p;
+    }
+    void test() {
+        new Reverse<>();
+        new Chain<>();
+        Object bad = (Pair<?,? extends Right>) new Pair<>();
+    }
+}"#,
+        )],
+        &[],
+    );
+}

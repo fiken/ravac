@@ -481,6 +481,9 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
 
     fn supertype(&self, s: &Type, name: &str) -> Option<Type> {
         match s {
+            Type::Variable(_, bound) if ivar(s).is_none() => {
+                self.supertype(&generics::upper_bound(&bound.resolved(), s), name)
+            }
             Type::Intersection(bs) => bs.iter().find_map(|b| self.supertype(b, name)),
             Type::Member(_, inner) if inner.class_name().as_deref() == Some(name) => {
                 Some((**inner).clone())
@@ -521,7 +524,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
     /// ‹S = T› (JLS 18.2.4).
     pub(super) fn equal(&mut self, s: &Type, t: &Type) -> Outcome {
         self.step()?;
-        if s == t {
+        if same_type_reference(s, t) {
             return Ok(());
         }
         if let Some(a) = ivar(s) {
@@ -1476,7 +1479,13 @@ pub(super) fn more_specific(
     } else {
         right_params.get(hidden..)?
     };
-    solver.parameters_more_specific(ctx, left, params, args.and_then(|args| args.get(hidden..)))
+    solver.parameters_more_specific(
+        ctx,
+        left,
+        params,
+        args.and_then(|args| args.get(hidden..)),
+        |s| s.solve().is_some(),
+    )
 }
 
 impl Solver<'_, '_, '_> {
@@ -1486,6 +1495,7 @@ impl Solver<'_, '_, '_> {
         left: &[Type],
         params: &[Type],
         args: Option<&[Expr]>,
+        solvable: impl FnOnce(&mut Self) -> bool,
     ) -> Option<bool> {
         for i in 0..left.len().max(params.len()) {
             let b = params.get(i).or_else(|| params.last())?;
@@ -1500,7 +1510,7 @@ impl Solver<'_, '_, '_> {
                 return Some(false);
             }
         }
-        Some(!self.unchecked && self.solve().is_some())
+        Some(!self.unchecked && solvable(self))
     }
 }
 
@@ -2619,14 +2629,8 @@ impl ReturnedDiamond {
             arguments.push(generics::capture_conversion(ctx.classes, ty, arg));
         }
         let candidates = diamond_constructors(owner, args.values.len()).unwrap_or_default();
-        let constructor = lifted_constructor(
-            ctx,
-            owner,
-            enclosing.as_ref(),
-            &args.values,
-            anonymous,
-            &candidates,
-        )?;
+        let constructor =
+            lifted_constructor(ctx, owner, enclosing.as_ref(), args, anonymous, &candidates)?;
         if anonymous
             && let Some(signature) = constructor
                 .as_ref()
@@ -3621,10 +3625,11 @@ pub(super) fn diamond(
     owner: &Class,
     enclosing: Option<&Type>,
     target: Option<&Type>,
-    args: &[Expr],
+    inputs: &InvocationArgs,
     anonymous: bool,
 ) -> Result<Option<Diamond>> {
-    let compute = || diamond_uncached(ctx, owner, enclosing, target, args, anonymous).transpose();
+    let args = &inputs.values;
+    let compute = || diamond_uncached(ctx, owner, enclosing, target, inputs, anonymous).transpose();
     if args.is_empty() {
         return compute();
     }
@@ -3647,9 +3652,10 @@ fn diamond_uncached(
     owner: &Class,
     enclosing: Option<&Type>,
     target: Option<&Type>,
-    args: &[Expr],
+    inputs: &InvocationArgs,
     anonymous: bool,
 ) -> Option<Result<Diamond>> {
+    let args = &inputs.values;
     if owner.flags & INTERFACE != 0 && args.is_empty() {
         if target.is_none() && ctx.probing_types {
             return None;
@@ -3679,6 +3685,16 @@ fn diamond_uncached(
     };
     let mut only_bound_failures = true;
     let mut failed_solver = None;
+    let defaults = |index: usize, known: &[Option<Type>]| {
+        generics::uninferred_diamond(
+            ctx.classes,
+            owner,
+            enclosing,
+            &owner.methods[index],
+            inputs.offset,
+            known,
+        )
+    };
 
     for expand in [false, true] {
         let mut candidates = vec![];
@@ -3730,6 +3746,15 @@ fn diamond_uncached(
                     break;
                 }
             }
+            if applicable
+                && args.is_empty()
+                && let Err(index) = solver.validate_uninferred_uppers(inputs.offset)
+            {
+                let var = &mut solver.vars[index];
+                var.upper[var.declared_upper_count..].reverse();
+                applicable = false;
+                bound_error = Some((index, Bound::Upper, Bound::Upper));
+            }
             if applicable {
                 candidates.push((index, solver, sig));
             } else if let Some(error) = bound_error {
@@ -3738,9 +3763,11 @@ fn diamond_uncached(
             }
         }
         if candidates.len() > 1 {
-            candidates.retain(|(_, solver, sig)| {
+            candidates.retain(|(index, solver, sig)| {
                 let mut attempt = solver.clone();
-                let applicable = attempt.diamond_solution(ctx, args, &sig.params).is_some();
+                let applicable = attempt
+                    .diamond_solution(ctx, args, sig, |known| defaults(*index, known))
+                    .is_some();
                 if !applicable {
                     // A speculative instantiation can fail even when the arguments are compatible.
                     only_bound_failures = false;
@@ -3773,6 +3800,7 @@ fn diamond_uncached(
                 &owner.methods[b.0],
                 args,
                 expand,
+                |known| defaults(b.0, known),
             )
             .unwrap_or(false))
         })
@@ -3793,19 +3821,21 @@ fn diamond_uncached(
                 &sig.result
             };
             attempt.compatible(result, target).ok()?;
-            attempt.diamond_solution(ctx, args, &sig.params)
+            attempt.diamond_solution(ctx, args, &sig, |known| defaults(index, known))
         });
-        let Some(values) = contextual.or_else(|| solver.diamond_solution(ctx, args, &sig.params))
-        else {
+        let standalone =
+            || solver.diamond_solution(ctx, args, &sig, |known| defaults(index, known));
+        let Some(values) = contextual.or_else(standalone) else {
             only_bound_failures = false;
             continue;
         };
+        let ty = if raw {
+            sig.result.erased()
+        } else {
+            Solver::apply(&sig.result, &values)
+        };
         return Some(Ok(Diamond {
-            ty: if raw {
-                sig.result.erased()
-            } else {
-                Solver::apply(&sig.result, &values)
-            },
+            ty,
             constructor: Some(DiamondConstructor {
                 index,
                 ambiguous,
@@ -3848,6 +3878,7 @@ fn diamond_more_specific(
     right: &Method,
     args: &[Expr],
     expand: bool,
+    uninferred: impl Fn(&[Option<Type>]) -> Option<Vec<Type>>,
 ) -> Option<bool> {
     let classes = ctx.classes;
     let receiver = match enclosing {
@@ -3876,7 +3907,9 @@ fn diamond_more_specific(
     } else if left.len() != params.len() {
         return None;
     }
-    solver.parameters_more_specific(ctx, &left, &params, Some(args))
+    solver.parameters_more_specific(ctx, &left, &params, Some(args), |s| {
+        s.solve_diamond(args.is_empty(), uninferred).is_some()
+    })
 }
 
 /// The constructors of `owner` that a diamond allocation with `arity` arguments
@@ -3905,7 +3938,7 @@ fn lifted_constructor(
     ctx: &Context<'_, '_>,
     owner: &Class,
     enclosing: Option<&Type>,
-    args: &[Expr],
+    inputs: &InvocationArgs,
     anonymous: bool,
     candidates: &[usize],
 ) -> Option<Option<DiamondConstructor>> {
@@ -3916,9 +3949,9 @@ fn lifted_constructor(
             varargs: false,
             unchecked_params: None,
         })),
-        [] if owner.flags & INTERFACE != 0 && args.is_empty() => Some(None),
+        [] if owner.flags & INTERFACE != 0 && inputs.values.is_empty() => Some(None),
         _ => {
-            let selected = diamond(ctx, owner, enclosing, None, args, anonymous)
+            let selected = diamond(ctx, owner, enclosing, None, inputs, anonymous)
                 .ok()??
                 .constructor?;
             selected.ambiguous.is_none().then_some(Some(selected))
@@ -3931,15 +3964,116 @@ impl<'e> Solver<'_, '_, 'e> {
         &mut self,
         ctx: &Context<'_, '_>,
         args: &'e [Expr],
-        params: &[Type],
+        sig: &MethodType,
+        uninferred: impl Fn(&[Option<Type>]) -> Option<Vec<Type>>,
     ) -> Option<Vec<Type>> {
         self.reduce_deferred(ctx);
-        for (arg, param) in args.iter().zip(params) {
+        for (arg, param) in args.iter().zip(&sig.params) {
             if poly(arg) {
                 self.functional(ctx, arg, param)?;
             }
         }
-        self.solve()
+        self.solve_diamond(args.is_empty(), uninferred)
+    }
+
+    /// Replace mutually dependent upper bounds in reverse declaration order.
+    /// A fresh variable keeps its provisional bounds until its own GLB is known.
+    fn validate_uninferred_uppers(&self, site: usize) -> std::result::Result<(), usize> {
+        if !self
+            .vars
+            .iter()
+            .any(|v| v.upper.iter().filter_map(ivar).nth(1).is_some())
+        {
+            return Ok(());
+        }
+        let mut attempt = self.clone();
+        if attempt.solve().is_some() {
+            return Ok(());
+        }
+        let mut fresh: Vec<_> = self
+            .vars
+            .iter()
+            .enumerate()
+            .map(|(i, v)| {
+                let name = format!("{}{site}.{i}.{}", crate::syntax::FRESH_VARIABLE, v.name);
+                Some(Type::Variable(
+                    name,
+                    Type::from_bounds(v.upper.clone()).into(),
+                ))
+            })
+            .collect();
+        for i in (0..fresh.len()).rev() {
+            let bounds = self.vars[i]
+                .upper
+                .iter()
+                .map(|u| substitute(u, &fresh))
+                .collect();
+            let upper = generics::glb(self.classes, bounds).ok_or(i)?;
+            if let Some(Type::Variable(_, bound)) = &mut fresh[i] {
+                *bound = upper.into();
+            }
+        }
+        Ok(())
+    }
+
+    fn solve_diamond(
+        &mut self,
+        no_arguments: bool,
+        uninferred: impl Fn(&[Option<Type>]) -> Option<Vec<Type>>,
+    ) -> Option<Vec<Type>> {
+        if !no_arguments || !self.vars.iter().any(|v| v.upper.iter().any(|u| !proper(u))) {
+            return self.solve();
+        }
+        let mut attempt = self.clone();
+        if let Some(values) = attempt.solve() {
+            return Some(values);
+        }
+        // Fresh variables already satisfy their declarations. Check the additional
+        // constraints from the target type or from comparing two constructors.
+        let unresolved = vec![None; self.vars.len()];
+        let mut values = uninferred(&unresolved)?;
+        if values.len() != self.vars.len() {
+            return None;
+        }
+        let known: Vec<_> = self
+            .vars
+            .iter()
+            .enumerate()
+            .map(|(i, v)| {
+                (v.eq.iter().chain(&v.lower).any(proper)
+                    || v.upper[v.declared_upper_count..]
+                        .iter()
+                        .any(|u| proper(u) && !self.assignable(&values[i], u)))
+                .then(|| self.candidate(i, &unresolved))
+                .flatten()
+            })
+            .collect();
+        if known.iter().any(Option::is_some) {
+            values = uninferred(&known)?;
+        }
+        let valid = self
+            .vars
+            .iter()
+            .zip(&values)
+            .zip(&known)
+            .all(|((var, t), fixed)| {
+                let first_upper = if fixed.is_some() {
+                    0
+                } else {
+                    var.declared_upper_count
+                };
+                var.eq
+                    .iter()
+                    .all(|e| same_type_reference(&Solver::apply(e, &values), t))
+                    && var
+                        .lower
+                        .iter()
+                        .all(|l| self.assignable(&Solver::apply(l, &values), t))
+                    && var.upper[first_upper..]
+                        .iter()
+                        .all(|u| self.assignable(t, &Solver::apply(u, &values)))
+            });
+        valid.then_some(values)
     }
 
     /// Introduces inference variables for the type parameters of `owner` and of
@@ -4018,7 +4152,7 @@ impl<'e> Solver<'_, '_, 'e> {
             ctx,
             owner,
             enclosing,
-            args,
+            allocation.inputs,
             allocation.anonymous,
             &candidates,
         )?
@@ -4105,7 +4239,7 @@ impl Context<'_, '_> {
             allocation.owner,
             allocation.enclosing.as_ref(),
             None,
-            &allocation.inputs.values,
+            allocation.inputs,
             allocation.anonymous,
         )
         .ok()?
