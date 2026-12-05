@@ -279,6 +279,23 @@ impl Parser<'_> {
                     self.package.trim_end_matches('/').into(),
                 ));
             }
+            if method && !duplicate {
+                for (index, ty) in bounds
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, ty)| ty.has_hidden_owner())
+                {
+                    self.checks
+                        .scoped_bounds
+                        .entry(formals_offset)
+                        .or_default()
+                        .push(ScopedTypeBound {
+                            parameter: name.clone(),
+                            index,
+                            ty: ty.clone(),
+                        });
+                }
+            }
             if !duplicate {
                 let variable = self
                     .type_variables
@@ -311,6 +328,7 @@ impl Parser<'_> {
             }
         }
         if invalid {
+            self.checks.scoped_bounds.remove(&formals_offset);
             self.checks.header_types.truncate(header_start);
             signature.truncate(1);
             for (name, _) in declarations {
@@ -331,29 +349,38 @@ impl Parser<'_> {
         };
         let owner = (!method).then(|| Rc::<str>::from(owner));
         let erroneous = self.checks.erroneous_formals.get(&formals_offset);
-        let parameters = crate::signature::qualified_parameters(&signature, &enclosing, &|name| {
-            if erroneous.is_some_and(|bad| bad.contains(&(names[name] as u8))) {
-                return Some(VariableDeclaration::incomplete(owner.clone()));
-            }
-            Some(VariableDeclaration::lexical(owner.as_ref()?.clone(), false))
-        })
-        .ok_or("invalid or cyclic type variable bound")?;
+        let scoped = self
+            .checks
+            .scoped_bounds
+            .get(&formals_offset)
+            .map_or(&[][..], Vec::as_slice);
+        let parameters =
+            crate::signature::qualified_parameters(&signature, scoped, &enclosing, &|name| {
+                if erroneous.is_some_and(|bad| bad.contains(&(names[name] as u8))) {
+                    return Some(VariableDeclaration::incomplete(owner.clone()));
+                }
+                Some(VariableDeclaration::lexical(owner.as_ref()?.clone(), false))
+            })
+            .ok_or("invalid or cyclic type variable bound")?;
         for (name, parameter) in parameters {
             let Type::Variable(_, bound) = parameter else {
                 unreachable!()
             };
             self.type_variables.get_mut(name).unwrap().bound = bound;
         }
-        let resolve = |name: &str, _: &Type| {
+        let mut resolve = |name: &str, bound: &VariableBound| {
+            if bound.hidden_owner().is_some() {
+                return None;
+            }
             Some(Type::Variable(
                 name.into(),
                 self.type_variables.get(name)?.bound.clone(),
             ))
         };
         for header in &mut self.checks.header_types[header_start..] {
-            header.ty = map_variables(&header.ty, &resolve);
+            header.ty = map_variable_bounds(&header.ty, &mut resolve);
             for application in &mut header.applications {
-                application.ty = map_variables(&application.ty, &resolve);
+                application.ty = map_variable_bounds(&application.ty, &mut resolve);
             }
         }
         Ok(signature)
@@ -1180,7 +1207,7 @@ impl Parser<'_> {
             {
                 Type::Object(outer.to_string())
             } else {
-                map_variable_bounds(owner, &|name, bound| {
+                map_variable_bounds(owner, &mut |name, bound| {
                     let owner = bound.lexical_owner()?;
                     let visible = self.type_variables.get(name)?;
                     if Some(owner) == visible.bound.lexical_owner() {

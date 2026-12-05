@@ -444,6 +444,104 @@ class Bound<T extends Comparable<T>> {
 }
 
 #[test]
+fn method_bounds_preserve_the_enclosing_type_inside_and_outside_the_declaration() {
+    let output = common::compare_program(
+        "shadowed-method-bound-body",
+        r#"package demo;
+class Base<X extends CharSequence> {
+    X text;
+    class Item<Y> { X outer() { return text; } }
+}
+public class Main<T extends CharSequence> extends Base<T> {
+    class M<T extends Number> extends Item<T> {
+        <U extends M<?>, V extends U> String read(V member) { return pick(member.outer()); }
+        <U extends Item<T>> U member(U u) { return u; }
+        class Box<X> { <U extends M<?>> Box(U u) {} }
+    }
+    static String pick(CharSequence s) { return s.toString(); }
+    static String pick(Number n) { return "number"; }
+    public static void main(String[] args) {
+        Main<String> owner = new Main<>();
+        owner.text = "ok";
+        Main<String>.M<Integer> receiver = owner.new M<>();
+        Main<String>.M<Long> arg = owner.new M<>();
+        receiver.new Box<>(arg);
+        System.out.println(receiver.read(arg));
+        System.out.println(receiver.member(owner.new Item<Integer>()).outer());
+    }
+}"#,
+    );
+    assert_eq!(output, b"ok\nok\n");
+    common::compare_diagnostics(
+        "shadowed-method-bound-returns",
+        &[(
+            "P.java",
+            r#"class P<T> {
+    T value;
+    class Base { T get() { return value; } }
+    class M<T> extends Base {
+        <U extends M<?>> T wrong(U arg) { return arg.get(); }
+    }
+    Integer test(P<String>.M<Integer> arg) { return arg.wrong(arg); }
+}"#,
+        )],
+        &[],
+    );
+}
+
+#[test]
+fn method_bounds_follow_the_owners_in_the_source_or_the_classfile_signature() {
+    let lib = r#"public class Host<T> {
+    public class M<T> {
+        public <U extends M<?>> U implicit(U value) { return value; }
+        public <U extends Host<T>.M<?>> U explicit(U value) { return value; }
+    }
+}"#;
+    let client = r#"class Use {
+    void test(Host<String>.M<Integer> recv, Host<String>.M<Long> outer, Host<Integer>.M<Long> inner) {
+        recv.implicit(outer);
+        recv.implicit(inner);
+        recv.explicit(outer);
+        recv.explicit(inner);
+    }
+}"#;
+    let source = common::compare_diagnostics(
+        "shadowed-method-bound-source",
+        &[("Host.java", lib), ("Use.java", client)],
+        &[],
+    );
+    let workspace = Workspace::new("shadowed-method-bound-lib");
+    fs::write(workspace.0.join("Host.java"), lib).unwrap();
+    success(
+        jdk("javac")
+            .current_dir(&workspace.0)
+            .args(["--release", "21", "Host.java"]),
+    );
+    let binary = common::compare_diagnostics(
+        "shadowed-method-bound-classfile",
+        &[("Use.java", client)],
+        &["-cp", workspace.0.to_str().unwrap()],
+    );
+    assert!(source.contains("Use.java:4:") && source.contains("Use.java:5:"));
+    assert!(binary.contains("Use.java:3:") && binary.contains("Use.java:5:"));
+    common::compare_diagnostics(
+        "shadowed-method-bound-override",
+        &[
+            ("Host.java", lib),
+            (
+                "Sub.java",
+                r#"class Sub extends Host<String>.M<Integer> {
+    Sub(Host<String> owner) { owner.super(); }
+    @Override public <U extends Host<String>.M<?>> U implicit(U value) { return value; }
+    public <U extends Host<String>.M<?>> U explicit(U value) { return value; }
+}"#,
+            ),
+        ],
+        &[],
+    );
+}
+
+#[test]
 fn qualified_this_accepts_a_dotted_type_name() {
     compare_classes(
         "inner-dotted-this",

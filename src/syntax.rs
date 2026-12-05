@@ -432,6 +432,24 @@ impl Type {
         };
         Ok(projected)
     }
+    pub(crate) fn contains_variable(&self, check: &impl Fn(&Type) -> bool) -> bool {
+        match self {
+            Self::Variable(..) => check(self),
+            Self::Array(t) | Self::Super(t) | Self::Extends(t) => t.contains_variable(check),
+            Self::Parameterized(_, args) | Self::Intersection(args) => {
+                args.iter().any(|t| t.contains_variable(check))
+            }
+            Self::Member(owner, inner) => {
+                owner.contains_variable(check) || inner.contains_variable(check)
+            }
+            _ => false,
+        }
+    }
+
+    pub(crate) fn has_hidden_owner(&self) -> bool {
+        self.contains_variable(&|v| matches!(v, Self::Variable(_, b) if b.hidden_owner().is_some()))
+    }
+
     pub(crate) fn contains_capture(&self) -> bool {
         match self {
             Self::Capture(_) => true,
@@ -1440,6 +1458,12 @@ impl Method {
         let params: String = self.params.iter().map(|(_, ty)| ty.descriptor()).collect();
         format!("({params}){}", self.ret.descriptor())
     }
+}
+
+pub struct ScopedTypeBound {
+    pub parameter: String,
+    pub index: usize,
+    pub ty: Type,
 }
 
 #[derive(Clone)]
@@ -2463,6 +2487,7 @@ impl HeaderReads {
 #[derive(Default)]
 pub struct SourceChecks {
     pub header_reads: Option<HeaderReads>,
+    pub scoped_bounds: std::collections::BTreeMap<usize, Vec<ScopedTypeBound>>,
     pub erroneous_formals: std::collections::BTreeMap<usize, Vec<u8>>,
     pub coverage_sites: Option<HashMap<usize, unicode::CoverageSite>>,
     pub header_types: Vec<HeaderType>,
@@ -2966,12 +2991,12 @@ pub(crate) fn primitive_keyword(word: &str) -> bool {
 }
 
 pub(crate) fn map_variables(t: &Type, replace: &impl Fn(&str, &Type) -> Option<Type>) -> Type {
-    map_variable_bounds(t, &|name, bound| replace(name, bound))
+    map_variable_bounds(t, &mut |name, bound| replace(name, bound))
 }
 
 pub(crate) fn map_variable_bounds(
     t: &Type,
-    replace: &impl Fn(&str, &VariableBound) -> Option<Type>,
+    replace: &mut impl FnMut(&str, &VariableBound) -> Option<Type>,
 ) -> Type {
     match t {
         Type::Variable(n, bound) => replace(n, bound).unwrap_or_else(|| t.clone()),

@@ -226,12 +226,9 @@ impl<'a> Member<'a> {
             );
         }
         let mut bounds = vec![];
-        for (_, list) in &parameters {
-            bounds.push(
-                list.iter()
-                    .map(|s| ty(&mut &**s, &vars))
-                    .collect::<Option<Vec<_>>>()?,
-            );
+        let scoped = generics::ScopedBounds::from_site(self.owner, self.method, || Some(projected));
+        for (name, list) in &parameters {
+            bounds.push(scoped.resolve(classes, name, list, &vars)?);
         }
         for ((name, _), limits) in parameters.iter().zip(&bounds) {
             if let Some(Type::Variable(_, bound)) = vars.get_mut(*name) {

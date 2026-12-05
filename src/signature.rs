@@ -1,4 +1,4 @@
-use crate::syntax::{Type, VariableDeclaration};
+use crate::syntax::{ScopedTypeBound, Type, VariableDeclaration};
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -133,11 +133,12 @@ pub(crate) fn scoped_parameters<'a>(
     signature: &'a str,
     enclosing: &dyn Fn(&str) -> Option<Type>,
 ) -> Option<Vec<(&'a str, Type)>> {
-    qualified_parameters(signature, enclosing, &|_| None)
+    qualified_parameters(signature, &[], enclosing, &|_| None)
 }
 
 pub(crate) fn qualified_parameters<'a>(
     signature: &'a str,
+    scoped: &[ScopedTypeBound],
     enclosing: &dyn Fn(&str) -> Option<Type>,
     declaration: &dyn Fn(&str) -> Option<Rc<VariableDeclaration>>,
 ) -> Option<Vec<(&'a str, Type)>> {
@@ -146,7 +147,8 @@ pub(crate) fn qualified_parameters<'a>(
         .iter()
         .filter_map(|(name, _)| Some((*name, declaration(name)?)))
         .collect();
-    let mut resolved = resolve_parameters_in(&formals, Bindings::new(), "", enclosing, origins)?;
+    let mut resolved =
+        resolve_parameters_in(&formals, Bindings::new(), "", enclosing, origins, scoped)?;
     if formals.len() != resolved.len() {
         return formals
             .into_iter()
@@ -165,7 +167,7 @@ pub(crate) fn resolve_parameters<'a>(
     prefix: &str,
     enclosing: &dyn Fn(&str) -> Option<Type>,
 ) -> Option<Bindings<'a>> {
-    resolve_parameters_in(formals, initial, prefix, enclosing, HashMap::new())
+    resolve_parameters_in(formals, initial, prefix, enclosing, HashMap::new(), &[])
 }
 
 fn resolve_parameters_in<'a>(
@@ -174,6 +176,7 @@ fn resolve_parameters_in<'a>(
     prefix: &str,
     enclosing: &dyn Fn(&str) -> Option<Type>,
     origins: HashMap<&'a str, Rc<VariableDeclaration>>,
+    scoped: &[ScopedTypeBound],
 ) -> Option<Bindings<'a>> {
     let mut resolver = ParameterResolver {
         declarations: formals
@@ -184,6 +187,7 @@ fn resolve_parameters_in<'a>(
         resolved: initial,
         visiting: Vec::new(),
         links: origins,
+        scoped,
         prefix,
         enclosing,
     };
@@ -198,6 +202,7 @@ struct ParameterResolver<'a, 'b> {
     resolved: Bindings<'a>,
     visiting: Vec<&'a str>,
     links: HashMap<&'a str, Rc<VariableDeclaration>>,
+    scoped: &'b [ScopedTypeBound],
     prefix: &'b str,
     enclosing: &'b dyn Fn(&str) -> Option<Type>,
 }
@@ -221,7 +226,26 @@ impl ParameterResolver<'_, '_> {
         self.visiting.push(name);
         let upper = bounds
             .iter()
-            .map(|s| read_type(&mut &**s, &mut |n| self.resolve(n)))
+            .enumerate()
+            .map(|(i, s)| {
+                if let Some(source) = self
+                    .scoped
+                    .iter()
+                    .find(|b| b.parameter == name && b.index == i)
+                {
+                    return Some(crate::syntax::map_variable_bounds(
+                        &source.ty,
+                        &mut |n, b| {
+                            if b.hidden_owner().is_some() {
+                                None
+                            } else {
+                                self.resolve(n)
+                            }
+                        },
+                    ));
+                }
+                read_type(&mut &**s, &mut |n| self.resolve(n))
+            })
             .collect::<Option<Vec<_>>>()?;
         self.visiting.pop();
         let bound = crate::syntax::VariableBound::complete(
