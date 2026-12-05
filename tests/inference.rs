@@ -868,6 +868,13 @@ fn generic_calls_in_variable_arity_position() {
                 return Stream.of(streams).flatMap(s -> s);
             }
             static <T> int length(List<T>... values) { return values == null ? -1 : values.length; }
+            static class Batch<X> {
+                <T> int count(X... xs) { return xs == null ? -1 : xs.length; }
+                <T extends X> String shape(T... xs) {
+                    return xs == null ? "null" : xs.getClass().getName() + "/" + xs.length;
+                }
+                <T> String rows(T[]... rows) { return rows.getClass().getName() + "/" + rows.length; }
+            }
             static <T> T id(T x) { return x; }
             static <A,R> R get(R x, java.util.function.Function<A,R> f) { return x; }
             static List<String> whole(String[] values) {
@@ -879,6 +886,21 @@ fn generic_calls_in_variable_arity_position() {
                     .toList();
             }
             public static void main(String[] args) {
+                Batch<String> batch = new Batch<>();
+                System.out.println(batch.count(args.length == 0 ? id(null) : id(null)));
+                System.out.println(batch.count(switch (args.length) { default -> id(null); }));
+                for (boolean flag : new boolean[] {true, false}) {
+                    System.out.println(batch.shape(flag ? id(null) : id(new String[] {"a", "b"})));
+                }
+                System.out.println(batch.rows(get(null, t -> null), get(null, t -> null)));
+                System.out.println(batch.rows(switch (args.length) {
+                    case 0 -> id(null);
+                    default -> id(null);
+                }, new String[] {"x"}));
+                System.out.println(batch.shape(switch ((Object) args) {
+                    case String[] array -> id(array);
+                    default -> id(null);
+                }));
                 System.out.println(length(id(null)));
                 System.out.println(length(get(null, t -> null)));
                 System.out.println(length(get(null, t -> List.of("x")), List.of("y")));
