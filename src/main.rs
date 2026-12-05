@@ -2347,6 +2347,17 @@ fn compile_sources(
         },
     )?;
     compile::resolve_enum_modifiers(&units, &classes)?;
+    let create_schedule = |policy, lint: &lint::Lint| {
+        phases::Schedule::new(
+            policy,
+            binary.stop,
+            &units,
+            &origins,
+            emit_count,
+            lint,
+            draw_diagnostics,
+        )
+    };
     let mut schedule = binary
         .policy
         .or_else(|| {
@@ -2356,17 +2367,7 @@ fn compile_sources(
                 || classes.this_escape.is_some() && lint.werror)
                 .then(Default::default)
         })
-        .map(|p| {
-            phases::Schedule::new(
-                p,
-                binary.stop,
-                &units,
-                &origins,
-                emit_count,
-                lint,
-                draw_diagnostics,
-            )
-        });
+        .map(|policy| create_schedule(policy, lint));
     let mut unpositioned_files = std::collections::HashSet::new();
     let mut body_entry =
         |file, anchor, position, message: String, reported: &mut std::collections::HashSet<_>| {
@@ -2523,6 +2524,7 @@ fn compile_sources(
             .append(&mut classes.warnings.borrow_mut());
         diagnostics.extend(preview_errors(file, &mut reported_positions));
         for error in classes.lower_errors.take() {
+            schedule.get_or_insert_with(|| create_schedule(Default::default(), lint));
             let raw = error.raw_message(&classes);
             let mut entry = if draw_diagnostics {
                 located(file, error.offset, raw.clone())
@@ -2532,7 +2534,7 @@ fn compile_sources(
             if track_keys {
                 entry.2 = entry.2.with_raw(&raw);
             }
-            lower_errors.push((&classes.nest_host(class)?.name, entry));
+            lower_errors.push(entry);
         }
         let erasure = classes.erasure_errors.take();
         if !erasure.is_empty() {
@@ -2868,25 +2870,21 @@ fn compile_sources(
     for (name, output) in classes.local_outputs.take() {
         compiled.push((classes.get(&name)?, output));
     }
-    for (phase, late) in [
-        (Phase::TransTypes, &mut erasure_errors),
-        (Phase::Lower, &mut lower_errors),
-    ] {
-        if schedule.is_none()
-            && binary.stop.allows(
-                phase,
-                module_errors != 0 || !diagnostics.is_empty() || !errors.is_empty(),
-            )
-        {
-            let first_host = late.first().map(|&(host, _)| host);
-            diagnostics.extend(
-                late.drain(..)
-                    .filter(|&(host, _)| {
-                        Some(host) == first_host || binary.stop.allows(phase, true)
-                    })
-                    .map(|(_, error)| error),
-            );
-        }
+    if schedule.is_none()
+        && binary.stop.allows(
+            Phase::TransTypes,
+            module_errors != 0 || !diagnostics.is_empty() || !errors.is_empty(),
+        )
+    {
+        let first_host = erasure_errors.first().map(|&(host, _)| host);
+        diagnostics.extend(
+            erasure_errors
+                .drain(..)
+                .filter(|&(host, _)| {
+                    Some(host) == first_host || binary.stop.allows(Phase::TransTypes, true)
+                })
+                .map(|(_, error)| error),
+        );
     }
     let leading_warnings = if report.before_errors.is_empty() || diagnostics.is_empty() {
         Vec::new()
@@ -2908,17 +2906,13 @@ fn compile_sources(
                 .drain(..before_attr.min(diagnostics.len()))
                 .collect(),
         );
-        for (phase, late) in [
-            (Phase::TransTypes, erasure_errors),
-            (Phase::Lower, lower_errors),
-        ] {
-            schedule.messages(
-                late.into_iter().map(|(_, error)| error).collect(),
-                &warnings,
-                phase,
-                true,
-            );
-        }
+        schedule.messages(
+            erasure_errors.into_iter().map(|(_, error)| error).collect(),
+            &warnings,
+            Phase::TransTypes,
+            true,
+        );
+        schedule.messages(lower_errors, &warnings, Phase::Lower, true);
         schedule.messages(leading_warnings, &warnings, Phase::Attr, false);
         compile::resolution::merge_notes(&mut diagnostics, resolution_notes);
         schedule.messages(diagnostics, &warnings, Phase::Attr, true);
