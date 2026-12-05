@@ -719,7 +719,8 @@ impl Parser<'_> {
                 .copied()
                 .unwrap_or_else(|| self.pos.saturating_sub(2).max(start));
             self.warnings.use_type(&binary, self.words[site].0);
-            self.qualified_access(start, name, dots)?;
+            let known = (!name.contains('/')).then_some(binary.as_str());
+            self.qualified_access(start, name, dots, known)?;
         } else {
             self.missing_type(start, name, false, dots)?;
         }
@@ -732,6 +733,7 @@ impl Parser<'_> {
         start: usize,
         name: &str,
         dots: &[usize],
+        known: Option<&str>,
     ) -> Result<()> {
         let mut candidates = vec![];
         let mut restricted = None;
@@ -740,7 +742,10 @@ impl Parser<'_> {
         for (i, segment) in name.split('/').enumerate() {
             let binary = match &owner {
                 Some(owner) => (self.lookup.member)(owner, segment)?,
-                None if i == 0 => Some(self.qualified(segment)?),
+                None if i == 0 => Some(match known {
+                    Some(binary) => binary.to_owned(),
+                    None => self.qualified(segment)?,
+                }),
                 None => Some(format!("{package}/{segment}")),
             };
             let flags = match &binary {

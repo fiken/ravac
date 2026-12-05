@@ -3703,7 +3703,7 @@ impl<'a> Parser<'a> {
                 }
                 return Ok(Some(Expr::erroneous(start)));
             }
-            self.qualified_access(pos, &name, &[])?;
+            self.qualified_access(pos, &name, &[], None)?;
             self.pos = pos;
         }
         let primitive = self.peek() != "void" && primitive_keyword(self.peek());
