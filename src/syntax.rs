@@ -441,6 +441,7 @@ pub struct RecordComponent {
 
 #[derive(Default)]
 pub struct Anonymous {
+    pub first_argument: Option<usize>,
     pub qualified: bool,
     pub diamond: bool,
     pub generic_parent: std::cell::OnceCell<Type>,
@@ -1414,6 +1415,7 @@ pub struct CallSite {
 
 #[derive(Clone, Default)]
 pub struct InvocationTypes {
+    pub first_site: usize,
     pub args: Vec<Type>,
     pub annotations: Vec<Annotation>,
 }
@@ -3646,6 +3648,7 @@ impl<'a> Parser<'a> {
         diamond: bool,
         enum_constant: bool,
         class_offset: usize,
+        first_argument: Option<usize>,
         mut annotations: Vec<Annotation>,
     ) -> Result<String> {
         let host = self
@@ -3760,6 +3763,7 @@ impl<'a> Parser<'a> {
             local: None,
             sealing: Sealing::Open,
             anonymous: Some(Box::new(Anonymous {
+                first_argument,
                 qualified,
                 diamond,
                 generic_parent,
@@ -6031,7 +6035,11 @@ impl<'a> Parser<'a> {
         Ok(Expr::ArrayInit(ty, values, annotations, offset, explicit))
     }
     fn args(&mut self, offset: usize) -> Result<InvocationArgs> {
+        Ok(self.arguments_with_site(offset)?.0)
+    }
+    fn arguments_with_site(&mut self, offset: usize) -> Result<(InvocationArgs, Option<usize>)> {
         self.need("(")?;
+        let mut first = None;
         let mut args = vec![];
         let mut positions = vec![];
         let mut last = offset;
@@ -6043,6 +6051,7 @@ impl<'a> Parser<'a> {
                 if self.last_group == Some((start, self.pos)) {
                     last = start;
                 }
+                first.get_or_insert(last);
                 if self.take(")") {
                     break;
                 }
@@ -6051,17 +6060,20 @@ impl<'a> Parser<'a> {
                 }
             }
         }
-        Ok(InvocationArgs {
-            diamond: None,
-            type_arguments: None,
-            constructor_types: None,
-            qualified_at: None,
-            values: args,
-            offset,
-            end: self.previous_end(),
-            last,
-            positions: positions.into(),
-        })
+        Ok((
+            InvocationArgs {
+                diamond: None,
+                type_arguments: None,
+                constructor_types: None,
+                qualified_at: None,
+                values: args,
+                offset,
+                end: self.previous_end(),
+                last,
+                positions: positions.into(),
+            },
+            first,
+        ))
     }
     fn lambda_head(&self) -> bool {
         let tokens = &self.words[self.pos..];
@@ -6552,14 +6564,20 @@ impl<'a> Parser<'a> {
                     Some(name) => self.note_constructor(name),
                     None => self.variable_use("this"),
                 }
-                let mut args = self.args(start)?;
+                let (mut args, first_argument) = self.arguments_with_site(start)?;
                 args.diamond = creation.arguments.filter(|_| diamond);
                 args.type_arguments = creation.arguments.filter(|_| !diamond);
                 args.constructor_types = constructor_types;
                 if self.peek() == "{" {
                     self.variable_use("this");
-                    let nested =
-                        self.anonymous_class(Some(ty), diamond, false, creation.name, annotations)?;
+                    let nested = self.anonymous_class(
+                        Some(ty),
+                        diamond,
+                        false,
+                        creation.name,
+                        first_argument,
+                        annotations,
+                    )?;
                     Expr::Anonymous(nested, args)
                 } else {
                     for annotation in &mut annotations {
@@ -6774,7 +6792,7 @@ impl<'a> Parser<'a> {
                         type_use.target = TypeTarget::New;
                     }
                 }
-                let mut args = self.args(*offset)?;
+                let (mut args, first_argument) = self.arguments_with_site(*offset)?;
                 args.diamond = (types.as_deref() == Some(&[])).then_some(angle);
                 args.constructor_types = constructor_types;
                 let anonymous = if self.peek() == "{" {
@@ -6784,6 +6802,7 @@ impl<'a> Parser<'a> {
                         args.diamond.is_some(),
                         false,
                         name_site,
+                        first_argument,
                         std::mem::take(&mut annotations),
                     )?)
                 } else {

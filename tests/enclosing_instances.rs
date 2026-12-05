@@ -431,3 +431,28 @@ public class Main extends Parent {
     common::success(common::ravac().arg("-d").arg(&workspace.0).arg(file));
     assert_eq!(common::execute(&workspace.0).stdout, b"parent\n");
 }
+
+#[test]
+fn anonymous_construction_checks_qualifiers_and_arguments_independently() {
+    compare_diagnostics(
+        "anonymous-constructor-arguments",
+        &[(
+            "Example.java",
+            r#"import java.lang.annotation.*;
+class Example<T> {
+    @Target(ElementType.TYPE_USE) @interface A {}
+    interface I<X> {}
+    static class C { C(String s) {} }
+    Example<T> owner;
+    Object a = new <String @A [][]> I<String>((1), missing()) {};
+    Object b = owner.new <@A String> I<Integer>() {};
+    Object c = owner.new C("ok") {};
+    Object d = owner.new C("ok", missing()) {};
+    Object e = new <String> I<>() {};
+    void f(int x) {}
+    void g() { f(1, missing()); }
+}"#,
+        )],
+        &[],
+    );
+}

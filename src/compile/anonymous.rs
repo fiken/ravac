@@ -164,6 +164,35 @@ impl<'a> Context<'a, '_> {
             return Ok(Type::Null);
         }
         let parent = self.classes.get(class.anonymous_parent())?;
+        if self.reject_explicit_diamond(parent, args)? {
+            if parent.flags & INTERFACE != 0
+                && !anon.qualified
+                && let Some(sites) = &class.hierarchy_sites
+            {
+                self.attribution_error(
+                    sites.start,
+                    BodyError::Invocation("compiler.err.no.intf.expected.here".into()),
+                );
+            }
+            self.code.op(0x01, 1);
+            return Ok(Type::Null);
+        }
+        if parent.flags & INTERFACE != 0 {
+            if let Some(site) = anon.first_argument {
+                for arg in args
+                    .values
+                    .iter()
+                    .filter(|arg| !calls::deferred_argument(arg))
+                {
+                    let ty = self.expr(arg)?;
+                    self.discard(&ty);
+                }
+                self.attribution_error(site, BodyError::AnonymousInterfaceArgs);
+            }
+            if let Some(types) = &args.constructor_types {
+                self.attribution_error(types.first_site, BodyError::AnonymousInterfaceTypeArgs);
+            }
+        }
         if anon.bindings.get().is_none() {
             anon.has_outer
                 .set(self.slot("this").is_some() && !self.before_super);
@@ -243,11 +272,6 @@ impl<'a> Context<'a, '_> {
         if !class.interfaces.is_empty()
             || parent.name == "java/lang/Object" && args.values.is_empty()
         {
-            if !args.values.is_empty() {
-                return Err(
-                    "anonymous interface implementation cannot take constructor arguments".into(),
-                );
-            }
             // En probe kan mangle målet den endelige kompileringen får; da venter vi på målet.
             if anon.diamond && inferred.is_none() && !self.probing_types {
                 inferred = generics::diamond_from_bounds(parent);

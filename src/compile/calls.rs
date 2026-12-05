@@ -48,23 +48,26 @@ pub(super) struct ArgumentErrors {
     pub(super) erroneous: bool,
 }
 
+pub(super) fn deferred_argument(arg: &Expr) -> bool {
+    matches!(
+        arg,
+        Expr::Call(_, _, _, None, _)
+            | Expr::Lambda(_)
+            | Expr::MethodReference(..)
+            | Expr::ArrayConstructor(..)
+            | Expr::Conditional(..)
+            | Expr::Switch(_)
+            | Expr::New(_, _, true, _)
+    ) || matches!(arg, Expr::MemberNew(_, new) if new.args.diamond.is_some())
+}
+
 impl ArgumentErrors {
     pub(super) fn record(&mut self, arg: &Expr, ty: &Type, start: usize, end: usize) {
         if start >= end {
             return;
         }
         self.erroneous |= erroneous_value(arg, ty);
-        if matches!(
-            arg,
-            Expr::Call(_, _, _, None, _)
-                | Expr::Lambda(_)
-                | Expr::MethodReference(..)
-                | Expr::ArrayConstructor(..)
-                | Expr::Conditional(..)
-                | Expr::Switch(_)
-                | Expr::New(_, _, true, _)
-        ) || matches!(arg, Expr::MemberNew(_, new) if new.args.diamond.is_some())
-        {
+        if deferred_argument(arg) {
             self.deferred.push(start..end);
         }
     }
@@ -2274,14 +2277,16 @@ impl<'a> Context<'a, '_> {
                 expand,
             }));
         }
-        if self.report_inapplicable(
-            owner,
-            receiver,
-            RejectedCandidates::Overloads(methods),
-            args,
-            Some(&actual),
-            offset,
-        )? {
+        if errors.erroneous
+            || self.report_inapplicable(
+                owner,
+                receiver,
+                RejectedCandidates::Overloads(methods),
+                args,
+                Some(&actual),
+                offset,
+            )?
+        {
             return Ok(None);
         }
         if methods.len() == 1 {
