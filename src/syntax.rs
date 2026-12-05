@@ -4706,6 +4706,7 @@ impl<'a> Parser<'a> {
                 vec![]
             };
             let mut receiver_annotations = None;
+            let mut parameter_semicolon = None;
             let mut annotation_param_site = None;
             let mut first_parameter = None;
             let parameter_validations = self.raw_validations.len();
@@ -4725,11 +4726,10 @@ impl<'a> Parser<'a> {
                         2 * parameter_start + 1,
                     ));
                     let issues_before = self.checks.enter_issues.len();
-                    let void_parameter = self.take("void");
+                    let parameter_issues = self.declaration_errors.len();
+                    let void_parameter = self.take_void_parameter(name_offset);
                     let parameter = if void_parameter {
-                        self.declaration_errors
-                            .push((self.words[type_start].0, DeclarationError::VoidParameter));
-                        Type::Object("java/lang/Object".into())
+                        Type::Void
                     } else {
                         self.locate_type_arguments(
                             Some(TypeUseSite::Parameter(name_offset, params.len())),
@@ -4868,7 +4868,15 @@ impl<'a> Parser<'a> {
                     if is_final {
                         final_params.insert(name.clone());
                     }
+                    let dimension_issues = self.declaration_errors.len();
                     let after_name = self.parameter_dimensions(&mut positioned, varargs, false)?;
+                    if void_parameter
+                        && self.declaration_errors[dimension_issues..]
+                            .iter()
+                            .any(|(_, e)| matches!(e, DeclarationError::IllegalStartOfType))
+                    {
+                        self.declaration_errors.remove(parameter_issues);
+                    }
                     modifiers.extend(positioned);
                     self.warnings
                         .scope(&modifiers, parameter_start..self.words[self.pos].0);
@@ -4901,7 +4909,14 @@ impl<'a> Parser<'a> {
                         && self.words.get(self.pos + 1).is_some_and(|w| w.1 == ")")
                     {
                         self.expected_after_token(DeclarationError::ParameterDelimiter);
+                        parameter_semicolon = (self.peek() == ";").then(|| self.words[self.pos].0);
                         self.pos += 1;
+                        if parameter_semicolon.is_some() {
+                            self.report_syntax_error(
+                                self.words[self.pos].0,
+                                DeclarationError::MissingType,
+                            );
+                        }
                     }
                     if self.take(")") {
                         break;
@@ -5024,7 +5039,7 @@ impl<'a> Parser<'a> {
                     self.need(";")?;
                 }
             }
-            let body_start = self.words[self.pos].0;
+            let body_start = parameter_semicolon.unwrap_or(self.words[self.pos].0);
             let conflicting_abstract = flags & ABSTRACT != 0
                 && (flags & PRIVATE != 0
                     || default_method
@@ -5032,7 +5047,9 @@ impl<'a> Parser<'a> {
             if conflicting_abstract && self.peek() == "{" {
                 flags &= !ABSTRACT;
             }
-            let mut body = if flags & NATIVE != 0 {
+            let mut body = if parameter_semicolon.is_some() {
+                vec![]
+            } else if flags & NATIVE != 0 {
                 if self.peek() == "{" {
                     self.declaration_errors
                         .push((name_offset, DeclarationError::NativeBody));
@@ -5118,7 +5135,7 @@ impl<'a> Parser<'a> {
                     first_parameter,
                     name: name_offset,
                     body: body_start,
-                    end: self.words[self.pos - 1].0,
+                    end: parameter_semicolon.unwrap_or(self.words[self.pos - 1].0),
                     default_value,
                 }),
                 parameter_annotations,
@@ -6552,6 +6569,16 @@ impl<'a> Parser<'a> {
             first,
         ))
     }
+    fn take_void_parameter(&mut self, declaration: usize) -> bool {
+        let offset = self.words[self.pos].0;
+        if self.take("void") {
+            self.declaration_errors
+                .push((offset, DeclarationError::VoidParameter(declaration)));
+            return true;
+        }
+        false
+    }
+
     fn lambda_head(&self) -> bool {
         let tokens = &self.words[self.pos..];
         if !self.peek().eq("(") {
@@ -6596,6 +6623,7 @@ impl<'a> Parser<'a> {
                 let mut kinds = LambdaParameterKinds::default();
                 loop {
                     let mut kind = LambdaParameterKind::Implicit;
+                    let mut varargs = false;
                     if explicit {
                         let mut annotations = self.annotations()?;
                         self.take("final");
@@ -6609,8 +6637,21 @@ impl<'a> Parser<'a> {
                             self.pos += 1;
                         } else {
                             kind = LambdaParameterKind::Explicit;
-                            explicit_types
-                                .push(self.declared_type(&mut annotations, TypeTarget::Declared)?);
+                            let mut positioned = Vec::new();
+                            let void = self.take_void_parameter(offset);
+                            let ty = if void {
+                                Type::Void
+                            } else {
+                                self.declared_prefix(&mut positioned)?
+                            };
+                            let (dims, spread) = if void && self.peek() != "..." {
+                                (0, false)
+                            } else {
+                                self.declared_dimensions(&mut positioned, DimensionMode::Varargs)?
+                            };
+                            annotations.extend(positioned);
+                            varargs = spread;
+                            explicit_types.push(self.array_type(ty, dims, self.words[self.pos].0));
                         }
                         parameter_annotations.push(annotations);
                     }
@@ -6628,9 +6669,10 @@ impl<'a> Parser<'a> {
                     params.push(parameter);
                     let dimensions = matches!(self.peek(), "[" | "@");
                     if kind == LambdaParameterKind::Explicit && dimensions {
-                        let (dims, _) = self.declared_dimensions(
+                        let dims = self.parameter_dimensions(
                             parameter_annotations.last_mut().unwrap(),
-                            DimensionMode::Type,
+                            varargs,
+                            false,
                         )?;
                         let ty = explicit_types.pop().unwrap();
                         explicit_types.push(self.array_type(ty, dims, self.words[name].0));
@@ -6645,6 +6687,10 @@ impl<'a> Parser<'a> {
                             };
                             self.var_type_error(name, usage);
                         }
+                    }
+                    if varargs && self.peek() == "," {
+                        self.declaration_errors
+                            .push((self.words[name].0, DeclarationError::VarargsNotLast));
                     }
                     kinds.add(kind, name, self.release);
                     if kind == LambdaParameterKind::Var && dimensions {

@@ -1328,6 +1328,7 @@ impl<'a> Context<'a, '_> {
             .forbidden_locals
             .extend(self.forbidden_locals.iter().cloned());
         inner.source_line(Some(lambda.body_offset));
+        let mut rejected_statement = false;
         match &lambda.body {
             LambdaBody::Value(value) => {
                 let expr = &value.expr;
@@ -1349,8 +1350,9 @@ impl<'a> Context<'a, '_> {
                             unknown_receiver
                         };
                         if !invalid_body {
+                            rejected_statement = argument;
                             let why = why.unwrap_or(VoidTargetError::Statement);
-                            if invalid_params {
+                            if invalid_params && !argument {
                                 inner.attribution_error(
                                     offset,
                                     BodyError::VoidTarget(why, inner.lambda_site),
@@ -1426,10 +1428,12 @@ impl<'a> Context<'a, '_> {
             }
         }
         if invalid_params {
-            self.attribution_error(
-                lambda.offset,
-                BodyError::IncompatibleLambdaParameters(lambda.body_end),
-            );
+            if !rejected_statement {
+                self.attribution_error(
+                    lambda.offset,
+                    BodyError::IncompatibleLambdaParameters(lambda.body_end),
+                );
+            }
             for ty in captures.iter().rev() {
                 self.discard(ty);
             }
