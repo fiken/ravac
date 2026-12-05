@@ -873,6 +873,30 @@ impl VoidTargetError {
     }
 }
 
+fn missing_class_message(classes: &Classes<'_>, binary: &str, raw: bool) -> String {
+    let file = binary.replace('/', ".");
+    let mut symbol = classes.display_name(binary, raw);
+    for (split, _) in binary.rmatch_indices('$') {
+        let outer = &binary[..split];
+        if let Ok(Some(class)) = classes.find(outer)
+            && class.nested.iter().any(|member| member == binary)
+        {
+            let member = &binary[split + 1..];
+            symbol = if raw {
+                format!("{}.{member}", classes.qualified_name(outer))
+            } else {
+                member.into()
+            };
+            break;
+        }
+    }
+    if raw {
+        format!("compiler.err.cant.access: {symbol}, (compiler.misc.class.file.not.found: {file})")
+    } else {
+        format!("cannot access {symbol}\n  class file for {file} not found")
+    }
+}
+
 pub enum BodyError {
     CompletionFailure(String),
     ConstructorQualifier(&'static str),
@@ -881,6 +905,7 @@ pub enum BodyError {
     InvalidFunctionalGround(Type),
     ExactTypeRequired(Type),
     BadClass(String),
+    MissingClassFile(String),
     BadSource(String),
     MissingReturn,
     InitializerCompletion,
@@ -968,6 +993,7 @@ impl BodyError {
             Self::CompletionFailure(name) => {
                 completion_failure(name.rsplit('.').next().unwrap(), false)
             }
+            Self::MissingClassFile(name) => missing_class_message(classes, name, false),
             Self::BadClass(name) => classes.bad_class_message(name, false),
             Self::Operator(op, operands) => {
                 let mut printer = TypePrinter::new(classes);
@@ -1060,6 +1086,7 @@ impl BodyError {
                 );
             }
             Self::CompletionFailure(name) => return completion_failure(name, true),
+            Self::MissingClassFile(name) => return missing_class_message(classes, name, true),
             Self::BadClass(name) => {
                 return classes.bad_class_message(name, true);
             }
@@ -1366,7 +1393,7 @@ impl<'a> TypePrinter<'a> {
             .join(",")
     }
 
-    fn plain(mut self) -> Self {
+    pub(crate) fn plain(mut self) -> Self {
         self.plain = true;
         self.qualified = false;
         self

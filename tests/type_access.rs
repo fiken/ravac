@@ -441,3 +441,28 @@ fn qualified_names_prefer_visible_types_over_packages() {
         );
     }
 }
+
+#[test]
+fn missing_binary_supertypes_are_completed_at_their_first_use() {
+    use common::{Workspace, jdk, success};
+    use std::fs;
+
+    let library = Workspace::new("missing-binary-supertype");
+    let source = library.0.join("Dep.java");
+    fs::write(&source, "package p; public class Dep implements Intermediate { public int ok() { return 0; } } interface Intermediate extends Outer.Missing {} class Outer { interface Missing {} }").unwrap();
+    success(
+        jdk("javac")
+            .args(["--release", "21", "-d"])
+            .arg(&library.0)
+            .arg(&source),
+    );
+    fs::remove_file(library.0.join("p/Outer$Missing.class")).unwrap();
+    let flags = &["-cp", library.0.to_str().unwrap()];
+    for code in [
+        "class T { p.Dep d = new p.Dep(); }",
+        "class T extends S {} class S extends p.Dep {}",
+        "class T { void use(p.Dep d) { d.unknown(); d.ok(); d.another(); } }",
+    ] {
+        compare_diagnostics("incomplete-binary-hierarchy", &[("T.java", code)], flags);
+    }
+}

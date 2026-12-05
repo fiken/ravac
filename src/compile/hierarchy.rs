@@ -47,6 +47,7 @@ pub(crate) fn check_inheritance(
     classes: &Classes<'_>,
     raw: bool,
     incomplete: bool,
+    missing_supers: &mut Vec<(usize, usize, BodyError)>,
     mut report: impl FnMut(usize, usize, String),
 ) -> Result<()> {
     let mut roots: Vec<_> = units
@@ -114,8 +115,8 @@ pub(crate) fn check_inheritance(
             }
         }
         let mut cycles = Vec::new();
-        pending.push((root, false));
-        while let Some((class, leaving)) = pending.pop() {
+        pending.push((root, false, root));
+        while let Some((class, leaving, source)) = pending.pop() {
             let name = class.name.as_str();
             if leaving {
                 active.remove(name);
@@ -147,12 +148,30 @@ pub(crate) fn check_inheritance(
                 }
                 continue;
             }
-            pending.push((class, true));
+            pending.push((class, true, source));
             for dependency in inheritance_dependencies(class) {
-                if !finished.contains(dependency.as_str())
-                    && let Some(base) = classes.find(dependency)?
+                if finished.contains(dependency.as_str()) {
+                    continue;
+                }
+                if let Some(base) = classes.find(dependency)? {
+                    let source = if locations.contains_key(base.name.as_str()) {
+                        base
+                    } else {
+                        source
+                    };
+                    pending.push((base, false, source));
+                } else if class.source.is_none()
+                    && (class.parent.as_ref() == Some(dependency)
+                        || class.interfaces.contains(dependency))
+                    && classes.recover_supertype(dependency, class.interfaces.contains(dependency))
                 {
-                    pending.push((base, false));
+                    let (file, _) = locations[source.name.as_str()];
+                    let offset = missing_super_site(source, dependency, classes)?;
+                    missing_supers.push((
+                        file,
+                        offset,
+                        BodyError::MissingClassFile(dependency.clone()),
+                    ));
                 }
             }
         }
@@ -542,31 +561,49 @@ pub(super) fn may_share_subtype<'a>(
     Ok(false)
 }
 
+fn missing_super_site(class: &Class, name: &str, classes: &Classes<'_>) -> Result<usize> {
+    let sites = class.hierarchy_sites.as_ref().unwrap();
+    for (base, site) in class
+        .parent
+        .iter()
+        .zip(&sites.parent)
+        .chain(class.interfaces.iter().zip(&sites.interfaces))
+    {
+        if let Some(base) = classes.find(base)?
+            && depends_on(base, name, classes, &HashSet::new())?
+        {
+            return Ok(site.offset);
+        }
+    }
+    Ok(sites.declaration)
+}
+
 pub(super) fn interfaces<'a>(
     class: &'a Class,
     supers: &[&'a Class],
     classes: &'a Classes<'_>,
-) -> Result<Vec<&'a Class>> {
+) -> crate::classpath::HierarchyResult<Vec<&'a Class>> {
     fn visit<'a>(
+        owner: &Class,
         name: &str,
         classes: &'a Classes<'_>,
         active: &mut HashSet<String>,
         result: &mut Vec<&'a Class>,
-    ) -> Result<()> {
+    ) -> crate::classpath::HierarchyResult<()> {
         if active.contains(name) {
-            return Err(format!("cyclic interface {name}"));
+            return Err(format!("cyclic interface {name}").into());
         }
         if result.iter().any(|c| c.name == name) {
             return Ok(());
         }
-        let interface = classes.get(name)?;
+        let interface = classes.supertype(owner, name, true)?;
         if interface.flags & INTERFACE == 0 {
-            return Err(format!("{name} is not an interface"));
+            return Err(format!("{name} is not an interface").into());
         }
         result.push(interface);
         active.insert(name.to_owned());
         for parent in &interface.interfaces {
-            visit(parent, classes, active, result)?;
+            visit(interface, parent, classes, active, result)?;
         }
         active.remove(name);
         Ok(())
@@ -576,7 +613,7 @@ pub(super) fn interfaces<'a>(
     let mut active = HashSet::new();
     for owner in std::iter::once(class).chain(supers.iter().copied()) {
         for name in &owner.interfaces {
-            visit(name, classes, &mut active, &mut result)?;
+            visit(owner, name, classes, &mut active, &mut result)?;
         }
     }
     Ok(result)

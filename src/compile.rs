@@ -3611,8 +3611,30 @@ impl<'a, 'p> Context<'a, 'p> {
                 methods
             }
             None => {
-                let methods =
-                    self.lookup_candidates(owner, receiver_type.as_ref(), name, Some(args.len()))?;
+                let methods = match self.call_candidates(
+                    owner,
+                    receiver_type.as_ref(),
+                    name,
+                    Some(args.len()),
+                    calls::MethodAccess::Invocation,
+                ) {
+                    Ok(methods) => methods,
+                    Err(crate::classpath::HierarchyError::Missing(missing, interface))
+                        if let Some(site) = site
+                            && self.pool.emitting
+                            && !self.probing_types =>
+                    {
+                        self.classes.recover_supertype(&missing, interface);
+                        self.attribution_error(site.selector, BodyError::MissingClassFile(missing));
+                        return Ok(self.failed_call_value(
+                            context,
+                            &Type::Null,
+                            Some(site),
+                            has_instance,
+                        ));
+                    }
+                    Err(error) => return Err(error.into()),
+                };
                 if methods.is_empty() && self.diagnostics.is_some() {
                     self.lookup_candidates(owner, receiver_type.as_ref(), name, None)?
                 } else {
@@ -3636,7 +3658,7 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         if candidates.is_empty() {
             if let Some(site) = site
-                && self.diagnostics.is_some()
+                && (self.diagnostics.is_some() || self.pool.emitting && !self.probing_types)
                 && self.missing_call(
                     (owner, receiver_type.as_ref()),
                     receiver,

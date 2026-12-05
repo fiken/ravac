@@ -27,6 +27,28 @@ use crate::syntax::{
     PROTECTED, PUBLIC, PackageLookup, Result, STATIC, Type, VOLATILE,
 };
 
+pub enum HierarchyError {
+    Missing(String, bool),
+    Other(String),
+}
+
+pub type HierarchyResult<T> = std::result::Result<T, HierarchyError>;
+
+impl From<String> for HierarchyError {
+    fn from(message: String) -> Self {
+        Self::Other(message)
+    }
+}
+
+impl From<HierarchyError> for String {
+    fn from(error: HierarchyError) -> Self {
+        match error {
+            HierarchyError::Missing(name, _) => format!("unknown class '{name}'"),
+            HierarchyError::Other(message) => message,
+        }
+    }
+}
+
 pub(crate) fn check_search_path(
     paths: &mut Vec<PathBuf>,
     warn: bool,
@@ -625,6 +647,7 @@ pub struct Classes<'a> {
     pub simple_names: Option<Box<RefCell<crate::diagnostics::names::SimpleNames>>>,
     pub diagnostic_sources: HashMap<&'a str, &'a crate::syntax::unicode::Translated>,
     pub bad_sources: HashMap<String, BadSource>,
+    recovered_supers: FrozenMap<String, Box<Class>>,
     pub recover_missing: bool,
     pub entered_with_errors: bool,
     pub reported_pattern_features: std::cell::Cell<u8>,
@@ -717,6 +740,7 @@ impl<'a> Classes<'a> {
             simple_names: None,
             diagnostic_sources: Default::default(),
             bad_sources: Default::default(),
+            recovered_supers: FrozenMap::new(),
             recover_missing: false,
             entered_with_errors: false,
             reported_pattern_features: Default::default(),
@@ -1456,20 +1480,46 @@ impl<'a> Classes<'a> {
         Ok(FieldSearch::Missing)
     }
 
-    pub fn superclasses(&self, name: &str) -> Result<Vec<&Class>> {
+    pub fn recover_supertype(&self, name: &str, interface: bool) -> bool {
+        if self.recovered_supers.get(name).is_some() {
+            return false;
+        }
+        self.recovered_supers.insert(
+            name.into(),
+            Box::new(Class::descriptor(
+                name.into(),
+                Some("java/lang/Object".into()),
+                PUBLIC | if interface { INTERFACE } else { 0 },
+                vec![],
+                Default::default(),
+            )),
+        );
+        true
+    }
+    pub fn supertype(&self, owner: &Class, name: &str, interface: bool) -> HierarchyResult<&Class> {
+        match self.find(name)? {
+            Some(class) => Ok(class),
+            None if let Some(class) = self.recovered_supers.get(name) => Ok(class),
+            None if self.loaded.get(&owner.name).is_some() => {
+                Err(HierarchyError::Missing(name.into(), interface))
+            }
+            None => Err(HierarchyError::Other(format!("unknown class '{name}'"))),
+        }
+    }
+    pub fn superclasses(&self, name: &str) -> HierarchyResult<Vec<&Class>> {
         let mut result = vec![];
         let mut seen = HashSet::from([name]);
-        let mut parent = self.get(name)?.parent.as_deref();
-        while let Some(name) = parent {
+        let mut owner = self.get(name)?;
+        while let Some(name) = owner.parent.as_deref() {
             if name == "java/lang/Object" {
                 break;
             }
             if !seen.insert(name) {
-                return Err(format!("cyclic superclass {name}"));
+                return Err(format!("cyclic superclass {name}").into());
             }
-            let class = self.get(name)?;
+            let class = self.supertype(owner, name, false)?;
             result.push(class);
-            parent = class.parent.as_deref();
+            owner = class;
         }
         Ok(result)
     }
@@ -1579,6 +1629,7 @@ impl<'a> Classes<'a> {
 
     pub fn get(&self, name: &str) -> Result<&Class> {
         self.find(name)?
+            .or_else(|| self.recovered_supers.get(name))
             .ok_or_else(|| format!("unknown class '{name}'"))
     }
     pub fn source_class(&self, name: &str) -> Option<&Class> {
