@@ -122,11 +122,20 @@ pub(super) struct Solver<'c, 'l, 'e> {
     trace: Option<Box<BoundTrace<'c>>>,
     /// Set when applicability needed an unchecked conversion (JLS 18.5.2.1).
     unchecked: bool,
+    applicability_only: bool,
     /// Functional arguments of lifted invocations, reduced only once the enclosing
     /// invocation has contributed its own constraints (JLS 18.5.2.2).
-    deferred: Vec<(&'e Expr, Type)>,
+    deferred: Vec<Deferred<'e>>,
     /// The variable and bound kinds of the first bound check that failed.
     failure: Option<(usize, Bound, Bound)>,
+}
+
+#[derive(Clone)]
+struct Deferred<'e> {
+    expr: &'e Expr,
+    formal: Type,
+    variables: std::ops::Range<usize>,
+    varargs: bool,
 }
 
 #[derive(Clone, Default)]
@@ -160,6 +169,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             steps: 0,
             trace: None,
             unchecked: false,
+            applicability_only: false,
             deferred: vec![],
             failure: None,
         }
@@ -826,7 +836,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
 
     fn result_mismatch(&self, result: &Type, target: &Type) -> String {
         self.failure_message().unwrap_or_else(|| {
-            let vars = self.variable_names();
+            let vars = variable_names(&self.vars);
             format!(
                 "(compiler.misc.infer.no.conforming.instance.exists: {vars}, {}, {})",
                 self.show(result),
@@ -1089,14 +1099,6 @@ struct MethodType {
 }
 
 impl<'e> Solver<'_, '_, 'e> {
-    fn variable_names(&self) -> String {
-        self.vars
-            .iter()
-            .map(|v| v.name.as_str())
-            .collect::<Vec<_>>()
-            .join(",")
-    }
-
     fn resolution_error(
         &self,
         mut recovery: Self,
@@ -1129,7 +1131,7 @@ impl<'e> Solver<'_, '_, 'e> {
         for (i, (a, p)) in actual.iter().zip(params).enumerate() {
             let p = Solver::apply(&p, &values);
             if recovery.compatible(a, &p).is_err() {
-                let vars = self.variable_names();
+                let vars = variable_names(&self.vars);
                 let key = if i < fixed {
                     "no.conforming.assignment.exists"
                 } else {
@@ -1381,31 +1383,32 @@ pub(super) fn nested_lambda_applicability(
     target: &Type,
 ) -> Result<Option<Type>> {
     let mut solver = Solver::new(ctx.classes);
+    solver.applicability_only = true;
     let Some(result) = solver.lift_call(ctx, call) else {
         return Ok(None);
     };
     let deferred = std::mem::take(&mut solver.deferred);
     if proper(&result)
-        || !deferred.iter().any(|(arg, formal)| {
-            matches!(arg, Expr::Lambda(lambda) if ivar(formal).is_some() || ctx.deferred_lambda(lambda))
+        || !deferred.iter().any(|d| {
+            matches!(d.expr, Expr::Switch(_)) || matches!(d.expr, Expr::Lambda(lambda) if ivar(&d.formal).is_some() || ctx.deferred_lambda(lambda))
         })
     {
         return Ok(None);
     }
-    for (arg, formal) in deferred {
-        if ivar(&formal).is_some() {
+    for deferred in &deferred {
+        let (arg, formal) = (deferred.expr, &deferred.formal);
+        if matches!(arg, Expr::Switch(_)) || ivar(formal).is_some() {
             continue;
         }
         if let Expr::Lambda(lambda) = arg {
-            let (_, params, _) = ctx.functional_signature(&formal)?;
-            if params.len() != lambda.params.len() || !ctx.compatible_lambda_shape(lambda, &formal)
-            {
+            let (_, params, _) = ctx.functional_signature(formal)?;
+            if params.len() != lambda.params.len() || !ctx.compatible_lambda_shape(lambda, formal) {
                 return Err("incompatible nested lambda shape".into());
             }
         }
         if !ctx.deferred_result(arg) {
             solver
-                .functional(ctx, arg, &formal)
+                .functional(ctx, arg, formal)
                 .ok_or("incompatible nested lambda")?;
         }
     }
@@ -1415,7 +1418,35 @@ pub(super) fn nested_lambda_applicability(
     let values = solver
         .solve()
         .ok_or("incompatible nested invocation bounds")?;
+    for arg in deferred
+        .iter()
+        .filter(|arg| matches!(arg.expr, Expr::Switch(_)))
+    {
+        let target = Solver::apply(&arg.formal, &values);
+        let mut pool = Pool::default();
+        let mut probe = ctx.type_probe(&mut pool);
+        let actual = probe.applicability_argument(arg.expr, &target)?;
+        probe.convert(&actual, &target)?;
+    }
     Ok(Some(Solver::apply(&result, &values)))
+}
+
+fn variable_names(variables: &[Var]) -> String {
+    variables
+        .iter()
+        .map(|v| v.name.as_str())
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+fn lambda_inference_error(variables: &[Var], varargs: bool, reason: String) -> String {
+    let key = if varargs {
+        "varargs.argument.mismatch"
+    } else {
+        "no.conforming.assignment.exists"
+    };
+    let names = variable_names(variables);
+    format!("(compiler.misc.infer.{key}: {names}, {reason})")
 }
 
 pub(super) fn nested_lambda_error(
@@ -1429,15 +1460,24 @@ pub(super) fn nested_lambda_error(
         solver.return_compatible(&result, target).ok()?;
     }
     let values = solver.solve()?;
-    for (arg, formal) in &solver.deferred {
-        if !matches!(arg, Expr::Lambda(_)) || ivar(formal).is_none() {
+    for arg in &solver.deferred {
+        let Expr::Lambda(lambda) = arg.expr else {
+            continue;
+        };
+        let formal = Solver::apply(&arg.formal, &values);
+        // Errors in pertinent arguments and in the shape of a lambda belong to the inner call.
+        if ivar(&arg.formal).is_none()
+            && (target.is_none()
+                || !ctx.deferred_lambda(lambda)
+                || !ctx.compatible_lambda_shape(lambda, &formal))
+        {
             continue;
         }
-        let formal = Solver::apply(formal, &values);
-        if let Some(reason) = ctx.inferred_lambda_mismatch(arg, &formal) {
-            return Some(format!(
-                "(compiler.misc.infer.no.conforming.assignment.exists: {}, {reason})",
-                solver.variable_names()
+        if let Some(reason) = ctx.inferred_lambda_mismatch(arg.expr, &formal) {
+            return Some(lambda_inference_error(
+                &solver.vars[arg.variables.clone()],
+                arg.varargs,
+                reason,
             ));
         }
     }
@@ -1518,7 +1558,7 @@ pub(super) fn functional_bound_error<'e>(
                 {
                     return None;
                 }
-                ctx.deferred_lambda(lambda)
+                ivar(&param).is_some() || ctx.deferred_lambda(lambda)
             }
             Expr::MethodReference(base, name, _, _) => {
                 if !ctx.potentially_compatible(base, name, &param) {
@@ -1549,8 +1589,24 @@ pub(super) fn functional_bound_error<'e>(
                     return Some((true, solver.failure_message()?));
                 }
             }
-            for (arg, param, _) in arguments.iter().filter(|(_, _, later)| *later == phase) {
+            for (index, (arg, param, _)) in arguments
+                .iter()
+                .enumerate()
+                .filter(|(_, (_, _, later))| *later == phase)
+            {
                 if solver.argument(ctx, arg, param).is_none() {
+                    if phase
+                        && ivar(param).is_some()
+                        && matches!(arg, Expr::Lambda(_))
+                        && (target.is_some() || method.inference_target.is_none())
+                        && let Some(values) = solver.solve()
+                        && let Some(reason) =
+                            ctx.inferred_lambda_mismatch(arg, &Solver::apply(param, &values))
+                    {
+                        let vararg =
+                            method.flags & VARARGS != 0 && index + 1 >= method.params.len();
+                        return Some((true, lambda_inference_error(&solver.vars, vararg, reason)));
+                    }
                     let reason = solver.failure_message()?;
                     let lifted = solver.vars.len() > ordered.vars.len();
                     let target = target.filter(|_| phase);
@@ -2127,6 +2183,11 @@ impl<'e> Solver<'_, '_, 'e> {
             return self.functional(ctx, arg, f).map(|()| None);
         }
         if matches!(arg, Expr::Switch(_)) {
+            if self.applicability_only && Context::has_nested_lambda(arg) {
+                // Each yield must see the pattern bindings and locals of its own arm.
+                self.defer(arg, f);
+                return Some(None);
+            }
             let target = self.instantiate(f);
             if proper(&target) {
                 let mut pool = Pool::default();
@@ -2193,9 +2254,21 @@ impl<'e> Solver<'_, '_, 'e> {
         Some(None)
     }
 
+    fn defer(&mut self, expr: &'e Expr, formal: &Type) {
+        self.deferred.push(Deferred {
+            expr,
+            formal: formal.clone(),
+            variables: 0..0,
+            varargs: false,
+        });
+    }
+
     fn operand(&mut self, ctx: &Context<'_, '_>, arg: &'e Expr, f: &Type) -> Option<()> {
         if poly(arg) {
-            self.deferred.push((arg, f.clone()));
+            if matches!(f, Type::Array(_)) {
+                return None;
+            }
+            self.defer(arg, f);
             Some(())
         } else {
             self.argument(ctx, arg, f)
@@ -2221,12 +2294,60 @@ impl<'e> Solver<'_, '_, 'e> {
 
     /// Reduces the deferred functional arguments, dropping those that do not fit.
     fn reduce_deferred(&mut self, ctx: &Context<'_, '_>) {
-        for (arg, param) in std::mem::take(&mut self.deferred) {
+        for arg in std::mem::take(&mut self.deferred) {
             let mut attempt = self.clone();
-            if attempt.functional(ctx, arg, &param).is_some() {
+            if attempt.functional(ctx, arg.expr, &arg.formal).is_some() {
                 *self = attempt;
             }
         }
+    }
+
+    fn lift_method_arguments(
+        &mut self,
+        ctx: &Context<'_, '_>,
+        args: &'e [Expr],
+        params: &[Type],
+        variables: std::ops::Range<usize>,
+        varargs: bool,
+    ) -> Option<()> {
+        let lift = |solver: &mut Self, arg, param: &Type, expanded| {
+            let first = solver.deferred.len();
+            solver.operand(ctx, arg, param)?;
+            for pending in &mut solver.deferred[first..] {
+                if pending.variables.is_empty() {
+                    pending.variables = variables.clone();
+                    pending.varargs = expanded;
+                }
+            }
+            Some(())
+        };
+        let (prefix, array) = if varargs {
+            let (array, prefix) = params.split_last()?;
+            (prefix, Some(array))
+        } else {
+            (params, None)
+        };
+        let tail = args.get(prefix.len()..)?;
+        for (arg, param) in args.iter().zip(prefix) {
+            lift(self, arg, param, false)?;
+        }
+        let Some(array) = array else {
+            return tail.is_empty().then_some(());
+        };
+        let Type::Array(element) = array else {
+            return None;
+        };
+        if let [last] = tail
+            && !poly(last)
+        {
+            let mut fixed = self.clone();
+            if lift(&mut fixed, last, array, false).is_some() {
+                *self = fixed;
+                return Some(());
+            }
+        }
+        tail.iter()
+            .try_for_each(|arg| lift(self, arg, element, true))
     }
 
     /// Adds the inference variables and argument constraints of a nested generic
@@ -2254,7 +2375,7 @@ impl<'e> Solver<'_, '_, 'e> {
         let [method] = methods.as_slice() else {
             return None;
         };
-        if method.fixed_parameters || method.flags & VARARGS != 0 {
+        if method.fixed_parameters {
             return None;
         }
         let receiver_type = match receiver_type {
@@ -2267,7 +2388,7 @@ impl<'e> Solver<'_, '_, 'e> {
         let MethodType { params, result, .. } =
             self.method_type(method.owner, receiver_type.as_ref(), method)?;
         let end = self.vars.len();
-        self.lift_arguments(ctx, args, &params)?;
+        self.lift_method_arguments(ctx, args, &params, first..end, method.flags & VARARGS != 0)?;
         if self.trace.is_some() {
             self.incorporate_declared(first..end)?;
         }

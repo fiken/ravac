@@ -361,3 +361,31 @@ class Test {
         &[],
     );
 }
+
+#[test]
+fn nested_varargs_and_return_constraints_use_the_selected_overload() {
+    compare_diagnostics(
+        "nested-lambda-varargs-result",
+        &[(
+            "Test.java",
+            r#"
+class Test {
+    interface F<T> { T run(T value); }
+    interface Predicate<T> { boolean test(T value); }
+    static <I,T extends I> I first(T... values) { return null; }
+    static <T> T apply(F<T> f) { return null; }
+    static <T> T id(T value) { return value; }
+    void pick(Class<String> type) {}
+    void pick(Predicate<String> predicate) {}
+    void name(String value) {}
+    void name(Object value) {}
+    void test() {
+        pick(first(s -> true, s -> false));
+        name(id(apply(s -> { return new Object(); })));
+    }
+}
+"#,
+        )],
+        &[],
+    );
+}

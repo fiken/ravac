@@ -87,12 +87,14 @@ fn instance_calls_from_static_context_use_the_selected_overload() {
     void m(int a, int b) {}
     void take(String... s) {}
     String value() { return ""; }
+    static <T> T id(T value) { return value; }
     static void test() {
         m("ok");
         m(1);
         Calls.m(1, 2);
         take(unknown);
         take(missing());
+        take(id(missing()));
         Calls.take(unknown);
         take(value(), (String)unknown, value());
     }
