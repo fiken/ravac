@@ -2692,6 +2692,7 @@ impl<'a> Context<'a, '_> {
                                     && matches!(
                                         d.kind,
                                         BodyError::Inference(..)
+                                            | BodyError::TargetMismatch { .. }
                                             | BodyError::Invocation(_)
                                             | BodyError::RewrittenInvocation(_)
                                     )
