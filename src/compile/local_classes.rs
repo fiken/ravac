@@ -319,7 +319,7 @@ impl FreeNames<'_, '_> {
                     self.hidden.truncate(n);
                 }
                 Stmt::ForEach(l, e, b) => {
-                    self.expr(e)?;
+                    self.expr(&e.expr)?;
                     self.hidden.push(l.name.clone());
                     self.block(b)?;
                     self.hidden.pop();

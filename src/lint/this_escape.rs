@@ -4,13 +4,17 @@ use crate::syntax::*;
 use std::collections::{HashMap, HashSet};
 
 #[derive(Default)]
-pub(crate) struct Calls(HashMap<String, HashMap<(usize, bool), Target>>);
+pub(crate) struct Calls {
+    targets: HashMap<String, HashMap<(usize, bool), Target>>,
+    iterables: HashMap<String, HashSet<usize>>,
+}
 
 struct Target {
     owner: String,
     declaration: Option<usize>,
     flags: u16,
     constructor: bool,
+    signature: Option<(String, String)>,
 }
 
 impl Calls {
@@ -22,36 +26,116 @@ impl Calls {
         owner: &Class,
         method: &Method,
     ) {
-        self.0.entry(caller.name.clone()).or_default().insert(
+        self.targets.entry(caller.name.clone()).or_default().insert(
             (site, reference),
             Target {
                 owner: owner.name.clone(),
                 declaration: method.source_span.map(|s| s.name),
                 flags: method.flags,
                 constructor: method.name == "<init>",
+                signature: method
+                    .source_span
+                    .is_none()
+                    .then(|| (method.name.clone(), method.descriptor())),
             },
         );
     }
 
+    pub fn record_iterable(&mut self, class: &Class, var: usize) {
+        self.iterables
+            .entry(class.name.clone())
+            .or_default()
+            .insert(var);
+    }
+
     fn get(&self, class: &Class, site: usize, reference: bool) -> Option<&Target> {
-        self.0.get(&class.name)?.get(&(site, reference))
+        self.targets.get(&class.name)?.get(&(site, reference))
     }
 }
 
 const DIRECT: u8 = 1;
 const INDIRECT: u8 = 2;
+const HIDDEN_OUTER: u8 = 4;
+const PUBLIC_OUTER: u8 = 8;
+const OUTER: u8 = HIDDEN_OUTER | PUBLIC_OUTER;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+struct Refs<'a> {
+    flags: u8,
+    class: Option<&'a str>,
+}
+
+const NONE: Refs<'static> = Refs {
+    flags: 0,
+    class: None,
+};
+const DEFERRED: Refs<'static> = Refs {
+    flags: INDIRECT,
+    class: None,
+};
+
+impl<'a> Refs<'a> {
+    fn direct(class: &'a Class) -> Self {
+        Self {
+            flags: DIRECT,
+            class: Some(&class.name),
+        }
+    }
+
+    fn can_escape(self) -> bool {
+        self.flags & (DIRECT | INDIRECT | PUBLIC_OUTER) != 0
+    }
+
+    fn outer(self, inner: &'a Class, classes: &Classes<'_>) -> Self {
+        if self.flags & DIRECT != 0 {
+            Self {
+                flags: if publicly_enclosed(inner, classes) {
+                    PUBLIC_OUTER
+                } else {
+                    HIDDEN_OUTER
+                },
+                class: Some(&inner.name),
+            }
+        } else {
+            NONE
+        }
+    }
+}
+
+impl std::ops::BitOr for Refs<'_> {
+    type Output = Self;
+
+    fn bitor(self, other: Self) -> Self {
+        if self == NONE {
+            return other;
+        }
+        if other == NONE {
+            return self;
+        }
+        Self {
+            flags: self.flags | other.flags,
+            class: self.class.filter(|c| Some(*c) == other.class),
+        }
+    }
+}
+
+impl std::ops::BitOrAssign for Refs<'_> {
+    fn bitor_assign(&mut self, other: Self) {
+        *self = *self | other;
+    }
+}
 
 #[derive(Clone, Default)]
 struct Frame<'a> {
-    receiver: u8,
-    outer: u8,
-    locals: Vec<(&'a str, u8)>,
-    result: u8,
-    yielded: u8,
+    receiver: Refs<'a>,
+    outer: Refs<'a>,
+    locals: Vec<(&'a str, Refs<'a>)>,
+    result: Refs<'a>,
+    yielded: Refs<'a>,
 }
 
-impl Frame<'_> {
-    fn local(&mut self, name: &str) -> Option<&mut u8> {
+impl<'a> Frame<'a> {
+    fn local(&mut self, name: &str) -> Option<&mut Refs<'a>> {
         self.locals
             .iter_mut()
             .rev()
@@ -68,14 +152,17 @@ struct Analyzer<'a> {
     class: &'a Class,
     frame: Frame<'a>,
     stack: Vec<usize>,
-    active: HashSet<(usize, u8, u8, Vec<u8>)>,
+    active: HashSet<(usize, Refs<'a>, Refs<'a>, Vec<Refs<'a>>)>,
     trace: Option<Vec<usize>>,
 }
 
-fn externally_extendable<'a>(mut class: &'a Class, classes: &'a Classes<'_>) -> bool {
-    if class.flags & FINAL != 0 || matches!(class.sealing, Sealing::Sealed(_)) {
-        return false;
-    }
+fn externally_extendable<'a>(class: &'a Class, classes: &'a Classes<'_>) -> bool {
+    class.flags & FINAL == 0
+        && !matches!(class.sealing, Sealing::Sealed(_))
+        && publicly_enclosed(class, classes)
+}
+
+fn publicly_enclosed<'a>(mut class: &'a Class, classes: &'a Classes<'_>) -> bool {
     loop {
         if class.flags & PUBLIC == 0 || class.local.is_some() || class.anonymous.is_some() {
             return false;
@@ -147,24 +234,26 @@ pub(crate) fn check(
             active: HashSet::new(),
             trace: None,
         };
-        for field in &class.fields {
-            if field.flags & STATIC != 0
-                || field
-                    .offset
-                    .is_some_and(|site| source.is_suppressed(Category::ThisEscape, site))
-            {
-                continue;
+        if classes.compiler_level < 25 || constructors.clone().any(|m| a.reaches_initializers(m)) {
+            for field in &class.fields {
+                if field.flags & STATIC != 0
+                    || field
+                        .offset
+                        .is_some_and(|site| source.is_suppressed(Category::ThisEscape, site))
+                {
+                    continue;
+                }
+                if let Some(init) = &field.initializer {
+                    a.start();
+                    a.expr(&init.expr);
+                    traces.extend(a.trace.take());
+                }
             }
-            if let Some(init) = &field.initializer {
+            for init in &class.initializer_blocks {
                 a.start();
-                a.expr(&init.expr);
+                a.statements(&init.body);
                 traces.extend(a.trace.take());
             }
-        }
-        for init in &class.initializer_blocks {
-            a.start();
-            a.statements(&init.body);
-            traces.extend(a.trace.take());
         }
         for constructor in constructors {
             a.start();
@@ -172,7 +261,7 @@ pub(crate) fn check(
                 constructor
                     .params
                     .iter()
-                    .map(|(name, _)| (name.as_str(), 0)),
+                    .map(|(name, _)| (name.as_str(), NONE)),
             );
             a.statements(&constructor.body);
             traces.extend(a.trace.take());
@@ -205,9 +294,43 @@ pub(crate) fn check(
 }
 
 impl<'a> Analyzer<'a> {
+    fn reaches_initializers(&self, mut constructor: &'a Method) -> bool {
+        let mut visited = HashSet::new();
+        loop {
+            if !visited.insert(std::ptr::from_ref(constructor)) {
+                return false;
+            }
+            let Some(call) = constructor.body.iter().find_map(|s| match &s.kind {
+                Stmt::This(args) => Some(args),
+                _ => None,
+            }) else {
+                return true;
+            };
+            let Some(decl) = self
+                .calls
+                .get(self.class, call.offset, false)
+                .and_then(|t| t.declaration)
+            else {
+                return false;
+            };
+            if self.source.is_suppressed(Category::ThisEscape, decl) {
+                return false;
+            }
+            let Some(next) = self
+                .class
+                .methods
+                .iter()
+                .find(|m| m.source_span.is_some_and(|s| s.name == decl))
+            else {
+                return false;
+            };
+            constructor = next;
+        }
+    }
+
     fn start(&mut self) {
         self.frame = Frame {
-            receiver: DIRECT,
+            receiver: Refs::direct(self.class),
             ..Default::default()
         };
     }
@@ -220,29 +343,29 @@ impl<'a> Analyzer<'a> {
         }
     }
 
-    fn closure(&mut self, run: impl FnOnce(&mut Self) -> u8) -> u8 {
+    fn closure(&mut self, run: impl FnOnce(&mut Self) -> Refs<'a>) -> Refs<'a> {
         let frame = self.frame.clone();
         let old = self.trace.take();
-        let leaks = run(self) != 0 || self.trace.is_some();
+        let leaks = run(self) != NONE || self.trace.is_some();
         self.trace = old;
         self.frame = frame;
-        if leaks { INDIRECT } else { 0 }
+        if leaks { DEFERRED } else { NONE }
     }
 
     fn invoke(
         &mut self,
         site: usize,
-        target: Option<&'a Target>,
-        receiver: u8,
-        outer: u8,
+        target: Option<&Target>,
+        receiver: Refs<'a>,
+        outer: Refs<'a>,
         args: &'a [Expr],
         positions: &[usize],
-    ) -> u8 {
+    ) -> Refs<'a> {
         let target_class = target.and_then(|t| self.classes.source_class(&t.owner));
         if target.is_some_and(|t| t.owner == "java/lang/Object" && t.flags & FINAL != 0) {
-            return 0;
+            return NONE;
         }
-        let method = target.zip(target_class).and_then(|(t, c)| {
+        let mut method = target.zip(target_class).and_then(|(t, c)| {
             if self.classes.nest_host(c).ok()?.name != self.host.name {
                 return None;
             }
@@ -260,31 +383,97 @@ impl<'a> Analyzer<'a> {
                 })
                 .map(|m| (c, m))
         });
+        if self.classes.compiler_level >= 23
+            && method.is_none()
+            && target_class.is_none()
+            && let Some(t) = target
+            && let Some((name, descriptor)) = &t.signature
+            && let Some(class) = receiver.class.and_then(|c| self.classes.source_class(c))
+            && let Ok(owner) = self.classes.get(&t.owner)
+            && let Some(inherited) = owner
+                .methods
+                .iter()
+                .find(|m| m.name == *name && m.descriptor() == *descriptor)
+        {
+            method = self.implementation(class, owner, inherited);
+        }
         let receiver = if target.is_some_and(|t| t.flags & STATIC != 0) {
-            0
+            NONE
         } else {
             receiver
         };
+        self.evaluate_call(site, method, receiver, outer, args, positions)
+    }
+
+    fn implementation(
+        &self,
+        class: &'a Class,
+        owner: &Class,
+        inherited: &Method,
+    ) -> Option<(&'a Class, &'a Method)> {
+        let extendable = externally_extendable(class, self.classes);
+        class
+            .methods
+            .iter()
+            .find(|m| {
+                m.flags & (STATIC | PRIVATE) == 0
+                    && m.name == inherited.name
+                    && (!extendable || m.flags & FINAL != 0)
+                    && crate::compile::declared_subsignature(
+                        self.classes,
+                        class,
+                        m,
+                        owner,
+                        inherited,
+                    )
+            })
+            .map(|m| (class, m))
+    }
+
+    fn evaluate_call(
+        &mut self,
+        site: usize,
+        method: Option<(&'a Class, &'a Method)>,
+        receiver: Refs<'a>,
+        outer: Refs<'a>,
+        args: &'a [Expr],
+        positions: &[usize],
+    ) -> Refs<'a> {
         if let Some((class, method)) = method {
             if method.name == "<init>"
                 && method
                     .source_span
                     .is_some_and(|s| self.source.is_suppressed(Category::ThisEscape, s.name))
             {
-                return 0;
+                return NONE;
             }
-            let refs: Vec<u8> = args
+            let refs: Vec<_> = args
                 .iter()
                 .take(method.params.len())
                 .map(|a| self.expr(a))
                 .collect();
-            if receiver | outer == 0 && refs.iter().all(|r| *r == 0) {
-                return 0;
+            if receiver == NONE && outer == NONE && refs.iter().all(|r| *r == NONE) {
+                return NONE;
             }
-            let key = (site, receiver, outer, refs.clone());
+            let identity = if self.classes.compiler_level >= 22 {
+                std::ptr::from_ref(method).addr()
+            } else {
+                site
+            };
+            let key = (identity, receiver, outer, refs.clone());
             if !self.active.insert(key.clone()) {
-                return 0;
+                return NONE;
             }
+            let outer = if self.classes.compiler_level >= 23 && receiver.flags & OUTER != 0 {
+                receiver
+                    .class
+                    .and_then(|n| self.classes.source_class(n))
+                    .and_then(|c| c.enclosing.as_deref())
+                    .and_then(|n| self.classes.source_class(n))
+                    .map_or(NONE, Refs::direct)
+            } else {
+                outer
+            };
             let frame = Frame {
                 receiver,
                 outer,
@@ -292,7 +481,7 @@ impl<'a> Analyzer<'a> {
                     .params
                     .iter()
                     .enumerate()
-                    .map(|(i, (n, _))| (n.as_str(), refs.get(i).copied().unwrap_or(0)))
+                    .map(|(i, (n, _))| (n.as_str(), refs.get(i).copied().unwrap_or(NONE)))
                     .collect(),
                 ..Default::default()
             };
@@ -305,11 +494,12 @@ impl<'a> Analyzer<'a> {
             self.class = caller;
             std::mem::replace(&mut self.frame, saved).result
         } else {
-            if receiver | outer != 0 {
+            if (receiver | outer).can_escape() {
                 self.leak(site)
             }
             for (i, arg) in args.iter().enumerate() {
-                if self.expr(arg) != 0 {
+                let refs = self.expr(arg);
+                if refs.can_escape() {
                     let pos = positions.get(i).copied().unwrap_or(site);
                     let start = self
                         .class
@@ -321,11 +511,11 @@ impl<'a> Analyzer<'a> {
                     self.leak(start)
                 }
             }
-            0
+            NONE
         }
     }
 
-    fn implicit_receiver(&self, target: Option<&Target>) -> u8 {
+    fn implicit_receiver(&self, target: Option<&Target>) -> Refs<'a> {
         if let Some(target) = target
             && self
                 .classes
@@ -341,48 +531,82 @@ impl<'a> Analyzer<'a> {
         self.frame.receiver
     }
 
-    fn outer_ref(&self, target: Option<&Target>) -> u8 {
+    fn outer_ref(&self, target: Option<&Target>) -> Refs<'a> {
         if target
             .and_then(|t| self.classes.source_class(&t.owner))
             .is_some_and(|c| c.outer_instance().is_some() && c.lexically_within(self.class))
         {
             self.frame.receiver
         } else {
-            0
+            NONE
         }
     }
 
-    fn anonymous(&mut self, args: &'a InvocationArgs, base: Option<&'a Expr>) -> u8 {
+    fn anonymous(
+        &mut self,
+        name: &'a str,
+        args: &'a InvocationArgs,
+        base: Option<&'a Expr>,
+    ) -> Refs<'a> {
         // Den syntetiske konstruktøren videresender argumentene til super(), som Flow hopper over.
-        if let Some(base) = base {
-            self.expr(base);
-        }
+        let outer = base.map(|e| self.expr(e)).unwrap_or(self.frame.receiver);
         for arg in &args.values {
             self.expr(arg);
         }
-        0
+        if self.classes.compiler_level >= 23
+            && let Some(class) = self.classes.source_class(name)
+            && class.outer_instance().is_some()
+        {
+            return outer.outer(class, self.classes);
+        }
+        NONE
     }
 
-    fn allocation(&mut self, args: &'a InvocationArgs, base: Option<&'a Expr>) -> u8 {
+    fn allocation(&mut self, args: &'a InvocationArgs, base: Option<&'a Expr>) -> Refs<'a> {
         let target = self.calls.get(self.class, args.offset, false);
         let outer = base
             .map(|b| self.expr(b))
             .unwrap_or_else(|| self.outer_ref(target));
-        self.invoke(args.offset, target, 0, outer, &args.values, &args.positions)
+        let result = self.invoke(
+            args.offset,
+            target,
+            NONE,
+            outer,
+            &args.values,
+            &args.positions,
+        );
+        if self.classes.compiler_level >= 23
+            && let Some(c) = target.and_then(|t| self.classes.source_class(&t.owner))
+        {
+            return result
+                | if base.is_some() {
+                    outer
+                        .class
+                        .and_then(|name| self.classes.source_class(name))
+                        .map_or(NONE, |class| outer.outer(class, self.classes))
+                } else {
+                    outer.outer(c, self.classes)
+                };
+        }
+        result
     }
 
-    fn expr(&mut self, expr: &'a Expr) -> u8 {
+    fn expr(&mut self, expr: &'a Expr) -> Refs<'a> {
         match expr {
             Expr::This(_) | Expr::Super(..) => self.frame.receiver,
             Expr::EnclosingThis(name, _) => {
                 if name == &self.class.name {
                     self.frame.receiver
+                } else if self.classes.compiler_level >= 23
+                    && self.class.enclosing.as_ref() != Some(name)
+                {
+                    NONE
                 } else {
                     self.frame.outer
                 }
             }
             Expr::Name(name, _) | Expr::ScopedName(name, ..) => {
-                self.frame.local(name).copied().unwrap_or(0)
+                self.frame.local(name).copied().unwrap_or(NONE)
             }
             Expr::Call(base, _, args, _, Some(s)) => {
                 let target = self.calls.get(self.class, s.selector, false);
@@ -399,32 +623,38 @@ impl<'a> Analyzer<'a> {
                     s.arguments,
                     target,
                     receiver,
-                    0,
+                    NONE,
                     args,
                     positions.map_or(&[], |r| r.as_ref()),
                 )
             }
             Expr::New(_, args, ..) => self.allocation(args, None),
-            Expr::Anonymous(_, args) => self.anonymous(args, None),
+            Expr::Anonymous(name, args) => self.anonymous(name, args, None),
             Expr::MemberNew(base, new) if new.anonymous.is_some() => {
-                self.anonymous(&new.args, Some(base))
+                self.anonymous(new.anonymous.as_deref().unwrap(), &new.args, Some(base))
             }
             Expr::MemberNew(base, new) => self.allocation(&new.args, Some(base)),
             Expr::ReferenceCast(_, value, ..) => self.expr(value),
             Expr::Index(array, index, _) => {
                 let array = self.expr(array);
                 self.expr(index);
-                if array & INDIRECT != 0 {
-                    DIRECT | INDIRECT
+                if array.flags & INDIRECT != 0 {
+                    Refs {
+                        flags: DIRECT | INDIRECT,
+                        class: None,
+                    }
                 } else {
-                    0
+                    NONE
                 }
             }
             Expr::ArrayInit(_, elems, ..) => {
-                if elems.iter().fold(0, |refs, e| refs | self.expr(e)) != 0 {
-                    INDIRECT
+                if elems.iter().fold(NONE, |refs, e| refs | self.expr(e)).flags
+                    & (DIRECT | INDIRECT)
+                    != 0
+                {
+                    DEFERRED
                 } else {
-                    0
+                    NONE
                 }
             }
             Expr::Field(base, ..)
@@ -433,7 +663,7 @@ impl<'a> Analyzer<'a> {
             | Expr::InstanceOf(base, ..)
             | Expr::Matches(base, ..) => {
                 self.expr(base);
-                0
+                NONE
             }
             Expr::Binary(a, _, b, _)
             | Expr::And(a, b, _)
@@ -442,7 +672,7 @@ impl<'a> Analyzer<'a> {
             | Expr::Compound(a, _, b, _) => {
                 self.expr(a);
                 self.expr(b);
-                0
+                NONE
             }
             Expr::Conditional(cond, a, b, _) => {
                 self.expr(cond);
@@ -453,44 +683,48 @@ impl<'a> Analyzer<'a> {
                 if let Some(rhs) = rhs {
                     self.expr(rhs);
                 }
-                0
+                NONE
             }
             Expr::Assign(lhs, rhs, _) => {
                 self.assign(lhs, &rhs.expr);
-                0
+                NONE
             }
             Expr::Switch(sw) => self.switch(sw),
             Expr::Lambda(l) => self.closure(|a| {
                 a.frame
                     .locals
-                    .extend(l.params.iter().map(|n| (n.as_str(), 0)));
+                    .extend(l.params.iter().map(|n| (n.as_str(), NONE)));
                 match &l.body {
                     LambdaBody::Value(v) => a.expr(&v.expr),
                     LambdaBody::Block(b) => {
                         a.statements(b);
-                        0
+                        NONE
                     }
                 }
             }),
             Expr::MethodReference(base, _, site, _) => {
                 let receiver = self.expr(base);
                 let Some(t) = self.calls.get(self.class, *site, true) else {
-                    return 0;
+                    return NONE;
                 };
                 let outer = self.outer_ref(Some(t));
                 self.closure(|a| {
-                    a.invoke(
+                    let result = a.invoke(
                         *site,
                         Some(t),
                         receiver,
-                        if t.constructor { outer } else { 0 },
+                        if t.constructor { outer } else { NONE },
                         &[],
                         &[],
                     );
-                    0
+                    if a.classes.compiler_level >= 23 {
+                        result
+                    } else {
+                        NONE
+                    }
                 })
             }
-            _ => 0,
+            _ => NONE,
         }
     }
 
@@ -504,7 +738,7 @@ impl<'a> Analyzer<'a> {
         }
     }
 
-    fn switch(&mut self, sw: &'a Switch) -> u8 {
+    fn switch(&mut self, sw: &'a Switch) -> Refs<'a> {
         self.expr(&sw.selector);
         let previous = std::mem::take(&mut self.frame.yielded);
         let scope = self.frame.locals.len();
@@ -513,6 +747,27 @@ impl<'a> Analyzer<'a> {
         }
         self.frame.locals.truncate(scope);
         std::mem::replace(&mut self.frame.yielded, previous)
+    }
+
+    fn iterator_call(
+        &mut self,
+        site: usize,
+        receiver: Refs<'a>,
+        owner: &str,
+        name: &str,
+    ) -> Refs<'a> {
+        if receiver == NONE {
+            return NONE;
+        }
+        let method = self.classes.get(owner).ok().and_then(|owner| {
+            let class = self.classes.source_class(receiver.class?)?;
+            let inherited = owner
+                .methods
+                .iter()
+                .find(|m| m.name == name && m.params.is_empty())?;
+            self.implementation(class, owner, inherited)
+        });
+        self.evaluate_call(site, method, receiver, NONE, &[], &[])
     }
 
     fn block(&mut self, body: &'a [Statement]) {
@@ -538,7 +793,7 @@ impl<'a> Analyzer<'a> {
             }
             match &statement.kind {
                 Stmt::Local(decl, init) => {
-                    let refs = init.as_ref().map_or(0, |v| self.expr(&v.expr));
+                    let refs = init.as_ref().map_or(NONE, |v| self.expr(&v.expr));
                     self.frame.locals.push((&decl.name, refs));
                 }
                 Stmt::Eval(e) => {
@@ -546,7 +801,7 @@ impl<'a> Analyzer<'a> {
                 }
                 Stmt::Assign(a, b) => self.assign(a, &b.expr),
                 Stmt::Throw(e) => {
-                    if self.expr(e) != 0
+                    if self.expr(e) != NONE
                         && let Some(site) = statement.offset
                     {
                         self.leak(site)
@@ -554,15 +809,21 @@ impl<'a> Analyzer<'a> {
                 }
                 Stmt::Return {
                     value: Some(value), ..
-                } => self.frame.result |= self.expr(&value.expr),
-                Stmt::Yield { value, .. } => self.frame.yielded |= self.expr(&value.expr),
+                } => {
+                    let refs = self.expr(&value.expr);
+                    self.frame.result |= refs;
+                }
+                Stmt::Yield { value, .. } => {
+                    let refs = self.expr(&value.expr);
+                    self.frame.yielded |= refs;
+                }
                 Stmt::This(args) => {
                     let t = self.calls.get(self.class, args.offset, false);
                     self.invoke(
                         args.offset,
                         t,
                         self.frame.receiver,
-                        0,
+                        NONE,
                         &args.values,
                         &args.positions,
                     );
@@ -584,7 +845,7 @@ impl<'a> Analyzer<'a> {
                 Stmt::Try(b, catches) => {
                     self.block(b);
                     for c in catches {
-                        self.frame.locals.push((&c.name, 0));
+                        self.frame.locals.push((&c.name, NONE));
                         self.block(&c.body);
                         self.frame.locals.pop();
                     }
@@ -620,11 +881,25 @@ impl<'a> Analyzer<'a> {
                     a.expr(cond);
                 }),
                 Stmt::ForEach(d, e, b) => self.looped(|a| {
-                    let array = a.expr(e);
-                    let element = if array & INDIRECT != 0 {
-                        DIRECT | INDIRECT
+                    let array = a.expr(&e.expr);
+                    let element = if a
+                        .calls
+                        .iterables
+                        .get(&a.class.name)
+                        .is_some_and(|vars| vars.contains(&d.name_offset))
+                    {
+                        let site = e.offset.unwrap_or(d.name_offset);
+                        let iterator =
+                            a.iterator_call(site, array, "java/lang/Iterable", "iterator");
+                        a.iterator_call(site, iterator, "java/util/Iterator", "hasNext");
+                        a.iterator_call(site, iterator, "java/util/Iterator", "next")
+                    } else if array.flags & INDIRECT != 0 {
+                        Refs {
+                            flags: DIRECT | INDIRECT,
+                            class: None,
+                        }
                     } else {
-                        0
+                        NONE
                     };
                     a.frame.locals.push((&d.name, element));
                     a.block(b);

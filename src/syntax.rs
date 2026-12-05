@@ -1669,7 +1669,7 @@ pub enum Stmt {
     EnumValues(String),
     EnumValueOf,
     RecordObjectMethod,
-    ForEach(LocalDecl, Expr, Vec<Statement>),
+    ForEach(LocalDecl, LocatedExpr, Vec<Statement>),
     Throw(Expr),
     Labeled(String, bool, Vec<Statement>),
     Break(Option<String>),
@@ -6803,7 +6803,7 @@ impl<'a> Parser<'a> {
             }
             self.anchor_variable_groups(&local.annotations, local.name_offset);
             if for_loop && locals.is_empty() && self.take(":") {
-                let iterable = self.expr(0)?;
+                let iterable = self.located_expr()?;
                 self.need(")")?;
                 return Ok(Stmt::ForEach(local, iterable, self.flow_arm()?));
             }

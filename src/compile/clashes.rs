@@ -408,7 +408,7 @@ pub(super) fn inherited_subsignature(
     inherited_signatures_match(classes, receiver, a, b, Signature::subsignature)
 }
 
-pub(super) fn declared_subsignature(
+pub(crate) fn declared_subsignature(
     classes: &Classes<'_>,
     class: &Class,
     method: &Method,

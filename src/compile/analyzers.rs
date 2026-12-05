@@ -47,12 +47,12 @@ fn statement_exprs(stmt: &mut Statement, f: &mut dyn FnMut(&mut Expr)) {
         Stmt::Yield { value: v, .. } => each(&mut v.expr),
         Stmt::Synchronized(e, _)
         | Stmt::Resource(_, e, ..)
-        | Stmt::ForEach(_, e, _)
         | Stmt::Throw(e)
         | Stmt::Eval(e)
         | Stmt::DoWhile(_, e)
         | Stmt::If(e, ..)
         | Stmt::Loop(Some(e), ..) => each(e),
+        Stmt::ForEach(_, e, _) => each(&mut e.expr),
         Stmt::Switch(s) => each(&mut s.selector),
         Stmt::Super(e, args) => {
             if let Some(e) = e {
@@ -441,7 +441,7 @@ impl<'a> Context<'a, '_> {
             Stmt::Resource(Some(local), init, ..) => (local, init),
             Stmt::ForEach(local, iterable, _) => {
                 if let Some(declared) = &local.ty
-                    && let Some(element) = self.element_type(iterable, before)
+                    && let Some(element) = self.element_type(&iterable.expr, before)
                     && element.upward_projection().unwrap_or(element) == *declared
                 {
                     found.push((local.name_offset, WarningKind::RedundantLocalType));
