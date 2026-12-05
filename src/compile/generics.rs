@@ -852,11 +852,83 @@ fn bind_result<'a>(
     Some(())
 }
 
-pub(super) fn narrowing_type(
+/// A local class in an instance of a generic type carries that instantiation even when unnamed in the source.
+pub(super) fn local_cast_type(classes: &Classes<'_>, ty: &Type) -> Result<Option<Type>> {
+    match ty {
+        Type::Array(element) => {
+            return Ok(local_cast_type(classes, element)?.map(|ty| ty.array_of(1)));
+        }
+        Type::Member(outer, inner) => {
+            return Ok(local_cast_type(classes, outer)?
+                .map(|outer| Type::Member(outer.into(), inner.clone())));
+        }
+        Type::Object(name) | Type::Parameterized(name, _) if name.contains('$') => {}
+        _ => return Ok(None),
+    }
+    let name = ty.class_name().unwrap();
+    let Some(class) = classes.find(&name)? else {
+        return Ok(None);
+    };
+    let Some(parent) = class.outer_instance() else {
+        return Ok(None);
+    };
+    if matches!(ty, Type::Object(_)) && classes.class_parameters(&name)? != ClassParameters::None {
+        return Ok(None);
+    }
+    let parent = classes.get(parent)?;
+    let declaration = instance_type_in(
+        classes,
+        parent,
+        Some(crate::diagnostics::where_clauses::Declaration(class, None)),
+    )?;
+    let outer = match local_cast_type(classes, &declaration)? {
+        Some(outer) => outer,
+        None if class.local.is_some() && !declaration.reifiable() => declaration,
+        None => return Ok(None),
+    };
+    Ok(Some(Type::Member(outer.into(), ty.clone().into())))
+}
+
+pub(super) fn cast_supertype(
     classes: &Classes<'_>,
+    from: &Type,
+    name: &str,
+) -> Result<Option<Type>> {
+    let Some(projected) = as_super(classes, from, name)? else {
+        return Ok(None);
+    };
+    Ok(Some(
+        local_cast_type(classes, &projected)?.unwrap_or(projected),
+    ))
+}
+
+pub(super) fn narrowing_type(
+    ctx: &Context<'_, '_>,
     target: &Type,
     source: &Type,
 ) -> Result<Option<Type>> {
+    fn freshen(ty: &Type, parameters: &mut Vec<(String, Type)>) -> Type {
+        match ty {
+            Type::Member(outer, inner) => Type::Member(
+                freshen(outer, parameters).into(),
+                freshen(inner, parameters).into(),
+            ),
+            Type::Parameterized(owner, args) => Type::Parameterized(
+                owner.clone(),
+                args.iter()
+                    .map(|arg| {
+                        let Type::Variable(_, bound) = arg else {
+                            return arg.clone();
+                        };
+                        let index = parameters.len();
+                        parameters.push((owner.clone(), arg.clone()));
+                        Type::Variable(format!("#cast.{index}"), bound.clone())
+                    })
+                    .collect(),
+            ),
+            other => other.clone(),
+        }
+    }
     fn constrain(pattern: &Type, actual: &Type, vars: &mut HashMap<String, Type>) {
         match (pattern, actual) {
             (Type::Variable(name, _), value) => {
@@ -881,16 +953,43 @@ pub(super) fn narrowing_type(
     let Some(name) = source.class_name() else {
         return Ok(None);
     };
+    let classes = ctx.classes;
     let owner = classes.get(&target.class_name().ok_or("missing narrowing type")?)?;
     let declared = instance_type(classes, owner)?;
-    let Some(pattern) = as_super(classes, &declared, &name)? else {
+    let declared = local_cast_type(classes, &declared)?.unwrap_or(declared);
+    let mut parameters = vec![];
+    let declared = freshen(&declared, &mut parameters);
+    let Some(pattern) = cast_supertype(classes, &declared, &name)? else {
         return Ok(None);
     };
     let mut vars = HashMap::new();
     constrain(&pattern, source, &mut vars);
-    Ok(Some(map_variables(&declared, &|n, _| {
-        Some(vars.get(n).cloned().unwrap_or(Type::Wildcard))
-    })))
+    let scope = crate::diagnostics::where_clauses::Declaration(ctx.class, Some(ctx.lexical_method));
+    let instantiate = |n: &str, _: &Type| {
+        let index: usize = n.strip_prefix("#cast.")?.parse().ok()?;
+        let (owner, declaration) = parameters.get(index)?;
+        if let Some(ty) = vars.get(n) {
+            return Some(ty.clone());
+        }
+        let Type::Variable(name, _) = declaration else {
+            return None;
+        };
+        let owner = classes.get(owner).ok()?;
+        Some(
+            if contains_variable(source, &|v| {
+                matches!(v, Type::Variable(n, bound) if n == name && bound.lexical_owner().map_or_else(
+                    || scope.class_parameter(classes, name, owner), |class| class == owner.name))
+            }) {
+                declaration.clone()
+            } else {
+                Type::Wildcard
+            },
+        )
+    };
+    Ok(
+        assignable(classes, &map_variables(&pattern, &instantiate), source)?
+            .then(|| map_variables(&declared, &instantiate)),
+    )
 }
 
 pub(super) fn constructed_type(
@@ -2261,14 +2360,18 @@ pub(super) fn explicit_bounds(
 }
 
 fn mentions_cast_variable(ty: &Type, variable: &Type) -> bool {
+    contains_variable(ty, &|v| same_type_reference(v, variable))
+}
+
+fn contains_variable(ty: &Type, check: &impl Fn(&Type) -> bool) -> bool {
     match ty {
-        Type::Variable(..) => same_type_reference(ty, variable),
-        Type::Array(t) | Type::Super(t) | Type::Extends(t) => mentions_cast_variable(t, variable),
+        Type::Variable(..) => check(ty),
+        Type::Array(t) | Type::Super(t) | Type::Extends(t) => contains_variable(t, check),
         Type::Parameterized(_, args) | Type::Intersection(args) => {
-            args.iter().any(|t| mentions_cast_variable(t, variable))
+            args.iter().any(|t| contains_variable(t, check))
         }
         Type::Member(owner, inner) => {
-            mentions_cast_variable(owner, variable) || mentions_cast_variable(inner, variable)
+            contains_variable(owner, check) || contains_variable(inner, check)
         }
         _ => false,
     }

@@ -84,34 +84,49 @@ pub(super) fn unchecked_bound(classes: &Classes<'_>, from: &Type, to: &Type) -> 
         .then(|| unchecked_warning(classes, from, to).unwrap_or(true))
 }
 
-pub(super) fn unchecked_cast(classes: &Classes<'_>, from: &Type, to: &Type) -> Result<bool> {
-    if to.reifiable() || assignable(classes, from, to)? {
+pub(super) fn unchecked_cast(ctx: &Context<'_, '_>, from: &Type, to: &Type) -> Result<bool> {
+    let classes = ctx.classes;
+    let to_type = generics::local_cast_type(classes, to)?;
+    let to = to_type.as_ref().unwrap_or(to);
+    if to.reifiable() {
+        return Ok(false);
+    }
+    let from_type = generics::local_cast_type(classes, from)?;
+    let from = from_type.as_ref().unwrap_or(from);
+    if assignable(classes, from, to)? {
+        return Ok(false);
+    }
+    if to_type.is_some()
+        && let Some(name) = to.class_name()
+        && let Some(site) = generics::cast_supertype(classes, from, &name)?
+        && assignable(classes, &site, to)?
+    {
         return Ok(false);
     }
     match (from, to) {
         (_, Type::Intersection(bounds)) => {
             for bound in bounds {
-                if unchecked_cast(classes, from, bound)? {
+                if unchecked_cast(ctx, from, bound)? {
                     return Ok(true);
                 }
             }
             Ok(false)
         }
-        (Type::Array(from), Type::Array(to)) => unchecked_cast(classes, from, to),
+        (Type::Array(from), Type::Array(to)) => unchecked_cast(ctx, from, to),
         (Type::Variable(_, bound), _) => {
-            unchecked_cast(classes, &generics::upper_bound(bound, from), to)
+            unchecked_cast(ctx, &generics::upper_bound(bound, from), to)
         }
-        (Type::Capture(c), _) => unchecked_cast(classes, &c.upper, to),
+        (Type::Capture(c), _) => unchecked_cast(ctx, &c.upper, to),
         (Type::Intersection(bounds), _) => {
             for bound in bounds {
-                if !unchecked_cast(classes, bound, to)? {
+                if !unchecked_cast(ctx, bound, to)? {
                     return Ok(false);
                 }
             }
             Ok(true)
         }
         (_, Type::Parameterized(..) | Type::Member(..)) => {
-            if let Some(inferred) = generics::narrowing_type(classes, to, from)? {
+            if let Some(inferred) = generics::narrowing_type(ctx, to, from)? {
                 return Ok(!assignable(classes, &inferred, to)?);
             }
             Ok(true)

@@ -500,3 +500,64 @@ fn functional_results_report_unchecked_conversions_in_context() {
         &["-Xlint:unchecked"],
     );
 }
+
+#[test]
+fn local_type_tests_check_the_enclosing_type_arguments() {
+    compare_diagnostics(
+        "instanceof-local-context",
+        &[(
+            "Host.java",
+            r#"class Host<T> {
+    static class Base<U> {}
+    class MemberBase<U> {}
+    <T> boolean shadowed(Base<T> source) {
+        class Local<T> extends Base<T> {}
+        return source instanceof Local<?>;
+    }
+    void test(Object o, Base<?> unknown, MemberBase<?> other) {
+        class Local extends Base<T> { class Member<U> {} }
+        class Fixed extends MemberBase<String> {}
+        boolean bad = o instanceof Local;
+        bad = unknown instanceof Local l;
+        bad = o instanceof Local.Member<?>;
+        bad = o instanceof Local[];
+        bad = other instanceof Fixed;
+        bad = getClass() instanceof Class<Host<T>>;
+    }
+}"#,
+        )],
+        &[],
+    );
+    let output = compare_program(
+        "instanceof-local-supertype",
+        r#"package demo;
+public class Main<T> {
+    static class Base<U> {}
+    void run() {
+        class Local extends Base<T> {}
+        class Child extends Local {}
+        class Generic<X> extends Base<X> {}
+        Child child = new Child();
+        Base<T> base = child;
+        Local local = child;
+        System.out.println(local instanceof Child);
+        System.out.println(child instanceof Local);
+        System.out.println(base instanceof Local l);
+        base = new Generic<T>();
+        System.out.println(base instanceof Generic<?>);
+        System.out.println(base instanceof Generic<T> g);
+    }
+    Base<java.util.List<T>> field = new Base<>();
+    <T> boolean shadowed() {
+        class Local<T> extends Base<T> {}
+        return field instanceof Local<?>;
+    }
+    public static void main(String[] args) {
+        Main<String> instance = new Main<>();
+        instance.run();
+        System.out.println(instance.shadowed());
+    }
+}"#,
+    );
+    assert_eq!(output, b"true\ntrue\ntrue\ntrue\ntrue\nfalse\n");
+}

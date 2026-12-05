@@ -1619,7 +1619,7 @@ impl<'a, 'p> Context<'a, 'p> {
                         } else {
                             None
                         };
-                        let receiver = generics::instance_type(self.classes, self.class)?;
+                        let receiver = self.lexical_instance_type(self.class)?;
                         let qualified_outer = if let Some(base) = qualifier {
                             let outer = owner.outer_instance().ok_or_else(|| {
                                 format!("{} does not take an enclosing instance", owner.name)
@@ -2119,6 +2119,12 @@ impl<'a, 'p> Context<'a, 'p> {
         }
     }
 
+    fn lexical_instance_type(&self, class: &Class) -> Result<Type> {
+        let scope =
+            crate::diagnostics::where_clauses::Declaration(self.class, Some(self.lexical_method));
+        generics::instance_type_in(self.classes, class, Some(scope))
+    }
+
     fn load_this(&mut self) -> Result<Type> {
         if self.before_super {
             return Err("cannot use this before calling the superclass constructor".into());
@@ -2127,7 +2133,7 @@ impl<'a, 'p> Context<'a, 'p> {
             return Err("this requires an instance".into());
         }
         self.code.op(0x2a, 1);
-        generics::instance_type(self.classes, self.class)
+        self.lexical_instance_type(self.class)
     }
     fn checked_expr(&mut self, expr: &Expr, ty: &Type) -> Result<()> {
         let actual = self.target_expr(expr, ty)?;
@@ -3053,7 +3059,7 @@ impl<'a, 'p> Context<'a, 'p> {
             }
             let ty = self.accessed_field_type(
                 owner,
-                &generics::instance_type(self.classes, scoped.receiver)?,
+                &self.lexical_instance_type(scoped.receiver)?,
                 field,
                 usage,
                 offset,
@@ -3996,7 +4002,7 @@ impl<'a, 'p> Context<'a, 'p> {
             }
             None => {
                 if let Some(scope) = self.lexical_method_owner(name)? {
-                    receiver_type = Some(generics::instance_type(self.classes, scope)?);
+                    receiver_type = Some(self.lexical_instance_type(scope)?);
                     (scope, None)
                 } else {
                     let mut methods = self.imported_methods(name, Some(args.len()))?;
@@ -5216,7 +5222,7 @@ impl<'a, 'p> Context<'a, 'p> {
             let receiver = if let Some(receiver) = receiver {
                 Some(receiver)
             } else if let Some((scope, _)) = self.enclosing_instance_from(class, false)? {
-                lexical = generics::instance_type(self.classes, scope)?;
+                lexical = self.lexical_instance_type(scope)?;
                 Some(&lexical)
             } else {
                 None
@@ -5813,7 +5819,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     return Err(format!("invalid cast from {actual:?} to {ty:?}"));
                 }
                 self.warn_unsafe_varargs_use(value, ty, false, Some(site.operand));
-                if self.pool.emitting && conversions::unchecked_cast(self.classes, &actual, ty)? {
+                if self.pool.emitting && conversions::unchecked_cast(self, &actual, ty)? {
                     let from = generics::capture_conversion(self.classes, actual.clone(), value);
                     self.classes
                         .warnings
@@ -5875,7 +5881,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     return self.load_this();
                 }
                 self.code.op(0x01, 1);
-                generics::instance_type(self.classes, self.class)
+                self.lexical_instance_type(self.class)
             }
             Expr::EnclosingThis(name, offset) => {
                 let class = self.classes.get(name)?;
@@ -5894,11 +5900,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     self.non_static_variable("this", Some(*offset))?;
                     self.code.op(0x01, 1);
                 }
-                let scope = crate::diagnostics::where_clauses::Declaration(
-                    self.class,
-                    Some(self.lexical_method),
-                );
-                generics::instance_type_in(self.classes, class, Some(scope))
+                self.lexical_instance_type(class)
             }
             Expr::Name(name, _)
             | Expr::ScopedName(name, ..)
@@ -7045,6 +7047,7 @@ impl<'a, 'p> Context<'a, 'p> {
         site: TypeTestSite,
     ) -> Result<()> {
         let source = self.expr(value)?;
+        let source = generics::capture_conversion(self.classes, source, value);
         let check = binding.map_or(site.operator, |local| local.name_offset);
         self.check_declared_type(ty, Some(TypeUseSite::At(check)))?;
         if let Some(local) = binding {
@@ -7057,7 +7060,12 @@ impl<'a, 'p> Context<'a, 'p> {
             self.case_error(site.value, BodyError::TypeMismatch(source, ty.clone()))?;
             return Ok(());
         }
-        let legacy = if self.classes.source_level < 16 && !ty.reifiable() {
+        let legacy = if self.classes.source_level < 16
+            && !generics::local_cast_type(self.classes, ty)?
+                .as_ref()
+                .unwrap_or(ty)
+                .reifiable()
+        {
             Some((1, "reifiable.types.instanceof", 16))
         } else if binding.is_some()
             && self.classes.source_level < 21
@@ -7069,13 +7077,17 @@ impl<'a, 'p> Context<'a, 'p> {
         };
         if let Some((bit, feature, since)) = legacy {
             let reported = &self.classes.reported_pattern_features;
-            if self.pool.emitting && reported.get() & bit == 0 {
-                reported.set(reported.get() | bit);
-                let msg = DeclarationError::Feature(feature, self.classes.source_level, since)
-                    .message(true);
-                self.case_error(site.operator, BodyError::MethodDeclaration(msg))?;
+            if reported.get() & bit == 0 {
+                if self.pool.emitting {
+                    reported.set(reported.get() | bit);
+                    let msg = DeclarationError::Feature(feature, self.classes.source_level, since)
+                        .message(true);
+                    self.case_error(site.operator, BodyError::MethodDeclaration(msg))?;
+                }
+                return Ok(());
             }
-        } else if conversions::unchecked_cast(self.classes, &source, ty)? {
+        }
+        if conversions::unchecked_cast(self, &source, ty)? {
             let mut printer = crate::diagnostics::TypePrinter::new(self.classes);
             let message = format!(
                 "compiler.err.instanceof.reifiable.not.safe: {}, {}",
