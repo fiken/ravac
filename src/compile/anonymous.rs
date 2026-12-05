@@ -167,6 +167,14 @@ impl<'a> Context<'a, '_> {
             return Ok(Type::Null);
         }
         let parent = self.classes.get(class.anonymous_parent())?;
+        if self.classes.compiler_level >= 24
+            && qualifier.is_none()
+            && self.uninitialized_enclosing_instance(parent)?
+        {
+            self.case_error(args.offset, BodyError::BeforeConstructor("this".into()))?;
+            self.code.op(0x01, 1);
+            return Ok(Type::Object(binary.into()));
+        }
         if self.reject_nongeneric_diamond(
             parent,
             args,
@@ -206,8 +214,7 @@ impl<'a> Context<'a, '_> {
             }
         }
         if anon.bindings.get().is_none() {
-            anon.has_outer
-                .set(self.slot("this").is_some() && !self.before_super);
+            anon.has_outer.set(self.local_class_has_outer(class));
         }
         // javac mister disse annotasjonene når klassen opprettes i en lambdakropp.
         if !self.method.name.starts_with("lambda$") {
@@ -292,8 +299,8 @@ impl<'a> Context<'a, '_> {
             }
             self.code.indexed(0xbb, self.pool.class(binary), 1);
             self.code.op(0x59, 1);
-            if anon.has_outer.get() {
-                self.load_this()?;
+            if class.outer_instance().is_some() {
+                self.load_enclosing_instance_at(class, Some(args.offset))?;
             }
         } else {
             let member = anon
@@ -348,7 +355,7 @@ impl<'a> Context<'a, '_> {
             }
             let outer = AllocationOuter::Anonymous {
                 body_end: class.hierarchy_sites.as_ref().map_or(args.end, |s| s.end),
-                enclosing: anon.has_outer.get(),
+                enclosing: class.outer_instance().is_some(),
                 qualifier: qualifier.map(|q| q.slot),
             };
             let trace_candidates = (self.classes.resolution_notes.is_some()
@@ -755,7 +762,9 @@ impl<'a> Context<'a, '_> {
                 candidates.push((c.local.clone(), c.field.ty.clone(), field));
             }
         }
-        let quirk = self.method.name == "<init>" && self.slot("<outer>").is_some();
+        let quirk = self.method.name == "<init>"
+            && self.slot("<outer>").is_some()
+            && class.outer_this.early_enclosing.get().is_none();
         let visible = candidates.iter().map(|(n, ..)| n.as_str()).collect();
         let (inherited, mut order) = local_classes::free_variables(self.classes, class, visible)?;
         if quirk {
@@ -788,7 +797,7 @@ impl<'a> Context<'a, '_> {
     }
 
     /// Spor for en fanget variabel ved opprettelsen av en lokal eller anonym klasse.
-    fn capture_slot(&self, name: &str) -> Option<(usize, Type)> {
+    pub(super) fn capture_slot(&self, name: &str) -> Option<(usize, Type)> {
         self.slot(name).or_else(|| {
             self.before_super
                 .then(|| self.slot(&format!("<capture:{name}>")))
@@ -917,7 +926,12 @@ impl<'a> Context<'a, '_> {
         }
         let mut scope = self.class;
         while scope.name != scoped.receiver.name {
-            let Some(next) = scope.outer_instance() else {
+            let enclosing = if scope.outer_this.early_enclosing.get().is_some() {
+                scope.enclosing.as_deref()
+            } else {
+                scope.outer_instance()
+            };
+            let Some(next) = enclosing else {
                 return Ok(None);
             };
             scope = self.classes.get(next)?;
@@ -934,9 +948,12 @@ impl<'a> Context<'a, '_> {
             return Ok(self.before_super);
         }
         while let Some(enclosing) = &scope.enclosing {
-            if let Some(anon) = &scope.anonymous
-                && anon.created_before_super.get()
-                && *enclosing == owner.name
+            if *enclosing == owner.name
+                && (scope.outer_this.early_enclosing.get().is_some()
+                    || scope
+                        .anonymous
+                        .as_ref()
+                        .is_some_and(|a| a.created_before_super.get()))
             {
                 return Ok(true);
             }
@@ -1064,11 +1081,19 @@ impl<'a> Context<'a, '_> {
     }
 
     pub(super) fn uninitialized_enclosing_instance(&self, class: &Class) -> Result<bool> {
-        Ok(self.before_super
-            && class.outer_instance().is_some()
-            && self
-                .enclosing_instance_from(class, false)?
-                .is_some_and(|(scope, _)| scope.name == self.class.name))
+        if class.outer_instance().is_none()
+            || (!self.before_super
+                && (self.classes.compiler_level < 24 || self.class.enclosing.is_none()))
+        {
+            return Ok(false);
+        }
+        let Some((scope, _)) = self.enclosing_instance_from(class, false)? else {
+            return Ok(false);
+        };
+        if scope.name == self.class.name {
+            return Ok(self.before_super);
+        }
+        Ok(self.classes.compiler_level >= 24 && self.uninitialized_receiver(scope)?)
     }
 
     /// Den leksikalt omsluttende klassen som gir `class` sin ytre instans, som javacs

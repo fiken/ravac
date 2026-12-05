@@ -1,26 +1,40 @@
 use super::*;
 
 impl<'a> Context<'a, '_> {
-    pub(super) fn prepare_local_class(&mut self, name: &str) -> Result<()> {
-        if self.probing_types || !self.pool.emitting {
-            return Ok(());
+    pub(super) fn local_class_has_outer(&self, class: &Class) -> bool {
+        if self.before_super && self.classes.compiler_level >= 24 && class.flags & STATIC == 0 {
+            return class
+                .outer_this
+                .early_enclosing
+                .get_or_init(|| self.class.outer_instance().map(str::to_owned))
+                .is_some();
         }
+        !self.before_super && self.slot("this").is_some()
+    }
+
+    pub(super) fn prepare_local_class(&mut self, name: &str) -> Result<()> {
         let class = self.classes.get(name)?;
         let local = class.local.as_ref().ok_or("expected local class")?;
         if local.bindings.get().is_none() {
-            local
-                .has_outer
-                .set(self.slot("this").is_some() && !self.before_super);
-            let visible: HashSet<_> = self
+            local.has_outer.set(self.local_class_has_outer(class));
+        }
+        if self.probing_types || !self.pool.emitting {
+            return Ok(());
+        }
+        if local.bindings.get().is_none() {
+            let mut visible: HashSet<_> = self
                 .locals
                 .iter()
                 .map(|(n, _)| n.as_str())
                 .filter(|n| *n != "this" && !n.starts_with('<'))
                 .collect();
+            if self.before_super && self.classes.compiler_level >= 24 {
+                visible.extend(self.class.local_captures().map(|c| c.local.as_str()));
+            }
             let (_, used) = free_variables(self.classes, class, visible)?;
             let mut bindings = Vec::new();
             for n in used {
-                let (_, ty) = self.slot(&n).ok_or("missing enclosing variable")?;
+                let (_, ty) = self.capture_slot(&n).ok_or("missing enclosing variable")?;
                 bindings.push(self.capture_binding(&n, &ty, format!("val${n}")));
             }
             self.check_capture_field_names(class, &bindings)?;
@@ -107,7 +121,7 @@ impl<'a> Context<'a, '_> {
             };
             scope = self.classes.get(parent)?;
         }
-        if let Some((slot, ty)) = self.slot(&c.local) {
+        if let Some((slot, ty)) = self.capture_slot(&c.local) {
             return self.code.load(slot, &ty);
         }
         self.read_field(None, &c.local, None)?;
