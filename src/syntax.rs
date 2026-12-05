@@ -252,6 +252,28 @@ impl Type {
         )
     }
 
+    pub(crate) fn erroneous(&self, missing: &impl Fn(&str) -> Result<bool>) -> Result<bool> {
+        match self {
+            Self::Object(name) => missing(name),
+            Self::Parameterized(name, args) => {
+                if missing(name)? {
+                    return Ok(true);
+                }
+                for arg in args {
+                    if arg.erroneous(missing)? {
+                        return Ok(true);
+                    }
+                }
+                Ok(false)
+            }
+            Self::Member(owner, member) => {
+                Ok(owner.erroneous(missing)? || member.erroneous(missing)?)
+            }
+            Self::Array(ty) => ty.erroneous(missing),
+            _ => Ok(false),
+        }
+    }
+
     pub(crate) fn direct_arguments(&self) -> &[Type] {
         match self {
             Self::Member(_, leaf) => leaf.direct_arguments(),

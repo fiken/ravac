@@ -1031,7 +1031,13 @@ impl<'a> Context<'a, '_> {
         let Some(actual) = self.diagnostic_arguments(args, None) else {
             return Ok(self.diagnose_argument_expressions(args, false));
         };
-        if matches!(ty, Some(Type::Variable(_, bound)) if bound.incomplete()) {
+        if matches!(ty, Some(Type::Variable(_, bound)) if bound.incomplete())
+            || ty.is_some_and(|t| {
+                self.classes
+                    .erroneous_type(t.member_lookup_bound())
+                    .unwrap_or(false)
+            })
+        {
             return Ok(true);
         }
         let ty = ty.cloned().unwrap_or_else(|| {

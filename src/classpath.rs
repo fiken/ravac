@@ -717,6 +717,17 @@ impl std::ops::Deref for Classes<'_> {
 }
 
 impl<'a> Classes<'a> {
+    pub fn missing_type(&self, ty: &Type) -> bool {
+        self.recover_missing
+            && ty
+                .declared_name()
+                .is_some_and(|name| self.find(name).is_ok_and(|class| class.is_none()))
+    }
+
+    pub fn erroneous_type(&self, ty: &Type) -> Result<bool> {
+        Ok(self.recover_missing && ty.erroneous(&|name| Ok(self.find(name)?.is_none()))?)
+    }
+
     pub fn duplicate_method(&self, owner: &Class, method: &Method) -> Option<DuplicateMethod> {
         if self.duplicate_methods.is_empty() {
             return None;

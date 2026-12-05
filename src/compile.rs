@@ -181,6 +181,9 @@ fn invalid_type_bound(
         for sig in bounds {
             let limit = crate::signature::ty(&mut &**sig, &bindings)
                 .ok_or("unsupported type parameter bound")?;
+            if classes.erroneous_type(&limit)? {
+                continue;
+            }
             let captured_bound = || {
                 let mut captured =
                     generics::capture_at(classes, ty.clone(), std::ptr::from_ref(ty) as usize);
@@ -231,6 +234,29 @@ fn same_type_reference(a: &Type, b: &Type) -> bool {
     a == b
 }
 
+fn equal_with_missing(classes: &Classes<'_>, a: &Type, b: &Type) -> bool {
+    if same_type_reference(a, b) || classes.missing_type(a) || classes.missing_type(b) {
+        return true;
+    }
+    match (a, b) {
+        (Type::Array(x), Type::Array(y))
+        | (Type::Extends(x), Type::Extends(y))
+        | (Type::Super(x), Type::Super(y)) => equal_with_missing(classes, x, y),
+        (Type::Parameterized(x, xs), Type::Parameterized(y, ys)) => {
+            x == y
+                && xs.len() == ys.len()
+                && xs
+                    .iter()
+                    .zip(ys)
+                    .all(|(u, v)| equal_with_missing(classes, u, v))
+        }
+        (Type::Member(x, u), Type::Member(y, v)) => {
+            equal_with_missing(classes, x, y) && equal_with_missing(classes, u, v)
+        }
+        _ => false,
+    }
+}
+
 fn subtype_check(
     classes: &Classes<'_>,
     actual: &Type,
@@ -239,7 +265,10 @@ fn subtype_check(
     allow_raw: bool,
 ) -> Result<bool> {
     let subtype = |from: &Type, to: &Type| subtype_check(classes, from, to, active, allow_raw);
-    if same_type_reference(actual, wanted) {
+    if same_type_reference(actual, wanted)
+        || classes.missing_type(actual)
+        || classes.missing_type(wanted)
+    {
         return Ok(true);
     }
     match (actual, wanted) {
@@ -343,7 +372,10 @@ fn subtype_check(
                         Type::Parameterized(name, _) if matches!(arg, Type::Parameterized(n, _) if n == name) => {
                             subtype(arg, bound)? && subtype(bound, arg)?
                         }
-                        t => same_type_reference(arg, t),
+                        t => {
+                            same_type_reference(arg, t)
+                                || classes.recover_missing && equal_with_missing(classes, arg, t)
+                        }
                     };
                     if !compatible {
                         return Ok(false);

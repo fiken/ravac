@@ -520,6 +520,9 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             return self.add_eq(a, s.clone());
         }
         if proper(s) && proper(t) {
+            if self.classes.recover_missing && super::equal_with_missing(self.classes, s, t) {
+                return Ok(());
+            }
             return Err(());
         }
         match (s, t) {
