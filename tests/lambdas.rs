@@ -533,6 +533,30 @@ class C {
 }
 
 #[test]
+fn deferred_block_shape_follows_flow_recovery_after_return() {
+    let source = r#"class C {
+        interface V { String f(String x); }
+        interface W { void f(int x); }
+        static void use(V f) {}
+        static void use(W f) {}
+        static void pair(V f, String s) {}
+        static void pair(W f, String s) {}
+        static void single(V f) {}
+        void test(boolean b) {
+            use(x -> { if (b) return ""; });
+            use(x -> { return ""; {} });
+            use(x -> { return ""; ; });
+            use(x -> { if (b) return ""; return; });
+            use(x -> { return ""; while (b) {} });
+            use(x -> { return ""; System.out.println(); return ""; });
+            single(x -> { return ""; System.out.println(); });
+            pair(x -> { if (b) return ""; }, 42);
+        }
+    }"#;
+    compare_diagnostics("deferred-block-recovery", &[("C.java", source)], &[]);
+}
+
+#[test]
 fn unmergeable_descriptors_list_the_declared_signatures() {
     let source = r#"import java.util.*;
 class C {

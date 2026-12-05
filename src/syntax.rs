@@ -1623,6 +1623,7 @@ impl From<Stmt> for Statement {
 
 #[derive(Clone)]
 pub enum Stmt {
+    Empty,
     LocalClass(String),
     Assert(Expr, Option<Expr>),
     Synchronized(Expr, Vec<Statement>),
@@ -6147,7 +6148,7 @@ impl<'a> Parser<'a> {
             return Ok(Stmt::Assert(condition, detail));
         }
         if self.take(";") {
-            return Ok(Stmt::Block(vec![]));
+            return Ok(Stmt::Empty);
         }
         if self.take("synchronized") {
             self.need("(")?;

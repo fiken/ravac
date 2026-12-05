@@ -160,6 +160,7 @@ impl Tree {
                 if *has_else { "if-else" } else { "if" },
                 vec![value(c)?, block(y)?, block(n)?],
             ),
+            Stmt::Empty => op("skip", vec![]),
             Stmt::Block(s) => block(s)?,
             Stmt::Local(d, init) if d.annotations.is_empty() => {
                 let mut nodes = vec![Self::Name(d.name.clone())];

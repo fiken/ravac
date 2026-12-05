@@ -233,7 +233,9 @@ impl Context<'_, '_> {
 pub(super) fn simple_fallthrough(statements: &[Statement]) -> Option<bool> {
     let mut falls = true;
     for statement in statements {
-        falls &= match &statement.kind {
+        // Flow resumes at an unreachable statement when checking lambda compatibility.
+        falls = match &statement.kind {
+            Stmt::Empty => falls,
             Stmt::Return { value: Some(_), .. } | Stmt::Throw(_) => false,
             Stmt::If(_, a, b, _) => simple_fallthrough(a)? | simple_fallthrough(b)?,
             Stmt::Block(body) | Stmt::Synchronized(_, body) | Stmt::Resource(_, _, body, _) => {
