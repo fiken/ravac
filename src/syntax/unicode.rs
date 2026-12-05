@@ -177,6 +177,10 @@ impl Translated {
     }
 
     pub fn position(&self, byte: usize) -> (usize, usize) {
+        self.position_with_tabs(byte, true)
+    }
+
+    pub fn position_with_tabs(&self, byte: usize, expand_tabs: bool) -> (usize, usize) {
         let (raw, end) = self.original_position(byte);
         let (mut line, mut column) = (1, 1);
         let mut cr = false;
@@ -191,7 +195,7 @@ impl Translated {
                     line += 1;
                     column = 1;
                 }
-                9 => column += 8 - (column - 1) % 8,
+                9 if expand_tabs => column += 8 - (column - 1) % 8,
                 _ => column += 1,
             }
             cr = ch == 13;
