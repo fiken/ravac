@@ -215,6 +215,56 @@ fn exact_primitive_reference_inputs_constrain_inferred_types() {
 }
 
 #[test]
+fn raw_type_method_references_wait_for_inferred_inputs() {
+    let output = compare_program(
+        "inference-raw-reference-input",
+        r#"package demo;
+class Main<X> {
+    interface Sink<T> { void take(T x); }
+    interface Both<A,T> { void take(A a, T x); }
+    static <T> void call(Sink<T> sink, T x) { sink.take(x); }
+    static <A,T> void call(Both<A,T> both, A a, T x) { both.take(a, x); }
+    static void wide(long x) { System.out.println(x); }
+    void bound(long x) { wide(-x); }
+    public static void main(String[] args) {
+        Main<Integer> instance = new Main<>();
+        call(Main::wide, 1);
+        call(Main::bound, instance, 2);
+        call(Main<Integer>::bound, instance, 3L);
+        call(instance::bound, 4L);
+    }
+}"#,
+    );
+    assert_eq!(output, b"1\n-2\n-3\n-4\n");
+}
+
+#[test]
+fn raw_references_do_not_infer_inputs_without_other_constraints() {
+    compare_diagnostics(
+        "inference-unconstrained-raw-reference",
+        &[(
+            "T.java",
+            r#"class T<X> {
+    interface Sink<V> { void take(V x); }
+    T(long x) {}
+    static void wide(long x) {}
+    void bound(long x) {}
+    static <V> void infer(Sink<V> sink) {}
+    static <V extends Integer> void bounded(Sink<V> sink) {}
+    void test(T raw) {
+        infer(T::wide);
+        infer(T::new);
+        infer(raw::bound);
+        bounded(T::wide);
+        bounded(T::new);
+    }
+}"#,
+        )],
+        &[],
+    );
+}
+
+#[test]
 fn dependent_result_bounds_preserve_array_subtyping() {
     compare_diagnostics(
         "inference-array-targets",
