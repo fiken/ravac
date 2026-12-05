@@ -254,3 +254,22 @@ fn leading_type_annotations_distinguish_field_access_from_invocation() {
         &[],
     );
 }
+
+#[test]
+fn underscore_identifiers_follow_the_source_level() {
+    let source = "class A<_> { _ value; _ id(_ _) { return _; } }";
+    for release in ["8", "11", "21"] {
+        compare(
+            "underscore_identifiers",
+            "A.java",
+            source,
+            &["--release", release, "-Xlint:-options", "-Werror"],
+        );
+    }
+    compare(
+        "underscore_bindings",
+        "Bindings.java",
+        "class Bindings { void run() { int _ = 1; var _; int x = _; } }",
+        &["--release", "21"],
+    );
+}

@@ -39,25 +39,32 @@ pub(crate) struct Lint {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) enum YieldWarning {
-    TypeName,
-    Invocation,
-    Reference,
+pub(crate) enum ParseWarning {
+    Underscore,
+    YieldTypeName,
+    YieldInvocation,
+    YieldReference,
 }
 
-impl YieldWarning {
+impl ParseWarning {
     pub(crate) fn message(self, raw: bool) -> &'static str {
         match (self, raw) {
-            (Self::TypeName, true) => "compiler.warn.restricted.type.not.allowed: yield, 14",
-            (Self::TypeName, false) => {
+            (Self::Underscore, true) => "compiler.warn.underscore.as.identifier",
+            (Self::Underscore, false) => {
+                "warning: as of release 9, '_' is a keyword, and may not be used as an identifier"
+            }
+            (Self::YieldTypeName, true) => "compiler.warn.restricted.type.not.allowed: yield, 14",
+            (Self::YieldTypeName, false) => {
                 "warning: as of release 14, 'yield' is a restricted type name and cannot be used for type declarations or as the element type of an array"
             }
-            (Self::Invocation, true) => "compiler.warn.invalid.yield",
-            (Self::Invocation, false) => {
+            (Self::YieldInvocation, true) => "compiler.warn.invalid.yield",
+            (Self::YieldInvocation, false) => {
                 "warning: 'yield' may become a restricted identifier in a future release\n  (to invoke a method called yield, qualify the yield with a receiver or type name)"
             }
-            (Self::Reference, true) => "compiler.warn.illegal.ref.to.restricted.type: yield",
-            (Self::Reference, false) => "warning: illegal reference to restricted type 'yield'",
+            (Self::YieldReference, true) => "compiler.warn.illegal.ref.to.restricted.type: yield",
+            (Self::YieldReference, false) => {
+                "warning: illegal reference to restricted type 'yield'"
+            }
         }
     }
 }
@@ -569,7 +576,7 @@ impl WarningKind {
                     )
                 });
             }
-            Self::YieldReference => return Some(YieldWarning::Reference.message(raw).into()),
+            Self::YieldReference => return Some(ParseWarning::YieldReference.message(raw).into()),
             Self::RestrictedType(name) => {
                 return Some(if raw {
                     match name.as_str() {

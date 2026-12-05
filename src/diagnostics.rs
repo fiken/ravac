@@ -184,7 +184,7 @@ pub enum DeclarationError {
     /// `T<>` i en type; typen brukes rå videre.
     EmptyTypeArguments,
     MissingPatternType,
-    MissingPatternBinding,
+    MissingBindingName,
     /// Manglende `:` eller `->` etter case-etikettene; gruppen parses videre.
     CaseLabelEnd,
     ResourceVariableExpected,
@@ -249,6 +249,11 @@ pub enum DeclarationError {
     VoidParameter,
     RestrictedType(String, RestrictedUse),
     LambdaParameters(&'static str),
+    UnderscoreAsIdentifier(bool),
+    UnderscoreNotVariable,
+    UnderscoreBrackets,
+    UnnamedPreviewDisabled,
+    MissingUnnamedInitializer,
     KeywordAsIdentifier(&'static str),
 }
 
@@ -276,7 +281,12 @@ impl DeclarationError {
     pub fn recoverable(&self) -> bool {
         matches!(
             self,
-            Self::MissingSemicolon
+            Self::UnderscoreAsIdentifier(_)
+                | Self::UnderscoreNotVariable
+                | Self::UnnamedPreviewDisabled
+                | Self::MissingUnnamedInitializer
+                | Self::UnderscoreBrackets
+                | Self::MissingSemicolon
                 | Self::NotStatement
                 | Self::InvalidYield
                 | Self::RestrictedType(_, RestrictedUse::Here)
@@ -284,7 +294,7 @@ impl DeclarationError {
                 | Self::ErroneousExpression
                 | Self::EmptyTypeArguments
                 | Self::MissingPatternType
-                | Self::MissingPatternBinding
+                | Self::MissingBindingName
                 | Self::CaseLabelEnd
         ) || matches!(self, Self::RestrictedType(name, RestrictedUse::Declaration(_)) if name == "yield")
             || matches!(self, Self::Feature(feature, ..) if *feature != "records")
@@ -295,7 +305,12 @@ impl DeclarationError {
     pub fn syntax(&self) -> bool {
         matches!(
             self,
-            Self::MissingSemicolon
+            Self::UnderscoreAsIdentifier(_)
+                | Self::UnderscoreNotVariable
+                | Self::UnnamedPreviewDisabled
+                | Self::MissingUnnamedInitializer
+                | Self::UnderscoreBrackets
+                | Self::MissingSemicolon
                 | Self::InvalidYield
                 | Self::MissingImportDot
                 | Self::MissingIdentifier
@@ -317,7 +332,7 @@ impl DeclarationError {
                 | Self::IllegalStartOfType
                 | Self::EmptyTypeArguments
                 | Self::MissingPatternType
-                | Self::MissingPatternBinding
+                | Self::MissingBindingName
                 | Self::CaseLabelEnd
                 | Self::ElseWithoutIf
                 | Self::FinallyWithoutTry
@@ -434,8 +449,8 @@ impl DeclarationError {
             (Self::MissingSemicolon, false) => "expected ';'".into(),
             (Self::MissingReturnType, true) => "compiler.err.invalid.meth.decl.ret.type.req".into(),
             (Self::MissingReturnType, false) => "invalid method declaration; return type required".into(),
-            (Self::MissingIdentifier | Self::MissingPatternBinding, true) => "compiler.err.expected: token.identifier".into(),
-            (Self::MissingIdentifier | Self::MissingPatternBinding, false) => "expected an identifier".into(),
+            (Self::MissingIdentifier | Self::MissingBindingName, true) => "compiler.err.expected: token.identifier".into(),
+            (Self::MissingIdentifier | Self::MissingBindingName, false) => "expected an identifier".into(),
             (Self::ResourceVariableExpected, true) => {
                 "compiler.err.try.with.resources.expr.needs.var".into()
             }
@@ -673,6 +688,17 @@ impl DeclarationError {
             },
             (Self::InvalidYield, true) => "compiler.err.invalid.yield".into(),
             (Self::InvalidYield, false) => "invalid use of a restricted identifier 'yield'\n  (to invoke a method called yield, qualify the yield with a receiver or type name)".into(),
+            (Self::UnderscoreNotVariable, true) => "compiler.err.use.of.underscore.not.allowed.non.variable".into(),
+            (Self::UnderscoreNotVariable, false) => "underscore not allowed here".into(),
+            (Self::UnderscoreAsIdentifier(false), true) => "compiler.err.underscore.as.identifier".into(),
+            (Self::UnderscoreAsIdentifier(false), false) => "as of release 9, '_' is a keyword, and may not be used as an identifier".into(),
+            (Self::UnderscoreAsIdentifier(true), true) => "compiler.err.use.of.underscore.not.allowed".into(),
+            (Self::UnderscoreAsIdentifier(true), false) => "as of release 21, the underscore keyword '_' is only allowed to declare\n  unnamed patterns, local variables, exception parameters or lambda parameters".into(),
+            (Self::UnnamedPreviewDisabled, true) => "compiler.err.preview.feature.disabled.plural: (compiler.misc.feature.unnamed.variables)".into(),
+            (Self::UnnamedPreviewDisabled, false) => "unnamed variables are a preview feature and are disabled by default.\n  (use --enable-preview to enable unnamed variables)".into(),
+            (Self::MissingUnnamedInitializer, _) => Self::Expected(vec!["=".into()]).message(raw),
+            (Self::UnderscoreBrackets, true) => "compiler.err.use.of.underscore.not.allowed.with.brackets".into(),
+            (Self::UnderscoreBrackets, false) => "the underscore keyword '_' is not allowed to be followed by brackets".into(),
             (Self::KeywordAsIdentifier(keyword), true) => {
                 format!("compiler.err.{keyword}.as.identifier")
             }

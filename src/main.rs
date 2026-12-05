@@ -1008,12 +1008,16 @@ fn compile_sources(
     libraries.compact_method_diagnostics = lint.compact_diagnostics.unwrap_or(!draw_diagnostics);
     libraries.warn_forward_reference = lint.warn_forward_reference;
     let release = binary.source_level;
+    let compiler_release = binary.compiler_level;
+    let preview = binary.preview;
     let implicit_str = binary.preview && matches!(release, 21 | 22);
     let names = elsa::sync::FrozenVec::new();
     let (sources, declarations): (Vec<_>, Vec<_>) = map_source_files(inputs.len(), |i| {
         let mut source = syntax::Source::new(&texts[i], release, &names)
             .map_err(|err| format!("{}: {err}", inputs[i].display()))?;
         source.implicit_str = implicit_str;
+        source.compiler_release = compiler_release;
+        source.preview = preview;
         if !duplicates.is_empty() {
             let spans: Vec<_> = duplicates
                 .iter()
@@ -1166,6 +1170,7 @@ fn compile_sources(
     let index_local = |class: &Class, members| libraries.index_local_parents(class, members);
     let mut source_checks = Vec::with_capacity(sources.len());
     let mut syntax_failed = false;
+    let mut syntax_positions = std::collections::HashSet::new();
     let mut grouped_names = vec![];
     // Pakker med `package-info.java`, og om den har annotasjoner.
     let mut printable = Vec::new();
@@ -1209,7 +1214,10 @@ fn compile_sources(
                     }
                     reported_positions.insert((i, offset));
                     recoverable &= issue.recoverable();
-                    syntax_errors |= issue.syntax();
+                    if issue.syntax() {
+                        syntax_errors = true;
+                        syntax_positions.insert((i, offset));
+                    }
                     if issue.semantic() {
                         checked.push(diagnostics.len());
                         if !member_enter {
@@ -1291,7 +1299,11 @@ fn compile_sources(
                 path,
                 binary.preview,
                 draw_diagnostics,
-                [&source.unnamed_sites, vars, &checks.string_templates],
+                [
+                    &source.unnamed_sites,
+                    if binary.preview { vars } else { &[] },
+                    &checks.string_templates,
+                ],
                 |pos, msg| located(i, pos, msg),
                 &mut diagnostics,
             );
@@ -1441,9 +1453,9 @@ fn compile_sources(
     if release < 14 {
         let before_parse = lint.warning_count;
         for (file, checks) in source_checks.iter_mut().enumerate() {
-            checks.yield_syntax.sort_by_key(|w| w.0);
-            checks.yield_syntax.dedup_by_key(|w| w.0);
-            for &(offset, warning) in &checks.yield_syntax {
+            checks.parse_warnings.sort_by_key(|w| w.0);
+            checks.parse_warnings.dedup_by_key(|w| w.0);
+            for &(offset, warning) in &checks.parse_warnings {
                 lint.enter_warning(
                     located(file, offset, warning.message(draw_diagnostics).into())
                         .2
@@ -1465,7 +1477,7 @@ fn compile_sources(
                         located(
                             file,
                             issue.offset,
-                            lint::YieldWarning::Reference
+                            lint::ParseWarning::YieldReference
                                 .message(draw_diagnostics)
                                 .into(),
                         )
@@ -1781,6 +1793,9 @@ fn compile_sources(
             let mut phases = |diagnostics: &mut Vec<_>, phase| -> Result<()> {
                 for (file, checks) in source_checks.iter().enumerate() {
                     for issue in syntax::missing::in_order(&checks.enter_issues, phase) {
+                        if syntax_positions.contains(&(file, issue.offset)) {
+                            continue;
+                        }
                         if issue
                             .bad_class()
                             .is_some_and(|name| !bad_classes.insert(name.to_owned()))
@@ -1844,7 +1859,7 @@ fn compile_sources(
                         located(
                             *file,
                             *offset,
-                            lint::YieldWarning::Reference
+                            lint::ParseWarning::YieldReference
                                 .message(draw_diagnostics)
                                 .into(),
                         )

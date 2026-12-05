@@ -253,7 +253,8 @@ impl Parser<'_> {
         } = modifiers;
         let type_start = self.pos;
         let var_record = self.peek() == "var" && self.words[self.pos + 1].1 == "(";
-        let inferred = nested && (self.peek() == "_" || self.peek() == "var" && !var_record);
+        let bare = nested && self.peek() == "_";
+        let inferred = bare || nested && self.peek() == "var" && !var_record;
         if inferred && self.peek() == "var" {
             self.pos += 1;
         }
@@ -311,10 +312,10 @@ impl Parser<'_> {
             self.raw_type_use(type_start, ty, &[])?;
         }
         let name_offset = self.words[self.pos].0;
-        let name = if self.take_unnamed() {
+        let name = if self.take_unnamed(self.pos + usize::from(bare)) {
             "_".into()
         } else if nested && matches!(self.peek(), ")" | ",") {
-            self.expected_after_token(DeclarationError::MissingPatternBinding);
+            self.expected_after_token(DeclarationError::MissingBindingName);
             format!("<error:{}>", self.pos)
         } else {
             self.name()?

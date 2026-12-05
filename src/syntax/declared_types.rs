@@ -1119,6 +1119,7 @@ impl Parser<'_> {
         let name = self.peek();
         if let Some(variable) = self.lexical_type_variable(name)? {
             let inaccessible = variable.behind_static_boundary(self.static_boundary);
+            self.check_underscore_identifier();
             self.pos += 1;
             if inaccessible {
                 self.missing_type(start, name, false, &[])?;
