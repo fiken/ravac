@@ -2877,6 +2877,32 @@ impl<'a> Source<'a> {
         offset
     }
 
+    /// Navnene i importdeklarasjonene, uten `*` og med `/` som skille.
+    pub fn import_names(&self, names: &mut Vec<String>) {
+        let mut i = 0;
+        while let Some(&(_, word)) = self.words.get(i) {
+            i += 1;
+            match word {
+                "import" => {
+                    let mut name = String::new();
+                    while let Some(&(_, word)) = self.words.get(i) {
+                        match word {
+                            ";" | "*" | "" => break,
+                            "static" => {}
+                            "." => name.push('/'),
+                            _ => name.push_str(word),
+                        }
+                        i += 1;
+                    }
+                    name.truncate(name.trim_end_matches('/').len());
+                    names.push(name);
+                }
+                "class" | "interface" | "enum" | "record" | "{" => break,
+                _ => {}
+            }
+        }
+    }
+
     pub fn omit_types(&mut self, spans: &[&std::ops::RangeInclusive<usize>]) {
         self.words
             .retain(|(offset, _)| !spans.iter().any(|r| r.contains(offset)));

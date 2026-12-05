@@ -41,19 +41,21 @@ const USAGE: &str = "usage: ravac [-g|-g:none|-g:lines,vars,source]
              [--enable-preview] [--release 8..25 | [-source 8..25] [-target 8..25] [--system jdk-home]]
              Class.java [Other.java ...]";
 
+fn parallel_reads(count: usize) -> bool {
+    let workers = thread::available_parallelism().map_or(1, |n| n.get());
+    count >= 64 && count.div_ceil(workers).max(32) < count
+}
+
 fn map_source_files<T: Send>(
     count: usize,
     process: impl Fn(usize) -> Result<T> + Sync,
 ) -> Result<Vec<T>> {
     let collect = |start, end| (start..end).map(&process).collect::<Result<Vec<_>>>();
-    if count < 64 {
+    if !parallel_reads(count) {
         return collect(0, count);
     }
     let workers = thread::available_parallelism().map_or(1, |n| n.get());
     let chunk = count.div_ceil(workers).max(32);
-    if chunk >= count {
-        return collect(0, count);
-    }
     thread::scope(|scope| {
         let mut handles = Vec::new();
         let mut start = 0;
@@ -1065,6 +1067,8 @@ fn compile_sources(
     let debug_lines = binary.debug.lines;
     let mut declarations = Vec::with_capacity(inputs.len());
     let mut line_starts = Vec::with_capacity(inputs.len());
+    let prefetch = parallel_reads(inputs.len());
+    let mut imported = vec![];
     let mut sources: Vec<_> = map_source_files(inputs.len(), |i| {
         let mut source = syntax::Source::with_doc_comments(
             &texts[i],
@@ -1090,15 +1094,25 @@ fn compile_sources(
         } else {
             vec![]
         };
-        Ok((source, declarations, starts))
+        let mut imports = vec![];
+        if prefetch {
+            source.import_names(&mut imports);
+        }
+        Ok((source, declarations, starts, imports))
     })?
     .into_iter()
-    .map(|(source, decls, starts)| {
+    .map(|(source, decls, starts, imports)| {
         declarations.push(decls);
         line_starts.push(starts);
+        imported.extend(imports);
         source
     })
     .collect();
+    if prefetch {
+        imported.sort_unstable();
+        imported.dedup();
+        libraries.prefetch(&imported);
+    }
     for source in &mut sources {
         if release >= 25 && !source.unnamed_sites.is_empty() {
             source.base_imports = binary.system_modules()?.base_exports.clone();

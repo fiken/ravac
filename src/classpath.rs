@@ -129,6 +129,7 @@ struct Entry {
     kind: EntryKind,
     archive: Option<Archive>,
     directories: HashMap<String, HashSet<String>>,
+    prefetched: HashMap<usize, Vec<u8>>,
 }
 
 enum EntryKind {
@@ -165,6 +166,7 @@ impl Entry {
             module_path_name: None,
             archive: None,
             directories: HashMap::default(),
+            prefetched: HashMap::default(),
         }
     }
 
@@ -185,6 +187,10 @@ impl Entry {
         let Some(index) = archive.index(member) else {
             return Ok(None);
         };
+        if let Some(bytes) = self.prefetched.remove(&index) {
+            return Ok(Some(bytes));
+        }
+        let archive = self.archive.as_mut().unwrap();
         let mut bytes = vec![];
         archive
             .zip
@@ -253,6 +259,44 @@ impl Entry {
     }
 }
 
+/// Fordeler jobbene på trådene, tyngste først.
+fn spread<T>(mut jobs: Vec<T>, weight: impl Fn(&T) -> usize) -> Vec<Vec<T>> {
+    let workers = std::thread::available_parallelism().map_or(1, |n| n.get());
+    jobs.sort_by_key(|job| std::cmp::Reverse(weight(job)));
+    let mut buckets: Vec<(usize, Vec<T>)> =
+        (0..workers.min(jobs.len())).map(|_| (0, vec![])).collect();
+    for job in jobs {
+        let bucket = buckets.iter_mut().min_by_key(|b| b.0).unwrap();
+        bucket.0 += weight(&job);
+        bucket.1.push(job);
+    }
+    buckets.into_iter().map(|b| b.1).collect()
+}
+
+fn in_parallel<T: Send, R: Send>(buckets: Vec<Vec<T>>, f: impl Fn(T) -> R + Sync) -> Vec<R> {
+    use std::sync::{Mutex, atomic::AtomicUsize, atomic::Ordering};
+    let slots: Vec<_> = buckets.into_iter().map(|b| Mutex::new(Some(b))).collect();
+    let next = AtomicUsize::new(0);
+    let work = || {
+        let mut out = vec![];
+        while let Some(slot) = slots.get(next.fetch_add(1, Ordering::Relaxed)) {
+            let bucket = slot.lock().unwrap().take().unwrap_or_default();
+            out.extend(bucket.into_iter().map(&f));
+        }
+        out
+    };
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = (1..slots.len())
+            .map_while(|_| std::thread::Builder::new().spawn_scoped(scope, work).ok())
+            .collect();
+        let mut out = work();
+        for handle in handles {
+            out.extend(handle.join().expect("archive worker panicked"));
+        }
+        out
+    })
+}
+
 #[derive(Default)]
 struct ArchiveIndex {
     packages: HashMap<Box<str>, Vec<usize>>,
@@ -266,31 +310,40 @@ impl ArchiveIndex {
 
     fn new(entries: &[Entry]) -> Self {
         let mut index = Self::default();
+        let mut archives = vec![];
+        let mut images = vec![];
         for (i, entry) in entries.iter().enumerate() {
             if let EntryKind::Image { packages, .. } = &entry.kind {
-                for package in packages {
-                    index
-                        .packages
-                        .entry(package.as_str().into())
-                        .or_default()
-                        .push(i);
-                }
+                images.push((i, packages.iter().map(String::as_str).collect()));
                 continue;
             }
-            let Some(archive) = &entry.archive else {
-                index.directories.push(i);
-                continue;
-            };
+            match &entry.archive {
+                Some(archive) => archives.push((i, archive, matches!(entry.kind, EntryKind::Jmod))),
+                None => index.directories.push(i),
+            }
+        }
+        let buckets = if archives.len() < 16 {
+            vec![archives]
+        } else {
+            spread(archives, |_| 1)
+        };
+        let mut packages = in_parallel(buckets, |(i, archive, jmod)| {
             let packages: HashSet<_> = archive
                 .names()
                 .filter_map(|member| {
-                    let name = match entry.kind {
-                        EntryKind::Jmod => member.strip_prefix("classes/")?,
-                        _ => member,
+                    let name = if jmod {
+                        member.strip_prefix("classes/")?
+                    } else {
+                        member
                     };
                     name.strip_suffix(".class").map(Self::package)
                 })
                 .collect();
+            (i, packages)
+        });
+        packages.extend(images);
+        packages.sort_unstable_by_key(|p| p.0);
+        for (i, packages) in packages {
             for package in packages {
                 index.packages.entry(package.into()).or_default().push(i);
             }
@@ -564,6 +617,109 @@ impl Libraries {
                 index: None,
             }),
         })
+    }
+
+    /// Åpner arkivene og leser klassefilene for de importerte navnene parallelt. Bare en cache
+    /// under `Entry::read`; søkerekkefølgen avgjøres fortsatt av `SearchPath::read_class`.
+    pub fn prefetch(&self, imports: &[String]) {
+        let mut path = self.path.borrow_mut();
+        let SearchPath {
+            entries,
+            binary_count,
+            index,
+            ..
+        } = &mut *path;
+        let entries = &mut entries[..*binary_count];
+        let closed: Vec<_> = entries
+            .iter()
+            .enumerate()
+            .filter_map(|(i, e)| match e.kind {
+                _ if e.archive.is_some() => None,
+                EntryKind::Jar(target) => Some((i, e.path.clone(), target)),
+                EntryKind::Jmod => Some((i, e.path.clone(), 0)),
+                _ => None,
+            })
+            .collect();
+        let mut failed = false;
+        for (i, archive) in in_parallel(spread(closed, |_| 1), |(i, path, target)| {
+            (i, Archive::open(&path, target))
+        }) {
+            match archive {
+                Ok(archive) => entries[i].archive = Some(archive),
+                Err(_) => failed = true,
+            }
+        }
+        // Feilen meldes ved første oppslag som før.
+        if failed {
+            return;
+        }
+        let index = index.get_or_insert_with(|| ArchiveIndex::new(entries));
+        let mut jobs: HashMap<usize, Vec<usize>> = HashMap::default();
+        let mut seen = HashSet::default();
+        let mut binary = String::new();
+        for name in imports {
+            let ends = name.char_indices().filter(|c| c.1 == '/').map(|c| c.0);
+            let last = name.rfind('/').unwrap_or(0);
+            for split in ends.filter(|&end| index.packages.contains_key(&name[..end])) {
+                for end in [name.len(), last] {
+                    if end <= split {
+                        continue;
+                    }
+                    binary.clear();
+                    binary.push_str(&name[..=split]);
+                    for (k, part) in name[split + 1..end].split('/').enumerate() {
+                        if k > 0 {
+                            binary.push('$');
+                        }
+                        binary.push_str(part);
+                    }
+                    if !seen.insert(binary.clone()) {
+                        continue;
+                    }
+                    for i in index.candidates(&binary) {
+                        let entry = &entries[i];
+                        let (Some(archive), EntryKind::Jar(_) | EntryKind::Jmod) =
+                            (&entry.archive, &entry.kind)
+                        else {
+                            break;
+                        };
+                        let member = match entry.kind {
+                            EntryKind::Jmod => format!("classes/{binary}.class"),
+                            _ => format!("{binary}.class"),
+                        };
+                        if let Some(member) = archive.index(&member) {
+                            jobs.entry(i).or_default().push(member);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        let total: usize = jobs.values().map(Vec::len).sum();
+        let workers = std::thread::available_parallelism().map_or(1, |n| n.get());
+        let chunk = total.div_ceil(workers * 2).max(16);
+        let mut work = vec![];
+        for (i, members) in jobs {
+            let zip = &entries[i].archive.as_ref().unwrap().zip;
+            for part in members.chunks(chunk) {
+                work.push((i, zip.clone(), part.to_vec()));
+            }
+        }
+        let done = in_parallel(spread(work, |w| w.2.len()), |(i, mut zip, members)| {
+            let mut files = Vec::with_capacity(members.len());
+            for member in members {
+                let mut bytes = vec![];
+                if let Ok(mut file) = zip.by_index(member)
+                    && file.read_to_end(&mut bytes).is_ok()
+                {
+                    files.push((member, bytes));
+                }
+            }
+            (i, files)
+        });
+        for (i, files) in done {
+            entries[i].prefetched.extend(files);
+        }
     }
 
     pub fn historical_signatures(&self) -> bool {
@@ -2799,6 +2955,7 @@ fn platform_entries(home: &Path) -> Result<Vec<Entry>> {
                 },
                 archive: None,
                 directories: HashMap::default(),
+                prefetched: HashMap::default(),
             })
             .collect());
     }

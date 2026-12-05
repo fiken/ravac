@@ -4,6 +4,7 @@ use std::{
     fs::File,
     io::{self, Read, Seek, SeekFrom},
     path::Path,
+    sync::Arc,
 };
 use zip::ZipArchive;
 
@@ -12,7 +13,7 @@ const BUFFER: usize = 8192;
 // Posisjonert lesing med egen posisjon: etter fork deler prosessene filoffset.
 // ZIP-leseren søker til gjeldende posisjon for hver oppføring i den sentrale katalogen.
 pub(super) struct ArchiveReader {
-    file: File,
+    file: Arc<File>,
     position: u64,
     buffer: Box<[u8]>,
     start: u64,
@@ -22,7 +23,7 @@ pub(super) struct ArchiveReader {
 impl ArchiveReader {
     fn new(file: File) -> Self {
         Self {
-            file,
+            file: Arc::new(file),
             position: 0,
             buffer: vec![0; BUFFER].into_boxed_slice(),
             start: 0,
@@ -40,6 +41,18 @@ impl ArchiveReader {
         {
             use std::os::windows::fs::FileExt;
             self.file.seek_read(bytes, offset)
+        }
+    }
+}
+
+impl Clone for ArchiveReader {
+    fn clone(&self) -> Self {
+        Self {
+            file: self.file.clone(),
+            position: self.position,
+            buffer: vec![0; BUFFER].into_boxed_slice(),
+            start: 0,
+            filled: 0,
         }
     }
 }
