@@ -297,7 +297,7 @@ impl Context<'_, '_> {
 
     /// Pakker typeavvik i lambda-returverdier inn slik javac gjør
     /// (`compiler.misc.incompatible.ret.type.in.lambda`).
-    pub(super) fn wrap_lambda_returns(&mut self, first: usize) {
+    pub(super) fn wrap_lambda_returns(&mut self, first: usize, expr: &Expr) {
         if !self.method.name.starts_with("lambda$") {
             return;
         }
@@ -306,6 +306,19 @@ impl Context<'_, '_> {
                 match &mut error.kind {
                     BodyError::TypeMismatch(from, to) => {
                         error.kind = BodyError::LambdaReturn(from.clone(), to.clone());
+                    }
+                    BodyError::FunctionalTarget(reason)
+                        if match expr {
+                            Expr::Lambda(l) => error.offset == l.offset,
+                            Expr::MethodReference(_, _, site, _)
+                            | Expr::ArrayConstructor(_, site) => error.offset == *site,
+                            _ => false,
+                        } =>
+                    {
+                        error.kind = BodyError::Inference(
+                            format!("(compiler.misc.incompatible.ret.type.in.lambda: {reason})"),
+                            String::new(),
+                        );
                     }
                     BodyError::MissingLambdaReturn(result, _) => {
                         let why = crate::diagnostics::missing_lambda_return(self.classes, result);

@@ -2046,7 +2046,14 @@ impl<'a, 'p> Context<'a, 'p> {
             if self.classes.track_keys {
                 message = message.with_raw(&kind.raw_message(self.classes));
             }
-            self.classes.plain_attr.borrow_mut().push((offset, message));
+            let order = match kind {
+                BodyError::IncompatibleLambdaParameters(after_body) => after_body,
+                _ => offset,
+            };
+            self.classes
+                .plain_attr
+                .borrow_mut()
+                .push((order, offset, message));
         }
     }
 
@@ -7390,7 +7397,7 @@ impl<'a, 'p> Context<'a, 'p> {
                             let result = self.located_assignment(expr, ty);
                             self.code = outer;
                             result?;
-                            self.wrap_lambda_returns(first);
+                            self.wrap_lambda_returns(first, &expr.expr);
                         }
                         return Ok(false);
                     }
@@ -7419,7 +7426,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     (_, Some(expr)) => {
                         let first = self.diagnostic_count();
                         self.return_value(expr, ty)?;
-                        self.wrap_lambda_returns(first);
+                        self.wrap_lambda_returns(first, &expr.expr);
                     }
                 }
                 if self.resources.is_empty() {

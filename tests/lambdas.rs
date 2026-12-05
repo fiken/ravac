@@ -476,3 +476,22 @@ class C {
         &[],
     );
 }
+
+#[test]
+fn lambda_results_are_checked_before_explicit_parameter_mismatches() {
+    let sources = [(
+        "T.java",
+        r#"import java.util.function.*;
+class T {
+    Runnable a = (int x) -> (int y) -> x + y;
+    Runnable b = x -> () -> {};
+    Runnable c = () -> missing::m;
+    Supplier<Integer> s = (int x) -> (int y) -> y;
+    Function<Integer,String> f = (String x) -> 7;
+    int accept(Object o) { return 1; }
+    Supplier<Integer> cast = () -> accept((Object) () -> {});
+}"#,
+    )];
+    compare_diagnostics("nested-lambda-parameters", &sources, &[]);
+    compare_diagnostics("nested-lambda-first-error", &sources, &["-Xmaxerrs", "1"]);
+}

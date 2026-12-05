@@ -378,11 +378,11 @@ impl<'a> Context<'a, '_> {
     }
 
     /// Rå javac-diagnostikk når `target` ikke er et funksjonelt grensesnitt.
-    pub(super) fn functional_target_error(&self, target: &Type) -> Result<Option<String>> {
+    fn functional_target_problem(&self, target: &Type) -> Result<Option<String>> {
         let printed = |ty: &Type| crate::diagnostics::TypePrinter::new(self.classes).print(ty);
         let not_functional = |ty: &Type| {
             Ok(Some(format!(
-                "compiler.err.prob.found.req: (compiler.misc.not.a.functional.intf: {})",
+                "(compiler.misc.not.a.functional.intf: {})",
                 printed(ty)
             )))
         };
@@ -403,10 +403,21 @@ impl<'a> Context<'a, '_> {
         if interface.flags & INTERFACE == 0 {
             return not_functional(target);
         }
-        Ok(
-            functional_problem(self.classes, interface, raw_use(target, interface))?
-                .map(|problem| format!("compiler.err.prob.found.req: {problem}")),
-        )
+        functional_problem(self.classes, interface, raw_use(target, interface))
+    }
+
+    fn report_unknown_reference_qualifier(&mut self, base: &Expr) -> Result<bool> {
+        if self.probing_types {
+            return Ok(false);
+        }
+        if let Qualifier::Missing(offset, error) = self
+            .type_probe(&mut Pool::default())
+            .qualifier(base, QualifierMode::Diagnose)?
+        {
+            self.attribution_error(offset, error);
+            return Ok(true);
+        }
+        Ok(false)
     }
 
     /// Rapporterer et ugyldig funksjonelt mål som posisjonert diagnostikk og
@@ -415,14 +426,21 @@ impl<'a> Context<'a, '_> {
         &mut self,
         target: &Type,
         offset: usize,
+        receiver: Option<&Expr>,
     ) -> Result<bool> {
         if self.diagnostics.is_none() || self.probing_types {
             return Ok(false);
         }
-        let Some(message) = self.functional_target_error(target)? else {
+        let Some(message) = self.functional_target_problem(target)? else {
             return Ok(false);
         };
-        self.case_error(offset, BodyError::Invocation(message))?;
+        if let Some(base) = receiver
+            && self.report_unknown_reference_qualifier(base)?
+        {
+            self.code.op(0x01, 1);
+            return Ok(true);
+        }
+        self.case_error(offset, BodyError::FunctionalTarget(message))?;
         self.code.op(0x01, 1);
         Ok(true)
     }
@@ -544,7 +562,7 @@ impl<'a> Context<'a, '_> {
                 self.classes
                     .plain_attr
                     .borrow_mut()
-                    .push((site, message.into()));
+                    .push((site, site, message.into()));
             }
             return Ok(true);
         }
@@ -782,12 +800,15 @@ impl<'a> Context<'a, '_> {
                 Some(VoidTargetError::Conditional)
             }
             Expr::Switch(_) => Some(VoidTargetError::Switch),
+            Expr::Lambda(_) | Expr::MethodReference(..) | Expr::ArrayConstructor(..) => {
+                Some(VoidTargetError::Functional)
+            }
             _ => None,
         }
     }
 
     pub(super) fn lambda(&mut self, lambda: &Lambda, target: &Type, argument: bool) -> Result<()> {
-        if self.report_functional_target(target, lambda.offset)? {
+        if self.report_functional_target(target, lambda.offset, None)? {
             return Ok(());
         }
         let functional = self.functional_target(target, lambda.offset)?;
@@ -817,24 +838,19 @@ impl<'a> Context<'a, '_> {
             self.code.op(0x01, 1);
             return Ok(());
         }
-        if wrong_arity {
-            return Err("lambda parameter count mismatch".into());
-        }
-        if wrong_types {
-            if self.diagnostics.is_some() && !self.probing_types {
-                self.case_error(
+        let invalid_params = wrong_arity || wrong_types;
+        if invalid_params {
+            if self.probing_types || (!self.pool.emitting && self.diagnostics.is_none()) {
+                return Err("incompatible parameter types in lambda expression".into());
+            }
+            if wrong_arity && !lambda.params.is_empty() && lambda.explicit_types.is_empty() {
+                self.attribution_error(
                     lambda.offset,
-                    BodyError::Invocation(
-                        "compiler.err.prob.found.req: (compiler.misc.incompatible.arg.types.in.lambda)"
-                            .into(),
-                    ),
-                )?;
+                    BodyError::IncompatibleLambdaParameters(lambda.offset),
+                );
                 self.code.op(0x01, 1);
                 return Ok(());
             }
-            return Err(
-                "declared lambda parameter types differ from the functional interface".into(),
-            );
         }
         for (name, offset) in lambda.params.iter().zip(&lambda.parameter_offsets) {
             if self.slot(name).is_some() && !self.erroneous_local(name)
@@ -928,7 +944,18 @@ impl<'a> Context<'a, '_> {
             method.exceptions = names;
         }
         let capture_count = method_params.len();
-        method_params.extend(lambda.params.iter().cloned().zip(params.iter().cloned()));
+        let parameter_types = if invalid_params {
+            &lambda.explicit_types
+        } else {
+            &params
+        };
+        method_params.extend(
+            lambda
+                .params
+                .iter()
+                .cloned()
+                .zip(parameter_types.iter().cloned()),
+        );
         method.params = method_params;
         method
             .parameter_annotations
@@ -1026,10 +1053,22 @@ impl<'a> Context<'a, '_> {
                 let expr = &value.expr;
                 if result == Type::Void {
                     if let Some(offset) = lambda.statement_error {
-                        let why = inner
-                            .poly_void_error(expr)
-                            .unwrap_or(VoidTargetError::Statement);
-                        inner.case_error(offset, BodyError::VoidTarget(why, true))?;
+                        let unknown_receiver = match expr {
+                            Expr::MethodReference(base, ..) => {
+                                inner.report_unknown_reference_qualifier(base)?
+                            }
+                            _ => false,
+                        };
+                        if !unknown_receiver {
+                            let why = inner
+                                .poly_void_error(expr)
+                                .unwrap_or(VoidTargetError::Statement);
+                            if invalid_params {
+                                inner.attribution_error(offset, BodyError::VoidTarget(why, true));
+                            } else {
+                                inner.case_error(offset, BodyError::VoidTarget(why, true))?;
+                            }
+                        }
                     } else {
                         match inner.expr(expr)?.width() {
                             1 => inner.code.op(0x57, -1),
@@ -1040,7 +1079,7 @@ impl<'a> Context<'a, '_> {
                 } else {
                     let first = inner.diagnostic_count();
                     inner.return_value(value, &result)?;
-                    inner.wrap_lambda_returns(first);
+                    inner.wrap_lambda_returns(first, expr);
                 }
                 inner.emit_return()?;
             }
@@ -1092,6 +1131,17 @@ impl<'a> Context<'a, '_> {
             if !sites.is_empty() {
                 self.remember_capture(&name, sites.into_iter())?;
             }
+        }
+        if invalid_params {
+            self.attribution_error(
+                lambda.offset,
+                BodyError::IncompatibleLambdaParameters(lambda.body_end),
+            );
+            for ty in captures.iter().rev() {
+                self.discard(ty);
+            }
+            self.code.op(0x01, 1);
+            return Ok(());
         }
         let interface = self.class.flags & INTERFACE != 0;
         let sam_owner = functional.descriptor.owner;
@@ -2422,7 +2472,7 @@ impl<'a> Context<'a, '_> {
         offset: usize,
         argument: bool,
     ) -> Result<()> {
-        if self.report_functional_target(target, offset)? {
+        if self.report_functional_target(target, offset, None)? {
             return Ok(());
         }
         let key = std::ptr::from_ref(array) as usize;
@@ -2918,7 +2968,7 @@ impl<'a> Context<'a, '_> {
             self.code.op(0x01, 1);
             return Ok(());
         }
-        if !argument && self.report_functional_target(target, offset)? {
+        if !argument && self.report_functional_target(target, offset, Some(base))? {
             return Ok(());
         }
         // javac plasserer typeannotasjonene der uttrykket starter, før mottakeren.
