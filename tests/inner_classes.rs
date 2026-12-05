@@ -262,6 +262,28 @@ public class Main {
 }
 
 #[test]
+fn qualified_this_preserves_the_declarations_of_shadowed_variables() {
+    let source = r#"class Outer<T extends Comparable<T>, U extends T> {
+    T top; U lower;
+    class Inner<T extends Comparable<T>> {
+        void copy(T local) {
+            var owner = Outer.this;
+            owner.top = owner.lower;
+            Comparable<? super U> upper = Outer.this.lower;
+            T wrong = Outer.this.top;
+            Outer.this.top = local;
+        }
+    }
+}"#;
+    let diagnostics = common::compare_diagnostics(
+        "qualified-this-type-variables",
+        &[("Outer.java", source)],
+        &["-Xlint:unchecked", "-Werror"],
+    );
+    assert!(diagnostics.contains("2 errors"));
+}
+
+#[test]
 fn qualified_this_accepts_a_dotted_type_name() {
     compare_classes(
         "inner-dotted-this",

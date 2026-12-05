@@ -298,11 +298,15 @@ impl Parser<'_> {
             return Ok(signature);
         }
         signature.push('>');
-        let parameters = crate::signature::scoped_parameters(&signature, &|name| {
+        let enclosing = |name: &str| {
             Some(Type::Variable(
                 name.into(),
                 self.type_variables.get(name)?.bound.clone(),
             ))
+        };
+        let owner = (!method).then(|| Rc::<str>::from(owner));
+        let parameters = crate::signature::qualified_parameters(&signature, &enclosing, &|_| {
+            Some(VariableDeclaration::lexical(owner.as_ref()?.clone(), false))
         })
         .ok_or("invalid or cyclic type variable bound")?;
         for (name, parameter) in parameters {

@@ -383,14 +383,54 @@ pub(super) fn wildcard_upper(
 }
 
 pub(super) fn instance_type(classes: &Classes<'_>, class: &Class) -> Result<Type> {
-    let member = class.declaration_type();
-    if class.member_name.is_some()
-        && let Some(outer) = class.outer_instance()
+    instance_type_in(classes, class, None)
+}
+
+pub(super) fn instance_type_in(
+    classes: &Classes<'_>,
+    class: &Class,
+    scope: Option<crate::diagnostics::where_clauses::Declaration<'_>>,
+) -> Result<Type> {
+    let outer = if class.member_name.is_some()
+        && let Some(name) = class.outer_instance()
     {
-        let parent = instance_type(classes, classes.get(outer)?)?;
-        if !matches!(parent, Type::Object(_)) {
-            return Ok(Type::Member(Box::new(parent), Box::new(member)));
-        }
+        let owner = classes.get(name)?;
+        Some((owner, instance_type_in(classes, owner, scope)?))
+    } else {
+        None
+    };
+    let member = if let Some(scope) = scope
+        && let Some(signature) = class.signature.as_deref().filter(|s| s.starts_with('<'))
+    {
+        let shadowed = scope.shadowing_parameters(classes, class);
+        let enclosing = std::cell::LazyCell::new(|| {
+            let (owner, site) = outer.as_ref()?;
+            bindings(classes, owner, site).ok()
+        });
+        let enclosing = |name: &str| enclosing.as_ref()?.get(name).cloned();
+        let owner: std::rc::Rc<str> = class.name.as_str().into();
+        let declaration = |name: &str| {
+            Some(VariableDeclaration::lexical(
+                owner.clone(),
+                shadowed.contains(name),
+            ))
+        };
+        crate::signature::qualified_parameters(signature, &enclosing, &declaration).map_or_else(
+            || Type::Object(class.name.clone()),
+            |params| {
+                Type::Parameterized(
+                    class.name.clone(),
+                    params.into_iter().map(|(_, ty)| ty).collect(),
+                )
+            },
+        )
+    } else {
+        class.declaration_type()
+    };
+    if let Some((_, parent)) = outer
+        && !matches!(parent, Type::Object(_))
+    {
+        return Ok(Type::Member(Box::new(parent), Box::new(member)));
     }
     Ok(member)
 }
@@ -543,11 +583,13 @@ fn instantiated_parents(classes: &Classes<'_>, class: &Class, actual: &Type) -> 
 }
 
 pub(super) fn same_instantiation(classes: &Classes<'_>, left: &Type, right: &Type) -> Result<bool> {
+    if let (Type::Variable(a, x), Type::Variable(b, y)) = (left, right) {
+        return Ok(a == b && x.same_lexical_owner(y).unwrap_or_else(|| x.same_scope(y)));
+    }
     if left == right {
         return Ok(true);
     }
     match (left, right) {
-        (Type::Variable(a, _), Type::Variable(b, _)) => Ok(a == b),
         (Type::Array(a), Type::Array(b))
         | (Type::Super(a), Type::Super(b))
         | (Type::Extends(a), Type::Extends(b)) => same_instantiation(classes, a, b),

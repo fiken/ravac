@@ -10,6 +10,12 @@ class Box<T> {
     List<String> list;
     static List<String> shared;
     class Inner { T item; }
+    class Nested extends Box<String> {
+        T copy() {
+            Box.this.value = null;
+            return Box.this.value;
+        }
+    }
 }
 interface Marker {}
 class RawField extends Box {

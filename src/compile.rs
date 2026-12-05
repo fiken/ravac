@@ -219,10 +219,13 @@ struct BoundCheck<'a> {
 }
 
 fn same_type_reference(a: &Type, b: &Type) -> bool {
-    if let (Type::Variable(_, a), Type::Variable(_, b)) = (a, b)
-        && a.same_declaration(b)
-    {
-        return true;
+    if let (Type::Variable(left, x), Type::Variable(right, y)) = (a, b) {
+        if let Some(same_owner) = x.same_lexical_owner(y) {
+            return left == right && same_owner;
+        }
+        if x.same_declaration(y) {
+            return true;
+        }
     }
     a == b
 }
@@ -5848,7 +5851,11 @@ impl<'a, 'p> Context<'a, 'p> {
                     self.non_static_variable("this", Some(*offset))?;
                     self.code.op(0x01, 1);
                 }
-                Ok(Type::Object(name.clone()))
+                let scope = crate::diagnostics::where_clauses::Declaration(
+                    self.class,
+                    Some(self.lexical_method),
+                );
+                generics::instance_type_in(self.classes, class, Some(scope))
             }
             Expr::Name(name, _)
             | Expr::ScopedName(name, ..)

@@ -9,7 +9,7 @@ use std::fmt::Write;
 pub(crate) struct Declaration<'a>(pub &'a Class, pub Option<&'a Method>);
 
 impl<'a> Declaration<'a> {
-    fn signature(&self) -> Option<&str> {
+    fn signature(self) -> Option<&'a str> {
         match self.1 {
             Some(method) => method.binary_signature.as_deref(),
             None => self.0.signature.as_deref(),
@@ -20,10 +20,14 @@ impl<'a> Declaration<'a> {
         if self.1.is_some() {
             return Some(Self(self.0, None));
         }
-        Some(Self(
-            classes.find(self.0.enclosing.as_deref()?).ok()??,
-            None,
-        ))
+        let owner = classes.find(self.0.enclosing.as_deref()?).ok()??;
+        let method = self.0.declaring_method().and_then(|(name, descriptor)| {
+            owner
+                .methods
+                .iter()
+                .find(|m| &m.name == name && m.descriptor() == *descriptor)
+        });
+        Some(Self(owner, method))
     }
 
     fn parameter(self, classes: &'a Classes<'_>, name: &str) -> Option<(Self, Type)> {
@@ -49,6 +53,23 @@ impl<'a> Declaration<'a> {
     ) -> bool {
         self.parameter(classes, name)
             .is_some_and(|(scope, _)| scope.1.is_none() && std::ptr::eq(scope.0, owner))
+    }
+
+    pub(crate) fn shadowing_parameters(
+        self,
+        classes: &'a Classes<'_>,
+        owner: &Class,
+    ) -> std::collections::HashSet<&'a str> {
+        let mut names = std::collections::HashSet::new();
+        for scope in std::iter::successors(Some(self), |s| s.enclosing(classes)) {
+            if scope.1.is_none() && std::ptr::eq(scope.0, owner) {
+                break;
+            }
+            if let Some((parameters, _)) = scope.signature().and_then(formals) {
+                names.extend(parameters.into_iter().map(|(name, _)| name));
+            }
+        }
+        names
     }
 
     fn same(self, other: Self) -> bool {

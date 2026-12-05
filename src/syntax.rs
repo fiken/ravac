@@ -54,57 +54,90 @@ pub enum Type {
 
 pub(crate) const FRESH_VARIABLE: &str = "#fresh.";
 
-pub(crate) type RecursiveBound = Rc<std::cell::OnceCell<std::rc::Weak<Type>>>;
+#[derive(Default, Debug)]
+pub(crate) struct VariableDeclaration {
+    resolved: std::cell::OnceCell<std::rc::Weak<Type>>,
+    owner: Option<Rc<str>>,
+    hidden: bool,
+}
+
+impl VariableDeclaration {
+    pub(crate) fn lexical(owner: Rc<str>, hidden: bool) -> Rc<Self> {
+        Rc::new(Self {
+            owner: Some(owner),
+            hidden,
+            ..Self::default()
+        })
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct VariableBound {
     upper: Rc<Type>,
-    recursive: Option<RecursiveBound>,
+    declaration: Option<Rc<VariableDeclaration>>,
 }
 
 impl From<Type> for VariableBound {
     fn from(upper: Type) -> Self {
         Self {
             upper: Rc::new(upper),
-            recursive: None,
+            declaration: None,
         }
     }
 }
 
 impl VariableBound {
-    pub(crate) fn recursive(upper: Type, link: RecursiveBound) -> Self {
+    pub(crate) fn recursive(upper: Type, link: Rc<VariableDeclaration>) -> Self {
         Self {
             upper: Rc::new(upper),
-            recursive: Some(link),
+            declaration: Some(link),
         }
     }
 
-    pub(crate) fn complete(upper: Type, link: Option<RecursiveBound>) -> Self {
+    pub(crate) fn complete(upper: Type, link: Option<Rc<VariableDeclaration>>) -> Self {
         let bound = Self {
             upper: Rc::new(upper),
-            recursive: link,
+            declaration: link,
         };
-        if let Some(link) = &bound.recursive {
-            let _ = link.set(Rc::downgrade(&bound.upper));
+        if let Some(link) = &bound.declaration {
+            let _ = link.resolved.set(Rc::downgrade(&bound.upper));
         }
         bound
     }
 
     pub(crate) fn same_declaration(&self, other: &Self) -> bool {
-        matches!((&self.recursive, &other.recursive), (Some(a), Some(b)) if Rc::ptr_eq(a,b))
+        matches!((&self.declaration, &other.declaration), (Some(a), Some(b)) if Rc::ptr_eq(a,b))
+    }
+
+    pub(crate) fn same_lexical_owner(&self, other: &Self) -> Option<bool> {
+        Some(
+            self.declaration.as_ref()?.owner.as_ref()?
+                == other.declaration.as_ref()?.owner.as_ref()?,
+        )
+    }
+
+    pub(crate) fn same_scope(&self, other: &Self) -> bool {
+        fn hidden_owner(bound: &VariableBound) -> Option<&str> {
+            let declaration = bound.declaration.as_ref()?;
+            declaration
+                .hidden
+                .then(|| declaration.owner.as_deref())
+                .flatten()
+        }
+        hidden_owner(self) == hidden_owner(other)
     }
 
     pub fn resolved(&self) -> Rc<Type> {
-        self.recursive
+        self.declaration
             .as_ref()
-            .and_then(|link| link.get()?.upgrade())
+            .and_then(|link| link.resolved.get()?.upgrade())
             .unwrap_or_else(|| self.upper.clone())
     }
 }
 
 impl PartialEq for VariableBound {
     fn eq(&self, other: &Self) -> bool {
-        self.upper == other.upper
+        self.upper == other.upper && self.same_scope(other)
     }
 }
 
