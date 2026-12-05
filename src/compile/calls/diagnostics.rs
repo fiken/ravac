@@ -514,7 +514,7 @@ impl<'a> Context<'a, '_> {
         });
         let mut printer = TypePrinter::new(self.classes);
         let params = printer.print_types(explicit);
-        let actual = argument_types(&mut printer, &actual);
+        let actual_types = argument_types(&mut printer, &actual);
         let location = location_type.map(|ty| {
             let printed = printer.print(ty);
             match variable {
@@ -533,13 +533,38 @@ impl<'a> Context<'a, '_> {
         } else {
             "cant.resolve.args"
         };
-        let mut message =
-            format!("compiler.err.{key}{suffix}: kindname.method, {name}, {params}, {actual}");
+        let mut message = format!(
+            "compiler.err.{key}{suffix}: kindname.method, {name}, {params}, {actual_types}"
+        );
         if let Some(location) = location {
             message.push_str(", ");
             message.push_str(&location);
         }
-        self.case_error(site.selector, BodyError::Invocation(message))?;
+        if self.diagnostics.is_some() {
+            self.case_error(site.selector, BodyError::Invocation(message))?;
+        } else {
+            let mut printer = TypePrinter::new(self.classes).plain();
+            let params = printer.print_types(explicit);
+            let params = if params.is_empty() {
+                params
+            } else {
+                format!("<{params}>")
+            };
+            let args = argument_types(&mut printer, &actual);
+            let mut text = format!("cannot find symbol\n  symbol:   method {params}{name}({args})");
+            if let Some(ty) = location_type {
+                let ty = printer.print(ty);
+                let location = match variable {
+                    Some(var) => format!("variable {var} of type {ty}"),
+                    None => format!("{} {ty}", owner.diagnostic_kind()),
+                };
+                text.push_str(&format!("\n  location: {location}"));
+            }
+            self.classes.plain_attr.borrow_mut().push((
+                site.selector,
+                crate::diagnostics::keys::Message::from(text).with_raw(&message),
+            ));
+        }
         Ok(true)
     }
 

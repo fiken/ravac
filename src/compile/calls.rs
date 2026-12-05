@@ -824,7 +824,7 @@ impl<'a> Context<'a, '_> {
         name: &str,
         arity: Option<usize>,
     ) -> Result<Vec<Candidate<'a>>> {
-        self.call_candidates(owner, receiver, name, arity, MethodAccess::Invocation)
+        Ok(self.call_candidates(owner, receiver, name, arity, MethodAccess::Invocation)?)
     }
 
     pub(super) fn call_candidates(
@@ -834,7 +834,7 @@ impl<'a> Context<'a, '_> {
         name: &str,
         arity: Option<usize>,
         access: MethodAccess,
-    ) -> Result<Vec<Candidate<'a>>> {
+    ) -> crate::classpath::HierarchyResult<Vec<Candidate<'a>>> {
         if name != "<init>"
             && let Some(bounds) = receiver.and_then(Type::intersection_bounds)
             && bounds[0].class_name().as_deref() == Some(&owner.name)
@@ -886,10 +886,11 @@ impl<'a> Context<'a, '_> {
                     }
                 }
             }
-            return group.merged(self.classes);
+            return Ok(group.merged(self.classes)?);
         }
-        self.class_method_groups(None, owner, receiver, name, arity, access)?
-            .merged(self.classes)
+        Ok(self
+            .class_method_groups(None, owner, receiver, name, arity, access)?
+            .merged(self.classes)?)
     }
     pub(super) fn class_reference_methods(
         &self,
@@ -934,7 +935,7 @@ impl<'a> Context<'a, '_> {
         receiver: Option<&Type>,
         name: &str,
     ) -> Result<Vec<Candidate<'a>>> {
-        self.call_candidates(owner, receiver, name, None, MethodAccess::All)
+        Ok(self.call_candidates(owner, receiver, name, None, MethodAccess::All)?)
     }
 
     fn class_method_groups(
@@ -945,7 +946,7 @@ impl<'a> Context<'a, '_> {
         name: &str,
         arity: Option<usize>,
         access: MethodAccess,
-    ) -> Result<MethodGroups<'a>> {
+    ) -> crate::classpath::HierarchyResult<MethodGroups<'a>> {
         let scope = super_host.unwrap_or(self.class);
         let mut owners = vec![owner];
         if name != "<init>" {

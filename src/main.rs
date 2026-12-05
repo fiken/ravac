@@ -1613,15 +1613,33 @@ fn compile_sources(
             diagnostics.push(located(file, offset, msg));
         }
     };
+    let mut missing_supers = vec![];
     compile::check_inheritance(
         &units,
         &origins,
         &classes,
         draw_diagnostics,
         missing_types,
+        &mut missing_supers,
         &mut report,
     )?;
     recoverable &= !invalid_header && errors.is_empty();
+    if !missing_supers.is_empty() {
+        recoverable |= diagnostics.is_empty() && errors.is_empty();
+        for (file, offset, kind) in missing_supers {
+            let raw = kind.raw_message(&classes);
+            let msg = if draw_diagnostics {
+                raw.clone()
+            } else {
+                kind.plain_message(&classes)
+            };
+            let mut entry = located(file, offset, msg);
+            if track_keys {
+                entry.2 = entry.2.with_raw(&raw);
+            }
+            diagnostics.push(entry);
+        }
+    }
     let mut import_errors = Vec::new();
     let mut body_issues = 0..0;
     syntax::imports::check(&source_checks, &classes, draw_diagnostics, |f, p, m| {
