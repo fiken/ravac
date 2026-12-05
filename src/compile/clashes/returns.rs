@@ -45,6 +45,41 @@ fn scope_parameters(ty: &Type) -> Type {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct MemberOrder {
+    branch: usize,
+    prior: Option<usize>,
+    methods: [std::cmp::Reverse<usize>; 2],
+}
+
+pub(super) struct InheritedProblem {
+    pub(super) order: Option<MemberOrder>,
+    pub(super) message: String,
+    pub(super) recoverable: bool,
+}
+
+impl From<String> for InheritedProblem {
+    fn from(message: String) -> Self {
+        Self {
+            order: None,
+            message,
+            recoverable: false,
+        }
+    }
+}
+
+impl InheritedProblem {
+    pub(super) fn retain(self, best: &mut Option<Self>) {
+        if best.as_ref().is_none_or(|old| {
+            self.order
+                .zip(old.order)
+                .is_some_and(|(new, old)| new < old)
+        }) {
+            *best = Some(self);
+        }
+    }
+}
+
 pub(super) struct Inheritance<'a> {
     pub(super) classes: &'a Classes<'a>,
     pub(super) receiver: &'a Type,
@@ -240,7 +275,49 @@ impl Inheritance<'_> {
             "compiler.err.types.incompatible: {left}, {right}, (compiler.misc.incompatible.diff.ret: {name}, {params})"
         )
     }
-    pub(super) fn returns(&self, group: &[Member<'_>], n: usize) -> Option<String> {
+    fn member_order<'b, 'm>(
+        &self,
+        first: &'b Member<'m>,
+        second: &'b Member<'m>,
+    ) -> (MemberOrder, [&'b Member<'m>; 2]) {
+        let branch = |m: &Member<'_>| {
+            self.roots
+                .iter()
+                .position(|root| {
+                    self.classes
+                        .is_subtype(root, &m.owner.name)
+                        .unwrap_or(false)
+                })
+                .unwrap_or(usize::MAX)
+        };
+        let (left, right, newer, older) = match (branch(first), branch(second)) {
+            (i, j) if i > j => (first, second, i, j),
+            (i, j) => (second, first, j, i),
+        };
+        let method_order = |m: &Member<'_>| {
+            std::cmp::Reverse(
+                m.owner
+                    .methods
+                    .iter()
+                    .position(|method| std::ptr::eq(method, m.method))
+                    .unwrap(),
+            )
+        };
+        let order = MemberOrder {
+            branch: newer,
+            prior: (newer != older).then_some(older),
+            methods: [method_order(left), method_order(right)],
+        };
+        (order, [left, right])
+    }
+
+    pub(super) fn inherited_problem(
+        &self,
+        group: &[Member<'_>],
+        n: usize,
+        check_erasure: bool,
+    ) -> Option<InheritedProblem> {
+        let mut best: Option<InheritedProblem> = None;
         let classes = self.classes;
         let receiver = self.receiver;
         for (i, second) in group[n..].iter().enumerate() {
@@ -255,9 +332,8 @@ impl Inheritance<'_> {
                 } else {
                     None
                 };
-                if let Some((m, p)) = pair
-                    && m.method.flags & ABSTRACT == 0
-                {
+                let concrete = pair.filter(|(m, _)| m.method.flags & ABSTRACT == 0);
+                if let Some((m, p)) = concrete {
                     let mut warnings = vec![];
                     let problem = override_problem(classes, receiver, m, p, &mut warnings);
                     let class_receiver = self.class.is_some_and(|c| c.flags & INTERFACE == 0);
@@ -278,17 +354,24 @@ impl Inheritance<'_> {
                             && class.flags & ABSTRACT == 0
                             && p.method.flags & ABSTRACT != 0
                         {
-                            return Some(missing_method(
-                                classes, class, p.owner, p.method, self.raw,
-                            ));
+                            return Some(
+                                missing_method(classes, class, p.owner, p.method, self.raw).into(),
+                            );
                         }
-                        return Some(problem.message(classes, receiver, m, p, self.raw));
+                        return Some(problem.message(classes, receiver, m, p, self.raw).into());
                     }
+                }
+                if (first.method.flags | second.method.flags) & STATIC != 0 {
                     continue;
                 }
-                if (first.method.flags | second.method.flags) & STATIC != 0
-                    || trivial_result(first, second)
-                {
+                let check_return = concrete.is_none() && !trivial_result(first, second);
+                let same_owner = first.owner.name == second.owner.name;
+                let check_clash = check_erasure
+                    && !same_owner
+                    && (first.method.binary_signature.is_some()
+                        || second.method.binary_signature.is_some())
+                    && first.erased_matches(second);
+                if !check_return && !check_clash {
                     continue;
                 }
                 let (Some(a), Some(b)) = (
@@ -297,10 +380,10 @@ impl Inheritance<'_> {
                 ) else {
                     continue;
                 };
-                if !(a.subsignature(b) || b.subsignature(a)) {
+                let erased = !(a.subsignature(b) || b.subsignature(a));
+                if erased && !check_clash || !erased && !check_return {
                     continue;
                 }
-                let same_owner = first.owner.name == second.owner.name;
                 if same_owner {
                     if first.erased_matches(second)
                         || !first
@@ -314,27 +397,31 @@ impl Inheritance<'_> {
                 } else if self.shares_branch(first.owner, second.owner) {
                     continue;
                 }
-                if return_subtype(classes, &a.result, &b.result)
-                    || return_subtype(classes, &b.result, &a.result)
+                if !erased
+                    && (return_subtype(classes, &a.result, &b.result)
+                        || return_subtype(classes, &b.result, &a.result))
                 {
                     continue;
                 }
                 if group
                     .iter()
                     .filter(|m| {
-                        !std::ptr::eq(*m, first)
-                            && !std::ptr::eq(*m, second)
-                            && m.method.flags & (STATIC | PRIVATE) == 0
+                        erased
+                            || !std::ptr::eq(*m, first)
+                                && !std::ptr::eq(*m, second)
+                                && m.method.flags & (STATIC | PRIVATE) == 0
                     })
-                    .any(|m| {
-                        m.signature(classes, receiver).is_some_and(|s| {
-                            s.subsignature(a)
-                                && s.subsignature(b)
-                                && can_return(classes, s, a)
-                                && can_return(classes, s, b)
-                        })
+                    .filter_map(|m| m.signature(classes, receiver))
+                    .any(|s| {
+                        s.subsignature(a)
+                            && s.subsignature(b)
+                            && (erased || can_return(classes, s, a) && can_return(classes, s, b))
                     })
                 {
+                    continue;
+                }
+                let (order, [left, right]) = self.member_order(first, second);
+                if best.as_ref().is_some_and(|best| best.order <= Some(order)) {
                     continue;
                 }
                 let projected = |m: &Member<'_>| {
@@ -343,14 +430,23 @@ impl Inheritance<'_> {
                         .flatten()
                         .unwrap_or_else(|| Type::Object(m.owner.name.clone()))
                 };
-                return Some(self.incompatible_returns(
-                    &[projected(second), projected(first)],
-                    &first.method.name,
-                    &a.params_text(classes),
-                ));
+                let message = if erased {
+                    clash(classes, receiver, left, right, None, self.raw)
+                } else {
+                    self.incompatible_returns(
+                        &[projected(left), projected(right)],
+                        &right.method.name,
+                        &right.signature(classes, receiver)?.params_text(classes),
+                    )
+                };
+                best = Some(InheritedProblem {
+                    order: Some(order),
+                    message,
+                    recoverable: erased,
+                });
             }
         }
-        None
+        best
     }
     pub(super) fn defaults(&self, group: &[Member<'_>]) -> Option<String> {
         let classes = self.classes;
