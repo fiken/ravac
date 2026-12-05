@@ -2249,7 +2249,11 @@ fn compile_sources(
             let attribution = !matches!(error.kind, diagnostics::BodyError::InvalidCapture(..))
                 && !error.requires_flow_analysis();
             if attribution {
-                flush(&mut diagnostics, &mut reported_positions, i, error.offset);
+                let before = match error.kind {
+                    diagnostics::BodyError::RecordPattern { end, .. } => end,
+                    _ => error.offset,
+                };
+                flush(&mut diagnostics, &mut reported_positions, i, before);
             }
             if let Some((_, _, mut message)) = body_entry(
                 file,

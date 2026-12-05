@@ -6851,8 +6851,8 @@ impl<'a, 'p> Context<'a, 'p> {
     ) -> Result<ConditionBranch> {
         let start = self.code.position();
         let (jumps, primitive_boolean) = match expr {
-            Expr::Matches(value, Pattern::Record(ty, children, offset), site) => (
-                self.record_jumps(value, ty.as_ref(), children, *offset, site.value, when_true)?,
+            Expr::Matches(value, Pattern::Record(record), site) => (
+                self.record_jumps(value, record, site.value, when_true)?,
                 true,
             ),
             Expr::Matches(value, Pattern::Bind(local, at), site) if !when_true => {

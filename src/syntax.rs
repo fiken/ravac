@@ -1561,9 +1561,30 @@ pub struct OperatorSite {
 pub enum Pattern {
     /// Bindingen og posisjonen til typen (navnet for `_`).
     Bind(LocalDecl, usize),
-    /// Recordtypen (`None` for `var(..)`, som javacs manglende dekonstruktør; `Type::Null` når
-    /// parseren alt har meldt feil), komponentene og posisjonen til typen.
-    Record(Option<Type>, Vec<Pattern>, usize),
+    Record(RecordPattern),
+}
+
+#[derive(Clone)]
+pub struct RecordPattern {
+    pub ty: RecordPatternType,
+    pub components: Vec<Pattern>,
+    pub span: Range<usize>,
+}
+
+#[derive(Clone)]
+pub enum RecordPatternType {
+    Named(Type),
+    Var,
+    Erroneous(&'static str),
+}
+
+impl RecordPatternType {
+    pub fn declared(&self) -> Option<&Type> {
+        match self {
+            Self::Named(ty) => Some(ty),
+            _ => None,
+        }
+    }
 }
 
 impl Pattern {
@@ -1577,7 +1598,10 @@ impl Pattern {
         match self {
             Self::Bind(local, _) if local.name != "_" => out.push(local),
             Self::Bind(..) => {}
-            Self::Record(_, children, _) => children.iter().for_each(|p| p.collect_bindings(out)),
+            Self::Record(record) => record
+                .components
+                .iter()
+                .for_each(|p| p.collect_bindings(out)),
         }
     }
 }
