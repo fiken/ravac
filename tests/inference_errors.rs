@@ -3,6 +3,28 @@ mod common;
 use common::{compare_diagnostics, compare_program};
 
 #[test]
+fn missing_intersection_bounds_recover_per_type_parameter() {
+    let source = r#"class Pair<A extends Number & Missing, B extends Runnable> {}
+class T {
+    static <X extends Number & Missing> X id(X x) { return x; }
+    static <A extends Number & Missing, B extends A> A up(B b) { return b; }
+    static <X extends CharSequence> void pick(X a, X b) {}
+    static <X extends Number & Missing> void pick(X a, X b) {}
+    Pair<String, Runnable> ok;
+    Pair<Integer, String> wrongSecond;
+    void check() {
+        String s = id("");
+        s = T.<String>id("");
+        Integer bad = id("");
+        T.<String>id(1);
+        pick("a", "b");
+    }
+}
+"#;
+    compare_diagnostics("missing-intersection-bound", &[("T.java", source)], &[]);
+}
+
+#[test]
 fn nested_wildcard_results_keep_their_capture_bounds() {
     let source = r#"import java.util.function.Function;
 interface T {

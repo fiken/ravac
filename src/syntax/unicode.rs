@@ -13,6 +13,7 @@ pub(crate) struct NameParens {
 }
 
 pub(crate) struct SourceInfo {
+    pub erroneous_formals: std::collections::BTreeMap<usize, Vec<u8>>,
     pub local_annotation_values:
         std::cell::RefCell<std::collections::HashMap<usize, Vec<crate::annotation::DeferredValue>>>,
     pub preview: bool,

@@ -1318,7 +1318,10 @@ impl<'a> Context<'a, '_> {
                 _ => continue,
             };
             let possible = |m: &Candidate<'_>| {
-                if m.flags & VARARGS != 0 && i + 1 >= m.params.len() {
+                if m.flags & VARARGS != 0 && i + 1 >= m.params.len()
+                    || self.classes.recover_missing
+                        && !m.owner.erroneous_formals(Some(m)).is_empty()
+                {
                     return true;
                 }
                 m.params

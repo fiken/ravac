@@ -1041,6 +1041,9 @@ impl<'a> Context<'a, '_> {
         let Some(actual) = self.diagnostic_arguments(args, None, site.selector) else {
             return Ok(self.diagnose_argument_expressions(args, false));
         };
+        if matches!(ty, Some(Type::Variable(_, bound)) if bound.incomplete()) {
+            return Ok(true);
+        }
         let ty = ty.cloned().unwrap_or_else(|| {
             if receiver.is_some() {
                 Type::Object(owner.name.clone())

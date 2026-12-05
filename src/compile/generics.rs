@@ -707,10 +707,16 @@ pub(super) fn member_signature(
     let mut rest = signature;
     if signature.starts_with('<') {
         let enclosing = |name: &str| vars.get(name).cloned();
-        let (Some(own), Some((_, tail))) = (
-            crate::signature::scoped_parameters(signature, &enclosing),
-            formals(signature),
-        ) else {
+        let Some((formals, tail)) = formals(signature) else {
+            return Ok(None);
+        };
+        let erroneous = owner.erroneous_formals(Some(method));
+        let Some(own) = crate::signature::qualified_parameters(signature, &enclosing, &|name| {
+            erroneous
+                .iter()
+                .any(|&i| formals.get(usize::from(i)).is_some_and(|p| p.0 == name))
+                .then(|| crate::syntax::VariableDeclaration::incomplete(None))
+        }) else {
             return Ok(None);
         };
         vars.extend(own);
@@ -1171,7 +1177,13 @@ fn infer_diamond(
             vars.insert(name, limit);
         }
     }
-    check_bounds(classes, &formals, &vars, false)?;
+    check_bounds(
+        classes,
+        &formals,
+        &vars,
+        false,
+        owner.erroneous_formals(None),
+    )?;
     let inner = Type::Parameterized(
         owner.name.clone(),
         formals.iter().map(|(n, _)| vars[n].clone()).collect(),
@@ -1677,7 +1689,13 @@ pub(super) fn argument_context(
             vars.insert(name, inferred);
         }
     }
-    check_bounds(ctx.classes, &formals, &vars, true)?;
+    check_bounds(
+        ctx.classes,
+        &formals,
+        &vars,
+        true,
+        method.owner.erroneous_formals(Some(method)),
+    )?;
     let target = ty(&mut inputs, &vars)?;
     Some(if expanded { target.array_of(1) } else { target })
 }
@@ -2216,7 +2234,13 @@ pub(super) fn from_target(
         vars.remove(*name);
     }
     default_bounds(ctx.classes, unconstrained, result, &mut vars);
-    check_bounds(classes, &parameters, &vars, false)?;
+    check_bounds(
+        classes,
+        &parameters,
+        &vars,
+        false,
+        owner.erroneous_formals(Some(method)),
+    )?;
     let mut params = vec![];
     while !inputs.is_empty() {
         params.push(ty(&mut inputs, &vars)?);
@@ -2262,8 +2286,12 @@ fn check_bounds(
     parameters: &[(&str, Vec<&str>)],
     vars: &Bindings<'_>,
     allow_pending: bool,
+    erroneous: &[u8],
 ) -> Option<()> {
-    for (name, bounds) in parameters {
+    for (index, (name, bounds)) in parameters.iter().enumerate() {
+        if erroneous.contains(&(index as u8)) {
+            continue;
+        }
         check_argument_bounds(classes, vars.get(name)?, bounds, vars, allow_pending, None)?;
     }
     Some(())
@@ -2322,7 +2350,11 @@ pub(super) fn explicit_arguments(
         .ok_or(ExplicitArgumentError::Signature)?;
     bind_formals(&mut vars, &formals, args);
     let mut unchecked = false;
+    let erroneous = method.owner.erroneous_formals(Some(method));
     for (i, ((_, bounds), arg)) in formals.iter().zip(args).enumerate() {
+        if erroneous.contains(&(i as u8)) {
+            continue;
+        }
         if check_argument_bounds(classes, arg, bounds, &vars, false, Some(&mut unchecked)).is_none()
         {
             return Err(ExplicitArgumentError::Bounds(i));
@@ -2969,7 +3001,13 @@ pub(super) fn from_arguments(
     if !rest.is_empty() {
         return None;
     }
-    check_bounds(classes, &formals, &vars, false)?;
+    check_bounds(
+        classes,
+        &formals,
+        &vars,
+        false,
+        owner.erroneous_formals(Some(method)),
+    )?;
     let mut rest = parameters;
     let mut params: Vec<_> = method
         .params
