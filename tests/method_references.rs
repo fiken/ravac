@@ -660,6 +660,32 @@ fn yield_is_a_member_name_in_calls_and_method_references() {
 }
 
 #[test]
+fn parenthesized_type_references_keep_their_target_type() {
+    let output = compare_program(
+        "mref-parenthesized-type",
+        r#"package demo;
+        import java.util.*;
+        import java.util.function.*;
+        public class Main {
+            public static void main(String[] args) {
+                IntFunction<String[]> strings = (String[]::new);
+                IntFunction<int[][]> numbers = ((int[][]::new));
+                IntFunction<List<?>[]> lists = (List<?>[]::new);
+                ToIntFunction<List<String>> size = (List<String>::size);
+                System.out.println(strings.apply(2).length + numbers.apply(3).length
+                    + lists.apply(4).length + size.applyAsInt(List.of("x")));
+            }
+        }"#,
+    );
+    assert_eq!(output, b"10\n");
+    compare_diagnostics(
+        "mref-parenthesized-eof",
+        &[("T.java", "class T { Object f = (int[]::new")],
+        &[],
+    );
+}
+
+#[test]
 fn constructor_references_require_a_type_and_reifiable_arrays() {
     compare_diagnostics(
         "mref-constructor-qualifiers",
