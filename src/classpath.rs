@@ -942,6 +942,8 @@ pub struct Classes<'a> {
     subtype_cache: Layered<HashMap<String, HashMap<String, bool>>>,
     /// `generics::as_super` etter mål og faktisk type, på samme vilkår.
     pub(crate) super_cache: Layered<HashMap<String, HashMap<Type, Option<Type>>>>,
+    /// Funksjonsmetoden etter grensesnitt: (grensesnittets adresse, eier, metodeindeks).
+    pub(crate) functional_cache: Layered<HashMap<String, (usize, String, usize)>>,
     header_reads: HeaderReads,
     member_names: RefCell<HashMap<String, Option<Rc<MemberNames>>>>,
     pub local_parents: FxFrozenMap<String, Box<LocalParents>>,
@@ -1081,6 +1083,7 @@ impl<'a> Classes<'a> {
             member_type_cache: Layered::default(),
             subtype_cache: Layered::default(),
             super_cache: Layered::default(),
+            functional_cache: Layered::default(),
             header_reads: HeaderReads::default(),
             member_names: RefCell::default(),
             local_parents: FrozenMap::default(),
@@ -1600,6 +1603,7 @@ impl<'a> Classes<'a> {
         self.member_type_cache.clear();
         self.subtype_cache.clear();
         self.super_cache.clear();
+        self.functional_cache.clear();
         self.member_names.get_mut().clear();
         self.source = source;
         Ok(self)

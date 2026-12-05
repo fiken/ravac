@@ -420,8 +420,36 @@ impl<'a> Context<'a, '_> {
         {
             return Err(format!("{} is not a functional interface", interface.name));
         }
+        let key = std::ptr::from_ref(interface) as usize;
+        let bound = self.classes.hierarchy_bound();
+        if bound
+            && let Some((owner, index)) = self
+                .classes
+                .functional_cache
+                .find(&interface.name, |(at, owner, index)| {
+                    (*at == key).then(|| (owner.clone(), *index))
+                })
+        {
+            let owner = if owner == interface.name {
+                interface
+            } else {
+                self.classes.get(&owner)?
+            };
+            return Ok((owner, &owner.methods[index]));
+        }
         match joint_abstract_methods(self.classes, &[interface])? {
-            AbstractMethods::One(owner, method) => Ok((owner, method)),
+            AbstractMethods::One(owner, method) => {
+                if bound
+                    && let Some(index) = owner.methods.iter().position(|m| std::ptr::eq(m, method))
+                {
+                    self.classes
+                        .functional_cache
+                        .update(&interface.name, |entry| {
+                            *entry = (key, owner.name.clone(), index);
+                        });
+                }
+                Ok((owner, method))
+            }
             AbstractMethods::None => Err(format!("{} has no abstract method", interface.name)),
             AbstractMethods::Conflicting(methods) => {
                 let plain = clashes::descriptor_conflict(self.classes, interface, &methods, false)?;
