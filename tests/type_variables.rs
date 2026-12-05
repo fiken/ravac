@@ -570,3 +570,33 @@ public class Main {
         &[],
     );
 }
+
+#[test]
+fn array_bounds_are_attributed_after_resolving_their_elements() {
+    let source = r#"import java.lang.annotation.*;
+import java.util.List;
+@Target(ElementType.TYPE_USE) @interface A {}
+class Bounds<T> {
+    class Cycle<X extends Y[], Y extends X[]> {}
+    class Arrays<X extends T @A [][], Y extends Runnable & int[][]> {}
+    <X extends List<@A String[]> @A []> void bad() { int i = ""; }
+    <X extends List<String[]>, Y extends X> X good(Y value) { return value; }
+}"#;
+    compare_diagnostics("array_bounds", &[("Bounds.java", source)], &[]);
+    compare_diagnostics(
+        "repeated_bounds",
+        &[(
+            "Conflicts.java",
+            "interface G<X> {} class Conflicts<T extends G<String> & G<Integer>, X extends int[]> {}",
+        )],
+        &[],
+    );
+    compare_diagnostics(
+        "array_bound_recovery",
+        &[(
+            "Mixed.java",
+            "import java.util.List; class Mixed<T extends List<?,?>[], U extends int[]> { Missing x; }",
+        )],
+        &["-XDshould-stop.at=FLOW"],
+    );
+}

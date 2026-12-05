@@ -1,3 +1,4 @@
+pub(crate) mod bounds;
 pub(crate) mod keys;
 pub(crate) mod layout;
 pub(crate) mod names;
@@ -354,6 +355,8 @@ impl DeclarationError {
         matches!(
             self,
             Self::GenericArray
+                | Self::CyclicBound(_)
+                | Self::RepeatedInterface
                 | Self::RawEnclosingType
                 | Self::MissingMemberArguments
                 | Self::IllegalModifier(_)

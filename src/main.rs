@@ -1745,6 +1745,18 @@ fn compile_sources(
     let mut annotated = vec![std::collections::HashSet::new(); source_checks.len()];
     let mut annotations_checked = false;
     let mut bad_classes = std::collections::HashSet::new();
+    let invalid_bounds = |classes: &classpath::Classes<'_>| {
+        let mut bound_errors = vec![];
+        for (file, checks) in source_checks.iter().enumerate() {
+            for (offset, bound) in &checks.invalid_bounds {
+                if !bound.wrong_arity(classes) {
+                    let msg = bound.diagnostic(classes, draw_diagnostics);
+                    bound_errors.push(located(file, *offset, msg));
+                }
+            }
+        }
+        bound_errors
+    };
     let entered = diagnostics.is_empty() || recoverable;
     if let Some((file, offset)) = compile::object_completion_site(&units, &origins, &classes)? {
         let name = if draw_diagnostics {
@@ -1876,6 +1888,9 @@ fn compile_sources(
                     diagnostics.extend(member_errors.into_values().flatten());
                     diagnostics[body_issues.start..].sort_by_key(|(file, pos, _)| (*file, *pos));
                 }
+                if entered && !syntax_errors && binary.stop.attributes_after_error() {
+                    diagnostics.extend(invalid_bounds(&classes));
+                }
                 let module_errors = module_report.map_or(&[][..], |r| &r.errors);
                 let status = print_diagnostics(&diagnostics, module_errors, &[], lint);
                 classes.report_annotation_members(draw_diagnostics, lint);
@@ -1933,20 +1948,21 @@ fn compile_sources(
     let entered_issues = diagnostics.len();
     classes.entered_with_errors = entered_issues > body_issues.len();
     let mut report = |file, offset, msg| diagnostics.push(located(file, offset, msg));
-    let mut bound_errors = vec![];
+    let mut bound_errors = invalid_bounds(&classes);
     let sites = annotation::declaration_sites(&units, &origins, &source_checks);
     for (file, checks) in source_checks.iter().enumerate() {
-        for (offset, bounds, package) in &checks.intersections {
+        for (span, bounds, package) in &checks.intersections {
             if let Some(msg) =
-                compile::bound_conflict(*offset, &classes, bounds, package, draw_diagnostics)?
+                compile::bound_conflict(span.start, &classes, bounds, package, draw_diagnostics)?
             {
-                bound_errors.push(located(file, *offset, msg));
+                bound_errors.push(located(file, span.start, msg));
             }
             warnings[file]
                 .events
                 .append(&mut classes.warnings.borrow_mut());
             compile::check_interface_bounds(&classes, bounds, draw_diagnostics, |msg| {
-                report(file, *offset, msg)
+                let (_, _, message) = located(file, span.start, msg);
+                bound_errors.push((file, span.end, message));
             })?;
         }
     }
@@ -2565,7 +2581,7 @@ fn compile_sources(
         }
         return Ok(ExitCode::SUCCESS);
     }
-    let attr_start = if count > 0 && before_attr > 0 {
+    let attr_start = if (count > 0 || has_bound_errors) && before_attr > 0 {
         let early = &mut diagnostics[..before_attr];
         early.sort_by_key(|(file, pos, _)| (attr_checks.contains(&(*file, *pos)), *file, *pos));
         early.partition_point(|(file, pos, _)| !attr_checks.contains(&(*file, *pos)))
