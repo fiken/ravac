@@ -574,6 +574,10 @@ impl Libraries {
         Ok(self.modules.get().unwrap())
     }
 
+    pub fn patch_exports(&self, source: &Path) -> Option<&HashSet<String>> {
+        self.modules.get()?.patch_exports(source)
+    }
+
     pub fn module_warnings(&self) -> impl Iterator<Item = &String> {
         self.modules.get().into_iter().flat_map(|m| &m.warnings)
     }
@@ -679,6 +683,7 @@ pub struct Classes<'a> {
     pub lint_serial: bool,
     pub warn_serial_access: bool,
     pub serial_scopes: RefCell<HashMap<String, crate::lint::serial::AccessScope>>,
+    pub this_escape: Option<Box<RefCell<crate::lint::this_escape::Calls>>>,
     pub lint_divzero: bool,
     pub lint_lossy_conversions: bool,
     pub lint_auxiliary_class: bool,
@@ -774,6 +779,7 @@ impl<'a> Classes<'a> {
             lint_serial: false,
             warn_serial_access: false,
             serial_scopes: Default::default(),
+            this_escape: None,
             lint_divzero: false,
             lint_lossy_conversions: false,
             lint_auxiliary_class: false,

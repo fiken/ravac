@@ -2202,6 +2202,7 @@ pub struct SourceChecks {
     pub yield_syntax: Vec<(usize, crate::lint::YieldWarning)>,
     pub name_parens: std::collections::BTreeMap<usize, unicode::NameParens>,
     /// javacs posisjon for hvert argument i metodekall, etter posisjonen til `(`.
+    pub grouped_arguments: Option<Box<std::collections::HashMap<usize, usize>>>,
     pub call_arguments: std::collections::HashMap<usize, std::rc::Rc<[usize]>>,
     pub intersections: Vec<(usize, Vec<Type>, String)>,
     pub annotations: Vec<crate::annotation::UseSite>,
@@ -2540,6 +2541,7 @@ impl<'a> Source<'a> {
         parser.qualified_parents = Some(qualified_parents);
         parser.locate_bounds = locate_bounds;
         parser.checks.coverage_sites = checks.coverage_sites.take();
+        parser.checks.grouped_arguments = checks.grouped_arguments.take();
         if self
             .lexical_errors
             .iter()
@@ -6221,6 +6223,9 @@ impl<'a> Parser<'a> {
                 args.push(self.expr_at(0, &mut last)?);
                 positions.push(last);
                 if self.last_group == Some((start, self.pos)) {
+                    if let Some(grouped) = &mut self.checks.grouped_arguments {
+                        grouped.insert(last, start);
+                    }
                     last = start;
                 }
                 first.get_or_insert(last);

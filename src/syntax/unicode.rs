@@ -19,6 +19,7 @@ pub(crate) struct SourceInfo {
     pub coverage: Option<Box<Coverage>>,
     pub type_applications: super::TypeApplications,
     pub name_parens: std::collections::BTreeMap<usize, NameParens>,
+    pub grouped_arguments: Option<Box<std::collections::HashMap<usize, usize>>>,
     pub call_arguments: std::collections::HashMap<usize, std::rc::Rc<[usize]>>,
     pub file: Option<String>,
     pub starts: Vec<usize>,

@@ -321,3 +321,30 @@ class Test<T> {
         compare_diagnostics("raw-member-validation", &[("Test.java", source)], flags);
     }
 }
+
+#[test]
+fn constructor_escape_tracks_selected_methods_and_prunes_call_chains() {
+    let source = r#"public class Owner {
+        Owner field = project(this);
+        public Owner() { this(1); }
+        public Owner(int n) { forward(this); }
+        public Owner(long n) { forward(new Object()); }
+        public Owner(char n) { Runnable r = this::hook; System.out.println((r)); }
+        @SuppressWarnings("this-escape") public Owner(boolean b) { hook(); }
+        private static Owner project(Owner value) { return value; }
+        private static void forward(Object safe) {}
+        private static void forward(Owner value) { value.hook(); }
+        public void hook() {}
+    }"#;
+    for flag in ["-Xlint:this-escape", "-Xlint:-this-escape"] {
+        let diagnostics = compare_diagnostics(
+            "constructor_escape",
+            &[("Owner.java", source)],
+            &[flag, "-Werror"],
+        );
+        assert_eq!(
+            diagnostics.contains("compiler.warn.possible.this.escape.location"),
+            flag == "-Xlint:this-escape"
+        );
+    }
+}

@@ -2,6 +2,7 @@ use crate::syntax::ResourceSite;
 pub(crate) mod api;
 pub(crate) mod preview;
 mod rawtypes;
+pub(crate) mod this_escape;
 pub(crate) use rawtypes::RawAnnotation;
 pub(crate) mod serial;
 
@@ -73,6 +74,7 @@ impl Warning {
             WarningKind::Deprecated(usage) => usage.order.unwrap_or((self.offset, self.offset, 0)),
             WarningKind::MissingDeprecatedAnnotation(end) => (*end, self.offset, 0),
             WarningKind::Serial(w) => (w.class_end, w.member, 0),
+            WarningKind::ThisEscape { order, .. } => (usize::MAX, *order, 0),
             WarningKind::UnusedResource(_, site) => (site.body_end, self.offset, 0),
             WarningKind::Assignment(_, _, end)
             | WarningKind::Array(_, end)
@@ -108,6 +110,10 @@ pub(crate) enum WarningKind {
     IneffectiveDeprecated(&'static str),
     InitializerReference(crate::diagnostics::InitializerReference, String),
     Serial(serial::Diagnostic),
+    ThisEscape {
+        order: usize,
+        location: bool,
+    },
     SerializableAccess(serial::AccessScope, String),
     UnreachableCatch(Vec<Type>),
     InexactVarargs(Type),
@@ -335,6 +341,7 @@ pub(crate) enum Category {
     Module,
     Opens,
     RequiresTransitiveAutomatic,
+    ThisEscape,
     Classfile,
 }
 
@@ -345,7 +352,6 @@ const UNIMPLEMENTED: &[&str] = &[
     "processing",
     "requires-automatic",
     "text-blocks",
-    "this-escape",
 ];
 
 impl Category {
@@ -357,6 +363,7 @@ impl Category {
             "removal" => Self::Removal,
             "dep-ann" => Self::DepAnn,
             "cast" => Self::Cast,
+            "this-escape" => Self::ThisEscape,
             "classfile" => Self::Classfile,
             "overloads" => Self::Overloads,
             "overrides" => Self::Overrides,
@@ -440,6 +447,21 @@ impl WarningKind {
                 });
             }
             Self::SerializableAccess(scope, member) => return Some(scope.message(member, raw)),
+            Self::ThisEscape { location, .. } => {
+                return if *location {
+                    basic(
+                        "this-escape",
+                        "possible.this.escape.location",
+                        "previous possible 'this' escape happens here via invocation",
+                    )
+                } else {
+                    basic(
+                        "this-escape",
+                        "possible.this.escape",
+                        "possible 'this' escape before subclass is fully initialized",
+                    )
+                };
+            }
             Self::EmptyIf => return basic("empty", "empty.if", "empty statement after if"),
             Self::PotentialLambda => {
                 return Some(if raw {
@@ -878,6 +900,7 @@ impl Lint {
                 let flow = matches!(
                     event.kind,
                     WarningKind::Fallthrough
+                        | WarningKind::ThisEscape { .. }
                         | WarningKind::AbruptFinally
                         | WarningKind::UnusedResource(..)
                 );
@@ -933,6 +956,7 @@ impl Lint {
                     | WarningKind::ExplicitClose
                     | WarningKind::InterruptedClose(..) => Category::Try,
                     WarningKind::EmptyIf => Category::Empty,
+                    WarningKind::ThisEscape { .. } => Category::ThisEscape,
                     WarningKind::Fallthrough => Category::Fallthrough,
                     WarningKind::AbruptFinally => Category::Finally,
                     WarningKind::DivisionByZero => Category::DivZero,
@@ -980,7 +1004,8 @@ impl Lint {
                     WarningKind::Override { scope, .. } => *scope,
                     _ => event.offset,
                 };
-                if source.is_suppressed(category, scope_offset) {
+                if category != Category::ThisEscape && source.is_suppressed(category, scope_offset)
+                {
                     continue;
                 }
                 if category == Category::Preview
@@ -1036,7 +1061,10 @@ impl Lint {
                         continue;
                     };
                     let previous_round = matches!(&event.kind, WarningKind::Deprecated(usage) if usage.processing_order.is_some());
-                    if previous_round || seen.insert((i, event.offset, message.clone())) {
+                    if previous_round
+                        || category == Category::ThisEscape
+                        || seen.insert((i, event.offset, message.clone()))
+                    {
                         let key = self
                             .expected
                             .active()
