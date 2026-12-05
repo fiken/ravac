@@ -493,16 +493,19 @@ impl Printer<'_, '_> {
                 continue;
             }
             let first = candidate.split('.').next()?;
-            if let Some(import) = self.class.imports.file.singles.get(first)
+            if let Ok(Some(import)) = self
+                .class
+                .imports
+                .file
+                .resolve_single(first, super::ImportPhase::Attr)
                 && self
                     .classes
                     .resolve_type(&self.class.imports, own, first)
                     .ok()
                     .as_deref()
-                    == Some(&import.binary)
+                    == Some(import.as_str())
             {
-                self.imports
-                    .push(self.classes.qualified_name(&import.binary));
+                self.imports.push(self.classes.qualified_name(&import));
             }
             return Some(candidate);
         }
@@ -527,9 +530,15 @@ impl Printer<'_, '_> {
                     .as_deref()
                     == Some(name)
                 {
-                    if let Some(import) = file.file.singles.get(leaf) {
-                        self.imports
-                            .push(self.classes.qualified_name(&import.binary));
+                    if file
+                        .file
+                        .resolve_single(leaf, super::ImportPhase::Attr)
+                        .ok()
+                        .flatten()
+                        .as_deref()
+                        == Some(name)
+                    {
+                        self.imports.push(full.clone());
                     }
                     return Some(leaf.to_owned());
                 }
