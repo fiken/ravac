@@ -2789,6 +2789,13 @@ impl ExpressionMode {
     }
 }
 
+/// Flytter innholdet til en liste med nøyaktig kapasitet; `list` beholder sin til gjenbruk.
+fn exact<T>(list: &mut Vec<T>) -> Vec<T> {
+    let mut out = Vec::with_capacity(list.len());
+    out.append(list);
+    out
+}
+
 struct Parser<'a> {
     source: &'a Source<'a>,
     pending_docs: &'a [doc_comments::Comment],
@@ -2835,6 +2842,9 @@ struct Parser<'a> {
     in_local_class: bool,
     /// Antall omsluttende blokker; lokale variabler kan da være synlige.
     block_depth: usize,
+    /// Arbeidslister som gjenbrukes, så ferdige lister får nøyaktig kapasitet.
+    statement_pool: Vec<Vec<Statement>>,
+    argument_pool: Vec<(Vec<Expr>, Vec<usize>)>,
     annotation_scan: Option<usize>,
     /// Feltinitialiserere vi står i; javac attribuerer dem med kroppene.
     initializer_depth: usize,
@@ -3113,6 +3123,8 @@ impl<'a> Source<'a> {
             class_lambdas: 0,
             in_local_class: false,
             block_depth: 0,
+            statement_pool: vec![],
+            argument_pool: vec![],
             annotation_scan: None,
             initializer_depth: 0,
             annotation_literal_errors: None,
@@ -6089,7 +6101,7 @@ impl<'a> Parser<'a> {
         self.need("{")?;
         self.discard_doc_comments();
         self.with_local_type_scope(|parser| {
-            let mut statements = vec![];
+            let mut statements = parser.statement_pool.pop().unwrap_or_default();
             let mut last_error = None;
             while !parser.take("}") {
                 if parser.peek().is_empty() {
@@ -6101,7 +6113,9 @@ impl<'a> Parser<'a> {
                     break;
                 }
             }
-            Ok(statements)
+            let exact = exact(&mut statements);
+            parser.statement_pool.push(statements);
+            Ok(exact)
         })
     }
 
@@ -7138,7 +7152,7 @@ impl<'a> Parser<'a> {
         for_loop: bool,
         start: usize,
     ) -> Result<Stmt> {
-        let mut locals = vec![];
+        let mut locals = Vec::with_capacity(1);
         if !for_loop {
             self.local_type_doc_comments(start, base.name_offset);
         }
@@ -7376,8 +7390,7 @@ impl<'a> Parser<'a> {
     fn arguments_with_site(&mut self, offset: usize) -> Result<(InvocationArgs, Option<usize>)> {
         self.need("(")?;
         let mut first = None;
-        let mut args = vec![];
-        let mut positions = vec![];
+        let (mut args, mut positions) = self.argument_pool.pop().unwrap_or_default();
         let mut last = offset;
         if !self.take(")") {
             loop {
@@ -7398,17 +7411,21 @@ impl<'a> Parser<'a> {
                 }
             }
         }
+        let values = exact(&mut args);
+        let sites = positions.as_slice().into();
+        positions.clear();
+        self.argument_pool.push((args, positions));
         Ok((
             InvocationArgs {
                 diamond: None,
                 type_arguments: None,
                 constructor_types: None,
                 explicit_selector: None,
-                values: args,
+                values,
                 offset,
                 end: self.previous_end(),
                 last,
-                positions: positions.into(),
+                positions: sites,
             },
             first,
         ))
