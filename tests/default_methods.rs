@@ -3,6 +3,46 @@ mod common;
 use common::*;
 
 #[test]
+fn rejected_overloads_follow_interface_lookup_phases() {
+    use common::{Workspace, jdk, success};
+
+    let hierarchy = r#"interface A { default void f(Character x) {} }
+interface Clock { default void wait(String s) {} }
+interface Timer extends Clock { default void wait(Byte b) {} }
+interface X { void f(CharSequence x); }
+interface Z { default void f(Byte x) {} }
+class Base implements A { void f(Integer x) {} }
+abstract class Mid extends Base implements X { void f(Short x) {} }"#;
+    let client = (
+        "P.java",
+        "abstract class P extends Mid implements Z { void f(Double x) {} void test(Timer t) throws InterruptedException {f(); t.wait(new Object());} static <T extends Z & A> void intersection(T receiver){ receiver.f(); } }",
+    );
+    let source = compare_diagnostics(
+        "default-overload-source",
+        &[("Mid.java", hierarchy), client],
+        &[],
+    );
+    assert!(source.contains("compiler.err.cant.apply.symbols"));
+    let work = Workspace::new("default-overload-library");
+    let mid = work.0.join("Mid.java");
+    std::fs::write(&mid, hierarchy).unwrap();
+    success(
+        jdk("javac")
+            .args(["--release", "21", "-d"])
+            .arg(&work.0)
+            .arg(mid),
+    );
+    assert_eq!(
+        source,
+        compare_diagnostics(
+            "default-overload-binary",
+            &[client],
+            &["-cp", work.0.to_str().unwrap()]
+        )
+    );
+}
+
+#[test]
 fn illegal_interface_super_and_static_calls_report_like_javac() {
     for body in [
         "interface I { default void m(Object x) {} }
