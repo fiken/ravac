@@ -2390,56 +2390,12 @@ impl<'a, 'p> Context<'a, 'p> {
                 ConditionalContext::Argument(target),
                 Expr::Lambda(_) | Expr::MethodReference(..) | Expr::ArrayConstructor(..),
             ) => self.target_expr_uncached(expr, target, FunctionalUse::NestedArgument),
-            (ConditionalContext::Assignment(target), Expr::Lambda(lambda)) => {
-                let first = self.diagnostic_count();
-                let ty = self.target_expr(expr, target)?;
-                self.wrap_arm_mismatches(first, Some(lambda.offset), "conditional");
-                Ok(ty)
-            }
             (ConditionalContext::Argument(target) | ConditionalContext::Assignment(target), _) => {
                 self.target_expr(expr, target)
             }
             (ConditionalContext::AnonymousQualifier, _) => self.anonymous_qualifier(expr),
             (ConditionalContext::ReturnEvidence, _) => self.probe_return(expr),
             _ => self.expr(expr),
-        }
-    }
-    fn wrap_poly_results(&mut self, expr: &Expr, first: usize, kind: &'static str) {
-        match expr {
-            Expr::Call(_, _, _, _, Some(site)) => {
-                self.wrap_arm_mismatches(first, Some(site.arguments), kind);
-            }
-            Expr::MethodReference(_, _, offset, _) | Expr::ArrayConstructor(_, offset) => {
-                self.wrap_arm_mismatches(first, Some(*offset), kind);
-            }
-            Expr::ReferenceCast(_, value, ..)
-                if matches!(
-                    value.as_ref(),
-                    Expr::MethodReference(..) | Expr::ArrayConstructor(..)
-                ) =>
-            {
-                self.wrap_poly_results(value, first, kind);
-            }
-            Expr::Lambda(lambda) => match &lambda.body {
-                LambdaBody::Value(value) => self.wrap_poly_results(&value.expr, first, kind),
-                LambdaBody::Block(body) => {
-                    let mut results = Vec::new();
-                    specificity::return_expressions(body, &mut results);
-                    for value in results {
-                        self.wrap_poly_results(value, first, kind);
-                    }
-                }
-            },
-            Expr::Conditional(_, yes, no, _) => {
-                self.wrap_poly_results(yes, first, kind);
-                self.wrap_poly_results(no, first, kind);
-            }
-            Expr::Switch(switch) => {
-                for value in specificity::switch_results(switch) {
-                    self.wrap_poly_results(value, first, kind);
-                }
-            }
-            _ => {}
         }
     }
     fn enter_condition_arm(&mut self, value: Option<bool>, reverse: bool) -> FinalAssignments {
@@ -2506,6 +2462,28 @@ impl<'a, 'p> Context<'a, 'p> {
         if let Some(offsets) = offsets {
             self.conditional_binding_clashes(condition, first_arm, last_arm, offsets.question)?;
         }
+        let wrap_errors = |s: &mut Self| {
+            if let Some(site) = offsets
+                && matches!(
+                    context,
+                    ConditionalContext::Argument(_) | ConditionalContext::Assignment(_)
+                )
+                && s.diagnostic_count() > first_error
+            {
+                for (expr, arm) in [first_arm, last_arm].into_iter().zip(site.arms) {
+                    s.wrap_arm_mismatches(
+                        first_error,
+                        expr,
+                        Some(arm.value),
+                        site.question,
+                        "conditional",
+                    );
+                }
+                if let Some(errors) = s.diagnostics.as_deref_mut() {
+                    errors[first_error..].sort_by_key(|e| e.offset >= site.arms[1].start);
+                }
+            }
+        };
         if left == Type::Void || right == Type::Void {
             self.discard(&right);
             self.land(end)?;
@@ -2543,7 +2521,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     {
                         self.report_body_error(
                             pos,
-                            BodyError::ArmMismatch("conditional", ty.clone(), target.clone()),
+                            BodyError::TypeMismatch(ty.clone(), target.clone()),
                         )?;
                     }
                 } else if *ty == Type::Void {
@@ -2558,31 +2536,33 @@ impl<'a, 'p> Context<'a, 'p> {
             };
             self.failed_value_site = Some(offsets.question);
             self.code.default_value(&result);
+            wrap_errors(self);
             return Ok(result);
         }
         let ty = self.conditional_type(&left, yes, &right, no, context)?;
-        if matches!(
-            context,
-            ConditionalContext::Argument(_) | ConditionalContext::Assignment(_)
-        ) {
-            let argument = matches!(context, ConditionalContext::Argument(_));
+        if matches!(context, ConditionalContext::Argument(_)) {
             self.record_unchecked(
                 &left,
                 &ty,
                 offsets.map(|o| o.arms[usize::from(reverse)].value),
                 Some(yes),
-                argument,
+                true,
             )?;
             self.record_unchecked(
                 &right,
                 &ty,
                 offsets.map(|o| o.arms[usize::from(!reverse)].value),
                 Some(no),
-                argument,
+                true,
             )?;
         }
+        let arm_site = |index| {
+            offsets
+                .filter(|_| matches!(context, ConditionalContext::Assignment(_)))
+                .map(|s| s.arms[usize::from(index)].value)
+        };
         self.coerce_erased_read(no, &ty)?;
-        self.convert_assignment(&right, &ty, no)?;
+        self.convert_assignment_at(&right, &ty, no, arm_site(!reverse))?;
         self.finals.merge(yes_state);
         self.code.store(slot, &ty)?;
         let name = format!("<conditional:{slot}>");
@@ -2600,7 +2580,7 @@ impl<'a, 'p> Context<'a, 'p> {
             if let Some(read) = left_erased {
                 self.coerce_read(&read, &ty)?;
             }
-            self.convert_assignment(&left, &ty, yes)?;
+            self.convert_assignment_at(&left, &ty, yes, arm_site(reverse))?;
             self.code.store(slot, &ty)?;
             self.locals.pop();
             end = done;
@@ -2609,15 +2589,7 @@ impl<'a, 'p> Context<'a, 'p> {
         self.land(end)?;
         self.code.load(slot, &ty)?;
         self.locals.pop();
-        if self.diagnostic_count() > first_error
-            && matches!(
-                context,
-                ConditionalContext::Assignment(_) | ConditionalContext::Argument(_)
-            )
-        {
-            self.wrap_poly_results(yes, first_error, "conditional");
-            self.wrap_poly_results(no, first_error, "conditional");
-        }
+        wrap_errors(self);
         Ok(ty)
     }
     fn object(&self, ty: Type) -> Result<&'a Class> {
@@ -7941,7 +7913,7 @@ impl<'a, 'p> Context<'a, 'p> {
                         let Some(offset) = parenthesized.or(expr.offset).or(stmt.offset) else {
                             return Err("void method cannot return an expression".into());
                         };
-                        let lambda = matches!(self.capture_context, CaptureKind::Lambda);
+                        let lambda = self.lambda_site;
                         self.case_error(
                             offset,
                             BodyError::VoidTarget(VoidTargetError::Return, lambda),

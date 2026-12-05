@@ -16,6 +16,7 @@ pub(super) enum YieldContext {
 }
 
 pub(super) struct YieldTarget {
+    offset: usize,
     slot: usize,
     /// Typen til en egen resultatslot; ellers deler resultatet slot med selektoren.
     result: Option<Type>,
@@ -1020,23 +1021,13 @@ impl Context<'_, '_> {
         );
         let ty = match entry.context.clone() {
             YieldContext::Assignment(expected) => {
+                let switch = entry.offset;
                 self.own_result = matches!(expr, Expr::Call(..));
                 let first = self.diagnostic_count();
                 let checked = self.located_assignment(value, &expected);
                 self.own_result = false;
                 checked?;
-                if self.diagnostic_count() > first {
-                    if matches!(
-                        expr,
-                        Expr::Conditional(..)
-                            | Expr::Switch(_)
-                            | Expr::ReferenceCast(..)
-                            | Expr::Lambda(_)
-                    ) {
-                        self.wrap_poly_results(expr, first, "switch.expression");
-                    }
-                    self.wrap_arm_mismatches(first, value.offset, "switch.expression");
-                }
+                self.wrap_arm_mismatches(first, expr, value.offset, switch, "switch.expression");
                 expected
             }
             YieldContext::Argument(expected) => {
@@ -1374,6 +1365,7 @@ impl Context<'_, '_> {
         }
         if let Some(context) = context {
             self.yields.push(YieldTarget {
+                offset: switch.offset,
                 slot: result.as_ref().map_or(slot, |(slot, _)| *slot),
                 result: result.map(|(_, ty)| ty),
                 crossing: vec![],

@@ -585,3 +585,28 @@ fn inapplicable_reference_arity_keeps_the_declared_sam_inputs() {
 }"#;
     compare_diagnostics("reference-arity-before-target", &[("C.java", source)], &[]);
 }
+
+#[test]
+fn invalid_conditional_arms_allow_later_lambda_flow_checks() {
+    let source = r#"import java.util.List;
+        class Broken {
+            interface F { Object get(); }
+            void run(boolean flag, Object input) {
+                long n = flag ? (List<String>) input : () -> 1;
+                n = 0;
+                Runnable action = () -> System.out.println(n);
+                F nested = () -> flag ? () -> 1 : () -> 2;
+            }
+        }"#;
+    for flags in [
+        vec![],
+        vec!["-XDshould-stop.at=FLOW"],
+        vec!["-XDshould-stop.at=FLOW", "-Xlint:unchecked"],
+    ] {
+        compare_diagnostics(
+            "conditional-lambda-recovery",
+            &[("Broken.java", source)],
+            &flags,
+        );
+    }
+}
