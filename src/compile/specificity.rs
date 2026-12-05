@@ -235,7 +235,7 @@ pub(super) fn simple_fallthrough(statements: &[Statement]) -> Option<bool> {
     for statement in statements {
         falls &= match &statement.kind {
             Stmt::Return { value: Some(_), .. } | Stmt::Throw(_) => false,
-            Stmt::If(_, a, b) => simple_fallthrough(a)? | simple_fallthrough(b)?,
+            Stmt::If(_, a, b, _) => simple_fallthrough(a)? | simple_fallthrough(b)?,
             Stmt::Block(body) | Stmt::Synchronized(_, body) | Stmt::Resource(_, _, body, _) => {
                 simple_fallthrough(body)?
             }
@@ -280,7 +280,7 @@ fn exit_expressions<'a>(statements: &'a [Statement], out: &mut Vec<&'a Expr>, yi
                 value: Some(value), ..
             } if !yields => out.push(&value.expr),
             Stmt::Yield { value, .. } if yields => out.push(&value.expr),
-            Stmt::If(_, a, b) | Stmt::Finally(a, b, _) | Stmt::Loop(_, a, b, _) => {
+            Stmt::If(_, a, b, _) | Stmt::Finally(a, b, _) | Stmt::Loop(_, a, b, _) => {
                 exit_expressions(a, out, yields);
                 exit_expressions(b, out, yields);
             }

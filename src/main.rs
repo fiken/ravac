@@ -91,7 +91,10 @@ fn run() -> Result<ExitCode> {
     let mut emit_parameters = false;
     let mut package_info_always = false;
     let mut dump_modifiers = None;
+    let mut deduplicate_lambdas = true;
+    let mut dump_lambda_deduplication = false;
     let mut debug = classfile::DebugOptions::default();
+    let mut custom_debug = false;
     let mut module_options = classpath::ModuleOptions::default();
     let mut paths = env::var_os("CLASSPATH").map_or_else(
         || vec![PathBuf::from(".")],
@@ -244,13 +247,35 @@ fn run() -> Result<ExitCode> {
             emit_implicit = arg == "-implicit:class";
         } else if arg == "-Xprefer:source" || arg == "-Xprefer:newer" {
             prefer_source = arg == "-Xprefer:source";
+        } else if let Some(value) = arg
+            .to_str()
+            .and_then(|s| s.strip_prefix("-XDdeduplicateLambdas="))
+        {
+            deduplicate_lambdas = value.eq_ignore_ascii_case("true");
+        } else if arg == "-XDdeduplicateLambdas" {
+            deduplicate_lambdas = false;
+        } else if arg.to_str().is_some_and(|s| {
+            s.split('=').next() == Some("-XDdebug.dumpLambdaToMethodDeduplication")
+        }) {
+            dump_lambda_deduplication = true;
         } else if arg == "-Xjcov" {
             debug.coverage = true;
         } else if let Some(options) = arg.to_str().and_then(classfile::DebugOptions::parse) {
-            debug = classfile::DebugOptions {
-                coverage: debug.coverage,
-                ..options
-            };
+            if arg != "-g" {
+                if custom_debug {
+                    debug.lines |= options.lines;
+                    debug.vars |= options.vars;
+                    debug.source |= options.source;
+                } else {
+                    custom_debug = true;
+                    debug = classfile::DebugOptions {
+                        coverage: debug.coverage,
+                        ..options
+                    };
+                }
+            } else if !custom_debug {
+                debug.vars = true;
+            }
         } else if let Some(mode) = arg
             .to_str()
             .and_then(|s| s.strip_prefix("-XDstringConcat="))
@@ -791,6 +816,8 @@ fn run() -> Result<ExitCode> {
     libraries.policy = policy;
     libraries.package_info_always = package_info_always;
     libraries.dump_modifiers = dump_modifiers;
+    libraries.deduplicate_lambdas = deduplicate_lambdas && !debug.lines && !debug.vars;
+    libraries.dump_lambda_deduplication = dump_lambda_deduplication;
     let mut graph = module::Report::default();
     if let Some(unit) = &module {
         let report = unit.check_graph(libraries.system_modules()?, &lint, draw_diagnostics);
@@ -2075,9 +2102,12 @@ fn compile_sources(
         },
     )?;
     compile::resolve_enum_modifiers(&units, &classes)?;
-    let schedule = binary
+    let mut schedule = binary
         .policy
-        .or_else(|| binary.source_output.as_ref().map(|_| Default::default()))
+        .or_else(|| {
+            (binary.source_output.is_some() || binary.dump_lambda_deduplication)
+                .then(Default::default)
+        })
         .map(|p| {
             phases::Schedule::new(
                 p,
@@ -2157,6 +2187,29 @@ fn compile_sources(
         let before_class = diagnostics.len();
         let mut mismatches = Vec::new();
         let output = compile::compile(class, &classes, draw_diagnostics.then_some(&mut mismatches));
+        for (offset, end, name, types) in classes.lambda_notes.take() {
+            let params = diagnostics::TypePrinter::new(&classes)
+                .qualified(draw_diagnostics)
+                .print_types(&types);
+            let symbol = format!("{name}({params})");
+            const KEY: &str = "compiler.note.verbose.l2m.deduplicate";
+            let mut entry = if draw_diagnostics {
+                located(file, offset, format!("{KEY}: {symbol}")).2
+            } else {
+                lint.layout
+                    .clone()
+                    .unwrap_or(diagnostics::layout::Layout::parse("OLD")?)
+                    .format(
+                        Some((path, &texts[file], offset)),
+                        &format!("Note: deduplicating lambda implementation method {symbol}"),
+                    )
+                    .into()
+            };
+            entry.key = Some(KEY.into());
+            if let Some(schedule) = &mut schedule {
+                schedule.lower_note(&class.name, offset, end, entry);
+            }
+        }
         let failure = classes.plain_failure.take();
         let mut attr = classes.plain_attr.take();
         attr.sort_by_key(|(order, _, _)| *order);

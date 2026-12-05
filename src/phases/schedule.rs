@@ -58,6 +58,11 @@ struct Unit<'a> {
     flow: Vec<Message>,
     erasure: Vec<Message>,
     lower_errors: Vec<Message>,
+    lower_notes: Vec<(
+        usize,
+        std::cmp::Reverse<usize>,
+        crate::diagnostics::keys::Message,
+    )>,
     phase: Phase,
     lowered: Vec<(&'a Class, Vec<u8>)>,
 }
@@ -71,6 +76,7 @@ pub(crate) struct Schedule<'a> {
     limit: usize,
     warnings: usize,
     warning_limit: usize,
+    quiet: bool,
     werror: Option<String>,
     expected: crate::diagnostics::keys::ExpectedKeys,
 }
@@ -107,6 +113,7 @@ impl<'a> Schedule<'a> {
                 flow: Vec::new(),
                 erasure: Vec::new(),
                 lower_errors: Vec::new(),
+                lower_notes: Vec::new(),
                 phase: Phase::Init,
                 lowered: Vec::new(),
             });
@@ -153,6 +160,7 @@ impl<'a> Schedule<'a> {
             limit: lint.error_limit.0,
             warnings: 0,
             warning_limit: lint.warning_limit.0,
+            quiet: lint.quiet,
             expected: lint.expected.clone(),
             werror: lint
                 .werror
@@ -187,6 +195,20 @@ impl<'a> Schedule<'a> {
             } else {
                 self.report(message);
             }
+        }
+    }
+
+    pub fn lower_note(
+        &mut self,
+        owner: &str,
+        offset: usize,
+        end: usize,
+        message: crate::diagnostics::keys::Message,
+    ) {
+        if let Some(&index) = self.owners.get(owner) {
+            self.units[index]
+                .lower_notes
+                .push((end, std::cmp::Reverse(offset), message));
         }
     }
 
@@ -281,6 +303,14 @@ impl<'a> Schedule<'a> {
         let unit = &mut self.units[i];
         if !self.stop.allows(Phase::Lower, self.errors != 0) {
             return Ok(());
+        }
+        unit.lower_notes
+            .sort_by_key(|(end, start, _)| (*end, *start));
+        for (_, _, note) in std::mem::take(&mut unit.lower_notes) {
+            self.expected.report(note.key.as_deref());
+            if !self.quiet {
+                diagnosticln!("{note}");
+            }
         }
         for message in std::mem::take(&mut unit.lower_errors) {
             self.report(message);

@@ -154,7 +154,7 @@ fn nested_classes(statements: &[Statement], found: &mut Vec<String>) -> Option<(
             | Stmt::For(b)
             | Stmt::StaticBlock(_, _, b)
             | Stmt::Try(b, _) => nested_classes(b, found)?,
-            Stmt::Finally(a, b, _) | Stmt::Loop(_, a, b, _) | Stmt::If(_, a, b) => {
+            Stmt::Finally(a, b, _) | Stmt::Loop(_, a, b, _) | Stmt::If(_, a, b, _) => {
                 nested_classes(a, found)?;
                 nested_classes(b, found)?;
             }
@@ -182,7 +182,7 @@ fn declared_names(statements: &[Statement], names: &mut HashSet<String>) {
             | Stmt::Block(b)
             | Stmt::For(b)
             | Stmt::Try(b, _) => declared_names(b, names),
-            Stmt::Finally(a, b, _) | Stmt::Loop(_, a, b, _) | Stmt::If(_, a, b) => {
+            Stmt::Finally(a, b, _) | Stmt::Loop(_, a, b, _) | Stmt::If(_, a, b, _) => {
                 declared_names(a, names);
                 declared_names(b, names);
             }
@@ -209,7 +209,7 @@ fn used_names(statements: &[Statement], names: &mut HashSet<String>) {
             | Stmt::Block(b)
             | Stmt::For(b)
             | Stmt::Try(b, _) => used_names(b, names),
-            Stmt::Finally(a, b, _) | Stmt::Loop(_, a, b, _) | Stmt::If(_, a, b) => {
+            Stmt::Finally(a, b, _) | Stmt::Loop(_, a, b, _) | Stmt::If(_, a, b, _) => {
                 used_names(a, names);
                 used_names(b, names);
             }

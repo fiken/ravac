@@ -3350,6 +3350,16 @@ impl<'a, 'p> Context<'a, 'p> {
             self.finals.definite.insert(name.into());
         }
         if let Some(value) = field.constant.get() {
+            if self.lambda_site.is_some()
+                && self.pool.emitting
+                && self.classes.deduplicate_lambdas
+                && field.flags & STATIC != 0
+                && let Some(pos) = offset
+                && (receiver.is_none()
+                    || receiver.is_some_and(|e| self.class_qualifier(e).ok().flatten().is_some()))
+            {
+                self.pool.lambda_constant(pos, &field.ty, value);
+            }
             if field.flags & STATIC == 0 {
                 if receiver.is_some() && !matches!(receiver, Some(Expr::This(_) | Expr::Super(..)))
                 {
@@ -7869,7 +7879,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 }
                 return self.finish_break_target(falls);
             }
-            Stmt::If(condition, yes, no) => {
+            Stmt::If(condition, yes, no, _) => {
                 let scope = self.locals.len();
                 let reverse = condition.any_binding(false, &|_| true);
                 let (yes, no) = if reverse { (no, yes) } else { (yes, no) };

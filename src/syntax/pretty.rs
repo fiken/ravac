@@ -171,15 +171,6 @@ impl Printer<'_, '_> {
         let mut body: String = members.into_iter().map(|(_, text)| text).collect();
         let owners = self.classes.source_output.as_ref()?.lambdas.borrow();
         if let Some(lambdas) = owners.get(&c.name) {
-            if !self.classes.debug.lines && !self.classes.debug.vars {
-                let mut signatures = std::collections::HashSet::new();
-                if lambdas
-                    .values()
-                    .any(|l| !signatures.insert((l.method.flags, l.method.descriptor())))
-                {
-                    return None;
-                }
-            }
             // LambdaToMethod numbers bodies in source postorder; initializer copies can be emitted earlier.
             let order = |l: &crate::output::source::LoweredLambda| {
                 (
@@ -187,19 +178,27 @@ impl Printer<'_, '_> {
                     std::cmp::Reverse(l.expression.offset),
                 )
             };
-            if !lambdas.values().is_sorted_by_key(order)
-                || lambdas.values().enumerate().any(|(i, l)| {
-                    l.method
-                        .name
-                        .rsplit('$')
-                        .next()
-                        .and_then(|n| n.parse::<usize>().ok())
-                        != Some(i)
-                })
-            {
+            if !lambdas.values().is_sorted_by_key(order) {
                 return None;
             }
-            for lambda in lambdas.values().rev() {
+            let mut methods = Vec::new();
+            for (i, lambda) in lambdas.values().enumerate() {
+                let number = lambda
+                    .method
+                    .name
+                    .rsplit('$')
+                    .next()?
+                    .parse::<usize>()
+                    .ok()?;
+                if number == i {
+                    methods.push(lambda);
+                } else if number > i
+                    || lambdas.get_index(number)?.1.method.name != lambda.method.name
+                {
+                    return None;
+                }
+            }
+            for lambda in methods.into_iter().rev() {
                 body.push_str(&self.lambda_method(lambda)?);
             }
         }

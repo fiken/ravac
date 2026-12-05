@@ -1255,8 +1255,13 @@ impl<'a> Context<'a, '_> {
             self.pool.emitting && !self.probing_types && functional.alternate.is_none()
         });
         let signature = source.map(|_| method.clone());
-        let member =
-            self.shared_synthetic(std::ptr::from_ref(lambda) as usize, method, code, serial);
+        let member = self.shared_synthetic(
+            std::ptr::from_ref(lambda) as usize,
+            method,
+            code,
+            serial,
+            Some(lambda),
+        )?;
         if let Some((output, mut method)) = source.zip(signature) {
             let mut owners = output.lambdas.borrow_mut();
             owners
@@ -2657,7 +2662,7 @@ impl<'a> Context<'a, '_> {
         let serial = functional
             .serializable()
             .then(|| self.serial_lambda_prefix(sam_owner, &[]));
-        let member = self.shared_synthetic(key, method, code, serial);
+        let member = self.shared_synthetic(key, method, code, serial, None)?;
         self.functional_factory(
             &functional,
             sam,
@@ -2679,27 +2684,49 @@ impl<'a> Context<'a, '_> {
         &mut self,
         key: usize,
         mut method: Method,
-        code: Code,
+        mut code: Code,
         serial: Option<String>,
-    ) -> LambdaMember {
+        lambda: Option<&Lambda>,
+    ) -> Result<LambdaMember> {
         let signature = format!("{}{}", method.flags & STATIC, method.descriptor());
         if let Some(member) = self.pool.synthetic_body(key, &signature) {
-            return member;
+            return Ok(member);
         }
+        let can_share = serial.is_none()
+            && self.classes.deduplicate_lambdas
+            && self.pool.emitting
+            && !self.probing_types;
         method.name = match serial {
             Some(prefix) => self.pool.serial_lambda_name(prefix),
             None => self.lambda_name(),
         };
+        let mut canonical = None;
+        if can_share && let Some(lambda) = lambda {
+            canonical = self.pool.deduplicate_lambda(lambda, &method, &mut code)?;
+            if self.classes.dump_lambda_deduplication
+                && let Some(name) = &canonical
+            {
+                let params = method.params.iter().map(|(_, ty)| ty.erased()).collect();
+                self.classes.lambda_notes.borrow_mut().push((
+                    lambda.offset,
+                    lambda.body_end,
+                    name.clone(),
+                    params,
+                ));
+            }
+        }
         let member = LambdaMember::new(
             &self.class.name,
-            &method.name,
+            canonical.as_deref().unwrap_or(&method.name),
             method.descriptor(),
             self.class.flags & INTERFACE != 0,
         );
         self.pool
             .remember_synthetic_body(key, signature, member.clone());
-        self.pool.add_lambda_method(method, code);
-        member
+        if canonical.is_none() {
+            self.pool.add_lambda_method(method, code);
+        }
+        Ok(member)
     }
 
     /// Metodereferanse javac gjør om til lambda. `inputs` er fangster og deretter
@@ -2865,7 +2892,7 @@ impl<'a> Context<'a, '_> {
         }
         inner.emit_return()?;
         let code = inner.code;
-        Ok(self.shared_synthetic(key, adapter, code, serial))
+        self.shared_synthetic(key, adapter, code, serial, None)
     }
 
     /// Parametrene javacs `addParametersReturnReceiver` gir lambdaen: fangster, en ubundet
@@ -3487,7 +3514,7 @@ impl<'a> Context<'a, '_> {
                 }
                 code.op(0xb0, -1);
             }
-            (6, self.shared_synthetic(key, adapter, code, serial))
+            (6, self.shared_synthetic(key, adapter, code, serial, None)?)
         } else if expand
             || super_target.is_some()
             || name == "<init>" && self.inner_or_local(receiver)?

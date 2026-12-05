@@ -102,7 +102,15 @@ pub fn evaluate_with_casts(
     field: &impl Fn(&Expr) -> Result<Option<Constant>>,
     cast: &impl Fn(&Type, &Expr, crate::syntax::CastSite),
 ) -> Result<Option<Constant>> {
-    let evaluate = |expr: &Expr| evaluate_with_casts(expr, field, cast);
+    evaluate_node(expr, field, cast, &|e| evaluate_with_casts(e, field, cast))
+}
+
+pub(crate) fn evaluate_node(
+    expr: &Expr,
+    field: &impl Fn(&Expr) -> Result<Option<Constant>>,
+    cast: &impl Fn(&Type, &Expr, crate::syntax::CastSite),
+    evaluate: &impl Fn(&Expr) -> Result<Option<Constant>>,
+) -> Result<Option<Constant>> {
     use Constant::*;
     match expr {
         Expr::String(s) => Ok(Some(Text(s.clone()))),
