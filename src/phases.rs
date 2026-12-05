@@ -9,6 +9,7 @@ pub enum Phase {
     Process,
     Attr,
     Flow,
+    Warn,
     TransTypes,
     Lower,
     Generate,
@@ -16,22 +17,26 @@ pub enum Phase {
 
 #[derive(Clone, Copy)]
 pub struct StopPolicy {
+    pub(crate) warning_phase: Phase,
     at: Option<Phase>,
     if_error: Phase,
     if_ok: Phase,
 }
 
-impl Default for StopPolicy {
-    fn default() -> Self {
+impl StopPolicy {
+    pub fn new(compiler_level: u8) -> Self {
         Self {
+            warning_phase: if compiler_level >= 25 {
+                Phase::Warn
+            } else {
+                Phase::Flow
+            },
             at: None,
             if_error: Phase::Init,
             if_ok: Phase::Generate,
         }
     }
-}
 
-impl StopPolicy {
     pub fn set(&mut self, option: &str) -> Result<()> {
         let (key, value) = option
             .split_once('=')
@@ -41,6 +46,7 @@ impl StopPolicy {
             "PROCESS" => Phase::Process,
             "ATTR" => Phase::Attr,
             "FLOW" => Phase::Flow,
+            "WARN" if self.warning_phase == Phase::Warn => Phase::Warn,
             "TRANSTYPES" => Phase::TransTypes,
             "LOWER" => Phase::Lower,
             "GENERATE" => Phase::Generate,
@@ -66,6 +72,10 @@ impl StopPolicy {
 
     pub fn attributes_after_error(self) -> bool {
         self.at.is_none_or(|at| at >= Phase::Attr)
+    }
+
+    pub fn stops_at_warn(self) -> bool {
+        self.at.unwrap_or(self.if_error) == Phase::Warn || self.if_ok == Phase::Warn
     }
 
     pub fn defer_flow(self) -> bool {

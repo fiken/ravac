@@ -350,6 +350,19 @@ fn constructor_escape_tracks_selected_methods_and_prunes_call_chains() {
 }
 
 #[test]
+fn constructor_escape_follows_the_compilers_warning_phase() {
+    let source = "public class Owner { public Owner() { hook(); } void hook() {} }";
+    for stop in ["FLOW", "TRANSTYPES"] {
+        for policy in [&[][..], &["-XDverboseCompilePolicy"][..]] {
+            let limit = format!("--should-stop=ifNoError={stop}");
+            let mut flags = vec!["-Xlint:this-escape", &limit];
+            flags.extend(policy);
+            compare_diagnostics("escape-phase", &[("Owner.java", source)], &flags);
+        }
+    }
+}
+
+#[test]
 fn nested_classes_attribute_their_superclasses_before_member_warnings() {
     let sources = [
         (

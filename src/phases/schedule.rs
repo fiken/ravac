@@ -58,6 +58,7 @@ struct Unit<'a> {
     after_analysis: Vec<Message>,
     attr: Vec<Message>,
     flow: Vec<Message>,
+    warn: Vec<Message>,
     erasure: Vec<Message>,
     lower_errors: Vec<Message>,
     lower_notes: Vec<(
@@ -115,6 +116,7 @@ impl<'a> Schedule<'a> {
                 after_analysis: vec![],
                 attr: Vec::new(),
                 flow: Vec::new(),
+                warn: Vec::new(),
                 erasure: Vec::new(),
                 lower_errors: Vec::new(),
                 lower_notes: Vec::new(),
@@ -216,6 +218,7 @@ impl<'a> Schedule<'a> {
                 match phase {
                     Phase::Attr => unit.attr.push(message),
                     Phase::Flow => unit.flow.push(message),
+                    Phase::Warn => unit.warn.push(message),
                     Phase::TransTypes => unit.erasure.push(message),
                     Phase::Lower => unit.lower_errors.push(message),
                     _ => unreachable!(),
@@ -266,7 +269,9 @@ impl<'a> Schedule<'a> {
     }
 
     fn check(&mut self, i: usize, phase: Phase) {
-        if self.units[i].phase >= phase {
+        if self.units[i].phase >= phase
+            || (phase == Phase::Warn && self.units[i].phase < Phase::Flow)
+        {
             return;
         }
         if phase == Phase::Attr {
@@ -274,17 +279,20 @@ impl<'a> Schedule<'a> {
                 self.report(msg);
             }
         } else if !self.stop.allows(phase, self.errors != 0) {
-            for msg in std::mem::take(&mut self.units[i].after_analysis) {
-                self.report(msg);
+            if phase == Phase::Flow {
+                for msg in std::mem::take(&mut self.units[i].after_analysis) {
+                    self.report(msg);
+                }
             }
             return;
         }
         let unit = &mut self.units[i];
         unit.phase = phase;
-        let (label, diagnostics) = if phase == Phase::Attr {
-            ("attribute", &mut unit.attr)
-        } else {
-            ("flow", &mut unit.flow)
+        let (label, diagnostics) = match phase {
+            Phase::Attr => ("attribute", &mut unit.attr),
+            Phase::Flow => ("flow", &mut unit.flow),
+            Phase::Warn => ("warn", &mut unit.warn),
+            _ => unreachable!(),
         };
         if self.policy.verbose {
             diagnosticln!("[{label} {}]", unit.top.name.replace('/', "."));
@@ -326,10 +334,11 @@ impl<'a> Schedule<'a> {
         }
         for j in 0..self.units[i].supers.len() {
             let dep = self.units[i].supers[j];
-            if self.units[dep].phase < Phase::Flow {
+            if self.units[dep].phase < self.stop.warning_phase {
                 self.check(dep, Phase::Attr);
                 self.check(dep, Phase::Flow);
-                if self.units[dep].phase == Phase::Flow {
+                self.check(dep, self.stop.warning_phase);
+                if self.units[dep].phase == self.stop.warning_phase {
                     self.lower(dep, outputs, classes)?;
                 }
             }
@@ -440,6 +449,11 @@ impl<'a> Schedule<'a> {
             }
             for &i in &batch {
                 self.check(i, Phase::Flow);
+            }
+            if self.stop.warning_phase == Phase::Warn {
+                for &i in &batch {
+                    self.check(i, Phase::Warn);
+                }
             }
             for &i in &batch {
                 self.lower(i, &mut outputs, classes)?;
