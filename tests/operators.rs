@@ -340,3 +340,32 @@ fn comparisons_propagate_invalid_operands_to_the_enclosing_expression() {
         &[],
     );
 }
+
+#[test]
+fn invalid_writes_attribute_the_target_and_rhs() {
+    compare_diagnostics(
+        "invalid-write-operands",
+        &[(
+            "Write.java",
+            r#"class Write {
+            int get() { return 1; }
+            void varargs(Object... args) {}
+            void one(int n) {}
+            void f(boolean b) {
+                ++(get() + 1);
+                get()++;
+                (get() + 1) *= missing();
+                if ((get() + 1) = 2) {}
+                int n = (get() = 1) + 2;
+                unknown() = missing();
+                varargs(get()++);
+                Runnable r = () -> (get()++);
+                one(get(), (b && b) += missing());
+                throw new RuntimeException();
+                1 = 2;
+            }
+        }"#,
+        )],
+        &[],
+    );
+}

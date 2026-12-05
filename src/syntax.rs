@@ -1718,6 +1718,7 @@ pub enum Expr {
     Null,
     /// javacs `JCErroneous` ved posisjonen: parseren har meldt feil; typen er feiltypen.
     Erroneous(usize),
+    InvalidWrite(Box<Expr>, Option<Box<Expr>>, OperatorSite),
     New(Type, InvocationArgs, bool, Vec<Annotation>),
     Field(Box<Expr>, String, Option<FieldSite>),
     Call(
@@ -1765,6 +1766,7 @@ impl Expr {
                 | Self::Anonymous(..)
                 | Self::MemberNew(..)
                 | Self::Erroneous(_)
+                | Self::InvalidWrite(..)
         )
     }
 
@@ -1788,6 +1790,25 @@ impl Expr {
             Self::ClassLiteral(..) | Self::Index(..) => Some("variable"),
             _ => Some("value"),
         }
+    }
+
+    fn check_write(self, at: usize) -> Self {
+        let value = |target: &Expr| !target.variable() && !matches!(target, Self::Erroneous(_));
+        let site = |operator, right| OperatorSite {
+            operator,
+            left: at,
+            right,
+        };
+        let (target, rhs, site) = match self {
+            Self::Assign(target, rhs, op) if value(&target) => {
+                let site = site(op, rhs.offset.unwrap_or(op));
+                (target, Some(Box::new(rhs.expr)), site)
+            }
+            Self::Compound(target, _, rhs, site) if value(&target) => (target, Some(rhs), site),
+            Self::Increment(target, _, _, op) if value(&target) => (target, None, site(op, at)),
+            write => return write,
+        };
+        Self::InvalidWrite(target, rhs, site)
     }
 
     fn variable(&self) -> bool {
@@ -1893,6 +1914,9 @@ impl Expr {
             | Self::InstanceOf(value, ..)
             | Self::Matches(value, Pattern::Bind(..), _) => value.branches(),
             Self::NewArray(_, lengths, _) => lengths.iter().any(|n| n.expr.branches()),
+            Self::InvalidWrite(lhs, rhs, _) => {
+                lhs.branches() || rhs.as_ref().is_some_and(|r| r.branches())
+            }
             Self::Assign(lhs, rhs, _) => lhs.branches() || rhs.expr.branches(),
             Self::Binary(lhs, _, rhs, ..)
             | Self::Compound(lhs, _, rhs, _)
@@ -5805,10 +5829,20 @@ impl<'a> Parser<'a> {
             self.pos += 1;
             self.need("(")?;
             let condition = self.expr(0)?;
-            self.need(")")?;
+            let closed = self.take(")");
+            if !closed {
+                self.report_syntax_error(self.previous_end(), DeclarationError::ConditionEnd);
+            }
             let body_offset = self.words[self.pos].0;
             let empty = self.peek() == ";";
-            let yes = self.flow_arm()?;
+            let yes = match self.flow_arm() {
+                Ok(body) => body,
+                Err(_) if !closed && self.recover_syntax_error() => {
+                    self.skip_to_statement();
+                    vec![]
+                }
+                Err(error) => return Err(error),
+            };
             if is_loop {
                 return Ok(Stmt::Loop(Some(condition), yes, vec![], body_offset));
             }
@@ -6560,13 +6594,6 @@ impl<'a> Parser<'a> {
         })
     }
 
-    fn require_variable(&mut self, expr: &Expr, offset: usize) {
-        if !expr.variable() && !matches!(expr, Expr::Erroneous(_)) {
-            self.declaration_errors
-                .push((offset, DeclarationError::ExpectedVariable));
-        }
-    }
-
     fn expr(&mut self, min: u8) -> Result<Expr> {
         self.expr_at(min, &mut 0)
     }
@@ -6627,8 +6654,7 @@ impl<'a> Parser<'a> {
             }
             let mut operand_site = 0;
             let operand = self.expression(11, &mut operand_site, mode)?;
-            self.require_variable(&operand, operand_site);
-            Expr::Increment(Box::new(operand), up, true, start)
+            Expr::Increment(Box::new(operand), up, true, start).check_write(operand_site)
         } else if let Some(op) = self.unary_operator() {
             let (operand, site) = self.operand(11, mode)?;
             Expr::Unary(
@@ -7273,14 +7299,14 @@ impl<'a> Parser<'a> {
             }
         }
         if matches!(self.peek(), "++" | "--") {
-            self.require_variable(&expr, *offset);
+            let target_site = *offset;
             *offset = self.words[self.pos].0;
             let operator = *offset;
             let up = self.take("++");
             if !up {
                 self.need("--")?;
             }
-            expr = Expr::Increment(Box::new(expr), up, false, operator);
+            expr = Expr::Increment(Box::new(expr), up, false, operator).check_write(target_site);
         }
         loop {
             let (op, width) = self.shift_operator().unwrap_or((self.peek(), 1));
@@ -7386,7 +7412,6 @@ impl<'a> Parser<'a> {
                 .strip_suffix('=')
                 .and_then(BinaryOp::from_symbol)
         {
-            self.require_variable(&expr, *offset);
             let left = *offset;
             *offset = self.words[self.pos].0;
             self.pos += 1;
@@ -7396,10 +7421,10 @@ impl<'a> Parser<'a> {
                 left,
                 right,
             };
-            return Ok(Expr::Compound(Box::new(expr), op, Box::new(rhs), site));
+            return Ok(Expr::Compound(Box::new(expr), op, Box::new(rhs), site).check_write(left));
         }
         if min == 0 && mode == ExpressionMode::Assignment && self.take("=") {
-            self.require_variable(&expr, *offset);
+            let target_site = *offset;
             *offset = self.words[self.pos - 1].0;
             if let Expr::Name(name, _) = &expr
                 && let Some((_, written)) =
@@ -7407,7 +7432,8 @@ impl<'a> Parser<'a> {
             {
                 *written = true;
             }
-            expr = Expr::Assign(Box::new(expr), Box::new(self.located_expr()?), *offset);
+            expr = Expr::Assign(Box::new(expr), Box::new(self.located_expr()?), *offset)
+                .check_write(target_site);
         }
         Ok(expr)
     }

@@ -235,6 +235,7 @@ impl Context<'_, '_> {
                 && matches!(
                     error.kind,
                     BodyError::CompletionFailure(_)
+                        | BodyError::ExpectedVariable
                         | BodyError::VoidTarget(..)
                         | BodyError::MissingLambdaReturn(..)
                         | BodyError::BadClass(_)

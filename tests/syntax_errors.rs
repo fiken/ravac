@@ -273,3 +273,17 @@ fn underscore_identifiers_follow_the_source_level() {
         &["--release", "21"],
     );
 }
+
+#[test]
+fn malformed_condition_delimiters_leave_the_next_statement_visible() {
+    let source = r#"class Control {
+        void test(Object o) {
+            if (o instanceof String s[]) { s.length(); }
+            while (o instanceof Long n[]) { missing(); }
+            if (o instanceof Integer n = 1) {}
+        }
+    }"#;
+    for flags in [&[][..], &["--should-stop=at=FLOW"][..]] {
+        compare("condition-recovery", "Control.java", source, flags);
+    }
+}

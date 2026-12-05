@@ -174,7 +174,7 @@ pub enum DeclarationError {
     RecordOldArray,
     NotStatement,
     ParenthesizedQualifier,
-    ExpectedVariable,
+    ConditionEnd,
     MissingIdentifier,
     MissingReturnType,
     MissingExpression,
@@ -296,6 +296,7 @@ impl DeclarationError {
                 | Self::EmptyTypeArguments
                 | Self::MissingPatternType
                 | Self::MissingBindingName
+                | Self::ConditionEnd
                 | Self::CaseLabelEnd
         ) || matches!(self, Self::RestrictedType(name, RestrictedUse::Declaration(_)) if name == "yield")
             || matches!(self, Self::Feature(feature, ..) if *feature != "records")
@@ -334,6 +335,7 @@ impl DeclarationError {
                 | Self::EmptyTypeArguments
                 | Self::MissingPatternType
                 | Self::MissingBindingName
+                | Self::ConditionEnd
                 | Self::CaseLabelEnd
                 | Self::ElseWithoutIf
                 | Self::FinallyWithoutTry
@@ -430,10 +432,7 @@ impl DeclarationError {
             }
             (Self::NotStatement, true) => "compiler.err.not.stmt".into(),
             (Self::NotStatement, false) => "not a statement".into(),
-            (Self::ExpectedVariable, true) => {
-                "compiler.err.unexpected.type: kindname.variable, kindname.value".into()
-            }
-            (Self::ExpectedVariable, false) => "expected a variable, found a value".into(),
+            (Self::ConditionEnd, _) => Self::Expected(vec![")".into()]).message(raw),
             (Self::ParameterDelimiter, true) => "compiler.err.expected3: ',', ')', '['".into(),
             (Self::ParameterDelimiter, false) => "expected ',', ')' or '['".into(),
             (Self::MissingType, true) => "compiler.err.illegal.start.of.type".into(),
@@ -1048,6 +1047,7 @@ impl InvalidReferenceReceiver {
 }
 
 pub enum BodyError {
+    ExpectedVariable,
     AnnotationValue(crate::annotation::ValueError),
     InvalidReferenceReceiver(Box<InvalidReferenceReceiver>),
     MissingQualifier(MissingQualifier),
@@ -1173,6 +1173,9 @@ impl BodyError {
 
     pub fn plain_message(&self, classes: &Classes<'_>) -> String {
         match self {
+            Self::ExpectedVariable => {
+                "unexpected type\n  required: variable\n  found:    value".into()
+            }
             Self::InvalidReferenceReceiver(error) => error.message(classes, false),
             Self::MissingQualifier(error) => error.message(classes, false),
             Self::AnnotationValue(error) => error.message(false),
@@ -1327,6 +1330,7 @@ impl BodyError {
             _ => {}
         });
         let (from, to) = match self {
+            Self::ExpectedVariable => return "compiler.err.unexpected.type: kindname.variable, kindname.value".into(),
             Self::InvalidReferenceReceiver(error) => return error.message(classes, true),
             Self::MissingQualifier(error) => return error.message(classes, true),
             Self::AnnotationValue(error) => return error.message(true),
