@@ -159,6 +159,9 @@ impl<'a> Processing<'a> {
             .map_err(|e| e.to_string())?;
         let check = scratch.0.join("RoundCheck.java");
         fs::write(&check, include_str!("processing/RoundCheck.java")).map_err(|e| e.to_string())?;
+        let listener = scratch.0.join("ListenerModel.java");
+        fs::write(&listener, include_str!("processing/ListenerModel.java"))
+            .map_err(|e| e.to_string())?;
         let patch = format!("jdk.compiler={}", scratch.0.display());
         let compiler = Command::new(&java)
             .env_remove("JDK_JAVAC_OPTIONS")
@@ -172,6 +175,7 @@ impl<'a> Processing<'a> {
             .arg(host)
             .arg(platform)
             .arg(check)
+            .arg(listener)
             .status()
             .map_err(|e| format!("cannot compile compiler extension host: {e}"))?;
         if !compiler.success() {
@@ -260,5 +264,73 @@ impl Scratch {
 impl Drop for Scratch {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct ListenerMessages(
+    std::collections::HashMap<PathBuf, Vec<(usize, bool, crate::diagnostics::keys::Message)>>,
+);
+
+impl ListenerMessages {
+    pub fn read(&mut self, path: &Path) -> Result<()> {
+        let bytes = match fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e.to_string()),
+        };
+        let mut input = bytes.as_slice();
+        fn word(input: &mut &[u8]) -> Result<usize> {
+            let (bytes, rest) = input.split_first_chunk().ok_or("invalid listener record")?;
+            *input = rest;
+            Ok(u32::from_be_bytes(*bytes) as usize)
+        }
+        fn field(input: &mut &[u8]) -> Result<String> {
+            let len = word(input)?;
+            let bytes = input.split_off(..len).ok_or("invalid listener record")?;
+            String::from_utf8(bytes.to_vec()).map_err(|e| e.to_string())
+        }
+        while !input.is_empty() {
+            let pos = word(&mut input)?;
+            let start = *input.split_off_first().ok_or("invalid listener record")? != 0;
+            let path = PathBuf::from(field(&mut input)?);
+            let key = field(&mut input)?;
+            let message =
+                crate::diagnostics::keys::Message::from(field(&mut input)?).with_raw(&key);
+            self.0
+                .entry(path.canonicalize().unwrap_or(path))
+                .or_default()
+                .push((pos, start, message));
+        }
+        Ok(())
+    }
+
+    pub fn needs_schedule(&self, werror: bool) -> bool {
+        self.0
+            .values()
+            .flatten()
+            .any(|(_, _, msg)| msg.is_error() || werror && !msg.is_note())
+    }
+
+    pub fn apply(
+        &self,
+        path: &Path,
+        text: &crate::syntax::unicode::Translated,
+        source: &mut crate::lint::SourceWarnings,
+    ) {
+        if self.0.is_empty() {
+            return;
+        }
+        let path = path.canonicalize().unwrap_or_else(|_| path.to_owned());
+        if let Some(messages) = self.0.get(&path) {
+            for (pos, start, message) in messages {
+                if let Some(offset) = text.translated_offsets()(*pos) {
+                    source.events.push(crate::lint::Warning {
+                        offset,
+                        kind: crate::lint::WarningKind::ProcessorMessage(*start, message.clone()),
+                    });
+                }
+            }
+        }
     }
 }

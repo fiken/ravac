@@ -54,6 +54,8 @@ struct Unit<'a> {
     members: &'a [Class],
     supers: Vec<usize>,
     signatures: Vec<usize>,
+    before_analysis: Vec<Message>,
+    after_analysis: Vec<Message>,
     attr: Vec<Message>,
     flow: Vec<Message>,
     erasure: Vec<Message>,
@@ -109,6 +111,8 @@ impl<'a> Schedule<'a> {
                 members,
                 supers: Vec::new(),
                 signatures: Vec::new(),
+                before_analysis: vec![],
+                after_analysis: vec![],
                 attr: Vec::new(),
                 flow: Vec::new(),
                 erasure: Vec::new(),
@@ -168,6 +172,35 @@ impl<'a> Schedule<'a> {
         }
     }
 
+    fn owner(&self, sources: &[SourceWarnings], file: usize, pos: usize) -> Option<usize> {
+        sources[file]
+            .top_levels
+            .iter()
+            .find(|(_, span)| span.contains(&pos))
+            .and_then(|(n, _)| self.owners.get(n.as_str()).copied())
+            .or_else(|| self.units.iter().position(|u| u.file == file))
+    }
+
+    pub fn listeners(&mut self, messages: Vec<(Located, bool)>, sources: &[SourceWarnings]) {
+        for ((file, pos, text), start) in messages {
+            let msg = Message {
+                error: text.is_error(),
+                text,
+                pos,
+            };
+            if let Some(owner) = self.owner(sources, file, pos) {
+                let unit = &mut self.units[owner];
+                if start {
+                    unit.before_analysis.push(msg);
+                } else {
+                    unit.after_analysis.push(msg);
+                }
+            } else {
+                self.report(msg);
+            }
+        }
+    }
+
     pub fn messages(
         &mut self,
         messages: Vec<Located>,
@@ -176,12 +209,7 @@ impl<'a> Schedule<'a> {
         error: bool,
     ) {
         for (file, pos, text) in messages {
-            let owner = sources[file]
-                .top_levels
-                .iter()
-                .find(|(_, span)| span.contains(&pos))
-                .and_then(|(n, _)| self.owners.get(n.as_str()).copied())
-                .or_else(|| self.units.iter().position(|u| u.file == file));
+            let owner = self.owner(sources, file, pos);
             let message = Message { text, error, pos };
             if let Some(i) = owner {
                 let unit = &mut self.units[i];
@@ -224,6 +252,10 @@ impl<'a> Schedule<'a> {
 
     fn report(&mut self, message: Message) {
         self.expected.report(message.text.key.as_deref());
+        if message.text.is_note() {
+            diagnosticln!("{}", message.text);
+            return;
+        }
         if (message.error && self.errors < self.limit)
             || (!message.error && self.warnings < self.warning_limit)
         {
@@ -234,13 +266,20 @@ impl<'a> Schedule<'a> {
     }
 
     fn check(&mut self, i: usize, phase: Phase) {
+        if self.units[i].phase >= phase {
+            return;
+        }
+        if phase == Phase::Attr {
+            for msg in std::mem::take(&mut self.units[i].before_analysis) {
+                self.report(msg);
+            }
+        } else if !self.stop.allows(phase, self.errors != 0) {
+            for msg in std::mem::take(&mut self.units[i].after_analysis) {
+                self.report(msg);
+            }
+            return;
+        }
         let unit = &mut self.units[i];
-        if unit.phase >= phase {
-            return;
-        }
-        if phase == Phase::Flow && !self.stop.allows(phase, self.errors != 0) {
-            return;
-        }
         unit.phase = phase;
         let (label, diagnostics) = if phase == Phase::Attr {
             ("attribute", &mut unit.attr)
@@ -255,6 +294,11 @@ impl<'a> Schedule<'a> {
         }
         for message in std::mem::take(diagnostics) {
             self.report(message);
+        }
+        if phase == Phase::Flow {
+            for msg in std::mem::take(&mut self.units[i].after_analysis) {
+                self.report(msg);
+            }
         }
         if self.errors == 0
             && self.warnings != 0

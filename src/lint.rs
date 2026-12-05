@@ -20,6 +20,7 @@ use std::path::PathBuf;
 #[derive(Default)]
 pub(crate) struct Lint {
     pub expected: crate::diagnostics::keys::ExpectedKeys,
+    pub listener_messages: crate::processing::ListenerMessages,
     pub round_deprecations: api::RoundDeprecations,
     pub formatter: Option<crate::diagnostics::names::FormatterOptions>,
     pub layout: Option<crate::diagnostics::layout::Layout>,
@@ -152,6 +153,7 @@ impl Warning {
 }
 
 pub(crate) enum WarningKind {
+    ProcessorMessage(bool, crate::diagnostics::keys::Message),
     UnusedResource(String, ResourceSite),
     ExplicitClose,
     InterruptedClose(Type, usize),
@@ -471,6 +473,7 @@ impl WarningKind {
         };
         let mut printer = TypePrinter::new(classes);
         let (source, target, key, label) = match self {
+            Self::ProcessorMessage(_, message) => return Some(message.text.clone()),
             Self::ReflectivePreview(symbol) => {
                 return Some(preview::reflective_message(symbol, raw));
             }
@@ -887,6 +890,7 @@ pub(crate) type Located = (usize, usize, crate::diagnostics::keys::Message);
 #[derive(Default)]
 pub(crate) struct Report {
     pub warnings: Vec<Located>,
+    pub listeners: Vec<(Located, bool)>,
     pub before_errors: HashSet<(usize, usize)>,
     pub flow_warnings: Vec<Located>,
     pub notes: Vec<String>,
@@ -973,7 +977,9 @@ impl Lint {
         let mut reported: [HashSet<usize>; 3] = Default::default();
         let mut seen = HashSet::new();
         let mut attr_warned = false;
+        let listener_limits = scheduled && self.listener_messages.needs_schedule(self.werror);
         for (i, source) in sources.iter_mut().enumerate() {
+            self.listener_messages.apply(&paths[i], &texts[i], source);
             self.round_deprecations.apply(&paths[i], &texts[i], source);
         }
         let mut events: Vec<_> = sources
@@ -995,6 +1001,22 @@ impl Lint {
             let source = &sources[i];
             for &(_, event) in group {
                 let (pos, flow, _) = event.scheduled_order(source, classes);
+                if let WarningKind::ProcessorMessage(start, message) = &event.kind {
+                    let (file, offset, _) = attribution.key(i, pos, false);
+                    if !message.is_note() && !message.is_error() {
+                        self.warning_count += 1;
+                        if !scheduled && self.warning_count > self.warning_limit.0 {
+                            continue;
+                        }
+                    }
+                    if scheduled {
+                        result.listeners.push(((i, pos, message.clone()), *start));
+                    } else {
+                        self.expected.report(message.key.as_deref());
+                        result.warnings.push((file, offset, message.clone()));
+                    }
+                    continue;
+                }
                 if flow
                     && !scheduled
                     && !classes.stop.allows(
@@ -1129,7 +1151,9 @@ impl Lint {
                             });
                         let visible = scheduled || self.warning_count < self.warning_limit.0;
                         if let Some((k, _)) = mandatory {
-                            if !visible {
+                            if !visible
+                                || listener_limits && self.warning_count >= self.warning_limit.0
+                            {
                                 deferred[k].insert(i);
                                 continue;
                             }

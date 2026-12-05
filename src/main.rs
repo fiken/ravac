@@ -629,6 +629,9 @@ fn run() -> Result<ExitCode> {
     if from_provider && let Some(path) = env::var_os("RAVAC_PLATFORM_DEPRECATED") {
         lint.round_deprecations.read(Path::new(&path))?;
     }
+    if from_provider && let Some(path) = env::var_os("RAVAC_PLATFORM_LISTENER_MESSAGES") {
+        lint.listener_messages.read(Path::new(&path))?;
+    }
     let scratch;
     if processing.enabled() {
         fs::create_dir_all(&dest).map_err(|e| format!("{}: {e}", dest.display()))?;
@@ -639,6 +642,8 @@ fn run() -> Result<ExitCode> {
         }
         lint.round_deprecations
             .read(&scratch.0.join("deprecated"))?;
+        lint.listener_messages
+            .read(&scratch.0.join("listener-messages"))?;
         inputs.retain(|path| is_source(path));
         inputs.extend(
             scratch
@@ -2295,6 +2300,7 @@ fn compile_sources(
         .or_else(|| {
             (binary.source_output.is_some()
                 || binary.dump_lambda_deduplication
+                || lint.listener_messages.needs_schedule(lint.werror)
                 || classes.this_escape.is_some() && lint.werror)
                 .then(Default::default)
         })
@@ -2729,12 +2735,11 @@ fn compile_sources(
             .into_iter()
             .map(|message| (0, 0, message.into())),
     );
-    let count = report.warnings.len();
     if schedule.is_none()
         && lint.werror
         && module_errors == 0
         && errors.is_empty()
-        && let Some((file, pos, _)) = report.warnings.first()
+        && let Some((file, pos, _)) = report.warnings.iter().find(|(_, _, msg)| !msg.is_note())
     {
         let end = warnings[*file]
             .top_levels
@@ -2754,6 +2759,7 @@ fn compile_sources(
             ));
         }
     }
+    let count = report.warnings.len();
     for (name, output) in classes.local_outputs.take() {
         compiled.push((classes.get(&name)?, output));
     }
@@ -2811,7 +2817,13 @@ fn compile_sources(
         schedule.messages(leading_warnings, &warnings, Phase::Attr, false);
         schedule.messages(diagnostics, &warnings, Phase::Attr, true);
         schedule.messages(scheduled_flow, &warnings, Phase::Flow, true);
-        lint.warning_count -= count + report.flow_warnings.len();
+        let listener_warnings = report
+            .listeners
+            .iter()
+            .filter(|((_, _, m), _)| !m.is_error() && !m.is_note())
+            .count();
+        lint.warning_count -= count + report.flow_warnings.len() + listener_warnings;
+        schedule.listeners(report.listeners, &warnings);
         schedule.messages(report.warnings, &warnings, Phase::Attr, false);
         schedule.messages(report.flow_warnings, &warnings, Phase::Flow, false);
         if let Some(report) = module_report {
