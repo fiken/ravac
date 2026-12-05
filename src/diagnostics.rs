@@ -1065,6 +1065,7 @@ impl InvalidReferenceReceiver {
 }
 
 pub enum BodyError {
+    TypeArity(bounds::TypeArity),
     ExpectedVariable,
     AnnotationValue(crate::annotation::ValueError),
     InvalidReferenceReceiver(Box<InvalidReferenceReceiver>),
@@ -1201,6 +1202,7 @@ impl BodyError {
             Self::ExpectedVariable => {
                 "unexpected type\n  required: variable\n  found:    value".into()
             }
+            Self::TypeArity(error) => error.message(classes, false),
             Self::InvalidReferenceReceiver(error) => error.message(classes, false),
             Self::MissingQualifier(error) => error.message(classes, false),
             Self::AnnotationValue(error) => error.message(false),
@@ -1353,6 +1355,7 @@ impl BodyError {
         });
         let (from, to) = match self {
             Self::ExpectedVariable => return "compiler.err.unexpected.type: kindname.variable, kindname.value".into(),
+            Self::TypeArity(error) => return error.message(classes, true),
             Self::InvalidReferenceReceiver(error) => return error.message(classes, true),
             Self::MissingQualifier(error) => return error.message(classes, true),
             Self::AnnotationValue(error) => return error.message(true),

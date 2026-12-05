@@ -465,25 +465,10 @@ fn check_supertype_kinds(
         let Some(base) = classes.find(name)? else {
             continue;
         };
-        let msg = if (base.flags & INTERFACE != 0) != interface {
-            match (raw, interface) {
-                (true, true) => Some("compiler.err.intf.expected.here".into()),
-                (true, false) => Some("compiler.err.no.intf.expected.here".into()),
-                (false, true) => Some("expected an interface".into()),
-                (false, false) => Some("expected a superclass".into()),
-            }
-        } else if !interface && base.flags & FINAL != 0 {
-            let name = classes.qualified_name(name);
-            Some(if raw {
-                format!("compiler.err.cant.inherit.from.final: {name}")
-            } else {
-                format!("cannot inherit from final class {name}")
-            })
-        } else {
-            None
-        };
-        if let Some(msg) = msg {
-            report(site.offset, msg);
+        if let Some(error) =
+            crate::diagnostics::bounds::SupertypeKind::check(name, base.flags, interface)
+        {
+            report(site.offset, error.message(classes, raw));
         }
         if !interface {
             if sites.parameterized && classes.is_subtype(name, "java/lang/Throwable")? {

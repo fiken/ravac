@@ -773,6 +773,13 @@ impl Class {
         self.flags & ENUM != 0 && self.parent.as_deref() == Some("java/lang/Enum")
     }
 
+    pub fn arity(&self) -> usize {
+        self.signature
+            .as_deref()
+            .and_then(crate::signature::formals)
+            .map_or(0, |(params, _)| params.len())
+    }
+
     pub fn declaration_type(&self) -> Type {
         let Some(params) = self
             .signature
@@ -944,6 +951,7 @@ pub struct Lookup<'a> {
     pub bad_class: &'a dyn Fn(&str) -> bool,
     pub bad_sources: &'a HashMap<String, crate::classpath::BadSource>,
     pub print_type: &'a dyn Fn(&Type) -> String,
+    pub arity: &'a dyn Fn(&str) -> Result<Option<usize>>,
     pub parameters: &'a dyn Fn(&str) -> Result<ClassParameters>,
     pub package_type: &'a dyn Fn(&str, PackageLookup) -> Result<Option<u16>>,
     pub has_package: &'a dyn Fn(&str) -> Result<bool>,
@@ -1732,23 +1740,8 @@ pub enum TypeUseSite {
 pub type TypeApplications = HashMap<TypeUseSite, std::rc::Rc<[TypeApplication]>>;
 
 pub struct TypeApplication {
-    pub offset: usize,
     pub ty: Type,
     pub arguments: Vec<usize>,
-}
-
-impl TypeApplication {
-    pub fn parameters(&self) -> Option<(&str, usize)> {
-        let ty = if let Type::Member(_, inner) = &self.ty {
-            inner
-        } else {
-            &self.ty
-        };
-        match ty {
-            Type::Parameterized(name, args) => Some((name, args.len())),
-            _ => None,
-        }
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -2363,7 +2356,6 @@ impl<'a> Source<'a> {
 pub enum InvalidTypeBound {
     Type {
         ty: Type,
-        applications: Vec<TypeApplication>,
         annotations: Vec<Annotation>,
         scope: Option<String>,
     },
@@ -7140,17 +7132,18 @@ impl<'a> Parser<'a> {
             let end = self.end_of_name();
             let simple = end == self.pos + 1;
             let class_offset = self.words[if simple { self.pos } else { end - 2 }].0;
-            let validations = self.raw_validations.len();
-            let issues = self.declaration_errors.len();
+            let checks = self.type_checks();
             let mut annotated_names = vec![];
             // javac sjekker ikke begrensede typenavn i `new`.
             self.allow_restricted_type = true;
-            let before_base = self.checks.enter_issues.len();
             let mut base = self.annotated_base_at(&mut annotations, None, &mut annotated_names)?;
-            let base_issues = before_base..self.checks.enter_issues.len();
+            let base_issues = checks.enter..self.checks.enter_issues.len();
             let ambiguous = self.checks.enter_issues[base_issues.clone()]
                 .iter()
                 .any(|issue| issue.ambiguous_type());
+            let unresolved = self.checks.enter_issues[base_issues.clone()]
+                .iter()
+                .any(|i| i.erroneous_type());
             if let Some(variable) = base
                 .strip_prefix('T')
                 .and_then(|b| b.strip_suffix(';'))
@@ -7190,12 +7183,13 @@ impl<'a> Parser<'a> {
             } else {
                 prepend(&mut annotations[..leading], [1, 0], depth);
             }
-            let ty = finish_type(
+            let mut ty = finish_type(
                 base,
                 if ambiguous { vec![] } else { arguments },
                 0,
                 &self.type_variables,
             )?;
+            let invalid = unresolved || self.check_arity(&mut ty, angle.then_some(angle_offset))?;
             let ty = self.named_member(
                 type_start,
                 end,
@@ -7213,14 +7207,14 @@ impl<'a> Parser<'a> {
                 &mut annotations,
                 None,
                 Some(&mut creation),
-                issues,
-                validations,
+                &checks,
+                invalid,
             )?;
             let diamond = creation.diamond;
             if !diamond {
                 self.raw_type_use(type_start, &ty, &annotations)?;
             }
-            self.order_raw_validations(validations);
+            self.order_raw_validations(checks.validations);
             if matches!(self.peek(), "[" | "@") {
                 let array = self.new_array(ty, annotations, start)?;
                 if let Some(site) = creation.arguments.filter(|_| diamond) {

@@ -1,6 +1,6 @@
 use super::*;
 use crate::classpath::Classes;
-use crate::diagnostics::TypePrinter;
+use crate::diagnostics::{TypePrinter, bounds::TypeArity};
 
 pub(super) enum Location {
     Enclosing(Option<Type>),
@@ -43,10 +43,8 @@ pub struct EnterIssue {
 
 enum Problem {
     NonReferenceArgument(String),
-    TypeArity {
-        name: String,
-        actual: usize,
-    },
+    TypeArity(TypeArity),
+    SupertypeKind(crate::diagnostics::bounds::SupertypeKind),
     Ambiguous(String, [String; 2]),
     BadClass(String),
     /// `context` er de leksikalt omsluttende klassene for et enkelt navn, der javac kan
@@ -328,6 +326,10 @@ impl EnterIssue {
         )
     }
 
+    pub(super) fn wrong_arity(&self) -> bool {
+        matches!(self.problem, Problem::TypeArity(_))
+    }
+
     pub(super) fn ambiguous_type(&self) -> bool {
         matches!(self.problem, Problem::Ambiguous(..))
     }
@@ -335,11 +337,12 @@ impl EnterIssue {
     pub(super) fn recover_local_type(&mut self, end: usize) -> bool {
         if self.phase == Phase::Body
             && !self.annotation
-            && self.offset < end
-            && matches!(
-                self.problem,
-                Problem::RestrictedReference { .. } | Problem::Missing { .. }
-            )
+            && (self.wrong_arity()
+                || self.offset < end
+                    && matches!(
+                        self.problem,
+                        Problem::RestrictedReference { .. } | Problem::Missing { .. }
+                    ))
         {
             self.recoverable = true;
             return true;
@@ -349,7 +352,11 @@ impl EnterIssue {
 
     /// En type i deklarasjonen mangler, ikke bare en annotasjon på den.
     pub(super) fn erroneous_type(&self) -> bool {
-        (self.unresolved() || matches!(self.problem, Problem::NonReferenceArgument(_)))
+        (self.unresolved()
+            || matches!(
+                self.problem,
+                Problem::NonReferenceArgument(_) | Problem::TypeArity(_)
+            ))
             && !self.annotation
     }
 
@@ -411,11 +418,8 @@ impl EnterIssue {
                     format!("unexpected type: reference required, found {ty}")
                 }));
             }
-            Problem::TypeArity { name, actual } => {
-                return Ok(crate::diagnostics::bounds::arity_error(
-                    classes, name, *actual, raw,
-                ));
-            }
+            Problem::TypeArity(error) => return Ok(Some(error.message(classes, raw))),
+            Problem::SupertypeKind(error) => return Ok(Some(error.message(classes, raw))),
             Problem::Missing {
                 name,
                 location: Location::BadSource { binary, repeat },
@@ -1054,16 +1058,40 @@ impl Parser<'_> {
         Type::Object("java/lang/Object".into())
     }
 
-    pub(super) fn bound_arity(&mut self, site: &TypeApplication) {
-        if let Some((name, actual)) = site.parameters() {
-            self.record_enter_issue(
-                site.offset,
-                Problem::TypeArity {
-                    name: name.into(),
-                    actual,
-                },
-            );
+    pub(super) fn erroneous_supertype(
+        &mut self,
+        ty: &Type,
+        offset: usize,
+        first_issue: usize,
+        interface: bool,
+    ) -> Result<bool> {
+        if !self.checks.enter_issues[first_issue..]
+            .iter()
+            .any(EnterIssue::wrong_arity)
+        {
+            return Ok(false);
         }
+        if let Some(name) = ty.declared_name()
+            && let Some(flags) = (self.lookup.flags)(name)?
+            && let Some(error) =
+                crate::diagnostics::bounds::SupertypeKind::check(name, flags, interface)
+        {
+            self.record_enter_issue(offset, Problem::SupertypeKind(error));
+            self.checks.enter_issues[first_issue..].rotate_right(1);
+        }
+        Ok(true)
+    }
+
+    pub(super) fn check_arity(&mut self, ty: &mut Type, offset: Option<usize>) -> Result<bool> {
+        if let (Some(offset), Type::Parameterized(name, args)) = (offset, &*ty)
+            && let Some(expected) = (self.lookup.arity)(name)?
+            && let Some(error) = TypeArity::check(name, expected, args.len())
+        {
+            self.record_enter_issue(offset, Problem::TypeArity(error));
+            *ty = Type::Object(name.clone());
+            return Ok(true);
+        }
+        Ok(false)
     }
 
     fn record_enter_issue(&mut self, offset: usize, problem: Problem) {

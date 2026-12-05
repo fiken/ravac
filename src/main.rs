@@ -1091,6 +1091,7 @@ fn compile_sources(
         bad_class: &|n| libraries.is_bad_class(n),
         bad_sources: &libraries.bad_sources,
         print_type: &|t| diagnostics::TypePrinter::new(&libraries).print(t),
+        arity: &|_| Ok(None),
         parameters: &|_| Ok(syntax::ClassParameters::None),
         has_package: &|p| libraries.has_package(p, true),
         check_package: &|p| libraries.check_package(p),
@@ -1123,6 +1124,7 @@ fn compile_sources(
             bad_class: &|n| libraries.is_bad_class(n),
             bad_sources: &libraries.bad_sources,
             print_type: &|t| diagnostics::TypePrinter::new(&libraries).print(t),
+            arity: &|_| Ok(None),
             parameters: &|_| Ok(syntax::ClassParameters::None),
             has_package: &|p| libraries.has_package(p, true),
             check_package: &|p| libraries.check_package(p),
@@ -1146,6 +1148,7 @@ fn compile_sources(
         bad_class: &|n| libraries.is_bad_class(n),
         bad_sources: &libraries.bad_sources,
         print_type: &|t| diagnostics::TypePrinter::new(&libraries).print(t),
+        arity: &|n| libraries.class_arity(n),
         parameters: &|n| libraries.class_parameters(n),
         has_package: &|p| libraries.has_package(p, true),
         check_package: &|p| libraries.check_package(p),
@@ -1804,10 +1807,8 @@ fn compile_sources(
         let mut bound_errors = vec![];
         for (file, checks) in source_checks.iter().enumerate() {
             for (offset, bound) in &checks.invalid_bounds {
-                if !bound.wrong_arity(classes) {
-                    let msg = bound.diagnostic(classes, draw_diagnostics);
-                    bound_errors.push(located(file, *offset, msg));
-                }
+                let msg = bound.diagnostic(classes, draw_diagnostics);
+                bound_errors.push(located(file, *offset, msg));
             }
         }
         bound_errors

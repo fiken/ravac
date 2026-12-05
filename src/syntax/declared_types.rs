@@ -7,7 +7,21 @@ pub(super) enum DimensionMode {
     Varargs,
 }
 
+pub(super) struct TypeChecks {
+    declarations: usize,
+    pub(super) validations: usize,
+    pub(super) enter: usize,
+}
+
 impl Parser<'_> {
+    pub(super) fn type_checks(&self) -> TypeChecks {
+        TypeChecks {
+            declarations: self.declaration_errors.len(),
+            validations: self.raw_validations.len(),
+            enter: self.checks.enter_issues.len(),
+        }
+    }
+
     pub(super) fn locate_type_arguments(
         &mut self,
         site: Option<TypeUseSite>,
@@ -50,13 +64,11 @@ impl Parser<'_> {
         }
     }
 
-    fn record_application(&mut self, ty: &Type, offset: Option<usize>, arguments: Vec<usize>) {
+    fn record_application(&mut self, ty: &Type, arguments: Vec<usize>) {
         if !arguments.is_empty()
-            && let Some(offset) = offset
             && let Some(sites) = &mut self.type_applications
         {
             sites.push(TypeApplication {
-                offset,
                 ty: ty.clone(),
                 arguments,
             });
@@ -539,10 +551,11 @@ impl Parser<'_> {
         self.in_supertype = true;
         let result = self.header_type(out, TypeTarget::Supertype(index));
         self.in_supertype = false;
-        let (ty, mut site, _) = result?;
-        if self.checks.enter_issues[issues..]
-            .iter_mut()
-            .any(|issue| issue.recover_missing_supertype(site.offset))
+        let (ty, mut site) = result?;
+        if self.erroneous_supertype(&ty, site.offset, issues, index != u16::MAX)?
+            || self.checks.enter_issues[issues..]
+                .iter_mut()
+                .any(|issue| issue.recover_missing_supertype(site.offset))
         {
             return Ok(None);
         }
@@ -575,7 +588,7 @@ impl Parser<'_> {
         report: bool,
     ) -> Result<(Option<Type>, usize)> {
         let issues = self.checks.enter_issues.len();
-        let (ty, site, applications) = self.header_type(annotations, target)?;
+        let (ty, site) = self.header_type(annotations, target)?;
         let offset = site.application.unwrap_or(site.offset);
         let mut missing = false;
         for issue in &mut self.checks.enter_issues[issues..] {
@@ -588,9 +601,6 @@ impl Parser<'_> {
             return Ok((Some(ty), offset));
         }
         if report {
-            for site in &applications {
-                self.bound_arity(site);
-            }
             for annotation in annotations.iter_mut() {
                 if let Some(offset) = annotation.offset
                     && (self.lookup.flags)(&annotation.name)?.is_none()
@@ -607,7 +617,6 @@ impl Parser<'_> {
                 offset,
                 InvalidTypeBound::Type {
                     ty,
-                    applications,
                     annotations: std::mem::take(annotations),
                     scope: self.lexical_class(),
                 },
@@ -620,19 +629,17 @@ impl Parser<'_> {
         &mut self,
         out: &mut Vec<Annotation>,
         target: TypeTarget,
-    ) -> Result<(Type, SupertypeSite, Vec<TypeApplication>)> {
-        let ((ty, site), mut applications) = self.with_type_applications(
-            self.locate_bounds || matches!(target, TypeTarget::Bound { .. }),
-            |p| p.located_bound(out, target),
-        )?;
+    ) -> Result<(Type, SupertypeSite)> {
+        let ((ty, site), applications) =
+            self.with_type_applications(self.locate_bounds, |p| p.located_bound(out, target))?;
         if matches!(ty, Type::Parameterized(..) | Type::Member(..)) {
             self.checks.header_types.push(HeaderType {
                 ty: ty.clone(),
                 offset: site.application.unwrap_or(site.offset),
-                applications: std::mem::take(&mut applications),
+                applications,
             });
         }
-        Ok((ty, site, applications))
+        Ok((ty, site))
     }
 
     pub(super) fn located_bound(
@@ -674,15 +681,16 @@ impl Parser<'_> {
         let start = self.pos;
         let end = self.end_of_name();
         let leading = annotations.len();
-        let issues = self.declaration_errors.len();
-        let validations = self.raw_validations.len();
+        let checks = self.type_checks();
         let mut annotated_names = vec![];
-        let before_base = self.checks.enter_issues.len();
         let base =
             self.annotated_base_at(annotations, site.as_deref_mut(), &mut annotated_names)?;
-        let ambiguous = self.checks.enter_issues[before_base..]
+        let ambiguous = self.checks.enter_issues[checks.enter..]
             .iter()
             .any(|issue| issue.ambiguous_type());
+        let unresolved = self.checks.enter_issues[checks.enter..]
+            .iter()
+            .any(|i| i.erroneous_type());
         let args_start = annotations.len();
         let application = (self.peek() == "<" && !primitive_keyword(self.words[start].1))
             .then(|| self.words[self.pos].0);
@@ -701,7 +709,7 @@ impl Parser<'_> {
         } else {
             vec![]
         };
-        let value = finish_type(
+        let mut value = finish_type(
             base,
             if ambiguous { vec![] } else { args },
             0,
@@ -731,15 +739,22 @@ impl Parser<'_> {
                 );
             }
         }
+        let invalid = unresolved || self.check_arity(&mut value, application)?;
         let value = self.named_member(start, end, &annotated_names, value, application)?;
-        self.record_application(&value, application, positions);
-        let ty = self.member_type_suffix(value, annotations, site, None, issues, validations)?;
+        self.record_application(&value, positions);
+        let ty = self.member_type_suffix(value, annotations, site, None, &checks, invalid)?;
+        if self.checks.enter_issues[checks.enter..]
+            .iter()
+            .any(|i| i.wrong_arity())
+        {
+            return Ok(ty.erased());
+        }
         if check_raw {
             self.raw_type_use(start, &ty, annotations)?;
             self.annotate_raw_type(start, &ty, annotations, false)?;
         }
         if self.raw_argument_depth == 0 {
-            self.order_raw_validations(validations);
+            self.order_raw_validations(checks.validations);
         }
         Ok(ty)
     }
@@ -888,8 +903,8 @@ impl Parser<'_> {
         annotations: &mut Vec<Annotation>,
         mut site: Option<&mut SupertypeSite>,
         mut creation: Option<&mut CreationSite>,
-        issues: usize,
-        validations: usize,
+        checks: &TypeChecks,
+        mut erroneous: bool,
     ) -> Result<Type> {
         while self.peek() == "."
             && self
@@ -917,7 +932,9 @@ impl Parser<'_> {
             let before = annotations.len();
             annotations.extend(self.type_annotations(TypeTarget::Declared)?);
             let name = self.type_identifier()?;
-            let binary = if let Type::Variable(var, upper) = &value {
+            let binary = if erroneous {
+                "java/lang/Object".to_string()
+            } else if let Type::Variable(var, upper) = &value {
                 let declared = &self.type_variables[var];
                 if !declared.bounds_known
                     || self.in_supertype
@@ -935,7 +952,13 @@ impl Parser<'_> {
                 self.member_access(dot, &binary)?;
                 binary
             } else {
-                self.missing_member_type(dot, &name, &value);
+                if !self.checks.enter_issues[checks.enter..]
+                    .iter()
+                    .any(|i| i.erroneous_type())
+                {
+                    self.missing_member_type(dot, &name, &value);
+                }
+                erroneous = true;
                 "java/lang/Object".into()
             };
             self.warnings.use_type(&binary, dot);
@@ -947,7 +970,7 @@ impl Parser<'_> {
             let argument_issues = self.declaration_errors.len();
             let argument_validations = self.raw_validations.len();
             let mut positions = vec![];
-            let member = if self.take("<") {
+            let mut member = if self.take("<") {
                 if let Some(site) = site.as_deref_mut() {
                     site.application = Some(self.words[self.pos - 1].0);
                 }
@@ -965,6 +988,10 @@ impl Parser<'_> {
             } else {
                 Type::Object(binary)
             };
+            erroneous = erroneous || self.check_arity(&mut member, application)?;
+            if erroneous {
+                member = member.erased();
+            }
             if before < annotations.len() {
                 let depth = self.inner_type_depth(&member.class_name().unwrap())?;
                 prepend(&mut annotations[before..], [1, 0], depth);
@@ -973,18 +1000,18 @@ impl Parser<'_> {
             // annotert og har typeargumenter.
             let annotated = before != annotations.len();
             let selection = (!annotated || application.is_none()).then_some(dot);
-            value = if invalid_qualifier {
+            value = if invalid_qualifier || erroneous {
                 member
             } else {
                 self.member_of(&value, member, selection, application)?
             };
-            self.record_application(&value, application, positions);
+            self.record_application(&value, positions);
             if application.is_some() {
                 let count = self.declaration_errors.len() - argument_issues;
-                self.declaration_errors[issues..].rotate_right(count);
+                self.declaration_errors[checks.declarations..].rotate_right(count);
                 // Check.Validator visits the member arguments before the enclosing type.
                 let count = self.raw_validations.len() - argument_validations;
-                self.raw_validations[validations..].rotate_right(count);
+                self.raw_validations[checks.validations..].rotate_right(count);
             }
         }
         Ok(value)

@@ -1029,7 +1029,7 @@ impl<'a> Context<'a, '_> {
             return Ok(false);
         }
         let Some(actual) = self.diagnostic_arguments(args, None) else {
-            return Ok(false);
+            return Ok(self.diagnose_argument_expressions(args, false));
         };
         let ty = ty.cloned().unwrap_or_else(|| {
             if receiver.is_some() {

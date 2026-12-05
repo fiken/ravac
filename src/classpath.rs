@@ -856,6 +856,13 @@ impl<'a> Classes<'a> {
         Ok(())
     }
 
+    pub fn class_arity(&self, name: &str) -> Result<Option<usize>> {
+        if let Some(local) = self.local_parents.get(name) {
+            return Ok(Some(local.declaration.direct_arguments().len()));
+        }
+        Ok(self.find(name)?.map(Class::arity))
+    }
+
     pub fn class_parameters(&self, name: &str) -> Result<crate::syntax::ClassParameters> {
         use crate::syntax::ClassParameters;
         let mut next = Some(name);
@@ -1074,6 +1081,7 @@ impl<'a> Classes<'a> {
                 bad_class: &|n| self.is_bad_class(n),
                 bad_sources: &self.bad_sources,
                 print_type: &|t| crate::diagnostics::TypePrinter::new(self).print(t),
+                arity: &|n| self.class_arity(n),
                 parameters: &|n| self.class_parameters(n),
                 has_package: &|p| self.has_package(p, true),
                 check_package,

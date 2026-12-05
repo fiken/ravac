@@ -4916,6 +4916,16 @@ impl<'a, 'p> Context<'a, 'p> {
             self.code.op(0x01, 1);
             return Ok(Type::Object(binary));
         }
+        if let Some(types) = types.filter(|types| !types.is_empty())
+            && let Some(error) =
+                crate::diagnostics::bounds::TypeArity::check(&binary, inner.arity(), types.len())
+        {
+            self.recover_access_error(args.offset, BodyError::TypeArity(error))?;
+            self.diagnose_argument_expressions(&args.values, false);
+            self.code.op(0x57, -1);
+            self.code.op(0x01, 1);
+            return Ok(Type::Null);
+        }
         if args.diamond.is_some()
             && self.reject_nongeneric_diamond(
                 inner,
@@ -5284,11 +5294,15 @@ impl<'a, 'p> Context<'a, 'p> {
             .unwrap_or_else(|| Type::Object(owner.name.clone())))
     }
 
-    fn diagnose_argument_expressions(&mut self, args: &[Expr], probing_types: bool) {
+    fn diagnose_argument_expressions(&mut self, args: &[Expr], probing_types: bool) -> bool {
         let raw = self.diagnostics.is_some();
         if !raw && (self.probing_types || !self.pool.emitting) {
-            return;
+            return false;
         }
+        let before = self
+            .diagnostics
+            .as_ref()
+            .map_or_else(|| self.classes.plain_attr.borrow().len(), |d| d.len());
         let mut diagnostics = vec![];
         for arg in args {
             let mut pool = Pool::default();
@@ -5318,6 +5332,9 @@ impl<'a, 'p> Context<'a, 'p> {
                     .into_iter()
                     .filter(|e| !matches!(e.kind, BodyError::UnexpectedFunctional(_))),
             );
+            errors.len() != before
+        } else {
+            self.classes.plain_attr.borrow().len() != before
         }
     }
 
