@@ -514,3 +514,29 @@ fn branching_call_reports_errors_in_its_arguments() {
         &[],
     );
 }
+
+#[test]
+fn grouped_and_conditional_functional_arguments_report_the_call() {
+    let source = r#"import java.util.function.IntSupplier;
+class C {
+    static int number() { return 1; }
+    static void count(int n) {}
+    static void take(IntSupplier supplier) {}
+    static void object(Object value) {}
+    void test(boolean b, Object value) {
+        object((C::number) ? value : value);
+        count(((C::number)));
+        count(b ? () -> 1 : 2);
+        count(b ? 1 : b ? C::number : 2);
+        count(switch ((C::number)) { default -> 0; });
+        take(b ? C::number : () -> 2);
+    }
+}"#;
+    for flags in [&[][..], &["-Xdiags:compact"]] {
+        compare_diagnostics(
+            "conditional-functional-arguments",
+            &[("C.java", source)],
+            flags,
+        );
+    }
+}
