@@ -24,8 +24,7 @@ fn argument_types<'a>(printer: &mut TypePrinter<'a>, arguments: &'a [Argument]) 
 struct Inapplicable {
     reason: String,
     arity: bool,
-    /// Kandidaten passer strukturelt, men en ueksakt metodereferanse feiler først ved sjekken
-    /// etter valget.
+    /// Argumentet passer strukturelt, men feiler ved sjekken etter metodevalget.
     deferred: bool,
     /// Argumentet og årsaken når javacs `-Xdiags:compact` kan skrive feilen om til
     /// `prob.found.req` ved argumentet.
@@ -49,6 +48,7 @@ impl From<String> for Inapplicable {
 enum MismatchSite {
     Argument(usize),
     Branch(usize),
+    LambdaResult(usize),
     Call,
     /// `(` i kallet.
     Parens,
@@ -303,6 +303,7 @@ impl Context<'_, '_> {
         if lambda.params.len() != params.len()
             || (!lambda.explicit_types.is_empty() && lambda.explicit_types != params)
         {
+            *site = MismatchSite::Branch(lambda.offset);
             return Ok(Some(
                 "(compiler.misc.incompatible.arg.types.in.lambda)".into(),
             ));
@@ -318,6 +319,9 @@ impl Context<'_, '_> {
                 let Ok(from) = probe.target_expr(expr, &result) else {
                     return Ok(None);
                 };
+                if let Some(offset) = value.offset {
+                    *site = MismatchSite::LambdaResult(offset);
+                }
                 self.conversion_reason(&from, &result)?
             }
             LambdaBody::Block(body) if result != Type::Void => {
@@ -386,7 +390,13 @@ impl Context<'_, '_> {
                 mismatch: None,
             }));
         };
-        for (i, (arg, to)) in args.iter().zip(params).enumerate() {
+        let mut parameters: Vec<_> = args.iter().zip(params).enumerate().collect();
+        parameters.sort_by_key(|(_, (arg, _))| match arg.expr {
+            Some(Expr::Lambda(lambda)) => self.deferred_lambda(lambda),
+            Some(Expr::MethodReference(base, name, _, _)) => self.inexact_reference(base, name),
+            _ => false,
+        });
+        for (i, (arg, to)) in parameters {
             if let Some((site, why)) = self.argument_mismatch(i, arg, &to)? {
                 let (why, deferred) = match arg.expr {
                     Some(Expr::MethodReference(base, name, _, _))
@@ -396,6 +406,12 @@ impl Context<'_, '_> {
                             Some(structural) => (structural, false),
                             None => (why, true),
                         }
+                    }
+                    Some(Expr::Lambda(lambda))
+                        if matches!(site, MismatchSite::LambdaResult(_))
+                            && self.deferred_lambda(lambda) =>
+                    {
+                        (why, true)
                     }
                     _ => (why, false),
                 };
@@ -449,7 +465,9 @@ impl Context<'_, '_> {
                     why.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
                         .any(|word| word == v)
                 });
-                let mismatch = (!varargs && !deferred && (vars.is_empty() || !mentions_variable))
+                let mismatch = (!varargs
+                    && (!deferred || matches!(arg.expr, Some(Expr::Lambda(_))))
+                    && (vars.is_empty() || !mentions_variable))
                     .then(|| (site, why.clone()));
                 let reason = if vars.is_empty() {
                     format!("(compiler.misc.{key}: {why})")
@@ -850,7 +868,7 @@ impl<'a> Context<'a, '_> {
                 .last()
                 .and_then(|positions| positions.get(index).copied())
                 .unwrap_or(pos),
-            Some(MismatchSite::Branch(branch)) => branch,
+            Some(MismatchSite::Branch(offset) | MismatchSite::LambdaResult(offset)) => offset,
             Some(MismatchSite::Parens) => self.call_parens.last().copied().flatten().unwrap_or(pos),
             Some(MismatchSite::Call) | None => pos,
         };
@@ -906,7 +924,7 @@ impl<'a> Context<'a, '_> {
 
     fn selected(text: String, reason: &Inapplicable, compact: bool) -> InapplicableMessage {
         let mut message = InapplicableMessage::single(text, reason, compact);
-        if reason.deferred {
+        if reason.deferred && !message.compressed {
             message.argument = Some(MismatchSite::Parens);
         }
         message
@@ -1021,6 +1039,9 @@ impl<'a> Context<'a, '_> {
         };
         let inaccessible = matches!(candidates, RejectedCandidates::Inaccessible(_));
         let (attempted, method_name, imported, diamond) = match candidates {
+            RejectedCandidates::Selected(m) => {
+                (std::slice::from_ref(m), m.name.as_str(), m.imported, false)
+            }
             RejectedCandidates::Overloads(methods)
             | RejectedCandidates::Explicit(methods, _)
             | RejectedCandidates::Inaccessible(methods) => {
@@ -1039,7 +1060,9 @@ impl<'a> Context<'a, '_> {
         } else {
             method_name
         };
-        let alternatives = if constructor {
+        let alternatives = if matches!(candidates, RejectedCandidates::Selected(_)) {
+            attempted.to_vec()
+        } else if constructor {
             self.lookup_class_methods_from(Some(owner), owner, receiver, method_name, None)?
         } else if inaccessible {
             self.inaccessible_call_candidates(owner, receiver, method_name)?

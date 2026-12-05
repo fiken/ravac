@@ -495,3 +495,48 @@ class T {
     compare_diagnostics("nested-lambda-parameters", &sources, &[]);
     compare_diagnostics("nested-lambda-first-error", &sources, &["-Xmaxerrs", "1"]);
 }
+
+#[test]
+fn nested_overloads_check_the_selected_lambda_target() {
+    let source = r#"class T {
+    interface Text { String map(int i); }
+    interface Number { int map(int i); }
+    String map(Text f) { return f.map(1); }
+    int map(Number f) { return f.map(2); }
+    String text(Text f) { return f.map(3); }
+    void pair(Text f, String s) {}
+    void pair(Object f, double n) {}
+    void run() {
+        this.map((int x) -> this.map(i -> ""));
+        this.map((int x) -> this.map((int y) -> this.map((int z) -> this.map(i -> ""))));
+        this.map(i -> this.map(j -> 1));
+        this.text(i -> this.text(j -> false));
+        this.text((int i) -> false);
+        this.text((i, j) -> false);
+        this.pair(i -> false, 0);
+        this.pair(i -> false, true);
+    }
+}"#;
+    for mode in ["-Xdiags:verbose", "-Xdiags:compact"] {
+        compare_diagnostics("lambda-selected-overload", &[("T.java", source)], &[mode]);
+    }
+}
+
+#[test]
+fn nested_explicit_lambdas_run_the_matching_overload() {
+    let output = compare_program(
+        "lambda-selected-overload-run",
+        r#"package demo;
+public class Main {
+    interface Text { String map(int i); }
+    interface Number { int map(int i); }
+    static String map(Text f) { return f.map(1); }
+    static int map(Number f) { return f.map(2); }
+    public static void main(String[] args) {
+        System.out.println(map((int x) -> map((int y) -> x + y)));
+        System.out.println(map((int x) -> map((int y) -> "" + x + y)));
+    }
+}"#,
+    );
+    assert_eq!(output, b"4\n11\n");
+}

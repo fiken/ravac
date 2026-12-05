@@ -41,6 +41,7 @@ pub(super) enum ArgumentCheck<'t> {
 
 pub(super) enum RejectedCandidates<'m, 'a> {
     Overloads(&'m [Candidate<'a>]),
+    Selected(&'m Candidate<'a>),
     Inaccessible(&'m [Candidate<'a>]),
     Explicit(&'m [Candidate<'a>], &'m [Type]),
     Constructors { diamond: bool },
@@ -1411,6 +1412,9 @@ impl<'a> Context<'a, '_> {
         } else {
             (first, second)
         };
+        if self.recover_ambiguous_calls && offset.is_some() {
+            return Ok(());
+        }
         let Some((diagnostics, offset)) = self.diagnostics.as_deref_mut().zip(offset) else {
             return Err(format!(
                 "ambiguous overload of '{}.{}'",
@@ -1480,7 +1484,7 @@ impl<'a> Context<'a, '_> {
         });
         Ok(())
     }
-    fn most_specific_targets<'m, T: Clone + PartialEq>(
+    fn most_specific_target<'m, T: Clone + PartialEq>(
         &mut self,
         owner: &'a Class,
         receiver: Option<&Type>,
@@ -1488,7 +1492,7 @@ impl<'a> Context<'a, '_> {
         args: &[Expr],
         context: CallContext,
         offset: Option<usize>,
-    ) -> Result<Vec<T>>
+    ) -> Result<Option<(&'m Candidate<'a>, T)>>
     where
         'a: 'm,
     {
@@ -1516,35 +1520,32 @@ impl<'a> Context<'a, '_> {
             }
         }
         let Some(first) = applicable.iter().map(|(_, _, _, phase)| *phase).min() else {
-            return Ok(vec![]);
+            return Ok(None);
         };
         applicable.retain(|(_, _, _, phase)| *phase == first);
         let maximal = maximally_specific(&applicable, |a, b| {
             self.at_least_as_specific(a.0, &a.2, b.0, &b.2, receiver, first == 2, Some(args))
         })?;
-        let mut targets = vec![];
-        for i in &maximal {
-            let target = &applicable[*i].1;
-            if !targets.contains(target) {
-                targets.push(target.clone());
-            }
-        }
-        if targets.len() > 1 {
-            let last = *maximal.last().unwrap();
-            let previous = maximal
-                .iter()
-                .rev()
-                .find(|&&i| applicable[i].1 != applicable[last].1)
-                .unwrap();
+        let last = *maximal.last().unwrap();
+        let selected = if let Some(&previous) = maximal
+            .iter()
+            .rev()
+            .find(|&&i| applicable[i].1 != applicable[last].1)
+        {
             self.ambiguous_call(
                 offset,
-                applicable[*previous].0,
+                applicable[previous].0,
                 applicable[last].0,
                 AmbiguousCall::Invocation,
             )?;
-            targets = vec![applicable[*previous].1.clone()];
-        }
-        Ok(targets)
+            previous
+        } else {
+            maximal[0]
+        };
+        Ok(Some((
+            applicable[selected].0,
+            applicable[selected].1.clone(),
+        )))
     }
     pub(super) fn argument_evidence(&self, expr: &Expr, types: &mut Vec<Type>) {
         if let Expr::Conditional(_, yes, no, _) = expr {
@@ -1563,13 +1564,14 @@ impl<'a> Context<'a, '_> {
     pub(super) fn argument_code(
         &mut self,
         owner: &'a Class,
-        receiver_type: Option<&Type>,
+        receiver: ReceiverType,
         methods: &mut [Candidate<'a>],
         args: &[Expr],
         context: CallContext,
         offset: Option<usize>,
         check: ArgumentCheck,
-    ) -> Result<(Vec<Type>, Vec<ArgumentCode>, ArgumentErrors)> {
+    ) -> Result<Option<(Vec<Type>, Vec<ArgumentCode>, ArgumentErrors)>> {
+        let receiver_type = receiver.ty();
         let mut errors = ArgumentErrors::default();
         let mut actual = vec![];
         let mut code = vec![];
@@ -1736,28 +1738,43 @@ impl<'a> Context<'a, '_> {
                 let deferred = (targets.len() > 1 || matches!(check, ArgumentCheck::Applicability))
                     && matches!(arg, Expr::Lambda(lambda) if self.deferred_lambda(lambda));
                 if targets.len() > 1 && !deferred {
-                    targets.retain(|ty| self.accepts_target(arg, ty));
+                    if self.diagnostics.is_some() && matches!(arg, Expr::Lambda(_)) {
+                        let accepted: Vec<_> = targets
+                            .iter()
+                            .copied()
+                            .filter(|ty| self.accepts_target(arg, ty))
+                            .collect();
+                        if accepted.is_empty() {
+                            self.recover_lambda_targets(arg, &mut targets);
+                        } else {
+                            targets = accepted;
+                        }
+                    } else {
+                        targets.retain(|ty| self.accepts_target(arg, ty));
+                    }
                 }
-                if targets.len() > 1 {
-                    let candidates = methods.iter().filter_map(|m| {
-                        let target = m
-                            .functional_parameter(index)
-                            .filter(|p| targets.contains(p))?;
-                        Some((m, target))
-                    });
-                    targets = self.most_specific_targets(
-                        owner,
-                        receiver_type,
-                        candidates,
-                        args,
-                        context,
-                        offset,
-                    )?;
-                }
-                let param = match targets.as_slice() {
-                    [ty] => *ty,
+                let (param, selected) = match targets.as_slice() {
+                    [ty] => (*ty, None),
                     [] => return Err("no applicable functional parameter".into()),
-                    _ => return Err("ambiguous functional argument".into()),
+                    _ => {
+                        let candidates = methods.iter().filter_map(|m| {
+                            let target = m
+                                .functional_parameter(index)
+                                .filter(|p| targets.contains(p))?;
+                            Some((m, target))
+                        });
+                        let (method, param) = self
+                            .most_specific_target(
+                                owner,
+                                receiver_type,
+                                candidates,
+                                args,
+                                context,
+                                offset,
+                            )?
+                            .ok_or("no applicable functional parameter")?;
+                        (param, Some(method))
+                    }
                 };
                 if deferred
                     && matches!(check, ArgumentCheck::Applicability)
@@ -1768,7 +1785,24 @@ impl<'a> Context<'a, '_> {
                     }
                     param.clone()
                 } else {
-                    self.target_expr_uncached(arg, param, FunctionalUse::DirectArgument)?
+                    match self.target_expr_uncached(arg, param, FunctionalUse::DirectArgument) {
+                        Ok(ty) => ty,
+                        Err(error) => {
+                            if let Some(method) = selected.filter(|_| deferred)
+                                && self.report_inapplicable(
+                                    owner,
+                                    receiver,
+                                    RejectedCandidates::Selected(method),
+                                    args,
+                                    None,
+                                    offset,
+                                )?
+                            {
+                                return Ok(None);
+                            }
+                            return Err(error);
+                        }
+                    }
                 }
             } else if let Some((name, arguments)) = arg.anonymous_allocation()
                 && let class = self.classes.get(name)?
@@ -1936,29 +1970,21 @@ impl<'a> Context<'a, '_> {
                 } else if self.needs_overload_target(arg) {
                     let candidates: Vec<_> =
                         methods.iter().map(|m| (m, argument_target(m))).collect();
-                    let targets = self.most_specific_targets(
+                    self.most_specific_target(
                         owner,
                         receiver_type,
                         candidates.into_iter(),
                         args,
                         context,
                         offset,
-                    )?;
-                    match targets.as_slice() {
-                        [target] => target.clone(),
-                        [] => {
-                            return Err(format!(
-                                "no applicable overload of '{}.{}'",
-                                owner.name, methods[0].name
-                            ));
-                        }
-                        _ => {
-                            return Err(format!(
-                                "ambiguous overload of '{}.{}'",
-                                owner.name, methods[0].name
-                            ));
-                        }
-                    }
+                    )?
+                    .ok_or_else(|| {
+                        format!(
+                            "no applicable overload of '{}.{}'",
+                            owner.name, methods[0].name
+                        )
+                    })?
+                    .1
                 } else if methods
                     .iter()
                     .all(|m| !matches!(m.params.get(index), Some(Type::Parameterized(..))))
@@ -1978,19 +2004,15 @@ impl<'a> Context<'a, '_> {
                         Some(_) => {
                             let candidates: Vec<_> =
                                 methods.iter().map(|m| (m, argument_target(m))).collect();
-                            let targets = self.most_specific_targets(
+                            self.most_specific_target(
                                 owner,
                                 receiver_type,
                                 candidates.into_iter(),
                                 args,
                                 context,
                                 offset,
-                            )?;
-                            if let [target] = targets.as_slice() {
-                                target.clone()
-                            } else {
-                                None
-                            }
+                            )?
+                            .and_then(|(_, target)| target)
                         }
                         None => None,
                     }
@@ -2030,7 +2052,7 @@ impl<'a> Context<'a, '_> {
                 erased_read: self.take_erased_read(arg),
             });
         }
-        Ok((actual, code, errors))
+        Ok(Some((actual, code, errors)))
     }
 
     pub(super) fn select<'m>(
@@ -2047,11 +2069,12 @@ impl<'a> Context<'a, '_> {
         let outer = std::mem::take(&mut self.code);
         let first = self.diagnostic_count();
         let (evaluated, functional_unchecked) = self.track_unchecked(|ctx| {
-            ctx.argument_code(owner, receiver_type, methods, args, context, offset, check)
+            ctx.argument_code(owner, receiver, methods, args, context, offset, check)
         });
         self.code = outer;
         let (actual, code, errors) = match evaluated {
-            Ok(values) => values,
+            Ok(Some(values)) => values,
+            Ok(None) => return Ok(None),
             Err(error) => {
                 if self.report_inapplicable(
                     owner,

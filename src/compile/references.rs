@@ -998,6 +998,7 @@ impl<'a> Context<'a, '_> {
             }
         }
         inner.probing_types = self.probing_types;
+        inner.recover_ambiguous_calls = self.recover_ambiguous_calls;
         inner.before_super = self.before_super;
         inner.capture_context = CaptureKind::Lambda;
         inner.serial_access = if functional.serializable()
