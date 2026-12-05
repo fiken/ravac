@@ -20,7 +20,7 @@ use source_path::SourcePath;
 use std::borrow::Cow;
 use std::cell::{OnceCell, RefCell};
 use std::fs;
-use std::io::{ErrorKind, Read};
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -190,14 +190,7 @@ impl Entry {
         if let Some(bytes) = self.prefetched.remove(&index) {
             return Ok(Some(bytes));
         }
-        let archive = self.archive.as_mut().unwrap();
-        let mut bytes = vec![];
-        archive
-            .zip
-            .by_index(index)
-            .map_err(|e| e.to_string())?
-            .read_to_end(&mut bytes)
-            .map_err(|e| e.to_string())?;
+        let bytes = self.archive.as_ref().unwrap().read(index)?;
         Ok(Some(bytes))
     }
 
@@ -753,18 +746,15 @@ impl Libraries {
         let chunk = total.div_ceil(workers * 2).max(16);
         let mut work = vec![];
         for (i, members) in jobs {
-            let zip = &entries[i].archive.as_ref().unwrap().zip;
+            let archive = entries[i].archive.as_ref().unwrap();
             for part in members.chunks(chunk) {
-                work.push((i, zip.clone(), part.to_vec()));
+                work.push((i, archive, part.to_vec()));
             }
         }
-        let done = in_parallel(spread(work, |w| w.2.len()), |(i, mut zip, members)| {
+        let done = in_parallel(spread(work, |w| w.2.len()), |(i, archive, members)| {
             let mut files = Vec::with_capacity(members.len());
             for member in members {
-                let mut bytes = vec![];
-                if let Ok(mut file) = zip.by_index(member)
-                    && file.read_to_end(&mut bytes).is_ok()
-                {
+                if let Ok(bytes) = archive.read(member) {
                     files.push((member, bytes));
                 }
             }

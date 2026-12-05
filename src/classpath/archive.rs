@@ -1,160 +1,724 @@
 use super::Result;
-use std::{
-    collections::HashMap,
-    fs::File,
-    io::{self, Read, Seek, SeekFrom},
-    path::Path,
-    sync::Arc,
-};
-use zip::ZipArchive;
+use std::{borrow::Cow, collections::HashMap, fs::File, hash::Hasher, io, io::Read, path::Path};
 
-const BUFFER: usize = 8192;
+// Leseren følger zip-craten (4.6) i hva den godtar, hvordan navn dekodes og hvilke feiltekster
+// den gir, men holder bare en kompakt katalog: navnene i én streng og en åpen hashtabell.
+// All lesing er posisjonert, så arkivet kan deles mellom tråder og fork-barn.
 
-// Posisjonert lesing med egen posisjon: etter fork deler prosessene filoffset.
-// ZIP-leseren søker til gjeldende posisjon for hver oppføring i den sentrale katalogen.
-pub(super) struct ArchiveReader {
-    file: Arc<File>,
-    position: u64,
-    buffer: Box<[u8]>,
-    start: u64,
-    filled: usize,
-}
+const ENCRYPTED: u8 = 1;
+const AES: u8 = 2;
+const CENTRAL: usize = 46;
+const LOCAL: usize = 30;
+const CHUNK: usize = 1 << 16;
+const IO: &str = "i/o error";
 
-impl ArchiveReader {
-    fn new(file: File) -> Self {
-        Self {
-            file: Arc::new(file),
-            position: 0,
-            buffer: vec![0; BUFFER].into_boxed_slice(),
-            start: 0,
-            filled: 0,
-        }
-    }
-
-    fn read_at(&self, bytes: &mut [u8], offset: u64) -> io::Result<usize> {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::FileExt;
-            self.file.read_at(bytes, offset)
-        }
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs::FileExt;
-            self.file.seek_read(bytes, offset)
-        }
-    }
-}
-
-impl Clone for ArchiveReader {
-    fn clone(&self) -> Self {
-        Self {
-            file: self.file.clone(),
-            position: self.position,
-            buffer: vec![0; BUFFER].into_boxed_slice(),
-            start: 0,
-            filled: 0,
-        }
-    }
-}
-
-impl Read for ArchiveReader {
-    fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
-        let buffered = self.position.wrapping_sub(self.start);
-        if buffered >= self.filled as u64 {
-            if bytes.len() >= BUFFER {
-                let n = self.read_at(bytes, self.position)?;
-                self.position += n as u64;
-                return Ok(n);
-            }
-            let mut buffer = std::mem::take(&mut self.buffer);
-            let filled = self.read_at(&mut buffer, self.position);
-            self.buffer = buffer;
-            self.start = self.position;
-            self.filled = 0;
-            self.filled = filled?;
-        }
-        let offset = (self.position - self.start) as usize;
-        let n = bytes.len().min(self.filled - offset);
-        bytes[..n].copy_from_slice(&self.buffer[offset..offset + n]);
-        self.position += n as u64;
-        Ok(n)
-    }
-}
-
-impl Seek for ArchiveReader {
-    fn seek(&mut self, target: SeekFrom) -> io::Result<u64> {
-        let (base, delta) = match target {
-            SeekFrom::Start(target) => (target, 0),
-            SeekFrom::Current(delta) => (self.position, delta),
-            SeekFrom::End(delta) => (self.file.metadata()?.len(), delta),
-        };
-        self.position = base
-            .checked_add_signed(delta)
-            .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
-        Ok(self.position)
-    }
-
-    fn stream_position(&mut self) -> io::Result<u64> {
-        Ok(self.position)
-    }
+struct Member {
+    /// Start i `names`; navnet slutter der neste medlems navn starter.
+    name: u32,
+    crc: u32,
+    header: u64,
+    compressed: u64,
+    central: u64,
+    /// Ukomprimert størrelse, bare som kapasitet.
+    size: u32,
+    method: u16,
+    flags: u8,
 }
 
 pub(super) struct Archive {
-    pub(super) zip: ZipArchive<ArchiveReader>,
+    file: File,
+    length: u64,
+    names: String,
+    members: Vec<Member>,
+    /// Indeks + 1 i `members`, 0 for ledig plass.
+    table: Box<[u32]>,
     versions: HashMap<Box<str>, (i32, usize)>,
+}
+
+fn invalid(detail: &str) -> String {
+    format!("invalid Zip archive: {detail}")
+}
+
+fn unsupported(detail: &str) -> String {
+    format!("unsupported Zip archive: {detail}")
+}
+
+/// Leser til `bytes` er fylt eller filen slutter.
+fn read_at(file: &File, bytes: &mut [u8], mut offset: u64) -> io::Result<usize> {
+    let mut done = 0;
+    while done < bytes.len() {
+        #[cfg(unix)]
+        let n = std::os::unix::fs::FileExt::read_at(file, &mut bytes[done..], offset);
+        #[cfg(windows)]
+        let n = std::os::windows::fs::FileExt::seek_read(file, &mut bytes[done..], offset);
+        match n {
+            Ok(0) => break,
+            Ok(n) => {
+                done += n;
+                offset += n as u64;
+            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(done)
+}
+
+fn read_exact_at(file: &File, bytes: &mut [u8], offset: u64) -> io::Result<()> {
+    if read_at(file, bytes, offset)? < bytes.len() {
+        return Err(io::ErrorKind::UnexpectedEof.into());
+    }
+    Ok(())
+}
+
+fn u16_at(bytes: &[u8], at: usize) -> u16 {
+    u16::from_le_bytes([bytes[at], bytes[at + 1]])
+}
+
+fn u32_at(bytes: &[u8], at: usize) -> u32 {
+    u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap())
+}
+
+fn u64_at(bytes: &[u8], at: usize) -> u64 {
+    u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap())
+}
+
+fn slot(name: &str, mask: usize) -> usize {
+    let mut hasher = crate::hash::FxHasher::default();
+    hasher.write(name.as_bytes());
+    (hasher.finish() >> 20) as usize & mask
+}
+
+const CP437: &str = concat!(
+    "ÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜ¢£¥₧ƒ",
+    "áíóúñÑªº¿⌐¬½¼¡«»░▒▓│┤╡╢╖╕╣║╗╝╜╛┐",
+    "└┴┬├─┼╞╟╚╔╩╦╠═╬╧╨╤╥╙╘╒╓╫╪┘┌█▄▌▐▀",
+    "αßΓπΣσµτΦΘΩδ∞φε∩≡±≥≤⌠⌡÷≈°∙·√ⁿ²■\u{a0}",
+);
+
+/// Navn og kommentarer er UTF-8 med flagg 11, ellers kodetabell 437.
+fn decode(raw: &[u8], utf8: bool) -> Cow<'_, str> {
+    if utf8 {
+        String::from_utf8_lossy(raw)
+    } else if let Ok(ascii) = std::str::from_utf8(raw)
+        && ascii.is_ascii()
+    {
+        Cow::Borrowed(ascii)
+    } else {
+        raw.iter()
+            .map(|&b| match b.checked_sub(0x80) {
+                Some(high) => CP437.chars().nth(usize::from(high)).unwrap(),
+                None => char::from(b),
+            })
+            .collect::<String>()
+            .into()
+    }
+}
+
+/// Bakoversøk etter en signatur i `[floor, end)`.
+struct Backward<'a> {
+    file: &'a File,
+    buffer: Vec<u8>,
+    start: u64,
+    len: usize,
+    floor: u64,
+}
+
+impl<'a> Backward<'a> {
+    fn new(file: &'a File, floor: u64, end: u64) -> Self {
+        Self {
+            file,
+            buffer: vec![],
+            start: end,
+            len: 0,
+            floor,
+        }
+    }
+
+    fn next(&mut self, magic: &[u8; 4]) -> io::Result<Option<u64>> {
+        loop {
+            if let Some(i) = self.buffer[..self.len].windows(4).rposition(|w| w == magic) {
+                self.len = i;
+                return Ok(Some(self.start + i as u64));
+            }
+            if self.start <= self.floor {
+                return Ok(None);
+            }
+            let end = self.start + self.len.min(3) as u64;
+            let start = end.saturating_sub(CHUNK as u64).max(self.floor);
+            self.buffer.resize((end - start) as usize, 0);
+            read_exact_at(self.file, &mut self.buffer, start)?;
+            self.start = start;
+            self.len = self.buffer.len();
+        }
+    }
+}
+
+/// Første signatur i `[from, to)`.
+fn forward(file: &File, mut from: u64, to: u64, magic: &[u8; 4]) -> io::Result<Option<u64>> {
+    let mut buffer = vec![];
+    while from < to {
+        let end = (from + CHUNK as u64).min(to);
+        buffer.resize((end - from) as usize, 0);
+        read_exact_at(file, &mut buffer, from)?;
+        if let Some(i) = buffer.windows(4).position(|w| w == magic) {
+            return Ok(Some(from + i as u64));
+        }
+        if end == to {
+            break;
+        }
+        from = end - 3;
+    }
+    Ok(None)
+}
+
+fn magic_at(file: &File, at: u64, end: u64, magic: &[u8; 4]) -> io::Result<bool> {
+    let mut bytes = [0; 4];
+    Ok(at.saturating_add(4) <= end && {
+        read_exact_at(file, &mut bytes, at)?;
+        bytes == *magic
+    })
+}
+
+/// Sluttposten og det den sier om den sentrale katalogen.
+struct End {
+    position: u64,
+    /// `None` når posten er selvmotsigende.
+    directory: Option<u64>,
+    shift: u64,
+    count: u64,
+    disks: (u32, u32),
+}
+
+/// Første brukbare sluttpost bakover fra `end`, som `spec::find_central_directory`.
+fn find_end(file: &File, length: u64, end: u64) -> Result<End> {
+    let mut candidates = Backward::new(file, 0, end);
+    let mut error: Option<String> = None;
+    while let Some(position) = candidates.next(b"PK\x05\x06").map_err(|_| IO)? {
+        let mut eocd = [0; 22];
+        if read_exact_at(file, &mut eocd, position).is_err() {
+            error.get_or_insert_with(|| IO.into());
+            continue;
+        }
+        if position + 22 + u64::from(u16_at(&eocd, 20)) > length {
+            error.get_or_insert_with(|| invalid("EOCD comment exceeds file boundary"));
+            continue;
+        }
+        let files = u16_at(&eocd, 10);
+        let offset = u64::from(u32_at(&eocd, 16));
+        let mut locator = [0; 20];
+        let zip64 = (files == u16::MAX || offset == u64::from(u32::MAX))
+            && position >= 20
+            && read_exact_at(file, &mut locator, position - 20).is_ok()
+            && locator[..4] == *b"PK\x06\x07";
+        if !zip64 {
+            let shift = if files == 0 {
+                position.saturating_sub(offset)
+            } else if offset >= position {
+                error = Some(invalid("Invalid CDFH offset in EOCD"));
+                continue;
+            } else if magic_at(file, offset, position, b"PK\x01\x02").map_err(|_| IO)? {
+                0
+            } else if let Some(found) =
+                forward(file, offset, position, b"PK\x01\x02").map_err(|_| IO)?
+            {
+                found - offset
+            } else {
+                error = Some(invalid("No CDFH found"));
+                continue;
+            };
+            return Ok(End {
+                position,
+                directory: offset.checked_add(shift),
+                shift,
+                count: u64::from(u16_at(&eocd, 8)),
+                disks: (u32::from(u16_at(&eocd, 4)), u32::from(u16_at(&eocd, 6))),
+            });
+        }
+        let locator_position = position - 20;
+        let relative = u64_at(&locator, 8);
+        if relative >= locator_position {
+            error = Some(invalid("Invalid EOCD64 Locator CD offset"));
+            continue;
+        }
+        if u32_at(&locator, 16) > 1 {
+            error = Some(invalid("Multi-disk ZIP files are not supported"));
+            continue;
+        }
+        let magic = b"PK\x06\x06";
+        let mut found = if magic_at(file, relative, locator_position, magic).map_err(|_| IO)? {
+            Some(relative)
+        } else {
+            forward(file, relative, locator_position, magic).map_err(|_| IO)?
+        };
+        let mut local_error = None;
+        while let Some(record) = found {
+            match zip64_end(file, position, record, relative, &locator) {
+                Ok(end) => return Ok(end),
+                Err(e) => local_error = Some(e),
+            }
+            found = forward(file, record + 1, locator_position, magic).map_err(|_| IO)?;
+        }
+        error = Some(local_error.unwrap_or_else(|| invalid("Could not find EOCD64")));
+    }
+    Err(error.unwrap_or_else(|| invalid("Could not find EOCD")))
+}
+
+fn zip64_end(
+    file: &File,
+    position: u64,
+    record: u64,
+    relative: u64,
+    locator: &[u8],
+) -> Result<End> {
+    let expected = (position - 20).saturating_sub(record);
+    let mut eocd64 = [0; 56];
+    read_exact_at(file, &mut eocd64, record).map_err(|_| IO)?;
+    let size = u64_at(&eocd64, 4);
+    if size < 44 {
+        return Err(invalid("Low EOCD64 record size"));
+    }
+    if size.saturating_add(12) > expected {
+        return Err(invalid("EOCD64 extends beyond EOCD64 locator"));
+    }
+    if u32_at(&eocd64, 20) != u32_at(locator, 4) {
+        return Err(invalid("Invalid EOCD64: inconsistency with Locator data"));
+    }
+    if size + 12 != expected {
+        return Err(invalid("Invalid EOCD64: inconsistent length"));
+    }
+    let (on_disk, count, offset) = (
+        u64_at(&eocd64, 24),
+        u64_at(&eocd64, 32),
+        u64_at(&eocd64, 48),
+    );
+    if record < count.saturating_mul(CENTRAL as u64).saturating_add(offset) {
+        return Err(invalid("Invalid EOCD64: inconsistent number of files"));
+    }
+    let shift = record - relative;
+    Ok(End {
+        position,
+        directory: (on_disk <= count)
+            .then(|| offset.checked_add(shift))
+            .flatten(),
+        shift,
+        count,
+        disks: (u32_at(&eocd64, 16), u32_at(&eocd64, 20)),
+    })
+}
+
+fn take<'a>(bytes: &'a [u8], at: &mut usize, n: usize) -> Option<&'a [u8]> {
+    let taken = bytes.get(*at..at.checked_add(n)?)?;
+    *at += n;
+    Some(taken)
+}
+
+/// En post i den sentrale katalogen, tolket som `central_header_to_zip_file_inner`.
+struct Entry<'a> {
+    name: Cow<'a, str>,
+    encrypted: bool,
+    method: u16,
+    crc: u32,
+    compressed: u64,
+    size: u64,
+    header: u64,
+    stamp: Option<u32>,
+    aes: bool,
+    end: usize,
+}
+
+impl<'a> Entry<'a> {
+    /// `None` når zip-craten avviser posten.
+    fn parse(bytes: &'a [u8], at: usize) -> Option<Self> {
+        let fixed = bytes.get(at..at + CENTRAL)?;
+        if fixed[..4] != *b"PK\x01\x02" {
+            return None;
+        }
+        let flags = u16_at(fixed, 8);
+        let mut end = at + CENTRAL;
+        let [raw_name, extra, comment] =
+            [28, 30, 32].map(|i| take(bytes, &mut end, usize::from(u16_at(fixed, i))));
+        let (mut raw_name, extra, comment) = (raw_name?, extra?, comment?);
+        let utf8 = flags & 1 << 11 != 0;
+        let mut comment = decode(comment, utf8);
+        let mut entry = Entry {
+            name: decode(raw_name, utf8),
+            encrypted: flags & 1 != 0,
+            method: u16_at(fixed, 10),
+            crc: u32_at(fixed, 16),
+            compressed: u64::from(u32_at(fixed, 20)),
+            size: u64::from(u32_at(fixed, 24)),
+            header: u64::from(u32_at(fixed, 42)),
+            stamp: None,
+            aes: false,
+            end,
+        };
+        // Som `parse_extra_field`: en markør over hele ekstrafeltet, der lesing forbi slutten
+        // avbryter tolkningen uten feil.
+        let mut at = 0;
+        'fields: while at < extra.len() {
+            let Some(head) = take(extra, &mut at, 4) else {
+                break;
+            };
+            let (kind, len) = (u16_at(head, 0), usize::from(u16_at(head, 2)));
+            let skipped = match kind {
+                0x0001 => {
+                    let mut consumed = 0;
+                    for value in [&mut entry.size, &mut entry.compressed, &mut entry.header] {
+                        if len >= 24 || *value == u64::from(u32::MAX) {
+                            let Some(bytes) = take(extra, &mut at, 8) else {
+                                break 'fields;
+                            };
+                            *value = u64_at(bytes, 0);
+                            consumed += 8;
+                        }
+                    }
+                    take(extra, &mut at, len.checked_sub(consumed)?)
+                }
+                0x000a => {
+                    if len != 32 {
+                        return None;
+                    }
+                    for (skip, value) in [(4, None), (2, Some(1)), (2, Some(24)), (24, None)] {
+                        let Some(field) = take(extra, &mut at, skip) else {
+                            break 'fields;
+                        };
+                        if value.is_some_and(|v| u16_at(field, 0) != v) {
+                            return None;
+                        }
+                    }
+                    Some(&[][..])
+                }
+                0x9901 => {
+                    if len != 7 {
+                        return None;
+                    }
+                    let field = take(extra, &mut at, 7);
+                    if let Some(field) = field {
+                        if u16_at(field, 2) != 0x4541
+                            || !matches!(u16_at(field, 0), 1 | 2)
+                            || !matches!(field[4], 1..=3)
+                        {
+                            return None;
+                        }
+                        entry.aes = true;
+                        entry.method = u16_at(field, 5);
+                    }
+                    field
+                }
+                0x5455 => {
+                    let Some(&[flags]) = take(extra, &mut at, 1) else {
+                        break;
+                    };
+                    if len != 5 && len != 1 + 4 * flags.count_ones() as usize {
+                        return None;
+                    }
+                    let mut rest = len - 1;
+                    let mut modified = None;
+                    let present = [flags & 1 != 0 || len == 5, flags & 2 != 0, flags & 4 != 0];
+                    for (i, present) in present.into_iter().enumerate() {
+                        if present && (i == 0 || len > 5) {
+                            let Some(time) = take(extra, &mut at, 4) else {
+                                break 'fields;
+                            };
+                            if i == 0 {
+                                modified = Some(u32_at(time, 0));
+                            }
+                            rest -= 4;
+                        }
+                    }
+                    let skipped = take(extra, &mut at, rest);
+                    if skipped.is_some() && entry.stamp.is_none() {
+                        entry.stamp = modified;
+                    }
+                    skipped
+                }
+                0x6375 | 0x7075 => {
+                    let Some(head) = take(extra, &mut at, 5) else {
+                        break;
+                    };
+                    let len = len.checked_sub(5)?;
+                    let Some(content) = take(extra, &mut at, len) else {
+                        break;
+                    };
+                    let mut crc = flate2::Crc::new();
+                    crc.update(if kind == 0x7075 {
+                        raw_name
+                    } else {
+                        comment.as_bytes()
+                    });
+                    if crc.sum() != u32_at(head, 1) {
+                        return None;
+                    }
+                    let text = std::str::from_utf8(content).ok()?;
+                    if kind == 0x7075 {
+                        raw_name = content;
+                        entry.name = Cow::Borrowed(text);
+                    } else {
+                        comment = Cow::Borrowed(text);
+                    }
+                    Some(content)
+                }
+                _ => take(extra, &mut at, len),
+            };
+            if skipped.is_none() {
+                break;
+            }
+        }
+        // Metode 99 er AES, og uten AES-feltet avviser zip-craten hele katalogen.
+        if entry.method == 99 && !entry.aes {
+            return None;
+        }
+        Some(entry)
+    }
 }
 
 impl Archive {
     pub(super) fn open(path: &Path, target: u8) -> Result<Self> {
         let file = File::open(path).map_err(|e| e.to_string())?;
-        let mut zip = ZipArchive::new(ArchiveReader::new(file)).map_err(|e| e.to_string())?;
-        let mut versions = HashMap::default();
+        let length = file.metadata().map_err(|_| IO)?.len();
+        // Som `ZipArchive::get_metadata`: en sluttpost med ugyldig katalog gjør at søket
+        // fortsetter foran den.
+        let mut end = length;
+        let (names, members, table) = loop {
+            let found = find_end(&file, length, end)?;
+            if let Some(directory) = Self::directory(&file, length, &found) {
+                break directory;
+            }
+            end = found.position;
+        };
+        let mut archive = Self {
+            file,
+            length,
+            names,
+            members,
+            table,
+            versions: HashMap::default(),
+        };
         if target != 0
-            && let Some(index) = zip.index_for_name("META-INF/MANIFEST.MF")
+            && let Some(index) = archive.index_for_name("META-INF/MANIFEST.MF")
+            && multi_release(&archive.read(index)?)
         {
-            let mut manifest = Vec::new();
-            zip.by_index(index)
-                .map_err(|e| e.to_string())?
-                .read_to_end(&mut manifest)
-                .map_err(|e| e.to_string())?;
-            if multi_release(&manifest) {
-                for (index, path) in zip.file_names().enumerate() {
-                    let Some((version, name)) = path
-                        .strip_prefix("META-INF/versions/")
-                        .and_then(|p| p.split_once('/'))
-                    else {
-                        continue;
-                    };
-                    let Ok(version) = version.parse::<i32>() else {
-                        continue;
-                    };
-                    if version <= i32::from(target)
-                        && (name.ends_with(".class") || name.ends_with(".java"))
-                    {
-                        let slot = versions
-                            .entry(Box::<str>::from(name))
-                            .or_insert((version, index));
-                        if version > slot.0 {
-                            *slot = (version, index);
-                        }
+            let mut versions = HashMap::default();
+            for (index, path) in archive.names().enumerate() {
+                let Some((version, name)) = path
+                    .strip_prefix("META-INF/versions/")
+                    .and_then(|p| p.split_once('/'))
+                else {
+                    continue;
+                };
+                let Ok(version) = version.parse::<i32>() else {
+                    continue;
+                };
+                if version <= i32::from(target)
+                    && (name.ends_with(".class") || name.ends_with(".java"))
+                {
+                    let slot = versions
+                        .entry(Box::<str>::from(name))
+                        .or_insert((version, index));
+                    if version > slot.0 {
+                        *slot = (version, index);
                     }
                 }
             }
+            archive.versions = versions;
         }
-        Ok(Self { zip, versions })
+        Ok(archive)
+    }
+
+    fn directory(file: &File, length: u64, end: &End) -> Option<(String, Vec<Member>, Box<[u32]>)> {
+        let start = end.directory?;
+        if end.disks.0 != end.disks.1 {
+            return None;
+        }
+        let mut central = vec![0; usize::try_from(length.saturating_sub(start)).ok()?];
+        read_exact_at(file, &mut central, start).ok()?;
+        let count = usize::try_from(end.count)
+            .unwrap_or(usize::MAX)
+            .min(central.len() / CENTRAL);
+        let mut names = String::new();
+        let mut members: Vec<Member> = Vec::with_capacity(count);
+        let mut table = vec![0u32; (count * 2).next_power_of_two().max(8)].into_boxed_slice();
+        let mask = table.len() - 1;
+        let mut at = 0;
+        for _ in 0..end.count {
+            let entry = Entry::parse(&central, at)?;
+            let member = Member {
+                name: u32::try_from(names.len()).ok()?,
+                crc: entry.crc,
+                header: entry.header.checked_add(end.shift)?,
+                compressed: entry.compressed,
+                central: start + at as u64,
+                size: u32::try_from(entry.size).unwrap_or(u32::MAX),
+                method: entry.method,
+                flags: u8::from(entry.encrypted) * ENCRYPTED + u8::from(entry.aes) * AES,
+            };
+            at = entry.end;
+            let name = &*entry.name;
+            let mut i = slot(name, mask);
+            // Som `IndexMap::insert`: et gjentatt navn beholder plassen og får de siste dataene.
+            loop {
+                match table[i] {
+                    0 => {
+                        names.push_str(name);
+                        members.push(member);
+                        table[i] = members.len() as u32;
+                        break;
+                    }
+                    n if Self::name_in(&names, &members, n as usize - 1) == name => {
+                        let old = &mut members[n as usize - 1];
+                        *old = Member {
+                            name: old.name,
+                            ..member
+                        };
+                        break;
+                    }
+                    _ => i = (i + 1) & mask,
+                }
+            }
+        }
+        u32::try_from(names.len()).ok()?;
+        Some((names, members, table))
+    }
+
+    fn name_in<'a>(names: &'a str, members: &[Member], index: usize) -> &'a str {
+        let end = members
+            .get(index + 1)
+            .map_or(names.len(), |m| m.name as usize);
+        &names[members[index].name as usize..end]
+    }
+
+    pub(super) fn len(&self) -> usize {
+        self.members.len()
+    }
+
+    pub(super) fn name_for_index(&self, index: usize) -> Option<&str> {
+        (index < self.members.len()).then(|| Self::name_in(&self.names, &self.members, index))
+    }
+
+    pub(super) fn index_for_name(&self, name: &str) -> Option<usize> {
+        let mask = self.table.len() - 1;
+        let mut i = slot(name, mask);
+        loop {
+            match self.table[i] {
+                0 => return None,
+                n if Self::name_in(&self.names, &self.members, n as usize - 1) == name => {
+                    return Some(n as usize - 1);
+                }
+                _ => i = (i + 1) & mask,
+            }
+        }
     }
 
     pub(super) fn index(&self, name: &str) -> Option<usize> {
         self.versions
             .get(name)
             .map(|v| v.1)
-            .or_else(|| self.zip.index_for_name(name))
+            .or_else(|| self.index_for_name(name))
     }
 
     pub(super) fn names(&self) -> impl Iterator<Item = &str> {
-        self.zip
-            .file_names()
+        (0..self.members.len())
+            .map(|i| Self::name_in(&self.names, &self.members, i))
             .chain(self.versions.keys().map(AsRef::as_ref))
+    }
+
+    /// Kontrollene `by_index` gjør før innholdet leses. `bytes` fylles fra den lokale headeren
+    /// og så langt filen rekker; gir medlemmet og hvor i `bytes` dataene starter.
+    fn locate(&self, index: usize, bytes: &mut Vec<u8>) -> Result<(&Member, usize)> {
+        let member = self
+            .members
+            .get(index)
+            .ok_or("specified file not found in archive")?;
+        if member.flags & ENCRYPTED != 0 {
+            return Err(unsupported("Password required to decrypt file"));
+        }
+        let n = read_at(&self.file, bytes, member.header).map_err(|_| IO)?;
+        if n < LOCAL {
+            return Err(IO.into());
+        }
+        bytes.truncate(n);
+        if bytes[..4] != *b"PK\x03\x04" {
+            return Err(invalid("Invalid local file header"));
+        }
+        if !matches!(member.method, 0 | 8) {
+            return Err(unsupported("Compression method not supported"));
+        }
+        if member.flags & AES != 0 {
+            return Err("provided password is incorrect".into());
+        }
+        let start = LOCAL + usize::from(u16_at(bytes, 26)) + usize::from(u16_at(bytes, 28));
+        Ok((member, start))
+    }
+
+    pub(super) fn readable(&self, index: usize) -> bool {
+        self.locate(index, &mut vec![0; LOCAL]).is_ok()
+    }
+
+    /// Innholdet i en oppføring, kontrollert mot CRC-32 fra katalogen.
+    pub(super) fn read(&self, index: usize) -> Result<Vec<u8>> {
+        let member = self
+            .members
+            .get(index)
+            .ok_or("specified file not found in archive")?;
+        // Lokal header og data i én lesing når det lokale ekstrafeltet er lite.
+        let local = LOCAL + self.name_for_index(index).unwrap_or_default().len() + 64;
+        let available = self.length.saturating_sub(member.header);
+        let guess = usize::try_from(
+            member
+                .compressed
+                .saturating_add(local as u64)
+                .min(available),
+        )
+        .map_err(|_| IO)?;
+        let mut raw = vec![0; guess.max(LOCAL)];
+        let (member, start) = self.locate(index, &mut raw)?;
+        let compressed = member
+            .compressed
+            .min(available.saturating_sub(start as u64));
+        let end = start + usize::try_from(compressed).map_err(|_| IO)?;
+        if raw.len() < end {
+            let have = raw.len();
+            raw.resize(end, 0);
+            let n = read_at(&self.file, &mut raw[have..], member.header + have as u64)
+                .map_err(|e| e.to_string())?;
+            raw.truncate(have + n);
+        }
+        let raw = raw.get(start..end).unwrap_or_default();
+        let bytes = if member.method == 0 {
+            raw.to_vec()
+        } else {
+            let hint = usize::try_from(member.size)
+                .unwrap_or(usize::MAX)
+                .min(raw.len().saturating_mul(1032).saturating_add(64));
+            let mut out = Vec::with_capacity(hint);
+            flate2::bufread::DeflateDecoder::new(raw)
+                .read_to_end(&mut out)
+                .map_err(|e| e.to_string())?;
+            out
+        };
+        let mut crc = flate2::Crc::new();
+        crc.update(&bytes);
+        if crc.sum() != member.crc {
+            return Err("Invalid checksum".into());
+        }
+        Ok(bytes)
+    }
+
+    /// Endringstiden fra katalogen: Unix-sekunder fra det utvidede tidsstempelet, og DOS-dato
+    /// og -tid.
+    pub(super) fn modified(&self, index: usize) -> Result<(Option<u32>, u16, u16)> {
+        let (member, _) = self.locate(index, &mut vec![0; LOCAL])?;
+        let mut header = vec![0; CENTRAL];
+        read_exact_at(&self.file, &mut header, member.central).map_err(|_| IO)?;
+        let variable: usize = [28, 30, 32]
+            .map(|i| usize::from(u16_at(&header, i)))
+            .iter()
+            .sum();
+        header.resize(CENTRAL + variable, 0);
+        read_exact_at(&self.file, &mut header, member.central).map_err(|_| IO)?;
+        let entry = Entry::parse(&header, 0).ok_or(IO)?;
+        Ok((entry.stamp, u16_at(&header, 14), u16_at(&header, 12)))
     }
 }
 
@@ -187,4 +751,171 @@ fn multi_release(mut input: &[u8]) -> bool {
         }
     }
     enabled
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Archive;
+    use std::io::{Cursor, Read, Write};
+    use std::path::{Path, PathBuf};
+    use zip::{CompressionMethod, DateTime, ZipWriter, write::SimpleFileOptions};
+
+    /// Sammenligner med zip-craten: åpning, navneliste, oppslag, innhold og endringstid.
+    fn compare(path: &Path) -> usize {
+        let at = path.display();
+        let theirs = std::fs::File::open(path)
+            .map_err(|e| e.to_string())
+            .and_then(|file| zip::ZipArchive::new(file).map_err(|e| e.to_string()));
+        let ours = Archive::open(path, 0);
+        let (mut theirs, ours) = match (theirs, ours) {
+            (Ok(theirs), Ok(ours)) => (theirs, ours),
+            (theirs, ours) => {
+                assert_eq!(theirs.err(), ours.err(), "{at}");
+                return 0;
+            }
+        };
+        let names: Vec<String> = theirs.file_names().map(Into::into).collect();
+        assert_eq!(names, ours.names().collect::<Vec<_>>(), "{at}");
+        for (i, name) in names.iter().enumerate() {
+            assert_eq!(
+                theirs.index_for_name(name),
+                ours.index_for_name(name),
+                "{at} {name}"
+            );
+            let expected = theirs
+                .by_index(i)
+                .map_err(|e| e.to_string())
+                .and_then(|mut file| {
+                    let mut bytes = vec![];
+                    file.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+                    Ok(bytes)
+                });
+            let actual = ours.read(i);
+            if expected != actual {
+                let (expected, actual) = (expected.map(|b| b.len()), actual.map(|b| b.len()));
+                panic!("{at} {name}: {expected:?} != {actual:?}");
+            }
+            let expected = theirs.by_index(i).map_err(|e| e.to_string()).map(|file| {
+                let stamp = file.extra_data_fields().find_map(|field| match field {
+                    zip::ExtraField::ExtendedTimestamp(stamp) => stamp.mod_time(),
+                    _ => None,
+                });
+                (
+                    stamp,
+                    file.last_modified().map(|d| (d.datepart(), d.timepart())),
+                )
+            });
+            let actual = ours
+                .modified(i)
+                .map(|(stamp, date, time)| (stamp, (date, time)));
+            match (expected, actual) {
+                (Ok((stamp, dos)), Ok((ours_stamp, ours_dos))) => {
+                    assert_eq!(stamp, ours_stamp, "{at} {name}");
+                    assert!(dos.is_none_or(|dos| dos == ours_dos), "{at} {name}");
+                }
+                (expected, actual) => assert_eq!(expected.err(), actual.err(), "{at} {name}"),
+            }
+        }
+        names.len()
+    }
+
+    fn written(prefix: &[u8], comment: &str, large: bool) -> Vec<u8> {
+        let mut zip = ZipWriter::new(Cursor::new(prefix.to_vec()));
+        zip.set_comment(comment);
+        let time = DateTime::from_date_and_time(2024, 2, 29, 13, 37, 42).unwrap();
+        for (i, (name, method)) in [
+            ("META-INF/MANIFEST.MF", CompressionMethod::Deflated),
+            ("p/A.class", CompressionMethod::Deflated),
+            ("p/B.class", CompressionMethod::Stored),
+            ("p/", CompressionMethod::Stored),
+            ("p/Ærlig.class", CompressionMethod::Deflated),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let options = SimpleFileOptions::default()
+                .compression_method(method)
+                .last_modified_time(time)
+                .large_file(large);
+            if name.ends_with('/') {
+                zip.add_directory(name, options).unwrap();
+                continue;
+            }
+            zip.start_file(name, options).unwrap();
+            let body = format!("{name} {}", "abc".repeat(i * 300));
+            zip.write_all(body.as_bytes()).unwrap();
+        }
+        zip.finish().unwrap().into_inner()
+    }
+
+    /// Endrer posten for `name` i den sentrale katalogen.
+    fn patched(mut bytes: Vec<u8>, name: &[u8], patch: impl Fn(&mut [u8])) -> Vec<u8> {
+        let mut at = 0;
+        while let Some(i) = bytes[at..].windows(4).position(|w| w == b"PK\x01\x02") {
+            let start = at + i;
+            let len = usize::from(u16::from_le_bytes([bytes[start + 28], bytes[start + 29]]));
+            if bytes.get(start + 46..start + 46 + len) == Some(name) {
+                patch(&mut bytes[start..]);
+            }
+            at = start + 4;
+        }
+        bytes
+    }
+
+    #[test]
+    fn matches_zip_crate() {
+        let good = written(b"", "", false);
+        let mut cases = vec![
+            ("good", good.clone()),
+            ("zip64", written(b"", "", true)),
+            (
+                "comment",
+                written(b"", "kommentar PK\x05\x06 med falsk signatur", false),
+            ),
+            (
+                "prefix",
+                written(b"#!/bin/sh\nexec java -jar \"$0\"\n", "", false),
+            ),
+            ("empty", vec![]),
+            ("not-zip", b"ikke et arkiv\n".repeat(40)),
+            ("truncated", good[..good.len() / 2].to_vec()),
+            ("tail", good[..good.len() - 5].to_vec()),
+        ];
+        let mut shifted = b"#!/bin/sh\n".to_vec();
+        shifted.extend_from_slice(&good);
+        cases.push(("shifted", shifted));
+        let a = b"p/A.class";
+        let set = |at: usize, value: u16| {
+            move |b: &mut [u8]| b[at..at + 2].copy_from_slice(&value.to_le_bytes())
+        };
+        cases.push(("encrypted", patched(good.clone(), a, set(8, 9))));
+        cases.push(("bzip2", patched(good.clone(), a, set(10, 12))));
+        cases.push(("aes", patched(good.clone(), a, set(10, 99))));
+        cases.push(("crc", patched(good.clone(), a, set(16, 1))));
+        cases.push(("size", patched(good.clone(), a, set(24, 7))));
+        cases.push(("header", patched(good.clone(), a, set(42, 3))));
+        // Ikke-ASCII-navn uten UTF-8-flagg leses som kodetabell 437.
+        cases.push((
+            "cp437",
+            patched(good.clone(), "p/Ærlig.class".as_bytes(), set(8, 0)),
+        ));
+        let dir = std::env::temp_dir().join(format!("ravac-archive-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (name, bytes) in cases {
+            let path = dir.join(format!("{name}.jar"));
+            std::fs::write(&path, bytes).unwrap();
+            compare(&path);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// `RAVAC_ZIP_COMPARE` er en stiliste, som en classpath.
+    #[test]
+    #[ignore]
+    fn matches_zip_crate_on_listed_archives() {
+        let list = std::env::var_os("RAVAC_ZIP_COMPARE").expect("RAVAC_ZIP_COMPARE");
+        let paths: Vec<PathBuf> = std::env::split_paths(&list).collect();
+        let entries: usize = paths.iter().map(|path| compare(path)).sum();
+        eprintln!("{} arkiver, {entries} oppføringer", paths.len());
+    }
 }

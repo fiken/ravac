@@ -213,27 +213,19 @@ fn modified(entry: &mut Entry, member: &str) -> Result<i64> {
     let index = archive
         .index(member)
         .ok_or_else(|| format!("missing {member}"))?;
-    let file = archive.zip.by_index(index).map_err(|e| e.to_string())?;
-    for field in file.extra_data_fields() {
-        if let zip::ExtraField::ExtendedTimestamp(stamp) = field
-            && let Some(seconds) = stamp.mod_time()
-        {
-            return Ok(i64::from(seconds) * 1000);
-        }
+    let (stamp, date, time) = archive.modified(index)?;
+    if let Some(seconds) = stamp {
+        return Ok(i64::from(seconds) * 1000);
     }
-    Ok(file
-        .last_modified()
-        .and_then(|d| {
-            Local
-                .with_ymd_and_hms(
-                    i32::from(d.year()),
-                    d.month().into(),
-                    d.day().into(),
-                    d.hour().into(),
-                    d.minute().into(),
-                    d.second().into(),
-                )
-                .earliest()
-        })
+    Ok(Local
+        .with_ymd_and_hms(
+            i32::from(date >> 9) + 1980,
+            u32::from(date >> 5 & 15),
+            u32::from(date & 31),
+            u32::from(time >> 11),
+            u32::from(time >> 5 & 63),
+            u32::from(time & 31) * 2,
+        )
+        .earliest()
         .map_or(0, |t| t.timestamp_millis()))
 }

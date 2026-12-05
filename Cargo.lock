@@ -272,6 +272,7 @@ dependencies = [
  "cesu8",
  "chrono",
  "elsa",
+ "flate2",
  "indexmap",
  "libc",
  "mimalloc",

@@ -1,5 +1,5 @@
 use super::modules::Descriptor;
-use super::{Entry, HashMap, Path, Read, Result, fs};
+use super::{Entry, HashMap, Path, Result, fs};
 
 pub(super) fn version(home: &Path) -> Result<u8> {
     let path = home.join("release");
@@ -29,10 +29,9 @@ impl Signatures {
     pub(super) fn open(home: &Path, release: u8) -> Result<(Self, Vec<Descriptor>)> {
         let path = home.join("lib/ct.sym");
         let mut entry = Entry::new(path.clone(), 0);
-        let archive = &mut entry
+        let archive = entry
             .archive()
-            .map_err(|e| format!("{}: {e}", path.display()))?
-            .zip;
+            .map_err(|e| format!("{}: {e}", path.display()))?;
         let code = char::from_digit(release.into(), 36)
             .unwrap()
             .to_ascii_uppercase();
@@ -68,12 +67,7 @@ impl Signatures {
         }
         let mut descriptors = Vec::with_capacity(modules.len());
         for index in modules {
-            let mut bytes = Vec::new();
-            archive
-                .by_index(index)
-                .map_err(|e| e.to_string())?
-                .read_to_end(&mut bytes)
-                .map_err(|e| e.to_string())?;
+            let bytes = archive.read(index)?;
             descriptors.push(Descriptor::decode(&bytes)?);
         }
         Ok((Self { entry, classes }, descriptors))
@@ -83,21 +77,13 @@ impl Signatures {
         let Some(&index) = self.classes.get(name) else {
             return Ok(None);
         };
-        Ok(self.entry.archive()?.zip.name_for_index(index))
+        Ok(self.entry.archive()?.name_for_index(index))
     }
 
     pub(super) fn read(&mut self, name: &str) -> Result<Option<Vec<u8>>> {
         let Some(&index) = self.classes.get(name) else {
             return Ok(None);
         };
-        let mut bytes = Vec::new();
-        self.entry
-            .archive()?
-            .zip
-            .by_index(index)
-            .map_err(|e| e.to_string())?
-            .read_to_end(&mut bytes)
-            .map_err(|e| e.to_string())?;
-        Ok(Some(bytes))
+        Ok(Some(self.entry.archive()?.read(index)?))
     }
 }

@@ -5,7 +5,6 @@ use super::modules::Descriptor;
 use super::{Entry, EntryKind, Result};
 use crate::hash::HashSet;
 use std::fs;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 
 const DESCRIPTOR: &str = "module-info.class";
@@ -112,13 +111,16 @@ fn directory_packages(
 
 /// The `Automatic-Module-Name` attribute of the JAR manifest.
 fn manifest_name(entry: &mut Entry) -> Result<Option<String>> {
-    let mut manifest = String::new();
-    match entry.archive()?.zip.by_name("META-INF/MANIFEST.MF") {
-        Ok(mut file) => file
-            .read_to_string(&mut manifest)
-            .map_err(|e| e.to_string())?,
-        Err(_) => return Ok(None),
+    let archive = entry.archive()?;
+    // Som `by_name`: et manifest som ikke kan åpnes, gir ikke noe navn, men lesefeil meldes.
+    let Some(index) = archive
+        .index_for_name("META-INF/MANIFEST.MF")
+        .filter(|&index| archive.readable(index))
+    else {
+        return Ok(None);
     };
+    let manifest = String::from_utf8(archive.read(index)?)
+        .map_err(|_| "stream did not contain valid UTF-8")?;
     // Bare hoveddelen av manifestet gjelder, og den slutter ved første tomme linje.
     Ok(manifest
         .lines()
