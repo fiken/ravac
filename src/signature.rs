@@ -1,5 +1,6 @@
-use crate::syntax::Type;
+use crate::syntax::{Type, VariableDeclaration};
 use std::collections::HashMap;
+use std::rc::Rc;
 
 pub(crate) type Bindings<'a> = HashMap<&'a str, Type>;
 
@@ -132,8 +133,20 @@ pub(crate) fn scoped_parameters<'a>(
     signature: &'a str,
     enclosing: &dyn Fn(&str) -> Option<Type>,
 ) -> Option<Vec<(&'a str, Type)>> {
+    qualified_parameters(signature, enclosing, &|_| None)
+}
+
+pub(crate) fn qualified_parameters<'a>(
+    signature: &'a str,
+    enclosing: &dyn Fn(&str) -> Option<Type>,
+    declaration: &dyn Fn(&str) -> Option<Rc<VariableDeclaration>>,
+) -> Option<Vec<(&'a str, Type)>> {
     let (formals, _) = formals(signature)?;
-    let mut resolved = resolve_parameters(&formals, Bindings::new(), "", enclosing)?;
+    let origins = formals
+        .iter()
+        .filter_map(|(name, _)| Some((*name, declaration(name)?)))
+        .collect();
+    let mut resolved = resolve_parameters_in(&formals, Bindings::new(), "", enclosing, origins)?;
     if formals.len() != resolved.len() {
         return formals
             .into_iter()
@@ -152,6 +165,16 @@ pub(crate) fn resolve_parameters<'a>(
     prefix: &str,
     enclosing: &dyn Fn(&str) -> Option<Type>,
 ) -> Option<Bindings<'a>> {
+    resolve_parameters_in(formals, initial, prefix, enclosing, HashMap::new())
+}
+
+fn resolve_parameters_in<'a>(
+    formals: &[(&'a str, Vec<&'a str>)],
+    initial: Bindings<'a>,
+    prefix: &str,
+    enclosing: &dyn Fn(&str) -> Option<Type>,
+    origins: HashMap<&'a str, Rc<VariableDeclaration>>,
+) -> Option<Bindings<'a>> {
     let mut resolver = ParameterResolver {
         declarations: formals
             .iter()
@@ -160,7 +183,7 @@ pub(crate) fn resolve_parameters<'a>(
             .collect(),
         resolved: initial,
         visiting: Vec::new(),
-        recursive: HashMap::new(),
+        links: origins,
         prefix,
         enclosing,
     };
@@ -174,7 +197,7 @@ struct ParameterResolver<'a, 'b> {
     declarations: HashMap<&'a str, &'b [&'a str]>,
     resolved: Bindings<'a>,
     visiting: Vec<&'a str>,
-    recursive: HashMap<&'a str, crate::syntax::RecursiveBound>,
+    links: HashMap<&'a str, Rc<VariableDeclaration>>,
     prefix: &'b str,
     enclosing: &'b dyn Fn(&str) -> Option<Type>,
 }
@@ -191,7 +214,7 @@ impl ParameterResolver<'_, '_> {
         if self.visiting.contains(&name) {
             let bound = crate::syntax::VariableBound::recursive(
                 self.recursive_erasure(name)?,
-                self.recursive.entry(name).or_default().clone(),
+                self.links.entry(name).or_default().clone(),
             );
             return Some(Type::Variable(variable, bound));
         }
@@ -203,7 +226,7 @@ impl ParameterResolver<'_, '_> {
         self.visiting.pop();
         let bound = crate::syntax::VariableBound::complete(
             Type::from_bounds(upper),
-            self.recursive.get(name).cloned(),
+            self.links.get(name).cloned(),
         );
         let result = Type::Variable(variable, bound);
         self.resolved.insert(name, result.clone());

@@ -3,6 +3,46 @@ mod common;
 use common::{compare_diagnostics, compare_program};
 
 #[test]
+fn writes_to_erased_instance_fields_warn_like_javac() {
+    let source = r#"import java.util.List;
+class Box<T> {
+    T value;
+    List<String> list;
+    static List<String> shared;
+    class Inner { T item; }
+    class Nested extends Box<String> {
+        T copy() {
+            Box.this.value = null;
+            return Box.this.value;
+        }
+    }
+}
+interface Marker {}
+class RawField extends Box {
+    class Typed extends Box<String> { void set() { RawField.super.value = "ok"; } }
+    void inherited() {
+        value = null;
+        super.value = null;
+    }
+    <S extends Box & Marker> void test(S raw, Box<String> typed, Box.Inner inner, List<String> list) {
+        Object x = raw.value;
+        raw.value = x;
+        raw.list = list;
+        typed.value = "";
+        raw.shared = list;
+        inner.item = null;
+    }
+    @SuppressWarnings("unchecked") void quiet(Box raw) { raw.value = null; }
+}"#;
+    let diagnostics = compare_diagnostics(
+        "unchecked-raw-fields",
+        &[("RawField.java", source)],
+        &["-Xlint:unchecked", "-Werror"],
+    );
+    assert!(diagnostics.contains("5 warnings"));
+}
+
+#[test]
 fn unchecked_raw_conversion_does_not_apply_inside_wildcard_bounds() {
     compare_diagnostics(
         "raw-wildcard-bounds",

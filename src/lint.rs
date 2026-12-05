@@ -206,6 +206,10 @@ pub(crate) enum WarningKind {
     /// Statisk medlem valgt gjennom et uttrykk: `kindname` og eieren, `None` for en anonym klasse.
     StaticByExpression(&'static str, Option<String>),
     RedundantSafeVarargs(Type),
+    RawField {
+        name: String,
+        owner: String,
+    },
     RawCall {
         name: String,
         owner: String,
@@ -757,6 +761,17 @@ impl WarningKind {
                 } else {
                     format!(
                         "warning: unchecked generic array creation for varargs parameter of type {ty}"
+                    )
+                });
+            }
+            Self::RawField { name, owner } => {
+                let owner =
+                    crate::diagnostics::names::SimpleNames::new(!raw).display(classes, owner);
+                return Some(if raw {
+                    format!("compiler.warn.unchecked.assign.to.var: {name}, {owner}")
+                } else {
+                    format!(
+                        "warning: [unchecked] unchecked assignment to variable {name} as member of raw type {owner}"
                     )
                 });
             }
