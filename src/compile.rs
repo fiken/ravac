@@ -6915,8 +6915,9 @@ impl<'a, 'p> Context<'a, 'p> {
         let ty = local.ty.as_ref().ok_or("expected a type pattern")?;
         if self.erroneous_type_pattern(value, local, at)? {
             if local.name != "_" {
-                self.code.default_value(ty);
-                self.store_binding(local, ty)?;
+                let value_type = local.binding_type().ok_or("expected a type pattern")?;
+                self.code.default_value(&value_type);
+                self.store_binding(local, &value_type)?;
                 self.erroneous_locals.insert(self.locals.len() - 1);
             }
             self.code.op(0x03, 1);

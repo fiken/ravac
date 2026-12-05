@@ -330,11 +330,7 @@ impl Parser<'_> {
                 name_offset,
                 annotations,
                 name,
-                ty: if erroneous_type {
-                    Some(Type::Object("java/lang/Object".into()))
-                } else {
-                    ty
-                },
+                ty,
                 readonly: flags & FINAL != 0,
             },
             offset,

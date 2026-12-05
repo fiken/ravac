@@ -98,6 +98,18 @@ impl RecordMatch<'_> {
     }
 }
 
+impl LocalDecl {
+    pub(super) fn binding_type(&self) -> Option<std::borrow::Cow<'_, Type>> {
+        self.ty.as_ref().map(|ty| {
+            if self.erroneous_type {
+                std::borrow::Cow::Owned(Type::Object("java/lang/Object".into()))
+            } else {
+                std::borrow::Cow::Borrowed(ty)
+            }
+        })
+    }
+}
+
 impl<'a> Context<'a, '_> {
     pub(super) fn record_jumps(
         &mut self,
@@ -174,12 +186,12 @@ impl<'a> Context<'a, '_> {
         let mut recovered = vec![];
         expr.collect_bindings(outcome, true, &mut recovered);
         for local in recovered {
-            if let Some(ty) = &local.ty
+            if let Some(ty) = local.binding_type()
                 && !self.locals[scope..]
                     .iter()
                     .any(|(name, _)| *name == local.name)
             {
-                self.push_local(&local.name, ty);
+                self.push_local(&local.name, &ty);
                 if local.erroneous_type {
                     self.erroneous_locals.insert(self.locals.len() - 1);
                 }
@@ -418,8 +430,8 @@ impl<'a> Context<'a, '_> {
                 }
                 Pattern::Bind(local, _) if local.name != "_" => {
                     let ty = local
-                        .ty
-                        .clone()
+                        .binding_type()
+                        .map(|t| t.into_owned())
                         .unwrap_or_else(|| Type::Object("java/lang/Object".into()));
                     self.check_binding(local)?;
                     self.code.default_value(&ty);
@@ -553,7 +565,8 @@ impl<'a> Context<'a, '_> {
                     })?
                 }
                 Pattern::Bind(local, at) => {
-                    let target = local.ty.as_ref().unwrap_or(ty);
+                    let binding = local.binding_type();
+                    let target = binding.as_deref().unwrap_or(ty);
                     if local.erroneous_type || !self.classes.resolved_type(target)? {
                         // javac har meldt typen; som feiltype matcher den alt.
                         self.discard(ty);

@@ -502,6 +502,7 @@ fn missing_pattern_types_recover_across_branches_and_captures() {
                     case Missing value -> { int i = value; }
                     default -> {}
                 }
+                if (input instanceof Box(String first, Missing extra)) {}
                 if (!(input instanceof Missing value)) return;
                 value.run();
                 String last = 1;
