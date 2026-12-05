@@ -3029,14 +3029,15 @@ fn continue_advances_the_inner_loop_and_blank_locals_require_assignment() {
         "class A { int f(boolean b) { int x; if (b) x=1; return x; } }",
     )
     .unwrap();
-    let r = Command::new(env!("CARGO_BIN_EXE_ravac"))
-        .arg("-d")
-        .arg(&w.0)
-        .arg(path)
-        .output()
-        .unwrap();
-    assert!(!r.status.success());
-    assert!(String::from_utf8_lossy(&r.stderr).contains("uninitialized"));
+    for mut compiler in [jdk("javac"), Command::new(env!("CARGO_BIN_EXE_ravac"))] {
+        let output = compiler.arg("-d").arg(&w.0).arg(&path).output().unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        let message = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            message.contains("variable x might not have been initialized"),
+            "{message}"
+        );
+    }
 }
 
 #[test]
