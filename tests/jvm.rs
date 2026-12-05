@@ -7818,11 +7818,23 @@ fn generic_varargs_infer_from_all_elements_and_concrete_supertypes() {
                 System.out.println(component(mixed));
                 System.out.println(component(array(new Right(), new Left())));
                 System.out.println(component(array(1, 2)));
+                Integer i = 1;
+                Long l = 2L;
+                Object[] wide = array(i, l);
+                System.out.println(component(wide));
+                Comparable<?>[] fixed = array(new Comparable<?>[] {i, l});
+                System.out.println(component(fixed));
+                try {
+                    Comparable<?>[] narrow = array(i, l);
+                    System.out.println(component(narrow));
+                } catch (ClassCastException expected) {
+                    System.out.println("ClassCastException");
+                }
             }
         }"#;
     assert_eq!(
         compare_program("varargs-common-type", src),
-        b"2\n3\ndemo.Parent\ndemo.Parent\njava.lang.Integer\n"
+        b"2\n3\ndemo.Parent\ndemo.Parent\njava.lang.Integer\njava.lang.Number\njava.lang.Comparable\nClassCastException\n"
     );
 }
 
