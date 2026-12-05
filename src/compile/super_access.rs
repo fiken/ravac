@@ -1,15 +1,26 @@
 use super::*;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum SuperState {
+    Valid,
+    InvalidQualifier,
+    Unavailable,
+    Unresolved,
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct SuperReceiver<'a> {
     pub host: &'a Class,
     pub owner: &'a Class,
-    /// Kvalifikatoren er allerede rapportert som ulovlig.
-    pub invalid: bool,
-    /// Feilen er meldt og mottakeren finnes ikke; `null` står i stedet for den.
-    pub erroneous: bool,
+    pub state: SuperState,
     /// Punktumet i `C.super`.
     pub site: Option<usize>,
+}
+
+impl SuperReceiver<'_> {
+    pub(super) fn unavailable(self) -> bool {
+        matches!(self.state, SuperState::Unavailable | SuperState::Unresolved)
+    }
 }
 
 impl<'a> Context<'a, '_> {
@@ -22,26 +33,30 @@ impl<'a> Context<'a, '_> {
         let mut host = self.class;
         let mut static_only = self.lexical_method.flags & STATIC != 0;
         let site = qualifier.map(|_| offset);
-        let receiver = |host, owner, invalid, erroneous| SuperReceiver {
+        let receiver = |host, owner, state| SuperReceiver {
             host,
             owner,
-            invalid,
-            erroneous,
+            state,
             site,
         };
         if let Some(name) = qualifier {
             let owner = self.classes.get(name)?;
             if owner.flags & INTERFACE != 0 {
-                if static_only {
-                    self.attribution_error(offset, BodyError::NotEnclosingClass(name.into()));
-                    return Ok(receiver(host, owner, true, true));
-                }
-                if !host.interfaces.contains(&owner.name) {
-                    return Err(format!("{name} is not a direct superinterface"));
+                if static_only || !host.interfaces.contains(&owner.name) {
+                    let kind = BodyError::NotEnclosingClass(owner.name.clone());
+                    if args.is_empty() || self.diagnostics.is_none() {
+                        self.attribution_error(offset, kind);
+                        if !args.is_empty() {
+                            self.diagnose_argument_expressions(args, false);
+                        }
+                    } else {
+                        self.unresolved_call_receiver(BodyDiagnostic { offset, kind }, args)?;
+                    }
+                    return Ok(receiver(host, owner, SuperState::Unresolved));
                 }
                 if self.before_super {
                     self.attribution_error(offset, BodyError::BeforeConstructor("super".into()));
-                    return Ok(receiver(host, owner, true, true));
+                    return Ok(receiver(host, owner, SuperState::Unavailable));
                 }
                 let mut redundant = None;
                 for other in host.interfaces.iter().chain(&host.parent) {
@@ -50,7 +65,6 @@ impl<'a> Context<'a, '_> {
                         break;
                     }
                 }
-                let invalid = redundant.is_some();
                 if let Some(other) = redundant {
                     let name = self.classes.qualified_name(name);
                     let other = self.classes.qualified_name(other);
@@ -60,14 +74,15 @@ impl<'a> Context<'a, '_> {
                             "compiler.err.illegal.default.super.call: {name}, (compiler.misc.redundant.supertype: {name}, {other})"
                         )),
                     )?;
+                    return Ok(receiver(host, owner, SuperState::InvalidQualifier));
                 }
-                return Ok(receiver(host, owner, invalid, false));
+                return Ok(receiver(host, owner, SuperState::Valid));
             }
             while host.name != name {
                 static_only |= host.flags & STATIC != 0;
                 let Some(enclosing) = host.enclosing.as_deref() else {
                     self.case_error(offset, BodyError::NotEnclosingClass(name.into()))?;
-                    return Ok(receiver(self.class, owner, true, true));
+                    return Ok(receiver(self.class, owner, SuperState::Unavailable));
                 };
                 host = self.classes.get(enclosing)?;
             }
@@ -77,7 +92,7 @@ impl<'a> Context<'a, '_> {
             let parent = self
                 .classes
                 .get(host.parent.as_deref().ok_or("no superclass")?)?;
-            return Ok(receiver(host, parent, true, true));
+            return Ok(receiver(host, parent, SuperState::Unavailable));
         }
         if host.flags & INTERFACE != 0 {
             while host.flags & INTERFACE != 0 {
@@ -90,7 +105,7 @@ impl<'a> Context<'a, '_> {
                         },
                         args,
                     )?;
-                    return Ok(receiver(self.class, self.class, true, true));
+                    return Ok(receiver(self.class, self.class, SuperState::Unresolved));
                 };
                 host = self.classes.get(enclosing)?;
             }
@@ -103,19 +118,20 @@ impl<'a> Context<'a, '_> {
             let owner = self
                 .classes
                 .get(host.parent.as_deref().ok_or("no superclass")?)?;
-            return Ok(receiver(host, owner, true, true));
+            return Ok(receiver(host, owner, SuperState::Unavailable));
         }
         let owner = self
             .classes
             .get(host.parent.as_deref().ok_or("no superclass")?)?;
         if static_only {
             self.non_static_variable("super", Some(offset))?;
+            return Ok(receiver(host, owner, SuperState::Unavailable));
         }
-        Ok(receiver(host, owner, static_only, static_only))
+        Ok(receiver(host, owner, SuperState::Valid))
     }
 
     pub(super) fn load_super_receiver(&mut self, target: SuperReceiver<'a>) -> Result<Type> {
-        if target.erroneous {
+        if target.unavailable() {
             self.code.op(0x01, 1);
         } else {
             self.load_lexical_this(target.host)?;
@@ -128,7 +144,7 @@ impl<'a> Context<'a, '_> {
         generics::as_super(self.classes, &actual, &target.owner.name)?
             .or_else(|| {
                 target
-                    .erroneous
+                    .unavailable()
                     .then(|| Type::Object(target.owner.name.clone()))
             })
             .ok_or_else(|| {
@@ -147,7 +163,7 @@ impl<'a> Context<'a, '_> {
         usage: FieldUse,
     ) -> Result<Member<'a>> {
         if target.owner.flags & INTERFACE != 0 {
-            if !target.erroneous {
+            if !target.unavailable() {
                 let site = target
                     .site
                     .ok_or("a superinterface qualifier requires a method")?;
@@ -234,7 +250,7 @@ impl<'a> Context<'a, '_> {
         arity: usize,
     ) -> Result<Option<String>> {
         let name = &method.name;
-        if target.invalid {
+        if target.state != SuperState::Valid {
             return Ok(None);
         }
         if method.flags & ABSTRACT != 0 {

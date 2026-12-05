@@ -3301,22 +3301,28 @@ impl<'a> Context<'a, '_> {
         }
     }
 
+    fn super_reference_receiver(
+        &mut self,
+        target: SuperReceiver<'a>,
+    ) -> std::result::Result<(Type, bool, Option<SuperReceiver<'a>>), ReceiverError> {
+        if target.unavailable() {
+            self.code.op(0x01, 1);
+        } else if self.before_super {
+            self.load_lexical_this(target.host)?;
+        } else {
+            self.load_this()?;
+        }
+        Ok((self.super_receiver_type(target)?, false, Some(target)))
+    }
+
     pub(super) fn reference_receiver(
         &mut self,
         base: &Expr,
         name: &str,
     ) -> std::result::Result<(Type, bool, Option<SuperReceiver<'a>>), ReceiverError> {
         if let Expr::Super(qualifier, offset) = base {
-            // javac gjør `super::m` om til en instans-lambda som henter mottakeren selv.
             let target = self.super_receiver(qualifier.as_deref(), *offset, &[])?;
-            if target.erroneous {
-                self.code.op(0x01, 1);
-            } else if self.before_super {
-                self.load_lexical_this(target.host)?;
-            } else {
-                self.load_this()?;
-            }
-            return Ok((self.super_receiver_type(target)?, false, Some(target)));
+            return self.super_reference_receiver(target);
         }
         if let Expr::TypeQualifier(ty, offset) = base {
             if let Type::Variable(name, _) = ty
@@ -3471,6 +3477,18 @@ impl<'a> Context<'a, '_> {
         offset: usize,
         usage: FunctionalUse,
     ) -> Result<()> {
+        let interface_super = if let Expr::Super(Some(qualifier), site) = base
+            && self.classes.get(qualifier)?.flags & INTERFACE != 0
+        {
+            let receiver = self.super_receiver(Some(qualifier), *site, &[])?;
+            if receiver.state == super_access::SuperState::Unresolved {
+                self.code.default_value(target);
+                return Ok(());
+            }
+            Some(receiver)
+        } else {
+            None
+        };
         if let Expr::StaticTypeVariable(var, site) = base
             && (name == "<init>" || !self.bound_name(var)?)
         {
@@ -3536,7 +3554,11 @@ impl<'a> Context<'a, '_> {
         else {
             return Ok(());
         };
-        let (owner_type, qualified, super_target) = match self.reference_receiver(base, name) {
+        let receiver = match interface_super {
+            Some(receiver) => self.super_reference_receiver(receiver),
+            None => self.reference_receiver(base, name),
+        };
+        let (owner_type, qualified, super_target) = match receiver {
             Ok(receiver) => receiver,
             Err(ReceiverError::Qualifier(error)) => {
                 self.reference_receiver_error(error.offset, error.kind)?;
@@ -3684,7 +3706,7 @@ impl<'a> Context<'a, '_> {
         if let Some(name) = method.bad_signature(self.classes)? {
             self.case_error(offset, BodyError::BadClass(name))?;
         }
-        if super_target.is_some_and(|target| target.erroneous) {
+        if super_target.is_some_and(|target| target.unavailable()) {
             self.code.op(0x57, -1);
             self.code.op(0x01, 1);
             return Ok(());
