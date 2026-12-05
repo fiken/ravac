@@ -722,7 +722,7 @@ impl Context<'_, '_> {
                     !self.inexact_reference(base, name)
                 }
                 Some(branch @ (Expr::Conditional(..) | Expr::Switch(_))) => {
-                    self.pertinent_reference_branch(branch) || infer::has_branch_lambda(branch)
+                    infer::functional_branch(branch)
                 }
                 _ => false,
             })
@@ -742,7 +742,13 @@ impl Context<'_, '_> {
             }));
         }
         let mut parameters: Vec<_> = args.iter().zip(params).enumerate().collect();
-        parameters.sort_by_key(|(_, (arg, _))| match arg.expr {
+        parameters.sort_by_key(|(_, (arg, to))| match arg.expr {
+            Some(expr)
+                if matches!(to, Type::Variable(name, _) if vars.split(',').any(|var| var == name))
+                    && infer::functional_result(expr) =>
+            {
+                true
+            }
             Some(expr @ Expr::Lambda(lambda)) => {
                 self.deferred_lambda(lambda)
                     || (!vars.is_empty() && infer::lambda_functional_result(expr))

@@ -1838,6 +1838,10 @@ impl<'a> Context<'a, '_> {
         check: ArgumentCheck,
     ) -> Result<Option<(Vec<Type>, Vec<ArgumentCode>, ArgumentErrors)>> {
         let receiver_type = receiver.ty();
+        let invocation_target = match context {
+            CallContext::Target(t) => Some(t),
+            _ => None,
+        };
         let mut errors = ArgumentErrors::default();
         let mut actual = vec![];
         let mut code = vec![];
@@ -2025,10 +2029,7 @@ impl<'a> Context<'a, '_> {
                             receiver_type,
                             &actual,
                             &args[index..],
-                            match context {
-                                CallContext::Target(t) => Some(t),
-                                _ => None,
-                            },
+                            invocation_target,
                         )
                     });
                 let param = recovered.as_ref().unwrap_or(param);
@@ -2154,7 +2155,20 @@ impl<'a> Context<'a, '_> {
                         if args.len() == m.params.len() && accepts(array) {
                             return Some(array.clone());
                         }
-                        return accepts(element).then(|| (**element).clone());
+                        if accepts(element) {
+                            return Some((**element).clone());
+                        }
+                        if m.fixed_parameters || !infer::functional_branch(arg) {
+                            return None;
+                        }
+                        return infer::argument_target(
+                            self,
+                            m,
+                            receiver_type,
+                            &actual,
+                            &args[index..],
+                            invocation_target,
+                        );
                     }
                     // Trailing variable-arity arguments take the element type.
                     let (param, declared) = match (m.params.get(index), m.method.params.get(index))
@@ -2208,7 +2222,7 @@ impl<'a> Context<'a, '_> {
                     .filter(|t| {
                         matches!(t, Type::Parameterized(..))
                             || m.fixed_parameters && matches!(t, Type::Variable(..) | Type::Member(..))
-                            || matches!(t, Type::Object(name) if name != "java/lang/Object")
+                            || matches!(t, Type::Object(name) if name != "java/lang/Object" || (infer::functional_branch(arg) && m.inferred_parameter(index)))
                             || matches!(t, Type::Array(_) if m.flags & VARARGS == 0 || index + 1 < m.params.len())
                             || t.numeric()
                             || *t == Type::Boolean
