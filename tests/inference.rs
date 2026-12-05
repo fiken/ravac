@@ -40,6 +40,7 @@ fn unchecked_nested_callbacks_are_typed_without_the_outer_target() {
         std::fs::write(&file, source.replace("REFERENCE", reference)).unwrap();
         for mut compiler in [common::jdk("javac"), common::ravac()] {
             let output = compiler
+                .current_dir(&workspace.0)
                 .args(["--release", "21", "-XDrawDiagnostics"])
                 .arg(&file)
                 .output()
