@@ -4,6 +4,7 @@ use crate::diagnostics::{TypePrinter, print_types};
 
 #[derive(Default)]
 struct Argument<'e> {
+    incompatible_block: std::cell::Cell<Option<usize>>,
     nested_error: Option<Inapplicable>,
     inference: Option<Box<crate::diagnostics::where_clauses::InferredArgument>>,
     expr: Option<&'e Expr>,
@@ -742,6 +743,13 @@ impl Context<'_, '_> {
                         Some("(compiler.misc.missing.ret.val)".into())
                     }
                     Some(probes::ValueBlock::FallsThrough | probes::ValueBlock::BareReturn) => {
+                        if !explicit {
+                            let mut returns = Vec::new();
+                            specificity::return_expressions(body, &mut returns);
+                            if !returns.is_empty() {
+                                arg.incompatible_block.set(Some(lambda.body_offset));
+                            }
+                        }
                         Some(format!(
                             "(compiler.misc.missing.ret.val: {})",
                             TypePrinter::new(self.classes).print(&result)
@@ -1721,6 +1729,7 @@ impl<'a> Context<'a, '_> {
                             )
                         }),
                         inference: if i == index { inference.clone() } else { None },
+                        ..Default::default()
                     });
                     if let Expr::Call(_, _, _, _, Some(site)) = arg
                         && let Some(why) = standalone_error
@@ -1914,6 +1923,12 @@ impl<'a> Context<'a, '_> {
         else {
             return Ok(false);
         };
+        for offset in arguments
+            .iter()
+            .filter_map(|arg| arg.incompatible_block.get())
+        {
+            self.case_error(offset, BodyError::IncompatibleLambdaBlock)?;
+        }
         let pos = match message.argument {
             Some(MismatchSite::Argument(index)) => self
                 .argument_positions

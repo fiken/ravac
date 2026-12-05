@@ -1437,7 +1437,6 @@ impl<'a> Context<'a, '_> {
                 inner.emit_return()?;
             }
             LambdaBody::Block(stmts) => {
-                let first = inner.diagnostic_count();
                 if inner.statements(stmts)? {
                     if result != Type::Void {
                         inner.case_error(
@@ -1448,14 +1447,6 @@ impl<'a> Context<'a, '_> {
                     }
                     inner.source_line(Some(lambda.body_end));
                     inner.emit_return()?;
-                }
-                if argument && !lambda.params.is_empty() && lambda.explicit_types.is_empty()
-                    && inner.diagnostics.as_ref().is_some_and(|errors| errors[first..].iter().any(|e| matches!(e.kind, BodyError::MissingLambdaReturn(_, Some(site)) if site == lambda.offset))) {
-                    let mut returns = vec![];
-                    specificity::return_expressions(stmts, &mut returns);
-                    if !returns.is_empty() {
-                        inner.case_error(lambda.body_offset, BodyError::IncompatibleLambdaBlock)?;
-                    }
                 }
             }
         }

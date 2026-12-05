@@ -6920,11 +6920,18 @@ impl<'a, 'p> Context<'a, 'p> {
             } else {
                 Ok(())
             };
-            falls_through = self.statement(statement)?;
+            let skipped = !falls_through && matches!(statement.kind, Stmt::Empty);
+            falls_through = self.statement(statement)? && !skipped;
             reachability?;
         }
         self.dead_code = dead_code;
-        Ok(falls_through && !unreachable)
+        Ok(falls_through
+            && (!unreachable
+                || self.lambda_site.is_some()
+                || self
+                    .inferred_returns
+                    .as_ref()
+                    .is_some_and(|r| r.mode == probes::ReturnMode::Shape)))
     }
     fn block(&mut self, statements: &[Statement]) -> Result<bool> {
         let scope = self.locals.len();
@@ -8370,6 +8377,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 }
                 return Ok(false);
             }
+            Stmt::Empty => {}
             Stmt::Block(body) => return self.scoped(self.locals.len(), |s| s.block(body)),
             Stmt::For(body) => return self.scoped(self.locals.len(), |s| s.for_with_init(body)),
             Stmt::StaticBlock(offset, _, body) => return self.initializer(body, *offset),
