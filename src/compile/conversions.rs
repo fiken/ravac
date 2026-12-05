@@ -269,7 +269,7 @@ impl Context<'_, '_> {
         if let Some(offset) = offset {
             self.warn_assignment(from, to, offset, Some(expr))?;
         }
-        self.convert_at(from, to, offset)
+        self.convert_at(from, to, offset, Some(expr))
     }
 
     pub(super) fn convertible(&self, from: &Type, to: &Type, loose: bool) -> Result<bool> {
@@ -292,7 +292,7 @@ impl Context<'_, '_> {
     }
 
     pub(super) fn convert(&mut self, from: &Type, to: &Type) -> Result<()> {
-        self.convert_at(from, to, None)
+        self.convert_at(from, to, None, None)
     }
 
     /// Pakker typeavvik i lambda-returverdier inn slik javac gjør
@@ -407,8 +407,15 @@ impl Context<'_, '_> {
         from: &Type,
         to: &Type,
         offset: Option<usize>,
+        expr: Option<&Expr>,
     ) -> Result<()> {
         if !self.convertible(from, to, true)? {
+            if let Some((site, reason)) = expr.and_then(|e| self.diamond_conversion_reason(e, to)) {
+                self.case_error(site, BodyError::Inference(reason, String::new()))?;
+                self.discard(from);
+                self.code.default_value(to);
+                return Ok(());
+            }
             if self.report_mismatch(from, to, offset) {
                 return Ok(());
             }

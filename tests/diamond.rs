@@ -63,6 +63,44 @@ fn invalid_diamonds_match_javac() {
 }
 
 #[test]
+fn diamond_target_bounds_follow_the_instantiated_supertype() {
+    compare_diagnostics(
+        "diamond-projected-bounds",
+        &[(
+            "D.java",
+            r#"class D {
+    interface Out<A> {}
+    interface Num<N extends Number> extends Out<N> {}
+    static class Box<X extends Number> implements Out<X> { Box() {} Box(X x) {} }
+    static class Pair<A extends Number, B> implements Out<java.util.Map<B, A>> {}
+    Out<String> a = new Num<>() {};
+    Out<String> b = new Box<>();
+    Out<String> c = new Box<>(1) {};
+    Out<java.util.Map<Integer, String>> d = new Pair<>() {};
+    void use(Out<String> value) {}
+    void test() { use(new Box<>()); }
+}"#,
+        )],
+        &[],
+    );
+    compare_program(
+        "diamond-projected-arguments",
+        r#"package demo;
+        public class Main {
+            interface Out<A> {}
+            interface Num<N extends Number> extends Out<N> {}
+            static class Pair<A extends Number, B> implements Out<java.util.Map<B, A>> {}
+            public static void main(String[] args) {
+                Out<? super Integer> x = new Num<>() {};
+                Out<java.util.Map<String, Long>> y = new Pair<>() {};
+                System.out.println(x.getClass().getGenericInterfaces()[0]);
+                System.out.println(y.getClass().getGenericSuperclass());
+            }
+        }"#,
+    );
+}
+
+#[test]
 fn diamond_errors_inside_constructor_arguments_match_javac() {
     compare_diagnostics(
         "diamond-erroneous-constructor-argument",

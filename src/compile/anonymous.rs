@@ -256,6 +256,7 @@ impl<'a> Context<'a, '_> {
             let jls = if !class.interfaces.is_empty()
                 || enclosing.is_some()
                 || constructor_arguments
+                || matches!(target, Some(Type::Parameterized(..)))
             {
                 match infer::diamond(self, parent, enclosing, target, &args.values, true) {
                     Ok(inferred) => inferred,

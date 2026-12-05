@@ -283,7 +283,7 @@ impl<'a> Context<'a, '_> {
             self.convert_numeric(&result, &ty);
             self.narrow_integer(&ty);
         } else {
-            self.convert_at(&result, &ty, Some(site.right))?;
+            self.convert_at(&result, &ty, Some(site.right), None)?;
         }
         if !saved.is_empty() {
             let result_slot = self.scratch_slot();
