@@ -1,14 +1,20 @@
 //! Parallell kompilering med `fork()`. Barna kompilerer hver sin del av kildefilene fra et
 //! kopi-ved-skriving-bilde av prosessen. En fil er ren når kompileringen ikke etterlot noe som
-//! meldes eller kan endre resultatet; da skriver barnet klassefilene. Forelderen går gjennom
+//! meldes eller kan endre resultatet; da skriver barnet klassefilene med en gang, og beholder
+//! eller fjerner dem når forelderen har avgjort om bygget lykkes. Forelderen går gjennom
 //! enhetene i vanlig rekkefølge samtidig, venter på svaret for hver fil og kompilerer de
 //! skitne selv, så diagnoser og utdata blir som ved seriell kjøring.
 
-use crate::output::Staging;
-use std::path::PathBuf;
+use crate::output::Draft;
+use std::path::Path;
 
 /// Skriverekkefølgen ved seriell kjøring: (gruppe, posisjon, delnummer).
 pub type Order = (u8, u64, u8);
+
+/// `Order` som ett tall med samme rekkefølge.
+pub fn key((group, position, sub): Order) -> u64 {
+    (u64::from(group) << 62) | (position.min((1 << 54) - 1) << 8) | u64::from(sub)
+}
 
 /// Under dette antallet kildefiler lønner det seg ikke å forke.
 const MIN_FILES: usize = 100;
@@ -158,24 +164,24 @@ impl Split {
         *self = Split::Serial;
     }
 
-    /// Klassefilene barna har skrevet: (rekkefølge, mål, midlertidig fil). Forelderen flytter
-    /// dem på plass; barna sletter resten når forelderen slipper dem.
-    pub fn staged(&mut self) -> Vec<(Order, PathBuf, PathBuf)> {
+    /// Bygget lyktes: barna beholder filene sine, og forelderen skriver `files` (nøkkel, mål,
+    /// byter, sortert). Feilen med lavest nøkkel meldes, som ved seriell skriving.
+    pub fn write(&mut self, files: &[(u64, &Path, &[u8])]) -> crate::syntax::Result<()> {
         #[cfg(unix)]
         if let Split::Parent(parent) = self {
-            return std::mem::take(&mut parent.staged);
+            return parent.write(files);
         }
-        Vec::new()
+        crate::output::write_keyed(files, &std::sync::atomic::AtomicU64::new(u64::MAX))
+            .map_err(|(_, message)| message)
     }
 
-    /// Melder sene feil og skrevne filer til forelderen og venter til den er ferdig. `orders`
-    /// hører til `staging.files`. Returnerer aldri.
-    pub fn finish_child(self, staging: Option<Staging>, orders: Vec<Order>) -> ! {
+    /// Melder sene feil til forelderen og venter på svaret om bygget. Returnerer aldri.
+    pub fn finish_child(self, draft: Draft) -> ! {
         match self {
             #[cfg(unix)]
-            Split::Child(child) => child.finish(staging, orders),
+            Split::Child(child) => child.finish(draft),
             _ => {
-                let _ = (staging, orders);
+                drop(draft);
                 unreachable!()
             }
         }
@@ -198,7 +204,7 @@ impl Drop for ExitGuard {
 }
 
 #[cfg(not(unix))]
-pub fn start(_jobs: usize, _files: usize, _ends: Vec<usize>, _dest: &std::path::Path) -> Split {
+pub fn start(_jobs: usize, _files: usize, _ends: Vec<usize>) -> Split {
     Split::Serial
 }
 
@@ -207,14 +213,14 @@ pub use unix::{Child, Parent, start};
 
 #[cfg(unix)]
 mod unix {
-    use super::{CLEAN, Order, Split};
-    use crate::output::Staging;
+    use super::{CLEAN, Split};
+    use crate::output::Draft;
     use std::fs::File;
     use std::io::{self, Read, Write};
     use std::os::fd::{AsRawFd, FromRawFd, RawFd};
     use std::os::unix::ffi::{OsStrExt, OsStringExt};
     use std::path::{Path, PathBuf};
-    use std::sync::atomic::{AtomicU8, Ordering};
+    use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
     use std::time::Instant;
 
     const UNKNOWN: u8 = 0;
@@ -223,9 +229,13 @@ mod unix {
     const LOST: u8 = 3;
     const END: u32 = u32::MAX;
     const MAGIC: u32 = 0x5241_5641;
+    /// Svar på commit: tomt, eller nøkkel og feilmelding.
+    const WROTE: u32 = 0x5752_4f54;
 
-    /// Én eierbyte per gruppe av kildefiler, delt mellom alle prosessene.
+    /// Én eierbyte per gruppe av kildefiler, delt mellom alle prosessene, og laveste nøkkel
+    /// som ikke kunne skrives.
     struct Board {
+        failed: *mut AtomicU64,
         bytes: *mut AtomicU8,
         len: usize,
     }
@@ -237,7 +247,7 @@ mod unix {
             let ptr = unsafe {
                 libc::mmap(
                     std::ptr::null_mut(),
-                    len,
+                    len + 8,
                     libc::PROT_READ | libc::PROT_WRITE,
                     libc::MAP_SHARED | libc::MAP_ANON,
                     -1,
@@ -247,10 +257,19 @@ mod unix {
             if ptr == libc::MAP_FAILED {
                 return Err(io::Error::last_os_error());
             }
+            let failed: *mut AtomicU64 = ptr.cast();
+            // SAFETY: avbildningen er sidejustert og har plass til tallet før eierbytene.
+            unsafe { (*failed).store(u64::MAX, Ordering::Relaxed) };
             Ok(Self {
-                bytes: ptr.cast(),
+                failed,
+                bytes: unsafe { ptr.cast::<AtomicU8>().add(8) },
                 len,
             })
+        }
+
+        fn failed(&self) -> &AtomicU64 {
+            // SAFETY: lever like lenge som `self`.
+            unsafe { &*self.failed }
         }
 
         fn slot(&self, batch: usize) -> &AtomicU8 {
@@ -277,7 +296,7 @@ mod unix {
     impl Drop for Board {
         fn drop(&mut self) {
             // SAFETY: samme avbildning som i `new`.
-            unsafe { libc::munmap(self.bytes.cast(), self.len) };
+            unsafe { libc::munmap(self.failed.cast(), self.len + 8) };
         }
     }
 
@@ -318,7 +337,7 @@ mod unix {
         ends: Vec<(usize, usize)>,
         next_end: usize,
         reported: Vec<usize>,
-        staging: Option<Staging>,
+        draft: Option<Draft>,
         started: Instant,
         pub(super) carried: crate::hash::HashMap<usize, Vec<u8>>,
         report: File,
@@ -345,7 +364,7 @@ mod unix {
         /// Forelderen er borte: rydd og avslutt.
         fn send(&mut self, bytes: &[u8]) {
             if self.report.write_all(bytes).is_err() {
-                drop(self.staging.take());
+                drop(self.draft.take());
                 exit(1);
             }
         }
@@ -370,8 +389,8 @@ mod unix {
             }
         }
 
-        pub(super) fn finish(mut self, staging: Option<Staging>, orders: Vec<Order>) -> ! {
-            self.staging = staging;
+        pub(super) fn finish(mut self, draft: Draft) -> ! {
+            self.draft = Some(draft);
             self.advance(usize::MAX);
             let mut message = Vec::new();
             for &file in &self.reported {
@@ -382,27 +401,46 @@ mod unix {
             let mut payload = (self.started.elapsed().as_micros() as u64)
                 .to_le_bytes()
                 .to_vec();
-            let files = self.staging.as_ref().map_or(&[][..], |s| &s.files);
-            for ((group, position, sub), (temp, dest)) in orders.iter().zip(files) {
-                payload.push(*group);
-                payload.extend(position.to_le_bytes());
-                payload.push(*sub);
-                for path in [dest, temp] {
-                    let bytes = path.as_os_str().as_bytes();
-                    payload.extend((bytes.len() as u32).to_le_bytes());
-                    payload.extend(bytes);
-                }
+            for dir in self.draft.iter().flat_map(|d| &d.dirs) {
+                let bytes = dir.as_os_str().as_bytes();
+                payload.extend((bytes.len() as u32).to_le_bytes());
+                payload.extend(bytes);
             }
             record(&mut message, END, MAGIC, &payload);
             self.send(&message);
-            // Forelderen lukker røret når den har flyttet filene eller gitt opp.
+            // Én byte betyr at bygget lyktes; ellers lukker forelderen røret.
             let mut byte = [0];
-            while let Err(e) = self.commit.read(&mut byte) {
-                if e.kind() != io::ErrorKind::Interrupted {
-                    break;
+            let committed = loop {
+                match self.commit.read(&mut byte) {
+                    Ok(n) => break n == 1,
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                    Err(_) => break false,
                 }
+            };
+            if !committed {
+                drop(self.draft.take());
+                exit(0);
             }
-            drop(self.staging.take());
+            let mut draft = self.draft.take().unwrap();
+            let mut payload = Vec::new();
+            if let Some((key, error)) = draft.commit(self.board.failed()) {
+                payload.extend(key.to_le_bytes());
+                payload.extend(error.as_bytes());
+            }
+            let mut message = Vec::new();
+            record(&mut message, END, WROTE, &payload);
+            if self.report.write_all(&message).is_err() {
+                draft.keep(u64::MAX);
+                exit(1);
+            }
+            // Ved en skrivefeil får barnet laveste feilnøkkel og fjerner nye filer etter den,
+            // som seriell skriving aldri ville skrevet. Ellers lukker forelderen røret.
+            let mut limit = [0; 8];
+            let limit = match self.commit.read_exact(&mut limit) {
+                Ok(()) => u64::from_le_bytes(limit),
+                Err(_) => u64::MAX,
+            };
+            draft.keep(limit);
             exit(0);
         }
     }
@@ -414,6 +452,8 @@ mod unix {
         commit: Option<File>,
         buffer: Vec<u8>,
         ended: bool,
+        /// Kataloger barnet laget; fjernes hvis bygget ikke lykkes.
+        dirs: Vec<PathBuf>,
     }
 
     pub struct Parent {
@@ -423,15 +463,11 @@ mod unix {
         pub(super) status: Vec<u8>,
         answered: Vec<bool>,
         pub(super) carried: crate::hash::HashMap<usize, Vec<u8>>,
-        pub(super) staged: Vec<(Order, PathBuf, PathBuf)>,
-        /// Mapper over utmappen som ikke fantes; barna kan ha laget dem.
-        missing: Vec<PathBuf>,
+        committed: bool,
         stats: Option<Stats>,
     }
 
-    type Staged = Vec<(Order, PathBuf, PathBuf)>;
-
-    fn parse_staged(mut input: &[u8]) -> Option<(u64, Staged)> {
+    fn parse_end(mut input: &[u8]) -> Option<(u64, Vec<PathBuf>)> {
         fn take<'a>(input: &mut &'a [u8], len: usize) -> Option<&'a [u8]> {
             let (head, rest) = input.split_at_checked(len)?;
             *input = rest;
@@ -443,22 +479,18 @@ mod unix {
             Some(std::ffi::OsString::from_vec(bytes.to_vec()).into())
         }
         let elapsed = u64::from_le_bytes(take(&mut input, 8)?.try_into().ok()?);
-        let mut staged = Vec::new();
+        let mut dirs = Vec::new();
         while !input.is_empty() {
-            let group = take(&mut input, 1)?[0];
-            let position = u64::from_le_bytes(take(&mut input, 8)?.try_into().ok()?);
-            let sub = take(&mut input, 1)?[0];
-            let dest = path(&mut input)?;
-            let temp = path(&mut input)?;
-            staged.push(((group, position, sub), dest, temp));
+            dirs.push(path(&mut input)?);
         }
-        Some((elapsed, staged))
+        Some((elapsed, dirs))
     }
 
     struct Stats {
         start: Instant,
         forked: f64,
         waited: f64,
+        wrote: f64,
         children: Vec<f64>,
         footprints: Vec<u64>,
     }
@@ -466,13 +498,8 @@ mod unix {
     /// Forker `jobs` barn som deler `files` kildefiler. `ends` er siste posisjon i
     /// kompileringsrekkefølgen for hver fil. Går noe galt før det finnes barn, fortsetter
     /// prosessen seriell.
-    pub fn start(jobs: usize, files: usize, ends: Vec<usize>, dest: &Path) -> Split {
+    pub fn start(jobs: usize, files: usize, ends: Vec<usize>) -> Split {
         let start = Instant::now();
-        let missing = dest
-            .ancestors()
-            .take_while(|dir| !dir.as_os_str().is_empty() && !dir.exists())
-            .map(Path::to_path_buf)
-            .collect();
         let batch = (files / (jobs * 16)).clamp(1, 8);
         let batches = files.div_ceil(batch);
         let jobs = jobs.min(batches).clamp(1, 64);
@@ -531,7 +558,7 @@ mod unix {
                     ends,
                     next_end: 0,
                     reported: Vec::new(),
-                    staging: None,
+                    draft: None,
                     started: start,
                     carried: Default::default(),
                     // SAFETY: barnet eier disse endene alene.
@@ -549,6 +576,7 @@ mod unix {
                 commit: Some(unsafe { File::from_raw_fd(commit_write) }),
                 buffer: Vec::new(),
                 ended: false,
+                dirs: Vec::new(),
             });
         }
         for (i, &((report_read, report_write), (commit_read, commit_write))) in
@@ -570,6 +598,7 @@ mod unix {
                 start,
                 forked: start.elapsed().as_secs_f64(),
                 waited: 0.0,
+                wrote: 0.0,
                 children: Vec::new(),
                 footprints: Vec::new(),
             });
@@ -580,19 +609,20 @@ mod unix {
             status: vec![UNKNOWN; files],
             answered: vec![false; files],
             carried: Default::default(),
-            staged: Vec::new(),
-            missing,
+            committed: false,
             stats,
         })
     }
 
-    /// Barnet skriver ingenting; utskrift telles i stedet som støy (`console::printed`).
+    /// Barnet skriver ingenting; utskrift telles i stedet som støy (`console::printed`). Det
+    /// holder heller ikke kallerens standardstrømmer åpne.
     fn silence() {
         std::panic::set_hook(Box::new(|_| exit(101)));
-        // SAFETY: stien er nullterminert; deskriptorene 1 og 2 erstattes.
+        // SAFETY: stien er nullterminert; deskriptorene 0–2 erstattes.
         unsafe {
-            let null = libc::open(c"/dev/null".as_ptr(), libc::O_WRONLY);
+            let null = libc::open(c"/dev/null".as_ptr(), libc::O_RDWR);
             if null >= 0 {
+                libc::dup2(null, 0);
                 libc::dup2(null, 1);
                 libc::dup2(null, 2);
                 libc::close(null);
@@ -680,12 +710,12 @@ mod unix {
                     }
                     match (file, kind) {
                         (END, MAGIC) => {
-                            let Some((elapsed, staged)) = parse_staged(payload) else {
+                            let Some((elapsed, dirs)) = parse_end(payload) else {
                                 self.fail(k);
                                 break;
                             };
                             self.workers[k].ended = true;
-                            self.staged.extend(staged);
+                            self.workers[k].dirs = dirs;
                             if let Some(stats) = &mut self.stats {
                                 stats.children.push(elapsed as f64 / 1e3);
                             }
@@ -770,6 +800,79 @@ mod unix {
             lost
         }
 
+        pub(super) fn write(&mut self, files: &[(u64, &Path, &[u8])]) -> crate::syntax::Result<()> {
+            let start = Instant::now();
+            self.committed = true;
+            let lost = || (u64::MAX, "class file writer exited unexpectedly".to_owned());
+            let mut errors = Vec::new();
+            let mut committed = Vec::new();
+            for (k, worker) in self.workers.iter_mut().enumerate() {
+                if let (Some(commit), Some(_)) = (&mut worker.commit, &worker.report) {
+                    if commit.write_all(&[1]).is_ok() {
+                        committed.push(k);
+                    } else {
+                        errors.push(lost());
+                    }
+                }
+            }
+            errors.extend(crate::output::write_keyed(files, self.board.failed()).err());
+            for k in committed {
+                let worker = &mut self.workers[k];
+                let report = worker.report.as_mut().unwrap();
+                // SAFETY: deskriptoren er gyldig; svaret leses blokkerende.
+                unsafe { libc::fcntl(report.as_raw_fd(), libc::F_SETFL, 0) };
+                let buffer = &mut worker.buffer;
+                let result = loop {
+                    if buffer.len() >= 12 {
+                        let word = |i: usize| {
+                            u32::from_le_bytes(buffer[4 * i..4 * i + 4].try_into().unwrap())
+                        };
+                        let len = word(2) as usize;
+                        if word(0) != END || word(1) != WROTE {
+                            break Some(lost());
+                        }
+                        if buffer.len() >= 12 + len {
+                            let payload = &buffer[12..12 + len];
+                            break payload.split_at_checked(8).map(|(key, message)| {
+                                (
+                                    u64::from_le_bytes(key.try_into().unwrap()),
+                                    String::from_utf8_lossy(message).into_owned(),
+                                )
+                            });
+                        }
+                    }
+                    let mut chunk = [0; 4096];
+                    match report.read(&mut chunk) {
+                        Ok(0) => break Some(lost()),
+                        Ok(n) => buffer.extend_from_slice(&chunk[..n]),
+                        Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                        Err(_) => break Some(lost()),
+                    }
+                };
+                errors.extend(result);
+            }
+            let error = errors.into_iter().min_by_key(|(key, _)| *key);
+            if let Some((limit, _)) = &error {
+                for worker in &mut self.workers {
+                    if let Some(commit) = &mut worker.commit {
+                        let _ = commit.write_all(&limit.to_le_bytes());
+                    }
+                }
+                for worker in &mut self.workers {
+                    worker.commit = None;
+                    if let Some(report) = &mut worker.report {
+                        let _ = io::copy(report, &mut io::sink());
+                    }
+                }
+                let dirs: Vec<_> = self.workers.iter().flat_map(|w| w.dirs.clone()).collect();
+                crate::output::remove_empty_dirs(&dirs);
+            }
+            if let Some(stats) = &mut self.stats {
+                stats.wrote = start.elapsed().as_secs_f64();
+            }
+            error.map_or(Ok(()), |(_, message)| Err(message))
+        }
+
         fn wait(&mut self) {
             let mut peak = 0;
             let mut total = 0;
@@ -800,10 +903,11 @@ mod unix {
             if let Some(stats) = &self.stats {
                 let clean = self.status.iter().filter(|&&s| s == CLEAN).count();
                 eprintln!(
-                    "ravac-jobs: fork {:.0} ms, children {:.0?} ms, parent waited {:.0} ms, done {:.0} ms, clean {clean}/{} files, child rss max {} MiB, sum {} MiB, faults {faults}, peak footprint MiB (barn…, forelder) {:?}",
+                    "ravac-jobs: fork {:.0} ms, children {:.0?} ms, parent waited {:.0} ms, commit {:.0} ms, done {:.0} ms, clean {clean}/{} files, child rss max {} MiB, sum {} MiB, faults {faults}, peak footprint MiB (barn…, forelder) {:?}",
                     stats.forked * 1e3,
                     stats.children,
                     stats.waited * 1e3,
+                    stats.wrote * 1e3,
                     stats.start.elapsed().as_secs_f64() * 1e3,
                     self.status.len(),
                     peak >> 20,
@@ -816,11 +920,24 @@ mod unix {
 
     impl Drop for Parent {
         fn drop(&mut self) {
-            self.wait();
-            for dir in &self.missing {
-                if std::fs::remove_dir(dir).is_err() {
-                    break;
+            if self.committed && self.stats.is_none() {
+                // Barna har svart og avslutter; å vente på at minnet deres rives ned koster.
+                for worker in self.workers.drain(..) {
+                    drop(worker.commit);
+                    drop(worker.report);
+                    // SAFETY: høster eget barn hvis det alt er ferdig.
+                    unsafe { libc::waitpid(worker.pid, std::ptr::null_mut(), libc::WNOHANG) };
                 }
+                return;
+            }
+            let dirs: Vec<_> = self
+                .workers
+                .iter_mut()
+                .flat_map(|w| w.dirs.drain(..))
+                .collect();
+            self.wait();
+            if !self.committed {
+                crate::output::remove_empty_dirs(&dirs);
             }
         }
     }

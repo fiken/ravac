@@ -618,7 +618,16 @@ fn run() -> Result<ExitCode> {
     let mut known_paths =
         crate::hash::HashSet::with_capacity_and_hasher(inputs.len(), Default::default());
     let is_source = |path: &Path| path.as_os_str().as_encoded_bytes().ends_with(b".java");
-    inputs.retain(|path| !is_source(path) || known_paths.insert(source_identity(path)));
+    let mut identities = map_source_files(inputs.len(), |i| {
+        Ok(is_source(&inputs[i]).then(|| source_identity(&inputs[i])))
+    })?
+    .into_iter();
+    inputs.retain(|_| {
+        identities
+            .next()
+            .flatten()
+            .is_none_or(|identity| known_paths.insert(identity))
+    });
     if !processing.plugins.is_empty() {
         if let Some(file) = inputs.iter().find(|path| is_source(path) && !path.exists()) {
             diagnosticln!(
@@ -2492,7 +2501,7 @@ fn compile_sources(
                     *end = position;
                 }
             }
-            parallel::start(jobs, files, ends, dest)
+            parallel::start(jobs, files, ends)
         }
         _ => parallel::Split::Serial,
     };
@@ -2530,6 +2539,7 @@ fn compile_sources(
             out
         }};
     }
+    let unchecked_notes = !lint.enabled(lint::Category::Unchecked, false);
     // Barnet: filen er skitten om noe annet enn filens egne lintvarsler endret seg, eller om
     // varslene ikke kan sendes. Forelderen kompilerer den da på nytt, så barnet glemmer det
     // som ble meldt.
@@ -2538,7 +2548,7 @@ fn compile_sources(
             if let Some((events, before)) = $before {
                 let added = &warnings[$file].events[events..];
                 let carried = (before == noise!($file))
-                    .then(|| lint::events::encode(added))
+                    .then(|| lint::events::encode(added, unchecked_notes))
                     .flatten();
                 match carried {
                     Some(bytes) if !bytes.is_empty() => split.carry($file, bytes),
@@ -2859,10 +2869,10 @@ fn compile_sources(
     }
     if split.is_child() {
         let order = WriteOrder::new(&units, &sequence, &classes);
-        let (staging, orders) = child_outputs(
+        let draft = child_outputs(
             &mut split, compiled, &units, &origins, &classes, &order, dest,
         )?;
-        split.finish_child(staging, orders);
+        split.finish_child(draft);
     }
     // Filer et barn ikke fikk skrevet, kompileres her. Lower-feil gir faseplan, og den skriver
     // klasser fra filene før feilen: da kompileres også de rene.
@@ -3292,23 +3302,13 @@ fn compile_sources(
         orders.push((3, 0, 0));
     }
     if split.is_parent() {
-        let staged = split.staged();
-        let mut merged: Vec<_> = orders
+        let mut own: Vec<_> = orders
             .into_iter()
             .zip(&files)
-            .map(|(order, (path, bytes))| (order, path.as_path(), output::Content::Bytes(bytes)))
-            .chain(
-                staged.iter().map(|(order, path, temp)| {
-                    (*order, path.as_path(), output::Content::Staged(temp))
-                }),
-            )
+            .map(|(order, (path, bytes))| (parallel::key(order), path.as_path(), bytes.as_slice()))
             .collect();
-        merged.sort_by_key(|(order, _, _)| *order);
-        let merged: Vec<_> = merged
-            .into_iter()
-            .map(|(_, path, content)| (path, content))
-            .collect();
-        output::write_contents(&merged)?;
+        own.sort_by_key(|(key, _, _)| *key);
+        split.write(&own)?;
     } else {
         output::write_files(&files)?;
     }
@@ -3335,7 +3335,8 @@ fn parallel_safe(units: &[Class], origins: &[usize], emit_count: usize) -> bool 
     })
 }
 
-/// Barnets klassefiler for filene som fortsatt er rene, skrevet til en egen katalog.
+/// Skriver barnets klassefiler for filene som fortsatt er rene. Filer som ikke kan skrives,
+/// blir skitne.
 fn child_outputs<'u>(
     split: &mut parallel::Split,
     compiled: Vec<(&'u Class, compile::ClassOutput)>,
@@ -3344,7 +3345,7 @@ fn child_outputs<'u>(
     classes: &classpath::Classes<'_>,
     order: &WriteOrder<'_>,
     dest: &Path,
-) -> Result<(Option<output::Staging>, Vec<parallel::Order>)> {
+) -> Result<output::Draft> {
     let file_of: crate::hash::HashMap<_, _> = units
         .iter()
         .zip(origins)
@@ -3386,33 +3387,24 @@ fn child_outputs<'u>(
         match bytes {
             Ok((bytes, synthetic)) => {
                 list.push((
-                    order.of(class, 0),
+                    parallel::key(order.of(class, 0)),
                     dest.join(format!("{}.class", class.name)),
                     bytes,
                 ));
                 if let Some((path, bytes)) = synthetic {
-                    list.push((order.of(class, 1), path, bytes));
+                    list.push((parallel::key(order.of(class, 1)), path, bytes));
                 }
             }
             Err(_) => split.dirty(file),
         }
     }
-    let mut staging = output::Staging::new(dest).ok();
-    let mut orders = Vec::new();
+    let mut draft = output::Draft::default();
     for (file, list) in outputs {
-        if split.is_dirty(file) || list.is_empty() {
-            continue;
-        }
-        let (keys, list): (Vec<_>, Vec<_>) = list
-            .into_iter()
-            .map(|(key, path, bytes)| (key, (path, bytes)))
-            .unzip();
-        match staging.as_mut().map(|s| s.stage(list)) {
-            Some(Ok(_)) => orders.extend(keys),
-            _ => split.dirty(file),
+        if !split.is_dirty(file) && !draft.write(list) {
+            split.dirty(file);
         }
     }
-    Ok((staging, orders))
+    Ok(draft)
 }
 
 /// Rekkefølgen seriell kjøring skriver klassefilene i: navngitte klasser etter

@@ -59,11 +59,27 @@ impl Reader<'_> {
     }
 }
 
-pub(crate) fn encode(events: &[Warning]) -> Option<Vec<u8>> {
+/// `unchecked_notes`: unchecked er av, så slike varsler gir bare notatet og sendes uten typer.
+pub(crate) fn encode(events: &[Warning], unchecked_notes: bool) -> Option<Vec<u8>> {
     let mut out = Writer::default();
     for event in events {
         out.number(event.offset);
         let (tag, value) = match &event.kind {
+            WarningKind::Cast(..)
+            | WarningKind::Assignment(..)
+            | WarningKind::Array(..)
+            | WarningKind::RawCall { .. }
+            | WarningKind::UncheckedCall { .. }
+                if unchecked_notes =>
+            {
+                (15, Some(event.offset))
+            }
+            WarningKind::Override {
+                scope,
+                varargs: false,
+                ..
+            } if unchecked_notes => (15, Some(*scope)),
+            WarningKind::UncheckedNote(scope) => (15, Some(*scope)),
             WarningKind::Deprecated(usage) => {
                 out.0.push(0);
                 usage.encode(&mut out);
@@ -114,6 +130,7 @@ pub(crate) fn decode(bytes: &[u8]) -> Option<Vec<Warning>> {
             12 => WarningKind::PotentialLambda,
             13 => WarningKind::RedundantDiamond,
             14 => WarningKind::RedundantLocalType,
+            15 => WarningKind::UncheckedNote(input.number()?),
             _ => return None,
         };
         events.push(Warning { offset, kind });

@@ -267,6 +267,9 @@ pub(crate) enum WarningKind {
     PotentialLambda,
     RedundantDiamond,
     RedundantLocalType,
+    /// Et unchecked-varsel som bare kan gi notatet, sendt fra et fork-barn: omfanget det
+    /// undertrykkes fra.
+    UncheckedNote(usize),
 }
 
 /// Typebruk javac melder samlet når deklarasjonen attribueres, som `deferredLintHandler`:
@@ -539,6 +542,7 @@ impl WarningKind {
         };
         let mut printer = TypePrinter::new(classes);
         let (source, target, key, label) = match self {
+            Self::UncheckedNote(_) => return None,
             Self::Proprietary(name) => {
                 return Some(if raw {
                     format!("compiler.warn.sun.proprietary: {name}")
@@ -1214,6 +1218,7 @@ impl Lint {
                     WarningKind::InterruptedClose(_, scope) => *scope,
                     WarningKind::Serial(w) => w.member,
                     WarningKind::Override { scope, .. } => *scope,
+                    WarningKind::UncheckedNote(scope) => *scope,
                     _ => event.offset,
                 };
                 if category != Category::ThisEscape
