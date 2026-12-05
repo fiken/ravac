@@ -3,6 +3,22 @@ mod common;
 use common::{compare_diagnostics, compare_program};
 
 #[test]
+fn static_library_calls_enforce_inferred_type_parameter_bounds() {
+    let source = r#"import static java.util.EnumSet.noneOf;
+class T {
+    enum Day { MONDAY }
+    void test() {
+        noneOf(Day.class);
+        Enum.valueOf(Day.class, "MONDAY");
+        noneOf(String.class);
+        Enum.valueOf(String.class, "MONDAY");
+    }
+}"#;
+    let errors = compare_diagnostics("binary-static-method-bounds", &[("T.java", source)], &[]);
+    assert!(errors.contains("2 errors"));
+}
+
+#[test]
 fn nested_generic_arguments_report_their_invocation_constraints() {
     let source = r#"import java.util.Optional;
 import java.util.stream.Stream;

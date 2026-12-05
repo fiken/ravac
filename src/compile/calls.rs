@@ -468,6 +468,19 @@ pub(super) fn expand_varargs(params: &mut Vec<Type>, arity: usize) -> Option<()>
 }
 
 impl<'a> Candidate<'a> {
+    fn declared_parameters(
+        &self,
+        classes: &Classes<'_>,
+        receiver: Option<&Type>,
+    ) -> Result<Option<Vec<Type>>> {
+        let signature = |site: &Type| generics::member_signature(classes, self.owner, site, self);
+        let signature = match receiver {
+            Some(site) => signature(site),
+            None => signature(&self.owner.declaration_type()),
+        }?;
+        Ok(signature.map(|(params, _)| params))
+    }
+
     pub(super) fn bad_signature(&self, classes: &Classes<'_>) -> Result<Option<String>> {
         if self.owner.source.is_none() {
             for ty in std::iter::once(&self.result).chain(&self.params) {
@@ -2444,9 +2457,7 @@ impl<'a> Context<'a, '_> {
                 && !method.raw_receiver
                 && method.generic()
                 && method.owner.hierarchy_sites.is_none()
-                && let Some(receiver) = receiver_type
-                && let Some((params, _)) =
-                    generics::member_signature(self.classes, method.owner, receiver, method)?
+                && let Some(params) = method.declared_parameters(self.classes, receiver_type)?
             {
                 method.params = params;
             }
@@ -2764,12 +2775,8 @@ impl<'a> Context<'a, '_> {
         let mut declared;
         let params = if method.generic()
             && !method.raw_receiver
-            && let Some((formals, _)) = generics::member_signature(
-                self.classes,
-                method.owner,
-                receiver.unwrap_or(&method.owner.declaration_type()),
-                method,
-            )? {
+            && let Some(formals) = method.declared_parameters(self.classes, receiver)?
+        {
             declared = formals;
             if expand {
                 expand_varargs(&mut declared, arity).ok_or("invalid varargs descriptor")?;
