@@ -684,7 +684,45 @@ impl Context<'_, '_> {
                 self.conversion_reason(&from, &result)?
             }
             LambdaBody::Block(body) if result != Type::Void => {
-                match self.value_block_shape(lambda, body, &params, sam) {
+                let shape = self.value_block_shape(lambda, body, &params, sam);
+                if shape == Some(probes::ValueBlock::Compatible)
+                    || (shape.is_some() && !self.deferred_lambda(lambda))
+                {
+                    let mut pool = Pool::default();
+                    let mut errors = Vec::new();
+                    let mut probe = self.type_probe(&mut pool);
+                    probe.diagnostics = Some(&mut errors);
+                    let _ = probe.lambda(lambda, to, false);
+                    for error in errors {
+                        let why = match error.kind {
+                            BodyError::LambdaReturn(from, to, Some(pos))
+                                if pos == lambda.offset =>
+                            {
+                                self.conversion_reason(&from, &to)?.map(|why| {
+                                    format!(
+                                        "(compiler.misc.incompatible.ret.type.in.lambda: {why})"
+                                    )
+                                })
+                            }
+                            BodyError::TargetMismatch { site, reason, .. }
+                                if site == lambda.offset =>
+                            {
+                                Some(reason)
+                            }
+                            BodyError::MissingLambdaReturn(_, Some(pos))
+                                if pos == lambda.offset =>
+                            {
+                                break;
+                            }
+                            _ => None,
+                        };
+                        if why.is_some() {
+                            *site = MismatchSite::LambdaResult(lambda.offset);
+                            return Ok(why);
+                        }
+                    }
+                }
+                match shape {
                     Some(probes::ValueBlock::BareReturn)
                         if lambda.params.is_empty() || !lambda.explicit_types.is_empty() =>
                     {
@@ -695,37 +733,6 @@ impl Context<'_, '_> {
                             "(compiler.misc.missing.ret.val: {})",
                             TypePrinter::new(self.classes).print(&result)
                         ))
-                    }
-                    Some(probes::ValueBlock::Compatible) => {
-                        let mut pool = Pool::default();
-                        let mut errors = Vec::new();
-                        let mut probe = self.type_probe(&mut pool);
-                        probe.diagnostics = Some(&mut errors);
-                        let _ = probe.lambda(lambda, to, false);
-                        for error in errors {
-                            let why = match error.kind {
-                                BodyError::LambdaReturn(from, to, Some(pos))
-                                    if pos == lambda.offset =>
-                                {
-                                    self.conversion_reason(&from, &to)?.map(|why| {
-                                        format!(
-                                            "(compiler.misc.incompatible.ret.type.in.lambda: {why})"
-                                        )
-                                    })
-                                }
-                                BodyError::TargetMismatch { site, reason, .. }
-                                    if site == lambda.offset =>
-                                {
-                                    Some(reason)
-                                }
-                                _ => None,
-                            };
-                            if why.is_some() {
-                                *site = MismatchSite::LambdaResult(lambda.offset);
-                                return Ok(why);
-                            }
-                        }
-                        None
                     }
                     _ => None,
                 }

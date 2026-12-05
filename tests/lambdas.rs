@@ -512,6 +512,9 @@ class C {
         Supplier<Integer> a = () -> { if (b) return; };
         Supplier<Integer> c = () -> { if (b) return 3; };
         take(() -> { while (b) {} });
+        take(() -> { try { return "bad"; } catch (RuntimeException ex) {} });
+        take(() -> { if (b) return "bad"; return; });
+        map((String s) -> { if (b) return s.length(); });
         take(() -> { if (b) return; return 3; });
         take(() -> { try { return 3; } finally { if (b) return; } });
         take(() -> { for (;;) {} });
