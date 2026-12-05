@@ -615,3 +615,124 @@ fn expected_diagnostic_keys_match_javac() {
         );
     }
 }
+
+#[test]
+fn printsource_erases_explicit_roots_and_checks_implicit_sources() {
+    let w = Workspace::new("printsource");
+    let src = w.0.join("src/p");
+    fs::create_dir_all(&src).unwrap();
+    fs::write(
+        src.join("Api.java"),
+        r#"package p;
+import java.util.Map.Entry;
+/** API. */ public interface Api<T extends Number> {
+    T get(final T value);
+    Entry<String, String> entry();
+    Helper helper();
+}
+class Extra { public int n() { return 3; } }
+class java {}
+"#,
+    )
+    .unwrap();
+    fs::write(src.join("Helper.java"), "package p; class Helper {}").unwrap();
+    fs::write(src.join("package-info.java"), "@Deprecated package p;").unwrap();
+    for (name, mut compiler) in [("jdk", jdk("javac")), ("native", common::ravac())] {
+        let dir = w.0.join(name);
+        success(
+            compiler
+                .current_dir(&w.0)
+                .args(["-XD-printsource", "-sourcepath", "src", "-d"])
+                .arg(&dir)
+                .args(["src/p/Api.java", "src/p/package-info.java"]),
+        );
+        let mut files: Vec<_> = fs::read_dir(dir.join("p"))
+            .unwrap()
+            .map(|p| p.unwrap().file_name())
+            .collect();
+        files.sort();
+        assert_eq!(files, ["Api.java", "Extra.java", "java.java"]);
+        for class in ["Api.java", "Extra.java", "java.java"] {
+            assert_eq!(
+                fs::read(dir.join("p").join(class)).unwrap(),
+                fs::read(w.0.join("jdk/p").join(class)).unwrap()
+            );
+        }
+        success(
+            jdk("javac")
+                .current_dir(&w.0)
+                .args(["-d", "recompiled", "-sourcepath", "src"])
+                .arg(dir.join("p/Api.java"))
+                .arg(dir.join("p/java.java"))
+                .arg(dir.join("p/Extra.java")),
+        );
+    }
+    fs::write(
+        src.join("Helper.java"),
+        "package p; class Helper { int broken() { return false; } }",
+    )
+    .unwrap();
+    let mut results = Vec::new();
+    for (name, mut compiler) in [("jdk-bad", jdk("javac")), ("native-bad", common::ravac())] {
+        let run = compiler
+            .current_dir(&w.0)
+            .args([
+                "-printsource",
+                "-XDrawDiagnostics",
+                "-sourcepath",
+                "src",
+                "-d",
+                name,
+                "src/p/Api.java",
+            ])
+            .output()
+            .unwrap();
+        assert!(!run.status.success());
+        results.push(run.stderr);
+    }
+    assert_eq!(results[0], results[1]);
+}
+
+#[test]
+fn printsource_protects_inputs_and_existing_output_when_generation_fails() {
+    let w = Workspace::new("printsource-collisions");
+    fs::create_dir(w.0.join("src")).unwrap();
+    let original = "\tpublic class A {}\n";
+    fs::write(w.0.join("src/A.java"), original).unwrap();
+    let mut errors = Vec::new();
+    for mut compiler in [jdk("javac"), common::ravac()] {
+        let run = compiler
+            .current_dir(&w.0)
+            .args([
+                "-XDrawDiagnostics",
+                "-printsource",
+                "-d",
+                "src",
+                "src/A.java",
+            ])
+            .output()
+            .unwrap();
+        assert!(!run.status.success());
+        errors.push(run.stderr);
+        assert_eq!(
+            fs::read_to_string(w.0.join("src/A.java")).unwrap(),
+            original
+        );
+    }
+    assert_eq!(errors[0], errors[1]);
+    fs::create_dir(w.0.join("out")).unwrap();
+    fs::write(w.0.join("out/A.java"), "previous").unwrap();
+    fs::write(w.0.join("src/B.java"), "class B { Runnable r = () -> {}; }").unwrap();
+    let run = common::ravac()
+        .current_dir(&w.0)
+        .args(["-printsource", "-d", "out", "src/A.java", "src/B.java"])
+        .output()
+        .unwrap();
+    assert!(!run.status.success());
+    assert!(String::from_utf8_lossy(&run.stderr).contains("source output is not implemented"));
+    assert_eq!(
+        fs::read_to_string(w.0.join("out/A.java")).unwrap(),
+        "previous"
+    );
+    assert!(!w.0.join("out/B.class").exists());
+}

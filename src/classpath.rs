@@ -391,6 +391,7 @@ struct SourceHeader {
 }
 
 pub struct Libraries {
+    pub source_output: Option<crate::output::source::Options>,
     pub stop: crate::phases::StopPolicy,
     pub policy: Option<crate::phases::Policy>,
     /// `-Xpkginfo:always`.
@@ -513,6 +514,7 @@ impl Libraries {
         let binary_count = entries.len();
         let sources = SourcePath::new(&mut entries, source_roots, prefer_source, versions.target);
         Ok(Self {
+            source_output: None,
             stop: Default::default(),
             null_check_outer_this: false,
             optimize_outer_this: false,

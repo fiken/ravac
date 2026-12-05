@@ -14,6 +14,7 @@ mod records;
 mod sealed;
 mod unnamed;
 pub use sealed::Sealing;
+mod pretty;
 mod strings;
 mod switches;
 pub(crate) mod unicode;

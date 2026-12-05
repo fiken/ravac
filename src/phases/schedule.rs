@@ -287,6 +287,9 @@ impl<'a> Schedule<'a> {
         }
         let unit = &mut self.units[i];
         unit.phase = Phase::Lower;
+        if classes.source_output.is_some() {
+            return Ok(());
+        }
         for class in unit.members {
             let output = if let Some(anon) = &class.anonymous {
                 anon.bytecode.get().and_then(|c| c.borrow_mut().take())
@@ -343,8 +346,10 @@ impl<'a> Schedule<'a> {
         classes: &Classes<'_>,
         dest: &Path,
         reported_errors: usize,
+        source: Option<&crate::output::source::Output<'_>>,
     ) -> Result<(usize, usize)> {
         self.errors += reported_errors;
+        let mut source_roots = Vec::new();
         let mut outputs = compiled
             .into_iter()
             .map(|(c, o)| (c.name.as_str(), o))
@@ -368,6 +373,18 @@ impl<'a> Schedule<'a> {
             if self.stop.allows(Phase::Generate, self.errors != 0) {
                 for i in batch {
                     let unit = &mut self.units[i];
+                    if let Some(source) = source {
+                        if unit.phase == Phase::Lower && source.is_root(unit.top, unit.file) {
+                            if self.policy.verbose {
+                                diagnosticln!(
+                                    "[generate  source {}]",
+                                    display_name(unit.top, classes)?
+                                );
+                            }
+                            source_roots.push((unit.top, unit.file));
+                        }
+                        continue;
+                    }
                     let mut files = Vec::with_capacity(unit.lowered.len());
                     for (class, bytes) in unit.lowered.drain(..) {
                         if self.policy.verbose {
@@ -380,9 +397,12 @@ impl<'a> Schedule<'a> {
                             files.push(file);
                         }
                     }
-                    crate::output::write_classes(&files)?;
+                    crate::output::write_files(&files)?;
                 }
             }
+        }
+        if let Some(source) = source {
+            self.errors += source.write(source_roots, classes, &self.expected)?;
         }
         Ok((self.errors, self.warnings))
     }
