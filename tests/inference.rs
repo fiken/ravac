@@ -1825,3 +1825,48 @@ class Main {
     );
     assert_eq!(result, b"double\ndouble\nint\n");
 }
+
+#[test]
+fn captured_arguments_keep_the_target_of_inherited_binary_overloads() {
+    let work = common::Workspace::new("binary-overload-capture");
+    let base = work.0.join("Base.java");
+    let main = work.0.join("Main.java");
+    let classes = work.0.join("classes");
+    std::fs::write(&base, r#"import java.util.function.Function;
+class Base {
+    record Pair<A,B>(String choice) {}
+    <I> Function<I,? super I> lower() { return i -> i; }
+    <I> Function<I,I> id() { return i -> i; }
+    <A,B> Pair<A,B> marked(A seed, String tag, Function<? super A,? extends B> f) { return new Pair<>("string"); }
+    <A,B> Pair<A,B> marked(A seed, Object tag, Function<? super A,? extends B> f) { return new Pair<>("object"); }
+}"#).unwrap();
+    std::fs::write(
+        &main,
+        r#"class Main extends Base {
+    public static void main(String[] args) { new Main().run(args.length == 0); }
+    void run(boolean flag) {
+        Pair<String,Object> p = marked("a", "tag", flag ? this.<String>lower() : id());
+        System.out.println(p.choice());
+    }
+}"#,
+    )
+    .unwrap();
+    common::success(common::jdk("javac").arg("-d").arg(&classes).arg(base));
+    for mut compiler in [common::jdk("javac"), common::ravac()] {
+        common::success(
+            compiler
+                .arg("-cp")
+                .arg(&classes)
+                .arg("-d")
+                .arg(&classes)
+                .arg(&main),
+        );
+        let run = common::success(
+            common::jdk("java")
+                .args(["-Xverify:all", "-cp"])
+                .arg(&classes)
+                .arg("Main"),
+        );
+        assert_eq!(run.stdout, b"string\n");
+    }
+}

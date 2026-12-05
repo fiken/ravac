@@ -2497,7 +2497,7 @@ impl<'a> Context<'a, '_> {
                         candidates.into_iter(),
                         args,
                         context,
-                        OverloadTarget::Captured(offset),
+                        OverloadTarget::Argument(offset),
                     )?
                     .and_then(|(method, target)| {
                         selected = Some(method);
