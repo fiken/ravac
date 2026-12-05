@@ -113,9 +113,32 @@ enum MismatchSite {
     Parens,
 }
 
+pub(in crate::compile) enum InvocationDiagnostic {
+    Message(String),
+    Inference { reason: String, clauses: String },
+}
+
+impl InvocationDiagnostic {
+    fn append_clauses(&mut self, suffix: String) {
+        match self {
+            Self::Message(text) => text.push_str(&suffix),
+            Self::Inference { clauses, .. } => *clauses = suffix,
+        }
+    }
+}
+
+impl std::fmt::Display for InvocationDiagnostic {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Message(text) => f.write_str(text),
+            Self::Inference { reason, clauses } => write!(f, "prob.found.req: {reason}{clauses}"),
+        }
+    }
+}
+
 /// En feil ved et kall, eventuelt flyttet til et argument.
 pub(in crate::compile) struct InapplicableMessage {
-    pub(in crate::compile) text: String,
+    pub(in crate::compile) text: InvocationDiagnostic,
     pub(in crate::compile) plain: Option<String>,
     argument: Option<MismatchSite>,
     compressed: bool,
@@ -124,7 +147,7 @@ pub(in crate::compile) struct InapplicableMessage {
 impl InapplicableMessage {
     fn verbose(text: String) -> Self {
         Self {
-            text,
+            text: InvocationDiagnostic::Message(text),
             plain: None,
             argument: None,
             compressed: false,
@@ -135,7 +158,7 @@ impl InapplicableMessage {
     fn single(text: String, reason: &Inapplicable, compact: bool) -> Self {
         match &reason.mismatch {
             Some((site, why)) if compact => Self {
-                text: format!("prob.found.req: {why}"),
+                text: InvocationDiagnostic::Message(format!("prob.found.req: {why}")),
                 plain: None,
                 argument: Some(*site),
                 compressed: true,
@@ -705,6 +728,9 @@ impl Context<'_, '_> {
                     let mut errors = Vec::new();
                     let mut probe = self.type_probe(&mut pool);
                     probe.diagnostics = Some(&mut errors);
+                    if arg.expr.is_some_and(infer::lambda_functional_result) {
+                        probe.probing_types = false;
+                    }
                     let _ = probe.lambda(lambda, to, false);
                     for error in errors {
                         let why = match error.kind {
@@ -1929,16 +1955,27 @@ impl<'a> Context<'a, '_> {
         if message.compressed {
             self.classes.compressed_diagnostics.set(true);
         }
-        self.note_compressed_reference(&message.text);
-        let text = format!("compiler.err.{}", message.text);
-        self.case_error(
-            pos,
-            if message.compressed {
-                BodyError::RewrittenInvocation(text)
-            } else {
-                BodyError::Invocation(text)
-            },
-        )?;
+        let error = match message.text {
+            InvocationDiagnostic::Inference { reason, clauses } => {
+                self.note_compressed_reference(&reason);
+                BodyError::TargetMismatch {
+                    site: pos,
+                    order: pos,
+                    reason,
+                    clauses,
+                }
+            }
+            InvocationDiagnostic::Message(text) => {
+                self.note_compressed_reference(&text);
+                let raw = format!("compiler.err.{text}");
+                if message.compressed {
+                    BodyError::RewrittenInvocation(raw)
+                } else {
+                    BodyError::Invocation(raw)
+                }
+            }
+        };
+        self.case_error(pos, error)?;
         if let [method] = methods {
             for (i, arg) in args.iter().enumerate().rev() {
                 if let Expr::Lambda(lambda) = arg
@@ -2036,9 +2073,15 @@ impl<'a> Context<'a, '_> {
 
     fn selected(text: String, reason: &Inapplicable, compact: bool) -> InapplicableMessage {
         if let Some((MismatchSite::Parens, why)) = &reason.mismatch {
-            let mut message = InapplicableMessage::verbose(format!("prob.found.req: {why}"));
-            message.argument = Some(MismatchSite::Parens);
-            return message;
+            return InapplicableMessage {
+                text: InvocationDiagnostic::Inference {
+                    reason: why.clone(),
+                    clauses: String::new(),
+                },
+                plain: None,
+                argument: Some(MismatchSite::Parens),
+                compressed: false,
+            };
         }
         let mut message = InapplicableMessage::single(text, reason, compact);
         if reason.deferred && !message.compressed {
@@ -2291,7 +2334,7 @@ impl<'a> Context<'a, '_> {
             let verbose = format!("cant.apply.diamond.1: {diamond}, {}", reason.reason);
             let mut message = InapplicableMessage::single(verbose, &reason, compact);
             if with_where && !message.compressed {
-                message.text.push_str(&clauses.render(self.classes));
+                message.text.append_clauses(clauses.render(self.classes));
             }
             return Ok(Some(message));
         }
@@ -2738,7 +2781,7 @@ impl<'a> Context<'a, '_> {
                     ));
                 }
                 if with_where && !matches!(message.argument, Some(MismatchSite::Argument(_))) {
-                    message.text.push_str(&clauses.render(self.classes));
+                    message.text.append_clauses(clauses.render(self.classes));
                 }
                 return Ok(Some(message));
             }
@@ -2823,14 +2866,16 @@ impl<'a> Context<'a, '_> {
         let details: Vec<_> = details.into_iter().map(|(detail, ..)| detail).collect();
         Ok(Some(InapplicableMessage {
             plain,
-            text: format!(
-                "cant.apply.symbols: kindname.{kind}, {name}, {actual},{{{}}}",
-                details.join(",")
-            ) + &if with_where {
-                clauses.render(self.classes)
-            } else {
-                String::new()
-            },
+            text: InvocationDiagnostic::Message(
+                format!(
+                    "cant.apply.symbols: kindname.{kind}, {name}, {actual},{{{}}}",
+                    details.join(",")
+                ) + &if with_where {
+                    clauses.render(self.classes)
+                } else {
+                    String::new()
+                },
+            ),
             argument: None,
             compressed,
         }))

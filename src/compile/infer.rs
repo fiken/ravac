@@ -2233,8 +2233,15 @@ pub(super) fn functional_bound_error<'e>(
                     && lambda_functional_result(arg)
                     && let Expr::Lambda(lambda) = arg
                     && let Ok((_, inputs, result)) = ctx.functional_signature(param)
-                    && ivar(&result).is_some()
+                    && (ivar(&result).is_some()
+                        || (!proper(&result) && ctx.functional_signature(&result).is_err()))
                 {
+                    if target.is_none()
+                        && method.inference_target.is_some()
+                        && ivar(&result).is_some_and(|var| !solver.determined()[var])
+                    {
+                        return None;
+                    }
                     let mut attempt = solver.clone();
                     for (ty, input) in lambda.explicit_types.iter().zip(&inputs) {
                         attempt.equal(ty, input).ok()?;
@@ -2244,7 +2251,7 @@ pub(super) fn functional_bound_error<'e>(
                         let vararg =
                             method.flags & VARARGS != 0 && index + 1 >= method.params.len();
                         return Some((
-                            true,
+                            ivar(&result).is_some() || ctx.deferred_lambda(lambda),
                             argument_inference_error(&solver.vars, vararg, reason),
                         ));
                     }
@@ -3987,10 +3994,14 @@ pub(super) fn lambda_functional_result(arg: &Expr) -> bool {
     let Expr::Lambda(lambda) = arg else {
         return false;
     };
-    let LambdaBody::Value(value) = &lambda.body else {
-        return false;
-    };
-    functional_result(&value.expr)
+    match &lambda.body {
+        LambdaBody::Value(value) => functional_result(&value.expr),
+        LambdaBody::Block(body) => {
+            let mut returns = Vec::new();
+            specificity::return_expressions(body, &mut returns);
+            returns.into_iter().any(functional_result)
+        }
+    }
 }
 
 pub(super) fn functional_result(arg: &Expr) -> bool {
