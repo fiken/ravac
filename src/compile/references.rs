@@ -3216,10 +3216,12 @@ impl<'a> Context<'a, '_> {
         &mut self,
         offset: usize,
         qualified: bool,
-        message: String,
+        error: BodyError,
     ) -> Result<()> {
-        self.note_compressed_reference(&message);
-        self.case_error(offset, BodyError::Invocation(message))?;
+        if let BodyError::Invocation(message) | BodyError::FunctionalTarget(message) = &error {
+            self.note_compressed_reference(message);
+        }
+        self.case_error(offset, error)?;
         if !qualified {
             self.code.op(0x57, -1);
         }
@@ -3258,7 +3260,7 @@ impl<'a> Context<'a, '_> {
             if ty.direct_wildcard().is_some()
                 && let Some(message) = self.instantiation_error(self.reference_class(ty)?, ty)
             {
-                return self.reference_diagnostic(*site, true, message);
+                return self.reference_diagnostic(*site, true, BodyError::Invocation(message));
             }
         }
         if name == "<init>"
@@ -3342,7 +3344,7 @@ impl<'a> Context<'a, '_> {
             && qualified
             && let Type::Variable(var, _) = &owner_type
         {
-            return self.reference_diagnostic(offset, true, format!("compiler.err.type.found.req: (compiler.misc.type.parameter: {var}), (compiler.misc.type.req.class.array)"));
+            return self.reference_diagnostic(offset, true, BodyError::Invocation(format!("compiler.err.type.found.req: (compiler.misc.type.parameter: {var}), (compiler.misc.type.req.class.array)")));
         }
         let receiver = self.reference_class(&owner_type)?;
         if name == "<init>"
@@ -3359,7 +3361,7 @@ impl<'a> Context<'a, '_> {
             return self.reference_diagnostic(
                 offset,
                 qualified,
-                "compiler.err.invalid.mref: kindname.constructor, (compiler.misc.mref.infer.and.explicit.params)".into(),
+                BodyError::Invocation("compiler.err.invalid.mref: kindname.constructor, (compiler.misc.mref.infer.and.explicit.params)".into()),
             );
         }
         let explicit = types.and_then(InvocationTypes::explicit);
@@ -3390,7 +3392,11 @@ impl<'a> Context<'a, '_> {
                     }
                     // En feil ved selve referansen, ikke ved målet, meldes også i argumenter.
                     ReferenceError::Diagnostic(message) if report => {
-                        return self.reference_diagnostic(offset, qualified, message);
+                        return self.reference_diagnostic(
+                            offset,
+                            qualified,
+                            BodyError::Invocation(message),
+                        );
                     }
                     ReferenceError::Other(_)
                         if recover
@@ -3415,7 +3421,7 @@ impl<'a> Context<'a, '_> {
                 return self.reference_diagnostic(
                     offset,
                     qualified,
-                    format!("compiler.err.prob.found.req: {reason}"),
+                    BodyError::FunctionalTarget(reason),
                 );
             }
         };
@@ -3511,7 +3517,7 @@ impl<'a> Context<'a, '_> {
                 return self.reference_diagnostic(
                     offset,
                     qualified,
-                    format!("compiler.err.prob.found.req: {reason}"),
+                    BodyError::FunctionalTarget(reason),
                 );
             }
             return Err(reason);
@@ -3528,7 +3534,13 @@ impl<'a> Context<'a, '_> {
                 && self.diagnostics.is_some()
                 && let Some(reason) = self.conversion_reason(&method.result, &result)?
             {
-                return self.reference_diagnostic(offset, qualified, format!("compiler.err.prob.found.req: (compiler.misc.incompatible.ret.type.in.mref: {reason})"));
+                return self.reference_diagnostic(
+                    offset,
+                    qualified,
+                    BodyError::FunctionalTarget(format!(
+                        "(compiler.misc.incompatible.ret.type.in.mref: {reason})"
+                    )),
+                );
             }
             return Err(format!(
                 "incompatible return type for method reference {name}"
@@ -3567,7 +3579,9 @@ impl<'a> Context<'a, '_> {
                     return self.reference_diagnostic(
                         offset,
                         qualified,
-                        format!("compiler.err.incompatible.thrown.types.in.mref: {types}"),
+                        BodyError::Invocation(format!(
+                            "compiler.err.incompatible.thrown.types.in.mref: {types}"
+                        )),
                     );
                 }
                 return Err(format!(

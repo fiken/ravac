@@ -711,3 +711,26 @@ class Ref {
         &[],
     );
 }
+
+#[test]
+fn conditional_reference_errors_follow_the_enclosing_result() {
+    let source = r#"import java.util.function.*;
+class C {
+    int number(int value) { return value; }
+    String text() { return ""; }
+    int ok() { return 1; }
+    void check(boolean b, int i) {
+        IntSupplier a = b ? this::number : this::ok;
+        IntSupplier c = b ? (b ? this::text : this::ok) : this::number;
+        IntSupplier d = b ? this::missing : this::number;
+        IntSupplier e = b ? switch (i) { default -> this::number; } : this::text;
+        IntSupplier f = switch (i) { default -> b ? this::number : this::text; };
+        Supplier<IntSupplier> g = () -> b ? this::number : this::text;
+        IntSupplier h = b ? (IntSupplier)this::text : this::ok;
+        IntSupplier array = b ? String[]::new : this::ok;
+        Object cast = switch (i) { default -> (IntSupplier)this::text; };
+        Supplier<IntSupplier> nested = b ? () -> this::number : () -> this::ok;
+    }
+}"#;
+    compare_diagnostics("conditional-reference-results", &[("C.java", source)], &[]);
+}

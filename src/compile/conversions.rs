@@ -370,6 +370,12 @@ impl Context<'_, '_> {
                             String::new(),
                         );
                     }
+                    BodyError::FunctionalTarget(reason) => {
+                        error.kind = BodyError::Inference(
+                            format!("(compiler.misc.incompatible.type.in.{kind}: {reason})"),
+                            String::new(),
+                        );
+                    }
                     BodyError::Inference(reason, _) => {
                         *reason = format!("(compiler.misc.incompatible.type.in.{kind}: {reason})");
                     }

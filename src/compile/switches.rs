@@ -1025,7 +1025,18 @@ impl Context<'_, '_> {
                 let checked = self.located_assignment(value, &expected);
                 self.own_result = false;
                 checked?;
-                self.wrap_arm_mismatches(first, value.offset, "switch.expression");
+                if self.diagnostic_count() > first {
+                    if matches!(
+                        expr,
+                        Expr::Conditional(..)
+                            | Expr::Switch(_)
+                            | Expr::ReferenceCast(..)
+                            | Expr::Lambda(_)
+                    ) {
+                        self.wrap_poly_results(expr, first, "switch.expression");
+                    }
+                    self.wrap_arm_mismatches(first, value.offset, "switch.expression");
+                }
                 expected
             }
             YieldContext::Argument(expected) => {
