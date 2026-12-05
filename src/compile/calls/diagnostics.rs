@@ -2,7 +2,9 @@ use super::*;
 use crate::diagnostics::where_clauses::{Declaration, WhereClauses};
 use crate::diagnostics::{TypePrinter, print_types};
 
+#[derive(Default)]
 struct Argument<'e> {
+    nested_error: Option<String>,
     expr: Option<&'e Expr>,
     ty: Option<Type>,
     display: Option<String>,
@@ -135,6 +137,7 @@ impl Context<'_, '_> {
                     expr: Some(expr),
                     ty,
                     display,
+                    ..Default::default()
                 })
             })
             .collect()
@@ -276,6 +279,32 @@ impl Context<'_, '_> {
         Ok(self
             .plain_argument_mismatch(arg, to, &mut site)?
             .map(|why| (site, why)))
+    }
+
+    pub(in crate::compile) fn inferred_lambda_mismatch(
+        &self,
+        expr: &Expr,
+        target: &Type,
+    ) -> Option<String> {
+        if self.functional_signature(target).is_err()
+            && let Ok(owner) = self.object(target.clone())
+        {
+            return references::functional_problem(
+                self.classes,
+                owner,
+                references::raw_use(target, owner),
+            )
+            .ok()?;
+        }
+        self.plain_argument_mismatch(
+            &Argument {
+                expr: Some(expr),
+                ..Default::default()
+            },
+            target,
+            &mut MismatchSite::Call,
+        )
+        .ok()?
     }
 
     fn plain_argument_mismatch(
@@ -420,6 +449,14 @@ impl Context<'_, '_> {
         compact: bool,
         with_where: bool,
     ) -> Result<Option<Inapplicable>> {
+        if let Some(reason) = args.iter().find_map(|arg| arg.nested_error.as_ref()) {
+            return Ok(Some(Inapplicable {
+                reason: format!("(compiler.misc.no.conforming.assignment.exists: {reason})"),
+                arity: false,
+                deferred: true,
+                mismatch: None,
+            }));
+        }
         let class = method
             .owner
             .signature
@@ -842,7 +879,7 @@ impl<'a> Context<'a, '_> {
                     &Argument {
                         expr: Some(expr),
                         ty: None,
-                        display: None,
+                        ..Default::default()
                     },
                     erased,
                     &mut MismatchSite::Call,
@@ -852,13 +889,93 @@ impl<'a> Context<'a, '_> {
                 &Argument {
                     expr: Some(expr),
                     ty: None,
-                    display: None,
+                    ..Default::default()
                 },
                 erased,
                 &mut MismatchSite::Call,
             ),
             _ => Ok(None),
         }
+    }
+
+    pub(super) fn report_nested_lambda_error(
+        &mut self,
+        owner: &'a Class,
+        receiver: ReceiverType,
+        method: &Candidate<'a>,
+        args: &[Expr],
+        index: usize,
+        target: &Type,
+        first: usize,
+    ) -> Result<bool> {
+        let Some(outer) = self.call_parens.last().copied().flatten() else {
+            return Ok(false);
+        };
+        let Some(reason) = infer::nested_lambda_error(self, &args[index], Some(target)) else {
+            return Ok(false);
+        };
+        let error = |reason: String| {
+            BodyError::Invocation(format!("compiler.err.prob.found.req: {reason}"))
+        };
+        if method.generic() && !method.fixed_parameters {
+            self.diagnostics.as_deref_mut().unwrap().truncate(first);
+            self.case_error(outer, error(reason))?;
+        } else {
+            let mut standalone = Vec::new();
+            let mut arguments = Vec::with_capacity(args.len());
+            for (i, arg) in args.iter().enumerate() {
+                let nested = if i == index {
+                    Some(reason.clone())
+                } else if Self::has_nested_lambda(arg) {
+                    method
+                        .params
+                        .get(i)
+                        .and_then(|param| infer::nested_lambda_error(self, arg, Some(param)))
+                } else {
+                    None
+                };
+                if let Some(nested) = nested {
+                    arguments.push(Argument {
+                        expr: Some(arg),
+                        display: Some("<any>".into()),
+                        nested_error: Some(nested),
+                        ..Default::default()
+                    });
+                    if let Expr::Call(_, _, _, _, Some(site)) = arg
+                        && let Some(why) = infer::nested_lambda_error(self, arg, None)
+                    {
+                        standalone.push((site.arguments, error(why)));
+                    }
+                } else if let Some(typed) =
+                    self.diagnostic_arguments(std::slice::from_ref(arg), None)
+                {
+                    arguments.extend(typed);
+                } else {
+                    return Ok(false);
+                }
+            }
+            let Some(message) = self.inapplicable_message(
+                owner,
+                receiver,
+                RejectedCandidates::Selected(method),
+                &arguments,
+                false,
+                None,
+                true,
+            )?
+            else {
+                return Ok(false);
+            };
+            self.diagnostics.as_deref_mut().unwrap().truncate(first);
+            for (pos, why) in standalone {
+                self.case_error(pos, why)?;
+            }
+            self.case_error(
+                outer,
+                BodyError::Invocation(format!("compiler.err.{}", message.text)),
+            )?;
+        }
+        Ok(true)
     }
 
     pub(in crate::compile) fn report_inapplicable(
@@ -1019,8 +1136,8 @@ impl<'a> Context<'a, '_> {
             .iter()
             .map(|ty| Argument {
                 expr: None,
-                display: None,
                 ty: Some(ty.clone()),
+                ..Default::default()
             })
             .collect::<Vec<_>>();
         Ok(self
@@ -1090,8 +1207,8 @@ impl<'a> Context<'a, '_> {
             .iter()
             .map(|ty| Argument {
                 expr: None,
-                display: None,
                 ty: Some(ty.clone()),
+                ..Default::default()
             })
             .collect::<Vec<_>>();
         let shown = if shown.is_empty() {

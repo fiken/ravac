@@ -981,3 +981,27 @@ fn wildcard_specificity_requires_all_parameters_to_match() {
     );
     assert!(diagnostics.contains("compiler.err.ref.ambiguous"));
 }
+
+#[test]
+fn nested_lambda_uses_the_most_specific_overload_before_typing_its_body() {
+    let output = compare_program(
+        "nested-lambda-overload",
+        r#"package demo;
+import java.util.function.Supplier;
+import java.util.function.UnaryOperator;
+class Main {
+    static class B { B value() { return this; } }
+    static <T> T apply(UnaryOperator<T> f) { return null; }
+    static <T> T join(UnaryOperator<T> f, Supplier<T> s) { return f.apply(s.get()); }
+    static String pick(Object o) { return "Object"; }
+    static String pick(B b) { return "B"; }
+    static String name(String s) { return "String"; }
+    static String name(Object o) { return "Object"; }
+    public static void main(String[] args) {
+        System.out.println(pick(apply(x -> x.value())));
+        System.out.println(name(join(x -> x, String::new)));
+    }
+}"#,
+    );
+    assert_eq!(output, b"B\nString\n");
+}

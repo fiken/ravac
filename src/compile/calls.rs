@@ -1368,6 +1368,49 @@ impl<'a> Context<'a, '_> {
             })
     }
 
+    fn has_nested_lambda(arg: &Expr) -> bool {
+        match arg {
+            Expr::Call(_, _, args, None, _) => args
+                .iter()
+                .any(|arg| matches!(arg, Expr::Lambda(_)) || Self::has_nested_lambda(arg)),
+            Expr::Conditional(_, yes, no, _) => {
+                Self::has_nested_lambda(yes) || Self::has_nested_lambda(no)
+            }
+            Expr::Switch(switch) => specificity::switch_results(switch)
+                .into_iter()
+                .any(Self::has_nested_lambda),
+            _ => false,
+        }
+    }
+
+    pub(super) fn applicability_argument(&mut self, arg: &Expr, target: &Type) -> Result<Type> {
+        match arg {
+            Expr::Conditional(condition, yes, no, site)
+                if !infer::standalone_conditional(self, yes, no) =>
+            {
+                self.conditional_value(
+                    condition,
+                    yes,
+                    no,
+                    Some(site),
+                    ConditionalContext::Applicability(target),
+                )
+            }
+            Expr::Switch(switch) => {
+                self.switch_value(switch, YieldContext::Applicability(target.clone()))
+            }
+            Expr::Call(_, _, _, None, _)
+                if Self::has_nested_lambda(arg)
+                    && let Some(result) =
+                        infer::nested_lambda_applicability(self, arg, target)? =>
+            {
+                self.code.default_value(&result);
+                Ok(result)
+            }
+            _ => self.conditional_arm(arg, ConditionalContext::Argument(target)),
+        }
+    }
+
     fn needs_overload_target(&self, arg: &Expr) -> bool {
         match arg {
             Expr::Call(..) => self
@@ -1971,12 +2014,15 @@ impl<'a> Context<'a, '_> {
                 arg,
                 Expr::New(_, _, true, _) | Expr::Call(..) | Expr::Conditional(..) | Expr::Switch(_)
             ) {
+                let nested_lambda = std::cell::LazyCell::new(|| Self::has_nested_lambda(arg));
                 let mut argument_target = |m: &Candidate<'a>| {
                     if let Some((array @ Type::Array(element), fixed)) = m.params.split_last()
                         && m.flags & VARARGS != 0
                         && index >= fixed.len()
                         && (matches!(element.as_ref(), Type::Parameterized(..))
-                            || matches!(arg, Expr::Switch(_)))
+                            || matches!(arg, Expr::Conditional(..) | Expr::Switch(_))
+                            || matches!(arg, Expr::Call(_, _, _, None, _))
+                                && !self.standalone_call(arg).unwrap_or(false))
                         && (m.fixed_parameters
                             || !m
                                 .binary_signature
@@ -1987,8 +2033,10 @@ impl<'a> Context<'a, '_> {
                         if args.len() == m.params.len()
                             && self
                                 .type_probe(&mut Pool::default())
-                                .checked_expr(arg, array)
-                                .is_ok()
+                                .applicability_argument(arg, array)
+                                .is_ok_and(|actual| {
+                                    self.convertible(&actual, array, true).unwrap_or(false)
+                                })
                         {
                             return Some(array.clone());
                         }
@@ -2039,28 +2087,34 @@ impl<'a> Context<'a, '_> {
                     })
                 };
                 let first = argument_target(&methods[0]);
+                let mut selected = (methods.len() == 1).then(|| &methods[0]);
                 let expected = if methods[1..].iter().all(|m| argument_target(m) == first) {
                     first
                 } else if self.standalone_call(arg)? {
                     None
-                } else if self.needs_overload_target(arg) {
+                } else if *nested_lambda || self.needs_overload_target(arg) {
                     let candidates: Vec<_> =
                         methods.iter().map(|m| (m, argument_target(m))).collect();
-                    self.most_specific_target(
+                    match self.most_specific_target(
                         owner,
                         receiver_type,
                         candidates.into_iter(),
                         args,
                         context,
                         offset,
-                    )?
-                    .ok_or_else(|| {
-                        format!(
-                            "no applicable overload of '{}.{}'",
-                            owner.name, methods[0].name
-                        )
-                    })?
-                    .1
+                    )? {
+                        Some((method, target)) => {
+                            selected = Some(method);
+                            target
+                        }
+                        None if *nested_lambda => None,
+                        None => {
+                            return Err(format!(
+                                "no applicable overload of '{}.{}'",
+                                owner.name, methods[0].name
+                            ));
+                        }
+                    }
                 } else if methods
                     .iter()
                     .all(|m| !matches!(m.params.get(index), Some(Type::Parameterized(..))))
@@ -2093,13 +2147,29 @@ impl<'a> Context<'a, '_> {
                         None => None,
                     }
                 };
-                if let Some(target) = expected.as_ref() {
+                if matches!(check, ArgumentCheck::Applicability)
+                    && *nested_lambda
+                    && let Some(target) = expected.as_ref().or_else(|| methods[0].params.get(index))
+                {
+                    self.applicability_argument(arg, target)?
+                } else if let Some(target) = expected.as_ref() {
                     // javac casts an argument to the parameter type instantiated by
                     // the enclosing inference, which is not known yet.
                     self.own_result = matches!(arg, Expr::Call(..))
                         && methods.iter().any(|m| m.inferred_parameter(index));
+                    let before = self.diagnostic_count();
                     let typed = self.conditional_arm(arg, ConditionalContext::Argument(target));
                     self.own_result = false;
+                    if self.diagnostics.is_some()
+                        && (typed.is_err() || self.diagnostic_count() > before)
+                        && *nested_lambda
+                        && let Some(method) = selected
+                        && self.report_nested_lambda_error(
+                            owner, receiver, method, args, index, target, before,
+                        )?
+                    {
+                        return Ok(None);
+                    }
                     typed?
                 } else {
                     self.invocation_expr(arg, CallContext::Infer)?

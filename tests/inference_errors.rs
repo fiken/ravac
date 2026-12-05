@@ -366,3 +366,31 @@ fn erroneous_void_lambda_uses_inferred_inputs() {
         &[],
     );
 }
+
+#[test]
+fn nested_lambdas_stay_deferred_across_call_arguments() {
+    compare_diagnostics(
+        "nested-lambda-applicability",
+        &[(
+            "Test.java",
+            r#"
+class Test {
+    interface F<T> { T run(T x); }
+    static class B {}
+    static class C {}
+    <T> T apply(F<T> f) { return null; }
+    <T> T id(T t) { return t; }
+    void pick(Object a, B b) {}
+    void pick(C a, Object b) {}
+    void spread(B b, Object... rest) {}
+    void spread(Object b, B... rest) {}
+    void test(boolean on) {
+        pick(on ? id(apply(x -> new B())) : null, apply(x -> new B()));
+        spread(apply(x -> new B()), id(null));
+    }
+}
+"#,
+        )],
+        &[],
+    );
+}

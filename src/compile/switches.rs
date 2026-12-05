@@ -9,6 +9,7 @@ pub(super) enum YieldContext {
     AnonymousQualifier,
     Assignment(Type),
     Argument(Type),
+    Applicability(Type),
     ReturnEvidence,
     /// Boolsk switch i en betingelse: hver `yield` hopper ut når verdien er lik flagget.
     Condition(bool),
@@ -1013,7 +1014,9 @@ impl Context<'_, '_> {
         }
         let standalone = !matches!(
             entry.context,
-            YieldContext::Assignment(_) | YieldContext::Argument(_)
+            YieldContext::Assignment(_)
+                | YieldContext::Argument(_)
+                | YieldContext::Applicability(_)
         );
         let ty = match entry.context.clone() {
             YieldContext::Assignment(expected) => {
@@ -1030,6 +1033,11 @@ impl Context<'_, '_> {
                 let checked = self.checked_argument(expr, &expected, value.offset);
                 self.own_result = false;
                 self.record_unchecked(&checked?, &expected, value.offset, None, true)?;
+                expected
+            }
+            YieldContext::Applicability(expected) => {
+                let actual = self.applicability_argument(expr, &expected)?;
+                self.convert(&actual, &expected)?;
                 expected
             }
             YieldContext::ReturnEvidence => self.probe_return(expr)?,
@@ -1522,7 +1530,9 @@ impl Context<'_, '_> {
                 };
                 self.case_error(switch.offset, BodyError::MethodDeclaration(code.into()))?;
                 let ty = match target.context {
-                    YieldContext::Assignment(t) | YieldContext::Argument(t) => t,
+                    YieldContext::Assignment(t)
+                    | YieldContext::Argument(t)
+                    | YieldContext::Applicability(t) => t,
                     YieldContext::Condition(_) => Type::Boolean,
                     _ => Type::Object("java/lang/Object".into()),
                 };

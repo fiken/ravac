@@ -1044,6 +1044,7 @@ enum ConditionalContext<'a> {
     ReturnEvidence,
     Assignment(&'a Type),
     Argument(&'a Type),
+    Applicability(&'a Type),
     /// A method argument typed before its target is known.
     PendingArgument,
     StringOperand,
@@ -2360,6 +2361,9 @@ impl<'a, 'p> Context<'a, 'p> {
     }
     fn conditional_arm(&mut self, expr: &Expr, context: ConditionalContext<'_>) -> Result<Type> {
         match (context, expr) {
+            (ConditionalContext::Applicability(target), _) => {
+                self.applicability_argument(expr, target)
+            }
             (ConditionalContext::Argument(ty), Expr::Switch(switch)) => {
                 self.switch_value(switch, YieldContext::Argument(ty.clone()))
             }
@@ -2452,6 +2456,10 @@ impl<'a, 'p> Context<'a, 'p> {
         self.land_all(otherwise.jumps)?;
         self.source_line(offsets.map(|o| o.arms[usize::from(!reverse)].start));
         let right = self.scoped(scope, |s| s.conditional_arm(no, context))?;
+        let context = match context {
+            ConditionalContext::Applicability(target) => ConditionalContext::Argument(target),
+            _ => context,
+        };
         let (first_arm, last_arm) = if reverse { (no, yes) } else { (yes, no) };
         if let Some(offsets) = offsets {
             self.conditional_binding_clashes(condition, first_arm, last_arm, offsets.question)?;
