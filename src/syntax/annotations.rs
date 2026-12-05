@@ -92,6 +92,7 @@ impl Parser<'_> {
                     .filter(|a| a.type_use.is_none())
                     .filter_map(|a| {
                         Some(AnnotatedVariable {
+                            name_offset: self.words[self.pos - 1].0,
                             offset: a.offset?,
                             name: name.into(),
                             kind,

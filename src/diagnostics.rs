@@ -1009,6 +1009,7 @@ impl InvalidReferenceReceiver {
 }
 
 pub enum BodyError {
+    AnnotationValue(crate::annotation::ValueError),
     InvalidReferenceReceiver(Box<InvalidReferenceReceiver>),
     MissingQualifier(MissingQualifier),
     RestrictedTypeReference(String),
@@ -1131,6 +1132,7 @@ impl BodyError {
         match self {
             Self::InvalidReferenceReceiver(error) => error.message(classes, false),
             Self::MissingQualifier(error) => error.message(classes, false),
+            Self::AnnotationValue(error) => error.message(false),
             Self::RestrictedTypeReference(name) => {
                 format!("illegal reference to restricted type '{name}'")
             }
@@ -1284,6 +1286,7 @@ impl BodyError {
         let (from, to) = match self {
             Self::InvalidReferenceReceiver(error) => return error.message(classes, true),
             Self::MissingQualifier(error) => return error.message(classes, true),
+            Self::AnnotationValue(error) => return error.message(true),
             Self::RestrictedTypeReference(name) => return format!("compiler.err.illegal.ref.to.restricted.type: {name}"),
             Self::InvalidFunctionalGround(ty) => {
                 return format!(

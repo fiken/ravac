@@ -2196,6 +2196,7 @@ pub enum InnerStatic {
 }
 
 pub struct AnnotatedVariable {
+    pub name_offset: usize,
     pub offset: usize,
     pub name: String,
     pub kind: &'static str,

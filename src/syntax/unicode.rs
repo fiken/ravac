@@ -13,6 +13,8 @@ pub(crate) struct NameParens {
 }
 
 pub(crate) struct SourceInfo {
+    pub local_annotation_values:
+        std::cell::RefCell<std::collections::HashMap<usize, Vec<crate::annotation::DeferredValue>>>,
     pub preview: bool,
     pub coverage: Option<Box<Coverage>>,
     pub type_applications: super::TypeApplications,
