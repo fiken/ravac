@@ -180,6 +180,9 @@ impl<'a> Context<'a, '_> {
                     .any(|(name, _)| *name == local.name)
             {
                 self.push_local(&local.name, ty);
+                if local.erroneous_type {
+                    self.erroneous_locals.insert(self.locals.len() - 1);
+                }
                 if match_binding {
                     self.match_bindings.insert(self.locals.len() - 1);
                 }
@@ -551,7 +554,7 @@ impl<'a> Context<'a, '_> {
                 }
                 Pattern::Bind(local, at) => {
                     let target = local.ty.as_ref().unwrap_or(ty);
-                    if !self.classes.resolved_type(target)? {
+                    if local.erroneous_type || !self.classes.resolved_type(target)? {
                         // javac har meldt typen; som feiltype matcher den alt.
                         self.discard(ty);
                         self.code.default_value(target);
@@ -704,7 +707,7 @@ impl<'a> Context<'a, '_> {
     ) -> Result<bool> {
         let ty = local.ty.as_ref().ok_or("expected a type pattern")?;
         let primitive = !ty.reference();
-        if !primitive && self.classes.resolved_type(ty)? {
+        if !local.erroneous_type && !primitive && self.classes.resolved_type(ty)? {
             return Ok(false);
         }
         let source = self.expr(value)?;

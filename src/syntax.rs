@@ -6041,13 +6041,8 @@ impl<'a> Parser<'a> {
         self.warnings
             .scope(&annotations, type_start..self.words[self.pos].0);
         self.variable_annotations(&annotations, &name, "LOCAL_VARIABLE", ty.is_some());
-        let mut erroneous_type = false;
-        if !resource && self.peek() != ":" && self.checks.enter_issues.len() > issues {
-            let end = self.words[self.end_of_name_at(type_token)].0;
-            for issue in &mut self.checks.enter_issues[issues..] {
-                erroneous_type |= issue.recover_local_type(end);
-            }
-        }
+        let erroneous_type =
+            !resource && self.peek() != ":" && self.recover_local_type(type_token, issues);
         Ok(Some(LocalDecl {
             erroneous_type,
             name_in_initializer: false,
@@ -6061,6 +6056,17 @@ impl<'a> Parser<'a> {
             },
             readonly,
         }))
+    }
+    fn recover_local_type(&mut self, type_token: usize, first_issue: usize) -> bool {
+        if self.checks.enter_issues.len() == first_issue {
+            return false;
+        }
+        let end = self.words[self.end_of_name_at(type_token)].0;
+        let mut erroneous = false;
+        for issue in &mut self.checks.enter_issues[first_issue..] {
+            erroneous |= issue.recover_local_type(end);
+        }
+        erroneous
     }
     /// Dimensjoner på en `var`-lokal. javac avviser dem bare når de er uten typeannotasjoner.
     fn var_dimensions(&mut self, var: usize, annotations: &mut Vec<Annotation>) -> Result<()> {
