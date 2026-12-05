@@ -119,6 +119,7 @@ tools/javac/8203436/T8203436a.java
 tools/javac/8203436/T8203436b.java
 tools/javac/8230827/T8230827.java
 tools/javac/8236697/T8236697.java
+tools/javac/8238735/T8238735.java
 tools/javac/8245153/T8245153.java
 tools/javac/8264258/MisleadingNonExistentPathError.java
 tools/javac/8278078/InvalidThisAndSuperInConstructorArgTest.java
@@ -1631,6 +1632,7 @@ tools/javac/expression/_super/NonDirectSuper/NonDirectSuper.java
 tools/javac/expswitch/ExpSwitchNestingTest.java
 tools/javac/failover/CheckAttributedTree.java
 tools/javac/failover/FailOver01.java
+tools/javac/failover/FailOver02.java
 tools/javac/failover/FailOver03.java
 tools/javac/failover/FailOver04.java
 tools/javac/failover/FailOver05.java
@@ -1993,6 +1995,7 @@ tools/javac/generics/inference/6650759/T6650759k.java
 tools/javac/generics/inference/6650759/T6650759l.java
 tools/javac/generics/inference/6650759/T6650759m.java
 tools/javac/generics/inference/6718364/T6718364.java
+tools/javac/generics/inference/6838943/T6838943.java
 tools/javac/generics/inference/6938454/T6938454a.java
 tools/javac/generics/inference/6938454/T6938454b.java
 tools/javac/generics/inference/6995200/T6995200.java
@@ -2132,6 +2135,7 @@ tools/javac/generics/typevars/5060485/T5060485.java
 tools/javac/generics/typevars/5061359/T5061359.java
 tools/javac/generics/typevars/5061359/T5061359a.java
 tools/javac/generics/typevars/5061359/T5061359b.java
+tools/javac/generics/typevars/6182630/T6182630.java
 tools/javac/generics/typevars/6199146/T6199146.java
 tools/javac/generics/typevars/6486430/T6486430.java
 tools/javac/generics/typevars/6486430/T6486430a.java
@@ -2322,6 +2326,7 @@ tools/javac/lambda/FunctionalInterfaceAnno.java
 tools/javac/lambda/FunctionalInterfaceAnno02.java
 tools/javac/lambda/FunctionalInterfaceConversionTest.java
 tools/javac/lambda/GenericMethodRefImplClass.java
+tools/javac/lambda/IdentifierTest.java
 tools/javac/lambda/ImplicitEnclosingInstanceTest.java
 tools/javac/lambda/InnerConstructor.java
 tools/javac/lambda/InnerInstanceCreationTest.java
@@ -2576,6 +2581,7 @@ tools/javac/lambda/TargetType13.java
 tools/javac/lambda/TargetType14.java
 tools/javac/lambda/TargetType15.java
 tools/javac/lambda/TargetType16.java
+tools/javac/lambda/TargetType17.java
 tools/javac/lambda/TargetType18.java
 tools/javac/lambda/TargetType19.java
 tools/javac/lambda/TargetType20.java
@@ -2598,6 +2604,7 @@ tools/javac/lambda/TargetType37.java
 tools/javac/lambda/TargetType38.java
 tools/javac/lambda/TargetType39.java
 tools/javac/lambda/TargetType40.java
+tools/javac/lambda/TargetType41.java
 tools/javac/lambda/TargetType42.java
 tools/javac/lambda/TargetType43.java
 tools/javac/lambda/TargetType44.java
