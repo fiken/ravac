@@ -48,8 +48,8 @@ mod updates;
 use crate::annotation::Annotation;
 use crate::classpath::{Classes, FieldSearch};
 use crate::diagnostics::{
-    AssignmentError, BodyDiagnostic, BodyError, DeclarationError, InitializerReference,
-    VoidTargetError,
+    AssignmentError, BodyDiagnostic, BodyError, ConstructorPlacement, DeclarationError,
+    InitializerReference, VoidTargetError,
 };
 use std::collections::{HashMap, HashSet};
 pub use strings::{ConcatMode, resolve_constants};
@@ -613,7 +613,23 @@ fn sort_by_member(class: &Class, errors: &mut [BodyDiagnostic]) {
         }));
     }
     starts.sort_unstable();
-    errors.sort_by_key(|error| starts.partition_point(|&start| start <= error.offset));
+    errors.sort_by_key(|error| {
+        let order = match error.kind {
+            BodyError::ConstructorPlacement(_, end) => end,
+            _ => error.offset,
+        };
+        (
+            starts.partition_point(|&start| start <= order),
+            match error.kind {
+                BodyError::ConstructorPlacement(ConstructorPlacement::First(_), _) => (0, 0),
+                BodyError::ConstructorPlacement(ConstructorPlacement::Return(method_end), _) => {
+                    (1, method_end)
+                }
+                BodyError::ConstructorPlacement(_, _) => (1, error.offset),
+                _ => (0, 0),
+            },
+        )
+    });
 }
 
 fn invalid_override(method: &Method, name_site: usize) -> (usize, &'static str) {
@@ -1288,6 +1304,7 @@ struct Context<'a, 'p> {
     attribution_site: Option<usize>,
     in_initializer_block: bool,
     before_super: bool,
+    early_return: Option<usize>,
     lambda_receivers: references::ReceiverUses<'p>,
     failed_value_site: Option<usize>,
     assignment_value_site: Option<usize>,
@@ -1382,6 +1399,7 @@ impl<'a, 'p> Context<'a, 'p> {
             attribution_site: method.source_span.map(|s| s.body),
             in_initializer_block: false,
             before_super: false,
+            early_return: None,
             lambda_receivers: Default::default(),
             failed_value_site: None,
             assignment_value_site: None,
@@ -1492,10 +1510,25 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         if method.name == "<init>" {
             let parent = self.class.parent.as_deref().unwrap();
-            if let Some(index) = body
+            let invocation = body
                 .iter()
                 .position(|s| matches!(s.kind, Stmt::This(_) | Stmt::Super(..)))
+                .filter(|&index| index == 0 || self.classes.compiler_level >= 22);
+            if let Some(components) = &self.class.components
+                && let Some(span) = method.source_span
+                && !method
+                    .params
+                    .iter()
+                    .map(|(_, ty)| ty)
+                    .eq(components.iter().map(|c| &c.ty))
+                && !span.record_delegates
             {
+                self.attribution_error(
+                    span.name,
+                    BodyError::NonCanonicalConstructor(self.class.name.clone()),
+                );
+            }
+            if let Some(index) = invocation {
                 let (prologue, invocation) = body.split_at(index);
                 self.before_super = true;
                 for stmt in prologue {
@@ -1608,7 +1641,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     Some(Statement {
                         kind: Stmt::Super(_, args),
                         ..
-                    }) if args.qualified_at.is_some() => args.qualified_at,
+                    }) if args.explicit_selector.is_some() => args.explicit_selector,
                     first => first.and_then(|s| s.offset),
                 };
                 let explicit_super = matches!(body.first().map(|s| &s.kind), Some(Stmt::Super(..)));
@@ -1910,6 +1943,12 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         self.code.record_accessors.get_or_insert_with(Vec::new);
         let falls = self.statements(body)?;
+        if let Some(offset) = self.early_return {
+            self.constructor_placement(
+                offset,
+                ConstructorPlacement::Return(method.source_span.map_or(offset, |s| s.end)),
+            );
+        }
         self.finish_record_region(parameter_scope, falls)?;
         if falls {
             if method.ret != Type::Void {
@@ -2238,6 +2277,82 @@ impl<'a, 'p> Context<'a, 'p> {
         let scope =
             crate::diagnostics::where_clauses::Declaration(self.class, Some(self.lexical_method));
         generics::instance_type_in(self.classes, class, Some(scope))
+    }
+
+    fn constructor_placement(&mut self, offset: usize, error: ConstructorPlacement) {
+        // Fra JDK 22 sjekker javac plasseringen etter attribusjon av hele klassen.
+        let end = if matches!(error, ConstructorPlacement::First(_)) {
+            offset
+        } else {
+            self.class
+                .hierarchy_sites
+                .as_ref()
+                .map_or(offset, |s| s.end)
+        };
+        self.ordered_attribution_error(end, offset, BodyError::ConstructorPlacement(error, end));
+    }
+
+    fn misplaced_constructor(
+        &mut self,
+        args: &InvocationArgs,
+        own: bool,
+        qualifier: Option<&Expr>,
+    ) -> Result<()> {
+        let offset = args.offset;
+        let selector = args.explicit_selector.unwrap_or(offset);
+        let error = if self.classes.compiler_level < 22 {
+            ConstructorPlacement::First(own)
+        } else if self.method.name != "<init>"
+            || self.lambda_site.is_some()
+            || self.in_initializer_block
+        {
+            ConstructorPlacement::Outside
+        } else if self.method.body.iter().any(|s| {
+            matches!(&s.kind,
+            Stmt::Super(_, a) | Stmt::This(a) if a.offset == offset)
+        }) {
+            ConstructorPlacement::Redundant
+        } else {
+            ConstructorPlacement::Nested
+        };
+        self.constructor_placement(offset, error);
+        if let Some(base) = qualifier {
+            self.diagnose_argument_expressions(std::slice::from_ref(base), false);
+        }
+        let owner = if own {
+            self.class
+        } else if let Some(parent) = self.class.parent.as_ref() {
+            self.classes.get(parent)?
+        } else {
+            return Ok(());
+        };
+        let receiver = self.lexical_instance_type(self.class)?;
+        if let Some(mut candidates) = self.constructor_candidates(
+            owner,
+            Some(&receiver),
+            &args.values,
+            args.constructor_types.as_deref(),
+            Some(selector),
+            calls::ConstructorUse::Super,
+        )? {
+            self.with_argument_positions((Some(args.positions.clone()), None), |ctx| {
+                ctx.select(
+                    owner,
+                    calls::ReceiverType::Lexical(Some(&receiver)),
+                    &mut candidates,
+                    &args.values,
+                    CallContext::Infer,
+                    Some(selector),
+                    calls::ArgumentCheck::Invocation {
+                        originals: None,
+                        unchecked: false,
+                        explicit: None,
+                    },
+                )
+                .map(|_| ())
+            })?;
+        }
+        Ok(())
     }
 
     fn load_this(&mut self) -> Result<Type> {
@@ -4678,18 +4793,35 @@ impl<'a, 'p> Context<'a, 'p> {
                     || !self.try_load_lexical_this(owner, site.map(|s| s.selector))?
                 {
                     if has_instance.is_some() || !argument_errors.erroneous {
-                        let error =
-                            if has_instance.is_none() && self.uninitialized_receiver(owner)? {
-                                BodyError::BeforeConstructor("this".into())
-                            } else {
-                                BodyError::NonStaticMethod(crate::diagnostics::method_symbol(
-                                    self.classes,
-                                    method,
-                                    name,
-                                ))
-                            };
+                        let early = has_instance.is_none() && self.uninitialized_receiver(owner)?;
+                        let symbol =
+                            || crate::diagnostics::method_symbol(self.classes, method, name);
+                        let error = match (
+                            early,
+                            self.classes.compiler_level,
+                            self.class.name == owner.name,
+                        ) {
+                            (false, _, _) => BodyError::NonStaticMethod(symbol()),
+                            (true, ..=21, _) => BodyError::BeforeConstructor("this".into()),
+                            (true, _, true) => BodyError::BeforeConstructor(symbol()),
+                            (true, _, false) => {
+                                BodyError::NoEnclosingInstance(method.owner.name.clone())
+                            }
+                        };
                         let site = site.ok_or_else(|| error.plain_message(self.classes))?;
-                        argument_errors.report_receiver(self, site.selector, error)?;
+                        if matches!(error, BodyError::NoEnclosingInstance(_)) {
+                            if self.pool.emitting && !self.probing_types {
+                                let mut errors = self.classes.lower_errors.borrow_mut();
+                                if !errors.iter().any(|e| e.offset == site.selector) {
+                                    errors.push(BodyDiagnostic {
+                                        offset: site.selector,
+                                        kind: error,
+                                    });
+                                }
+                            }
+                        } else {
+                            argument_errors.report_receiver(self, site.selector, error)?;
+                        }
                     }
                     self.code.op(0x01, 1);
                 }
@@ -6136,8 +6268,17 @@ impl<'a, 'p> Context<'a, 'p> {
                 Ok(Type::Object("java/lang/String".into()))
             }
             Expr::Super(..) => Err("super requires member access".into()),
-            Expr::SuperConstructor(..) => {
-                Err("super constructor invocation requires a constructor statement".into())
+            Expr::ConstructorInvocation(receiver, args) => {
+                let qualifier = match receiver {
+                    ConstructorReceiver::Super(base) => base.as_deref(),
+                    ConstructorReceiver::This => None,
+                };
+                self.misplaced_constructor(
+                    args,
+                    matches!(receiver, ConstructorReceiver::This),
+                    qualifier,
+                )?;
+                Ok(Type::Void)
             }
             Expr::This(offset) => {
                 if self.before_super {
@@ -8148,8 +8289,12 @@ impl<'a, 'p> Context<'a, 'p> {
                 return self.synchronized_block(monitor, body, stmt.offset);
             }
             Stmt::Try(body, catches) => return self.try_catch(body, catches),
-            Stmt::This(_) | Stmt::Super(..) => {
-                return Err("unexpected constructor invocation".into());
+            Stmt::This(args) | Stmt::Super(_, args) => {
+                let qualifier = match &stmt.kind {
+                    Stmt::Super(base, _) => base.as_ref(),
+                    _ => None,
+                };
+                self.misplaced_constructor(args, matches!(stmt.kind, Stmt::This(_)), qualifier)?;
             }
             Stmt::EnumArray(names) => {
                 self.return_enum_array(names);
@@ -8389,7 +8534,10 @@ impl<'a, 'p> Context<'a, 'p> {
                     );
                 }
                 if self.before_super && self.method.name == "<init>" {
-                    return Err("return before constructor invocation".into());
+                    if let Some(offset) = stmt.offset {
+                        self.early_return.get_or_insert(offset);
+                    }
+                    return Ok(true);
                 }
                 if !self.yields.is_empty() {
                     return self.invalid_exit(

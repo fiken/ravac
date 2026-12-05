@@ -424,8 +424,10 @@ impl FreeNames<'_, '_> {
                     self.class(self.classes.get(name)?)?;
                 }
             }
-            Expr::SuperConstructor(r, args) => {
-                self.expr(r)?;
+            Expr::ConstructorInvocation(target, args) => {
+                if let ConstructorReceiver::Super(Some(r)) = target {
+                    self.expr(r)?;
+                }
                 self.exprs(&args.values)?;
             }
             Expr::ArrayInit(_, es, ..) | Expr::TemplateLiteral(_, es) => self.exprs(es)?,
