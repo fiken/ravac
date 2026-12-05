@@ -1695,6 +1695,24 @@ impl<'a> Context<'a, '_> {
         }
     }
 
+    fn function_argument(&self, arg: &Expr) -> bool {
+        match arg {
+            Expr::Lambda(_) | Expr::MethodReference(..) | Expr::ArrayConstructor(..) => true,
+            Expr::Conditional(..) | Expr::Switch(_) => {
+                let mut deferred = false;
+                specificity::all_results(arg, &mut |part| match part {
+                    Expr::Lambda(_) | Expr::MethodReference(..) | Expr::ArrayConstructor(..) => {
+                        deferred |= self.deferred_result(part);
+                        true
+                    }
+                    Expr::Null => true,
+                    _ => false,
+                }) && deferred
+            }
+            _ => false,
+        }
+    }
+
     pub(super) fn argument_code(
         &mut self,
         owner: &'a Class,
@@ -2112,10 +2130,7 @@ impl<'a> Context<'a, '_> {
                     || methods
                         .iter()
                         .any(|m| m.params.get(index).is_some_and(|t| t.captures_from(arg))))
-                    && !matches!(
-                        arg,
-                        Expr::Lambda(_) | Expr::MethodReference(..) | Expr::ArrayConstructor(..)
-                    )
+                    && !self.function_argument(arg)
                 {
                     generics::capture_conversion(self.classes, ty, arg)
                 } else {

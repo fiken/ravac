@@ -981,3 +981,54 @@ fn wildcard_specificity_requires_all_parameters_to_match() {
     );
     assert!(diagnostics.contains("compiler.err.ref.ambiguous"));
 }
+
+#[test]
+fn wildcard_function_targets_follow_conditional_and_switch_results() {
+    let out = common::compare_program(
+        "inference-branch-function-target",
+        r#"package demo;
+import java.util.List;
+import static java.util.stream.Collectors.joining;
+public class Main {
+    String name() { return "full"; }
+    String name(boolean ignored) { return "other"; }
+    String shortName() { return "short"; }
+    String render(List<Main> values, boolean full) {
+        return values.stream().map(full ? Main::name : Main::shortName).collect(joining(","));
+    }
+    String renderSwitch(List<Main> values, int mode) {
+        return values.stream().map(switch (mode) {
+            case 0 -> Main::name;
+            default -> Main::shortName;
+        }).collect(joining(","));
+    }
+    public static void main(String[] args) {
+        Main m = new Main();
+        List<Main> values = List.of(m, m);
+        System.out.println(m.render(values, false) + "/" + m.renderSwitch(values, 0));
+    }
+}"#,
+    );
+    assert_eq!(out, b"short,short/full,full\n");
+}
+
+#[test]
+fn conditional_function_arguments_keep_their_own_constraints() {
+    let workspace = common::Workspace::new("inference-branch-external-wildcard");
+    let source = workspace.0.join("C.java");
+    let template = r#"class C {
+        interface F<T> { void apply(T value); }
+        static void take(long value) {}
+        static <T> F<? super T> select(F<? super T> f) { return f; }
+        F<? super Integer> test(boolean b, F<? super Integer> other) {
+            return select(ARGUMENT);
+        }
+    }"#;
+    for argument in ["b ? C::take : C::take", "b ? C::take : other"] {
+        std::fs::write(&source, template.replace("ARGUMENT", argument)).unwrap();
+        for mut compiler in [common::jdk("javac"), common::ravac()] {
+            let output = compiler.arg(&source).output().unwrap();
+            assert!(!output.status.success(), "{argument}");
+        }
+    }
+}
