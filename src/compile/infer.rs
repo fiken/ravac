@@ -2391,6 +2391,7 @@ fn argument_target_uncached(
     force_expanded: bool,
 ) -> Option<Type> {
     let arg = args.first()?;
+    let diamond = matches!(arg, Expr::New(_, _, true, _));
     let mut solver = Solver::new(ctx.classes);
     let MethodType {
         params,
@@ -2434,7 +2435,7 @@ fn argument_target_uncached(
                 .is_some()
             {
                 solver = attempt;
-            } else if varargs && !expanded && index + k + 1 == params.len() {
+            } else if diamond || varargs && !expanded && index + k + 1 == params.len() {
                 // Not applicable by subtyping: retry as a variable-arity call.
                 return None;
             }
@@ -2472,23 +2473,35 @@ fn argument_target_uncached(
                 .is_some()
             {
                 solver = attempt;
+            } else if diamond {
+                return None;
             }
         }
     }
-    // A bare result variable can use the parameterized target once its type arguments
-    // are resolved. Other unconstrained nested variables must wait for the enclosing call.
-    let determined = solver.determined();
-    let contextual_result = lifted
-        .as_ref()
-        .and_then(ivar)
-        .filter(|_| matches!(f, Type::Parameterized(..)));
-    if nested
-        .into_iter()
-        .any(|i| !determined[i] && Some(i) != contextual_result)
-    {
-        return None;
+    if !diamond && !nested.is_empty() {
+        // A bare result variable can use the parameterized target once its type arguments
+        // are resolved. Other unconstrained nested call variables must wait for the enclosing call.
+        let determined = solver.determined();
+        let contextual_result = lifted
+            .as_ref()
+            .and_then(ivar)
+            .filter(|_| matches!(f, Type::Parameterized(..)));
+        if nested
+            .into_iter()
+            .any(|i| !determined[i] && Some(i) != contextual_result)
+        {
+            return None;
+        }
     }
     let values = solver.solve()?;
+    if diamond {
+        for (k, later) in args.iter().enumerate().skip(1) {
+            let required = Solver::apply(&param_for(index + k)?, &values);
+            ctx.type_probe(&mut Pool::default())
+                .checked_expr(later, &required)
+                .ok()?;
+        }
+    }
     // A poly invocation is typed against its own instantiation, as javac infers
     // it, rather than the parameter type, which may be a proper supertype. An
     // intersection is no target to type against. Only commit to a target the

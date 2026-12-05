@@ -1721,18 +1721,12 @@ impl<'a> Context<'a, '_> {
             }
             types.clone()
         };
-        let target = generics::input_context(
-            self.classes,
-            method.owner,
-            receiver,
-            method,
-            prefix,
-            matches!(arg, Expr::Conditional(..) | Expr::Switch(_)),
-            &mut probe,
-        );
+        let (target, nested_variance) =
+            generics::input_context(self.classes, receiver, method, prefix, arg, &mut probe)
+                .map_or((None, false), |(target, nested)| (Some(target), nested));
         // A sibling diamond can widen a captured constructor argument. Its
         // standalone instantiation would incorrectly make that capture exact.
-        if lifted_capture {
+        if lifted_capture || nested_variance {
             solve().or(target)
         } else {
             target
