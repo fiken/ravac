@@ -749,6 +749,7 @@ pub struct InitializerBlock {
 /// Feltet for den ytre instansen (`this$N`), navngitt som i javacs Lower.
 #[derive(Default)]
 pub struct OuterThis {
+    pub early_enclosing: std::cell::OnceCell<Option<String>>,
     pub name: std::cell::OnceCell<String>,
     /// Feltet leses utenfor konstruktørparameteren (javacs `NOOUTERTHIS` er fjernet).
     pub used: std::cell::Cell<bool>,
@@ -951,7 +952,10 @@ impl Class {
                 || self.local.as_ref().is_some_and(|l| l.has_outer.get())
                 || self.anonymous.as_ref().is_some_and(|a| a.has_outer.get()))
         {
-            self.enclosing.as_deref()
+            self.outer_this
+                .early_enclosing
+                .get()
+                .map_or(self.enclosing.as_deref(), Option::as_deref)
         } else {
             None
         }

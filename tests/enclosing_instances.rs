@@ -2,7 +2,73 @@
 //! klasser som ikke omslutter koden, og når et brukerfelt kolliderer med `this$0`.
 mod common;
 
-use common::compare_diagnostics;
+use common::{Workspace, compare_diagnostics, execute, jdk, ravac, success};
+
+#[test]
+fn local_classes_in_constructor_arguments_capture_the_initialized_outer() {
+    if !success(jdk("javac").arg("-version"))
+        .stdout
+        .starts_with(b"javac 25")
+    {
+        return;
+    }
+    let workspace = Workspace::new("early-local-outer");
+    let file = workspace.0.join("Main.java");
+    std::fs::write(
+        &file,
+        r#"package demo;
+        public class Main {
+            int value = 20;
+            class Child {
+                Child(Runnable body) { body.run(); }
+                Child(int n) {
+                    this(() -> {
+                        class Local { int read() { return value + n; } }
+                        new Runnable() { public void run() {
+                            System.out.println(new Local().read() + Main.this.value);
+                        } }.run();
+                    });
+                }
+            }
+            void local(int captured) {
+                final String label = "value=";
+                class I {
+                    I() {
+                        class L { String get() { return label + captured; } }
+                        System.out.println(new L().get());
+                        super();
+                    }
+                }
+                new I();
+            }
+            public static void main(String[] args) {
+                Main m = new Main();
+                m.new Child(2);
+                m.local(3);
+            }
+        }"#,
+    )
+    .unwrap();
+    for (mut compiler, name) in [(jdk("javac"), "reference"), (ravac(), "ours")] {
+        let out = workspace.0.join(name);
+        success(compiler.arg("-d").arg(&out).arg(&file));
+        assert_eq!(execute(&out).stdout, b"42\nvalue=3\n");
+    }
+    compare_diagnostics(
+        "early-anonymous-enclosing-instance",
+        &[(
+            "Host.java",
+            r#"class Host {
+            class Member {}
+            class Inner extends Host {
+                Inner() { this(new Object() { Object make() { return new Member(); } }); }
+                Inner(Object value) {}
+            }
+        }"#,
+        )],
+        &[],
+    );
+}
 
 #[test]
 fn early_field_writes_follow_the_constructor_and_source_level() {

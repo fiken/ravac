@@ -4940,7 +4940,10 @@ impl<'a, 'p> Context<'a, 'p> {
                 ..
             } => {
                 if enclosing {
-                    self.load_this()?;
+                    self.load_enclosing_instance_at(
+                        self.classes.get(binary)?,
+                        Some(allocation_args.offset),
+                    )?;
                 }
                 if let Some(slot) = qualifier {
                     self.code.local(0x19, slot, 1)?;
@@ -6150,7 +6153,9 @@ impl<'a, 'p> Context<'a, 'p> {
                 let error = if class.name != self.class.name && !self.class.lexically_within(class)
                 {
                     Some(BodyError::NotEnclosingClass(name.clone()))
-                } else if class.name == self.class.name && self.before_super {
+                } else if (class.name == self.class.name && self.before_super)
+                    || (self.classes.compiler_level >= 24 && self.uninitialized_receiver(class)?)
+                {
                     Some(BodyError::BeforeConstructor("this".into()))
                 } else {
                     None
