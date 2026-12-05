@@ -41,9 +41,14 @@ struct Inapplicable {
 }
 
 impl Inapplicable {
-    fn deferred_argument(reason: String) -> Self {
+    fn deferred_argument(reason: String, varargs: bool) -> Self {
+        let key = if varargs {
+            "varargs.argument.mismatch"
+        } else {
+            "no.conforming.assignment.exists"
+        };
         Self {
-            reason: format!("(compiler.misc.no.conforming.assignment.exists: {reason})"),
+            reason: format!("(compiler.misc.{key}: {reason})"),
             deferred: true,
             arity: false,
             mismatch: None,
@@ -720,7 +725,9 @@ impl Context<'_, '_> {
         if let Some(reason) = args.iter().find_map(|arg| {
             arg.inference
                 .as_ref()
-                .map(|error| Inapplicable::deferred_argument(error.reason(self.classes, clauses)))
+                .map(|error| {
+                    Inapplicable::deferred_argument(error.reason(self.classes, clauses), false)
+                })
                 .or_else(|| arg.nested_error.clone())
         }) {
             return Ok(Some(reason));
@@ -1409,6 +1416,83 @@ impl<'a> Context<'a, '_> {
         Ok(())
     }
 
+    pub(super) fn report_plain_callback_result(
+        &self,
+        method: &Candidate<'_>,
+        args: &[Expr],
+        index: usize,
+        target: &Type,
+        actual: &Type,
+        reason: &str,
+    ) -> Result<()> {
+        let Expr::Call(_, _, _, _, Some(site)) = &args[index] else {
+            return Err(reason.into());
+        };
+        let compact = self.classes.compact_method_diagnostics;
+        let mut printer = TypePrinter::new(self.classes).plain();
+        let (at, message) = if compact {
+            if self.pool.emitting && !self.probing_types {
+                self.classes.compressed_diagnostics.set(true);
+            }
+            (
+                site.arguments,
+                format!("incompatible types: {}", reason.replace('\n', "\n    ")),
+            )
+        } else {
+            let formals = printer.print_types(&method.params);
+            let owner = printer.class_name(&method.owner.name);
+            let args = args
+                .iter()
+                .enumerate()
+                .map(|(i, arg)| {
+                    if i == index {
+                        Some(actual.clone())
+                    } else {
+                        self.probe_value_type(arg)
+                    }
+                })
+                .collect::<Vec<_>>();
+            let found = args
+                .iter()
+                .map(|ty| {
+                    ty.as_ref()
+                        .map_or_else(|| "<any>".into(), |ty| printer.print(ty))
+                })
+                .collect::<Vec<_>>()
+                .join(",");
+            let kind = if method.is_varargs_element(index, target) {
+                "varargs"
+            } else {
+                "argument"
+            };
+            (
+                self.call_parens
+                    .last()
+                    .copied()
+                    .flatten()
+                    .unwrap_or(site.arguments),
+                format!(
+                    "method {} in {} {owner} cannot be applied to given types;\n  required: {formals}\n  found:    {found}\n  reason: {kind} mismatch; {}",
+                    method.name,
+                    method.owner.diagnostic_kind(),
+                    reason.replace('\n', "\n      ")
+                ),
+            )
+        };
+        if self.pool.emitting && !self.probing_types {
+            self.classes.plain_attr_error(at, message, || {
+                if compact {
+                    "compiler.err.prob.found.req".into()
+                } else {
+                    "compiler.err.cant.apply.symbol".into()
+                }
+            });
+            Ok(())
+        } else {
+            Err(message)
+        }
+    }
+
     pub(super) fn report_nested_argument_error(
         &mut self,
         owner: &'a Class,
@@ -1418,11 +1502,13 @@ impl<'a> Context<'a, '_> {
         index: usize,
         target: &Type,
         first: usize,
+        result_failure: Option<(Type, String)>,
     ) -> Result<bool> {
         let Some(outer) = self.call_parens.last().copied().flatten() else {
             return Ok(false);
         };
-        let (reason, inference) = if let Expr::Call(_, _, _, None, Some(site)) = &args[index]
+        let (reason, inference, result) = if let Expr::Call(_, _, _, None, Some(site)) =
+            &args[index]
             && let Some([error]) = self
                 .diagnostics
                 .as_deref_mut()
@@ -1434,12 +1520,18 @@ impl<'a> Context<'a, '_> {
                 error.offset = outer;
                 return Ok(true);
             }
-            (mismatch.diagnostic(self.classes).0, Some(mismatch.clone()))
+            (
+                mismatch.diagnostic(self.classes).0,
+                Some(mismatch.clone()),
+                None,
+            )
+        } else if let Some((actual, reason)) = result_failure {
+            (reason, None, Some(actual))
         } else if Self::has_nested_callback(&args[index])
             && let Some(reason) =
                 infer::nested_callback_error(self, &args[index], Some(target), None)
         {
-            (reason, None)
+            (reason, None, None)
         } else {
             return Ok(false);
         };
@@ -1487,14 +1579,25 @@ impl<'a> Context<'a, '_> {
                     None
                 };
                 if nested.is_some() || inferred && standalone_error.is_some() {
-                    let ty = (inferred && standalone_error.is_none())
-                        .then(|| self.probe_value_type(arg))
-                        .flatten();
+                    let ty = if i == index && result.is_some() {
+                        result.clone()
+                    } else if inferred && standalone_error.is_none() {
+                        self.probe_value_type(arg)
+                    } else {
+                        None
+                    };
                     arguments.push(Argument {
                         expr: Some(arg),
                         display: ty.is_none().then(|| ArgumentDisplay::Text("<any>".into())),
                         ty,
-                        nested_error: nested.map(Inapplicable::deferred_argument),
+                        nested_error: nested.map(|why| {
+                            Inapplicable::deferred_argument(
+                                why,
+                                i == index
+                                    && result.is_some()
+                                    && method.is_varargs_element(i, target),
+                            )
+                        }),
                         inference: if i == index { inference.clone() } else { None },
                     });
                     if let Expr::Call(_, _, _, _, Some(site)) = arg

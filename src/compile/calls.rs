@@ -703,6 +703,12 @@ impl<'a> Candidate<'a> {
         self.params.get(index)
     }
 
+    fn is_varargs_element(&self, index: usize, target: &Type) -> bool {
+        self.flags & VARARGS != 0
+            && index + 1 >= self.params.len()
+            && self.functional_parameter(index) == Some(target)
+    }
+
     pub(super) fn parameters_for(&self, arity: usize, expand: bool) -> Result<Option<Vec<Type>>> {
         if matches!(
             (self.abstract_arity, expand),
@@ -2463,6 +2469,33 @@ impl<'a> Context<'a, '_> {
                     let before = self.diagnostic_count();
                     let typed = self.conditional_arm(arg, ConditionalContext::Argument(target));
                     self.own_result = false;
+                    let mut result_failure = None;
+                    if *nested_callback
+                        && let Some(method) =
+                            selected.filter(|m| m.fixed_parameters || !m.inferred_parameter(index))
+                        && (self.diagnostic_count() > before
+                            || match &typed {
+                                Err(_) => true,
+                                Ok(actual) => {
+                                    methods.len() > 1 && !self.convertible(actual, target, true)?
+                                }
+                            })
+                    {
+                        result_failure = infer::callback_result_mismatch(
+                            self,
+                            arg,
+                            target,
+                            self.diagnostics.is_none(),
+                        );
+                        if let Some((actual, reason)) = &result_failure
+                            && self.diagnostics.is_none()
+                        {
+                            self.report_plain_callback_result(
+                                method, args, index, target, actual, reason,
+                            )?;
+                            return Ok(None);
+                        }
+                    }
                     if let (Some(method), Some(pos)) = (selected, offset)
                         && let Expr::Call(_, _, _, None, Some(site)) = arg
                         && let Some(error) = self.diagnostics.as_deref().and_then(|ds| {
@@ -2504,10 +2537,19 @@ impl<'a> Context<'a, '_> {
                         target.clone()
                     } else {
                         if self.diagnostics.is_some()
-                            && (typed.is_err() || self.diagnostic_count() > before)
+                            && (result_failure.is_some()
+                                || typed.is_err()
+                                || self.diagnostic_count() > before)
                             && let Some(method) = selected
                             && self.report_nested_argument_error(
-                                owner, receiver, method, args, index, target, before,
+                                owner,
+                                receiver,
+                                method,
+                                args,
+                                index,
+                                target,
+                                before,
+                                result_failure,
                             )?
                         {
                             return Ok(None);
@@ -2560,7 +2602,7 @@ impl<'a> Context<'a, '_> {
                 diagnostics.truncate(first);
                 diagnostics.push(error);
                 self.report_nested_argument_error(
-                    owner, receiver, &method, args, index, &target, first,
+                    owner, receiver, &method, args, index, &target, first, None,
                 )?;
             }
             return Ok(None);
