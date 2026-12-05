@@ -6059,7 +6059,16 @@ impl<'a> Parser<'a> {
                     }
                     let name = self.pos;
                     parameter_offsets.push(self.words[self.pos].0);
-                    params.push(self.binding_name()?);
+                    let parameter = self.binding_name()?;
+                    if explicit {
+                        self.variable_annotations(
+                            parameter_annotations.last().unwrap(),
+                            &parameter,
+                            "PARAMETER",
+                            true,
+                        );
+                    }
+                    params.push(parameter);
                     let dimensions = matches!(self.peek(), "[" | "@");
                     if kind == LambdaParameterKind::Var && dimensions {
                         self.declared_dimensions(&mut vec![], DimensionMode::Type)?;

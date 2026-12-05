@@ -206,3 +206,97 @@ public class Main { public static void main(String[] args) {} }
         &["demo.Marked"],
     );
 }
+
+#[test]
+fn unknown_binary_annotation_targets_are_checked_at_declarations() {
+    use common::{Workspace, jdk, success};
+    use std::fs;
+
+    let workspace = Workspace::new("unknown-binary-annotation-target");
+    let source = workspace.0.join("A.java");
+    fs::write(
+        &source,
+        "import java.lang.annotation.*; @Target({ElementType.TYPE_USE, ElementType.PACKAGE}) @interface A {}",
+    ).unwrap();
+    success(
+        jdk("javac")
+            .args(["--release", "21", "-d"])
+            .arg(&workspace.0)
+            .arg(&source),
+    );
+    fs::remove_file(source).unwrap();
+    let class = workspace.0.join("A.class");
+    let mut bytes = fs::read(&class).unwrap();
+    let offset = bytes.windows(7).position(|s| s == b"PACKAGE").unwrap();
+    bytes[offset..offset + 7].copy_from_slice(b"UNKNOWN");
+    fs::write(class, bytes).unwrap();
+
+    let cp = workspace.0.to_str().unwrap();
+    compare_diagnostics(
+        "unknown-target-on-declaration",
+        &[(
+            "C.java",
+            "class C<@A T> { @A int i; void m() { @A int j; } }",
+        )],
+        &["-cp", cp, "-nowarn"],
+    );
+    compare_diagnostics(
+        "unknown-target-on-lambda",
+        &[(
+            "C.java",
+            "class C { java.util.function.Consumer<String> c = (@A var s) -> {}; }",
+        )],
+        &["-cp", cp, "-nowarn"],
+    );
+    compare_diagnostics(
+        "unknown-target-on-type",
+        &[("C.java", "class C { java.util.List<@A String> list; }")],
+        &["-cp", cp, "-nowarn"],
+    );
+    compare_diagnostics(
+        "unknown-target-binary-warning",
+        &[("C.java", "class C { A value; }")],
+        &["-cp", cp, "-Werror"],
+    );
+}
+
+#[test]
+fn binary_annotation_targets_resolve_against_the_selected_release() {
+    use common::{Workspace, jdk, ravac, success};
+    use std::fs;
+
+    let work = Workspace::new("unknown-target-older-release");
+    let source = work.0.join("A.java");
+    fs::write(&source, "import java.lang.annotation.*; @Target({ElementType.TYPE, ElementType.RECORD_COMPONENT}) @interface A {}").unwrap();
+    success(
+        jdk("javac")
+            .args(["--release", "21", "-d"])
+            .arg(&work.0)
+            .arg(&source),
+    );
+    fs::remove_file(source).unwrap();
+    fs::write(work.0.join("C.java"), "class C { A a; }").unwrap();
+    for flags in [
+        &["-Werror"][..],
+        &[
+            "-Werror",
+            "-nowarn",
+            "-XDexpectKeys=compiler.warn.unknown.enum.constant",
+        ],
+    ] {
+        let run = |mut compiler: std::process::Command| {
+            let output = compiler
+                .current_dir(&work.0)
+                .args(["--release", "8", "-Xlint:-options", "-XDrawDiagnostics"])
+                .args(flags)
+                .arg("C.java")
+                .output()
+                .unwrap();
+            (
+                output.status.code(),
+                String::from_utf8(output.stderr).unwrap(),
+            )
+        };
+        assert_eq!(run(ravac()), run(jdk("javac")));
+    }
+}

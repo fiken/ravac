@@ -1756,7 +1756,9 @@ fn compile_sources(
                     diagnostics[body_issues.start..].sort_by_key(|(file, pos, _)| (*file, *pos));
                 }
                 let module_errors = module_report.map_or(&[][..], |r| &r.errors);
-                return Ok(print_diagnostics(&diagnostics, module_errors, &[], lint));
+                let status = print_diagnostics(&diagnostics, module_errors, &[], lint);
+                classes.report_unknown_targets(0, &source_checks, draw_diagnostics, lint)?;
+                return Ok(status);
             }
             if binary.policy.is_some_and(|p| p.attributes_after_error()) {
                 recoverable = true;
@@ -1802,6 +1804,10 @@ fn compile_sources(
         }
         recoverable &= attributed && !stops;
     }
+    let before_target_warnings = lint.warning_count;
+    let checked_targets =
+        classes.report_unknown_targets(0, &source_checks, draw_diagnostics, lint)?;
+    let target_warnings = lint.warning_count != before_target_warnings;
     let entered_issues = diagnostics.len();
     classes.entered_with_errors = entered_issues > body_issues.len();
     let mut report = |file, offset, msg| diagnostics.push(located(file, offset, msg));
@@ -2241,12 +2247,13 @@ fn compile_sources(
     let has_paren_errors = diagnostics.len() != before_parens;
     let module_errors = module_report.map_or(0, module::Report::error_count);
     let before = lint.warning_count;
+    classes.report_unknown_targets(checked_targets, &[], draw_diagnostics, lint)?;
     binary.report_preview_classes(draw_diagnostics, lint, |message| {
         diagnostics.push((0, 0, message.into()))
     });
     if lint.werror
         && module_errors == 0
-        && lint.warning_count > before
+        && (target_warnings || lint.warning_count > before)
         && diagnostics.is_empty()
         && errors.is_empty()
     {

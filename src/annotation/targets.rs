@@ -65,6 +65,19 @@ impl<'a> Site<'a> {
         raw: bool,
         classes: &Classes<'_>,
     ) -> Option<String> {
+        if self.kind != "TYPE_USE"
+            && let Some(target) = def
+                .binary_target_checks
+                .iter()
+                .find(|t| super::target_since(t).is_none())
+        {
+            let name = classes.qualified_name(name);
+            return Some(if raw {
+                format!("compiler.err.annotation.unrecognized.attribute.name: {name}, {target}")
+            } else {
+                format!("annotation @{name} has an unknown attribute named '{target}'")
+            });
+        }
         let allows = def.targets.as_ref().map_or_else(
             || match self.kind {
                 "TYPE_USE" | "RECEIVER" => false,
