@@ -812,12 +812,17 @@ impl<'a> Classes<'a> {
     }
 
     pub fn member_type(&self, owner: &str, name: &str) -> Result<Option<String>> {
-        let mut matches = Vec::new();
-        self.collect_members(owner, name, &mut HashSet::new(), &mut matches)?;
+        let mut matches = self.member_types(owner, name)?;
         if matches.len() > 1 {
             return Err(format!("ambiguous inherited member type {name}"));
         }
         Ok(matches.pop().map(|(binary, _)| binary.to_owned()))
+    }
+
+    pub fn member_types<'b>(&'b self, owner: &'b str, name: &str) -> Result<Vec<(&'b str, u16)>> {
+        let mut matches = Vec::new();
+        self.collect_members(owner, name, &mut HashSet::new(), &mut matches)?;
+        Ok(matches)
     }
 
     fn collect_members<'b>(

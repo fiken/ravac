@@ -441,3 +441,55 @@ fn qualified_names_prefer_visible_types_over_packages() {
         );
     }
 }
+
+#[test]
+fn member_types_require_type_qualifiers() {
+    compare_diagnostics(
+        "member-type-qualifier",
+        &[(
+            "C.java",
+            r#"
+interface A { class Amb { static int x; } }
+interface B { class Amb { static int x; } }
+class Base { private static class Hidden { static int x; } }
+class C implements A, B {
+    static class N { static int x; static void m() {} }
+    static C get() { return null; }
+    void f(C c, Base b) {
+        c.N.x = 1;
+        get().N.m();
+        Object v = c.N;
+        int a = c.Amb.x;
+        int h = b.Hidden.x;
+        int x = c.unknown;
+    }
+}
+"#,
+        )],
+        &[],
+    );
+}
+
+#[test]
+fn class_literals_are_static_final_assignment_targets() {
+    compare_diagnostics(
+        "class-literal-targets",
+        &[(
+            "C.java",
+            r#"
+class C {
+    void f() {
+        C.class = null;
+        int[][].class = null;
+        C[].class = null;
+        int.class = "bad";
+        C.class += "";
+        ++C.class;
+        (int[].class)--;
+    }
+}
+"#,
+        )],
+        &[],
+    );
+}

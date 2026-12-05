@@ -59,6 +59,45 @@ pub(crate) fn access_message(classes: &Classes, binary: &str, raw: bool) -> Resu
     ))
 }
 
+pub(crate) fn ambiguous_type_message(
+    classes: &Classes,
+    simple: &str,
+    first: &str,
+    other: &str,
+    raw: bool,
+) -> Result<String> {
+    let describe = |binary: &str| -> Result<String> {
+        let class = classes.get(binary)?;
+        let kind = if class.flags & ANNOTATION != 0 {
+            "class"
+        } else {
+            class.diagnostic_kind()
+        };
+        let name = classes.qualified_name(binary);
+        let owner = class
+            .enclosing
+            .as_deref()
+            .map(|n| classes.qualified_name(n))
+            .unwrap_or_else(|| {
+                binary
+                    .rsplit_once('/')
+                    .map_or(String::new(), |(p, _)| p.replace('/', "."))
+            });
+        Ok(if raw {
+            format!("kindname.{kind}, {name}, {owner}")
+        } else {
+            format!("{kind} {name} in {owner}")
+        })
+    };
+    let first = describe(first)?;
+    let other = describe(other)?;
+    Ok(if raw {
+        format!("compiler.err.ref.ambiguous: {simple}, {first}, {other}")
+    } else {
+        format!("reference to {simple} is ambiguous\n  both {first} and {other} match")
+    })
+}
+
 impl Imports {
     pub(crate) fn named_type_import(&self, simple: &str, binary: &str) -> bool {
         self.file
@@ -436,37 +475,7 @@ pub fn check(
                     simple,
                     first,
                     other,
-                } => {
-                    let describe = |n: &str| -> Result<String> {
-                        let c = classes.get(n)?;
-                        let kind = if c.flags & INTERFACE != 0 {
-                            "interface"
-                        } else {
-                            "class"
-                        };
-                        let owner = c
-                            .enclosing
-                            .as_ref()
-                            .map(|p| classes.qualified_name(p))
-                            .unwrap_or_else(|| {
-                                n.rsplit_once('/')
-                                    .map_or(String::new(), |(p, _)| p.replace('/', "."))
-                            });
-                        Ok(format!(
-                            "kindname.{kind}, {}, {owner}",
-                            classes.qualified_name(n)
-                        ))
-                    };
-                    if raw {
-                        format!(
-                            "compiler.err.ref.ambiguous: {simple}, {}, {}",
-                            describe(first)?,
-                            describe(other)?
-                        )
-                    } else {
-                        format!("ambiguous type {simple}")
-                    }
-                }
+                } => ambiguous_type_message(classes, simple, first, other, raw)?,
             };
             report(file, *offset, msg);
         }

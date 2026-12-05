@@ -267,7 +267,7 @@ impl Parser<'_> {
         let errors = std::mem::replace(&mut self.annotation_literal_errors, outer).unwrap();
         let expr = std::rc::Rc::new(expr?);
         let site = ValueSite::Expression(*offset, expr.clone(), errors.into_boxed_slice());
-        if let Expr::ClassLiteral(ty) = expr.as_ref() {
+        if let Expr::ClassLiteral(ty, _) = expr.as_ref() {
             return Ok((Value::Class(ty.descriptor()), site));
         }
         if let Some((qualifier, member)) = crate::constant::member(&expr) {

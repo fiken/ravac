@@ -1397,6 +1397,12 @@ pub struct InvocationArgs {
 }
 
 #[derive(Clone, Copy)]
+pub struct FieldSite {
+    pub selector: usize,
+    pub receiver: usize,
+}
+
+#[derive(Clone, Copy)]
 pub struct CallSite {
     pub selector: usize,
     pub arguments: usize,
@@ -1586,7 +1592,7 @@ pub enum Expr {
     Compare(Box<Expr>, Compare, Box<Expr>, OperatorSite),
     Long(i64),
     EnumNew(InvocationArgs),
-    ClassLiteral(Type),
+    ClassLiteral(Type, Option<usize>),
     ScopedName(String, Type, usize),
     StaticTypeVariable(String, usize),
     TypeQualifier(Type, usize),
@@ -1608,7 +1614,7 @@ pub enum Expr {
     /// javacs `JCErroneous` ved posisjonen: parseren har meldt feil; typen er feiltypen.
     Erroneous(usize),
     New(Type, InvocationArgs, bool, Vec<Annotation>),
-    Field(Box<Expr>, String, Option<usize>),
+    Field(Box<Expr>, String, Option<FieldSite>),
     Call(
         Option<Box<Expr>>,
         String,
@@ -1681,7 +1687,11 @@ impl Expr {
     fn variable(&self) -> bool {
         matches!(
             self,
-            Self::Name(..) | Self::ScopedName(..) | Self::Field(..) | Self::Index(..)
+            Self::Name(..)
+                | Self::ScopedName(..)
+                | Self::Field(..)
+                | Self::Index(..)
+                | Self::ClassLiteral(..)
         )
     }
 
@@ -1690,7 +1700,8 @@ impl Expr {
             Self::ScopedName(_, _, offset)
             | Self::TypeQualifier(_, offset)
             | Self::StaticTypeVariable(_, offset) => Some(*offset),
-            Self::Name(_, offset) | Self::Field(_, _, offset) => *offset,
+            Self::Name(_, offset) | Self::ClassLiteral(_, offset) => *offset,
+            Self::Field(_, _, site) => site.map(|s| s.selector),
             _ => None,
         }
     }
@@ -2999,7 +3010,10 @@ impl<'a> Parser<'a> {
         // Implisitt parameterisert omsluttende type (`Inner.class` i generisk klasse) slettes.
         let ty = if ty.reifiable() { ty } else { ty.erased() };
         self.pos += 2;
-        Ok(Some(Expr::ClassLiteral(ty)))
+        Ok(Some(Expr::ClassLiteral(
+            ty,
+            Some(self.words[self.pos - 2].0),
+        )))
     }
     /// `@A int.class` og `String @A [].class`: javac avviser annotasjonene, men leser literalen.
     fn annotated_class_literal(&mut self) -> Result<Option<Expr>> {
@@ -3050,7 +3064,10 @@ impl<'a> Parser<'a> {
             finish_type(base, vec![], dimensions, &self.type_variables)?
         };
         self.pos = i + 2;
-        Ok(Some(Expr::ClassLiteral(ty)))
+        Ok(Some(Expr::ClassLiteral(
+            ty,
+            Some(self.words[self.pos - 2].0),
+        )))
     }
     fn lexical_type_variable(&self, name: &str) -> Result<Option<&TypeVariable>> {
         let Some(variable) = self.type_variables.get(name) else {
@@ -4792,7 +4809,10 @@ impl<'a> Parser<'a> {
                 .first()
                 .ok_or("missing assertion host")?;
             let enabled = Expr::Call(
-                Some(Box::new(Expr::ClassLiteral(Type::Object(top.clone())))),
+                Some(Box::new(Expr::ClassLiteral(
+                    Type::Object(top.clone()),
+                    None,
+                ))),
                 "desiredAssertionStatus".into(),
                 vec![],
                 None,
@@ -5663,8 +5683,18 @@ impl<'a> Parser<'a> {
         }
     }
 
+    fn class_literal_suffix(&self, mut i: usize) -> bool {
+        while matches!(self.words.get(i..), Some([(_, "["), (_, "]"), ..])) {
+            i += 2;
+        }
+        matches!(self.words.get(i..), Some([(_, "."), (_, "class"), ..]))
+    }
+
     fn local_declaration_start(&self) -> bool {
         let end = self.annotated_name_end(self.end_of_name());
+        if self.class_literal_suffix(end) {
+            return false;
+        }
         let after = &self.words[end..];
         if after[0].1 == "@" && self.annotated_index(end) {
             return false;
@@ -6317,7 +6347,7 @@ impl<'a> Parser<'a> {
                     if identifier(next)
                         || matches!(*next, "(" | "new" | "switch" | "this" | "super" | "null" | "true" | "false" | "!" | "~")
                         || next.starts_with(['"', char::from(39)]) || numbers::is_literal(next)));
-            if is_cast {
+            if is_cast && !self.class_literal_suffix(end) {
                 let mut annotations = vec![];
                 let mut ty = self.locate_type_arguments(Some(TypeUseSite::At(start)), |p| {
                     p.positioned_type(&mut annotations, TypeTarget::Cast(0), false)
@@ -6526,8 +6556,8 @@ impl<'a> Parser<'a> {
             None => self.type_expression(&mut reference_annotations)?,
             literal => literal,
         } {
-            if matches!(expr, Expr::ClassLiteral(_)) {
-                *offset = self.words[self.pos - 2].0;
+            if let Expr::ClassLiteral(_, Some(site)) = expr {
+                *offset = site;
             }
             expr
         } else if self.peek() == "@" {
@@ -6816,7 +6846,14 @@ impl<'a> Parser<'a> {
                     }),
                 )
             } else {
-                Expr::Field(Box::new(expr), name, Some(*offset))
+                Expr::Field(
+                    Box::new(expr),
+                    name,
+                    Some(FieldSite {
+                        selector: *offset,
+                        receiver: base_site,
+                    }),
+                )
             };
         }
         if self.take("::") {

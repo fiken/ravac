@@ -397,7 +397,7 @@ impl Context<'_, '_> {
             Expr::Field(base, name, _) => (Some(base.as_ref()), name),
             _ => return Err("expected a resource variable".into()),
         };
-        let field = self.field_access(receiver, name, init.member_offset(), false)?;
+        let field = self.field_access(receiver, name, init.member_offset(), FieldUse::Read)?;
         if matches!(field, Member::Missing) {
             return Ok(None);
         }

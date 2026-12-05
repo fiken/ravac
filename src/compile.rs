@@ -1045,13 +1045,21 @@ enum QualifierMode {
     Constructor,
 }
 
-enum Qualifier<'a> {
+enum Qualifier<'a, T = ()> {
     Class(&'a Class),
-    Value,
+    Value(T),
     Missing(usize, BodyError),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FieldUse {
+    Read,
+    Write,
+    Qualifier(usize),
+}
+
 enum Member<'a> {
+    Type(&'a Class),
     Missing,
     Field(
         FieldRef<'a>,
@@ -1077,6 +1085,7 @@ impl<'a> Member<'a> {
             Self::Field(index, f, owner, ty, _) => Ok((index, f, owner, ty)),
             Self::CapturedConstant(_, f) => Err(format!("cannot assign final variable {}", f.name)),
             Self::Missing => Err("unresolved assignment target".into()),
+            Self::Type(_) => Err("expected field, found member type".into()),
             Self::ArrayLength => Err("array length is read-only".into()),
         }
     }
@@ -2384,7 +2393,7 @@ impl<'a, 'p> Context<'a, 'p> {
             Expr::Field(base, name, offset) => {
                 let member = self
                     .type_probe(&mut Pool::default())
-                    .field_access(Some(base), name, *offset, false)
+                    .field_access(Some(base), name, offset.map(|s| s.selector), FieldUse::Read)
                     .ok()?;
                 match member {
                     Member::Field(_, field, ..) => Some(&field.ty),
@@ -2473,10 +2482,10 @@ impl<'a, 'p> Context<'a, 'p> {
         | Expr::ScopedName(first, ..)
         | Expr::StaticTypeVariable(first, _)) = root
         else {
-            return Ok(Qualifier::Value);
+            return Ok(Qualifier::Value(()));
         };
         if mode != QualifierMode::Constructor && self.bound_name(first)? {
-            return Ok(Qualifier::Value);
+            return Ok(Qualifier::Value(()));
         }
         if let Expr::StaticTypeVariable(name, site) = root {
             return Ok(Qualifier::Missing(
@@ -2493,7 +2502,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 .as_ref()
                 .is_some_and(|local| local.name() == first)
         {
-            return Ok(Qualifier::Value);
+            return Ok(Qualifier::Value(()));
         }
         let package = self.class.name.rsplit_once('/').map_or("", |p| p.0);
         let resolve = |path: &str| {
@@ -2562,12 +2571,12 @@ impl<'a, 'p> Context<'a, 'p> {
             && let Some(offset) = base.member_offset()
         {
             if matches!(root, Expr::ScopedName(..)) {
-                return Ok(Qualifier::Value);
+                return Ok(Qualifier::Value(()));
             }
             let mut prefix = path.as_ref();
             while let Some((parent, _)) = prefix.rsplit_once('/') {
                 if resolve(parent)?.is_some() {
-                    return Ok(Qualifier::Value);
+                    return Ok(Qualifier::Value(()));
                 }
                 prefix = parent;
             }
@@ -2596,7 +2605,38 @@ impl<'a, 'p> Context<'a, 'p> {
             };
             return Ok(Qualifier::Missing(offset, BodyError::Invocation(message)));
         }
-        Ok(Qualifier::Value)
+        Ok(Qualifier::Value(()))
+    }
+
+    fn materialized_qualifier(
+        &mut self,
+        expr: &Expr,
+        context: CallContext,
+    ) -> Result<Qualifier<'a, Type>> {
+        match self.qualifier(expr, QualifierMode::Diagnose)? {
+            Qualifier::Class(owner) => return Ok(Qualifier::Class(owner)),
+            Qualifier::Missing(site, error) => return Ok(Qualifier::Missing(site, error)),
+            Qualifier::Value(()) => {}
+        }
+        let ty = if let Expr::Field(receiver, name, Some(site)) = expr {
+            let member = self.field_access(
+                Some(receiver),
+                name,
+                Some(site.selector),
+                FieldUse::Qualifier(site.receiver),
+            )?;
+            if let Member::Type(owner) = member {
+                self.mark_qualifier(expr);
+                return Ok(Qualifier::Class(owner));
+            }
+            self.load_field(member, Some(receiver), name, Some(site.selector))?
+        } else if matches!(context, CallContext::Infer) {
+            self.expr(expr)?
+        } else {
+            self.invocation_expr(expr, context)?
+        };
+        self.coerce_erased_read(expr, &ty)?;
+        Ok(Qualifier::Value(ty))
     }
 
     fn discard_failed_value(&mut self, expr: &Expr, ty: &Type) -> bool {
@@ -2644,7 +2684,7 @@ impl<'a, 'p> Context<'a, 'p> {
         receiver: Option<&Expr>,
         name: &str,
         offset: Option<usize>,
-        write: bool,
+        usage: FieldUse,
     ) -> Result<Member<'a>> {
         if let Some(Expr::Super(qualifier, site)) = receiver {
             let target = self.super_receiver(qualifier.as_deref(), *site, &[])?;
@@ -2656,7 +2696,7 @@ impl<'a, 'p> Context<'a, 'p> {
         {
             let owner = scoped.owner;
             let field = scoped.field;
-            if !write
+            if usage != FieldUse::Write
                 && !self.probing_types
                 && self.method.name == "<init>"
                 && let Some((creator, unassigned)) = self
@@ -2676,7 +2716,9 @@ impl<'a, 'p> Context<'a, 'p> {
                     return Ok(Member::Missing);
                 }
             }
-            if !write && let Some(value) = self.capture_constant(&scoped)? {
+            if usage != FieldUse::Write
+                && let Some(value) = self.capture_constant(&scoped)?
+            {
                 return Ok(Member::CapturedConstant(value, field));
             }
             let (reference, address_type) =
@@ -2715,7 +2757,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     (owner, true, false)
                 }
             },
-            Some(base) => match self.qualifier(base, QualifierMode::Diagnose)? {
+            Some(base) => match self.materialized_qualifier(base, CallContext::Infer)? {
                 Qualifier::Missing(offset, error) => {
                     self.case_error(offset, error)?;
                     return Ok(Member::Missing);
@@ -2724,8 +2766,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     receiver_type = base.qualifier_variable().cloned();
                     (owner, true, false)
                 }
-                Qualifier::Value => {
-                    let ty = self.materialized_expr(base)?;
+                Qualifier::Value(ty) => {
                     if self.discard_failed_value(base, &ty) {
                         return Ok(Member::Missing);
                     }
@@ -2783,6 +2824,45 @@ impl<'a, 'p> Context<'a, 'p> {
             return self.inaccessible_field(declaring, field, offset);
         }
         let Some((owner, field)) = self.unique_field(search, name, offset)? else {
+            if let FieldUse::Qualifier(site) = usage
+                && let Some(base) = receiver
+            {
+                let candidates = self.classes.member_types(&owner.name, name)?;
+                if let [(first, _), others @ ..] = candidates.as_slice() {
+                    if loaded {
+                        self.code.op(0x57, -1);
+                    }
+                    let member = self.classes.get(first)?;
+                    if let Some((other, _)) = others.first() {
+                        self.attribution_error(
+                            offset.unwrap_or(site),
+                            BodyError::AmbiguousTypes(
+                                name.into(),
+                                [(*first).into(), (*other).into()],
+                            ),
+                        );
+                        return Ok(Member::Missing);
+                    }
+                    if !self.type_accessible(member)? {
+                        self.attribution_error(
+                            offset.unwrap_or(site),
+                            BodyError::InaccessibleField(
+                                self.classes.qualified_name(first),
+                                self.classes.qualified_name(
+                                    member.enclosing.as_deref().unwrap_or(&owner.name),
+                                ),
+                                member.flags,
+                            ),
+                        );
+                        return Ok(Member::Missing);
+                    }
+                    if loaded {
+                        let kind = base.constructor_value_kind().unwrap_or("variable");
+                        self.attribution_error(site, BodyError::MemberTypeQualifier(kind));
+                    }
+                    return Ok(Member::Type(member));
+                }
+            }
             let Some(offset) = offset else {
                 return Err(format!("unknown field '{}.{name}'", owner.name));
             };
@@ -2968,7 +3048,7 @@ impl<'a, 'p> Context<'a, 'p> {
         name: &str,
         offset: Option<usize>,
     ) -> Result<Type> {
-        let field = self.field_access(receiver, name, offset, false)?;
+        let field = self.field_access(receiver, name, offset, FieldUse::Read)?;
         self.load_field(field, receiver, name, offset)
     }
     fn load_field(
@@ -3483,7 +3563,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     (owner, Some(false))
                 }
             }
-            Some(expr) => match self.qualifier(expr, QualifierMode::Diagnose)? {
+            Some(expr) => match self.materialized_qualifier(expr, CallContext::Standalone)? {
                 Qualifier::Class(owner) => {
                     receiver_type = expr.qualifier_variable().cloned();
                     (owner, Some(false))
@@ -3492,9 +3572,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     self.unresolved_call_receiver(BodyDiagnostic { offset, kind }, args)?;
                     return Ok(self.failed_call_value(context, &Type::Null, site, None));
                 }
-                Qualifier::Value => {
-                    let ty = self.invocation_expr(expr, CallContext::Standalone)?;
-                    self.coerce_erased_read(expr, &ty)?;
+                Qualifier::Value(ty) => {
                     if self.discard_failed_value(expr, &ty) {
                         return Ok(self.failed_call_value(context, &Type::Null, site, None));
                     }
@@ -4944,7 +5022,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.array_initializer(ty, values, Some(*offset))?;
                 Ok(ty.clone())
             }
-            Expr::ClassLiteral(ty) => {
+            Expr::ClassLiteral(ty, _) => {
                 check_type(ty, self.classes)?;
                 let argument = if let Some(name) = ty.class_name() {
                     self.code.ldc(self.pool.class(&name));
@@ -5602,7 +5680,25 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         Ok((**element).clone())
     }
+    fn class_literal_target(&mut self, lhs: &Expr, offset: usize) -> Result<Type> {
+        let ty = self.expr(lhs)?;
+        self.attribution_error(
+            offset,
+            BodyError::Assignment(AssignmentError::FinalStatic, "class".into()),
+        );
+        Ok(ty)
+    }
+
     fn assignment(&mut self, lhs: &Expr, rhs: &LocatedExpr, site: Option<usize>) -> Result<Type> {
+        if let Expr::ClassLiteral(_, Some(offset)) = lhs {
+            let ty = self.class_literal_target(lhs, *offset)?;
+            self.code.op(0x57, -1);
+            self.located_assignment(rhs, &ty)?;
+            if site.is_none() {
+                self.code.op(0x57, -1);
+            }
+            return Ok(ty);
+        }
         let keep = site.is_some();
         if let Expr::Index(base, index) = lhs {
             let element = self.array_index(base, index)?;
@@ -5689,7 +5785,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 .field(&self.class.name, name, &field.ty.descriptor());
             (FieldRef::Direct(index), field, self.class, field.ty.clone())
         } else {
-            let target = self.field_access(receiver, name, lhs.member_offset(), true)?;
+            let target = self.field_access(receiver, name, lhs.member_offset(), FieldUse::Write)?;
             if let Some(c) = target.capture() {
                 self.capture_access(c, lhs.member_offset(), true, false);
                 captured = true;

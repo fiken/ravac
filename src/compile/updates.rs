@@ -2,6 +2,7 @@ use super::*;
 use crate::constant::Constant;
 
 enum UpdateTarget<'a> {
+    ClassLiteral,
     Local(usize),
     Field {
         index: FieldRef<'a>,
@@ -29,6 +30,7 @@ impl UpdateTarget<'_> {
             }
         }
         match self {
+            Self::ClassLiteral => {}
             Self::Local(slot) => ctx.code.load(*slot, ty)?,
             Self::Field { index, field, .. } => {
                 ctx.emit_field(*index, field, false);
@@ -49,6 +51,7 @@ impl UpdateTarget<'_> {
 
     fn store(&self, ctx: &mut Context<'_, '_>, ty: &Type) -> Result<()> {
         match self {
+            Self::ClassLiteral => ctx.code.op(0x57, -1),
             Self::Local(slot) => ctx.code.store(*slot, ty)?,
             Self::Field { index, field, .. } => ctx.emit_field(*index, field, true),
             Self::Array => ctx.code.array_store(ty),
@@ -81,6 +84,12 @@ impl UpdateTarget<'_> {
 impl<'a> Context<'a, '_> {
     fn update_target(&mut self, place: &Expr) -> Result<(UpdateTarget<'a>, Type)> {
         let (receiver, name) = match place {
+            Expr::ClassLiteral(_, Some(offset)) => {
+                return Ok((
+                    UpdateTarget::ClassLiteral,
+                    self.class_literal_target(place, *offset)?,
+                ));
+            }
             Expr::Name(name, _) => {
                 if let Some((slot, ty)) = self.slot(name) {
                     self.guard_reference(name, place.member_offset())?;
@@ -104,7 +113,7 @@ impl<'a> Context<'a, '_> {
             _ => return Err("expected a variable to update".into()),
         };
         self.guard_assignment(place)?;
-        let member = self.field_access(receiver, name, place.member_offset(), true)?;
+        let member = self.field_access(receiver, name, place.member_offset(), FieldUse::Write)?;
         let capture = member.capture();
         if let Some(c) = capture {
             self.capture_access(c, place.member_offset(), true, true);
@@ -263,7 +272,7 @@ impl<'a> Context<'a, '_> {
             self.convert_numeric(&result, &ty);
             self.narrow_integer(&ty);
         } else {
-            self.convert(&result, &ty)?;
+            self.convert_at(&result, &ty, Some(site.right))?;
         }
         if !saved.is_empty() {
             let result_slot = self.scratch_slot();
