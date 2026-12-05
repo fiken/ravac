@@ -6858,7 +6858,12 @@ impl<'a> Parser<'a> {
                     if identifier(next)
                         || matches!(*next, "(" | "new" | "switch" | "this" | "super" | "null" | "true" | "false" | "!" | "~")
                         || next.starts_with(['"', char::from(39)]) || numbers::is_literal(next)));
-            if is_cast && !self.class_literal_suffix(end) {
+            if is_cast
+                && !self.class_literal_suffix(end)
+                && !self
+                    .skip_type(self.pos)
+                    .is_some_and(|end| self.words[end].1 == "::")
+            {
                 let mut annotations = vec![];
                 let mut ty = self.locate_type_arguments(Some(TypeUseSite::At(start)), |p| {
                     p.positioned_type(&mut annotations, TypeTarget::Cast(0), false)
@@ -6896,8 +6901,10 @@ impl<'a> Parser<'a> {
             } else {
                 let inside = self.expr_at(0, offset)?;
                 if !self.take(")") {
-                    let end = self.previous_end();
-                    self.report_syntax_error(end, DeclarationError::Expected(vec![")".into()]));
+                    let error = self.expected(&[")"]);
+                    if !self.recover_syntax_error() {
+                        return Err(error);
+                    }
                 }
                 self.last_group = Some((start, self.pos));
                 if matches!(
